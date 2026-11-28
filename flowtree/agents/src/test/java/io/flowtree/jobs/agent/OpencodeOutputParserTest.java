@@ -534,4 +534,19 @@ public class OpencodeOutputParserTest extends TestSuiteBase {
                 + "\"state\":{\"input\":{\"run_id\":\"17444610\"}}}}";
         assertNotNull(OpencodeOutputParser.toActionSignature(output));
     }
+
+    /**
+     * The signature's fingerprint is the first 16 lowercase hex digits of the SHA-256
+     * digest of the UTF-8 tool input JSON, so signatures recorded by one version of the
+     * parser stay comparable with those produced by the next.
+     */
+    @Test(timeout = 5000)
+    public void toActionSignatureFingerprintIsSha256HexPrefixOfInput() {
+        String line = "{\"type\":\"tool_use\",\"part\":{\"tool\":\"bash\","
+                + "\"state\":{\"input\":{\"command\":\"ls\"}}}}";
+        assertEquals("tool:bash:4cf29611a6693486", OpencodeOutputParser.toActionSignature(line));
+
+        String noInput = "{\"type\":\"tool_use\",\"part\":{\"tool\":\"bash\",\"state\":{}}}";
+        assertEquals("tool:bash:e3b0c44298fc1c14", OpencodeOutputParser.toActionSignature(noInput));
+    }
 }
