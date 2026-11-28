@@ -464,7 +464,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 			List<PackedCollection> outputs = new ArrayList<>();
 			for (DefaultCellularLayer layer : layers) {
 				outputs.add(layer.getOutput());
-				Assert.assertFalse(layer.getName(), layer.getOutput().isTransient());
+				Assert.assertTrue(layer.getName(), layer.getOutput().isPinned());
 			}
 
 			CompiledModel shared = compile(model, true);
@@ -482,6 +482,8 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 			for (int i = 0; i < layers.size(); i++) {
 				Assert.assertSame(outputs.get(i), layers.get(i).getOutput());
 				Assert.assertFalse(layers.get(i).getOutput().isDestroyed());
+				Assert.assertTrue("the live unshared compile must still pin its outputs",
+						layers.get(i).getOutput().isPinned());
 			}
 
 			Assert.assertArrayEquals(expected, unshared.forward(x).toArray(), 0.0);
@@ -491,6 +493,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 
 		for (DefaultCellularLayer layer : layers) {
 			Assert.assertTrue(layer.getName(), layer.getOutput().isTransient());
+			Assert.assertFalse(layer.getName(), layer.getOutput().isPinned());
 		}
 
 		CompiledModel shared = compile(model, true);
@@ -515,7 +518,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		try {
 			training.forward(randn(shape(SIZE), 0.0, 1.0, new Random(44)).evaluate());
 			for (DefaultCellularLayer layer : layers) {
-				Assert.assertFalse(layer.getName(), layer.getOutput().isTransient());
+				Assert.assertTrue(layer.getName(), layer.getOutput().isPinned());
 			}
 		} finally {
 			training.destroy();
@@ -523,6 +526,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 
 		for (DefaultCellularLayer layer : layers) {
 			Assert.assertTrue(layer.getName(), layer.getOutput().isTransient());
+			Assert.assertFalse(layer.getName(), layer.getOutput().isPinned());
 		}
 	}
 

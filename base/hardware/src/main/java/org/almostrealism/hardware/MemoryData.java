@@ -318,6 +318,10 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * whether a buffer is read outside the operation is not visible in it, so the code that
 	 * allocates memory declares it. Only memory with no delegate is declared transient.</p>
 	 *
+	 * <p>The declaration does not change while the data is {@link #isPinned() pinned}: a pinned
+	 * buffer is still transient, so every operation compiled against it finds it and pins it
+	 * too, but it is not moved.</p>
+	 *
 	 * <p>The default is false.</p>
 	 *
 	 * @return true when the contents of this data do not outlive a pass
@@ -342,22 +346,32 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 
 	/**
 	 * Declares that an operation which is in use refers to the memory this data holds now, so
-	 * that while it is pinned this data is not {@link #isTransient() transient} and no
-	 * {@link org.almostrealism.hardware.mem.MemorySharingRegime} moves it: moving it would
-	 * re-point that operation onto memory other buffers overwrite. Pins nest; each is removed by
-	 * one {@link #unpin()}. The default does nothing, which is correct for data that is never
+	 * that while it is {@link #isPinned() pinned} it cannot be {@link #relocate(MemoryData, int)
+	 * relocated} and no {@link org.almostrealism.hardware.mem.MemorySharingRegime} moves it:
+	 * moving it would re-point that operation onto memory other buffers overwrite. Pins nest;
+	 * each is removed by one {@link #unpin()}, and every live operation that refers to the data
+	 * holds a pin of its own. The default does nothing, which is correct for data that is never
 	 * transient.
 	 */
 	default void pin() { }
 
 	/**
-	 * Removes one {@link #pin()}; this data is transient again, if it was declared so, once
-	 * every pin is removed. The default does nothing.
+	 * Removes one {@link #pin()}; this data may be moved again once every pin is removed. The
+	 * default does nothing.
 	 */
 	default void unpin() { }
 
 	/**
-	 * Moves this {@link #isTransient() transient} data onto the given region of other memory:
+	 * Returns whether any {@link #pin()} on this data has not been removed, so that some live
+	 * operation refers to the memory it holds and it must not be moved. The default is false.
+	 *
+	 * @return true while this data is pinned
+	 */
+	default boolean isPinned() { return false; }
+
+	/**
+	 * Moves this {@link #isTransient() transient}, unpinned data, which holds memory of its own,
+	 * onto the given region of other memory:
 	 * the memory this data holds is released, and this data becomes a view of {@code target} at
 	 * {@code offset}, with every value it held lost. With a {@code null} target this data is left
 	 * without memory, {@link #isDestroyed() destroyed}, as it is when the memory it was moved onto
@@ -370,6 +384,9 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * @param offset the offset within {@code target}
 	 * @throws UnsupportedOperationException if this data is not transient, which is always the
 	 *                                       case for an implementation that cannot be moved
+	 * @throws IllegalStateException         if this data is {@link #isPinned() pinned}, or if
+	 *                                       {@code target} is not {@code null} and this data
+	 *                                       is already a view of other memory
 	 */
 	default void relocate(MemoryData target, int offset) {
 		throw new UnsupportedOperationException("Only transient memory can be relocated");

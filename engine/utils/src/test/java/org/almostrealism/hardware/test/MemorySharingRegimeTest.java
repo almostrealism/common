@@ -190,8 +190,8 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	/**
 	 * A regime that {@link MemorySharingRegime#retain() retains} the memory of an operation pins
 	 * every transient buffer it touches, so that a second regime over the same operation finds
-	 * nothing to share while the first is in use; destroying the first removes the pins, and the
-	 * buffers are shared again.
+	 * the buffers, still transient, but moves none of them while the first is in use; destroying
+	 * both removes the pins, and the buffers are shared again.
 	 */
 	@Test(timeout = 60000)
 	public void retainedMemoryIsNotSharedUntilReleased() {
@@ -204,27 +204,32 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		MemorySharingRegime retained = new MemorySharingRegime(list);
 		retained.retain();
 		try {
-			Assert.assertFalse(a.isTransient());
-			Assert.assertFalse(c.isTransient());
+			Assert.assertTrue(a.isTransient());
+			Assert.assertTrue(a.isPinned());
+			Assert.assertTrue(c.isPinned());
+			Assert.assertTrue(retained.isPinning(a));
 
 			MemorySharingRegime second = new MemorySharingRegime(list);
 			try {
 				Assert.assertFalse(second.establish());
-				Assert.assertEquals(0, second.getTransientCount());
+				Assert.assertEquals(3, second.getTransientCount());
+				Assert.assertEquals(0, second.getSharedCount());
 				Assert.assertNull(a.getDelegate());
 				Assert.assertNull(c.getDelegate());
+				Assert.assertTrue(second.isPinning(a));
+				Assert.assertTrue(second.isPinning(c));
 			} finally {
 				second.destroy();
 			}
 
-			Assert.assertFalse("a regime that shared nothing must not remove another's pins", a.isTransient());
+			Assert.assertTrue("a regime's destruction must not remove another's pins", a.isPinned());
 		} finally {
 			retained.destroy();
 		}
 
-		Assert.assertTrue(a.isTransient());
-		Assert.assertTrue(b.isTransient());
-		Assert.assertTrue(c.isTransient());
+		Assert.assertFalse(a.isPinned());
+		Assert.assertFalse(b.isPinned());
+		Assert.assertFalse(c.isPinned());
 
 		MemorySharingRegime third = new MemorySharingRegime(list);
 		try {
@@ -237,9 +242,63 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A buffer pinned by one live operation stays in place for every operation compiled against
+	 * it while the first is in use: a regime that finds it pinned pins it too, so that when the
+	 * first is destroyed the buffer is still held by the second, and a third regime cannot move
+	 * memory the second refers to. Only once the last owner is destroyed is the buffer shared.
+	 */
+	@Test(timeout = 60000)
+	public void pinIsHandedOffBetweenLiveOwners() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = transientCollection();
+		OperationList list = disjointSequence(x, a, b, c);
+
+		MemorySharingRegime first = new MemorySharingRegime(list);
+		first.retain();
+
+		MemorySharingRegime second = new MemorySharingRegime(list);
+		try {
+			second.retain();
+			Assert.assertTrue(second.isPinning(a));
+		} finally {
+			first.destroy();
+		}
+
+		try {
+			Assert.assertTrue("the second owner must still hold a pin", a.isPinned());
+			Assert.assertTrue(c.isPinned());
+
+			MemorySharingRegime third = new MemorySharingRegime(list);
+			try {
+				Assert.assertFalse(third.establish());
+				Assert.assertNull(a.getDelegate());
+				Assert.assertNull(c.getDelegate());
+				Assert.assertFalse(a.isDestroyed());
+			} finally {
+				third.destroy();
+			}
+		} finally {
+			second.destroy();
+		}
+
+		Assert.assertFalse(a.isPinned());
+
+		MemorySharingRegime fourth = new MemorySharingRegime(list);
+		try {
+			Assert.assertTrue(fourth.establish());
+			Assert.assertTrue(fourth.isShared(a));
+		} finally {
+			fourth.destroy();
+		}
+	}
+
+	/**
 	 * A transient buffer a regime does not move keeps the memory the compiled operation refers
 	 * to, so the regime pins it: another regime over an operation that touches it leaves it in
-	 * place until the first is destroyed. The buffers it moved are not pinned.
+	 * place, pinning it as well, until the first is destroyed. The buffers it moved are not
+	 * pinned.
 	 */
 	@Test(timeout = 60000)
 	public void unsharedBufferIsPinnedByItsRegime() {
@@ -252,8 +311,8 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		try {
 			Assert.assertTrue(first.establish());
 			Assert.assertFalse(first.isShared(b));
-			Assert.assertFalse(b.isTransient());
-			Assert.assertTrue(a.isTransient());
+			Assert.assertTrue(b.isPinned());
+			Assert.assertFalse(a.isPinned());
 
 			PackedCollection d = transientCollection();
 			OperationList other = new OperationList("other");
@@ -264,29 +323,38 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 			MemorySharingRegime second = new MemorySharingRegime(other);
 			try {
 				second.establish();
-				Assert.assertEquals(1, second.getTransientCount());
+				Assert.assertEquals(2, second.getTransientCount());
 				Assert.assertNull(b.getDelegate());
+				Assert.assertTrue(second.isPinning(b));
 			} finally {
 				second.destroy();
 			}
+
+			Assert.assertTrue(b.isPinned());
 		} finally {
 			first.destroy();
 		}
 
+		Assert.assertFalse(b.isPinned());
 		Assert.assertTrue(b.isTransient());
 		Assert.assertFalse(b.isDestroyed());
 	}
 
-	/** Pins nest, and removing a pin that was never placed is refused. */
+	/**
+	 * Pins nest, removing a pin that was never placed is refused, and pinned memory cannot be
+	 * relocated; pinning does not change whether memory is declared transient.
+	 */
 	@Test(timeout = 60000)
 	public void pinsNest() {
 		PackedCollection a = transientCollection();
 		a.pin();
 		a.pin();
-		Assert.assertFalse(a.isTransient());
+		Assert.assertTrue(a.isPinned());
+		Assert.assertTrue(a.isTransient());
 		a.unpin();
-		Assert.assertFalse(a.isTransient());
+		Assert.assertTrue(a.isPinned());
 		a.unpin();
+		Assert.assertFalse(a.isPinned());
 		Assert.assertTrue(a.isTransient());
 
 		try {
@@ -300,10 +368,45 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		try {
 			a.relocate(new PackedCollection(SIZE), 0);
 			Assert.fail("pinned memory must not be relocated");
-		} catch (UnsupportedOperationException e) {
+		} catch (IllegalStateException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("Pinned"));
 			Assert.assertNull(a.getDelegate());
+			Assert.assertFalse(a.isDestroyed());
 		} finally {
 			a.unpin();
+		}
+	}
+
+	/**
+	 * Memory that is already a view of other memory cannot be relocated onto a third, which would
+	 * take it from the regime that placed it, but it can be left without memory; memory that is
+	 * not declared transient cannot be relocated at all.
+	 */
+	@Test(timeout = 60000)
+	public void relocationRequiresOwnMemory() {
+		PackedCollection a = transientCollection();
+		PackedCollection first = new PackedCollection(SIZE);
+		PackedCollection second = new PackedCollection(SIZE);
+
+		a.relocate(first, 0);
+		Assert.assertSame(first, a.getDelegate());
+
+		try {
+			a.relocate(second, 0);
+			Assert.fail("a view of other memory must not be relocated");
+		} catch (IllegalStateException e) {
+			Assert.assertSame(first, a.getDelegate());
+		}
+
+		a.relocate(null, 0);
+		Assert.assertNull(a.getDelegate());
+		Assert.assertTrue(a.isDestroyed());
+
+		try {
+			second.relocate(first, 0);
+			Assert.fail("memory that is not transient must not be relocated");
+		} catch (UnsupportedOperationException e) {
+			Assert.assertNull(second.getDelegate());
 		}
 	}
 

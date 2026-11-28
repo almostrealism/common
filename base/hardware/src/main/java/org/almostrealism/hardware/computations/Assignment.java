@@ -496,19 +496,10 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * @return true when every value the memory held before the assignment is replaced
 	 */
 	private boolean overwrites(Process<?, ?> destination) {
-		if (!(destination instanceof Shape) || !(destination instanceof Computable) || !isFixedCount()) {
-			return false;
-		}
-
-		if (!((Computable) destination).isProvider() || ((Shape<?>) destination).getOrdering() != null) {
-			return false;
-		}
-
-		List<MemoryData> regions = MemoryRegionList.providers(destination).getRegions();
-		if (regions.size() != 1) return false;
+		if (!(destination instanceof Shape) || !isFixedCount()) return false;
 
 		long extent = ((Shape<?>) destination).getShape().getTotalSizeLong();
-		return extent == getCountLong() * memLength && extent >= regions.get(0).getMemLength();
+		return extent == getCountLong() * memLength && MemoryRegionList.coversProvider(destination, extent);
 	}
 
 	/**

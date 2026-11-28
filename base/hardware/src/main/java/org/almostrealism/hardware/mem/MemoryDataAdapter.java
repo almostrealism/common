@@ -464,15 +464,23 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Set by the code that allocates this data, with {@link #setTransient(boolean)}, and
-	 * suspended while the data is {@link #pin() pinned}.</p>
+	 * <p>Set by the code that allocates this data, with {@link #setTransient(boolean)}.</p>
 	 */
 	@Override
-	public boolean isTransient() { return transientContents && pins == 0; }
+	public boolean isTransient() { return transientContents; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Pinning and {@link #relocate(MemoryData, int) relocating} are exclusive of one another,
+	 * so a relocation either completes before a pin is placed or is refused.</p>
+	 */
+	@Override
+	public synchronized void pin() { pins++; }
 
 	/** {@inheritDoc} */
 	@Override
-	public synchronized void pin() { pins++; }
+	public synchronized boolean isPinned() { return pins > 0; }
 
 	/**
 	 * {@inheritDoc}
@@ -504,12 +512,17 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * {@inheritDoc}
 	 *
 	 * <p>The memory this data holds is deallocated, as by {@link #destroy()}, before the
-	 * delegate is set.</p>
+	 * delegate is set. The check of the pins and the move are one step with respect to
+	 * {@link #pin()}.</p>
 	 */
 	@Override
-	public void relocate(MemoryData target, int offset) {
+	public synchronized void relocate(MemoryData target, int offset) {
 		if (!isTransient()) {
 			throw new UnsupportedOperationException("Only transient memory can be relocated");
+		} else if (pins > 0) {
+			throw new IllegalStateException("Pinned memory cannot be relocated");
+		} else if (target != null && delegateMem != null) {
+			throw new IllegalStateException("Memory that is already a view of other memory cannot be relocated");
 		}
 
 		releaseMemory();

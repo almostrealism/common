@@ -56,25 +56,24 @@ public class ExecutionStep {
 	private final Supplier<Runnable> operation;
 	/** Every provider region of the operation's process tree. */
 	private final MemoryRegionList touched;
-	/** The regions the operation is known to overwrite in full. */
-	private final MemoryRegionList written;
-	/** The regions whose values the operation may read. */
-	private final MemoryRegionList read;
-	/** Whether every member of the operation exposes the memory it touches. */
-	private final boolean resolvable;
+	/** The regions the operation is known to overwrite in full, once first requested. */
+	private MemoryRegionList written;
+	/** The regions whose values the operation may read, once first requested. */
+	private MemoryRegionList read;
+	/** Whether every member of the operation exposes the memory it touches, once first requested. */
+	private Boolean resolvable;
 
 	/**
 	 * Creates the step that runs the given operation, resolving the memory it touches.
-	 * Nothing is compiled or run.
+	 * Nothing is compiled or run. What the step overwrites and reads, and whether it is
+	 * resolvable, each take another walk of the tree, and are worked out only when first
+	 * requested: an analysis that needs only the touched regions does not pay for them.
 	 *
 	 * @param operation the operation the step runs
 	 */
 	public ExecutionStep(Supplier<Runnable> operation) {
 		this.operation = operation;
 		this.touched = MemoryRegionList.touches(operation);
-		this.written = MemoryRegionList.destinations(operation);
-		this.read = MemoryRegionList.reads(operation);
-		this.resolvable = isVisible(operation);
 	}
 
 	/**
@@ -113,7 +112,10 @@ public class ExecutionStep {
 	 *
 	 * @return the regions the step overwrites
 	 */
-	public MemoryRegionList getWritten() { return written; }
+	public MemoryRegionList getWritten() {
+		if (written == null) written = MemoryRegionList.destinations(operation);
+		return written;
+	}
 
 	/**
 	 * Returns the regions whose values this step may read: every region it
@@ -124,7 +126,10 @@ public class ExecutionStep {
 	 *
 	 * @return the regions the step may read
 	 */
-	public MemoryRegionList getRead() { return read; }
+	public MemoryRegionList getRead() {
+		if (read == null) read = MemoryRegionList.reads(operation);
+		return read;
+	}
 
 	/**
 	 * Returns whether this step overwrites all of the given memory, which has no delegate, before
@@ -183,7 +188,10 @@ public class ExecutionStep {
 	 *
 	 * @return true when every member of the step exposes the memory it touches
 	 */
-	public boolean isResolvable() { return resolvable; }
+	public boolean isResolvable() {
+		if (resolvable == null) resolvable = isVisible(operation);
+		return resolvable;
+	}
 
 	/**
 	 * Returns a description of the operation this step runs, for logging.

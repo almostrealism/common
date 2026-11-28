@@ -23,10 +23,12 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -83,7 +85,10 @@ import java.util.function.Supplier;
  * compiled operation refers to, so the regime {@link MemoryData#pin() pins} it until the regime
  * is destroyed, and no other regime moves it in the meantime. An operation that is compiled
  * without sharing, such as a pass that computes gradients from the activations another pass
- * left, protects the buffers it touches the same way with {@link #retain()}.</p>
+ * left, protects the buffers it touches the same way with {@link #retain()}. A pinned buffer is
+ * still transient, so every regime whose operation touches it finds it: one that finds it
+ * {@link MemoryData#isPinned() pinned} by another leaves it in place and pins it as well, and the
+ * buffer stays in place until the last operation that refers to it is released.</p>
  *
  * @author Michael Murray
  */
@@ -101,7 +106,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	private final List<Bytes> blocks;
 
 	/** The transient buffers this regime {@link MemoryData#pin() pinned}, to be unpinned when it is destroyed. */
-	private final List<MemoryData> pinned;
+	private final Set<MemoryData> pinned;
 
 	/** The number of tenants that share a block with another tenant. */
 	private int sharedCount;
@@ -120,7 +125,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		this.tenants = new ArrayList<>();
 		this.tenantsByBuffer = new IdentityHashMap<>();
 		this.blocks = new ArrayList<>();
-		this.pinned = new ArrayList<>();
+		this.pinned = Collections.newSetFromMap(new IdentityHashMap<>());
 	}
 
 	/**
@@ -159,6 +164,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 					tenantsByBuffer.put(buffer, t);
 					t.start = i;
 					t.crossPass = !step.isOverwrittenBeforeRead(buffer);
+					t.held = buffer.isPinned();
 				}
 
 				t.end = i;
@@ -167,7 +173,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 		List<Tenant> candidates = new ArrayList<>();
 		for (Tenant t : tenants) {
-			if (!t.crossPass) candidates.add(t);
+			if (!t.crossPass && !t.held) candidates.add(t);
 		}
 
 		candidates.sort(Comparator.comparingInt(t -> t.start));
@@ -187,6 +193,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			blocks.add(shared);
 
 			for (Tenant t : b.tenants) {
+				// TODO(review): a pin placed by a concurrent regime after analysis makes relocate throw mid-block, leaving earlier tenants moved
 				t.buffer.relocate(shared, 0);
 				t.block = shared;
 				sharedCount++;
@@ -194,12 +201,14 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		}
 
 		for (Tenant t : tenants) {
-			if (t.crossPass) pin(t.buffer);
+			if (t.crossPass || t.held) pin(t.buffer);
 		}
 
 		long crossPass = tenants.stream().filter(t -> t.crossPass).count();
+		long held = tenants.stream().filter(t -> t.held).count();
 		log("steps=" + steps.size() + " transientBuffers=" + tenants.size() +
 				" sharedBuffers=" + sharedCount + " crossPassBuffers=" + crossPass +
+				" heldBuffers=" + held +
 				" transientBytes=" + getTransientBytes() + " occupiedBytes=" + getOccupiedBytes());
 		return sharedCount > 0;
 	}
@@ -222,6 +231,16 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		for (ExecutionStep step : steps) {
 			step.getTouched().getTransientBuffers().forEach(this::pin);
 		}
+	}
+
+	/**
+	 * Returns whether this regime holds a {@link MemoryData#pin() pin} on the given buffer.
+	 *
+	 * @param buffer a transient buffer
+	 * @return true when this regime pinned the buffer and has not yet been destroyed
+	 */
+	public boolean isPinning(MemoryData buffer) {
+		return pinned.contains(buffer);
 	}
 
 	/**
@@ -334,14 +353,25 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 	/**
 	 * {@link MemoryData#pin() Pins} the given transient buffer, once, until this regime is
-	 * destroyed.
+	 * destroyed. The pin is placed before the buffer's memory is checked again, so that a
+	 * relocation by another regime either happened before the pin, and is detected, or cannot
+	 * happen while it is held.
 	 *
 	 * @param buffer a transient buffer the steps touch
+	 * @throws IllegalStateException if the buffer no longer holds memory of its own
 	 */
 	private void pin(MemoryData buffer) {
-		if (!buffer.isTransient()) return;
+		if (!buffer.isTransient() || isPinning(buffer)) return;
 
 		buffer.pin();
+
+		try {
+			requireOwnMemory(buffer);
+		} catch (IllegalStateException e) {
+			buffer.unpin();
+			throw e;
+		}
+
 		pinned.add(buffer);
 	}
 
@@ -420,6 +450,8 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		private int end;
 		/** Whether the value of the buffer may cross from one pass to the next. */
 		private boolean crossPass;
+		/** Whether another live operation had pinned the buffer when it was analysed, so it stays in place. */
+		private boolean held;
 
 		/**
 		 * Creates a tenant with no interval yet.

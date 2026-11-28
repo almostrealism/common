@@ -19,9 +19,11 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
+import org.almostrealism.graph.CollectionReceptor;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.ExecutionStep;
+import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -190,6 +192,52 @@ public class ExecutionStepTest extends TestSuiteBase {
 		assertContains(steps.get(0).getWritten().getRegions(), a);
 		assertContains(steps.get(0).getRead().getRegions(), a);
 		Assert.assertFalse(steps.get(0).isOverwrittenBeforeRead(a));
+	}
+
+	/**
+	 * A copy reports its target as overwritten only when the target is a provider, or a reshape
+	 * of one with no ordering, and the copy covers all of its memory. A computed target exposes
+	 * the provider beneath it but evaluates to other memory, a repeated view writes some elements
+	 * twice and others never, and a shorter copy leaves the tail untouched, so none of them is
+	 * reported.
+	 */
+	@Test(timeout = 60000)
+	public void copyOverwritesOnlyAWholeProvider() {
+		PackedCollection src = new PackedCollection(8);
+		PackedCollection dst = new PackedCollection(8);
+
+		Assert.assertEquals(1, new MemoryDataCopy("direct", p(src), p(dst), 8).getDestinations().size());
+		Assert.assertEquals(1, new MemoryDataCopy("reshaped", p(src),
+				reshape(shape(2, 4), p(dst)), 8).getDestinations().size());
+		Assert.assertTrue(new MemoryDataCopy("computed", p(src),
+				cp(dst).add(1.0), 8).getDestinations().isEmpty());
+		Assert.assertTrue(new MemoryDataCopy("repeated", p(src),
+				repeat(2, subset(shape(4), p(dst), 0)), 8).getDestinations().isEmpty());
+		Assert.assertTrue(new MemoryDataCopy("short", p(src), p(dst), 4).getDestinations().isEmpty());
+
+		ExecutionStep computed = new ExecutionStep(new MemoryDataCopy("computed", p(src), cp(dst).add(1.0), 8));
+		Assert.assertTrue(computed.getWritten().getRegions().isEmpty());
+		Assert.assertFalse(computed.isOverwrittenBeforeRead(dst));
+	}
+
+	/**
+	 * The copy a {@link CollectionReceptor} performs on the host exposes the collection it writes
+	 * as well as the one it reads, and does not declare the destination overwritten, since it may
+	 * write a single row of it. With a callback, which may touch any memory, it exposes nothing.
+	 */
+	@Test(timeout = 60000)
+	public void receptorCopyExposesItsDestination() {
+		PackedCollection in = new PackedCollection(8);
+		PackedCollection dest = new PackedCollection(8);
+
+		ExecutionStep step = new ExecutionStep(new CollectionReceptor(dest).push(p(in)));
+		Assert.assertTrue(step.isResolvable());
+		assertContains(step.getTouched().getRegions(), in, dest);
+		Assert.assertTrue(step.getWritten().getRegions().isEmpty());
+		Assert.assertFalse(step.isOverwrittenBeforeRead(dest));
+
+		ExecutionStep withCallback = new ExecutionStep(new CollectionReceptor(dest, null, () -> { }).push(p(in)));
+		Assert.assertFalse(withCallback.isResolvable());
 	}
 
 	/**

@@ -811,11 +811,22 @@ re-measured.
 - **An in-place operation still reads its destination.** `MemoryRegionList.reads` skips one child
   per declared destination rather than every child identical to one, so an assignment of a process
   to itself counts the process as read.
-- **Memory a live compiled operation refers to is pinned.** `MemoryData.pin()`/`unpin()` suspend
-  transience (pins nest). A regime pins every transient buffer it leaves in place, and
+- **Memory a live compiled operation refers to is pinned.** `MemoryData.pin()`/`unpin()` place and
+  remove pins (pins nest), and `relocate` refuses pinned memory; the check and the move are one
+  synchronized step with respect to `pin()`. Pinning does not change `isTransient()`, so every
+  regime whose operation touches a pinned buffer still finds it: it leaves the buffer in place and
+  pins it as well (`heldBuffers=` in the log), so the buffer stays put until the last live owner
+  is destroyed rather than only the first. A regime places a pin before checking the buffer
+  still holds its own memory. A regime pins every transient buffer it leaves in place, and
   `MemorySharingRegime.retain()` pins every transient buffer an operation compiled without sharing
   touches; `CompiledModel` calls it for compiles with backpropagation or with sharing off. A later
   sharing compile of the same model therefore moves nothing a live compiled model depends on, and
   destroying the regime removes its pins. Covered by
   `LayerBufferReuseTest#liveUnsharedCompileKeepsItsOutputs`, `#backpropCompilePinsItsOutputs` and the pin tests of
-  `MemorySharingRegimeTest`.
+  `MemorySharingRegimeTest` (including `#pinIsHandedOffBetweenLiveOwners`).
+- **A copy overwrites only a whole provider.** `MemoryRegionList.coversProvider` is the one
+  definition used by `Assignment` and `MemoryDataCopy`: a computed target such as `cp(dst).add(1)`
+  or a repeated view is not a destination. The host copy of `CollectionReceptor` exposes its
+  destination as an input, so the regime sees the memory it writes and treats it as crossing
+  passes. `ExecutionStep` works out what it writes and reads only when asked, so `retain()` walks
+  only the touched regions.

@@ -287,9 +287,12 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	 * {@inheritDoc}
 	 *
 	 * <p>A copy created from producers writes its target producer, which is reported when the
-	 * copy starts at the beginning of the one provider beneath it and covers all of that
-	 * provider's memory. A copy created from raw suppliers or fixed {@link MemoryData} exposes
-	 * no target, and reports none.</p>
+	 * copy starts at the beginning of the target and the target is a provider, or a reshape of
+	 * one with no ordering, all of whose memory the copy covers
+	 * ({@link MemoryRegionList#coversProvider(Process, long)}). A computed target, or a view
+	 * whose elements are chosen by an index, is not reported, since the copy does not replace
+	 * the memory beneath it. A copy created from raw suppliers or fixed {@link MemoryData}
+	 * exposes no target, and reports none.</p>
 	 */
 	@Override
 	public Collection<Process<?, ?>> getDestinations() {
@@ -298,12 +301,7 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		}
 
 		Process<?, ?> target = (Process<?, ?>) targetProducer;
-		List<MemoryData> regions = MemoryRegionList.providers(target).getRegions();
-		if (regions.size() != 1 || regions.get(0).getMemLength() > length) {
-			return Collections.emptyList();
-		}
-
-		return List.of(target);
+		return MemoryRegionList.coversProvider(target, length) ? List.of(target) : Collections.emptyList();
 	}
 
 	/**

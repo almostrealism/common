@@ -467,7 +467,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			}
 
 			if (!share) {
-				// TODO(review): retain() reads only touched regions, but the regime walks reads/destinations per step too
 				OperationList passes = new OperationList("CompiledModel Passes");
 				passes.add(p);
 				if (q != null) passes.add(q);

@@ -413,18 +413,20 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	}
 
 	/**
-	 * Creates a process around a supplier whose work reads only the given inputs, exposing
+	 * Creates a process around a supplier whose work touches only the given inputs, exposing
 	 * those inputs as its children. This is for work done on the host, such as a copy into a
 	 * caller's collection or a diagnostic that inspects a value: the work stays opaque, but an
-	 * analysis of the memory an operation touches can see what it reads, which it cannot
-	 * through {@link #of(Supplier)}.
+	 * analysis of the memory an operation touches can see what it reads and writes, which it
+	 * cannot through {@link #of(Supplier)}.
 	 *
-	 * <p>The supplier's work must not touch memory other than that of the inputs. Inputs that
-	 * are not themselves processes are wrapped by {@link #of(Supplier)}.</p>
+	 * <p>The supplier's work must not touch memory other than that of the inputs, so memory it
+	 * writes, such as the destination of a copy, is one of the inputs too. The process declares
+	 * no {@link #getDestinations() destinations}, so an analysis treats every input as read.
+	 * Inputs that are not themselves processes are wrapped by {@link #of(Supplier)}.</p>
 	 *
 	 * @param <T>      the result type
 	 * @param supplier the supplier to wrap
-	 * @param inputs   every producer the supplier's work reads
+	 * @param inputs   every producer whose memory the supplier's work reads or writes
 	 * @return a process that delegates to the supplier and has the inputs as its children
 	 */
 	static <T> Process<Process<?, ?>, T> of(Supplier<T> supplier, Supplier<?>... inputs) {
