@@ -419,7 +419,7 @@ subclasses.
 | `ByteLevelBPETokenizer` | `abstract class implements Tokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | the byte-level BPE pipeline: `encode(String, boolean) : int[]` (with a special-token flag), `decode(int[]) : String`, and the `encodeAsLong`/`decodeAsLong` contract methods that adapt them |
 | `SentencePieceBPETokenizer` | `extends ByteLevelBPETokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | overrides only how text becomes symbols and back; inherits the `Tokenizer` relationship |
 | `Qwen3Tokenizer` | `extends ByteLevelBPETokenizer implements ConsoleFeatures` | `engine/ml` (`org.almostrealism.ml.qwen3`) | adds a three-argument `encode(String, boolean, boolean)` and Qwen3 vocabulary loading; inherits the `Tokenizer` relationship |
-| `TiktokenBPETokenizer` | `abstract class extends ByteLevelBPETokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | reads a tiktoken rank file (base64 token + rank, no separate merge list) and overrides only `getMergePriority(String, String)`; inherits the `Tokenizer` relationship |
+| `TiktokenBPETokenizer` | `abstract class extends ByteLevelBPETokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | reads a tiktoken rank file (base64 token + rank, no separate merge list) and overrides `toSymbols(String)` (a piece that is already a vocabulary token starts as that one symbol) and `getMergePriority(String, String)` (the rank of the concatenated pair); inherits the `Tokenizer` relationship |
 | `Clap2Tokenizer` | `extends TiktokenBPETokenizer` | `engine/ml` (`org.almostrealism.ml.clap`) | the GPT-2 `r50k_base` caption tokenizer of a CLAP2 text tower, supplying the tower's control tokens; inherits the `Tokenizer` relationship |
 | `ByteTokenizer` | `class implements Tokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | a raw UTF-8 byte tokenizer, not BPE-based, so it implements `Tokenizer` directly |
 | `SentencePieceTokenizer` | `class implements Tokenizer` | `extern/ml-djl` (`org.almostrealism.ml`) | a thin adapter over the DJL SentencePiece runtime |
@@ -566,30 +566,37 @@ configuration instead.
 
 ## 10. Neural encoders
 
-Turning an input — a token sequence or a waveform — into a dense embedding by running a compiled
-transformer stack. Several types do exactly this, each `implements AttentionFeatures` (the audio one
-also `TemporalFeatures`) and exposes an `encode`/`forward` that returns the embedding plus a
-`block()` that builds the pipeline, but **no interface names the concept**, so none can be used
-through a shared "encoder" type.
+Turning an input — a token sequence or a waveform — into a dense representation. Several types play
+this encoder role, but with **non-uniform contracts**, and **no interface names the concept**, so
+none can be used through a shared "encoder" type:
+
+- The three transformer encoders each `implements AttentionFeatures` (the audio one also
+  `TemporalFeatures`) and expose a host-level entry point plus a `block` builder. Their outputs
+  differ in kind: `T5GemmaEncoder.forward` returns per-position hidden states, while the two CLAP2
+  towers return a single pooled embedding.
+- `OobleckEncoder` is a convolutional encoder, not a transformer: it *is* a `Block` (through
+  `OobleckCodec extends SequentialBlock`), produces a latent sequence rather than an embedding, and
+  has neither `AttentionFeatures` nor an `encode`/`forward` method.
 
 | Type | Declared as | Module (package) | The encode member |
 |---|---|---|---|
-| `T5GemmaEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.t5gemma`) | `forward(long[]) : PackedCollection` (token ids → `[batch, maxLength, hiddenSize]`) |
-| `Clap2TextEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection) : PackedCollection` (token ids → caption embedding) |
-| `Clap2AudioEncoder` | `implements AttentionFeatures, TemporalFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection) : PackedCollection` (waveform → audio embedding) |
-| `OobleckEncoder` | `extends OobleckCodec` | `engine/ml` (`org.almostrealism.ml.audio`) | the encoder half of the Stable Audio Open pretransform |
+| `T5GemmaEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.t5gemma`) | `forward(long[]) : PackedCollection` (token ids → per-position hidden states `[batch, maxLength, hiddenSize]`); `block()` |
+| `Clap2TextEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection)` and `encode(int[])`, each `: PackedCollection` (token ids → pooled caption embedding `[1, embedDim]`); `block()` |
+| `Clap2AudioEncoder` | `implements AttentionFeatures, TemporalFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection) : PackedCollection` (waveform → pooled audio embedding `[1, embedDim]`) and `encodeClip(PackedCollection)` (windowed, unit-length); `block(int timePatches)` |
+| `OobleckEncoder` | `extends OobleckCodec` (itself `extends SequentialBlock`) | `engine/ml` (`org.almostrealism.ml.audio`) | none — the instance *is* the `Block`; the convolutional encoder half of the Stable Audio Open pretransform, producing a latent sequence |
 
 ### Gaps
 
 - **There is no `Encoder` interface naming "turns an input into an embedding".** The types above
-  repeat the concept — an `encode`/`forward` to an embedding and a `block()` that assembles it —
-  without a common supertype, so a consumer that wants "any text encoder" or "any encoder" must name
-  a concrete class. This is a *missing generalization*: closing it means introducing a new interface,
-  which the concept-alignment round does not do, and the member shapes are not yet uniform (the input
-  is `long[]` for one, `PackedCollection` for the others; some produce a batched tensor, others a
-  single embedding), so the interface's exact contract is itself a design decision. Filed for a person
-  to design rather than forced here. Distinct from family 8 (`AutoEncoder`), which pairs `encode`
-  with `decode` over producers — these types encode only.
+  share the role without a common supertype, so a consumer that wants "any text encoder" or "any
+  encoder" must name a concrete class. This is a *missing generalization*: closing it means
+  introducing a new interface, which the concept-alignment round does not do. The member shapes are
+  not uniform — the entry point is `forward(long[])` for one, `encode(PackedCollection)` for the CLAP2
+  towers and absent for `OobleckEncoder`; the builder is `block()`, `block(int)` or the instance
+  itself; the output is per-position hidden states, a pooled embedding or a convolutional latent — so
+  which of these types an interface should cover, and its exact contract, is itself a design
+  decision. Filed for a person to design rather than forced here. Distinct from family 8
+  (`AutoEncoder`), which pairs `encode` with `decode` over producers — these types encode only.
 
 ---
 
