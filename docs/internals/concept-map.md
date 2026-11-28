@@ -419,6 +419,8 @@ subclasses.
 | `ByteLevelBPETokenizer` | `abstract class implements Tokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | the byte-level BPE pipeline: `encode(String, boolean) : int[]` (with a special-token flag), `decode(int[]) : String`, and the `encodeAsLong`/`decodeAsLong` contract methods that adapt them |
 | `SentencePieceBPETokenizer` | `extends ByteLevelBPETokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | overrides only how text becomes symbols and back; inherits the `Tokenizer` relationship |
 | `Qwen3Tokenizer` | `extends ByteLevelBPETokenizer implements ConsoleFeatures` | `engine/ml` (`org.almostrealism.ml.qwen3`) | adds a three-argument `encode(String, boolean, boolean)` and Qwen3 vocabulary loading; inherits the `Tokenizer` relationship |
+| `TiktokenBPETokenizer` | `abstract class extends ByteLevelBPETokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | reads a tiktoken rank file (base64 token + rank, no separate merge list) and overrides only `getMergePriority(String, String)`; inherits the `Tokenizer` relationship |
+| `Clap2Tokenizer` | `extends TiktokenBPETokenizer` | `engine/ml` (`org.almostrealism.ml.clap`) | the GPT-2 `r50k_base` caption tokenizer of a CLAP2 text tower, supplying the tower's control tokens; inherits the `Tokenizer` relationship |
 | `ByteTokenizer` | `class implements Tokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | a raw UTF-8 byte tokenizer, not BPE-based, so it implements `Tokenizer` directly |
 | `SentencePieceTokenizer` | `class implements Tokenizer` | `extern/ml-djl` (`org.almostrealism.ml`) | a thin adapter over the DJL SentencePiece runtime |
 
@@ -442,6 +444,10 @@ Notes on the declarations:
   tokenizer overrides, so leaving them unimplemented honours the contract rather than violating it.
   The richer `encode(String, boolean)` entry point stays, because it carries a special-token flag the
   `Tokenizer` contract does not express; it is not a redundant synonym of `encodeAsLong`.
+- The tiktoken branch (`TiktokenBPETokenizer` → `Clap2Tokenizer`) is recorded to show the alignment
+  holding for new work: because the base class *is a* `Tokenizer`, every tiktoken subclass is one by
+  inheritance, with no restatement of the relationship. A `Clap2Tokenizer` is therefore usable
+  wherever a `Tokenizer` is expected without any further declaration.
 
 ### Gaps
 
@@ -512,6 +518,78 @@ Notes on the declarations:
   Filed for a person to design rather than forced here; the same shape as the `Volume` (family 1),
   `DistanceEstimator` (family 2) and `EnvelopeProcessor` (family 6) host-or-structure-vs-producer
   gaps.
+
+---
+
+## 9. Transformer configurations
+
+The architectural parameters of a transformer model — widths, depths, head counts, vocabulary and
+sequence length. One class names the concept, `TransformerConfig`, and the autoregressive language
+models extend it; several newer single-stack transformers carry an equivalent but unrelated
+configuration instead.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `TransformerConfig` | `class` (no supertype) | `engine/ml` (`org.almostrealism.ml`) | public `final` fields `dim`, `hiddenDim`, `layerCount`, `headCount`, `kvHeadCount`, `vocabSize`, `seqLen`, `sharedWeights`, `headSize` (= `dim / headCount`); a checkpoint-header constructor; `toPdslSettings()` |
+| `Qwen3Config` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml.qwen3`) | adds Qwen3-specific fields; inherits the base fields |
+| `Llama2Config` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml.llama2`) | adds Llama2-specific fields; inherits the base fields |
+| `CausalLanguageModelConfig` | `extends TransformerConfig implements RotationFeatures` | `engine/ml` (`org.almostrealism.ml`) | the shared causal-LM configuration |
+| `T5GemmaConfig` | `final class` | `engine/ml` (`org.almostrealism.ml.t5gemma`) | private fields read through getters — `getHiddenSize`, `getLayers`, `getHeads`, `getHeadDim`, `getIntermediateSize`, `getVocabularySize`, `getMaxLength`, plus `getNormEpsilon`/`getAttentionSoftcap`/`getRopeTheta` |
+| `DiffusionTransformerConfig` | `final class` | `engine/ml` (`org.almostrealism.ml.audio`) | private fields read through getters; many are DiT-specific (patch size, conditioning token/global dims, memory tokens) with no counterpart in `TransformerConfig` |
+| `Clap2Config` | `final class` | `engine/ml` (`org.almostrealism.ml.clap`) | the widths/depths/head counts of **two** towers (audio and text) plus a fixed audio front end and a shared embedding width |
+
+### Gaps
+
+- **`T5GemmaConfig` is a single-stack transformer configuration, yet it does not extend
+  `TransformerConfig`.** Its members map one-to-one onto the base (`hiddenSize` → `dim`, `layers` →
+  `layerCount`, `heads` → `headCount` and `kvHeadCount`, `headDim` → `headSize`, `intermediateSize`
+  → `hiddenDim`, `vocabularySize` → `vocabSize`, `maxLength` → `seqLen`), and both types live in
+  `engine/ml`, so the link would need **no new dependency**. The blocker is **convention plus
+  contract, not module**: `TransformerConfig` exposes its parameters as public `final` fields read as
+  `config.dim`, whereas `T5GemmaConfig` (like `DiffusionTransformerConfig`) exposes private fields
+  through getters read as `config.getHiddenSize()`. Reconciling the two means either leaving both a
+  field and a getter for every parameter (a dual-member the alignment rule forbids) or changing every
+  reader — in production and in locked tests — from the getter to the field, which reshapes how an
+  **established** contract is consumed. Two inherited members also do not fit a text *encoder*:
+  `sharedWeights` describes a classifier the encoder does not have, and `toPdslSettings()` emits
+  language-model keys. Aligning the config families is therefore a deliberate API decision (unify on
+  fields or on getters; decide what an encoder config inherits) filed for a person, not a
+  behavior-preserving rename — the same host-or-convention-vs-contract shape as families 1, 2, 6 and
+  8.
+- **`DiffusionTransformerConfig` and `Clap2Config` are *not* `TransformerConfig`s.** `Clap2Config`
+  configures two towers at once, so there is no single `dim`/`headCount` the base fields could carry;
+  a `DiffusionTransformerConfig` is a diffusion-transformer architecture whose conditioning and patch
+  parameters have no counterpart in the base. Recorded so a later round does not read either as an
+  orphan of this family.
+
+---
+
+## 10. Neural encoders
+
+Turning an input — a token sequence or a waveform — into a dense embedding by running a compiled
+transformer stack. Several types do exactly this, each `implements AttentionFeatures` (the audio one
+also `TemporalFeatures`) and exposes an `encode`/`forward` that returns the embedding plus a
+`block()` that builds the pipeline, but **no interface names the concept**, so none can be used
+through a shared "encoder" type.
+
+| Type | Declared as | Module (package) | The encode member |
+|---|---|---|---|
+| `T5GemmaEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.t5gemma`) | `forward(long[]) : PackedCollection` (token ids → `[batch, maxLength, hiddenSize]`) |
+| `Clap2TextEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection) : PackedCollection` (token ids → caption embedding) |
+| `Clap2AudioEncoder` | `implements AttentionFeatures, TemporalFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection) : PackedCollection` (waveform → audio embedding) |
+| `OobleckEncoder` | `extends OobleckCodec` | `engine/ml` (`org.almostrealism.ml.audio`) | the encoder half of the Stable Audio Open pretransform |
+
+### Gaps
+
+- **There is no `Encoder` interface naming "turns an input into an embedding".** The types above
+  repeat the concept — an `encode`/`forward` to an embedding and a `block()` that assembles it —
+  without a common supertype, so a consumer that wants "any text encoder" or "any encoder" must name
+  a concrete class. This is a *missing generalization*: closing it means introducing a new interface,
+  which the concept-alignment round does not do, and the member shapes are not yet uniform (the input
+  is `long[]` for one, `PackedCollection` for the others; some produce a batched tensor, others a
+  single embedding), so the interface's exact contract is itself a design decision. Filed for a person
+  to design rather than forced here. Distinct from family 8 (`AutoEncoder`), which pairs `encode`
+  with `decode` over producers — these types encode only.
 
 ---
 
