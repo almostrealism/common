@@ -144,9 +144,9 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 			assertEquals(mn9Final.get("grn").getAsDouble() - mn9Final.get("control").getAsDouble(),
 					margin, RECORD_TOLERANCE);
 
-			JsonObject inflated = reference.deepCopy();
-			inflated.getAsJsonObject("cut").addProperty("margin", margin * 0.01);
-			assertMarginRejected(inflated, mn9);
+			JsonObject understated = reference.deepCopy();
+			understated.getAsJsonObject("cut").addProperty("margin", margin * 0.01);
+			assertMarginRejected(understated, mn9);
 
 			JsonObject summary = reference.deepCopy();
 			summary.getAsJsonObject("mn9_final").addProperty("grn", mn9Final.get("grn").getAsDouble() + 1.0);
