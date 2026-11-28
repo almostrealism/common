@@ -298,8 +298,8 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	/**
 	 * A buffer that another live operation pins after the analysis but before it is moved refuses
 	 * the move. The regime leaves it in place with its own memory and pins it as well. The other
-	 * tenant of its block is moved as usual, and no buffer counts as sharing memory, because none
-	 * shares a block with another.
+	 * tenant of its block is moved as usual and, though it occupies the block alone, it is
+	 * counted and reported as shared, consistently with its memory belonging to the regime.
 	 */
 	@Test(timeout = 60000)
 	public void bufferPinnedBeforeItIsMovedIsHeld() {
@@ -318,15 +318,17 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 
 		MemorySharingRegime regime = new MemorySharingRegime(list);
 		try {
-			Assert.assertFalse(regime.establish());
+			Assert.assertTrue(regime.establish());
 			Assert.assertEquals(3, regime.getTransientCount());
-			Assert.assertEquals(0, regime.getSharedCount());
+			Assert.assertEquals(1, regime.getSharedCount());
 			Assert.assertNull(a.getDelegate());
 			Assert.assertFalse(a.isDestroyed());
 			Assert.assertTrue(regime.isPinning(a));
 			Assert.assertFalse(regime.isShared(a));
 			Assert.assertNotNull(c.getDelegate());
+			Assert.assertTrue(regime.isShared(c));
 			Assert.assertFalse(c.isPinned());
+			Assert.assertEquals(regime.getTransientBytes(), regime.getOccupiedBytes());
 			regime.verify();
 
 			double[] values = x.toArray();

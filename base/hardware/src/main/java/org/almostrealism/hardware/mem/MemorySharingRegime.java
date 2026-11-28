@@ -108,7 +108,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	/** The transient buffers this regime {@link MemoryData#pin() pinned}, to be unpinned when it is destroyed. */
 	private final Set<MemoryData> pinned;
 
-	/** The number of tenants that share a block with another tenant. */
+	/** The number of tenants moved onto a block this regime owns. */
 	private int sharedCount;
 
 	/** Why {@link #establish()} shared nothing, or {@code null}. */
@@ -134,7 +134,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 * {@code transientBytes=} (the memory the buffers would occupy with one each) and
 	 * {@code occupiedBytes=} (the memory they occupy afterwards).
 	 *
-	 * @return true if any buffer now shares memory with another
+	 * @return true if any buffer was moved onto shared memory ({@link #getSharedCount()})
 	 * @throws IllegalStateException if a transient buffer the operation touches already shares
 	 *                               memory under another regime, or has no memory because one
 	 *                               was released
@@ -189,16 +189,13 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 				continue;
 			}
 
+			// TODO(review): a block whose tenants are all held moves nobody, yet stays allocated and counted
 			Bytes shared = new Bytes(b.length);
 			blocks.add(shared);
 
-			int moved = 0;
 			for (Tenant t : b.tenants) {
-				if (t.relocate(shared)) moved++;
+				if (t.relocate(shared)) sharedCount++;
 			}
-
-			// TODO(review): a lone moved tenant is uncounted yet isShared() and refused by other regimes
-			if (moved > 1) sharedCount += moved;
 		}
 
 		for (Tenant t : tenants) {
@@ -275,9 +272,13 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	public int getTransientCount() { return tenants.size(); }
 
 	/**
-	 * Returns the number of buffers moved onto memory they share with another buffer.
+	 * Returns the number of buffers moved onto shared memory this regime owns, which are the
+	 * buffers {@link #isShared(MemoryData)} reports. A block is assigned to two or more buffers,
+	 * but one of them may be held in place when another live operation pins it
+	 * just before it is moved, so a buffer can occupy a block alone; it still belongs to this
+	 * regime, and is counted, because its own memory was released when it was moved.
 	 *
-	 * @return the number of sharing buffers
+	 * @return the number of buffers on shared memory
 	 */
 	public int getSharedCount() { return sharedCount; }
 
@@ -479,7 +480,8 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		 * {@link MemoryData#pin() pinned} the buffer since it was analysed, in which case the
 		 * buffer refuses the move and still holds its own memory; it is then {@link #held} like a
 		 * buffer found pinned during the analysis, and the tenants it would have shared the block
-		 * with are unaffected, since their intervals do not overlap one another.
+		 * with are unaffected, since their intervals do not overlap one another. A tenant that is
+		 * moved stays on the block even if every other tenant of it is held.
 		 *
 		 * @param shared the block to move the buffer onto
 		 * @return true if the buffer was moved, false if it is held in place
