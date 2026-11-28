@@ -107,19 +107,18 @@ public class AudioMeterTest extends TestSuiteBase {
 	public void forwardingReceivesPushedSample() {
 		AudioMeter meter = new AudioMeter();
 		AtomicInteger forwarded = new AtomicInteger();
-		Receptor<PackedCollection> downstream = protein -> {
-			forwarded.incrementAndGet();
-			return () -> () -> { };
-		};
+		Receptor<PackedCollection> downstream = protein -> () -> () -> forwarded.incrementAndGet();
 
 		meter.setForwarding(downstream);
 		Assert.assertSame(downstream, meter.getForwarding());
-		meter.push(sample(0.1));
-		Assert.assertEquals("the sample is forwarded downstream", 1, forwarded.get());
+		Runnable push = meter.push(sample(0.1)).get();
+		Assert.assertEquals("forwarding happens on execution, not construction", 0, forwarded.get());
+		push.run();
+		Assert.assertEquals("the sample is forwarded downstream when the push runs", 1, forwarded.get());
 
 		meter.setForwarding(null);
 		Assert.assertNull(meter.getForwarding());
-		meter.push(sample(0.1));
+		meter.push(sample(0.1)).get().run();
 		Assert.assertEquals("clearing forwarding stops downstream delivery", 1, forwarded.get());
 	}
 
