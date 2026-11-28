@@ -93,7 +93,7 @@ PREFLIGHT_TIMEOUT_SECONDS = 2400
 
 @dataclass
 class MissingArtifact:
-    """A direct ``org.almostrealism`` dependency that is absent from ``~/.m2``.
+    """A direct internal-group dependency that is absent from ``~/.m2``.
 
     Fields:
         artifact_id: The Maven ``artifactId`` (e.g. ``ar-utils``).
@@ -205,7 +205,6 @@ def _dependency_elements(root) -> list:
     return deps
 
 
-# TODO(review): name still carries the "ar" brand but now filters by any group_id; consider renaming (e.g. read_internal_dependencies) in a cleanup round.
 def read_ar_dependencies(pom_path: Path,
                          fallback_version: Optional[str] = None,
                          group_id: str = AR_GROUP_ID) -> list:
@@ -309,7 +308,7 @@ def find_missing_upstream_artifacts(
 
     Returns:
         A possibly-empty list of :class:`MissingArtifact`. An empty
-        list means every direct AR dependency is already installed,
+        list means every direct internal-group dependency is already installed,
         so a preflight ``mvn install`` is not needed.
 
         Returns an empty list when the module's pom cannot be read at
@@ -468,8 +467,8 @@ def seed_upstream_artifacts(
 
     The check-then-install sequence is:
 
-    1. Parse the module's ``pom.xml`` for direct ``org.almostrealism``
-       dependencies.
+    1. Parse the module's ``pom.xml`` for direct dependencies whose
+       ``groupId`` matches ``group_id``.
     2. For each, look for the corresponding ``.jar`` in ``repository``.
     3. If none are missing, return a ``"skipped"`` result without
        launching any subprocess.

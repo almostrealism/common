@@ -661,6 +661,29 @@ class InternalGroupIdGeneralizationTests(unittest.TestCase):
                 "com.example.widgets",
                 preflight.resolve_internal_group_id(project_root))
 
+    def test_resolve_inherits_reactor_group_id_from_parent(self):
+        with TemporaryDirectory() as tmp:
+            project_root = Path(tmp)
+            # A reactor root that omits its own <groupId> and inherits the
+            # consumer group from <parent>, the path resolve_internal_group_id
+            # promises via _parse_module_coords.
+            (project_root / "pom.xml").write_text(
+                '<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
+                '    <modelVersion>4.0.0</modelVersion>\n'
+                '    <parent>\n'
+                '        <groupId>com.example.widgets</groupId>\n'
+                '        <artifactId>widgets-parent</artifactId>\n'
+                '        <version>1.0</version>\n'
+                '    </parent>\n'
+                '    <artifactId>widgets</artifactId>\n'
+                '    <packaging>pom</packaging>\n'
+                '</project>\n'
+            )
+            self.assertEqual(
+                "com.example.widgets",
+                preflight.resolve_internal_group_id(project_root))
+
     def test_resolve_defaults_when_root_pom_absent(self):
         with TemporaryDirectory() as tmp:
             # No reactor pom at all: fall back to this project's group id.
