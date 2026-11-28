@@ -251,9 +251,18 @@ native macOS agent") covers the runner and the registration.
 
 A FlowTree network consists of **Servers** and **Nodes**:
 
-- A **Server** listens for peer connections and manages a **NodeGroup** — a collection of Nodes that process jobs locally.
+- A **Server** listens for peer connections and manages a **NodeGroup** — a collection of Nodes that take jobs from the network and run them.
 - Each **Node** maintains peer connections to Nodes on other Servers, forming a mesh network. Nodes relay jobs to peers based on activity ratings and queue depth, naturally load-balancing work across the network.
 - Jobs are created by **JobFactory** instances and distributed through the network. When a Node finishes a job, it picks up the next one from its queue or receives relayed work from a peer.
+
+A Node has a **kind** (`NodeKind`) that decides how it runs a job. A *native* Node
+(today's `Node`) runs the job in the Server's own process, on the host the Server
+runs on. A *Docker* Node (`DockerNode`) runs each job in a fresh container and
+reports the result back, so one host Server can offer isolated container capacity
+alongside native capacity rather than running a whole Server inside each container.
+A Node's kind, labels and resource limits come from an indexed `nodes.<i>.*`
+configuration (`NodeConfig`); the legacy `nodes.initial` count still produces a
+homogeneous group of native Nodes, so existing deployments behave identically.
 
 ```
 Server A (port 7766)         Server B (port 7766)
@@ -270,8 +279,11 @@ Servers discover each other through explicit connection (host + port) or through
 | Class | Role |
 |-------|------|
 | `Server` | Accepts peer connections, manages a `NodeGroup`, routes jobs |
-| `NodeGroup` | Collection of `Node` instances sharing a `JobFactory` |
-| `Node` | Processes one job at a time, relays excess work to peers |
+| `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds) sharing a `JobFactory` |
+| `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
+| `NodeKind` | A Node's kind (`native` or `docker`); constructs the matching `Node` subtype |
+| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits) read from `nodes.<i>.*` |
+| `DockerNode` | A `Node` that runs each job in a fresh Docker container for isolation |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |
 | `ClaudeCodeJob` | Executes a Claude Code prompt, commits results to git |
 | `GitManagedJob` | Base class; handles branch setup, commit, push, and workspace locking |
@@ -353,7 +365,7 @@ flowtree/
   docs/                     # Architecture and integration guides
   src/main/java/io/flowtree/
     Server.java             # Core server with peer networking
-    node/                   # Node, NodeGroup, Client, Proxy
+    node/                   # Node, NodeKind, NodeConfig, DockerNode, NodeGroup, Client, Proxy
     msg/                    # Message, Connection, NodeProxy
     jobs/                   # ClaudeCodeJob, GitManagedJob, ExternalProcessJob
     slack/                  # FlowTreeController, SlackListener, SlackNotifier

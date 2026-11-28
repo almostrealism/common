@@ -228,6 +228,14 @@ Map<String, Double> similarities = library.getSimilarities(details);
 // will contain the relationship
 ```
 
+`SimilaritySearch` (`org.almostrealism.audio.similarity`) is where the scoring
+itself lives. `library.computeSimilarities(details)` scores one item against every
+complete item of the library, which for a store-backed library larger than its
+memory budget decodes the whole store on each call. When only the closest matches
+are needed, `library.getNearestSimilarities(details, candidates, excluded)` instead
+takes the nearest items by mean-pooled embedding from the store's nearest-neighbor
+index and computes the exact similarity for those alone.
+
 ### Building a Similarity Graph
 
 ```java
@@ -308,7 +316,8 @@ audio/
 │   │   └── WaveDetailsFactory.java    # Creates WaveDetails
 │   └── similarity/
 │       ├── AudioSimilarityGraph.java  # Graph adapter (IndexedGraph<SimilarityNode>)
-│       └── SimilarityNode.java        # Lightweight node: identifier + similarities only
+│       ├── SimilarityNode.java        # Lightweight node: identifier + similarities only
+│       └── SimilaritySearch.java      # Scores an item against all / the nearest items
 
 compose/
 ├── src/main/proto/
@@ -320,6 +329,7 @@ compose/
 
 ## See Also
 
+- `SimilaritySearch` - Scores one item against all of the library, or against only its nearest items
 - `AudioSimilarityGraph` - Graph adapter for similarity algorithms
 - `CommunityDetection` - Louvain clustering algorithm
 - `GraphCentrality` - PageRank and other centrality measures
