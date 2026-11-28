@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.JobCompletionEvent;
 
 import static org.junit.Assert.assertEquals;
@@ -191,6 +192,45 @@ public class WindowStatsAggregatorTest extends TestSuiteBase {
             assertEquals(0, s.finishedWithTokens);
             assertNull(s.inputTokens);
             assertEquals("none", s.tokenCoverage());
+        } finally {
+            store.close();
+        }
+    }
+
+    /**
+     * End to end from the completion event: tokens carried by a
+     * {@link CodingAgentJobEvent} recorded through
+     * {@link JobStatsStore#recordJobCompleted(String, JobCompletionEvent)} reach
+     * the window totals, and an event with no token capture leaves no token row,
+     * so coverage counts only the tokenized completion.
+     */
+    @Test(timeout = 60000)
+    public void completionEventTokensReachWindowTotals() throws Exception {
+        JobStatsStore store = newStore();
+        try {
+            Instant now = Instant.now();
+            Instant startedAt = now.minus(Duration.ofHours(1));
+
+            store.recordJobStarted("T", "ws-1", "T", "n1", startedAt);
+            store.recordJobCompleted("ws-1", CodingAgentJobEvent.success("T", "tokenized")
+                    .withClaudeCodeInfo("prompt", "sess-T", 0)
+                    .withTokenInfo(1234, 567, 89, 42));
+
+            store.recordJobStarted("Z", "ws-1", "Z", "n1", startedAt);
+            store.recordJobCompleted("ws-1", CodingAgentJobEvent.success("Z", "no tokens")
+                    .withClaudeCodeInfo("prompt", "sess-Z", 0));
+
+            WindowQuery query = new WindowQuery(now.minus(Duration.ofHours(2)),
+                    now.plus(Duration.ofMinutes(5)), null, SILENT);
+            WindowStats s = store.getWindowStats(query, now, LOST);
+
+            assertEquals("finished", 2, s.finished);
+            assertEquals(1, s.finishedWithTokens);
+            assertEquals(Long.valueOf(1234L), s.inputTokens);
+            assertEquals(Long.valueOf(567L), s.outputTokens);
+            assertEquals(Long.valueOf(89L), s.cacheReadTokens);
+            assertEquals(Long.valueOf(42L), s.cacheWriteTokens);
+            assertEquals("partial:1/2", s.tokenCoverage());
         } finally {
             store.close();
         }

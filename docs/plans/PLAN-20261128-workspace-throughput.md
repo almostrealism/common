@@ -457,12 +457,17 @@ harness commits the whole branch once; the stages describe logical phases.
   token-less and kind-`UNKNOWN`, by design.
 
 **Stage 1 — route extraction + window aggregator.**
-- Extract `ApiRouter` from `FlowTreeApiEndpoint` (§4.4); behaviour-preserving.
-- Add `WindowQuery`, `WindowStats`, `WindowStatsAggregator`, `JobKind`.
-- Wire `GET /api/throughput/window` + `/pools` via `ThroughputQueryHandler`.
+- *Shipped on this branch*: `WindowQuery`, `WindowStats`,
+  `WindowStatsAggregator` and `JobKind`, and `GET /api/throughput/window`
+  served by `ThroughputQueryHandler`, added to `FlowTreeApiEndpoint` as one
+  route rather than through a router.
+- *Deferred follow-ups, not shipped here*: the `ApiRouter` extraction (§4.4,
+  open question §6.7) and `GET /api/throughput/pools`, which belongs with the
+  Stage 2 capacity-pool model. No pools endpoint exists yet.
 - *Tests*: `WindowStatsAggregatorTest` with seeded `job_timing` rows covering
   each counting rule in §2.4 (straddle, running, LOST, UNRESPONSIVE, missing
-  tokens); `ApiRouterTest` asserting every existing route still resolves.
+  tokens) and a completion event's tokens reaching the window totals through
+  `recordJobCompleted`. `ApiRouterTest` belongs with the deferred extraction.
 
 **Stage 2 — forecast.**
 - Add `BacklogSnapshot`, `CapacityPool`, `DurationCostDistribution`,
