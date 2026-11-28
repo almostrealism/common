@@ -504,6 +504,39 @@ def restrict_bodies(body_ids, body_types, superclasses, classes, kept_names):
             [superclasses[i] for i in keep], [classes[i] for i in keep])
 
 
+def read_type_metadata(directory):
+    """Reads the type names and annotations of a cell-type matrix directory.
+
+    ``cell-type-annotations.tsv`` must hold exactly one ``type``, ``superclass``,
+    ``class`` row per line of ``cell-types.txt``, in the same order: the control
+    draw and the row scale index these lists by type, so a short or malformed
+    file would silently change the experiment.
+
+    Returns:
+        ``(names, superclasses, classes)``.
+
+    Raises:
+        SystemExit: if the annotations do not give one three-field row per type.
+    """
+    with open(os.path.join(directory, TYPES_OUTPUT)) as source:
+        names = [line.rstrip("\n") for line in source if line.strip()]
+    with open(os.path.join(directory, ANNOTATIONS_OUTPUT)) as source:
+        rows = [line.rstrip("\n") for line in source if line.strip()][1:]
+    if len(rows) != len(names):
+        raise SystemExit("%s has %d rows for the %d types of %s"
+                         % (ANNOTATIONS_OUTPUT, len(rows), len(names), TYPES_OUTPUT))
+    superclasses, classes = [], []
+    for line, (name, row) in enumerate(zip(names, rows), start=2):
+        fields = row.split("\t")
+        if len(fields) != 3:
+            raise SystemExit("%s line %d has %d fields, not 3" % (ANNOTATIONS_OUTPUT, line, len(fields)))
+        if fields[0] != name:
+            raise SystemExit("annotations do not follow " + TYPES_OUTPUT)
+        superclasses.append(fields[1])
+        classes.append(fields[2])
+    return names, superclasses, classes
+
+
 def read_matrix(directory):
     """Reads a cell-type matrix directory written by this script.
 
@@ -511,18 +544,37 @@ def read_matrix(directory):
         ``(names, superclasses, classes, tensors)`` with ``tensors`` the dict of
         ``weights``, ``type_sizes`` and ``type_out_synapses``.
     """
-    with open(os.path.join(directory, TYPES_OUTPUT)) as source:
-        names = [line.rstrip("\n") for line in source if line.strip()]
-    superclasses, classes = [], []
-    with open(os.path.join(directory, ANNOTATIONS_OUTPUT)) as source:
-        rows = [line.rstrip("\n") for line in source if line.strip()][1:]
-    for name, row in zip(names, rows):
-        fields = row.split("\t")
-        if fields[0] != name:
-            raise SystemExit("annotations do not follow " + TYPES_OUTPUT)
-        superclasses.append(fields[1])
-        classes.append(fields[2])
+    names, superclasses, classes = read_type_metadata(directory)
     return names, superclasses, classes, male_cns.read_safetensors(os.path.join(directory, WEIGHTS_OUTPUT))
+
+
+MATRIX_INPUTS = (WEIGHTS_OUTPUT, TYPES_OUTPUT, ANNOTATIONS_OUTPUT)
+
+
+def matrix_input_digests(directory):
+    """Returns the SHA-256 of every file of a matrix directory the rate experiment reads.
+
+    The weights, type sizes and outgoing synapse counts are in ``WEIGHTS_OUTPUT``;
+    the type order and the annotations the control draw uses are in the other two.
+    """
+    return {name: male_cns.sha256(os.path.join(directory, name)) for name in MATRIX_INPUTS}
+
+
+def require_matrix_inputs(manifest, directory):
+    """Rejects a rate reference that was not computed from this matrix directory.
+
+    Args:
+        manifest: the manifest the rates mode wrote.
+        directory: the matrix directory the circuit is cut from.
+
+    Raises:
+        SystemExit: if any file in ``MATRIX_INPUTS`` differs from the one the reference read.
+    """
+    recorded = manifest.get("matrix_inputs")
+    actual = matrix_input_digests(directory)
+    if recorded != actual:
+        raise SystemExit("the rate reference was not computed from this matrix: it records %s, the matrix has %s"
+                         % (json.dumps(recorded), json.dumps(actual)))
 
 
 def experiment(weights, sizes, names, driven_sets, constants):
@@ -581,6 +633,7 @@ def rates_main(argv):
         "mn9_final": {run: float(results[run][0][index[MN9]]) for run in RATE_RUNS},
         "active_types": {run: int((results[run][1] > 0.0).sum()) for run in RATE_RUNS},
         "matrix_sha256": male_cns.sha256(os.path.join(args.matrix, WEIGHTS_OUTPUT)),
+        "matrix_inputs": matrix_input_digests(args.matrix),
         "command": "python " + " ".join([os.path.basename(__file__), "rates"] + argv),
     }
     with open(os.path.join(args.output, MANIFEST_OUTPUT), "w") as out:
@@ -744,8 +797,7 @@ def circuit_main(argv):
     names, superclasses, classes, tensors = read_matrix(args.matrix)
     with open(os.path.join(args.rates, MANIFEST_OUTPUT)) as source:
         manifest = json.load(source)
-    if manifest["matrix_sha256"] != male_cns.sha256(os.path.join(args.matrix, WEIGHTS_OUTPUT)):
-        raise SystemExit("the rate reference was not computed from this matrix")
+    require_matrix_inputs(manifest, args.matrix)
     require_rate_constants(manifest)
     reference = male_cns.read_safetensors(os.path.join(args.rates, RATES_OUTPUT))
 

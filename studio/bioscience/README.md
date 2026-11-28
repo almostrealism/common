@@ -94,7 +94,10 @@ under the pipeline profile in the `Run Bioscience Tests` step of every media lan
   `male_cns_cell_types.py circuit` with spot checks recomputed from the MaleCNS edge table. It holds
   the sugar GRNs `LB3a`–`LB3d`, the control types `CellTypeRateModelTest` draws (the script ports
   its `java.util.Random` draw), MN9, and the active types whose activity reaches MN9 most strongly
-  within two synapses; `type_sizes` keep their full-matrix values. Its tensors are text
+  within two synapses; `type_sizes` keep their full-matrix values. The cut is refused unless the
+  `rates` reference's manifest records the SHA-256 of every matrix file the experiment read (the
+  weights safetensors, `cell-types.txt` and `cell-type-annotations.tsv`) and each equals the
+  matrix's. Its tensors are text
   (`cell-type-weights.tsv`, the non-zero entries, and `cell-type-counts.tsv`), which
   `CellTypeConnectome.load` reads when a directory has no safetensors file. The full run activates about
   9,500 types, so the cut is not exact: MN9 reaches 78.7 (GRN) and 52.8 (control) on it against

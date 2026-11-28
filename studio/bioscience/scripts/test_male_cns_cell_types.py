@@ -254,5 +254,93 @@ class RateConstantsTest(unittest.TestCase):
             male_cns_cell_types.require_rate_constants({"constants": extra})
 
 
+def _write_matrix_metadata(directory, names, annotation_rows):
+    """Writes ``cell-types.txt`` and ``cell-type-annotations.tsv`` with the given rows."""
+    with open(os.path.join(directory, male_cns_cell_types.TYPES_OUTPUT), "w") as out:
+        out.write("".join(name + "\n" for name in names))
+    with open(os.path.join(directory, male_cns_cell_types.ANNOTATIONS_OUTPUT), "w") as out:
+        out.write("type\tsuperclass\tclass\n")
+        out.write("".join(row + "\n" for row in annotation_rows))
+
+
+class TypeMetadataTest(unittest.TestCase):
+    """The annotations must give exactly one three-field row per type, in type order."""
+
+    NAMES = ["A", "B", "C"]
+    ROWS = ["A\tcb_sensory\tgustatory", "B\tcb_motor\t", "C\tol_sensory\tvisual"]
+
+    def read(self, names, rows):
+        with tempfile.TemporaryDirectory() as directory:
+            _write_matrix_metadata(directory, names, rows)
+            return male_cns_cell_types.read_type_metadata(directory)
+
+    def test_reads_annotations(self):
+        names, superclasses, classes = self.read(self.NAMES, self.ROWS)
+        self.assertEqual(self.NAMES, names)
+        self.assertEqual(["cb_sensory", "cb_motor", "ol_sensory"], superclasses)
+        self.assertEqual(["gustatory", "", "visual"], classes)
+
+    def test_short_annotations_rejected(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.read(self.NAMES, self.ROWS[:2])
+        self.assertIn("2 rows for the 3 types", str(raised.exception))
+
+    def test_extra_annotations_rejected(self):
+        with self.assertRaises(SystemExit):
+            self.read(self.NAMES, self.ROWS + ["D\tcb_sensory\tgustatory"])
+
+    def test_wrong_field_count_rejected(self):
+        for row in ("B\tcb_motor", "B\tcb_motor\t\textra", "B"):
+            rows = [self.ROWS[0], row, self.ROWS[2]]
+            with self.subTest(row=row), self.assertRaises(SystemExit) as raised:
+                self.read(self.NAMES, rows)
+            self.assertIn("line 3", str(raised.exception))
+
+    def test_out_of_order_annotations_rejected(self):
+        with self.assertRaises(SystemExit):
+            self.read(self.NAMES, [self.ROWS[1], self.ROWS[0], self.ROWS[2]])
+
+
+class MatrixInputsTest(unittest.TestCase):
+    """The circuit cut accepts only a reference computed from every input file of this matrix."""
+
+    def write_matrix(self, directory):
+        _write_matrix_metadata(directory, TypeMetadataTest.NAMES, TypeMetadataTest.ROWS)
+        with open(os.path.join(directory, male_cns_cell_types.WEIGHTS_OUTPUT), "w") as out:
+            out.write("weights")
+
+    def test_digests_cover_every_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.write_matrix(directory)
+            digests = male_cns_cell_types.matrix_input_digests(directory)
+            self.assertEqual({male_cns_cell_types.WEIGHTS_OUTPUT, male_cns_cell_types.TYPES_OUTPUT,
+                              male_cns_cell_types.ANNOTATIONS_OUTPUT}, set(digests))
+            self.assertEqual(male_cns.sha256(os.path.join(directory, male_cns_cell_types.WEIGHTS_OUTPUT)),
+                             digests[male_cns_cell_types.WEIGHTS_OUTPUT])
+
+    def test_same_matrix_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.write_matrix(directory)
+            manifest = {"matrix_inputs": json.loads(json.dumps(male_cns_cell_types.matrix_input_digests(directory)))}
+            male_cns_cell_types.require_matrix_inputs(manifest, directory)
+
+    def test_changed_input_rejected(self):
+        for name in male_cns_cell_types.MATRIX_INPUTS:
+            with tempfile.TemporaryDirectory() as directory:
+                self.write_matrix(directory)
+                manifest = {"matrix_inputs": male_cns_cell_types.matrix_input_digests(directory)}
+                with open(os.path.join(directory, name), "a") as out:
+                    out.write("changed\n")
+                with self.subTest(name=name), self.assertRaises(SystemExit):
+                    male_cns_cell_types.require_matrix_inputs(manifest, directory)
+
+    def test_weights_only_manifest_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.write_matrix(directory)
+            weights = male_cns.sha256(os.path.join(directory, male_cns_cell_types.WEIGHTS_OUTPUT))
+            with self.assertRaises(SystemExit):
+                male_cns_cell_types.require_matrix_inputs({"matrix_sha256": weights}, directory)
+
+
 if __name__ == "__main__":
     unittest.main()
