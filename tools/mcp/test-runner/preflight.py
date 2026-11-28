@@ -9,19 +9,31 @@ dependency, and the agent falls back to ``bash mvn install`` to seed
 the local repo manually.
 
 This module closes that gap. It exposes two functions that
-``server.py`` calls before launching a test invocation:
+``server.py`` calls (through ``preflight_runner``) before launching a test
+invocation:
 
 * :func:`find_missing_upstream_artifacts` — pure inspection: parses the
-  target module's ``pom.xml``, lists the direct ``org.almostrealism``
+  target module's ``pom.xml``, lists the direct internal-module
   dependencies, and returns the artifacts that are not present in the
   local Maven repository.
 
-* :func:`seed_upstream_artifacts` — when any direct ``org.almostrealism``
+* :func:`seed_upstream_artifacts` — when any direct internal-module
   dependency is missing, runs
   ``mvn -pl <module> -am install -DskipTests -B`` from the project root
   so Maven builds and installs the entire upstream chain. When all
   direct dependencies are already present in ``~/.m2``, it is a no-op
   (idempotent).
+
+A dependency counts as an *internal* upstream module when its ``groupId``
+matches the reactor's own. That group id is not hard-coded: a run resolves it
+from the target reactor's root ``pom.xml`` via
+:func:`resolve_internal_group_id`, defaulting to :data:`AR_GROUP_ID` (this
+project's own group id) when it cannot be read. So the server run against a
+differently-laid-out consumer project -- a sibling checkout targeted through
+``start_test_run(project=...)`` -- seeds and ages that project's own modules,
+while a checkout of this project behaves exactly as before. The functions take
+``group_id`` as an optional parameter defaulting to :data:`AR_GROUP_ID`, so a
+caller that supplies nothing gets this project's behaviour.
 
 The check is intentionally lightweight: it only verifies the direct
 dependencies, not the full transitive closure. ``-am`` ensures that
@@ -56,7 +68,12 @@ if _COMMON_DIR not in sys.path:
     sys.path.insert(0, _COMMON_DIR)
 import maven_repository  # noqa: E402
 
-# All ``ar-*`` modules in this project live under this group id.
+# The Maven group id this project's own modules share, and the default a run
+# falls back to when the target reactor's own group id cannot be read (see
+# :func:`resolve_internal_group_id`). A run resolves the group id it treats as
+# "internal" from the target reactor's root ``pom.xml``, so a project laid out
+# like this one but published under a different group id is seeded and aged the
+# same way -- while a checkout of this project keeps behaving exactly as before.
 AR_GROUP_ID = "org.almostrealism"
 
 # Base of the node's local Maven repository: the job's exported base when
@@ -188,17 +205,23 @@ def _dependency_elements(root) -> list:
     return deps
 
 
+# TODO(review): name still carries the "ar" brand but now filters by any group_id; consider renaming (e.g. read_internal_dependencies) in a cleanup round.
 def read_ar_dependencies(pom_path: Path,
-                         fallback_version: Optional[str] = None) -> list:
-    """Return ``(artifactId, version)`` for every direct ``org.almostrealism`` dep.
+                         fallback_version: Optional[str] = None,
+                         group_id: str = AR_GROUP_ID) -> list:
+    """Return ``(artifactId, version)`` for every direct dependency in ``group_id``.
 
     Args:
         pom_path: Path to the module's ``pom.xml``.
         fallback_version: Version to assume when a ``<dependency>``
             omits ``<version>`` (Maven would normally resolve it via
             ``<dependencyManagement>``; we treat it as the project
-            version because every internal ``ar-*`` module shares the
+            version because every internal module shares the
             same version in this repo).
+        group_id: The Maven group id a dependency must declare to count as an
+            internal upstream module. Defaults to :data:`AR_GROUP_ID`, so a
+            caller that does not supply one gets this project's behaviour; a
+            run resolves the target reactor's own group id and passes it here.
 
     Returns:
         A list of ``(artifactId, version)`` tuples. The list is
@@ -212,8 +235,8 @@ def read_ar_dependencies(pom_path: Path,
     seen = set()
     result = []
     for dep in _dependency_elements(root):
-        group_id = _child_text(dep, "groupId")
-        if group_id != AR_GROUP_ID:
+        dep_group_id = _child_text(dep, "groupId")
+        if dep_group_id != group_id:
             continue
         artifact_id = _child_text(dep, "artifactId")
         if not artifact_id:
@@ -264,8 +287,9 @@ def artifact_jar_path(repository: Path, group_id: str, artifact_id: str,
 def find_missing_upstream_artifacts(
         project_root: Path,
         module: str,
-        repository: Optional[Path] = None) -> list:
-    """Return the direct ``org.almostrealism`` deps not installed in ``~/.m2``.
+        repository: Optional[Path] = None,
+        group_id: str = AR_GROUP_ID) -> list:
+    """Return the direct internal-module deps not installed in ``~/.m2``.
 
     Args:
         project_root: Absolute path to the project root (the directory
@@ -278,6 +302,10 @@ def find_missing_upstream_artifacts(
             consulted at call time, so monkey-patching the attribute
             in tests works without threading an override through every
             caller.
+        group_id: The group id a dependency must declare to count as an
+            internal upstream module. Defaults to :data:`AR_GROUP_ID`; a run
+            passes the target reactor's own group id (see
+            :func:`resolve_internal_group_id`).
 
     Returns:
         A possibly-empty list of :class:`MissingArtifact`. An empty
@@ -299,11 +327,12 @@ def find_missing_upstream_artifacts(
     root_pom = Path(project_root) / "pom.xml"
     project_version = (read_project_version(root_pom)
                        or read_project_version(module_pom))
-    deps = read_ar_dependencies(module_pom, fallback_version=project_version)
+    deps = read_ar_dependencies(module_pom, fallback_version=project_version,
+                                group_id=group_id)
 
     missing = []
     for artifact_id, version in deps:
-        jar = artifact_jar_path(repository, AR_GROUP_ID, artifact_id, version)
+        jar = artifact_jar_path(repository, group_id, artifact_id, version)
         if not jar.is_file():
             missing.append(MissingArtifact(
                 artifact_id=artifact_id,
@@ -433,8 +462,9 @@ def seed_upstream_artifacts(
         repository: Optional[Path] = None,
         runner: Optional[Callable[[list, Path, Optional[Callable[[str], None]]], int]] = None,
         timeout_seconds: float = PREFLIGHT_TIMEOUT_SECONDS,
+        group_id: str = AR_GROUP_ID,
 ) -> PreflightResult:
-    """Install upstream ``ar-*`` artifacts for ``module`` when any are missing.
+    """Install upstream internal-module artifacts for ``module`` when any are missing.
 
     The check-then-install sequence is:
 
@@ -460,18 +490,23 @@ def seed_upstream_artifacts(
             to avoid actually running Maven.
         timeout_seconds: Hard ceiling on the seed command's wall-clock
             time; see :data:`PREFLIGHT_TIMEOUT_SECONDS`.
+        group_id: The group id a dependency must declare to count as an
+            internal upstream module. Defaults to :data:`AR_GROUP_ID`; a run
+            passes the target reactor's own group id (see
+            :func:`resolve_internal_group_id`).
 
     Returns:
         A :class:`PreflightResult` describing what happened.
     """
     project_root = Path(project_root)
     repository = _resolve_repository(repository)
-    missing = find_missing_upstream_artifacts(project_root, module, repository)
+    missing = find_missing_upstream_artifacts(project_root, module, repository,
+                                              group_id=group_id)
 
     if not missing:
         return PreflightResult(
             action="skipped",
-            reason="All direct org.almostrealism dependencies already installed",
+            reason=f"All direct {group_id} dependencies already installed",
         )
 
     command = build_seed_command(module)
@@ -549,20 +584,51 @@ def _parse_module_coords(pom_path: Path) -> Optional[tuple]:
     return (group_id, artifact_id, version, packaging)
 
 
+def resolve_internal_group_id(project_root: Path,
+                              default: str = AR_GROUP_ID) -> str:
+    """Return the Maven group id a reactor's own modules share.
+
+    Preflight treats a dependency as an upstream *internal* module -- one it
+    must seed before a module's tests run, and whose installed jar age it
+    reports -- when the dependency's ``groupId`` is this value. It is read from
+    the reactor root ``pom.xml`` (its own ``<groupId>``, or its ``<parent>``'s
+    when the root inherits one), reusing :func:`_parse_module_coords`. A project
+    laid out like this one but published under a different group id therefore
+    seeds and ages its own modules rather than none.
+
+    Args:
+        project_root: The directory holding the reactor ``pom.xml``.
+        default: The group id to assume when the root pom is absent or declares
+            none. Defaults to :data:`AR_GROUP_ID`, so a checkout of this project
+            -- whose root pom declares that group id -- is unaffected, and so is
+            one whose group id cannot be read.
+
+    Returns:
+        The reactor's group id, or ``default`` when it cannot be determined.
+    """
+    coords = _parse_module_coords(Path(project_root) / "pom.xml")
+    if coords and coords[0]:
+        return coords[0]
+    return default
+
+
 def find_repo_module_artifacts(
         project_root: Path,
-        repository: Optional[Path] = None) -> list:
-    """Return the installed-artifact age of every ``org.almostrealism`` module.
+        repository: Optional[Path] = None,
+        group_id: str = AR_GROUP_ID) -> list:
+    """Return the installed-artifact age of every internal-group module.
 
-    Walks the project tree for ``pom.xml`` files, and for each
-    ``org.almostrealism`` module looks up the corresponding jar in the local
-    Maven repository.
+    Walks the project tree for ``pom.xml`` files, and for each module in
+    ``group_id`` looks up the corresponding jar in the local Maven repository.
 
     Args:
         project_root: Absolute path to the project root.
         repository: Local Maven repository to inspect. Defaults to
             ``~/.m2/repository`` (resolved at call time so tests can
             monkey-patch :data:`DEFAULT_M2_REPOSITORY`).
+        group_id: The group id a module must declare to be reported. Defaults
+            to :data:`AR_GROUP_ID`; a run passes the target reactor's own group
+            id (see :func:`resolve_internal_group_id`).
 
     Returns:
         A list of ``(rel_path, artifact_id, version, mtime)`` tuples, where
@@ -582,14 +648,14 @@ def find_repo_module_artifacts(
         coords = _parse_module_coords(Path(dirpath) / "pom.xml")
         if not coords:
             continue
-        group_id, artifact_id, version, packaging = coords
+        module_group_id, artifact_id, version, packaging = coords
         # Aggregator/parent poms (packaging=pom) install no jar and are never
         # test dependencies, so they would only add misleading NOT-INSTALLED
-        # rows. Restrict the report to installable ar-* jar artifacts.
-        if group_id != AR_GROUP_ID or not version or packaging == "pom":
+        # rows. Restrict the report to installable internal-group jar artifacts.
+        if module_group_id != group_id or not version or packaging == "pom":
             continue
         rel = os.path.relpath(dirpath, str(project_root))
-        jar = artifact_jar_path(repository, group_id, artifact_id, version)
+        jar = artifact_jar_path(repository, module_group_id, artifact_id, version)
         mtime = jar.stat().st_mtime if jar.is_file() else None
         rows.append((rel, artifact_id, version, mtime))
     return rows
@@ -598,7 +664,8 @@ def find_repo_module_artifacts(
 def format_artifact_age_report(
         project_root: Path,
         module: str,
-        repository: Optional[Path] = None) -> str:
+        repository: Optional[Path] = None,
+        group_id: str = AR_GROUP_ID) -> str:
     """Render the installed-artifact staleness banner for a test run.
 
     Explains that ``mvn test -pl <module>`` recompiles only ``module`` and
@@ -612,19 +679,22 @@ def format_artifact_age_report(
             (e.g. ``engine/ml``).
         repository: Local Maven repository to inspect. Defaults to
             ``~/.m2/repository``.
+        group_id: The group id whose modules the report covers. Defaults to
+            :data:`AR_GROUP_ID`; a run passes the target reactor's own group id
+            (see :func:`resolve_internal_group_id`).
 
     Returns:
         A multi-line string suitable for writing into the run's output as a
         preflight section body.
     """
     module_norm = module.rstrip("/")
-    rows = find_repo_module_artifacts(project_root, repository)
+    rows = find_repo_module_artifacts(project_root, repository, group_id=group_id)
     # Oldest installed first; NOT-INSTALLED artifacts float to the very top.
     rows.sort(key=lambda r: (r[3] is not None, r[3] if r[3] else 0.0))
 
     lines = [
         f"`mvn test -pl {module_norm}` (no -am) recompiles ONLY {module_norm}.",
-        "Every org.almostrealism dependency below — direct or transitive — is",
+        f"Every {group_id} dependency below — direct or transitive — is",
         "resolved from its already-installed ~/.m2 jar and is NOT rebuilt by",
         "this run. If you edited a dependency's sources, its jar is stale until",
         "you reinstall it, e.g. `mvn install -DskipTests -pl <module> -am`",
@@ -632,7 +702,7 @@ def format_artifact_age_report(
         "",
     ]
     if not rows:
-        lines.append("No org.almostrealism module artifacts were found to report.")
+        lines.append(f"No {group_id} module artifacts were found to report.")
         return "\n".join(lines)
 
     name_w = max(len(r[1]) for r in rows)

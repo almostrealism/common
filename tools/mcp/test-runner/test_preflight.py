@@ -37,14 +37,16 @@ if str(_HERE) not in sys.path:
 import preflight  # noqa: E402
 
 
-def _write_root_pom(project_root: Path, version: str = "0.74") -> Path:
+def _write_root_pom(project_root: Path, version: str = "0.74",
+                    group_id: str = "org.almostrealism",
+                    artifact_id: str = "common") -> Path:
     pom = project_root / "pom.xml"
     pom.write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
         '    <modelVersion>4.0.0</modelVersion>\n'
-        '    <groupId>org.almostrealism</groupId>\n'
-        '    <artifactId>common</artifactId>\n'
+        f'    <groupId>{group_id}</groupId>\n'
+        f'    <artifactId>{artifact_id}</artifactId>\n'
         f'    <version>{version}</version>\n'
         '    <packaging>pom</packaging>\n'
         '</project>\n'
@@ -53,13 +55,17 @@ def _write_root_pom(project_root: Path, version: str = "0.74") -> Path:
 
 
 def _write_module_pom(project_root: Path, module: str, *, deps: list,
-                      explicit_version: bool = True) -> Path:
+                      explicit_version: bool = True,
+                      parent_group_id: str = "org.almostrealism") -> Path:
     """Create a child module pom under ``project_root/module``.
 
     Args:
         deps: list of ``(group_id, artifact_id, version_or_None)``.
             When ``version_or_None`` is ``None`` no ``<version>`` is
             emitted, exercising the parent-inheritance path.
+        parent_group_id: group id of the ``<parent>`` the module inherits,
+            so a test can place a module under a consumer project's own group
+            id. Defaults to this project's group id.
     """
     module_dir = project_root / module
     module_dir.mkdir(parents=True, exist_ok=True)
@@ -79,7 +85,7 @@ def _write_module_pom(project_root: Path, module: str, *, deps: list,
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
         '    <parent>\n'
-        '        <groupId>org.almostrealism</groupId>\n'
+        f'        <groupId>{parent_group_id}</groupId>\n'
         '        <artifactId>common</artifactId>\n'
         f'{parent_version_line}'
         '    </parent>\n'
@@ -632,6 +638,110 @@ class JobInstallSpaceTests(unittest.TestCase):
                     mock.patch.dict(os.environ, {"MAVEN_ARGS": self.JOB_ARGS}):
                 missing = preflight.find_missing_upstream_artifacts(project_root, "engine/utils")
             self.assertEqual([], missing)
+
+
+class InternalGroupIdGeneralizationTests(unittest.TestCase):
+    """The reactor's own group id drives which deps and modules preflight
+    treats as internal.
+
+    A consumer project laid out like this one but published under its own
+    Maven group id is seeded and aged the same way, while a checkout of this
+    project (group id ``org.almostrealism``) behaves exactly as before. These
+    tests exercise the seam from both sides: a supplied consumer group id
+    changes what is recognised, and the default reproduces this project's
+    behaviour.
+    """
+
+    def test_resolve_reads_reactor_own_group_id(self):
+        with TemporaryDirectory() as tmp:
+            project_root = Path(tmp)
+            _write_root_pom(project_root, group_id="com.example.widgets",
+                            artifact_id="widgets")
+            self.assertEqual(
+                "com.example.widgets",
+                preflight.resolve_internal_group_id(project_root))
+
+    def test_resolve_defaults_when_root_pom_absent(self):
+        with TemporaryDirectory() as tmp:
+            # No reactor pom at all: fall back to this project's group id.
+            self.assertEqual(
+                preflight.AR_GROUP_ID,
+                preflight.resolve_internal_group_id(Path(tmp)))
+
+    def test_resolve_matches_this_projects_group(self):
+        with TemporaryDirectory() as tmp:
+            project_root = Path(tmp)
+            _write_root_pom(project_root)  # groupId org.almostrealism
+            self.assertEqual(
+                "org.almostrealism",
+                preflight.resolve_internal_group_id(project_root))
+
+    def test_read_ar_dependencies_filters_by_supplied_group(self):
+        with TemporaryDirectory() as tmp:
+            project_root = Path(tmp)
+            _write_root_pom(project_root, group_id="com.example.widgets",
+                            artifact_id="widgets")
+            _write_module_pom(project_root, "app", deps=[
+                ("com.example.widgets", "widget-core", "1.0"),
+                ("org.almostrealism", "ar-space", "0.74"),
+                ("com.thirdparty", "lib", "2.0"),
+            ])
+            module_pom = project_root / "app" / "pom.xml"
+            # Supplied consumer group: only the consumer's own module dep.
+            self.assertEqual(
+                [("widget-core", "1.0")],
+                preflight.read_ar_dependencies(
+                    module_pom, group_id="com.example.widgets"))
+            # Default group (this project's): only the org.almostrealism dep,
+            # exactly as before the generalization.
+            self.assertEqual(
+                [("ar-space", "0.74")],
+                preflight.read_ar_dependencies(module_pom))
+
+    def test_find_missing_seeds_consumer_group_but_default_ignores_it(self):
+        with TemporaryDirectory() as tmp:
+            project_root = Path(tmp)
+            repository = project_root / ".m2"
+            _write_root_pom(project_root, group_id="com.example.widgets",
+                            artifact_id="widgets")
+            _write_module_pom(project_root, "app", deps=[
+                ("com.example.widgets", "widget-core", "1.0"),
+            ])
+            # Supplied consumer group: the uninstalled dep is reported missing,
+            # so the run would seed it.
+            missing = preflight.find_missing_upstream_artifacts(
+                project_root, "app", repository=repository,
+                group_id="com.example.widgets")
+            self.assertEqual(["widget-core"], [m.artifact_id for m in missing])
+            self.assertEqual(
+                repository / "com/example/widgets/widget-core/1.0/widget-core-1.0.jar",
+                missing[0].expected_path)
+            # The default group id does not recognise the consumer's dependency
+            # at all, so nothing is seeded -- this project's behaviour.
+            self.assertEqual(
+                [],
+                preflight.find_missing_upstream_artifacts(
+                    project_root, "app", repository=repository))
+
+    def test_age_report_uses_supplied_group(self):
+        with TemporaryDirectory() as tmp:
+            project_root = Path(tmp)
+            repository = project_root / ".m2"
+            _write_root_pom(project_root, group_id="com.example.widgets",
+                            artifact_id="widgets")
+            _write_module_pom(project_root, "app", deps=[],
+                              parent_group_id="com.example.widgets")
+            _install_jar(repository, "com.example.widgets", "ar-app", "0.74")
+            report = preflight.format_artifact_age_report(
+                project_root, "app", repository=repository,
+                group_id="com.example.widgets")
+            self.assertIn("Every com.example.widgets dependency", report)
+            self.assertIn("ar-app", report)
+            # The default group id sees none of the consumer's modules.
+            default_report = preflight.format_artifact_age_report(
+                project_root, "app", repository=repository)
+            self.assertIn(
+                "No org.almostrealism module artifacts", default_report)
 
 
 if __name__ == "__main__":
