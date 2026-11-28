@@ -50,6 +50,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationComputationAdapter;
 import org.almostrealism.hardware.jvm.JVMMemory;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
+import org.almostrealism.hardware.mem.MemoryRegionList;
 
 import java.util.Collection;
 import java.util.Collections;
@@ -469,13 +470,37 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>An assignment writes its destination, its first child.</p>
+	 * <p>An assignment writes its destination, its first child, which is reported when the
+	 * assignment {@link #overwrites(Process) overwrites all of it}.</p>
 	 */
 	@Override
 	public Collection<Process<?, ?>> getDestinations() {
 		Collection<Process<?, ?>> children = getChildren();
 		if (children == null || children.isEmpty()) return Collections.emptyList();
-		return List.of(children.iterator().next());
+
+		Process<?, ?> destination = children.iterator().next();
+		return overwrites(destination) ? List.of(destination) : Collections.emptyList();
+	}
+
+	/**
+	 * Returns whether this assignment writes every element of the memory beneath the given
+	 * destination: the destination is a fixed-size view of exactly one provider, this
+	 * assignment writes as many elements as the destination has, and those are at least as
+	 * many as the provider's memory holds. A destination that selects part of the memory, or
+	 * a part chosen by another value, does not qualify.
+	 *
+	 * @param destination the destination of this assignment
+	 * @return true when every value the memory held before the assignment is replaced
+	 */
+	private boolean overwrites(Process<?, ?> destination) {
+		if (!(destination instanceof Shape) || !isFixedCount()) return false;
+
+		List<MemoryData> regions = MemoryRegionList.providers(destination).getRegions();
+		if (regions.size() != 1) return false;
+
+		// TODO(review): equal extent does not prove full coverage for a gather/repeat destination over one provider (computed index)
+		long extent = ((Shape<?>) destination).getShape().getTotalSizeLong();
+		return extent == getCountLong() * memLength && extent >= regions.get(0).getMemLength();
 	}
 
 	/**

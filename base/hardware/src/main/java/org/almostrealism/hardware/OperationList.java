@@ -322,16 +322,10 @@ import java.util.stream.Stream;
  * dispatch each operation individually, increasing JNI overhead. Performance regression
  * in pipelines relying on kernel fusion (e.g. AudioScene).</p>
  *
- * <h3>{@code enableNonUniformCompilation} (default: {@code false})</h3>
- * <p>When {@code true}, allows non-uniform lists to compile directly into a single
- * hardware kernel. <strong>WARNING:</strong> This carries significant correctness risk
- * because the kernel dispatch count must be a single value, but the operations expect
- * different counts. This can produce <strong>silent incorrect results</strong>.</p>
- *
  * <h3>Flag Precedence in {@code get()}</h3>
  * <ol>
  *   <li>If {@code enableAutomaticOptimization && !isUniform()} → call {@code optimize().get()}</li>
- *   <li>If {@code isComputation() && (enableNonUniformCompilation || isUniform())} → compile to single kernel</li>
+ *   <li>If {@link #isUniformComputation()} → compile to single kernel</li>
  *   <li>Otherwise → sequential {@link OperationListRunner} execution</li>
  * </ol>
  *
@@ -624,38 +618,6 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 			SystemUtils.isEnabled("AR_SUBDIVISION_LOGGING").orElse(false);
 
 
-	/**
-	 * Enable non-uniform compilation where operations with different counts can be compiled
-	 * into a single hardware kernel.
-	 *
-	 * <p>When {@code true}, allows {@link #get()} to compile non-uniform lists directly
-	 * into a single {@link AcceleratedOperation} kernel, bypassing the requirement that
-	 * all operations must have the same parallelism count.</p>
-	 *
-	 * <p><strong>WARNING: This flag carries significant correctness risk.</strong> A kernel
-	 * compiled from operations with counts 1 and 4096 must dispatch with a single work-item
-	 * count. The generated code may not correctly handle mixed-count operations in a single
-	 * kernel, potentially producing <strong>silent incorrect results</strong> (e.g., only
-	 * computing the first element of a 4096-element vector).</p>
-	 *
-	 * <p><strong>Interaction with other flags:</strong> This check is evaluated after
-	 * {@link #enableAutomaticOptimization}. If automatic optimization is enabled, non-uniform
-	 * lists are routed to {@code optimize().get()} first, which typically segments them into
-	 * uniform sub-lists. This flag is only reached when automatic optimization is disabled
-	 * or when the list is already uniform.</p>
-	 *
-	 * <p><strong>Precedence in {@link #get()}:</strong></p>
-	 * <ol>
-	 *   <li>If {@code enableAutomaticOptimization && !isUniform()} → optimize and recurse</li>
-	 *   <li>If {@code isComputation() && (enableNonUniformCompilation || isUniform())} → compile to single kernel</li>
-	 *   <li>Otherwise → sequential {@link OperationListRunner} execution</li>
-	 * </ol>
-	 *
-	 * @see #enableAutomaticOptimization
-	 * @see #enableSegmenting
-	 * @see <a href="docs/internals/operationlist-optimization-flags.md">Detailed Documentation</a>
-	 */
-	public static boolean enableNonUniformCompilation = false;
 
 	/**
 	 * When {@code true}, {@link #flatten()} labels each inlined child operation with the
@@ -929,7 +891,7 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 					((OperationList) opt).autoOptimized = true;
 				}
 				return opt.get();
-			} else if (isCompiledAsKernel()) {
+			} else if (isUniformComputation()) {
 				AcceleratedComputationOperation<Void> op = compileRunnable(this);
 				op.load();
 				return op;
@@ -954,10 +916,11 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	}
 
 	/**
-	 * Returns whether {@link #get(OperationProfile)} compiles this list into one kernel rather
-	 * than running its members one by one: every member is a computation
-	 * ({@link #isComputation()}) and the list is uniform, unless
-	 * {@link #enableNonUniformCompilation} lifts the second condition.
+	 * Returns whether this list is a uniform computation, which is the condition under which
+	 * {@link #get(OperationProfile)} compiles it into one kernel rather than running its members
+	 * one by one: every member is a computation ({@link #isComputation()}) and all of them have
+	 * the same count ({@link #isUniform()}). A non-uniform list is never compiled into a single
+	 * kernel, because one kernel has one dispatch count and its members expect different ones.
 	 *
 	 * <p>When {@link #enableAutomaticOptimization} is on, {@link #get(OperationProfile)}
 	 * re-optimizes a non-uniform list before applying this test, so the grouping it finally
@@ -965,13 +928,13 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 *
 	 * @return true when this list runs as a single kernel
 	 */
-	public boolean isCompiledAsKernel() {
-		return isComputation() && (enableNonUniformCompilation || isUniform());
+	public boolean isUniformComputation() {
+		return isComputation() && isUniform();
 	}
 
 	/**
 	 * Returns the {@link ExecutionStep}s of this list, in the order {@link #get()} runs them.
-	 * A list that {@link #isCompiledAsKernel() compiles into one kernel} is one step; any other
+	 * A list that {@link #isUniformComputation() compiles into one kernel} is one step; any other
 	 * list contributes the steps of each member in turn, with a nested list treated by the same
 	 * rule and every other member as one step. Functionally empty lists contribute nothing.
 	 * Nothing is compiled or run.
@@ -984,7 +947,7 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 */
 	public List<ExecutionStep> getExecutionSteps() {
 		if (isFunctionallyEmpty()) return List.of();
-		if (isCompiledAsKernel()) return List.of(new ExecutionStep(this));
+		if (isUniformComputation()) return List.of(new ExecutionStep(this));
 
 		List<ExecutionStep> steps = new ArrayList<>();
 		for (Supplier<Runnable> member : this) {
@@ -1119,6 +1082,17 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 		}
 		return destinations;
 	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A list does nothing but run its members, so it touches no memory of its own beyond
+	 * what its {@link #getChildren() children} expose, even when it has no members at all.
+	 * A member that hides memory is reported by that member, including a member that is not a
+	 * {@link Process}, whose wrapper reports hidden memory.</p>
+	 */
+	@Override
+	public boolean hasHiddenMemory() { return false; }
 
 	/**
 	 * Returns true if this operation list contains no operations, or contains only empty nested lists.

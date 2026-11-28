@@ -46,7 +46,7 @@ public class ExecutionStepTest extends TestSuiteBase {
 		OperationList list = new OperationList("fused");
 		list.add(a(p(b), cp(a).multiply(2.0)));
 		list.add(a(p(c), cp(b).add(1.0)));
-		Assert.assertTrue(list.isCompiledAsKernel());
+		Assert.assertTrue(list.isUniformComputation());
 
 		List<ExecutionStep> steps = list.getExecutionSteps();
 		Assert.assertEquals(1, steps.size());
@@ -55,6 +55,10 @@ public class ExecutionStepTest extends TestSuiteBase {
 		assertContains(step.getTouched().getRegions(), a, b, c);
 		assertContains(step.getWritten().getRegions(), b, c);
 		Assert.assertFalse(step.getWritten().getRegions().contains(a));
+		assertContains(step.getRead().getRegions(), a, b);
+		Assert.assertFalse(step.getRead().getRegions().contains(c));
+		Assert.assertTrue(step.isOverwrittenBeforeRead(b));
+		Assert.assertFalse(step.isOverwrittenBeforeRead(a));
 	}
 
 	/**
@@ -71,7 +75,7 @@ public class ExecutionStepTest extends TestSuiteBase {
 		list.add(a(p(b), cp(a).multiply(2.0)));
 		list.add(() -> () -> { });
 		list.add(a(p(a), cp(b).add(1.0)));
-		Assert.assertFalse(list.isCompiledAsKernel());
+		Assert.assertFalse(list.isUniformComputation());
 
 		List<ExecutionStep> steps = list.getExecutionSteps();
 		Assert.assertEquals(3, steps.size());
@@ -126,6 +130,25 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assert.assertEquals(1, steps.size());
 		assertContains(steps.get(0).getWritten().getRegions(), a);
 		assertContains(steps.get(0).getTouched().getRegions(), a, b);
+	}
+
+	/**
+	 * An assignment to part of a collection does not overwrite it, so the collection is not
+	 * reported as written, and counts as read, since the rest of its values survive.
+	 */
+	@Test(timeout = 60000)
+	public void partialDestinationIsNotOverwritten() {
+		PackedCollection a = new PackedCollection(8);
+		PackedCollection b = new PackedCollection(4);
+
+		OperationList list = new OperationList("partial");
+		list.add(a(subset(shape(4), p(a), 0), cp(b).multiply(2.0)));
+
+		List<ExecutionStep> steps = list.getExecutionSteps();
+		Assert.assertEquals(1, steps.size());
+		Assert.assertTrue(steps.get(0).getWritten().getRegions().isEmpty());
+		Assert.assertFalse(steps.get(0).isOverwrittenBeforeRead(a));
+		assertContains(steps.get(0).getRead().getRegions(), a, b);
 	}
 
 	/**

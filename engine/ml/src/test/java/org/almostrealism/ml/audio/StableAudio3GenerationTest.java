@@ -164,7 +164,7 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase {
 	}
 
 	/**
-	 * Compiles an encoder block for inference with layer buffer reuse on or off, and with the
+	 * Compiles an encoder block for inference with memory sharing on or off, and with the
 	 * verification of the assignment on, and encodes the clip.
 	 *
 	 * @param block the encoder block
@@ -173,27 +173,27 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase {
 	 * @return the latent
 	 */
 	private double[] encodeWithLayerBufferReuse(Block block, boolean reuse, PackedCollection clip) {
-		boolean enabled = CompiledModel.enableLayerBufferReuse;
-		boolean verify = CompiledModel.enableLayerBufferReuseVerification;
+		boolean enabled = CompiledModel.enableMemorySharing;
+		boolean verify = CompiledModel.enableMemorySharingVerification;
 		CompiledModel encoder = null;
 
 		try {
-			CompiledModel.enableLayerBufferReuse = reuse;
-			CompiledModel.enableLayerBufferReuseVerification = true;
+			CompiledModel.enableMemorySharing = reuse;
+			CompiledModel.enableMemorySharingVerification = true;
 			Model model = new Model(block.getInputShape());
 			model.add(block);
 			encoder = model.compile(false);
-			assertEquals(reuse, encoder.getLayerOutputPool() != null);
+			assertEquals(reuse, encoder.getMemorySharingRegime() != null);
 			return encoder.forward(clip).toArray();
 		} finally {
-			CompiledModel.enableLayerBufferReuse = enabled;
-			CompiledModel.enableLayerBufferReuseVerification = verify;
+			CompiledModel.enableMemorySharing = enabled;
+			CompiledModel.enableMemorySharingVerification = verify;
 			if (encoder != null) encoder.destroy();
 		}
 	}
 
 	/**
-	 * Generates a seeded clip from token ids with layer buffer reuse on or off, and with the
+	 * Generates a seeded clip from token ids with memory sharing on or off, and with the
 	 * verification of the layer output assignment on.
 	 *
 	 * @param reuse whether compiled models share memory between layer outputs
@@ -201,13 +201,13 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase {
 	 * @throws IOException if a weight directory cannot be read
 	 */
 	private double[] generateWithLayerBufferReuse(boolean reuse) throws IOException {
-		boolean enabled = CompiledModel.enableLayerBufferReuse;
-		boolean verify = CompiledModel.enableLayerBufferReuseVerification;
+		boolean enabled = CompiledModel.enableMemorySharing;
+		boolean verify = CompiledModel.enableMemorySharingVerification;
 		AtomicReference<double[]> result = new AtomicReference<>();
 
 		try {
-			CompiledModel.enableLayerBufferReuse = reuse;
-			CompiledModel.enableLayerBufferReuseVerification = true;
+			CompiledModel.enableMemorySharing = reuse;
+			CompiledModel.enableMemorySharingVerification = true;
 			withModel(model -> {
 				PackedCollection audio = model.generate(7, new long[]{5, 7, 9, 11}, SECONDS).evaluate();
 				try {
@@ -217,8 +217,8 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase {
 				}
 			});
 		} finally {
-			CompiledModel.enableLayerBufferReuse = enabled;
-			CompiledModel.enableLayerBufferReuseVerification = verify;
+			CompiledModel.enableMemorySharing = enabled;
+			CompiledModel.enableMemorySharingVerification = verify;
 		}
 
 		return result.get();

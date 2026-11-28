@@ -55,9 +55,9 @@ import java.util.regex.Pattern;
  * the start of each stage; at the end of each stage the heap is collected and the process left to
  * settle, three times, before the settled values are recorded.</p>
  *
- * <p>The table is logged, not asserted on: it is the measurement that compares layer buffer reuse
- * ({@link CompiledModel#enableLayerBufferReuse}) with one buffer per layer. Run it once as is and
- * once with {@code -DAR_GRAPH_LAYER_BUFFER_REUSE=disabled}, on the same node and settings, to
+ * <p>The table is logged, not asserted on: it is the measurement that compares memory sharing
+ * ({@link CompiledModel#enableMemorySharing}) with one buffer per layer. Run it once as is and
+ * once with {@code -DAR_GRAPH_MEMORY_SHARING=disabled}, on the same node and settings, to
  * obtain both tables. It needs the released weights and the exported tokenizer (see
  * {@link StableAudio3TestBase}) and {@code AR_HARDWARE_MEMORY_SCALE=7}.</p>
  */
@@ -92,7 +92,7 @@ public class StableAudio3MemoryMeasurementTest extends StableAudio3TestBase {
 				"AR_T5GEMMA_TOKENIZER", exported != null);
 		SentencePieceBPETokenizer tokenizer = new SentencePieceBPETokenizer(exported.getPath());
 
-		log("enableLayerBufferReuse=" + CompiledModel.enableLayerBufferReuse);
+		log("enableMemorySharing=" + CompiledModel.enableMemorySharing);
 		List<String> rows = new ArrayList<>();
 		Sampler sampler = new Sampler();
 		sampler.start();

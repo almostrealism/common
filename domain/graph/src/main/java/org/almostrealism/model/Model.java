@@ -185,12 +185,15 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 
 	/**
 	 * Sets whether every layer of this model keeps an output buffer of its own when the model
-	 * is compiled for inference. By default an inference compile shares memory between layers
-	 * whose outputs are never live at the same time, and a shared output cannot be read after a
-	 * pass (see {@link org.almostrealism.layers.DefaultCellularLayer#getOutput()}); retaining the
-	 * outputs keeps every one of them readable, at the cost of that memory. To keep only some
-	 * outputs, call {@link org.almostrealism.layers.DefaultCellularLayer#retainOutput()} on
-	 * those layers instead. It must be set before the model is compiled.
+	 * is compiled for inference. By default an inference compile establishes a
+	 * {@link org.almostrealism.hardware.mem.MemorySharingRegime} for its forward pass, which
+	 * shares memory between transient buffers, layer outputs among them, whose contents are never
+	 * needed at the same time, and a shared output cannot be read after a pass (see
+	 * {@link org.almostrealism.layers.DefaultCellularLayer#getOutput()}); retaining the outputs
+	 * compiles the model without sharing, which keeps every one of them readable, at the cost of
+	 * that memory. To keep only some outputs, call
+	 * {@link org.almostrealism.layers.DefaultCellularLayer#retainOutput()} on those layers
+	 * instead. It must be set before the model is compiled.
 	 *
 	 * @param retained true to give every layer an output buffer of its own
 	 */

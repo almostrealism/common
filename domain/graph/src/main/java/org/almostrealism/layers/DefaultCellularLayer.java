@@ -27,6 +27,7 @@ import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemorySharingRegime;
 
 import java.util.Collections;
 import java.util.List;
@@ -105,6 +106,9 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	/**
 	 * The recorded forward-pass output. It is created when it is first needed rather than
 	 * by {@link #init}: by the first push of this layer's cells, or by {@link #getOutput()}.
+	 * Unless it is {@link #retainOutput() retained} it is
+	 * {@link PackedCollection#setTransient(boolean) transient}, so that a
+	 * {@link MemorySharingRegime} may share its memory with other transient memory.
 	 */
 	private PackedCollection output;
 
@@ -114,14 +118,8 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 */
 	private boolean outputTracking;
 
-	/** Whether the output must keep a buffer of its own, never shared with other layers. */
+	/** Whether the output must keep a buffer of its own, never shared with other memory. */
 	private boolean outputRetained;
-
-	/** The pool that created {@link #output} during a compile, or {@code null} if this layer created it. */
-	private LayerOutputPool outputPool;
-
-	/** Whether {@link #output} shares memory with other layers' outputs under {@link #outputPool}. */
-	private boolean outputShared;
 
 	/**
 	 * Creates a layer with a no-op setup operation and no learnable weights.
@@ -228,8 +226,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 *
 	 * <p>When {@code outputTracking} is true, the forward cell is wrapped so that every push
 	 * copies its result into an output buffer. That buffer is not allocated here: it is created
-	 * the first time a push of this layer's cells, or a call to {@link #getOutput()}, needs it,
-	 * and while a {@link LayerOutputPool} is in use for a compile it is created by that pool.
+	 * the first time a push of this layer's cells, or a call to {@link #getOutput()}, needs it.
 	 * When {@code inputTracking} is additionally true, a buffer is allocated for the input and
 	 * the entry cell copies each incoming value before forwarding it. If neither is requested
 	 * the method returns immediately without allocating buffers.</p>
@@ -356,57 +353,55 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * Returns the recorded forward-pass output, or {@code null} if output tracking is disabled.
 	 * The buffer is created by this call if no push has created it yet.
 	 *
-	 * <p>The output of a layer in a model compiled for inference with layer buffer reuse
-	 * shares memory with the outputs of other layers, and holds this layer's values only
-	 * between this layer's write and the next write by a layer sharing it. Such an output is
-	 * not returned: a caller that needs it after a pass calls {@link #retainOutput()} before
-	 * the model is compiled.</p>
+	 * <p>The output is transient memory, which a model compiled for inference shares with other
+	 * transient memory whose contents are never needed at the same time (see
+	 * {@link MemorySharingRegime}); a shared output holds this layer's values only between this
+	 * layer's write and the next write by memory sharing it. Such an output is not returned: a
+	 * caller that needs it after a pass calls {@link #retainOutput()} before the model is
+	 * compiled. When the compiled model is destroyed, the shared memory is released and a new
+	 * output is created the next time it is needed.</p>
 	 *
 	 * @return the output buffer populated during the last forward pass, or {@code null}
-	 * @throws IllegalStateException if the output shares memory with other layers' outputs
+	 * @throws IllegalStateException if the output shares memory with other memory
 	 */
 	public PackedCollection getOutput() {
-		if (outputShared) {
+		if (isOutputShared()) {
 			throw new IllegalStateException("The output of " + getName() + " shares memory with other " +
-					"layers under inference layer buffer reuse, and is overwritten during each pass; " +
+					"memory of a model compiled for inference, and is overwritten during each pass; " +
 					"call retainOutput() on the layer, or retain the outputs of its Model, before compiling");
 		}
 
-		if (output == null && outputTracking) {
-			output = new PackedCollection(outputShape);
-		}
-
-		return output;
+		return outputTracking ? output() : null;
 	}
 
 	/**
-	 * Returns the output buffer for a push of this layer's cells, creating it if needed: from
-	 * the {@link LayerOutputPool} in use for the current compile when there is one and this
-	 * layer's output is not {@link #retainOutput() retained}, and as a buffer of its own
-	 * otherwise.
-	 *
-	 * <p>An output that an earlier compile's pool created without sharing it is memory of that
-	 * pool, released when the compiled model holding the pool is destroyed. A push under any
-	 * other pool, or under none, therefore replaces it with a new output, leaving the earlier
-	 * compiled model with the one it was compiled against.</p>
+	 * Returns the output buffer for a push of this layer's cells, creating it if needed.
 	 *
 	 * @return the output buffer the pushed operations write and read
-	 * @throws IllegalStateException if the output shares memory under a pool other than the one
-	 *                               in use, which is to say the layer belongs to a model that
-	 *                               was already compiled for inference with buffer reuse
+	 * @throws IllegalStateException if the output shares memory with other memory, which is to
+	 *                               say the layer belongs to a model that was already compiled for
+	 *                               inference with memory sharing and is still in use
 	 */
 	private PackedCollection outputForPush() {
-		LayerOutputPool current = LayerOutputPool.getCurrent();
-
-		if (outputShared && outputPool != current) {
+		if (isOutputShared()) {
 			throw new IllegalStateException("The output of " + getName() + " shares memory with other " +
-					"layers of a model compiled for inference with layer buffer reuse; that model " +
-					"cannot be compiled again");
+					"memory of a model compiled for inference with memory sharing; that model " +
+					"cannot be compiled again while the compiled model is in use");
 		}
 
-		if (output == null || (outputPool != null && outputPool != current)) {
-			outputPool = outputRetained ? null : current;
-			output = outputPool == null ? new PackedCollection(outputShape) : outputPool.allocate(this);
+		return output();
+	}
+
+	/**
+	 * Returns the output buffer, creating it when there is none, or when the one there is has
+	 * no memory because the {@link MemorySharingRegime} it was shared under was released.
+	 *
+	 * @return the output buffer
+	 */
+	private PackedCollection output() {
+		if (output == null || output.isDestroyed()) {
+			output = new PackedCollection(outputShape);
+			output.setTransient(!outputRetained);
 		}
 
 		return output;
@@ -414,17 +409,18 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 	/**
 	 * Keeps a buffer of this layer's own for its output, so that it is never shared with other
-	 * layers when the model is compiled for inference and {@link #getOutput()} remains valid
+	 * memory when the model is compiled for inference and {@link #getOutput()} remains valid
 	 * after a pass. It must be called before the model is compiled.
 	 *
-	 * @throws IllegalStateException if the output already shares memory with other layers
+	 * @throws IllegalStateException if the output already shares memory with other memory
 	 */
 	public void retainOutput() {
-		if (outputShared) {
+		if (isOutputShared()) {
 			throw new IllegalStateException("The output of " + getName() + " is already shared");
 		}
 
 		this.outputRetained = true;
+		if (output != null) output.setTransient(false);
 	}
 
 	/**
@@ -435,43 +431,15 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	public boolean isOutputRetained() { return outputRetained; }
 
 	/**
-	 * Returns whether the output of this layer shares memory with other layers' outputs,
-	 * which is the case for most layers of a model compiled for inference with layer buffer
-	 * reuse. {@link #getOutput()} throws while it does.
+	 * Returns whether the output of this layer shares memory with other memory, which is the
+	 * case for most layers of a model compiled for inference while the compiled model is in use:
+	 * the transient output has been moved onto shared memory. {@link #getOutput()} throws while
+	 * it does.
 	 *
 	 * @return true when the output is shared
 	 */
-	public boolean isOutputShared() { return outputShared; }
-
-	/**
-	 * Returns the {@link LayerOutputPool} that created this layer's output, or {@code null}
-	 * when the layer created it, or has none yet.
-	 *
-	 * @return the pool that owns the output's memory, or {@code null}
-	 */
-	public LayerOutputPool getOutputPool() { return outputPool; }
-
-	/**
-	 * Records that the output this layer was given by its {@link LayerOutputPool} now shares
-	 * memory with other layers' outputs.
-	 */
-	void markOutputShared() { this.outputShared = true; }
-
-	/**
-	 * Detaches this layer from the given {@link LayerOutputPool}, which is releasing its memory,
-	 * when the layer's current output is one that pool created. The layer then holds no output,
-	 * as if it had never been pushed: {@link #getOutput()} creates a buffer of its own instead of
-	 * returning freed memory, and the layer may be compiled again even if its output was shared.
-	 * An output a later push replaced, under another pool or none, is left as it is.
-	 *
-	 * @param pool the pool being released
-	 */
-	void releaseOutput(LayerOutputPool pool) {
-		if (outputPool != pool) return;
-
-		output = null;
-		outputPool = null;
-		outputShared = false;
+	public boolean isOutputShared() {
+		return output != null && output.isTransient() && output.getDelegate() != null;
 	}
 
 	/** {@inheritDoc} */
@@ -569,8 +537,8 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 *
 	 * <p>Releases all resources held by this layer, including the forward and backward cells,
 	 * the input/output tracking buffers, the setup operation, and all weight collections.
-	 * An output created by a {@link LayerOutputPool} is memory of that pool, and is released
-	 * with it rather than here.
+	 * An output that shares memory belongs to the {@link MemorySharingRegime} that shares it,
+	 * and is released with it rather than here.
 	 * After this call the layer is no longer usable.</p>
 	 */
 	@Override
@@ -578,7 +546,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		Destroyable.destroy(forward);
 		Destroyable.destroy(backward);
 		Destroyable.destroy(input);
-		if (outputPool == null) Destroyable.destroy(output);
+		if (!isOutputShared()) Destroyable.destroy(output);
 		Destroyable.destroy(setup);
 
 		if (weights != null) {

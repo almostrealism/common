@@ -24,9 +24,9 @@ import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
+import org.almostrealism.hardware.mem.MemorySharingRegime;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.layers.DefaultCellularLayer;
-import org.almostrealism.layers.LayerOutputPool;
 import org.almostrealism.layers.MonitorReceptor;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.BranchBlock;
@@ -44,8 +44,9 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Tests inference layer buffer reuse ({@link LayerOutputPool}): a model compiled without
- * backpropagation shares memory between layers whose outputs are never live at the same time.
+ * Tests memory sharing in models compiled for inference ({@link MemorySharingRegime}): a model
+ * compiled without backpropagation shares memory between transient buffers, layer outputs among
+ * them, whose contents are never needed at the same time.
  *
  * <p>Each equivalence test builds the same graph twice from the same weights, compiles one copy
  * with reuse off and the other with reuse on (and the verification of the assignment on), runs
@@ -94,7 +95,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	/**
 	 * A layer initialized without output tracking stays untracked under lazy output allocation:
 	 * it reports no output, hands out its raw forward cell and refuses input tracking, while a
-	 * layer initialized with output tracking creates its output on demand.
+	 * layer initialized with output tracking creates its output, which is transient, on demand.
 	 */
 	@Test(timeout = 60000)
 	public void initWithoutOutputTracking() {
@@ -121,7 +122,10 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		Assert.assertEquals(SIZE, output.getShape().getTotalSize());
 		Assert.assertSame(output, tracked.getOutput());
 		Assert.assertFalse(tracked.isOutputShared());
-		Assert.assertNull(tracked.getOutputPool());
+		Assert.assertTrue(output.isTransient());
+
+		tracked.retainOutput();
+		Assert.assertFalse(tracked.getOutput().isTransient());
 	}
 
 	/**
@@ -301,7 +305,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	 * returns the second model's output.
 	 *
 	 * @param w     the weights of the branch layer and of the second model's dense layer
-	 * @param reuse whether layer buffer reuse is on
+	 * @param reuse whether memory sharing is on
 	 * @param xa    the input of the first model
 	 * @param xb    the input of the second model
 	 * @return the output of the second model
@@ -387,16 +391,16 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		}
 	}
 
-	/** Retaining a model's layer outputs compiles it with one buffer per layer. */
+	/** Retaining a model's layer outputs compiles it without sharing memory. */
 	@Test(timeout = 5 * 60000)
-	public void retainedModelIsNotPooled() {
+	public void retainedModelSharesNothing() {
 		List<DefaultCellularLayer> layers = new ArrayList<>();
 		Model model = chain(weights(new Random(20), 3, SIZE, SIZE), layers);
 		model.setLayerOutputsRetained(true);
 
 		CompiledModel compiled = compile(model, true);
 		try {
-			Assert.assertNull(compiled.getLayerOutputPool());
+			Assert.assertNull(compiled.getMemorySharingRegime());
 			compiled.forward(randn(shape(SIZE), 0.0, 1.0, new Random(21)).evaluate());
 			for (DefaultCellularLayer layer : layers) {
 				Assert.assertFalse(layer.isOutputShared());
@@ -408,25 +412,25 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A model compiled with backpropagation has no pool, and every layer keeps a distinct
+	 * A model compiled with backpropagation shares no memory, and every layer keeps a distinct
 	 * output buffer of its own.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void backpropCompileHasNoPooledLayers() {
+	public void backpropCompileSharesNothing() {
 		List<DefaultCellularLayer> layers = new ArrayList<>();
 		Model model = chain(weights(new Random(22), 3, SIZE, SIZE), layers);
 
 		CompiledModel compiled = model.compile(true);
 		try {
-			Assert.assertNull(compiled.getLayerOutputPool());
+			Assert.assertNull(compiled.getMemorySharingRegime());
 			compiled.forward(randn(shape(SIZE), 0.0, 1.0, new Random(23)).evaluate());
 
 			List<Object> memories = new ArrayList<>();
 			for (DefaultCellularLayer layer : layers) {
 				Assert.assertFalse(layer.isOutputShared());
-				Assert.assertNull(layer.getOutputPool());
 				PackedCollection output = layer.getOutput();
 				Assert.assertNotNull(output);
+				Assert.assertNull(output.getDelegate());
 				for (Object other : memories) {
 					Assert.assertNotSame(other, output.getMem());
 				}
@@ -442,11 +446,11 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	 * since a later compile would read and write memory another compiled model owns.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void recompilingAPooledModelThrows() {
+	public void recompilingASharedModelThrows() {
 		Model model = chain(weights(new Random(24), 3, SIZE, SIZE), new ArrayList<>());
 		CompiledModel compiled = compile(model, true);
 		try {
-			Assert.assertTrue(compiled.getLayerOutputPool().getSharedLayerCount() > 0);
+			Assert.assertTrue(compiled.getMemorySharingRegime().getSharedCount() > 0);
 			try {
 				model.compile(true);
 				Assert.fail("compiling a model whose layer outputs are shared must throw");
@@ -459,18 +463,15 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A compile that throws after its pool has given layers their outputs releases the pool's
-	 * memory, since no compiled model is returned to own it, and detaches the layers from it, so
-	 * that none of them returns the released memory as its output.
+	 * A compile that throws while its cells are pushed, before any memory is shared, leaves every
+	 * layer with an output of its own that is not shared, and the receptor received that output.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void failedCompileReleasesPool() {
+	public void failedPushSharesNothing() {
 		List<DefaultCellularLayer> layers = new ArrayList<>();
 		Model model = chain(weights(new Random(38), 3, SIZE, SIZE), layers);
-		List<LayerOutputPool> pools = new ArrayList<>();
 		List<PackedCollection> pushed = new ArrayList<>();
 		Receptor<PackedCollection> failing = in -> {
-			pools.add(LayerOutputPool.getCurrent());
 			pushed.add(Provider.valueOf(in, PackedCollection.class));
 			throw new IllegalStateException("push failed");
 		};
@@ -483,27 +484,22 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 			Assert.assertEquals("push failed", e.getMessage());
 		}
 
-		Assert.assertEquals(1, pools.size());
-		LayerOutputPool pool = pools.get(0);
-		Assert.assertNotNull("the cells must have been pushed under the compile's pool", pool);
-		Assert.assertTrue("the pool must have given layers outputs", pool.getLayerCount() >= 2);
-		Assert.assertEquals(0, pool.getPooledBytes());
+		Assert.assertEquals(1, pushed.size());
 		Assert.assertNotNull("the receptor must have received the layer's output", pushed.get(0));
 
 		for (DefaultCellularLayer layer : layers) {
-			Assert.assertNull(layer.getName(), layer.getOutputPool());
 			Assert.assertFalse(layer.getName(), layer.isOutputShared());
 		}
 
-		Assert.assertNotSame("the layer must not return the released output",
-				pushed.get(0), layers.get(1).getOutput());
+		Assert.assertSame(pushed.get(0), layers.get(1).getOutput());
+		Assert.assertFalse(layers.get(1).getOutput().isDestroyed());
 	}
 
 	/**
-	 * A compile that throws after its pool has shared layer outputs, here while the optimized
-	 * forward list is compiled, detaches the layers along with releasing the memory: the layers
-	 * are no longer marked as sharing it, and the same model compiles again, shares outputs again
-	 * and computes the same values as a model compiled without reuse.
+	 * A compile that throws after its regime has shared layer outputs, here while the optimized
+	 * forward list is compiled, releases the shared memory: the layers no longer share it, and the
+	 * same model compiles again, shares outputs again and computes the same values as a model
+	 * compiled without sharing.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void failedCompileAfterSharingAllowsRecompile() {
@@ -513,10 +509,8 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 
 		List<DefaultCellularLayer> layers = new ArrayList<>();
 		Model model = chain(w, layers);
-		List<LayerOutputPool> pools = new ArrayList<>();
 		boolean[] failing = {true};
 		Receptor<PackedCollection> failsWhenCompiled = in -> {
-			pools.add(LayerOutputPool.getCurrent());
 			Supplier<Runnable> compile = () -> {
 				if (failing[0]) throw new IllegalStateException("compile failed");
 				return () -> { };
@@ -536,37 +530,31 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		Assert.assertSame("a failed compile must restore the receptor of the last forward cell",
 				receptorBeforeCompile, model.lastBlock().getForward().getReceptor());
 
-		LayerOutputPool failed = pools.get(0);
-		Assert.assertNull(failed.getFallbackReason(), failed.getFallbackReason());
-		Assert.assertTrue("the compile must have shared outputs before it failed",
-				failed.getSharedLayerCount() > 0);
-		Assert.assertEquals(0, failed.getPooledBytes());
 		for (DefaultCellularLayer layer : layers) {
-			Assert.assertNull(layer.getName(), layer.getOutputPool());
 			Assert.assertFalse(layer.getName(), layer.isOutputShared());
+			Assert.assertFalse(layer.getName(), layer.getOutput().isDestroyed());
 		}
 
 		failing[0] = false;
 		CompiledModel compiled = compile(model, true);
 		try {
-			LayerOutputPool pool = compiled.getLayerOutputPool();
-			Assert.assertNotSame(failed, pool);
-			Assert.assertTrue(pool.getSharedLayerCount() > 0);
+			MemorySharingRegime regime = compiled.getMemorySharingRegime();
+			Assert.assertNull(regime.getFallbackReason(), regime.getFallbackReason());
+			Assert.assertTrue(regime.getSharedCount() > 0);
 			Assert.assertArrayEquals(expected, compiled.forward(x).toArray(), 0.0);
 		} finally {
 			compiled.destroy();
 		}
 
 		for (DefaultCellularLayer layer : layers) {
-			Assert.assertNull("destroying the compiled model must detach " + layer.getName(),
-					layer.getOutputPool());
-			Assert.assertFalse(layer.getName(), layer.isOutputShared());
+			Assert.assertFalse("destroying the compiled model must release " + layer.getName(),
+					layer.isOutputShared());
 		}
 	}
 
 	/**
-	 * An operation that does not expose the memory it touches makes the compile keep one buffer
-	 * per layer, rather than guess that it touches nothing; the results are unchanged.
+	 * An operation that does not expose the memory it touches makes the compile share nothing,
+	 * rather than guess that it touches nothing; the results are unchanged.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void opaqueOperationFallsBack() {
@@ -584,9 +572,9 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 
 		CompiledModel compiled = compile(build.apply(new ArrayList<>()), true);
 		try {
-			LayerOutputPool pool = compiled.getLayerOutputPool();
-			Assert.assertNotNull(pool.getFallbackReason());
-			Assert.assertEquals(0, pool.getSharedLayerCount());
+			MemorySharingRegime regime = compiled.getMemorySharingRegime();
+			Assert.assertNotNull(regime.getFallbackReason());
+			Assert.assertEquals(0, regime.getSharedCount());
 			Assert.assertArrayEquals(expected, compiled.forward(x).toArray(), 0.0);
 		} finally {
 			compiled.destroy();
@@ -595,7 +583,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 
 	/**
 	 * A monitor with a consumer may keep or touch any memory, so it is opaque and the compile
-	 * keeps one buffer per layer; the consumer sees the same values as without reuse.
+	 * shares nothing; the consumer sees the same values as without sharing.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void monitorWithConsumerFallsBack() {
@@ -619,9 +607,9 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		on.get(1).setMonitor(new MonitorReceptor(out -> actual.add(out.toArray())));
 		CompiledModel onCompiled = compile(onModel, true);
 		try {
-			LayerOutputPool pool = onCompiled.getLayerOutputPool();
-			Assert.assertNotNull(pool.getFallbackReason());
-			Assert.assertEquals(0, pool.getSharedLayerCount());
+			MemorySharingRegime regime = onCompiled.getMemorySharingRegime();
+			Assert.assertNotNull(regime.getFallbackReason());
+			Assert.assertEquals(0, regime.getSharedCount());
 			onCompiled.forward(x);
 		} finally {
 			onCompiled.destroy();
@@ -633,12 +621,12 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A model whose compile fell back, so that no output is shared, can be compiled again; the
-	 * outputs the first compile's pool created are replaced rather than reused, so destroying the
-	 * first compiled model, which releases its pool, leaves the second one computing correct values.
+	 * A model whose compile fell back, so that no output is shared, can be compiled again;
+	 * destroying the first compiled model, which releases its regime, leaves the layers' outputs,
+	 * which were never moved, in place, and the second compiled model computes correct values.
 	 */
 	@Test(timeout = 5 * 60000)
-	public void recompilingAFallbackModelReplacesPooledOutputs() {
+	public void recompilingAFallbackModelKeepsOutputs() {
 		List<PackedCollection> w = weights(new Random(30), 3, SIZE, SIZE);
 		PackedCollection x = randn(shape(SIZE), 0.0, 1.0, new Random(31)).evaluate();
 
@@ -656,13 +644,12 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		List<DefaultCellularLayer> layers = new ArrayList<>();
 		Model model = opaqueChain(w, layers);
 		CompiledModel first = compile(model, true);
-		LayerOutputPool firstPool = first.getLayerOutputPool();
 		List<PackedCollection> firstOutputs = new ArrayList<>();
 		try {
-			Assert.assertNotNull(firstPool.getFallbackReason());
-			Assert.assertEquals(0, firstPool.getSharedLayerCount());
+			MemorySharingRegime firstRegime = first.getMemorySharingRegime();
+			Assert.assertNotNull(firstRegime.getFallbackReason());
+			Assert.assertEquals(0, firstRegime.getSharedCount());
 			for (DefaultCellularLayer layer : layers) {
-				Assert.assertSame(firstPool, layer.getOutputPool());
 				firstOutputs.add(layer.getOutput());
 			}
 		} finally {
@@ -671,11 +658,10 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 
 		CompiledModel second = compile(model, true);
 		try {
-			LayerOutputPool secondPool = second.getLayerOutputPool();
-			Assert.assertNotSame(firstPool, secondPool);
+			Assert.assertNotNull(second.getMemorySharingRegime().getFallbackReason());
 			for (int i = 0; i < layers.size(); i++) {
-				Assert.assertSame(secondPool, layers.get(i).getOutputPool());
-				Assert.assertNotSame(firstOutputs.get(i), layers.get(i).getOutput());
+				Assert.assertSame(firstOutputs.get(i), layers.get(i).getOutput());
+				Assert.assertFalse(layers.get(i).getOutput().isDestroyed());
 			}
 
 			Assert.assertArrayEquals(expected, second.forward(x).toArray(), 0.0);
@@ -686,11 +672,11 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An inference compile with reuse skips the copy of a compose layer's auxiliary branch into
-	 * the record the backward pass reads, but keeps the record: a later compile of the same model
-	 * with reuse off copies into it again, and computes the same output as a model only ever
-	 * compiled with reuse off. The compile with reuse falls back, so that no output is shared and
-	 * the model may be compiled again.
+	 * The record a compose layer copies its auxiliary branch into is not transient, so an
+	 * inference compile with sharing leaves it in place: a later compile of the same model with
+	 * sharing off computes the same output as a model only ever compiled with sharing off. The
+	 * compile with sharing falls back, so that no output is shared and the model may be compiled
+	 * again.
 	 */
 	@Test(timeout = 5 * 60000)
 	public void composeRecordSurvivesInferenceCompile() {
@@ -708,20 +694,20 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		}
 
 		Model model = composeModel(w, projection);
-		CompiledModel pooled = compile(model, true);
+		CompiledModel shared = compile(model, true);
 		try {
-			Assert.assertNotNull(pooled.getLayerOutputPool().getFallbackReason());
-			Assert.assertArrayEquals(expected, pooled.forward(x, context).toArray(), 0.0);
+			Assert.assertNotNull(shared.getMemorySharingRegime().getFallbackReason());
+			Assert.assertArrayEquals(expected, shared.forward(x, context).toArray(), 0.0);
 		} finally {
-			pooled.destroy();
+			shared.destroy();
 		}
 
-		CompiledModel unpooled = compile(model, false);
+		CompiledModel unshared = compile(model, false);
 		try {
-			Assert.assertNull(unpooled.getLayerOutputPool());
-			Assert.assertArrayEquals(expected, unpooled.forward(x, context).toArray(), 0.0);
+			Assert.assertNull(unshared.getMemorySharingRegime());
+			Assert.assertArrayEquals(expected, unshared.forward(x, context).toArray(), 0.0);
 		} finally {
-			unpooled.destroy();
+			unshared.destroy();
 		}
 	}
 
@@ -823,7 +809,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	 * returning the output and taps after each.
 	 *
 	 * @param build    builds the model
-	 * @param reuse    whether layer buffer reuse is on
+	 * @param reuse    whether memory sharing is on
 	 * @param tapCount the number of taps the builder adds
 	 * @param passes   the inputs of each pass
 	 * @return the output and the taps of each pass, in order
@@ -835,16 +821,16 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		Assert.assertEquals(tapCount, taps.size());
 
 		try {
-			LayerOutputPool pool = compiled.getLayerOutputPool();
+			MemorySharingRegime regime = compiled.getMemorySharingRegime();
 			if (reuse) {
-				Assert.assertNotNull(pool);
-				Assert.assertNull(pool.getFallbackReason(), pool.getFallbackReason());
-				Assert.assertTrue("no layer output is shared", pool.getSharedLayerCount() > 0);
-				Assert.assertTrue("pooledBytes=" + pool.getPooledBytes() +
-								" layerOutputBytes=" + pool.getLayerOutputBytes(),
-						pool.getPooledBytes() < pool.getLayerOutputBytes());
+				Assert.assertNotNull(regime);
+				Assert.assertNull(regime.getFallbackReason(), regime.getFallbackReason());
+				Assert.assertTrue("no memory is shared", regime.getSharedCount() > 0);
+				Assert.assertTrue("occupiedBytes=" + regime.getOccupiedBytes() +
+								" transientBytes=" + regime.getTransientBytes(),
+						regime.getOccupiedBytes() < regime.getTransientBytes());
 			} else {
-				Assert.assertNull(pool);
+				Assert.assertNull(regime);
 			}
 
 			List<double[]> results = new ArrayList<>();
@@ -867,7 +853,7 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	 * Compiles a model for inference and returns the output of one pass.
 	 *
 	 * @param model the model
-	 * @param reuse whether layer buffer reuse is on
+	 * @param reuse whether memory sharing is on
 	 * @param x     the input
 	 * @return the output values
 	 */
@@ -881,24 +867,24 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Compiles a model for inference with layer buffer reuse on or off, with the verification
+	 * Compiles a model for inference with memory sharing on or off, with the verification
 	 * of the assignment on.
 	 *
 	 * @param model the model
-	 * @param reuse whether layer buffer reuse is on
+	 * @param reuse whether memory sharing is on
 	 * @return the compiled model
 	 */
 	private CompiledModel compile(Model model, boolean reuse) {
-		boolean enabled = CompiledModel.enableLayerBufferReuse;
-		boolean verify = CompiledModel.enableLayerBufferReuseVerification;
+		boolean enabled = CompiledModel.enableMemorySharing;
+		boolean verify = CompiledModel.enableMemorySharingVerification;
 
 		try {
-			CompiledModel.enableLayerBufferReuse = reuse;
-			CompiledModel.enableLayerBufferReuseVerification = true;
+			CompiledModel.enableMemorySharing = reuse;
+			CompiledModel.enableMemorySharingVerification = true;
 			return model.compile(false);
 		} finally {
-			CompiledModel.enableLayerBufferReuse = enabled;
-			CompiledModel.enableLayerBufferReuseVerification = verify;
+			CompiledModel.enableMemorySharing = enabled;
+			CompiledModel.enableMemorySharingVerification = verify;
 		}
 	}
 

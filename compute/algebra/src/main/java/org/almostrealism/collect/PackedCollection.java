@@ -53,7 +53,6 @@ import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
-import java.util.OptionalInt;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -246,7 +245,7 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * The number of elements of backing memory, fixed when the collection is created so that
 	 * bounds checks on every write do not ask the ordering again (which may read its index
-	 * collections back to the host); see {@link #physicalLength(TraversalPolicy)}.
+	 * collections back to the host); see {@link TraversalPolicy#getPhysicalLength()}.
 	 */
 	private final long physicalLength;
 
@@ -344,7 +343,7 @@ public class PackedCollection extends MemoryDataAdapter
 		}
 
 		this.shape = shape.traverse(order).traverse(traversalAxis);
-		this.physicalLength = physicalLength(this.shape);
+		this.physicalLength = this.shape.getPhysicalLength();
 		setDelegate(delegate, delegateOffset);
 		init();
 	}
@@ -365,26 +364,10 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Computes the number of elements of backing memory a collection of the given shape needs:
-	 * the {@link TraversalOrdering#getLength() physical length} of the shape's ordering when it
-	 * reports one (at least one element, since memory cannot be empty), so that a compact or
-	 * sparse collection stores only its entries, and otherwise the
-	 * {@link TraversalPolicy#getTotalInputSizeLong() total input size}. Code that supplies the
-	 * delegate of a new collection sizes it with this.
-	 *
-	 * @param shape the shape of the collection
-	 * @return the length of the backing memory
-	 */
-	public static long physicalLength(TraversalPolicy shape) {
-		OptionalInt physical = shape.getOrder() == null ? OptionalInt.empty() : shape.getOrder().getLength();
-		return physical.isPresent() ? Math.max(1, physical.getAsInt()) : shape.getTotalInputSizeLong();
-	}
-
-	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>This is the {@link #physicalLength(TraversalPolicy) length of the backing memory},
-	 * which is what is allocated for a collection that has no delegate.</p>
+	 * <p>This is the {@link TraversalPolicy#getPhysicalLength() length of the backing memory}
+	 * of its shape, which is what is allocated for a collection that has no delegate.</p>
 	 */
 	@Override
 	public int getDelegatedLength() {

@@ -33,6 +33,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.OptionalInt;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -65,27 +66,16 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	/** The traversal ordering applied to indices, or {@code null} for the identity ordering. */
 	private TraversalOrdering order;
 
-	/**
-	 * Dimensions of the output space.
-	 */
+	/** Dimensions of the output space. */
 	private long dims[];
 
-	/**
-	 * Order of the output space dimensions with respect
-	 * to the input space.
-	 */
+	/** Order of the output space dimensions with respect to the input space. */
 	private int dimsOrder[];
 
-	/**
-	 * Numerator for the rate of traversal through the input space
-	 * across each dimension of the output space.
-	 */
+	/** Numerator for the rate of traversal through the input space across each output dimension. */
 	private long rateNumerator[];
 
-	/**
-	 * Denominator for the rate of traversal through the input space
-	 * across each dimension of the output space.
-	 */
+	/** Denominator for the rate of traversal through the input space across each output dimension. */
 	private long rateDenominator[];
 
 	/**
@@ -1237,6 +1227,19 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 
 	/** Returns the total number of input elements across all dimensions as a {@code long}. */
 	public long getTotalInputSizeLong() { return inputSizeLong(0); }
+
+	/**
+	 * Returns the number of elements of backing memory data of this shape needs: the
+	 * {@link TraversalOrdering#getLength() physical length} of the {@link #getOrder() ordering}
+	 * when it reports one (at least 1), so compact or sparse data stores only its entries, and
+	 * otherwise the {@link #getTotalInputSizeLong() total input size}.
+	 *
+	 * @return the length of the backing memory
+	 */
+	public long getPhysicalLength() {
+		OptionalInt physical = order == null ? OptionalInt.empty() : order.getLength();
+		return physical.isPresent() ? Math.max(1, physical.getAsInt()) : getTotalInputSizeLong();
+	}
 
 	@Override
 	public long getCountLong() {

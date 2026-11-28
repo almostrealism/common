@@ -286,16 +286,24 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>A copy created from producers writes its target producer. A copy created from raw
-	 * suppliers or fixed {@link MemoryData} exposes no target, and reports none.</p>
+	 * <p>A copy created from producers writes its target producer, which is reported when the
+	 * copy starts at the beginning of the one provider beneath it and covers all of that
+	 * provider's memory. A copy created from raw suppliers or fixed {@link MemoryData} exposes
+	 * no target, and reports none.</p>
 	 */
 	@Override
 	public Collection<Process<?, ?>> getDestinations() {
-		if (targetProducer instanceof Process) {
-			return List.of((Process<?, ?>) targetProducer);
+		if (!(targetProducer instanceof Process) || targetPosition != 0) {
+			return Collections.emptyList();
 		}
 
-		return Collections.emptyList();
+		Process<?, ?> target = (Process<?, ?>) targetProducer;
+		List<MemoryData> regions = MemoryRegionList.providers(target).getRegions();
+		if (regions.size() != 1 || regions.get(0).getMemLength() > length) {
+			return Collections.emptyList();
+		}
+
+		return List.of(target);
 	}
 
 	/**

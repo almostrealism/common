@@ -1,0 +1,434 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.hardware.mem;
+
+import io.almostrealism.lifecycle.Destroyable;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.MemoryData;
+import org.almostrealism.hardware.OperationList;
+import org.almostrealism.io.ConsoleFeatures;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+/**
+ * An assignment of the {@link MemoryData#isTransient() transient} memory an operation touches to
+ * shared memory, under which buffers whose contents are never needed at the same time occupy the
+ * same memory, the way a compiler assigns registers. It applies to any operation whose
+ * {@link ExecutionStep}s expose the memory they touch, whatever produced it: the forward pass of a
+ * model, a simulation step, or any other {@link io.almostrealism.compute.Process} tree.
+ *
+ * <h2>Use</h2>
+ * <p>Create a regime for an optimized operation before it is compiled, call {@link #establish()},
+ * and compile the operation. The regime owns the shared memory, so it lives as long as the
+ * compiled operation; {@link #destroy() destroying} it releases that memory.</p>
+ *
+ * <h2>What is shared</h2>
+ * <p>A buffer is a candidate when it is memory with no delegate that its allocator declared
+ * transient. Whether a buffer is read outside the operation, by a caller after a pass or by
+ * another operation, is not visible in the operation, which is why the allocator declares it;
+ * everything else is established by analysis of the steps. Each candidate is live over the
+ * interval of steps from the first that touches it to the last. It is shared only when the
+ * first step that touches it {@link ExecutionStep#isOverwrittenBeforeRead(MemoryData) overwrites
+ * all of it before reading it}: otherwise its value crosses from one pass to the next, and it
+ * keeps its own memory. Two candidates share memory only when their intervals do not
+ * overlap. When a step does not expose the memory it touches ({@link ExecutionStep#isResolvable()}),
+ * or when {@link OperationList#enableAutomaticOptimization} lets compiling a list regroup it after
+ * the analysis, nothing is shared and {@link #getFallbackReason()} says why.</p>
+ *
+ * <h2>Why the analysed operation stays valid</h2>
+ * <p>Buffers are moved with {@link MemoryData#relocate(MemoryData, int)}, which re-points the
+ * very objects the operation refers to, so the operation is not rebuilt. Two buffers share memory
+ * only when no step touches both, and a step is the largest unit whose internal order cannot be
+ * relied on (a fused kernel). Every hazard {@link OperationList#subdivide()} looks for is between
+ * members of one list that would run in the same kernel, which is one step; so no hazard appears
+ * after the move that was not present, and cut, when the operation was optimized. Steps that run
+ * one after another keep their order, and a buffer's memory is reused only after the last step of
+ * its interval.</p>
+ *
+ * <h2>Block sizes</h2>
+ * <p>A block of shared memory is never smaller than a buffer on it. A buffer small enough to be
+ * folded into an aggregate kernel argument ({@link MemoryDataArgumentMap#maxAggregateLength})
+ * shares only blocks of exactly its own length, because aggregation eligibility and the aggregate
+ * signature read the length of the root memory; a larger one takes the smallest free block that
+ * fits, or grows the largest free one. Either way a buffer is placed at offset 0 with its own
+ * length, so the signatures of the kernels that read it are those it would have without sharing.</p>
+ *
+ * <h2>Lifetime</h2>
+ * <p>A buffer moved onto shared memory belongs to this regime until it is destroyed, which leaves
+ * the buffer without memory ({@link MemoryData#isDestroyed()}); its allocator replaces it if it is
+ * needed again. While it is shared its contents hold its values only between its own write and the
+ * next write by a buffer sharing it, and another regime that finds it refuses to analyse the
+ * operation, since a second assignment of the same memory could overlap the first.</p>
+ *
+ * @author Michael Murray
+ */
+public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
+	/** The steps of the operation, in the order they run. */
+	private final List<ExecutionStep> steps;
+
+	/** The transient buffers the steps touch, in the order they are first touched. */
+	private final List<Tenant> tenants;
+
+	/** The tenants by the buffer each describes, compared by identity. */
+	private final Map<MemoryData, Tenant> tenantsByBuffer;
+
+	/** The shared memory this regime owns and releases when it is destroyed. */
+	private final List<Bytes> blocks;
+
+	/** The number of tenants that share a block with another tenant. */
+	private int sharedCount;
+
+	/** Why {@link #establish()} shared nothing, or {@code null}. */
+	private String fallbackReason;
+
+	/**
+	 * Creates a regime for the given operation, listing its steps without compiling or running
+	 * anything. Nothing is shared until {@link #establish()} is called.
+	 *
+	 * @param operation the optimized operation whose transient memory is to be shared
+	 */
+	public MemorySharingRegime(Supplier<Runnable> operation) {
+		this.steps = ExecutionStep.of(operation);
+		this.tenants = new ArrayList<>();
+		this.tenantsByBuffer = new IdentityHashMap<>();
+		this.blocks = new ArrayList<>();
+	}
+
+	/**
+	 * Works out the interval of steps over which each transient buffer is live and moves buffers
+	 * whose intervals do not overlap onto shared blocks. The result is logged with
+	 * {@code transientBytes=} (the memory the buffers would occupy with one each) and
+	 * {@code occupiedBytes=} (the memory they occupy afterwards).
+	 *
+	 * @return true if any buffer now shares memory with another
+	 * @throws IllegalStateException if a transient buffer the operation touches already shares
+	 *                               memory under another regime, or has no memory because one
+	 *                               was released
+	 */
+	public boolean establish() {
+		fallbackReason = null;
+
+		if (OperationList.enableAutomaticOptimization) {
+			return fallBack("automatic optimization may regroup lists after the analysis");
+		}
+
+		for (ExecutionStep step : steps) {
+			if (!step.isResolvable()) {
+				return fallBack("step " + step.describe() + " does not expose the memory it touches");
+			}
+		}
+
+		for (int i = 0; i < steps.size(); i++) {
+			ExecutionStep step = steps.get(i);
+			for (MemoryData buffer : step.getTouched().getTransientBuffers()) {
+				Tenant t = tenantsByBuffer.get(buffer);
+
+				if (t == null) {
+					// TODO(review): an unshared transient buffer may belong to another live compiled model (e.g. a backprop compile) whose kernels this relocate would corrupt
+					t = new Tenant(buffer);
+
+					if (buffer.getDelegate() != null) {
+						throw new IllegalStateException(t.describe() + " already shares memory under " +
+								"another memory sharing regime, so an operation that refers to it cannot be analysed");
+					} else if (buffer.isDestroyed()) {
+						throw new IllegalStateException(t.describe() + " has no memory; the memory " +
+								"sharing regime it was shared under has been released");
+					}
+
+					tenants.add(t);
+					tenantsByBuffer.put(buffer, t);
+					t.start = i;
+					t.crossPass = !step.isOverwrittenBeforeRead(buffer);
+				}
+
+				t.end = i;
+			}
+		}
+
+		List<Tenant> candidates = new ArrayList<>();
+		for (Tenant t : tenants) {
+			if (!t.crossPass) candidates.add(t);
+		}
+
+		candidates.sort(Comparator.comparingInt(t -> t.start));
+
+		List<Block> assignment = new ArrayList<>();
+		for (Tenant t : candidates) {
+			t.place(assignment);
+		}
+
+		for (Block b : assignment) {
+			if (b.tenants.size() < 2) continue;
+
+			Bytes shared = new Bytes(b.length);
+			blocks.add(shared);
+
+			for (Tenant t : b.tenants) {
+				t.buffer.relocate(shared, 0);
+				t.block = shared;
+				sharedCount++;
+			}
+		}
+
+		long crossPass = tenants.stream().filter(t -> t.crossPass).count();
+		log("steps=" + steps.size() + " transientBuffers=" + tenants.size() +
+				" sharedBuffers=" + sharedCount + " crossPassBuffers=" + crossPass +
+				" transientBytes=" + getTransientBytes() + " occupiedBytes=" + getOccupiedBytes());
+		return sharedCount > 0;
+	}
+
+	/**
+	 * Checks that none of the steps touches two buffers that share memory, which
+	 * {@link #establish()} guarantees by construction; this is a diagnostic for that guarantee.
+	 *
+	 * @throws IllegalStateException if a step touches two buffers on the same block
+	 */
+	public void verify() {
+		for (ExecutionStep step : steps) {
+			Map<Bytes, Tenant> seen = new IdentityHashMap<>();
+
+			for (MemoryData buffer : step.getTouched().getTransientBuffers()) {
+				Tenant t = tenantsByBuffer.get(buffer);
+				if (t == null || t.block == null) continue;
+
+				Tenant other = seen.put(t.block, t);
+				if (other != null && other != t) {
+					throw new IllegalStateException("Step " + step.describe() + " touches " +
+							other.describe() + " and " + t.describe() + ", which share memory");
+				}
+			}
+		}
+	}
+
+	/**
+	 * Returns the number of transient buffers the steps touch.
+	 *
+	 * @return the number of buffers
+	 */
+	public int getTransientCount() { return tenants.size(); }
+
+	/**
+	 * Returns the number of buffers moved onto memory they share with another buffer.
+	 *
+	 * @return the number of sharing buffers
+	 */
+	public int getSharedCount() { return sharedCount; }
+
+	/**
+	 * Returns why {@link #establish()} shared nothing, or {@code null} when it did not fall back.
+	 *
+	 * @return the reason, or {@code null}
+	 */
+	public String getFallbackReason() { return fallbackReason; }
+
+	/**
+	 * Returns whether the given memory is one of the buffers this regime moved onto shared memory,
+	 * or a view of one.
+	 *
+	 * @param memory the memory in question
+	 * @return true when the memory is shared under this regime
+	 */
+	public boolean isShared(MemoryData memory) {
+		Tenant t = tenantsByBuffer.get(memory.getTransientBuffer());
+		return t != null && t.block != null;
+	}
+
+	/**
+	 * Returns the memory the transient buffers would occupy with one buffer each.
+	 *
+	 * @return the total size of the buffers in bytes
+	 */
+	public long getTransientBytes() {
+		long total = 0;
+		for (Tenant t : tenants) total += t.buffer.getDelegatedLength();
+		return total * elementBytes();
+	}
+
+	/**
+	 * Returns the memory the transient buffers occupy: the shared blocks this regime holds and
+	 * the memory of each buffer that was not moved and still holds its own.
+	 *
+	 * @return the occupied size in bytes
+	 */
+	public long getOccupiedBytes() {
+		long total = getSharedBytes() / elementBytes();
+		for (Tenant t : tenants) {
+			if (t.block == null && !t.buffer.isDestroyed()) total += t.buffer.getDelegatedLength();
+		}
+
+		return total * elementBytes();
+	}
+
+	/**
+	 * Returns the memory of the shared blocks this regime holds, which is zero once it is
+	 * destroyed.
+	 *
+	 * @return the shared size in bytes
+	 */
+	public long getSharedBytes() {
+		long total = 0;
+		for (Bytes b : blocks) total += b.getMemLength();
+		return total * elementBytes();
+	}
+
+	/**
+	 * Records why nothing is shared and logs it.
+	 *
+	 * @param reason why nothing is shared
+	 * @return false
+	 */
+	private boolean fallBack(String reason) {
+		fallbackReason = reason;
+		warn("Memory sharing disabled: " + reason);
+		return false;
+	}
+
+	/**
+	 * Returns the size of one element of device memory.
+	 *
+	 * @return the number of bytes per element
+	 */
+	private long elementBytes() {
+		return Hardware.getLocalHardware().getPrecision().bytes();
+	}
+
+	/**
+	 * Releases the shared memory this regime holds, first leaving every buffer it moved onto that
+	 * memory without memory of its own ({@link MemoryData#relocate(MemoryData, int)} with no
+	 * target), so that none of them refers to the released memory. A buffer that was moved again
+	 * since, or destroyed, is left as it is. Buffers that were not moved keep their memory.
+	 */
+	@Override
+	public void destroy() {
+		for (Tenant t : tenants) {
+			if (t.block != null && t.buffer.getDelegate() == t.block) {
+				t.buffer.relocate(null, 0);
+			}
+
+			t.block = null;
+		}
+
+		blocks.forEach(Bytes::destroy);
+		blocks.clear();
+	}
+
+	/** A transient buffer the steps touch, with the interval over which it is live. */
+	private static final class Tenant {
+		/** The buffer. */
+		private final MemoryData buffer;
+		/** The shared block the buffer was moved onto, or {@code null}. */
+		private Bytes block;
+		/** The first step that touches the buffer. */
+		private int start;
+		/** The last step that touches the buffer. */
+		private int end;
+		/** Whether the value of the buffer may cross from one pass to the next. */
+		private boolean crossPass;
+
+		/**
+		 * Creates a tenant with no interval yet.
+		 *
+		 * @param buffer the buffer
+		 */
+		private Tenant(MemoryData buffer) {
+			this.buffer = buffer;
+			this.start = -1;
+			this.end = -1;
+		}
+
+		/**
+		 * Returns a description of the buffer, for messages.
+		 *
+		 * @return the type and length of the buffer
+		 */
+		private String describe() {
+			return "Transient " + buffer.getClass().getSimpleName() + "[" + buffer.getMemLength() + "]";
+		}
+
+		/**
+		 * Places this tenant on a block that is free from its first step, growing or creating a
+		 * block as required; see the class documentation for the rules.
+		 *
+		 * @param blocks the blocks placed so far, to which a new block is added
+		 */
+		private void place(List<Block> blocks) {
+			int length = buffer.getDelegatedLength();
+			boolean small = length <= MemoryDataArgumentMap.maxAggregateLength;
+
+			Block fit = null;
+			Block largest = null;
+
+			for (Block b : blocks) {
+				if (b.end >= start || b.small != small) continue;
+
+				if (small) {
+					if (b.length == length) {
+						fit = b;
+						break;
+					}
+				} else if (b.length >= length) {
+					if (fit == null || b.length < fit.length) fit = b;
+				} else if (largest == null || b.length > largest.length) {
+					largest = b;
+				}
+			}
+
+			if (fit == null && largest != null) {
+				largest.length = length;
+				fit = largest;
+			}
+
+			if (fit == null) {
+				fit = new Block(length, small);
+				blocks.add(fit);
+			}
+
+			fit.tenants.add(this);
+			fit.end = end;
+		}
+	}
+
+	/** A block of memory being assigned to tenants whose intervals do not overlap. */
+	private static final class Block {
+		/** The tenants placed on this block, in order of their intervals. */
+		private final List<Tenant> tenants;
+		/** Whether this block holds buffers small enough to be aggregated. */
+		private final boolean small;
+		/** The length of the block, at least that of every tenant. */
+		private int length;
+		/** The last step of the interval of the most recent tenant. */
+		private int end;
+
+		/**
+		 * Creates an empty block.
+		 *
+		 * @param length the length of the block
+		 * @param small  whether the block holds buffers small enough to be aggregated
+		 */
+		private Block(int length, boolean small) {
+			this.tenants = new ArrayList<>();
+			this.length = length;
+			this.small = small;
+			this.end = -1;
+		}
+	}
+}

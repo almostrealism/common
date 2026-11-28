@@ -767,3 +767,36 @@ Follow-ups filed: sharing one pool across a generator's compiled models (open qu
 allocating input records lazily (question 4), and per-pass temporaries (question 8). Exposing
 allocated bytes on `MemoryProvider`, which the harness would use instead of provider casts, was
 already filed.
+
+## Revision after the owner's review: a regime for any Process tree
+
+The owner rejected `LayerOutputPool` as a special case for `DefaultCellularLayer`: memory sharing
+should be something applied to a `Process` that establishes a regime safe for the whole tree. The
+pool is replaced by `MemorySharingRegime` (`base/hardware`, `org.almostrealism.hardware.mem`),
+which works from the `ExecutionStep`s of any operation:
+
+- **What is eligible is declared by the allocator, not by the layer type.** `MemoryData.isTransient()`
+  (set with `MemoryDataAdapter.setTransient`) says that a buffer's contents are meaningful only
+  within the pass that writes them. This is the one fact the tree cannot supply: a read of memory
+  after a pass, by a caller or by another compiled operation, is not visible in the operation.
+  `DefaultCellularLayer` declares its output transient unless it is retained; any other code that
+  allocates scratch memory may do the same and have it shared.
+- **Safety is established by analysis.** `Process.getDestinations()` now reports only destinations
+  a process overwrites in full (`Assignment`: a fixed-size view of exactly one provider, written
+  across its whole extent; `MemoryDataCopy`: a copy from offset 0 covering the target).
+  `ExecutionStep.isOverwrittenBeforeRead` examines a step's members in run order, and a buffer is
+  shared only when the first step that touches it overwrites it before reading it, and only with
+  buffers whose step intervals do not overlap.
+- **Relocation is a property of memory.** `MemoryData.relocate(target, offset)` moves a transient
+  buffer onto shared memory, re-pointing the objects the operation already holds; releasing the
+  regime relocates the buffers to nothing, which leaves them destroyed, and the layer creates a new
+  output when it is needed again.
+- The inference-only skip of the compose record copy in `LayerRoutingFeatures` is gone: the record
+  is not transient, so it is simply never shared. The skip saved one copy and kept the branch
+  output live for less time; it is a candidate for a follow-up only if the measurement shows it
+  matters.
+
+`CompiledModel.enableMemorySharing` (`AR_GRAPH_MEMORY_SHARING`) replaces
+`enableLayerBufferReuse`. The after-measurement above was taken with the pool, not the regime; the
+regime shares the same layer outputs in the unit graphs, but the StableAudio figures have not been
+re-measured.

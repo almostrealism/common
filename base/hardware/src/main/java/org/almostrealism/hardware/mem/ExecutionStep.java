@@ -44,9 +44,11 @@ import java.util.function.Supplier;
  * <p>The regions a step {@link #getTouched() touches} are every provider region of its
  * process tree, read or written, inline or isolated. They are complete only when the step
  * is {@link #isResolvable() resolvable}: a member with no visible tree may touch memory the
- * walk cannot see.</p>
+ * walk cannot see. Of those, the step {@link #getWritten() overwrites} some in full and
+ * {@link #getRead() reads} the rest.</p>
  *
  * @see MemoryRegionList#touches(Supplier)
+ * @see MemoryRegionList#reads(Supplier)
  * @see MemoryRegionList#destinations(Supplier)
  */
 public class ExecutionStep {
@@ -54,8 +56,10 @@ public class ExecutionStep {
 	private final Supplier<Runnable> operation;
 	/** Every provider region of the operation's process tree. */
 	private final MemoryRegionList touched;
-	/** The regions the operation is known to write. */
+	/** The regions the operation is known to overwrite in full. */
 	private final MemoryRegionList written;
+	/** The regions whose values the operation may read. */
+	private final MemoryRegionList read;
 	/** Whether every member of the operation exposes the memory it touches. */
 	private final boolean resolvable;
 
@@ -69,6 +73,7 @@ public class ExecutionStep {
 		this.operation = operation;
 		this.touched = MemoryRegionList.touches(operation);
 		this.written = MemoryRegionList.destinations(operation);
+		this.read = MemoryRegionList.reads(operation);
 		this.resolvable = isVisible(operation);
 	}
 
@@ -103,12 +108,71 @@ public class ExecutionStep {
 	public MemoryRegionList getTouched() { return touched; }
 
 	/**
-	 * Returns the regions this step is known to write, as reported by
+	 * Returns the regions this step is known to overwrite in full, as reported by
 	 * {@link MemoryRegionList#destinations(Supplier)}.
 	 *
-	 * @return the regions the step writes
+	 * @return the regions the step overwrites
 	 */
 	public MemoryRegionList getWritten() { return written; }
+
+	/**
+	 * Returns the regions whose values this step may read: every region it
+	 * {@link #getTouched() touches} except those it reaches only as a destination it
+	 * overwrites, as reported by {@link MemoryRegionList#reads(Supplier)}. A region that is
+	 * both read and overwritten in one step is included, since within the step the read may
+	 * come first.
+	 *
+	 * @return the regions the step may read
+	 */
+	public MemoryRegionList getRead() { return read; }
+
+	/**
+	 * Returns whether this step overwrites all of the given memory, which has no delegate, before
+	 * anything in it reads that memory, so that no value the memory held before the step can be
+	 * observed by it. Members of a list are examined in the order they run, which within a fused
+	 * kernel is the order of each thread's statements: the first member that reads or overwrites
+	 * the memory decides. A member that both reads and overwrites it reads first, since the read
+	 * may come first within the member.
+	 *
+	 * @param root memory with no delegate
+	 * @return true when the step replaces every value of the memory before reading any
+	 */
+	public boolean isOverwrittenBeforeRead(MemoryData root) {
+		return isOverwrittenBeforeRead(operation, root) == Boolean.TRUE;
+	}
+
+	/**
+	 * Returns whether the given operation overwrites all of the given memory before reading it:
+	 * {@code true} when it does, {@code false} when it reads the memory first, and {@code null}
+	 * when it neither reads nor overwrites it.
+	 *
+	 * @param op   the operation to inspect
+	 * @param root memory with no delegate
+	 * @return whether the memory is overwritten before it is read, or {@code null}
+	 */
+	private static Boolean isOverwrittenBeforeRead(Supplier<Runnable> op, MemoryData root) {
+		if (op instanceof OperationList) {
+			for (Supplier<Runnable> member : (OperationList) op) {
+				Boolean result = isOverwrittenBeforeRead(member, root);
+				if (result != null) return result;
+			}
+
+			return null;
+		}
+
+		for (MemoryData region : MemoryRegionList.reads(op).getRegions()) {
+			if (region.getRootDelegate() == root) return false;
+		}
+
+		for (MemoryData region : MemoryRegionList.destinations(op).getRegions()) {
+			if (region == root || (region.getRootDelegate() == root && region.getOffset() == 0 &&
+					region.getMemOrdering() == null && region.getMemLength() >= root.getMemLength())) {
+				return true;
+			}
+		}
+
+		return null;
+	}
 
 	/**
 	 * Returns whether {@link #getTouched()} is known to cover all the memory this step
@@ -130,22 +194,14 @@ public class ExecutionStep {
 
 	/**
 	 * Returns whether the given operation exposes all the memory it touches through its
-	 * process tree: an {@link OperationList} does when each of its members does, and any
-	 * other operation does when it is a {@link Process} whose whole tree is
-	 * {@link #isVisibleTree(Process, Set) visible}.
+	 * process tree: it is a {@link Process} whose whole tree is
+	 * {@link #isVisibleTree(Process, Set) visible}. An {@link OperationList} reports no hidden
+	 * memory of its own, so it is visible when each of its members is.
 	 *
 	 * @param op the operation to inspect
 	 * @return true when the operation's tree is visible
 	 */
 	private static boolean isVisible(Supplier<Runnable> op) {
-		if (op instanceof OperationList) {
-			for (Supplier<Runnable> member : (OperationList) op) {
-				if (!isVisible(member)) return false;
-			}
-
-			return true;
-		}
-
 		if (!(op instanceof Process)) return false;
 		return isVisibleTree((Process<?, ?>) op, Collections.newSetFromMap(new IdentityHashMap<>()));
 	}

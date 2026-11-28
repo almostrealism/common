@@ -132,16 +132,18 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 
 	/**
 	 * Returns the processes, among or beneath this process's children, whose memory this
-	 * process writes when it runs: the destination of an assignment, the target of a copy,
-	 * or the destinations of the members of a list. A wrapper reports the destinations of
-	 * the process it wraps.
+	 * process overwrites in full every time it runs, so that no value the memory held before
+	 * survives: the destination of an assignment that covers all of it, the target of a copy
+	 * that covers all of it, or the destinations of the members of a list. A wrapper reports
+	 * the destinations of the process it wraps. A write to part of some memory, or to a part
+	 * that depends on a value known only when the process runs, is not reported.
 	 *
 	 * <p>The default reports none, which is correct for a computation whose result is
-	 * memory it allocates itself. An analysis that must not miss a writer cannot rely on an
-	 * empty result alone: an operation that writes memory without declaring it here is
-	 * indistinguishable from one that writes nothing.</p>
+	 * memory it allocates itself. Reporting fewer destinations than a process overwrites is
+	 * always safe; reporting more is not: an analysis of which values cross from one pass of an
+	 * operation to the next treats a reported destination as holding nothing of the last pass.</p>
 	 *
-	 * @return the processes whose memory this process writes, possibly empty
+	 * @return the processes whose memory this process overwrites, possibly empty
 	 */
 	default Collection<Process<?, ?>> getDestinations() {
 		return Collections.emptyList();
@@ -151,8 +153,8 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	 * Returns whether running this process may touch memory, beyond that of its
 	 * {@link #getChildren() children} and the result it allocates itself, which no walk of the
 	 * process tree can find. An analysis that must find every region an operation touches,
-	 * such as the memory sharing of inference layer buffer reuse, treats such a process as
-	 * opaque.
+	 * such as the analysis behind sharing the memory of transient buffers, treats such a
+	 * process as opaque.
 	 *
 	 * <p>The default reports hidden memory for a process without children, whose work nothing
 	 * is known about (a producer created from a closure over a collection, for example), and

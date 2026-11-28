@@ -183,6 +183,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private int delegateMemOffset;
 	/** Traversal ordering applied when accessing this adapter through the delegate. */
 	private TraversalOrdering delegateOrder;
+	/** Whether the contents of this data are meaningful only within a pass; see {@link #isTransient()}. */
+	private boolean transientContents;
 
 	/**
 	 * Initializes backing memory if no delegate has been set.
@@ -454,6 +456,53 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			}
 		}
 
+		releaseMemory();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Set by the code that allocates this data, with {@link #setTransient(boolean)}.</p>
+	 */
+	@Override
+	public boolean isTransient() { return transientContents; }
+
+	/**
+	 * Declares whether the contents of this data are meaningful only within a pass; see
+	 * {@link #isTransient()}. Only data with no delegate may be declared transient.
+	 *
+	 * @param transientContents true when the contents of this data do not outlive a pass
+	 * @throws HardwareException if this data is a view of other memory
+	 */
+	public void setTransient(boolean transientContents) {
+		if (transientContents && delegateMem != null) {
+			throw new HardwareException("Only memory with no delegate can be declared transient");
+		}
+
+		this.transientContents = transientContents;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The memory this data holds is deallocated, as by {@link #destroy()}, before the
+	 * delegate is set.</p>
+	 */
+	@Override
+	public void relocate(MemoryData target, int offset) {
+		if (!transientContents) {
+			throw new UnsupportedOperationException("Only transient memory can be relocated");
+		}
+
+		releaseMemory();
+		setDelegate(target, offset, null);
+	}
+
+	/**
+	 * Deallocates the memory this data holds directly, when it owns it, and every version of
+	 * it cached on other providers, leaving no memory reserved by this data itself.
+	 */
+	private void releaseMemory() {
 		if (mem != null) {
 			if (memOwned) mem.getProvider().deallocate(getDelegatedLength(), mem);
 			mem = null;

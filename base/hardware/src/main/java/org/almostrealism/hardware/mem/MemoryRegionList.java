@@ -127,6 +127,24 @@ public class MemoryRegionList {
 	}
 
 	/**
+	 * Returns the {@link MemoryData#getTransientBuffer() transient buffers} the regions of this
+	 * list belong to, each once, in the order first found.
+	 *
+	 * @return the transient buffers, distinct by identity
+	 */
+	public List<MemoryData> getTransientBuffers() {
+		Set<MemoryData> found = Collections.newSetFromMap(new IdentityHashMap<>());
+		List<MemoryData> result = new ArrayList<>();
+
+		for (MemoryData region : regions) {
+			MemoryData buffer = region.getTransientBuffer();
+			if (buffer != null && found.add(buffer)) result.add(buffer);
+		}
+
+		return result;
+	}
+
+	/**
 	 * Returns the memory regions the given operation writes, for operations whose
 	 * destinations are statically resolvable ({@link Assignment}s with provider
 	 * destinations, recursively including members of nested lists).
@@ -146,7 +164,8 @@ public class MemoryRegionList {
 	 * A node whose value is a provider's {@link MemoryData} contributes that region and
 	 * is not descended into; a subtree shared by several paths is visited once.
 	 *
-	 * <p>Members of an {@link OperationList} that are not {@link Process}es have no
+	 * <p>An {@link OperationList} is walked through its {@link Process#getChildren() children},
+	 * its members; members that are not {@link Process}es have no
 	 * visible tree and contribute nothing, so a caller that needs every region an
 	 * operation touches must first establish that each member is visible (see
 	 * {@link ExecutionStep#isResolvable()}).</p>
@@ -156,29 +175,23 @@ public class MemoryRegionList {
 	 */
 	public static MemoryRegionList touches(Supplier<Runnable> op) {
 		MemoryRegionList result = new MemoryRegionList();
-		Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-
-		if (op instanceof OperationList) {
-			for (Supplier<Runnable> member : (OperationList) op) {
-				result.include(touches(member));
-			}
-		} else if (op instanceof Process) {
-			appendTouches((Process<?, ?>) op, visited, result);
+		if (op instanceof Process) {
+			appendTouches((Process<?, ?>) op, Collections.newSetFromMap(new IdentityHashMap<>()), result);
 		}
 
 		return result;
 	}
 
 	/**
-	 * Returns the regions the given operation writes, as it declares them through
-	 * {@link Process#getDestinations()}: every provider region beneath each destination, so
+	 * Returns the regions the given operation overwrites in full, as it declares them through
+	 * {@link Process#getDestinations()}: the provider region beneath each destination, so
 	 * that a destination which is a traversal or reshape of a provider still counts. Unlike
 	 * {@link #writes(Supplier)}, which {@link OperationList#subdivide()} keeps using, this
 	 * covers every operation that declares its destinations, not only an {@link Assignment}
 	 * of a provider, including one wrapped by isolation or by a list.
 	 *
 	 * @param op the operation to inspect
-	 * @return the regions the operation declares it writes, possibly empty
+	 * @return the regions the operation declares it overwrites, possibly empty
 	 */
 	public static MemoryRegionList destinations(Supplier<Runnable> op) {
 		MemoryRegionList result = new MemoryRegionList();
@@ -193,6 +206,39 @@ public class MemoryRegionList {
 	}
 
 	/**
+	 * Returns every provider region in the process tree of the given operation other than
+	 * those it reaches only through a {@link Process#getDestinations() destination} it
+	 * overwrites: the memory whose values the operation may read. A destination's region that
+	 * is also reached by another path, such as the value of an assignment reading the memory it
+	 * writes, is included. Members of an {@link OperationList} are treated as by
+	 * {@link #touches(Supplier)}.
+	 *
+	 * @param op the operation to inspect
+	 * @return the regions the operation may read, possibly empty
+	 */
+	public static MemoryRegionList reads(Supplier<Runnable> op) {
+		MemoryRegionList result = new MemoryRegionList();
+		if (op instanceof Process) {
+			appendReads((Process<?, ?>) op, Collections.newSetFromMap(new IdentityHashMap<>()), result);
+		}
+
+		return result;
+	}
+
+	/**
+	 * Returns every provider region beneath the given process node, as {@link #touches(Supplier)}
+	 * finds them in an operation's tree.
+	 *
+	 * @param node the process node to inspect
+	 * @return the regions beneath the node, possibly empty
+	 */
+	public static MemoryRegionList providers(Process<?, ?> node) {
+		MemoryRegionList result = new MemoryRegionList();
+		appendTouches(node, Collections.newSetFromMap(new IdentityHashMap<>()), result);
+		return result;
+	}
+
+	/**
 	 * Appends every provider region beneath the given process node to the provided list.
 	 *
 	 * @param node    the process node to inspect
@@ -200,6 +246,35 @@ public class MemoryRegionList {
 	 * @param result  receives the provider regions
 	 */
 	private static void appendTouches(Process<?, ?> node, Set<Object> visited, MemoryRegionList result) {
+		appendProviders(node, visited, false, result);
+	}
+
+	/**
+	 * Appends every provider region beneath the given process node to the provided list,
+	 * except beneath the children that are {@link Process#getDestinations() destinations} of
+	 * the node that holds them.
+	 *
+	 * @param node    the process node to inspect
+	 * @param visited the nodes already inspected, so that shared subtrees are visited once
+	 * @param result  receives the provider regions
+	 */
+	private static void appendReads(Process<?, ?> node, Set<Object> visited, MemoryRegionList result) {
+		appendProviders(node, visited, true, result);
+	}
+
+	/**
+	 * Appends every provider region beneath the given process node to the provided list: a
+	 * node whose value is a provider's {@link MemoryData} contributes that region and is not
+	 * descended into.
+	 *
+	 * @param node                the process node to inspect
+	 * @param visited             the nodes already inspected, so that shared subtrees are visited once
+	 * @param excludeDestinations whether to skip the children each node declares as its
+	 *                            {@link Process#getDestinations() destinations}
+	 * @param result              receives the provider regions
+	 */
+	private static void appendProviders(Process<?, ?> node, Set<Object> visited,
+										boolean excludeDestinations, MemoryRegionList result) {
 		if (!visited.add(node)) return;
 
 		MemoryData value = Provider.valueOf(node, MemoryData.class);
@@ -211,8 +286,12 @@ public class MemoryRegionList {
 		Collection<? extends Process<?, ?>> children = node.getChildren();
 		if (children == null) return;
 
+		Collection<Process<?, ?>> destinations =
+				excludeDestinations ? node.getDestinations() : Collections.emptyList();
 		for (Process<?, ?> child : children) {
-			appendTouches(child, visited, result);
+			if (destinations.stream().noneMatch(d -> d == child)) {
+				appendProviders(child, visited, excludeDestinations, result);
+			}
 		}
 	}
 
