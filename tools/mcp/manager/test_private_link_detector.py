@@ -62,6 +62,13 @@ class DetectorMatchTest(unittest.TestCase):
         self.assertFalse(det.contains_private_link(
             "The session_ identifier is documented here."))
 
+    def test_bare_session_id_without_a_digit_does_not_match(self):
+        # The bare-id rule requires a digit, so an ordinary name such as
+        # session_identifier (letters only) is not flagged, while a real id is.
+        self.assertFalse(det.contains_private_link("see session_identifier here"))
+        self.assertFalse(det.contains_private_link("the session_management module"))
+        self.assertTrue(det.contains_private_link("see " + _SESSION))
+
 
 class LargeInputTest(unittest.TestCase):
     """Scanning stays linear on a long run of address-like characters."""

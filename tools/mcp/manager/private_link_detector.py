@@ -56,7 +56,7 @@ _EMBEDDED_SPEC = {
         },
         {
             "name": "bare_session_id",
-            "regex": r"(?i)session_[a-z0-9]{8,}",
+            "regex": r"(?i)session_(?=[a-z0-9]*[0-9])[a-z0-9]{8,}",
         },
         {
             "name": "claude_session_trailer",

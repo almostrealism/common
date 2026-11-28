@@ -596,7 +596,6 @@ public class FileStager implements ConsoleFeatures {
             return false;
         }
         String redactedPath = PrivateLinkDetector.redact(file);
-        // TODO(review): bare_session_id blocks ordinary names (session_ plus a long word); consider scanLinks here.
         List<String> inPath = PrivateLinkDetector.scanFileContent(file);
         if (!inPath.isEmpty()) {
             log("Blocked (private link in path): " + redactedPath);

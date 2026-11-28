@@ -770,6 +770,80 @@ public class FileStagerTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A file whose name begins with {@code session_} followed by an ordinary
+	 * word (no digit) is staged: the bare-session-id rule requires a digit, so a
+	 * clean source file is not mistaken for a leaked session id in its path.
+	 */
+	@Test(timeout = 30000)
+	public void stagesCleanFileWhosePathIsAnOrdinarySessionWord() throws IOException {
+		Path tempDir = Files.createTempDirectory("stager-test");
+		try {
+			Files.writeString(tempDir.resolve("session_identifier.md"), "ordinary content");
+
+			FileStagingConfig config = FileStagingConfig.builder().build();
+			StagingResult result = new FileStager().evaluateFiles(
+				Collections.singletonList("session_identifier.md"), config,
+				tempDir.toFile(), (String... args) -> 0);
+
+			assertEquals(Collections.singletonList("session_identifier.md"),
+				result.getStagedFiles());
+		} finally {
+			deleteRecursively(tempDir);
+		}
+	}
+
+	/**
+	 * A merge-carried file encoded as UTF-16 that carries an ASCII private link
+	 * is still blocked: the merge-carried path skips the binary guardrail, so the
+	 * leak guard must see through the wide encoding's interleaved NUL bytes.
+	 */
+	@Test(timeout = 30000)
+	public void scansMergeCarriedUtf16FileForPrivateLink() throws IOException {
+		Path tempDir = Files.createTempDirectory("stager-test");
+		try {
+			String sha = "abc1234def5678901234567890abcdef1234567";
+			String link = "https://" + "claude" + ".ai/code/session_" + "fakefakefake1234";
+			Files.write(tempDir.resolve("notes.md"),
+				("carried: " + link).getBytes(StandardCharsets.UTF_16));
+
+			FileStagingConfig config = FileStagingConfig.builder().mergeParent(sha).build();
+			FileStager.GitOperations gitOps = new FileStager.GitOperations() {
+				@Override
+				public int execute(String... args) {
+					return 0;
+				}
+
+				@Override
+				public String executeWithOutput(String... args) {
+					if (args.length >= 1 && "rev-parse".equals(args[0])) {
+						return sha + "\n";
+					}
+					if (args.length >= 1 && "ls-tree".equals(args[0])) {
+						return "notes.md\n";
+					}
+					return "";
+				}
+
+				@Override
+				public String executeForStdout(String... args) {
+					return Arrays.asList(args).contains("HEAD..." + sha)
+						? "notes.md\u0000\n" : "";
+				}
+			};
+
+			StagingResult result = new FileStager().evaluateFiles(
+				Collections.singletonList("notes.md"), config, tempDir.toFile(), gitOps);
+
+			assertFalse("a merge-carried UTF-16 file with a private link must not stage",
+				result.getStagedFiles().contains("notes.md"));
+			assertTrue(result.getSkippedFiles().stream()
+				.anyMatch(s -> s.startsWith("notes.md") && s.contains("private link")));
+		} finally {
+			deleteRecursively(tempDir);
+		}
+	}
+
 	/** Verifies that files missing from disk (deleted files) are still staged for removal. */
 	@Test(timeout = 30000)
 	public void handlesDeletedFiles() throws IOException {

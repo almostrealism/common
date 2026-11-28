@@ -184,6 +184,23 @@ public final class PrivateLinkDetector {
         NAMED_ENTITIES.put("lpar", "(");
         NAMED_ENTITIES.put("rpar", ")");
         NAMED_ENTITIES.put("nbsp", " ");
+        // URL-structural entities, so a host or path assembled from named
+        // entities decodes to the same text Python's html.unescape produces.
+        NAMED_ENTITIES.put("commat", "@");
+        NAMED_ENTITIES.put("period", ".");
+        NAMED_ENTITIES.put("lowbar", "_");
+        NAMED_ENTITIES.put("num", "#");
+        NAMED_ENTITIES.put("equals", "=");
+        NAMED_ENTITIES.put("quest", "?");
+        NAMED_ENTITIES.put("comma", ",");
+        NAMED_ENTITIES.put("bsol", "\\");
+        // Zero-width entities decode to characters ZERO_WIDTH then strips, so a
+        // link split by a named zero-width entity (e.g. &ZeroWidthSpace;) is
+        // rejoined exactly as the numeric form &#8203; already is.
+        NAMED_ENTITIES.put("zerowidthspace", "\u200B");
+        NAMED_ENTITIES.put("zwnj", "\u200C");
+        NAMED_ENTITIES.put("zwj", "\u200D");
+        NAMED_ENTITIES.put("nobreak", "\u2060");
 
         ObjectMapper mapper = new ObjectMapper();
         try (InputStream in = PrivateLinkDetector.class.getResourceAsStream(RESOURCE)) {
@@ -319,7 +336,9 @@ public final class PrivateLinkDetector {
         try (Reader reader = new InputStreamReader(Files.newInputStream(path), decoder)) {
             int filled;
             while ((filled = fill(reader, buffer)) > 0) {
-                String window = carry + new String(buffer, 0, filled);
+                // Drop NUL so a wide-encoded (UTF-16/UTF-32) file, whose ASCII
+                // link bytes are interleaved with NUL, is rejoined and scanned.
+                String window = (carry + new String(buffer, 0, filled)).replace("\u0000", "");
                 for (String hit : scanFileContent(window)) {
                     if (!hits.contains(hit)) {
                         hits.add(hit);

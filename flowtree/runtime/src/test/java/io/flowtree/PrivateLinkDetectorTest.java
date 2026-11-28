@@ -276,6 +276,47 @@ public class PrivateLinkDetectorTest extends TestSuiteBase {
         assertEquals(List.of(), PrivateLinkDetector.scanFileContent(test));
     }
 
+    /**
+     * A bare session id must carry a digit, so an ordinary name such as
+     * {@code session_identifier} — eight-plus letters with no digit — is not
+     * flagged, while a real session id (which always carries digits) still is.
+     */
+    @Test(timeout = 30000)
+    public void bareSessionIdRequiresADigit() {
+        assertFalse(PrivateLinkDetector.containsPrivateLink("see session_identifier here"));
+        assertFalse(PrivateLinkDetector.containsPrivateLink("the session_management module"));
+        assertTrue(PrivateLinkDetector.containsPrivateLink("see " + SESSION));
+    }
+
+    /**
+     * A link split by a named zero-width HTML entity is decoded and detected,
+     * the same as Python's {@code html.unescape} would, so the Java proxy guard
+     * is not bypassed by named-entity obfuscation.
+     */
+    @Test(timeout = 30000)
+    public void seesThroughNamedZeroWidthEntity() {
+        assertTrue(PrivateLinkDetector.containsPrivateLink(
+                "https://" + HOST + "/co&ZeroWidthSpace;de/" + SESSION));
+    }
+
+    /**
+     * A wide-encoded (UTF-16) file carrying an ASCII link is scanned: the NUL
+     * bytes interleaved with the link's characters are dropped before matching,
+     * so a merge-carried wide file (which skips the binary guardrail) cannot
+     * hide a link.
+     */
+    @Test(timeout = 30000)
+    public void scanFilePathReadsAUtf16EncodedFile() throws Exception {
+        Path file = Files.createTempFile("private-link-utf16", ".txt");
+        try {
+            Files.write(file, ("notes: " + CODE_URL + "\n").getBytes(StandardCharsets.UTF_16));
+            assertTrue(PrivateLinkDetector.scanFileContent(file)
+                    .contains("claude_code_session_path"));
+        } finally {
+            Files.deleteIfExists(file);
+        }
+    }
+
     /** The block message states the points the owner requires. */
     @Test(timeout = 30000)
     public void blockMessageStatesTheRequiredPoints() {

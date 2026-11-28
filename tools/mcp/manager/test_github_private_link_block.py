@@ -169,6 +169,16 @@ class AlertDeliveryTest(unittest.TestCase):
         with open(self._tmp.name, "r", encoding="utf-8") as handle:
             self.assertNotIn(_SESSION, handle.read())
 
+    def test_claiming_the_alert_slot_is_atomic(self):
+        # A single claim advances the window, so a second concurrent claim is
+        # refused; only after releasing the slot (a failed delivery) can another
+        # claim succeed. This is the check-and-advance the race fix makes atomic.
+        first = self.incident._claim_alert_slot()
+        self.assertIsNotNone(first)
+        self.assertIsNone(self.incident._claim_alert_slot())
+        self.incident._release_alert_slot(first[0], first[1])
+        self.assertIsNotNone(self.incident._claim_alert_slot())
+
 
 class RelativeIncidentLogPathTest(unittest.TestCase):
     """A bare (directory-less) incident-log path must still record an incident."""

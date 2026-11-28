@@ -215,19 +215,18 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             }
         }
 
-        // Refuse a write whose body carries a private Claude session link, even
-        // if the ar-manager tool layer was bypassed. This is the single choke
-        // point every write body passes through before reaching GitHub.
-        if (payload != null && !payload.isEmpty()) {
-            List<String> matched = PrivateLinkDetector.scan(payload);
-            if (!matched.isEmpty()) {
-                String redactedPath = PrivateLinkDetector.redact(urlOrPath);
-                warn("Refusing GitHub proxy " + githubMethod + " " + redactedPath
-                        + ": body carries a private link (" + String.join(",", matched) + ")");
-                new PrivateLinkIncident("controller_github_proxy",
-                        githubMethod + " " + redactedPath, matched).record();
-                return error.respond(PrivateLinkDetector.blockMessage());
-            }
+        // The single choke point: refuse a request whose body or target URL
+        // carries a private link, even if the ar-manager layer was bypassed.
+        // The URL and query are scanned too; they reach GitHub and the logs.
+        List<String> matched = PrivateLinkDetector.scan(
+                urlOrPath + (payload == null ? "" : "\n" + payload));
+        if (!matched.isEmpty()) {
+            String redactedPath = PrivateLinkDetector.redact(urlOrPath);
+            warn("Refusing GitHub proxy " + githubMethod + " " + redactedPath
+                    + ": request carries a private link (" + String.join(",", matched) + ")");
+            new PrivateLinkIncident("controller_github_proxy",
+                    githubMethod + " " + redactedPath, matched).record();
+            return error.respond(PrivateLinkDetector.blockMessage());
         }
 
         // Resolve full GitHub API URL

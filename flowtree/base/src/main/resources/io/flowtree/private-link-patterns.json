@@ -16,8 +16,8 @@
     },
     {
       "name": "bare_session_id",
-      "regex": "(?i)session_[a-z0-9]{8,}",
-      "description": "A bare Claude session identifier with no surrounding URL. Not collapse-scanned: joining a trailing 'session_' to the next prose word would fabricate a match."
+      "regex": "(?i)session_(?=[a-z0-9]*[0-9])[a-z0-9]{8,}",
+      "description": "A bare Claude session identifier with no surrounding URL. The id must contain at least one digit (the lookahead), so an ordinary name such as 'session_identifier' or 'session_management' — eight-plus letters with no digit — is not flagged, while a real session id (a hex/UUID token always carries digits) still is. Not collapse-scanned: joining a trailing 'session_' to the next prose word would fabricate a match."
     },
     {
       "name": "claude_session_trailer",

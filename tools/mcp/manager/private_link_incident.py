@@ -56,17 +56,43 @@ def _append_incident(record: dict) -> None:
               file=sys.stderr)
 
 
-def _should_alert() -> bool:
-    """Return whether enough time has passed since the last delivered alert to send another."""
-    with _alert_lock:
-        return time.monotonic() - _last_alert_at >= _ALERT_MIN_INTERVAL_SECONDS
+def _claim_alert_slot() -> Optional[tuple]:
+    """Atomically claim the alert slot, starting the rate-limit window at once.
 
+    The check and the window advance happen under one lock hold, so two blocked
+    writes arriving together cannot both observe an expired window and both
+    alert. The window is started immediately (optimistically): a caller whose
+    delivery then fails must return the slot with :func:`_release_alert_slot`.
 
-def _mark_alert_delivered() -> None:
-    """Start the rate-limit window; called only once the controller accepted an alert."""
+    Returns:
+        ``(claimed_at, previous)`` when the slot was claimed — ``claimed_at`` is
+        the new window start and ``previous`` the value to restore on failure —
+        or ``None`` when the window has not elapsed and no alert should be sent.
+    """
     global _last_alert_at
     with _alert_lock:
-        _last_alert_at = time.monotonic()
+        now = time.monotonic()
+        if now - _last_alert_at < _ALERT_MIN_INTERVAL_SECONDS:
+            return None
+        previous = _last_alert_at
+        _last_alert_at = now
+        return now, previous
+
+
+def _release_alert_slot(claimed_at: float, previous: float) -> None:
+    """Reopen the rate-limit window after a failed delivery so the next write retries.
+
+    Restores the window only when this claim still owns it, so a later delivered
+    alert that advanced the window is not undone.
+
+    Args:
+        claimed_at: The window start this claim set.
+        previous: The window start to restore.
+    """
+    global _last_alert_at
+    with _alert_lock:
+        if _last_alert_at == claimed_at:
+            _last_alert_at = previous
 
 
 def guard(server, route: str, target: str, **texts) -> Optional[dict]:
@@ -141,8 +167,10 @@ def record(server, route: str, target: str, matched_patterns: List[str],
 
 def _alert_owner(server, incident: dict) -> None:
     """Alert the owner out of band about a blocked private-link write, rate-limited."""
-    if not _should_alert():
+    claim = _claim_alert_slot()
+    if claim is None:
         return
+    claimed_at, previous = claim
     text = ("Blocked a private Claude session link from reaching GitHub. "
             f"route={incident['route']} target={incident['target']} "
             f"workstream={incident['workstream_id']}. "
@@ -157,15 +185,14 @@ def _alert_owner(server, incident: dict) -> None:
     except Exception as exc:  # noqa: BLE001 - alerting must never break the block
         result = {"ok": False, "error": str(exc)}
     # The controller client reports failure as an ok=False dict rather than
-    # raising; only an accepted alert starts the window, so a failure retries.
+    # raising; a failed delivery reopens the window so the next write retries.
     if isinstance(result, dict) and result.get("ok") is False:
+        _release_alert_slot(claimed_at, previous)
         error = private_link_detector.redact(str(result.get("error", "")))
         print(f"ar-manager: could not alert owner of private-link incident: {error}",
               file=sys.stderr)
         _append_incident({"timestamp": _utc_now(), "type": "private_link_alert_failure",
                           "route": incident["route"], "error": error})
-        return
-    _mark_alert_delivered()
 
 
 def query_incidents(limit: int = 50) -> List[dict]:
