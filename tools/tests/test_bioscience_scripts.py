@@ -38,6 +38,7 @@ from test_male_cns_cell_types import (  # noqa: E402,F401
     CutTest,
     JavaRandomTest,
     MatchedControlTest,
+    RateConstantsTest,
     RateStepTest,
     TextTensorsTest,
 )

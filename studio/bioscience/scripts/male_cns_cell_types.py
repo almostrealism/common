@@ -617,6 +617,11 @@ def circuit_experiment(matrix, sizes, names, driven, reference, kept):
 def write_text_tensors(directory, names, matrix, sizes, out_synapses):
     """Writes a matrix in the text layout: the per-type counts and the non-zero entries.
 
+    ``CellTypeConnectome`` reads ``WEIGHTS_OUTPUT`` in preference to the text layout
+    whenever that file exists, so a ``WEIGHTS_OUTPUT`` left in ``directory`` by an
+    earlier run is removed; otherwise it would be loaded in place of the matrix
+    written here.
+
     Args:
         directory: the output directory.
         names: the type names, in index order.
@@ -626,6 +631,9 @@ def write_text_tensors(directory, names, matrix, sizes, out_synapses):
     """
     import numpy as np
 
+    stale = os.path.join(directory, WEIGHTS_OUTPUT)
+    if os.path.exists(stale):
+        os.remove(stale)
     with open(os.path.join(directory, COUNTS_OUTPUT), "w") as out:
         out.write("type\tsize\tout_synapses\n")
         out.write("".join("%s\t%d\t%d\n" % (n, s, o) for n, s, o in zip(names, sizes, out_synapses)))

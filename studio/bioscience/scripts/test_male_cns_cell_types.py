@@ -171,6 +171,34 @@ class TextTensorsTest(unittest.TestCase):
         np.testing.assert_array_equal(sizes, tensors["type_sizes"])
         np.testing.assert_array_equal(out, tensors["type_out_synapses"])
 
+    def test_stale_binary_removed(self):
+        # The loader prefers the binary, so one left by an earlier run would shadow the text layout.
+        names = ["A", "B"]
+        matrix = np.array([[0, 5], [-2, 0]], dtype=np.float32)
+        sizes = np.array([1, 4], dtype=np.int32)
+        out = np.array([3, 9], dtype=np.int32)
+        with tempfile.TemporaryDirectory() as directory:
+            stale = os.path.join(directory, male_cns_cell_types.WEIGHTS_OUTPUT)
+            with open(stale, "w") as binary:
+                binary.write("stale")
+            kept = os.path.join(directory, "other.txt")
+            with open(kept, "w") as other:
+                other.write("kept")
+            male_cns_cell_types.write_text_tensors(directory, names, matrix, sizes, out)
+            self.assertFalse(os.path.exists(stale))
+            self.assertTrue(os.path.exists(kept))
+            tensors = male_cns_cell_types.read_text_tensors(directory)
+        np.testing.assert_array_equal(matrix, tensors["weights"])
+
+    def test_writes_without_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            male_cns_cell_types.write_text_tensors(directory, ["A"], np.zeros((1, 1), dtype=np.float32),
+                                                   np.array([2], dtype=np.int32), np.array([0], dtype=np.int32))
+            self.assertFalse(os.path.exists(os.path.join(directory, male_cns_cell_types.WEIGHTS_OUTPUT)))
+            tensors = male_cns_cell_types.read_text_tensors(directory)
+        np.testing.assert_array_equal(np.zeros((1, 1), dtype=np.float32), tensors["weights"])
+        np.testing.assert_array_equal([2], tensors["type_sizes"])
+
 
 class MatchedControlTest(unittest.TestCase):
     """Sensory, non-gustatory, within 20% of outgoing synapses, never repeated."""
@@ -199,7 +227,6 @@ class MatchedControlTest(unittest.TestCase):
                           "control": ["ca", "cb", "cc", "cd"]}, driven)
 
 
-
 class RateConstantsTest(unittest.TestCase):
     """The circuit cut accepts only a reference run with the current constants."""
 
@@ -225,6 +252,7 @@ class RateConstantsTest(unittest.TestCase):
         extra = dict(male_cns_cell_types.RATE_CONSTANTS, noise=0.1)
         with self.assertRaises(SystemExit):
             male_cns_cell_types.require_rate_constants({"constants": extra})
+
 
 if __name__ == "__main__":
     unittest.main()
