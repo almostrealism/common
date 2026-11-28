@@ -17,6 +17,7 @@
 package io.flowtree.github;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.flowtree.git.RepositoryUrl;
 
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -50,6 +51,33 @@ public record PullRequest(JsonNode json) {
         }
         Matcher matcher = URL_NUMBER.matcher(url);
         return matcher.matches() ? Integer.parseInt(matcher.group(1)) : -1;
+    }
+
+    /**
+     * Extracts the {@code owner/repo} slug of the repository a GitHub
+     * pull-request URL belongs to, such as {@code acme/app} from
+     * {@code https://github.com/acme/app/pull/123}. This is the repository the
+     * {@link #numberFromUrl(String) number} identifies a pull request within,
+     * so when only a primary pull request's URL is known its owner/repo (and,
+     * through that, the org whose token addresses it) can be recovered without
+     * the auto-PR context that would otherwise carry them.
+     *
+     * <p>The trailing {@code /pull/{n}} (or {@code /pulls/{n}}) is stripped and
+     * the remainder is parsed by {@link RepositoryUrl}, so a URL hosted
+     * anywhere but {@code github.com} — or on a look-alike host — yields
+     * {@code null} rather than a slug that would address an unrelated
+     * repository.</p>
+     *
+     * @param url the pull-request URL, or {@code null}
+     * @return the {@code owner/repo} slug, or {@code null} when the URL carries
+     *         no pull-request number or is not a GitHub repository URL
+     */
+    public static String ownerRepoFromUrl(String url) {
+        if (numberFromUrl(url) < 0) {
+            return null;
+        }
+        String repoUrl = url.substring(0, url.lastIndexOf("/pull"));
+        return new RepositoryUrl(repoUrl).getGitHubSlug();
     }
 
     /**
@@ -114,5 +142,96 @@ public record PullRequest(JsonNode json) {
      */
     public String body() {
         return json.path("body").asText("");
+    }
+
+    /**
+     * Returns the pull request as a Slack mrkdwn link labelled with its number,
+     * such as {@code <https://github.com/o/r/pull/7|PR #7>}, with the title appended.
+     *
+     * <p>The title is contributor-controlled text, so it is escaped for Slack
+     * before being appended: a title such as {@code <!channel>} would otherwise
+     * notify the whole channel, and bare {@code <}/{@code >} would be read as
+     * link markup. The generated link markup itself is assembled from the
+     * already-safe URL and label, so it is left intact.</p>
+     *
+     * @return the link, or the bare label when the URL is absent
+     */
+    public String slackLink() {
+        String label = "PR #" + number();
+        String url = htmlUrl();
+        String link = url == null || url.isEmpty() ? label : "<" + url + "|" + label + ">";
+        return title().isEmpty() ? link : link + " (" + escapeSlackText(title()) + ")";
+    }
+
+    /**
+     * Escapes the three characters Slack reserves in message text, so
+     * contributor-controlled text cannot be read as a mention or as link
+     * markup. The ampersand is replaced first so the entities the others
+     * introduce are not re-escaped.
+     *
+     * @param text the raw text
+     * @return the text with {@code &}, {@code <} and {@code >} replaced by
+     *         their Slack HTML entities
+     */
+    private static String escapeSlackText(String text) {
+        return text.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;");
+    }
+
+    /**
+     * Returns the name of the branch the pull request proposes to merge.
+     *
+     * @return the {@code head.ref}, or {@code null} when absent
+     */
+    public String headBranch() {
+        return json.path("head").path("ref").asText(null);
+    }
+
+    /**
+     * Returns the clone URL of the repository that holds the head branch. For
+     * a pull request from a fork this is the fork, not the base repository.
+     *
+     * @return the {@code head.repo.clone_url}, or {@code null} when absent
+     *         (GitHub omits the repository of a deleted fork)
+     */
+    public String headRepoUrl() {
+        return json.path("head").path("repo").path("clone_url").asText(null);
+    }
+
+    /**
+     * Returns the name of the branch the pull request merges into.
+     *
+     * @return the {@code base.ref}, or {@code null} when absent
+     */
+    public String baseBranch() {
+        return json.path("base").path("ref").asText(null);
+    }
+
+    /**
+     * Returns the base branch as a Slack inline code span, safe to drop into
+     * message text. A git ref name is contributor-controlled and may contain a
+     * backtick — the one character that would close the span and let the
+     * remainder be read as active mrkdwn, such as the mention {@code <!channel>}
+     * or link markup. Every backtick is removed so the content cannot break
+     * out; inside a code span Slack renders all other characters literally, so
+     * no further escaping is needed.
+     *
+     * @return the base branch wrapped in backticks with any backticks removed
+     *         from the name, or an empty string when the base branch is absent
+     */
+    public String baseBranchCode() {
+        String base = baseBranch();
+        return base == null ? "" : "`" + base.replace("`", "") + "`";
+    }
+
+    /**
+     * Returns the login of the user who merged the pull request.
+     *
+     * @return the {@code merged_by.login}, or {@code null} when it is not
+     *         merged or the payload omits it
+     */
+    public String mergedBy() {
+        return json.path("merged_by").path("login").asText(null);
     }
 }

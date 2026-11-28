@@ -94,7 +94,7 @@ event that started it. The `changes` job publishes the mode as `run_tests`.
 | | Validate run | Test run |
 |-|--------------|----------|
 | Started by | `pull_request` (every push to a PR branch) | `deployment` of the branch to the `test` environment; `push` to master; `workflow_dispatch` |
-| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `register-workstream` | all of that, plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
+| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
 | Remediation | `auto-review`, `auto-resolve-python` | `auto-resolve-python`, and `auto-resolve` after the flaky-test retries |
 | Gate check | **All Checks** | **Test Checks** |
 | `run_tests` | `false` | `true` |
@@ -1277,10 +1277,10 @@ The job asserts more than "the build exits 0": it counts the markdown/HTML
 files inside the built ar-manager image and fails if the corpus is missing or
 truncated, and fails if any `.java` file survived the pruning stage.
 
-**It does not build `flowtree-controller` or the agent image.** Those need the
-Maven artifacts (`flowtree/runtime/target`) first, which would put a full
-reactor build on this job. The gap is real and has already cost one failed
-deploy: a root `.dockerignore` rule added for ar-manager excluded
+**It does not build `flowtree-controller` or the agent image, and it starts
+nothing.** `deploy-rehearsal` (below) is what proves the stack deploys; this
+job remains as a fast, path-gated check of the corpus and the build context.
+Before the rehearsal existed the gap cost several failed deploys, among them: a root `.dockerignore` rule added for ar-manager excluded
 `**/target/`, which both of those images COPY from, and nothing caught it until
 the deploy ran. `tools/tests/test_dockerignore_consistency.py` now covers that
 specific class of break statically — it cross-references every Dockerfile's
@@ -1290,6 +1290,39 @@ only at deploy. This
 matters because `_get_docs()` in `server.py` degrades **silently** when the
 corpus is absent — a broken image would start cleanly and simply answer without
 documentation grounding, which no startup check would catch.
+
+### What the `deploy-rehearsal` job covers
+
+It performs the deploy on every change, short of replacing the running stack:
+`./flowtree/runtime/rebuild.sh --rehearse --agents`, the same script the
+deploy runs. That is the deploy's own Maven build, every image the deploy
+builds (controller stack and agent pool, `--no-cache --pull`), and the deploy's
+own preflight, which starts `ar-memory`, `ar-tracker`, `flowtree-controller`
+and `ar-manager` from the new images in an isolated project and requires every
+healthcheck to pass and ar-manager's documentation corpus to be present. It
+then exits: nothing is swapped or pruned. The images are built under the
+compose project `flowtree-rehearsal`, so a rehearsal run by hand on the deploy
+host never retags the live stack's images, and every host path the stack uses
+derives from `FLOWTREE_HOST_DIR`, which the job points at a scratch directory.
+
+There is deliberately no second description of the deploy: whatever the deploy
+builds or starts, the rehearsal builds or starts, because it is the deploy.
+And it carries **no path gate** — a path list is a guess at what the images
+depend on, and that guess (plus building without starting) is how
+`ModuleNotFoundError: memory_text` and an agent image that did not build both
+reached the deploy with a green pipeline. It runs in validate runs (`All
+Checks`) and in master's push run (`Test Checks`), on `ubuntu-24.04-arm`
+because the deploy host builds `linux/arm64` images. It is skipped only in a
+`deployment`-started test run. Uploads no coverage, so it is **not** in
+`analysis.needs`; it **is** in `all-checks`.
+`tools/tests/test_deploy_rehearsal.py` and `test-rebuild.sh` pin it.
+
+**What it cannot prove.** It runs against an empty workstream list and empty
+data, so a failure that needs the deploy host's real configuration, data or
+secrets, or the host itself (a full disk, a drain that times out because jobs
+are running, the post-deploy canary waiting on the live fleet), is still found
+only by the deploy. Those failures never reach a running stack that was
+healthy: the deploy's preflight and rollback still apply.
 
 ### What the `Deploy Controller Stack` workflow does
 
@@ -1327,6 +1360,13 @@ step so a failed deploy cannot leave the controller permanently quiesced.
 
 `concurrency` does **not** cancel in progress: interrupting a half-finished
 container rebuild is worse than queueing behind it.
+
+**It deploys only a rehearsed commit.** Its first step after checkout,
+`tools/ci/require_rehearsed_commit.py`, looks up the `Build and Test` push runs
+of the master commit it checked out and fails unless the latest attempt of one
+of them has a successful `Deploy rehearsal` job. It runs before intake is
+closed, has no override, and needs `actions: read`. A commit that has not
+passed the rehearsal — still running, failed, or never run — is not deployed.
 
 **A deploy never takes the stack down on a guess.** `rebuild.sh` builds every
 image — controller stack and agent pool — before it stops any container, so a
@@ -1727,7 +1767,17 @@ visibility fragment, the consumer finding-landing fragment, and
 can land rather than edits it cannot); the adoption example is in the header of
 `.github/workflows/qa-round.yaml`. The privacy rule is unchanged for every
 caller: a retrospective never reads, quotes or counts another repository, so
-each repository's history stays private to it. Its output is
+each repository's history stays private to it. ar-manager enforces the
+workspace half of that for every job: a job's token is scoped to its
+workstream's workspace, and a read tool given a `repo_url` (`workstream_context`,
+`memory_recall`, `memory_namespaces`, `consult`, and `memory_store` for writes)
+refuses a repository, or a branch of one, that no workstream in that workspace
+owns (`_require_repo_in_scope` in `tools/mcp/manager/workspace_map.py`); a
+scoped `memory_recall` or `memory_namespaces` call that names neither a
+repository nor a workstream and asks for `scope="all"` is refused for the same
+reason, since memories carry no workspace to filter on. Within the workspace
+the repository rule is still the prompt's. Static and interactive tokens are
+unscoped and unaffected. Its output is
 docs-only (a report under `docs/qa/retrospectives/` and a row in that
 directory's ledger), so `PROTECT_TEST_FILES` costs nothing. That scope is the
 prompt's contract, not a harness restriction — no submission setting confines a
@@ -2163,7 +2213,8 @@ or a workstream that names no repository, is never enough.
 
 ### What the `PR Status Labels` workflow does
 
-Lives in `.github/workflows/pr-status-labels.yaml`. A pull request passes
+Lives in `.github/workflows/pr-status-labels.yaml`, a thin caller of the
+reusable `.github/workflows/pr-status-labels-run.yaml`. A pull request passes
 through a validate run, an agent's review loop, the test run with its retries,
 possibly an agent fixing what the test run found, and back again, so a running
 or green check no longer says whether anything is still to come. This workflow
@@ -2176,6 +2227,7 @@ gives every open pull request from this repository one label for its stage:
 | `ci: full tests` | The head commit's test run is running, including a re-run attempt, or failed within the last 15 minutes on an attempt before `MAX_ATTEMPTS`, so the retry gate may still re-run it |
 | `ci: auto-fix` | The test run failed and an agent was sent: `auto-resolve` staged a request in the latest attempt, or `auto-resolve-python-submit` succeeded |
 | `ci: ready for review` | The head commit's newest test run succeeded, the newest `Test Checks` and `All Checks` check runs (by id, so a queued one counts) both passed, and the pull request has no merge conflict |
+| `ci: ready to launch` | A settled draft plan pull request an approver could launch now by marking it ready for review. Replaces `ci: ready for review` on that one settled stage (both would otherwise read "green and done"); sits beside `ci: needs attention` or `ci: review limit` instead. Never both `ci: ready to launch` and an in-progress stage (`ci: validating`/`ci: auto-review`/`ci: full tests`/`ci: auto-fix`) |
 | `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, a test run passed while `All Checks` did not, or a merge conflict |
 | `ci: review limit` | Shown in place of `ci: auto-review` or `ci: auto-fix` when the controller refused the pass because the pull request reached the per-PR remediation cap (`RemediationBudgetGuard`, 10 passes by default). Auto-dispatch is paused until a commit no pass produced lands; a person needs to look. Never stalls |
 | `ci: stalled` | Added beside the stage label when the stage has lasted longer than `LABELS` in the script allows (1 h validating, 4 h auto-review or auto-fix, 10 h full tests) |
@@ -2209,6 +2261,58 @@ and executes no pull request code: it checks out the default branch's
 script's `MAX_ATTEMPTS` must equal `auto-resolve-submit.yaml`'s;
 `tools/tests/test_pr_status_labels.py` pins that, the workflow's permissions
 and checkout, and each state.
+
+**Adopting it in another repository.** Everything about the script that is
+specific to this repository's own pipeline — the CI workflow file name, the
+FlowTree remediation job and artifact names, the aggregator check-run names,
+whether a separate test-run stage exists at all, and the plan-approval
+directory layout — is read through `pr-status-labels.py`'s `Config` class, set
+from environment variables the reusable workflow's inputs populate. A
+consumer's caller needs only this (see `pr-status-labels-run.yaml`'s header
+for the full adoption example and every input):
+
+```yaml
+on:
+  workflow_run:
+    workflows: ["<its CI workflow's name>"]
+    types: [requested, completed]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: pr-status-labels-${{ github.event.workflow_run.head_branch || 'all' }}
+  cancel-in-progress: false
+jobs:
+  label:
+    uses: almostrealism/common/.github/workflows/pr-status-labels-run.yaml@master
+    # The reusable workflow declares no permissions of its own, so these are the
+    # token the labeller runs with; add `statuses: read` only with `cap-status`.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: write
+    with:
+      branch: ${{ github.event.workflow_run.head_branch || '' }}
+      workflow-file: ci.yml   # its own CI workflow's file name
+```
+
+The reusable workflow's own input defaults assume **none** of this
+repository's FlowTree machinery (empty submitters, no aggregator checks, no
+plan-approval directory, no separate test-run stage), so a repository with no
+equivalent gets only the labels that apply to it — `ci: validating`,
+`ci: needs attention`, `ci: ready for review`, `ci: stalled` — and never one
+that assumes a job, artifact or check it does not have. This repository's own
+caller (`pr-status-labels.yaml`) passes every FlowTree-specific input
+explicitly, so its behaviour is unchanged by the extraction. It checks out
+`tools/ci` from an explicit `framework-repository`/`framework-ref` (this
+repository's own checkout, by default), never from the consumer's tree, the
+same trust rule the other reusable workflows follow (see "Reusable workflows"
+in `tools/ci/README.md`). `tools/tests/test_pr_status_labels.py`'s `ConfigTest`
+and `GeneralizationTest` cover the environment-variable parsing and each
+generalization switch; `ReusableWorkflowTest` pins the trusted checkout and the
+generic defaults.
 
 ### What the `analysis` job does
 

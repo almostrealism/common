@@ -32,6 +32,7 @@ import org.almostrealism.audio.similarity.AudioSimilarityGraph;
 import org.almostrealism.audio.similarity.IncrementalSimilarityComputation;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
+import org.almostrealism.audio.similarity.SimilaritySearch;
 import org.almostrealism.concurrent.SuspendableThreadPoolExecutor;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -981,7 +982,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			}
 
 			String modelId = currentModelId();
-			if (modelId != null && details.getFeatures(modelId) == null) {
+			if ((modelId != null && details.getFeatures(modelId) == null) || !details.isFrequencyLayoutCurrent()) {
 				details = computeDetails(provider, details, persistent);
 				persist(details);
 			}
@@ -1016,13 +1017,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * <p>With a feature provider configured, completeness requires that
 	 * provider's model specifically, so an item whose only features belong to a
 	 * different model is incomplete and recomputed beside them. With no provider,
-	 * this falls back to testing for any feature data at all.</p>
+	 * this falls back to testing for any feature data at all. Frequency data in an
+	 * older {@link WaveDetails#isFrequencyLayoutCurrent() layout} is incomplete too, so
+	 * it is recomputed (from the file, without re-encoding) rather than trusted.</p>
 	 *
 	 * @param details the WaveDetails to check
 	 * @return true if complete
 	 */
 	public boolean isComplete(WaveDetails details) {
-		if (details == null || details.getFreqData() == null) return false;
+		if (details == null || details.getFreqData() == null || !details.isFrequencyLayoutCurrent()) return false;
 
 		String modelId = currentModelId();
 		return modelId == null ? details.getFeatureData() != null
@@ -1131,6 +1134,20 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public Map<String, Double> getSimilarities(WaveDetails details) {
 		return computeSimilarities(details).getSimilarities();
+	}
+
+	/**
+	 * Returns similarity scores between the given details and the items most likely
+	 * to be the most similar to it, scoring only the nearest items when the store's
+	 * nearest-neighbor index allows (see {@link SimilaritySearch#nearest}).
+	 *
+	 * @param details    the details to find matches for
+	 * @param candidates how many nearest items to score
+	 * @param excluded   identifiers of items to leave out
+	 * @return a map from item identifiers to similarity scores
+	 */
+	public Map<String, Double> getNearestSimilarities(WaveDetails details, int candidates, Set<String> excluded) {
+		return new SimilaritySearch(this).nearest(details, candidates, excluded);
 	}
 
 	/**
@@ -1385,48 +1402,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public WaveDetails computeSimilarities(WaveDetails details) {
 		if (details == null) return null;
-
-		try {
-			List<String> targetIds = new ArrayList<>(completeIdentifiers);
-			targetIds.remove(details.getIdentifier());
-
-			int batchSize = WaveDetailsFactory.SIMILARITY_BATCH_SIZE;
-
-			for (int start = 0; start < targetIds.size(); start += batchSize) {
-				int end = Math.min(start + batchSize, targetIds.size());
-
-				List<WaveDetails> batch = new ArrayList<>(end - start);
-				for (int i = start; i < end; i++) {
-					String id = targetIds.get(i);
-					if (details.getSimilarities().containsKey(id)) continue;
-
-					WaveDetails target = resolveDetails(id);
-					if (target != null) batch.add(target);
-				}
-
-				if (batch.isEmpty()) continue;
-
-				double[] similarities = factory.batchSimilarity(details, batch);
-
-				for (int i = 0; i < batch.size(); i++) {
-					WaveDetails target = batch.get(i);
-					double similarity = similarities[i];
-
-					if (Math.abs(similarity - 1.0) < 1e-5) {
-						warn("Identical features for distinct files");
-					}
-
-					details.getSimilarities().put(target.getIdentifier(), similarity);
-
-					if (details.getIdentifier() != null)
-						target.getSimilarities().put(details.getIdentifier(), similarity);
-				}
-			}
-		} catch (Exception e) {
-			warn("Failed to load similarities for " + details.getIdentifier(), e);
-		}
-
-		return details;
+		return new SimilaritySearch(this).compute(details, completeIdentifiers);
 	}
 
 	/**
@@ -1459,10 +1435,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * any whose features belong only to another model) and submits background jobs
 	 * to compute their WaveDetails.
 	 *
-	 * <p>Store-backed items with no file in the tree (persistent entries, or
-	 * drawings carrying only frequency data) are not visited by that scan; when
-	 * revalidation finds one stale for the current model it is recomputed from
-	 * its stored data instead, rather than being dropped from {@link #allDetails()}.</p>
+	 * <p>A store-backed item with no file in the tree is handled by whether it was
+	 * meant to live without one. A persistent entry — a drawing or generated source
+	 * carrying only frequency data — is recomputed from its stored data when
+	 * revalidation finds it stale, rather than being dropped from {@link #allDetails()}.
+	 * A non-persistent record whose file is gone is an orphaned file sample (deleted,
+	 * moved, or edited since it was analysed, which changes its content identifier);
+	 * it is left out of the recomputation, so it is neither re-encoded from an FFT
+	 * reconstruction of a sample no longer in the library nor added to
+	 * {@link #allDetails()}.</p>
 	 *
 	 * <p>Returns a CompletableFuture that completes when all queued analysis jobs
 	 * have finished. Callers should use {@link #awaitRefresh()} to wait for the
@@ -1475,7 +1456,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			String modelId = currentModelId();
 			if (store != null) store.setEmbeddingModel(modelId);
 			List<String> stale = completeIdentifiers.revalidate(modelId, id -> isComplete(resolveDetails(id)));
-			if (!stale.isEmpty()) log(stale.size() + " item(s) have no " + modelId + " features and will be recomputed");
+			if (!stale.isEmpty()) log(stale.size() + " item(s) have no " + modelId + " features; recomputing those still backed by a file or marked persistent");
 
 			CompletableFuture<Void> future = new CompletableFuture<>();
 
@@ -1497,10 +1478,14 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			fileIndex.replace(index);
 
-			// Stale items with no file in the tree are recomputed from stored data.
+			// A stale record with no file is recomputed from stored data only when it
+			// is a persistent item that never needed a file (a drawing or generated
+			// source); an orphaned non-persistent file record is skipped, not resynthesised.
 			stale.stream()
 					.filter(id -> !index.containsKey(id))
-					.map(this::resolveProvider)
+					.map(this::resolveDetails)
+					.filter(d -> d != null && d.isPersistent())
+					.map(d -> resolveProvider(d.getIdentifier()))
 					.filter(Objects::nonNull)
 					.forEach(recompute::add);
 

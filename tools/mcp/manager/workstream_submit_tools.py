@@ -61,11 +61,14 @@ def workstream_submit_task(
     # Removed legacy config parameters (model / effort / default_runner /
     # runners). Declared without type hints so they stay out of the tool's
     # declared parameter schema while still being captured here for a clear
-    # rejection error — see _reject_removed_config_params.
+    # rejection error — see _reject_removed_config_params. They keep their
+    # original positions so an existing positional call still binds to them,
+    # which is why any genuinely new parameter is appended after them.
     model="",
     effort="",
     default_runner="",
     runners="",
+    inactivity_timeout_seconds: Optional[int] = None,
 ) -> dict:
     """Submit a coding task to a FlowTree agent.
 
@@ -93,7 +96,9 @@ def workstream_submit_task(
     (``AR_TEST_GROUP``/``AR_TEST_GROUPS``). A Maven command must select a
     bounded set of tests via ``-Dtest`` (at most 5 classes and 40
     ``Class#method`` tests, no wildcard or other unbounded selector); a
-    pytest command must select one explicit node id. This is checked
+    pytest command must select explicit ``.py`` test files or
+    ``file.py::test_name`` node ids (at most 5 files and 40 node ids, never
+    a directory or no path at all). This is checked
     mechanically on every submission --
     see ``tools/mcp/manager/execution_limits.py`` for the full rule
     and the incident that made it a hard requirement. There is no operator
@@ -138,7 +143,10 @@ def workstream_submit_task(
         description: Short human-readable description of the task (shown
             in Slack notifications).
         max_turns: Maximum Claude Code turns (0 = use workstream default).
+            A value above the workstream's own limit is clamped to it; the
+            response's ``clampedLimits`` names what was clamped.
         max_budget_usd: Maximum cost in USD (0 = use workstream default).
+            Clamped to the workstream's limit like ``max_turns``.
         protect_test_files: If true, the harness keeps every test method that
             exists on the base branch exactly as it is (new tests and
             helpers are still allowed). Use it for a job sent to make failing
@@ -341,8 +349,10 @@ def workstream_submit_task(
             explicit ``-Dtest=Class#method`` selector (a bare
             ``-Dtest=Class`` also counts as too broad), when it references
             ``AR_TEST_GROUP``/``AR_TEST_GROUPS`` in any form, or when it runs
-            pytest against a directory or whole file instead of an explicit
-            node id (``file.py::test_name``). ``mvn install -DskipTests`` is
+            pytest with no path, against a directory, or above the caps
+            instead of a bounded selection of explicit ``.py`` files or node
+            ids (``file.py::test_name``; at most 5 files and 40 node ids).
+            ``mvn install -DskipTests`` is
             a build, not a test run, and remains allowed. This mirrors the
             same-named rule on ``command`` for a shell-command job. See
             ``tools/mcp/manager/execution_limits.py``.
@@ -452,6 +462,12 @@ def workstream_submit_task(
             so it cannot create the standing self-listener loop that
             registering a workstream as its own listener would. Defaults to
             False.
+        inactivity_timeout_seconds: Per-job silence budget, in seconds: how
+            long an agent session may produce no output before the inactivity
+            watchdog destroys it. It can only shorten the runner's own budget
+            (about 35 minutes for Claude Code); a longer value is held to the
+            runner's when the job launches. Leave unset (``None``) to use the
+            runner's. Must be positive.
 
     Returns:
         Dictionary with job_id and workstream_id on success.
@@ -562,15 +578,17 @@ def workstream_submit_task(
                 remediation = (
                     "Rewrite the command to name explicit Class#method tests "
                     "(Maven: at most 5 classes' worth, 40 Class#method tests "
-                    "total, via -Dtest) or exactly one explicit node id "
-                    "(pytest). A bare class is not accepted for a "
+                    "total, via -Dtest) or explicit .py files or node ids "
+                    "(pytest: at most 5 files and 40 node ids). A bare class "
+                    "is not accepted for a "
                     "post_completion_command."
                 )
             else:
                 remediation = (
                     "Rewrite the command to select a bounded set of tests "
                     "(Maven: at most 5 classes and 40 Class#method tests via "
-                    "-Dtest) or exactly one explicit node id (pytest)."
+                    "-Dtest) or explicit .py files or node ids (pytest: at "
+                    "most 5 files and 40 node ids)."
                 )
             return {
                 "ok": False,
@@ -625,6 +643,15 @@ def workstream_submit_task(
                 "Pass max_wall_clock_hours=0 to run this job without a ceiling",
                 "Omit max_wall_clock_hours to inherit the workstream setting",
             ],
+        }
+    if inactivity_timeout_seconds is not None and inactivity_timeout_seconds <= 0:
+        return {
+            "ok": False,
+            "error": (
+                "inactivity_timeout_seconds must be positive; got "
+                f"{inactivity_timeout_seconds}. Omit it to use the runner's "
+                "own silence budget."
+            ),
         }
     err = server._check_short_strings(
         workstream_id=workstream_id, target_branch=target_branch,
@@ -847,6 +874,8 @@ def workstream_submit_task(
     # default, apply in turn.
     if max_wall_clock_hours is not None:
         payload["maxWallClockHours"] = int(max_wall_clock_hours)
+    if inactivity_timeout_seconds is not None:
+        payload["inactivityTimeoutSeconds"] = int(inactivity_timeout_seconds)
     # sensitiveFileProtectionEnabled defaults to TRUE; forward only when the
     # operator has explicitly disabled it. Mirrors the inverted semantics of
     # the other activation booleans (which default to false and forward on true).
