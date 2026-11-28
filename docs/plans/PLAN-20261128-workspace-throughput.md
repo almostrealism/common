@@ -222,9 +222,11 @@ generalization of it, to avoid destabilizing the Slack `/flowtree stats` path.
 
 ### 2.3 Job kind
 
-No kind is persisted today. The plan adds a first-class `job_kind` via a
-deterministic classifier `JobKind.classify(trigger_reason, phase, factoryType,
-command)`:
+No kind is persisted today. The shipped classifier is
+`JobKind.classify(triggerReason, phase)` — the only two durable signals a
+`job_timing` row carries. `factoryType` and `command` are not persisted, so a
+historical row cannot be classified by them; they are therefore not inputs to
+`classify`:
 
 - `SHELL` — `ShellCommandJob` (`jobType=shell`). *Not implemented by the
   back-derivation:* a shell job carries the `manual` trigger and reports no
@@ -242,8 +244,9 @@ Per `flowtree/CLAUDE.md` ("the job is the source of truth"), the durable fix is
 a `job_kind` column on `job_timing`, written at submit time from a `kind`
 property threaded through `CodingAgentJobFactory`/`CodingAgentJob`/codec. For
 **history before this change**, kind is back-derived from
-`trigger_reason` + `phase` + factory where possible and reported as
-`UNKNOWN` where not — the retrospective must label that bucket honestly.
+`trigger_reason` + `phase` alone and reported as
+`UNKNOWN` when neither signal classifies the row — the retrospective must label
+that bucket honestly.
 
 ### 2.4 Counting rules (the subtle part)
 
@@ -429,9 +432,12 @@ Each stage compiles, is independently reviewable, and ships its own tests. The
 harness commits the whole branch once; the stages describe logical phases.
 
 **Stage 0 — close the data gaps (schema + capture).**
-- *Shipped on this branch*: add the `job_token` table `(job_id, kind,
-  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)` via
-  `SCHEMA_MIGRATIONS` (the existing additive-ALTER pattern), and thread tokens
+- *Shipped on this branch*: add the `job_token` table `(job_id,
+  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)` —
+  created directly in `JobStatsStore.prepare()` from
+  `JobTimingSchema.CREATE_TOKEN_TABLE` (a `CREATE TABLE IF NOT EXISTS`, like
+  the two cost side-tables), not through the additive-ALTER `MIGRATIONS`
+  array — and thread tokens
   through: `ClaudeCodeRunner` reads `usage.*` from the result JSON;
   `OpencodeRunner` promotes its already-parsed `runnerMetadata` tokens into
   `AgentRunResult` → `JobCompletionEvent` → `recordJobCompleted`. Job kind is
