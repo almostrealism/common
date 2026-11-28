@@ -279,7 +279,7 @@ Servers discover each other through explicit connection (host + port) or through
 | Class | Role |
 |-------|------|
 | `Server` | Accepts peer connections, manages a `NodeGroup`, routes jobs |
-| `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds) sharing a `JobFactory` |
+| `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds); manages one or more `JobFactory` tasks, polling each for work per cycle |
 | `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
 | `NodeKind` | A Node's kind (`native` or `docker`); constructs the matching `Node` subtype |
 | `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits) read from `nodes.<i>.*` |

@@ -234,7 +234,11 @@ complete item of the library, which for a store-backed library larger than its
 memory budget decodes the whole store on each call. When only the closest matches
 are needed, `library.getNearestSimilarities(details, candidates, excluded)` instead
 takes the nearest items by mean-pooled embedding from the store's nearest-neighbor
-index and computes the exact similarity for those alone.
+index and computes the exact similarity for those alone. The narrowing is best
+effort, not a guaranteed bound: without a store, without an embedding for the
+current model, or while the index covers less than `NEIGHBOR_INDEX_COVERAGE` of the
+complete items, it falls back to scoring every non-excluded complete item so no item
+is left out merely because it has not been indexed yet.
 
 ### Building a Similarity Graph
 
