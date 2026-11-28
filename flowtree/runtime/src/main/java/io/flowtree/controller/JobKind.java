@@ -32,6 +32,18 @@ import java.util.Locale;
  * retrospective can report the uncertain fraction honestly instead of inflating
  * the coding count.</p>
  *
+ * <p>The {@code phase} is the last lifecycle phase a job reached, not a marker
+ * of what the job <em>is</em>. An ordinary coding job runs the default review,
+ * deduplication, placement, retrospective and falsification phases over its own
+ * changes (see {@code ReviewRule} and the {@code Phase} lifecycle), and the last
+ * of those is what lands in the {@code phase} column. So a {@code review} or
+ * {@code falsification} phase on a {@code manual} submission is that coding job
+ * doing its normal lifecycle, not a CI review or QA job. {@link #classify}
+ * therefore treats a {@code manual} trigger as authoritative — a manual job is
+ * {@link #CODING} whatever phase it ended in — and consults the phase only for
+ * the automated dispatches ({@code auto_resolve}, {@code completion_listener}),
+ * where the phase does name the dispatched job's purpose.</p>
+ *
  * <p>There is deliberately no shell kind: a shell-command job carries the same
  * {@code manual} trigger as a coding job and reports no phase, so neither
  * signal on its row can tell the two apart and it classifies as
@@ -65,19 +77,30 @@ public enum JobKind {
 
     /**
      * Classifies a job from the two durable signals a {@code job_timing} row
-     * carries. The {@code phase} is consulted first because a job's phase names
-     * the work most specifically; {@code triggerReason} supplies the fallback.
+     * carries.
+     *
+     * <p>A {@code manual} trigger is authoritative: an operator-submitted job is
+     * ordinary coding work, and the review / enforcement / retrospective /
+     * falsification phases it runs over its own changes are part of that work's
+     * lifecycle, so they never pull it out of {@link #CODING}. The {@code phase}
+     * is consulted only for the automated dispatches, where it names the
+     * dispatched job's purpose rather than a sub-phase of a larger coding job;
+     * there {@code triggerReason} supplies the fallback.</p>
      *
      * @param triggerReason the controller-stamped trigger reason
      *                      ({@code manual} / {@code auto_resolve} /
      *                      {@code completion_listener}), or {@code null}
      * @param phase         the last lifecycle phase the job reported, or {@code null}
-     * @return the derived kind; {@link #UNKNOWN} when neither signal is present
+     * @return the derived kind; {@link #UNKNOWN} when neither signal classifies the row
      */
     public static JobKind classify(String triggerReason, String phase) {
-        String p = phase == null ? "" : phase.toLowerCase(Locale.ROOT);
         String t = triggerReason == null ? "" : triggerReason.toLowerCase(Locale.ROOT);
 
+        if (t.equals("manual")) {
+            return CODING;
+        }
+
+        String p = phase == null ? "" : phase.toLowerCase(Locale.ROOT);
         if (!p.isEmpty()) {
             if (p.contains("falsif") || p.contains("retrospective")
                     || p.contains("reflection") || p.contains("qa")) {
@@ -95,7 +118,7 @@ public enum JobKind {
         if (t.equals("auto_resolve")) {
             return CI_REVIEW;
         }
-        if (t.equals("manual") || t.equals("completion_listener")) {
+        if (t.equals("completion_listener")) {
             return CODING;
         }
 

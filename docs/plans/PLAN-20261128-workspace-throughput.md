@@ -237,12 +237,22 @@ historical row cannot be classified by them; they are therefore not inputs to
   phase, so `trigger_reason` + `phase` cannot tell it from coding and it
   classifies as `CODING`. `JobKind` therefore has no `SHELL` constant until the
   submitted job type is persisted (the first-class `job_kind` below, §6.3).
-- `CI_REVIEW` — `trigger_reason = auto_resolve`, or a job whose phase is a
-  review/enforcement phase.
-- `PLANNING` — a coding job flagged plan-only (today only inferrable from the
-  prompt; see §6.3 — recommend a thread-through flag).
-- `QA` — retrospective / falsification / QA enforcement phases.
-- `CODING` — everything else.
+  The `manual` trigger is authoritative for the same reason: an
+  operator-submitted job is ordinary coding work, and the default review,
+  enforcement, retrospective and falsification phases it runs over its own
+  changes are part of that lifecycle, not evidence of a different kind. The
+  `phase` is the *last lifecycle phase*, so letting it reclassify a manual job
+  would move ordinary coding jobs into `CI_REVIEW`/`QA`. `classify` therefore
+  reads `phase` only for the automated dispatches, where it names the dispatched
+  job's purpose rather than a sub-phase of a larger coding job.
+- `CI_REVIEW` — `trigger_reason = auto_resolve`, or an automated dispatch
+  (`auto_resolve`/`completion_listener`) whose phase is a review/enforcement phase.
+- `PLANNING` — an automated dispatch whose phase is a planning phase (a manual
+  plan-only job is `CODING` until a plan flag is threaded through; see §6.3).
+- `QA` — an automated dispatch whose phase is a retrospective / falsification /
+  QA enforcement phase.
+- `CODING` — every `manual` submission, and every automated dispatch whose phase
+  does not classify it.
 
 Per `flowtree/CLAUDE.md` ("the job is the source of truth"), the durable fix is
 a `job_kind` column on `job_timing`, written at submit time from a `kind`

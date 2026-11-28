@@ -42,30 +42,55 @@ public class JobKindTest extends TestSuiteBase {
         assertEquals(JobKind.CI_REVIEW, JobKind.classify("auto_resolve", null));
     }
 
-    /** A review/enforcement phase marks a CI review job regardless of trigger. */
+    /**
+     * A review / enforcement phase on an automated dispatch marks a CI review
+     * job — there the phase names the dispatched job's purpose.
+     */
     @Test(timeout = 30000)
-    public void reviewPhaseIsCiReview() {
-        assertEquals(JobKind.CI_REVIEW, JobKind.classify("manual", "code-review"));
-        assertEquals(JobKind.CI_REVIEW, JobKind.classify("manual", "enforcement"));
+    public void reviewPhaseOnAutomatedDispatchIsCiReview() {
+        assertEquals(JobKind.CI_REVIEW, JobKind.classify("completion_listener", "code-review"));
+        assertEquals(JobKind.CI_REVIEW, JobKind.classify("completion_listener", "enforcement"));
         assertEquals(JobKind.CI_REVIEW, JobKind.classify("completion_listener", "settled-ci"));
     }
 
-    /** A planning phase marks a planning job. */
+    /**
+     * A manual submission is ordinary coding work regardless of the lifecycle
+     * phase it ended in: the default review, enforcement, retrospective and
+     * falsification phases a coding job runs over its own changes must not pull
+     * it out of {@code CODING}. This is the misclassification the window
+     * retrospective must not make.
+     */
+    @Test(timeout = 30000)
+    public void manualJobStaysCodingWhateverLifecyclePhase() {
+        assertEquals(JobKind.CODING, JobKind.classify("manual", "code-review"));
+        assertEquals(JobKind.CODING, JobKind.classify("manual", "review complete"));
+        assertEquals(JobKind.CODING, JobKind.classify("manual", "enforcement"));
+        assertEquals(JobKind.CODING, JobKind.classify("manual", "retrospective"));
+        assertEquals(JobKind.CODING, JobKind.classify("manual", "falsification"));
+    }
+
+    /** A planning phase on an automated dispatch marks a planning job. */
     @Test(timeout = 30000)
     public void planningPhaseIsPlanning() {
-        assertEquals(JobKind.PLANNING, JobKind.classify("manual", "planning"));
+        assertEquals(JobKind.PLANNING, JobKind.classify("completion_listener", "planning"));
     }
 
-    /** A falsification / retrospective / QA phase marks a QA job, ahead of a review match. */
+    /**
+     * A falsification / retrospective / QA phase on an automated dispatch marks
+     * a QA job, ahead of a review match.
+     */
     @Test(timeout = 30000)
     public void qaPhaseIsQa() {
-        assertEquals(JobKind.QA, JobKind.classify("manual", "falsification"));
-        assertEquals(JobKind.QA, JobKind.classify("manual", "retrospective"));
+        assertEquals(JobKind.QA, JobKind.classify("completion_listener", "falsification"));
+        assertEquals(JobKind.QA, JobKind.classify("completion_listener", "retrospective"));
     }
 
-    /** The phase wins over the trigger: an auto-resolve job in a QA phase is QA. */
+    /**
+     * For an automated dispatch the phase wins over the trigger: an auto-resolve
+     * job in a QA phase is QA, not CI_REVIEW.
+     */
     @Test(timeout = 30000)
-    public void phaseWinsOverTrigger() {
+    public void phaseWinsOverTriggerForAutomatedDispatch() {
         assertEquals(JobKind.QA, JobKind.classify("auto_resolve", "falsification"));
     }
 
@@ -86,7 +111,7 @@ public class JobKindTest extends TestSuiteBase {
         Locale previous = Locale.getDefault();
         try {
             Locale.setDefault(new Locale("tr", "TR"));
-            assertEquals(JobKind.CI_REVIEW, JobKind.classify("manual", "CI"));
+            assertEquals(JobKind.CI_REVIEW, JobKind.classify("completion_listener", "CI"));
             assertEquals(JobKind.CI_REVIEW, JobKind.classify("AUTO_RESOLVE", null));
         } finally {
             Locale.setDefault(previous);
