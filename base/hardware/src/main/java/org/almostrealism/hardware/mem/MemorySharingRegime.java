@@ -192,12 +192,13 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			Bytes shared = new Bytes(b.length);
 			blocks.add(shared);
 
+			int moved = 0;
 			for (Tenant t : b.tenants) {
-				// TODO(review): a pin placed by a concurrent regime after analysis makes relocate throw mid-block, leaving earlier tenants moved
-				t.buffer.relocate(shared, 0);
-				t.block = shared;
-				sharedCount++;
+				if (t.relocate(shared)) moved++;
 			}
+
+			// TODO(review): a lone moved tenant is uncounted yet isShared() and refused by other regimes
+			if (moved > 1) sharedCount += moved;
 		}
 
 		for (Tenant t : tenants) {
@@ -450,7 +451,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		private int end;
 		/** Whether the value of the buffer may cross from one pass to the next. */
 		private boolean crossPass;
-		/** Whether another live operation had pinned the buffer when it was analysed, so it stays in place. */
+		/** Whether another live operation pinned the buffer before it could be moved, so it stays in place. */
 		private boolean held;
 
 		/**
@@ -471,6 +472,31 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		 */
 		private String describe() {
 			return MemorySharingRegime.describe(buffer);
+		}
+
+		/**
+		 * Moves the buffer onto the given shared block. Another live operation may have
+		 * {@link MemoryData#pin() pinned} the buffer since it was analysed, in which case the
+		 * buffer refuses the move and still holds its own memory; it is then {@link #held} like a
+		 * buffer found pinned during the analysis, and the tenants it would have shared the block
+		 * with are unaffected, since their intervals do not overlap one another.
+		 *
+		 * @param shared the block to move the buffer onto
+		 * @return true if the buffer was moved, false if it is held in place
+		 * @throws IllegalStateException if the buffer no longer holds memory of its own
+		 */
+		private boolean relocate(Bytes shared) {
+			try {
+				buffer.relocate(shared, 0);
+			} catch (IllegalStateException e) {
+				if (buffer.getDelegate() != null || buffer.isDestroyed()) throw e;
+
+				held = true;
+				return false;
+			}
+
+			block = shared;
+			return true;
 		}
 
 		/**

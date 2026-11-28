@@ -18,6 +18,7 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemorySharingRegime;
 import org.almostrealism.util.TestSuiteBase;
@@ -292,6 +293,57 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		} finally {
 			fourth.destroy();
 		}
+	}
+
+	/**
+	 * A buffer that another live operation pins after the analysis but before it is moved refuses
+	 * the move. The regime leaves it in place with its own memory and pins it as well. The other
+	 * tenant of its block is moved as usual, and no buffer counts as sharing memory, because none
+	 * shares a block with another.
+	 */
+	@Test(timeout = 60000)
+	public void bufferPinnedBeforeItIsMovedIsHeld() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = new PackedCollection(SIZE) {
+			@Override
+			public synchronized void relocate(MemoryData target, int offset) {
+				if (target != null && !isPinned()) pin();
+				super.relocate(target, offset);
+			}
+		};
+		a.setTransient(true);
+		PackedCollection b = transientCollection();
+		PackedCollection c = transientCollection();
+		OperationList list = disjointSequence(x, a, b, c);
+
+		MemorySharingRegime regime = new MemorySharingRegime(list);
+		try {
+			Assert.assertFalse(regime.establish());
+			Assert.assertEquals(3, regime.getTransientCount());
+			Assert.assertEquals(0, regime.getSharedCount());
+			Assert.assertNull(a.getDelegate());
+			Assert.assertFalse(a.isDestroyed());
+			Assert.assertTrue(regime.isPinning(a));
+			Assert.assertFalse(regime.isShared(a));
+			Assert.assertNotNull(c.getDelegate());
+			Assert.assertFalse(c.isPinned());
+			regime.verify();
+
+			double[] values = x.toArray();
+			list.get().run();
+			double[] result = c.toArray();
+			for (int i = 0; i < SIZE; i++) {
+				Assert.assertEquals((values[i] * 2.0 + 1.0) * 3.0, result[i], 1e-5);
+			}
+		} finally {
+			regime.destroy();
+		}
+
+		Assert.assertTrue("only the concurrent pin must remain", a.isPinned());
+		a.unpin();
+		Assert.assertFalse(a.isPinned());
+		Assert.assertFalse(a.isDestroyed());
+		Assert.assertTrue(c.isDestroyed());
 	}
 
 	/**
