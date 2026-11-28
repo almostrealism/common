@@ -188,6 +188,146 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A regime that {@link MemorySharingRegime#retain() retains} the memory of an operation pins
+	 * every transient buffer it touches, so that a second regime over the same operation finds
+	 * nothing to share while the first is in use; destroying the first removes the pins, and the
+	 * buffers are shared again.
+	 */
+	@Test(timeout = 60000)
+	public void retainedMemoryIsNotSharedUntilReleased() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = transientCollection();
+		OperationList list = disjointSequence(x, a, b, c);
+
+		MemorySharingRegime retained = new MemorySharingRegime(list);
+		retained.retain();
+		try {
+			Assert.assertFalse(a.isTransient());
+			Assert.assertFalse(c.isTransient());
+
+			MemorySharingRegime second = new MemorySharingRegime(list);
+			try {
+				Assert.assertFalse(second.establish());
+				Assert.assertEquals(0, second.getTransientCount());
+				Assert.assertNull(a.getDelegate());
+				Assert.assertNull(c.getDelegate());
+			} finally {
+				second.destroy();
+			}
+
+			Assert.assertFalse("a regime that shared nothing must not remove another's pins", a.isTransient());
+		} finally {
+			retained.destroy();
+		}
+
+		Assert.assertTrue(a.isTransient());
+		Assert.assertTrue(b.isTransient());
+		Assert.assertTrue(c.isTransient());
+
+		MemorySharingRegime third = new MemorySharingRegime(list);
+		try {
+			Assert.assertTrue(third.establish());
+			Assert.assertTrue(third.isShared(a));
+			Assert.assertTrue(third.isShared(c));
+		} finally {
+			third.destroy();
+		}
+	}
+
+	/**
+	 * A transient buffer a regime does not move keeps the memory the compiled operation refers
+	 * to, so the regime pins it: another regime over an operation that touches it leaves it in
+	 * place until the first is destroyed. The buffers it moved are not pinned.
+	 */
+	@Test(timeout = 60000)
+	public void unsharedBufferIsPinnedByItsRegime() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = transientCollection();
+
+		MemorySharingRegime first = new MemorySharingRegime(disjointSequence(x, a, b, c));
+		try {
+			Assert.assertTrue(first.establish());
+			Assert.assertFalse(first.isShared(b));
+			Assert.assertFalse(b.isTransient());
+			Assert.assertTrue(a.isTransient());
+
+			PackedCollection d = transientCollection();
+			OperationList other = new OperationList("other");
+			other.add(a(p(b), cp(x).add(1.0)));
+			other.add(Process.of(() -> () -> { }, p(x)));
+			other.add(a(p(d), cp(x).add(2.0)));
+
+			MemorySharingRegime second = new MemorySharingRegime(other);
+			try {
+				second.establish();
+				Assert.assertEquals(1, second.getTransientCount());
+				Assert.assertNull(b.getDelegate());
+			} finally {
+				second.destroy();
+			}
+		} finally {
+			first.destroy();
+		}
+
+		Assert.assertTrue(b.isTransient());
+		Assert.assertFalse(b.isDestroyed());
+	}
+
+	/** Pins nest, and removing a pin that was never placed is refused. */
+	@Test(timeout = 60000)
+	public void pinsNest() {
+		PackedCollection a = transientCollection();
+		a.pin();
+		a.pin();
+		Assert.assertFalse(a.isTransient());
+		a.unpin();
+		Assert.assertFalse(a.isTransient());
+		a.unpin();
+		Assert.assertTrue(a.isTransient());
+
+		try {
+			a.unpin();
+			Assert.fail("removing a pin that was never placed must throw");
+		} catch (IllegalStateException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("not pinned"));
+		}
+
+		a.pin();
+		try {
+			a.relocate(new PackedCollection(SIZE), 0);
+			Assert.fail("pinned memory must not be relocated");
+		} catch (UnsupportedOperationException e) {
+			Assert.assertNull(a.getDelegate());
+		} finally {
+			a.unpin();
+		}
+	}
+
+	/**
+	 * Builds a sequence of steps in which {@code a} and {@code c} are live over intervals that do
+	 * not overlap, separated by a host step, and {@code b} is live over both.
+	 *
+	 * @param x the input
+	 * @param a the first transient buffer
+	 * @param b the transient buffer read by the last step
+	 * @param c the second transient buffer
+	 * @return the list
+	 */
+	private OperationList disjointSequence(PackedCollection x, PackedCollection a,
+										   PackedCollection b, PackedCollection c) {
+		OperationList list = new OperationList("disjoint");
+		list.add(a(p(a), cp(x).multiply(2.0)));
+		list.add(Process.of(() -> () -> { }, p(x)));
+		list.add(a(p(b), cp(a).add(1.0)));
+		list.add(a(p(c), cp(b).multiply(3.0)));
+		return list;
+	}
+
+	/**
 	 * Creates a collection of {@link #SIZE} elements declared transient.
 	 *
 	 * @return the collection

@@ -79,6 +79,12 @@ import java.util.function.Supplier;
  * next write by a buffer sharing it, and another regime that finds it refuses to analyse the
  * operation, since a second assignment of the same memory could overlap the first.</p>
  *
+ * <p>Every transient buffer the operation touches that is not moved keeps the memory the
+ * compiled operation refers to, so the regime {@link MemoryData#pin() pins} it until the regime
+ * is destroyed, and no other regime moves it in the meantime. An operation that is compiled
+ * without sharing, such as a pass that computes gradients from the activations another pass
+ * left, protects the buffers it touches the same way with {@link #retain()}.</p>
+ *
  * @author Michael Murray
  */
 public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
@@ -93,6 +99,9 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 	/** The shared memory this regime owns and releases when it is destroyed. */
 	private final List<Bytes> blocks;
+
+	/** The transient buffers this regime {@link MemoryData#pin() pinned}, to be unpinned when it is destroyed. */
+	private final List<MemoryData> pinned;
 
 	/** The number of tenants that share a block with another tenant. */
 	private int sharedCount;
@@ -111,6 +120,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		this.tenants = new ArrayList<>();
 		this.tenantsByBuffer = new IdentityHashMap<>();
 		this.blocks = new ArrayList<>();
+		this.pinned = new ArrayList<>();
 	}
 
 	/**
@@ -143,17 +153,8 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 				Tenant t = tenantsByBuffer.get(buffer);
 
 				if (t == null) {
-					// TODO(review): an unshared transient buffer may belong to another live compiled model (e.g. a backprop compile) whose kernels this relocate would corrupt
+					requireOwnMemory(buffer);
 					t = new Tenant(buffer);
-
-					if (buffer.getDelegate() != null) {
-						throw new IllegalStateException(t.describe() + " already shares memory under " +
-								"another memory sharing regime, so an operation that refers to it cannot be analysed");
-					} else if (buffer.isDestroyed()) {
-						throw new IllegalStateException(t.describe() + " has no memory; the memory " +
-								"sharing regime it was shared under has been released");
-					}
-
 					tenants.add(t);
 					tenantsByBuffer.put(buffer, t);
 					t.start = i;
@@ -177,7 +178,10 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		}
 
 		for (Block b : assignment) {
-			if (b.tenants.size() < 2) continue;
+			if (b.tenants.size() < 2) {
+				b.tenants.forEach(t -> pin(t.buffer));
+				continue;
+			}
 
 			Bytes shared = new Bytes(b.length);
 			blocks.add(shared);
@@ -189,11 +193,35 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			}
 		}
 
+		for (Tenant t : tenants) {
+			if (t.crossPass) pin(t.buffer);
+		}
+
 		long crossPass = tenants.stream().filter(t -> t.crossPass).count();
 		log("steps=" + steps.size() + " transientBuffers=" + tenants.size() +
 				" sharedBuffers=" + sharedCount + " crossPassBuffers=" + crossPass +
 				" transientBytes=" + getTransientBytes() + " occupiedBytes=" + getOccupiedBytes());
 		return sharedCount > 0;
+	}
+
+	/**
+	 * Shares nothing, and {@link MemoryData#pin() pins} every transient buffer the steps touch
+	 * until this regime is destroyed. This is for an operation that is compiled without sharing
+	 * memory, such as the passes of a model compiled for training: the compiled operation refers
+	 * to the memory those buffers hold, so no other regime may move them while it is in use.
+	 *
+	 * @throws IllegalStateException if a transient buffer the operation touches already shares
+	 *                               memory under another regime, or has no memory because one
+	 *                               was released
+	 */
+	public void retain() {
+		for (ExecutionStep step : steps) {
+			step.getTouched().getTransientBuffers().forEach(this::requireOwnMemory);
+		}
+
+		for (ExecutionStep step : steps) {
+			step.getTouched().getTransientBuffers().forEach(this::pin);
+		}
 	}
 
 	/**
@@ -291,15 +319,60 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
-	 * Records why nothing is shared and logs it.
+	 * Records why nothing is shared, logs it, and {@link #retain() pins} the transient buffers
+	 * the steps touch, since the operation is compiled against the memory they hold.
 	 *
 	 * @param reason why nothing is shared
 	 * @return false
 	 */
 	private boolean fallBack(String reason) {
+		retain();
 		fallbackReason = reason;
 		warn("Memory sharing disabled: " + reason);
 		return false;
+	}
+
+	/**
+	 * {@link MemoryData#pin() Pins} the given transient buffer, once, until this regime is
+	 * destroyed.
+	 *
+	 * @param buffer a transient buffer the steps touch
+	 */
+	private void pin(MemoryData buffer) {
+		if (!buffer.isTransient()) return;
+
+		buffer.pin();
+		pinned.add(buffer);
+	}
+
+	/**
+	 * Checks that the given transient buffer holds memory of its own, which an operation
+	 * compiled now can refer to for as long as it is in use.
+	 *
+	 * @param buffer a transient buffer the steps touch
+	 * @throws IllegalStateException if the buffer shares memory under another regime, or has no
+	 *                               memory because the regime it was shared under was released
+	 */
+	private void requireOwnMemory(MemoryData buffer) {
+		String description = describe(buffer);
+
+		if (buffer.getDelegate() != null) {
+			throw new IllegalStateException(description + " already shares memory under " +
+					"another memory sharing regime, so an operation that refers to it cannot be analysed");
+		} else if (buffer.isDestroyed()) {
+			throw new IllegalStateException(description + " has no memory; the memory " +
+					"sharing regime it was shared under has been released");
+		}
+	}
+
+	/**
+	 * Returns a description of a transient buffer, for messages.
+	 *
+	 * @param buffer the buffer
+	 * @return the type and length of the buffer
+	 */
+	private static String describe(MemoryData buffer) {
+		return "Transient " + buffer.getClass().getSimpleName() + "[" + buffer.getMemLength() + "]";
 	}
 
 	/**
@@ -315,10 +388,14 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 * Releases the shared memory this regime holds, first leaving every buffer it moved onto that
 	 * memory without memory of its own ({@link MemoryData#relocate(MemoryData, int)} with no
 	 * target), so that none of them refers to the released memory. A buffer that was moved again
-	 * since, or destroyed, is left as it is. Buffers that were not moved keep their memory.
+	 * since, or destroyed, is left as it is. Buffers that were not moved keep their memory, and
+	 * the pins this regime placed on them are removed.
 	 */
 	@Override
 	public void destroy() {
+		pinned.forEach(MemoryData::unpin);
+		pinned.clear();
+
 		for (Tenant t : tenants) {
 			if (t.block != null && t.buffer.getDelegate() == t.block) {
 				t.buffer.relocate(null, 0);
@@ -361,7 +438,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		 * @return the type and length of the buffer
 		 */
 		private String describe() {
-			return "Transient " + buffer.getClass().getSimpleName() + "[" + buffer.getMemLength() + "]";
+			return MemorySharingRegime.describe(buffer);
 		}
 
 		/**

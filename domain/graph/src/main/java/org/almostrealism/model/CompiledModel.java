@@ -136,6 +136,13 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	private final MemorySharingRegime memorySharing;
 
 	/**
+	 * The regime that {@link MemorySharingRegime#retain() pins} the transient memory of passes
+	 * compiled without sharing, so that no other compile moves it while this model is in use;
+	 * may be {@code null}.
+	 */
+	private final MemorySharingRegime retainedMemory;
+
+	/**
 	 * Creates a new compiled model with all required components.
 	 * This constructor is typically called by {@link #compile(Model, boolean, boolean, OperationProfile)}.
 	 *
@@ -152,7 +159,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 							Runnable setup, Runnable forward,
 							InputContainer outputGradient, PackedCollection inputGradient,
 							Runnable backward) {
-		this(inputs, output, setup, forward, outputGradient, inputGradient, backward, null);
+		this(inputs, output, setup, forward, outputGradient, inputGradient, backward, null, null);
 	}
 
 	/**
@@ -168,12 +175,16 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param backward       the compiled backward pass operation, or {@code null} without backprop
 	 * @param memorySharing  the regime sharing the forward pass's transient memory, which this model
 	 *                       releases when it is destroyed, or {@code null} if nothing is shared
+	 * @param retainedMemory the regime pinning the transient memory of passes compiled without
+	 *                       sharing, which this model releases when it is destroyed, or {@code null}
 	 */
 	protected CompiledModel(List<InputContainer> inputs, PackedCollection output,
 							Runnable setup, Runnable forward,
 							InputContainer outputGradient, PackedCollection inputGradient,
-							Runnable backward, MemorySharingRegime memorySharing) {
+							Runnable backward, MemorySharingRegime memorySharing,
+							MemorySharingRegime retainedMemory) {
 		this.memorySharing = memorySharing;
+		this.retainedMemory = retainedMemory;
 		this.inputs = inputs;
 		this.output = output;
 		this.setup = setup;
@@ -331,6 +342,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		Destroyable.destroy(forward);
 		Destroyable.destroy(backward);
 		Destroyable.destroy(memorySharing);
+		Destroyable.destroy(retainedMemory);
 	}
 
 	/**
@@ -362,7 +374,10 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * needed at the same time, which include the outputs of layers that are not
 	 * {@link org.almostrealism.layers.DefaultCellularLayer#retainOutput() retained}, share memory.
 	 * This is skipped when {@link #enableMemorySharing} is off and when the model's
-	 * {@link Model#setLayerOutputsRetained(boolean) layer outputs are retained}. While the returned
+	 * {@link Model#setLayerOutputsRetained(boolean) layer outputs are retained}; a compile that does
+	 * not share instead {@link MemorySharingRegime#retain() pins} the transient memory its passes
+	 * touch, so that a later compile that shares cannot move memory this one depends on (the
+	 * activations a backward pass reads, for example) while it is in use. While the returned
 	 * model is in use, the model it was compiled from cannot be compiled again: a later push of a
 	 * layer whose output is shared throws. The returned model owns the regime; a compile that
 	 * throws releases it before the exception propagates, and also restores the receptors this
@@ -423,6 +438,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 		boolean share = !backprop && enableMemorySharing && !model.isLayerOutputsRetained();
 		MemorySharingRegime memorySharing = null;
+		MemorySharingRegime retainedMemory = null;
 
 		try {
 			List<Cell<PackedCollection>> cells = model.forward();
@@ -450,15 +466,26 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 				q = null;
 			}
 
+			if (!share) {
+				// TODO(review): retain() reads only touched regions, but the regime walks reads/destinations per step too
+				OperationList passes = new OperationList("CompiledModel Passes");
+				passes.add(p);
+				if (q != null) passes.add(q);
+
+				retainedMemory = new MemorySharingRegime(passes);
+				retainedMemory.retain();
+			}
+
 			if (p instanceof OperationList) ((OperationList) p).setProfile(profile);
 			if (q instanceof OperationList) ((OperationList) q).setProfile(profile);
 
 			CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
-					outputGradient, gradOut, q == null ? null : q.get(), memorySharing);
+					outputGradient, gradOut, q == null ? null : q.get(), memorySharing, retainedMemory);
 			compiled.reset();
 			return compiled;
 		} catch (RuntimeException | Error e) {
 			if (memorySharing != null) memorySharing.destroy();
+			if (retainedMemory != null) retainedMemory.destroy();
 			lastForward.setReceptor(existingReceptor);
 			output.destroy();
 

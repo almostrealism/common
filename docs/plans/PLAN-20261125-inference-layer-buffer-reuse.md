@@ -800,3 +800,22 @@ which works from the `ExecutionStep`s of any operation:
 `enableLayerBufferReuse`. The after-measurement above was taken with the pool, not the regime; the
 regime shares the same layer outputs in the unit graphs, but the StableAudio figures have not been
 re-measured.
+
+### Review fixes to the regime
+
+- **Coverage is proved, not inferred from size.** `Assignment` reports a destination as overwritten
+  only when the destination is the provider itself or a reshape of it (`Computable.isProvider()`)
+  read with no `TraversalOrdering`, so element `i` of the destination is element `i` of the memory.
+  A gather, repeat or permutation of the same extent no longer counts: it can write one element
+  twice and another never.
+- **An in-place operation still reads its destination.** `MemoryRegionList.reads` skips one child
+  per declared destination rather than every child identical to one, so an assignment of a process
+  to itself counts the process as read.
+- **Memory a live compiled operation refers to is pinned.** `MemoryData.pin()`/`unpin()` suspend
+  transience (pins nest). A regime pins every transient buffer it leaves in place, and
+  `MemorySharingRegime.retain()` pins every transient buffer an operation compiled without sharing
+  touches; `CompiledModel` calls it for compiles with backpropagation or with sharing off. A later
+  sharing compile of the same model therefore moves nothing a live compiled model depends on, and
+  destroying the regime removes its pins. Covered by
+  `LayerBufferReuseTest#liveUnsharedCompileKeepsItsOutputs`, `#backpropCompilePinsItsOutputs` and the pin tests of
+  `MemorySharingRegimeTest`.

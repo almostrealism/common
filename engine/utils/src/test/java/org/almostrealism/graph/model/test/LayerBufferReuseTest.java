@@ -442,6 +442,91 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A compile without sharing pins the layer outputs its pass refers to, so a compile of the
+	 * same model with sharing, while the first compiled model is in use, moves none of them:
+	 * destroying the second leaves the first compiled model's memory in place, and it computes
+	 * the same values as before. Once the first compiled model is destroyed, a compile with sharing
+	 * shares the outputs again.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void liveUnsharedCompileKeepsItsOutputs() {
+		List<PackedCollection> w = weights(new Random(41), 3, SIZE, SIZE);
+		PackedCollection x = randn(shape(SIZE), 0.0, 1.0, new Random(42)).evaluate();
+		double[] expected = forward(chain(w, new ArrayList<>()), false, x);
+
+		List<DefaultCellularLayer> layers = new ArrayList<>();
+		Model model = chain(w, layers);
+		CompiledModel unshared = compile(model, false);
+		try {
+			Assert.assertNull(unshared.getMemorySharingRegime());
+			Assert.assertArrayEquals(expected, unshared.forward(x).toArray(), 0.0);
+
+			List<PackedCollection> outputs = new ArrayList<>();
+			for (DefaultCellularLayer layer : layers) {
+				outputs.add(layer.getOutput());
+				Assert.assertFalse(layer.getName(), layer.getOutput().isTransient());
+			}
+
+			CompiledModel shared = compile(model, true);
+			try {
+				Assert.assertEquals(0, shared.getMemorySharingRegime().getSharedCount());
+				for (DefaultCellularLayer layer : layers) {
+					Assert.assertFalse(layer.getName(), layer.isOutputShared());
+				}
+
+				Assert.assertArrayEquals(expected, shared.forward(x).toArray(), 0.0);
+			} finally {
+				shared.destroy();
+			}
+
+			for (int i = 0; i < layers.size(); i++) {
+				Assert.assertSame(outputs.get(i), layers.get(i).getOutput());
+				Assert.assertFalse(layers.get(i).getOutput().isDestroyed());
+			}
+
+			Assert.assertArrayEquals(expected, unshared.forward(x).toArray(), 0.0);
+		} finally {
+			unshared.destroy();
+		}
+
+		for (DefaultCellularLayer layer : layers) {
+			Assert.assertTrue(layer.getName(), layer.getOutput().isTransient());
+		}
+
+		CompiledModel shared = compile(model, true);
+		try {
+			Assert.assertTrue(shared.getMemorySharingRegime().getSharedCount() > 0);
+			Assert.assertArrayEquals(expected, shared.forward(x).toArray(), 0.0);
+		} finally {
+			shared.destroy();
+		}
+	}
+
+	/**
+	 * A compile with backpropagation pins the layer outputs its passes refer to, and destroying
+	 * it removes the pins.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void backpropCompilePinsItsOutputs() {
+		List<DefaultCellularLayer> layers = new ArrayList<>();
+		Model model = chain(weights(new Random(43), 3, SIZE, SIZE), layers);
+
+		CompiledModel training = model.compile(true);
+		try {
+			training.forward(randn(shape(SIZE), 0.0, 1.0, new Random(44)).evaluate());
+			for (DefaultCellularLayer layer : layers) {
+				Assert.assertFalse(layer.getName(), layer.getOutput().isTransient());
+			}
+		} finally {
+			training.destroy();
+		}
+
+		for (DefaultCellularLayer layer : layers) {
+			Assert.assertTrue(layer.getName(), layer.getOutput().isTransient());
+		}
+	}
+
+	/**
 	 * A model whose layer outputs were shared by an inference compile cannot be compiled again,
 	 * since a later compile would read and write memory another compiled model owns.
 	 */

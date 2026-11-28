@@ -29,6 +29,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
@@ -267,6 +268,10 @@ public class MemoryRegionList {
 	 * node whose value is a provider's {@link MemoryData} contributes that region and is not
 	 * descended into.
 	 *
+	 * <p>Each destination a node declares stands for one of its children: a child the node
+	 * holds more often than it declares it a destination, such as the value of an assignment
+	 * of a process to itself, is still descended into.</p>
+	 *
 	 * @param node                the process node to inspect
 	 * @param visited             the nodes already inspected, so that shared subtrees are visited once
 	 * @param excludeDestinations whether to skip the children each node declares as its
@@ -286,11 +291,20 @@ public class MemoryRegionList {
 		Collection<? extends Process<?, ?>> children = node.getChildren();
 		if (children == null) return;
 
-		Collection<Process<?, ?>> destinations =
-				excludeDestinations ? node.getDestinations() : Collections.emptyList();
+		Map<Process<?, ?>, Integer> unmatched = new IdentityHashMap<>();
+		if (excludeDestinations) {
+			for (Process<?, ?> d : node.getDestinations()) unmatched.merge(d, 1, Integer::sum);
+		}
+
 		for (Process<?, ?> child : children) {
-			if (destinations.stream().noneMatch(d -> d == child)) {
+			Integer remaining = unmatched.get(child);
+
+			if (remaining == null) {
 				appendProviders(child, visited, excludeDestinations, result);
+			} else if (remaining == 1) {
+				unmatched.remove(child);
+			} else {
+				unmatched.put(child, remaining - 1);
 			}
 		}
 	}

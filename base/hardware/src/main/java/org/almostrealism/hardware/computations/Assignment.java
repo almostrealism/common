@@ -484,21 +484,29 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 
 	/**
 	 * Returns whether this assignment writes every element of the memory beneath the given
-	 * destination: the destination is a fixed-size view of exactly one provider, this
-	 * assignment writes as many elements as the destination has, and those are at least as
-	 * many as the provider's memory holds. A destination that selects part of the memory, or
-	 * a part chosen by another value, does not qualify.
+	 * destination: the destination is the provider of that memory, or a reshape of it, read
+	 * with no {@link Shape#getOrdering() ordering}, so that element {@code i} of the destination
+	 * is element {@code i} of the memory; this assignment writes as many elements as the
+	 * destination has; and those are at least as many as the provider's memory holds. Equal
+	 * extent alone proves nothing for a destination whose elements are chosen by an index, such
+	 * as a gather, a repeat or a permutation, which can write one element twice and another
+	 * never, so such a destination does not qualify.
 	 *
 	 * @param destination the destination of this assignment
 	 * @return true when every value the memory held before the assignment is replaced
 	 */
 	private boolean overwrites(Process<?, ?> destination) {
-		if (!(destination instanceof Shape) || !isFixedCount()) return false;
+		if (!(destination instanceof Shape) || !(destination instanceof Computable) || !isFixedCount()) {
+			return false;
+		}
+
+		if (!((Computable) destination).isProvider() || ((Shape<?>) destination).getOrdering() != null) {
+			return false;
+		}
 
 		List<MemoryData> regions = MemoryRegionList.providers(destination).getRegions();
 		if (regions.size() != 1) return false;
 
-		// TODO(review): equal extent does not prove full coverage for a gather/repeat destination over one provider (computed index)
 		long extent = ((Shape<?>) destination).getShape().getTotalSizeLong();
 		return extent == getCountLong() * memLength && extent >= regions.get(0).getMemLength();
 	}

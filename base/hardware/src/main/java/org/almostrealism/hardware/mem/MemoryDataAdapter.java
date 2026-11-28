@@ -185,6 +185,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private TraversalOrdering delegateOrder;
 	/** Whether the contents of this data are meaningful only within a pass; see {@link #isTransient()}. */
 	private boolean transientContents;
+	/** The number of {@link #pin() pins} on this data, while any of which it is not transient. */
+	private int pins;
 
 	/**
 	 * Initializes backing memory if no delegate has been set.
@@ -462,10 +464,26 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Set by the code that allocates this data, with {@link #setTransient(boolean)}.</p>
+	 * <p>Set by the code that allocates this data, with {@link #setTransient(boolean)}, and
+	 * suspended while the data is {@link #pin() pinned}.</p>
 	 */
 	@Override
-	public boolean isTransient() { return transientContents; }
+	public boolean isTransient() { return transientContents && pins == 0; }
+
+	/** {@inheritDoc} */
+	@Override
+	public synchronized void pin() { pins++; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * @throws IllegalStateException if this data is not pinned
+	 */
+	@Override
+	public synchronized void unpin() {
+		if (pins == 0) throw new IllegalStateException("Memory is not pinned");
+		pins--;
+	}
 
 	/**
 	 * Declares whether the contents of this data are meaningful only within a pass; see
@@ -490,7 +508,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 */
 	@Override
 	public void relocate(MemoryData target, int offset) {
-		if (!transientContents) {
+		if (!isTransient()) {
 			throw new UnsupportedOperationException("Only transient memory can be relocated");
 		}
 

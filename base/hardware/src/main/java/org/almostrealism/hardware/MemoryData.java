@@ -341,6 +341,22 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
+	 * Declares that an operation which is in use refers to the memory this data holds now, so
+	 * that while it is pinned this data is not {@link #isTransient() transient} and no
+	 * {@link org.almostrealism.hardware.mem.MemorySharingRegime} moves it: moving it would
+	 * re-point that operation onto memory other buffers overwrite. Pins nest; each is removed by
+	 * one {@link #unpin()}. The default does nothing, which is correct for data that is never
+	 * transient.
+	 */
+	default void pin() { }
+
+	/**
+	 * Removes one {@link #pin()}; this data is transient again, if it was declared so, once
+	 * every pin is removed. The default does nothing.
+	 */
+	default void unpin() { }
+
+	/**
 	 * Moves this {@link #isTransient() transient} data onto the given region of other memory:
 	 * the memory this data holds is released, and this data becomes a view of {@code target} at
 	 * {@code offset}, with every value it held lost. With a {@code null} target this data is left

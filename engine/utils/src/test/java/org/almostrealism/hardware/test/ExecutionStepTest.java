@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.hardware.MemoryData;
@@ -149,6 +150,46 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assert.assertTrue(steps.get(0).getWritten().getRegions().isEmpty());
 		Assert.assertFalse(steps.get(0).isOverwrittenBeforeRead(a));
 		assertContains(steps.get(0).getRead().getRegions(), a, b);
+	}
+
+	/**
+	 * An assignment whose destination selects the elements it writes through an index, here a
+	 * repeat of the first half of a collection, does not overwrite the collection even though it
+	 * writes as many elements as the collection holds: it writes the first half twice and the
+	 * second half never.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedDestinationIsNotOverwritten() {
+		PackedCollection a = new PackedCollection(8);
+		PackedCollection b = new PackedCollection(2, 4);
+
+		OperationList list = new OperationList("repeated");
+		list.add(a(repeat(2, subset(shape(4), p(a), 0)), cp(b).multiply(2.0)));
+
+		List<ExecutionStep> steps = list.getExecutionSteps();
+		Assert.assertEquals(1, steps.size());
+		Assert.assertTrue(steps.get(0).getWritten().getRegions().isEmpty());
+		Assert.assertFalse(steps.get(0).isOverwrittenBeforeRead(a));
+		assertContains(steps.get(0).getRead().getRegions(), a, b);
+	}
+
+	/**
+	 * An assignment of a collection to itself reads the collection through the same process it
+	 * writes, so the collection counts as read and is not overwritten before it is read.
+	 */
+	@Test(timeout = 60000)
+	public void selfAssignmentReadsItsDestination() {
+		PackedCollection a = new PackedCollection(8);
+		Producer<PackedCollection> pa = p(a);
+
+		OperationList list = new OperationList("self");
+		list.add(a(pa, pa));
+
+		List<ExecutionStep> steps = list.getExecutionSteps();
+		Assert.assertEquals(1, steps.size());
+		assertContains(steps.get(0).getWritten().getRegions(), a);
+		assertContains(steps.get(0).getRead().getRegions(), a);
+		Assert.assertFalse(steps.get(0).isOverwrittenBeforeRead(a));
 	}
 
 	/**
