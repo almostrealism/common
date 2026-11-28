@@ -11,6 +11,7 @@ Run from the repository root with:
     python3 -m unittest discover -s studio/bioscience/scripts -p "test_*.py"
 """
 
+import json
 import math
 import os
 import sys
@@ -197,6 +198,33 @@ class MatchedControlTest(unittest.TestCase):
         self.assertEqual({"baseline": [], "grn": ["LB3a", "LB3b", "LB3c", "LB3d"],
                           "control": ["ca", "cb", "cc", "cd"]}, driven)
 
+
+
+class RateConstantsTest(unittest.TestCase):
+    """The circuit cut accepts only a reference run with the current constants."""
+
+    def test_current_constants_accepted(self):
+        manifest = {"constants": json.loads(json.dumps(male_cns_cell_types.RATE_CONSTANTS))}
+        male_cns_cell_types.require_rate_constants(manifest)
+
+    def test_changed_constant_rejected(self):
+        for key, value in (("dt", 2e-3), ("tau", 0.01), ("r_max", 50.0), ("gain", 0.5),
+                           ("drive", 25.0), ("steps", 999)):
+            constants = dict(male_cns_cell_types.RATE_CONSTANTS)
+            constants[key] = value
+            with self.subTest(key=key), self.assertRaises(SystemExit):
+                male_cns_cell_types.require_rate_constants({"constants": constants})
+
+    def test_missing_or_extra_constants_rejected(self):
+        with self.assertRaises(SystemExit):
+            male_cns_cell_types.require_rate_constants({})
+        partial = dict(male_cns_cell_types.RATE_CONSTANTS)
+        del partial["steps"]
+        with self.assertRaises(SystemExit):
+            male_cns_cell_types.require_rate_constants({"constants": partial})
+        extra = dict(male_cns_cell_types.RATE_CONSTANTS, noise=0.1)
+        with self.assertRaises(SystemExit):
+            male_cns_cell_types.require_rate_constants({"constants": extra})
 
 if __name__ == "__main__":
     unittest.main()

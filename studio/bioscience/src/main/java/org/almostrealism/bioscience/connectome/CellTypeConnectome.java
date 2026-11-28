@@ -30,6 +30,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -242,8 +243,9 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	 * @return the tensors, owned by the caller
 	 * @throws IOException              if a file cannot be read
 	 * @throws IllegalArgumentException if a row is malformed, names an index out of range, holds a
-	 *                                  weight that is not finite in single precision, or gives a
-	 *                                  type a size below one or a negative outgoing synapse count
+	 *                                  weight that is not finite in single precision, repeats an
+	 *                                  entry an earlier row already gave, or gives a type a size
+	 *                                  below one or a negative outgoing synapse count
 	 */
 	private static StateDictionary readTextTensors(File directory, List<String> names) throws IOException {
 		int t = names.size();
@@ -264,6 +266,7 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 		}
 
 		ByteBuffer weights = values(t * t);
+		BitSet given = new BitSet(t * t);
 		List<String> entries = lines(directory, WEIGHTS_TEXT_FILE);
 		for (int i = 1; i < entries.size(); i++) {
 			String[] fields = entries.get(i).split("\t", -1);
@@ -280,7 +283,14 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 						+ " holds the non-finite weight " + fields[2]);
 			}
 
-			weights.putFloat((post * t + pre) * Float.BYTES, value);
+			int entry = post * t + pre;
+			if (given.get(entry)) {
+				throw new IllegalArgumentException("Line " + (i + 1) + " of " + WEIGHTS_TEXT_FILE
+						+ " repeats the entry for post " + post + ", pre " + pre);
+			}
+
+			given.set(entry);
+			weights.putFloat(entry * Float.BYTES, value);
 		}
 
 		Map<String, PackedCollection> tensors = new HashMap<>();

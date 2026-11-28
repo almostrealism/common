@@ -352,6 +352,27 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An entry of the text layout that repeats a {@code (post, pre)} pair an earlier row already
+	 * gave is rejected, whether it restates the same weight or a different one, rather than
+	 * overwriting the earlier value; a transposed pair is a different entry and loads.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsDuplicateTextEntry() throws IOException {
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\t4\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\t-3\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "2\t1\t0\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS_HEADER + "2\t2\t1\n2\t2\t1\n"));
+
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(writeTextDirectory(TEXT_COUNTS,
+				TEXT_WEIGHTS_HEADER + "0\t1\t4\n1\t0\t-6\n"))) {
+			double[] weights = connectome.getWeights().toArray();
+			Assert.assertEquals(4.0, weights[1], 0.0);
+			Assert.assertEquals(-6.0, weights[3], 0.0);
+			Assert.assertEquals(0.0, weights[0], 0.0);
+		}
+	}
+
+	/**
 	 * A counts table of the text layout that does not list every type, in index order, with an
 	 * integer size and outgoing synapse count is rejected.
 	 */

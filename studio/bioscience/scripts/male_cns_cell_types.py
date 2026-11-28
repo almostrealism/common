@@ -357,6 +357,26 @@ def experiment_driven(names, superclasses, classes, out_synapses):
     return {"baseline": [], "grn": list(SUGAR_GRNS), "control": control}
 
 
+def require_rate_constants(manifest):
+    """Rejects a rate reference that was not run with ``RATE_CONSTANTS``.
+
+    The circuit cut selects its types from the reference's peak and final rates
+    and labels the fixture with ``RATE_CONSTANTS``, so a reference run with any
+    other dt, tau, r_max, gain, drive or step count would yield a fixture that
+    is not the current experiment.
+
+    Args:
+        manifest: the manifest the rates mode wrote.
+
+    Raises:
+        SystemExit: if the manifest's constants differ from ``RATE_CONSTANTS``.
+    """
+    constants = manifest.get("constants")
+    if constants != RATE_CONSTANTS:
+        raise SystemExit("the rate reference was run with constants %s, not %s"
+                         % (json.dumps(constants), json.dumps(RATE_CONSTANTS)))
+
+
 def rate_step(weights, scale, rates, drive, constants):
     """Returns the rates after one step of the ``RatePopulation`` update.
 
@@ -718,6 +738,7 @@ def circuit_main(argv):
         manifest = json.load(source)
     if manifest["matrix_sha256"] != male_cns.sha256(os.path.join(args.matrix, WEIGHTS_OUTPUT)):
         raise SystemExit("the rate reference was not computed from this matrix")
+    require_rate_constants(manifest)
     reference = male_cns.read_safetensors(os.path.join(args.rates, RATES_OUTPUT))
 
     index = {name: i for i, name in enumerate(names)}
