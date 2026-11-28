@@ -18,6 +18,7 @@ package org.almostrealism.bioscience.connectome.test;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.time.SimulationRunner;
@@ -55,6 +56,16 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	private static final double MARGIN_FRACTION = 0.9;
 
 	/**
+	 * The fraction of the full matrix's GRN-over-control MN9 margin the cut must retain, so a
+	 * regenerated circuit that loses the experiment's selectivity is refused rather than tested
+	 * against its own smaller margin.
+	 */
+	private static final double MIN_RETAINED_FRACTION = 0.5;
+
+	/** The largest disagreement accepted between two FP64 values the script records for one quantity. */
+	private static final double RECORD_TOLERANCE = 1e-9;
+
+	/**
 	 * The circuit loads through {@link CellTypeConnectome#load} and every entry the script
 	 * recomputed from the raw MaleCNS edge table equals the loaded weight exactly.
 	 */
@@ -67,7 +78,8 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * With no drive every rate stays exactly zero; driving the sugar GRNs, and then the matched
 	 * control, for 1,000 steps from zero rates reaches the recorded rate of every kept type,
 	 * MN9's included, within {@link #RATE_ALLOWANCE}; and MN9's GRN rise exceeds its control rise
-	 * by at least {@value #MARGIN_FRACTION} of the recorded margin.
+	 * by at least {@value #MARGIN_FRACTION} of the recorded margin, which {@link #recordedMargin}
+	 * derives from the recorded MN9 rates rather than trusting the fixture's summary of them.
 	 *
 	 * <p>The run length is {@link #STEPS}, not the fixture's. The driven sets and constants are
 	 * read from the fixture but must be the experiment the tests define (see
@@ -108,11 +120,100 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 
 			runner.destroy();
 
-			double margin = reference.getAsJsonObject("cut").get("margin").getAsDouble();
-			assertTrue("recorded margin is not positive", margin > 0.0);
+			double margin = recordedMargin(reference, mn9);
 			assertTrue("GRN drive raises MN9 by " + mn9Final[0] + " against " + mn9Final[1] + " for control",
 					mn9Final[0] - mn9Final[1] >= MARGIN_FRACTION * margin);
 		}
+	}
+
+	/**
+	 * {@link #recordedMargin} accepts the fixture's reference and rejects one in which the recorded
+	 * margin disagrees with the recorded MN9 rates, the MN9 summary disagrees with the per-type
+	 * rates, the full-matrix margin is misstated, or the cut keeps less than
+	 * {@value #MIN_RETAINED_FRACTION} of the full matrix's margin.
+	 */
+	@Test(timeout = 60000)
+	public void recordedMarginIsConsistent() throws IOException {
+		File directory = sugarCircuit();
+		JsonObject reference = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE).getAsJsonObject();
+
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(directory)) {
+			int mn9 = connectome.indexOf(MN9);
+			double margin = recordedMargin(reference, mn9);
+			JsonObject mn9Final = reference.getAsJsonObject("mn9_final");
+			assertEquals(mn9Final.get("grn").getAsDouble() - mn9Final.get("control").getAsDouble(),
+					margin, RECORD_TOLERANCE);
+
+			JsonObject inflated = reference.deepCopy();
+			inflated.getAsJsonObject("cut").addProperty("margin", margin * 0.01);
+			assertMarginRejected(inflated, mn9);
+
+			JsonObject summary = reference.deepCopy();
+			summary.getAsJsonObject("mn9_final").addProperty("grn", mn9Final.get("grn").getAsDouble() + 1.0);
+			assertMarginRejected(summary, mn9);
+
+			JsonObject full = reference.deepCopy();
+			full.getAsJsonObject("cut").addProperty("full_margin", margin);
+			assertMarginRejected(full, mn9);
+
+			JsonObject weak = reference.deepCopy();
+			double control = mn9Final.get("control").getAsDouble();
+			double weakGrn = control + 0.1 * margin;
+			weak.getAsJsonObject("final").getAsJsonArray("grn").set(mn9, new JsonPrimitive(weakGrn));
+			weak.getAsJsonObject("mn9_final").addProperty("grn", weakGrn);
+			weak.getAsJsonObject("cut").addProperty("margin", weakGrn - control);
+			assertMarginRejected(weak, mn9);
+		}
+	}
+
+	/**
+	 * Returns MN9's GRN-over-control margin on the cut, computed from the per-type FP64 rates the
+	 * reference records (the values {@link #sugarDrivesMn9} holds the platform to), after
+	 * checking that the reference's own summaries ({@code cut.margin}, {@code mn9_final} and
+	 * {@code cut.full_margin}) agree with those rates and with {@code full_matrix.mn9_final}, and
+	 * that the cut keeps at least {@value #MIN_RETAINED_FRACTION} of the full matrix's margin.
+	 *
+	 * @param reference the circuit's {@value #SUGAR_CIRCUIT_REFERENCE_FILE}
+	 * @param mn9       MN9's index in the circuit
+	 * @return the margin the per-type rates give
+	 * @throws AssertionError when any recorded value disagrees or the margin is not retained
+	 */
+	private static double recordedMargin(JsonObject reference, int mn9) {
+		JsonObject finalRates = reference.getAsJsonObject("final");
+		JsonObject mn9Final = reference.getAsJsonObject("mn9_final");
+		JsonObject cut = reference.getAsJsonObject("cut");
+		JsonObject fullMn9 = reference.getAsJsonObject("full_matrix").getAsJsonObject("mn9_final");
+
+		for (String run : List.of("grn", "control")) {
+			Assert.assertEquals("mn9_final." + run, finalRates.getAsJsonArray(run).get(mn9).getAsDouble(),
+					mn9Final.get(run).getAsDouble(), RECORD_TOLERANCE);
+		}
+
+		double margin = finalRates.getAsJsonArray("grn").get(mn9).getAsDouble()
+				- finalRates.getAsJsonArray("control").get(mn9).getAsDouble();
+		double fullMargin = fullMn9.get("grn").getAsDouble() - fullMn9.get("control").getAsDouble();
+		Assert.assertEquals("cut.margin", margin, cut.get("margin").getAsDouble(), RECORD_TOLERANCE);
+		Assert.assertEquals("cut.full_margin", fullMargin, cut.get("full_margin").getAsDouble(), RECORD_TOLERANCE);
+		Assert.assertTrue("full-matrix margin " + fullMargin + " is not positive", fullMargin > 0.0);
+		Assert.assertTrue("the cut keeps a margin of " + margin + " against " + fullMargin + " on the full matrix",
+				margin >= MIN_RETAINED_FRACTION * fullMargin);
+		return margin;
+	}
+
+	/**
+	 * Asserts that {@link #recordedMargin} rejects a reference.
+	 *
+	 * @param reference the altered reference
+	 * @param mn9       MN9's index in the circuit
+	 */
+	private static void assertMarginRejected(JsonObject reference, int mn9) {
+		try {
+			recordedMargin(reference, mn9);
+		} catch (AssertionError expected) {
+			return;
+		}
+
+		Assert.fail("The margin of an inconsistent reference was accepted");
 	}
 
 	/**
