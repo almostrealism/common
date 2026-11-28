@@ -189,12 +189,18 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 				continue;
 			}
 
-			// TODO(review): a block whose tenants are all held moves nobody, yet stays allocated and counted
 			Bytes shared = new Bytes(b.length);
 			blocks.add(shared);
+			int moved = 0;
 
 			for (Tenant t : b.tenants) {
-				if (t.relocate(shared)) sharedCount++;
+				if (t.relocate(shared)) moved++;
+			}
+
+			sharedCount += moved;
+			if (moved == 0) {
+				blocks.remove(blocks.size() - 1);
+				shared.destroy();
 			}
 		}
 
@@ -481,7 +487,9 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		 * buffer refuses the move and still holds its own memory; it is then {@link #held} like a
 		 * buffer found pinned during the analysis, and the tenants it would have shared the block
 		 * with are unaffected, since their intervals do not overlap one another. A tenant that is
-		 * moved stays on the block even if every other tenant of it is held.
+		 * moved stays on the block even if every other tenant of it is held; a block onto which
+		 * no tenant moved is released at once, so it is not counted in
+		 * {@link MemorySharingRegime#getSharedBytes()}.
 		 *
 		 * @param shared the block to move the buffer onto
 		 * @return true if the buffer was moved, false if it is held in place

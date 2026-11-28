@@ -304,14 +304,7 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void bufferPinnedBeforeItIsMovedIsHeld() {
 		PackedCollection x = new PackedCollection(SIZE).randFill();
-		PackedCollection a = new PackedCollection(SIZE) {
-			@Override
-			public synchronized void relocate(MemoryData target, int offset) {
-				if (target != null && !isPinned()) pin();
-				super.relocate(target, offset);
-			}
-		};
-		a.setTransient(true);
+		PackedCollection a = pinnedOnRelocation();
 		PackedCollection b = transientCollection();
 		PackedCollection c = transientCollection();
 		OperationList list = disjointSequence(x, a, b, c);
@@ -346,6 +339,56 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		Assert.assertFalse(a.isPinned());
 		Assert.assertFalse(a.isDestroyed());
 		Assert.assertTrue(c.isDestroyed());
+	}
+
+	/**
+	 * When every tenant of a block is pinned by another live operation just before it is moved,
+	 * no buffer moves onto the block, so the block is released at once: the regime shares nothing,
+	 * holds no shared memory, and the memory its buffers occupy is exactly their own. Every buffer
+	 * keeps its memory and its value, and the regime pins each of them.
+	 */
+	@Test(timeout = 60000)
+	public void blockWithEveryTenantHeldIsReleased() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = pinnedOnRelocation();
+		PackedCollection b = transientCollection();
+		PackedCollection c = pinnedOnRelocation();
+		OperationList list = disjointSequence(x, a, b, c);
+
+		MemorySharingRegime regime = new MemorySharingRegime(list);
+		try {
+			Assert.assertFalse(regime.establish());
+			Assert.assertNull(regime.getFallbackReason());
+			Assert.assertEquals(3, regime.getTransientCount());
+			Assert.assertEquals(0, regime.getSharedCount());
+			Assert.assertEquals(0, regime.getSharedBytes());
+			Assert.assertEquals(regime.getTransientBytes(), regime.getOccupiedBytes());
+
+			for (PackedCollection buffer : new PackedCollection[] { a, b, c }) {
+				Assert.assertNull(buffer.getDelegate());
+				Assert.assertFalse(buffer.isDestroyed());
+				Assert.assertFalse(regime.isShared(buffer));
+				Assert.assertTrue(regime.isPinning(buffer));
+			}
+
+			double[] values = x.toArray();
+			list.get().run();
+			double[] first = a.toArray();
+			double[] result = c.toArray();
+			for (int i = 0; i < SIZE; i++) {
+				Assert.assertEquals(values[i] * 2.0, first[i], 1e-5);
+				Assert.assertEquals((values[i] * 2.0 + 1.0) * 3.0, result[i], 1e-5);
+			}
+		} finally {
+			regime.destroy();
+		}
+
+		Assert.assertFalse(b.isPinned());
+		Assert.assertTrue("only the concurrent pins must remain", a.isPinned() && c.isPinned());
+		a.unpin();
+		c.unpin();
+		Assert.assertFalse(a.isDestroyed());
+		Assert.assertFalse(c.isDestroyed());
 	}
 
 	/**
@@ -482,6 +525,24 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		list.add(a(p(b), cp(a).add(1.0)));
 		list.add(a(p(c), cp(b).multiply(3.0)));
 		return list;
+	}
+
+	/**
+	 * Creates a transient collection of {@link #SIZE} elements that is pinned, as if by another
+	 * live operation, just before it would be moved onto other memory, so that it refuses the move.
+	 *
+	 * @return the collection
+	 */
+	private PackedCollection pinnedOnRelocation() {
+		PackedCollection collection = new PackedCollection(SIZE) {
+			@Override
+			public synchronized void relocate(MemoryData target, int offset) {
+				if (target != null && !isPinned()) pin();
+				super.relocate(target, offset);
+			}
+		};
+		collection.setTransient(true);
+		return collection;
 	}
 
 	/**
