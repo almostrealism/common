@@ -387,7 +387,7 @@ keeps logic out of the capped `FlowTreeApiEndpoint`), serving:
 New Python file `tools/mcp/manager/throughput_tools.py` (keeps the bulk out of
 the near-cap `server.py`):
 
-- `throughput_window(preset|start,end, breakdown=...)` → Q1 (last N / custom).
+- `throughput_window(preset|start,end, workstream_id=...)` → Q1 (last N / custom).
 - `throughput_forecast(horizon)` → Q2 (next N), returns ranges + time-to-idle.
 - `throughput_compare_next_vs_last(horizon)` → Q3 ("more next day than last"):
   forecast horizon beside the trailing actual, with a plain verdict.
