@@ -408,6 +408,30 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A text-layout count above {@link CellTypeConnectome#MAX_TEXT_COUNT}, which single precision
+	 * cannot hold exactly ({@code 2^24 + 1} would load as {@code 2^24}), is rejected in either
+	 * column; a count of exactly {@link CellTypeConnectome#MAX_TEXT_COUNT} loads as given.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsInexactTextCounts() throws IOException {
+		int max = CellTypeConnectome.MAX_TEXT_COUNT;
+		Assert.assertEquals(16777216, max);
+
+		String header = "type\tsize\tout_synapses\n";
+		String rest = "MN9\t2\t1\nKenyon\t5\t6\n";
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t" + (max + 1) + "\t17\n" + rest, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t" + (max + 1) + "\n" + rest, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t17\nMN9\t2\t1\nKenyon\t5\t"
+				+ Integer.MAX_VALUE + "\n", TEXT_WEIGHTS));
+
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(
+				writeTextDirectory(header + "LB3a\t" + max + "\t" + max + "\n" + rest, TEXT_WEIGHTS))) {
+			Assert.assertArrayEquals(new double[] { max, 2, 5 }, connectome.getTypeSizes().toArray(), 0.0);
+			Assert.assertArrayEquals(new double[] { max, 1, 6 }, connectome.getOutSynapses().toArray(), 0.0);
+		}
+	}
+
 	/** A type name listed twice is rejected. */
 	@Test(timeout = 60000)
 	public void rejectsDuplicateTypeName() throws IOException {

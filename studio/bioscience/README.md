@@ -99,7 +99,8 @@ under the pipeline profile in the `Run Bioscience Tests` step of every media lan
   weights safetensors, `cell-types.txt` and `cell-type-annotations.tsv`) and each equals the
   matrix's. Its tensors are text
   (`cell-type-weights.tsv`, the non-zero entries, and `cell-type-counts.tsv`), which
-  `CellTypeConnectome.load` reads when a directory has no safetensors file. The full run activates about
+  `CellTypeConnectome.load` reads when a directory has no safetensors file; it stages the counts
+  in single precision and so refuses any count above 2^24, which it could not hold exactly. The full run activates about
   9,500 types, so the cut is not exact: MN9 reaches 78.7 (GRN) and 52.8 (control) on it against
   84.2 and 47.7 on the full matrix, a margin of 26.0 against 36.6. Its `rate-reference.json` holds
   every kept type's FP64 rate in both driven runs, and its README the cut's deviation.

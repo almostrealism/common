@@ -88,6 +88,13 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	/** The text layout's file of each type's size and outgoing synapse count in index order. */
 	public static final String COUNTS_FILE = "cell-type-counts.tsv";
 
+	/**
+	 * The largest count {@value #COUNTS_FILE} may give, {@code 2^24}: the text layout stages its
+	 * counts in single precision, which holds every integer up to this exactly and rounds some above
+	 * it. A matrix with larger counts belongs in {@value #WEIGHTS_FILE}, which stores them as integers.
+	 */
+	public static final int MAX_TEXT_COUNT = 1 << 24;
+
 	/** The loaded tensors. */
 	private final StateDictionary tensors;
 
@@ -245,7 +252,8 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	 * @throws IllegalArgumentException if a row is malformed, names an index out of range, holds a
 	 *                                  weight that is not finite in single precision, repeats an
 	 *                                  entry an earlier row already gave, or gives a type a size
-	 *                                  below one or a negative outgoing synapse count
+	 *                                  below one, a negative outgoing synapse count, or a count
+	 *                                  above {@link #MAX_TEXT_COUNT}
 	 */
 	private static StateDictionary readTextTensors(File directory, List<String> names) throws IOException {
 		int t = names.size();
@@ -259,6 +267,10 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 				throw new IllegalArgumentException("Line " + (i + 2) + " of " + COUNTS_FILE + " gives type "
 						+ names.get(i) + " size " + size + " and " + out + " outgoing synapses; a type has"
 						+ " at least one neuron and no negative synapse count");
+			} else if (size > MAX_TEXT_COUNT || out > MAX_TEXT_COUNT) {
+				throw new IllegalArgumentException("Line " + (i + 2) + " of " + COUNTS_FILE + " gives type "
+						+ names.get(i) + " size " + size + " and " + out + " outgoing synapses, but the"
+						+ " text layout holds counts exactly only up to " + MAX_TEXT_COUNT);
 			}
 
 			sizes.putFloat(i * Float.BYTES, size);
@@ -303,7 +315,8 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	/**
 	 * Allocates a zeroed buffer of single-precision values in native order, the form
 	 * {@link PackedCollection#load(TraversalPolicy, ByteBuffer...)} stages values from. The
-	 * safetensors layout stores the matrix in single precision too, and the counts are exact in it.
+	 * safetensors layout stores the matrix in single precision too, and counts up to
+	 * {@link #MAX_TEXT_COUNT} are exact in it.
 	 *
 	 * @param count the number of values
 	 * @return the buffer, positioned at its first value
