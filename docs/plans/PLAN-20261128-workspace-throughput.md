@@ -36,12 +36,16 @@ takes dozens of per-job calls, and "how much tonight" has no answer at all.
 Listings also mislead: a `LOST` or `UNRESPONSIVE` job is a read-time *label*,
 never a persisted status, so `workstream_list` shows a stale `SUBMITTED`/`STARTED`.
 
-This plan is **design only**. It is grounded in the current code
-(§1 cites classes, tables and columns verbatim) and proposes, in stages:
-a windowed retrospective aggregator (§2), a simple empirical forecast (§3), a
-new query surface that keeps the three capped files from growing (§4), and a
-staged build with tests including a reconciliation test against per-job records
-(§5). Open questions for the owner are in §6.
+The **retrospective slice of this plan is implemented and shipped** on this
+branch — the `job_token` table and end-to-end token capture (§2 / Stage 0),
+the windowed aggregator and its query surface (§2 / Stage 1:
+`WindowStatsAggregator`, `ThroughputQueryHandler`, `GET /api/throughput/window`
+and the `throughput_window` tool), and the reconciliation test (§5 / Stage 4).
+See the implementation-status note at the top of this file for the exact
+components. What remains **design only** is the forecast (§3 / Stage 2), the
+`workstream_list` LOST/UNRESPONSIVE fix (§4.3), and the open questions in §6,
+each tracked as a follow-up task. The plan is grounded in the current code
+(§1 cites classes, tables and columns verbatim).
 
 **No new Maven module is created** (repository rule). Everything lands as new
 *classes* in `flowtree/runtime` (packages `io.flowtree.controller` and
