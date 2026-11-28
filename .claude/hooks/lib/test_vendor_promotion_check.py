@@ -72,6 +72,12 @@ class FileEditTests(unittest.TestCase):
                      "A session link (claude.ai/code/session_...).\n"):
             self.assertAction(write("docs/guide.md", text), "allow")
 
+    def test_an_angle_bracket_placeholder_is_allowed(self):
+        """An id elided with an angle-bracket token is documentation, like a trailing ``...``."""
+        for text in ("See claude.ai/code/session_<id> for the record\n",
+                     "A session link (claude.ai/code/session_<id>).\n"):
+            self.assertAction(write("docs/guide.md", text), "allow")
+
     def test_a_bare_session_id_is_blocked(self):
         self.assertAction(edit("README.md", "", "from session_01AbCdEfGhIjKlMnOpQr"), "block")
 
@@ -140,6 +146,14 @@ class FileEditTests(unittest.TestCase):
         self.addCleanup(os.unlink, handle.name)
         self.assertAction(write(handle.name, "New text " + SESSION_LINK + "\n"), "allow")
         self.assertAction(write(handle.name, "New https://claude.ai/chat/other\n"), "block")
+
+    def test_adding_a_second_occurrence_of_an_existing_link_is_blocked(self):
+        """A rewrite that duplicates a link the file already carries adds a promotion."""
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
+            handle.write("Ref " + SESSION_LINK + "\n")
+        self.addCleanup(os.unlink, handle.name)
+        self.assertAction(
+            write(handle.name, "Ref " + SESSION_LINK + "\nAgain " + SESSION_LINK + "\n"), "block")
 
     def test_test_sources_are_exempt(self):
         for path in (".claude/hooks/lib/test_private_url_check.py",

@@ -51,6 +51,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 
 from private_url_check import CLAUDE_AI_LINK, SESSION_ID
 
@@ -104,26 +105,47 @@ def is_test_source(path):
 
 
 #: A documentation placeholder elides the id with a trailing ``...`` ellipsis
-#: or an angle-bracket ``<id>`` token, optionally followed by closing
-#: punctuation, so the elision must end the link. A real link that merely
-#: carries ``...`` mid-path is a link, not a placeholder, and is not exempt.
+#: or an angle-bracket token, optionally followed by closing punctuation, so
+#: the elision must end the link. A real link that merely carries ``...``
+#: mid-path is a link, not a placeholder, and is not exempt.
 _PLACEHOLDER = re.compile(r"(?:\.\.\.|<[^>]*>?)[)\].,;:'\"]*$")
 
+#: ``CLAUDE_AI_LINK`` stops at ``<``, so an angle-bracket placeholder ends the
+#: matched link just before the token. Re-attach such a token when it
+#: immediately follows the link so the placeholder test sees the whole elided
+#: form, matching the trailing-ellipsis behaviour.
+_ANGLE_TRAILER = re.compile(r"<[^>]*>")
 
-def _is_placeholder(match):
-    """True for a documentation placeholder whose id is elided with ``...`` or ``<id>``."""
-    return bool(_PLACEHOLDER.search(match))
+
+def _is_placeholder(value):
+    """True for a documentation placeholder whose id is elided with an ellipsis or angle brackets."""
+    return bool(_PLACEHOLDER.search(value))
+
+
+def _scan(text):
+    """Yield each promotion occurrence in ``text``, in order, skipping link placeholders.
+
+    A link whose id is elided for documentation (a trailing ``...`` or an
+    angle-bracket token) is not a promotion; an attribution line always is.
+    Occurrences are not deduplicated, so a caller can tell one from two.
+    """
+    text = text or ""
+    for pattern in (CLAUDE_AI_LINK, SESSION_ID, ATTRIBUTION_LINE):
+        for match in pattern.finditer(text):
+            value = match.group(0).strip()
+            if pattern is not ATTRIBUTION_LINE:
+                trailer = _ANGLE_TRAILER.match(text, match.end())
+                if _is_placeholder(value + (trailer.group(0) if trailer else "")):
+                    continue
+            yield value
 
 
 def promotions(text):
-    """The links, session ids and attribution lines in ``text``, in order of appearance."""
+    """The distinct links, session ids and attribution lines in ``text``, in order of appearance."""
     found = []
-    for pattern in (CLAUDE_AI_LINK, SESSION_ID, ATTRIBUTION_LINE):
-        for match in pattern.finditer(text or ""):
-            value = match.group(0).strip()
-            link = pattern is not ATTRIBUTION_LINE
-            if not (link and _is_placeholder(value)) and value not in found:
-                found.append(value)
+    for value in _scan(text):
+        if value not in found:
+            found.append(value)
     return found
 
 
@@ -153,9 +175,11 @@ def added_promotions(tool, tool_input):
         return []
     added = []
     for removed, written in _edits(tool, tool_input):
-        before = promotions(removed)
-        added.extend(value for value in promotions(written)
-                     if value not in before and value not in added)
+        before = Counter(_scan(removed))
+        after = Counter(_scan(written))
+        for value in promotions(written):
+            if after[value] > before[value] and value not in added:
+                added.append(value)
     return added
 
 
