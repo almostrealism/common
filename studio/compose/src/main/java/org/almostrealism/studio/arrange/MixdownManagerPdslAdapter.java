@@ -720,8 +720,12 @@ public class MixdownManagerPdslAdapter
 	 * drift, unscaled genome transmission recirculation, {@code wetOut} output taps).</p>
 	 *
 	 * <p>The values fixed at build time (the reverb taps and feedback matrix, the bus send
-	 * routing, and the bus base delays that size the bus rings) are assigned through one
-	 * operation list, so they compile as one kernel rather than one each. The base map's own
+	 * routing, and the bus base delays that size the bus rings) are collected into one
+	 * operation list that is run and released together once, after the automation refresh, so
+	 * the appended {@code volume_prev}&lt;-{@code volume} copy observes the refreshed volume.
+	 * The slots have different element counts, so the list is non-uniform: it is not fused into
+	 * a single kernel, and each assignment is compiled on its own (batching consolidates the
+	 * run and release, not the compile). The base map's own
 	 * automation refresh is skipped, since the refresh here fills a superset of its slots;
 	 * its one lasting effect, a {@code volume} ramp that starts from the current volume
 	 * rather than from zero, is kept by copying {@code volume} into {@code volume_prev} after
@@ -923,7 +927,9 @@ public class MixdownManagerPdslAdapter
 	/**
 	 * Allocates an argument slot of the given shape and appends to {@code constants} the
 	 * assignment that fills it from {@code value}. The slot holds its value only once the
-	 * list has run; batching the build-time constants this way compiles them as one kernel.
+	 * list has run; collecting the build-time constants into one list runs and releases them
+	 * together. They have different element counts, so the list is non-uniform and each
+	 * assignment compiles on its own rather than fusing into a single kernel.
 	 *
 	 * @param constants the list the assignment is appended to
 	 * @param shape     the slot shape
