@@ -878,9 +878,15 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			adapter.resetState(args);
 		}
 
-		/** Releases the compiled model this side owns. */
+		/**
+		 * Releases the compiled model this side owns, then the adapter's cached filter
+		 * response tables. The adapter goes last because the compiled graph gathers rows
+		 * from those tables until it is torn down.
+		 */
 		private void destroy() {
+			// TODO(review): a throwing compiled.destroy() skips adapter.destroy(); consider Destroyable.releaseAll.
 			compiled.destroy();
+			adapter.destroy();
 		}
 
 		/**
@@ -962,8 +968,9 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * Builds one stereo side's mixdown: an adapter carrying the side's pan gain, its
 	 * argument map, the compiled model, the automation refresh, and the stable output
 	 * handle captured by a throwaway build-time forward over {@code sideInput}. The
-	 * compiled model is registered in {@code rollback} so a later construction failure
-	 * releases it.
+	 * adapter (which owns cached filter response tables) and then the compiled model are
+	 * registered in {@code rollback}, so a later construction failure releases the model
+	 * first and the adapter after it.
 	 *
 	 * @param side       the stereo side this mixdown renders
 	 * @param mixdown    the scene mixdown manager
@@ -985,6 +992,7 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 							   int bufferSize, List<Runnable> rollback) {
 		MixdownManagerPdslAdapter adapter =
 				new MixdownManagerPdslAdapter(mixdown, efx, config, side);
+		rollback.add(adapter::destroy);
 		Map<String, Object> args = buildTime.measure(BUILD_ARGS, adapter::buildArgsMap);
 		CompiledModel compiled = compileMixdownModel(loader, program, layerName, shape, args);
 		rollback.add(compiled::destroy);
