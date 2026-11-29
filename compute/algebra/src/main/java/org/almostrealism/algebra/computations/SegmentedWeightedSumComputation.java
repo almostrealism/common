@@ -214,6 +214,28 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Also includes the {@link #matrixShape shape through which the matrix is read} and the
+	 * {@link TraversalOrdering#signature() signature of its ordering}. The ordering is compiled into
+	 * the kernel and its arguments are bound in
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}, yet it need not belong to
+	 * any input: the {@link #deltaDependent Jacobian-vector product} with respect to the matrix
+	 * reads a dense tangent through it. An ordering without a signature, such as one that reads
+	 * its row offsets from a collection, leaves this computation without one, so its kernel is
+	 * never reused for a matrix of another structure.</p>
+	 *
+	 * @return the signature, or null if the kernel must not be reused
+	 */
+	@Override
+	public String signature() {
+		String signature = super.signature();
+		String ordering = order.signature();
+		if (signature == null || ordering == null) return null;
+		return signature + "|matrix=" + matrixShape.signature() + "|order=" + ordering;
+	}
+
+	/**
 	 * Returns zero: every output element starts the reduction empty.
 	 *
 	 * @param args  the traversable arguments

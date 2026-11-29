@@ -33,7 +33,9 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Tests the reduced deltas of the product of a sparse matrix, read through a
@@ -648,6 +650,63 @@ public class CompressedRowDeltaTests extends TestSuiteBase implements MatrixFeat
 		for (ComputeRequirement backend : backends()) {
 			assertValues("empty entry tangent on " + backend, new double[] { 0.0, 0.0, 0.0 },
 					evaluate(entryJvp, backend).toArray(0, 3));
+		}
+	}
+
+	/**
+	 * Returns every node of the given type in the graph of the given producer.
+	 *
+	 * @param delta the producer to inspect
+	 * @param type  the type of computation to find
+	 * @param <T>   the type of computation
+	 * @return the computations of that type, at least one
+	 */
+	private <T> List<T> computations(CollectionProducer delta, Class<T> type) {
+		Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		largestComputation(delta, visited);
+		List<T> found = visited.stream().filter(type::isInstance).map(type::cast).collect(Collectors.toList());
+		assertFalse("the delta should contain a " + type.getSimpleName(), found.isEmpty());
+		return found;
+	}
+
+	/**
+	 * The entry tangent product and the entry gradient read the ordering of the matrix, whose row
+	 * offsets and columns are bound to their kernels, although no operand carries it: the tangent,
+	 * the upstream gradient and the input are dense. Their signatures must therefore account for
+	 * the ordering, which for a compressed-sparse-row matrix has none, so neither kernel is reused
+	 * for a matrix of another structure. Two matrices of the same shape and number of entries but
+	 * different structure, differentiated with the very same dense operands, must each give their
+	 * own exact result.
+	 */
+	@Test(timeout = 120000)
+	public void entryDeltasAreNotReusedAcrossStructures() {
+		Sparse first = fixed();
+		Sparse second = new Sparse(6, new int[] { 0, 3, 4, 6, 8 }, new int[] { 0, 1, 5, 2, 1, 4, 0, 5 });
+		int count = COLUMNS.length;
+		PackedCollection values = pattern(count, 3, 7);
+		PackedCollection tangent = pattern(count, 5, 8);
+		PackedCollection x = pattern(first.cols, 1, 5);
+		PackedCollection g = pattern(first.rows, 2, 9);
+
+		for (Sparse sparse : List.of(first, second)) {
+			CollectionProducer entries = cp(sparse.matrix(values));
+			CollectionProducer entryJvp = matmul(entries, cp(x)).delta(entries, ReduceAxis.IN, cp(tangent));
+			CollectionProducer entryGradient = matmul(entries, cp(x)).delta(entries, ReduceAxis.OUT, cp(g));
+
+			for (SegmentedWeightedSumComputation product : computations(entryJvp, SegmentedWeightedSumComputation.class)) {
+				assertTrue("entry tangent signature", product.signature() == null);
+			}
+
+			for (SegmentedOuterProductComputation product : computations(entryGradient, SegmentedOuterProductComputation.class)) {
+				assertTrue("entry gradient signature", product.signature() == null);
+			}
+
+			for (ComputeRequirement backend : backends()) {
+				assertValues("entry tangent on " + backend, sparse.product(host(tangent), host(x), 1),
+						evaluate(entryJvp, backend).toArray(0, sparse.rows));
+				assertValues("entry gradient on " + backend, sparse.entryGradient(host(g), host(x), 1),
+						evaluate(entryGradient, backend).toArray(0, count));
+			}
 		}
 	}
 

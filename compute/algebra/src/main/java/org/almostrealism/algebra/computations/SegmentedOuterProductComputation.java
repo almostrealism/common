@@ -196,6 +196,27 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Also includes the shape of the matrix and the {@link TraversalOrdering#signature()
+	 * signatures} of both orderings. Neither operand carries them, yet both are compiled into the
+	 * kernel and bound to its arguments in
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}. An ordering without a
+	 * signature, such as one that reads its row offsets from a collection, leaves this computation
+	 * without one, so its kernel is never reused for a matrix of another structure.</p>
+	 *
+	 * @return the signature, or null if the kernel must not be reused
+	 */
+	@Override
+	public String signature() {
+		String signature = super.signature();
+		String ordering = order.signature();
+		String rowOrdering = rows.signature();
+		if (signature == null || ordering == null || rowOrdering == null) return null;
+		return signature + "|matrix=" + matrixShape.signature() + "|order=" + ordering + "|rows=" + rowOrdering;
+	}
+
+	/**
 	 * Returns zero: every element starts the sum over the columns empty.
 	 *
 	 * @param args  the traversable arguments
