@@ -210,6 +210,23 @@ public class CollectionMinusComputation extends TransitiveDeltaExpressionComputa
 	}
 
 	/**
+	 * Negation is element-wise in its input with a derivative of {@code -1} at every
+	 * element, so the {@link ReduceAxis#OUT output-reduced} delta passes the negated weight
+	 * on to the input, {@code input.delta(x, OUT, -g)}, and the
+	 * {@link ReduceAxis#IN input-reduced} delta is the negated tangent of the input. Neither
+	 * forms a Jacobian. Without this partial the reduced deltas of every subtraction
+	 * contracted the full {@code n × n} negative identity with the weight, so the gradient of
+	 * {@code x - mean(x)} grew with the square of the number of items.
+	 *
+	 * @param index the position of the input, which for a negation is always the one input
+	 * @return the constant {@code -1} in the shape of this computation
+	 */
+	@Override
+	protected CollectionProducer deltaElement(int index) {
+		return constant(getShape(), -1.0);
+	}
+
+	/**
 	 * Computes the derivative of this negation operation using the chain rule.
 	 *
 	 * <p>For a negation operation f(x) = -x, the derivative is simply -I (negative identity).

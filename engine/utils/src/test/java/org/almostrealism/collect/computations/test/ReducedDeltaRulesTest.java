@@ -21,11 +21,14 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.GradientTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.function.DoubleUnaryOperator;
+import java.util.function.UnaryOperator;
 
 /**
  * Verifies the {@link ReduceAxis reduced} deltas that computations derive from their own
@@ -40,16 +43,29 @@ import java.util.Arrays;
  *   <li>Element-wise computations whose operands both depend on the target, which the
  *       chain rule passes on to every operand through the computation's element-wise
  *       partial derivatives.</li>
+ *   <li>Element-wise functions of one operand (negation, the exponential, the logarithm, the
+ *       trigonometric and hyperbolic functions, powers), mean-centering and standardization
+ *       written as the formula it is, whose reduced deltas are also checked to form no
+ *       computation larger than the function: no Jacobian.</li>
  * </ul>
  *
  * @author Michael Murray
  */
-public class ReducedDeltaRulesTest extends TestSuiteBase {
+public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTestFeatures {
 	/** The number of elements of the target in the element-wise tests. */
 	private static final int SIZE = 5;
 
 	/** The number of groups, and the size of each, in the tests of the maximum. */
 	private static final int GROUPS = 3, GROUP_SIZE = 4;
+
+	/**
+	 * The number of elements of the target in the tests that bound the size of the reduced
+	 * deltas, large enough that a Jacobian would exceed the bound many times over.
+	 */
+	private static final int WIDE = 48;
+
+	/** The number of rows, and the size of each, in the tests of mean-centering. */
+	private static final int ROWS = 8, ROW_SIZE = 6;
 
 	/**
 	 * {@code x / (x² + 1)}, whose numerator and denominator both depend on {@code x}, has
@@ -364,6 +380,157 @@ public class ReducedDeltaRulesTest extends TestSuiteBase {
 		assertMatches("out", expected, evaluate(function.delta(target, ReduceAxis.OUT, vector)));
 		assertMatches("in", expected, evaluate(function.delta(target, ReduceAxis.IN, vector)));
 		assertMatches("jacobian", expected, evaluate(jacobianGradient(function, target, vector)));
+	}
+
+	/**
+	 * Negation, and with it every subtraction, has the derivative {@code -1} at every element,
+	 * and its reduced deltas negate the weight or the tangent: neither forms the
+	 * {@code n × n} negative identity, which the reverse-mode delta of a subtraction once
+	 * contracted, so that its cost grew with the square of the size.
+	 */
+	@Test(timeout = 60000)
+	public void negation() {
+		assertElementwise(CollectionProducer::minus, new PackedCollection(shape(WIDE)).randnFill(), x -> -1.0);
+	}
+
+	/**
+	 * The exponential, the logarithm, the sine, the cosine, the hyperbolic tangent and a
+	 * power of the target each scale the weight (or the tangent) by their element-wise
+	 * derivative, without forming the diagonal Jacobian of the function.
+	 */
+	@Test(timeout = 120000)
+	public void elementwiseFunctions() {
+		PackedCollection values = new PackedCollection(shape(WIDE)).randnFill();
+		PackedCollection positive = cp(new PackedCollection(shape(WIDE)).randFill()).add(0.5).evaluate();
+
+		assertElementwise(CollectionProducer::exp, values, Math::exp);
+		assertElementwise(CollectionProducer::log, positive, x -> 1.0 / x);
+		assertElementwise(this::sin, values, Math::cos);
+		assertElementwise(this::cos, values, x -> -Math.sin(x));
+		assertElementwise(this::tanh, values, x -> 1.0 - Math.tanh(x) * Math.tanh(x));
+		assertElementwise(x -> x.pow(3.0), values, x -> 3.0 * x * x);
+		assertElementwise(CollectionProducer::sqrt, positive, x -> 0.5 / Math.sqrt(x));
+	}
+
+	/**
+	 * The deviation of each element from the mean of its row, {@code x - mean(x)}, has the
+	 * output-reduced delta {@code g - mean(g)} along each row and the input-reduced delta
+	 * {@code t - mean(t)}, and neither forms a computation larger than the input: the mean
+	 * broadcast back to the row is subtracted through a negation whose reduced delta is
+	 * element-wise.
+	 */
+	@Test(timeout = 60000)
+	public void meanCentering() {
+		PackedCollection input = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		PackedCollection vector = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		double[] v = vector.toArray();
+
+		double[] expected = new double[v.length];
+		for (int r = 0; r < ROWS; r++) {
+			double mean = 0;
+			for (int i = 0; i < ROW_SIZE; i++) mean += v[r * ROW_SIZE + i];
+			mean /= ROW_SIZE;
+
+			for (int i = 0; i < ROW_SIZE; i++) {
+				expected[r * ROW_SIZE + i] = v[r * ROW_SIZE + i] - mean;
+			}
+		}
+
+		CollectionProducer target = cp(input);
+		CollectionProducer f = subtractMean(target.traverse(1));
+		assertMatches("out", expected, evaluate(f.delta(target, ReduceAxis.OUT, cp(vector))));
+		assertMatches("in", expected, evaluate(f.delta(target, ReduceAxis.IN, cp(vector))));
+		assertReduced(f, target, cp(vector));
+	}
+
+	/**
+	 * Standardization written out as the formula it is, the deviation from the mean divided
+	 * by the square root of the mean squared deviation, differentiates by the derivative
+	 * rules alone to the closed form {@code (g - mean(g) - x̂ · mean(g · x̂)) / σ} along each
+	 * row, and its reduced deltas form no computation larger than the input.
+	 */
+	@Test(timeout = 120000)
+	public void standardization() {
+		double eps = 1e-5;
+		PackedCollection input = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		PackedCollection gradient = new PackedCollection(shape(ROWS, ROW_SIZE)).randnFill();
+		double[] x = input.toArray();
+		double[] g = gradient.toArray();
+
+		double[] expected = new double[x.length];
+		for (int r = 0; r < ROWS; r++) {
+			int start = r * ROW_SIZE;
+			double mean = 0;
+			for (int i = 0; i < ROW_SIZE; i++) mean += x[start + i];
+			mean /= ROW_SIZE;
+
+			double variance = 0;
+			for (int i = 0; i < ROW_SIZE; i++) variance += (x[start + i] - mean) * (x[start + i] - mean);
+			double sigma = Math.sqrt(variance / ROW_SIZE + eps);
+
+			double gMean = 0;
+			double gxMean = 0;
+			for (int i = 0; i < ROW_SIZE; i++) {
+				gMean += g[start + i] / ROW_SIZE;
+				gxMean += g[start + i] * (x[start + i] - mean) / sigma / ROW_SIZE;
+			}
+
+			for (int i = 0; i < ROW_SIZE; i++) {
+				double xHat = (x[start + i] - mean) / sigma;
+				expected[start + i] = (g[start + i] - gMean - xHat * gxMean) / sigma;
+			}
+		}
+
+		CollectionProducer target = cp(input);
+		CollectionProducer deviation = subtractMean(target.traverse(1));
+		CollectionProducer standardDeviation = mean(sq(deviation)).add(c(eps)).sqrt();
+		CollectionProducer standardized = deviation.divide(standardDeviation);
+
+		assertMatches("out", expected, evaluate(standardized.delta(target, ReduceAxis.OUT, cp(gradient))));
+		assertReduced(standardized, target, cp(gradient));
+	}
+
+	/**
+	 * Asserts that an element-wise function of the target has, on every axis, the derivative
+	 * computed on the host, and that its reduced deltas form no computation larger than the
+	 * function.
+	 *
+	 * @param function   the element-wise function, applied to the target
+	 * @param input      the values of the target
+	 * @param derivative the derivative of the function at a value, computed on the host
+	 */
+	private void assertElementwise(UnaryOperator<CollectionProducer> function, PackedCollection input,
+								   DoubleUnaryOperator derivative) {
+		PackedCollection vector = new PackedCollection(input.getShape()).randnFill();
+		double[] x = input.toArray();
+		double[] v = vector.toArray();
+
+		double[] expected = new double[x.length];
+		for (int i = 0; i < x.length; i++) {
+			expected[i] = v[i] * derivative.applyAsDouble(x[i]);
+		}
+
+		CollectionProducer target = cp(input);
+		CollectionProducer f = function.apply(target);
+		assertAllAxes(f, target, cp(vector), expected);
+		assertReduced(f, target, cp(vector));
+	}
+
+	/**
+	 * Asserts that neither reduced delta of a function holds a computation larger than the
+	 * function itself, which a delta that formed a Jacobian would.
+	 *
+	 * @param function the function to differentiate
+	 * @param target   the producer to differentiate with respect to
+	 * @param vector   the upstream gradient, also used as the tangent
+	 */
+	private void assertReduced(CollectionProducer function, CollectionProducer target,
+							   Producer<PackedCollection> vector) {
+		long bound = Math.max(function.getShape().getTotalSizeLong(), target.getShape().getTotalSizeLong());
+		long out = largestComputation(function.delta(target, ReduceAxis.OUT, vector));
+		long in = largestComputation(function.delta(target, ReduceAxis.IN, vector));
+		Assert.assertTrue("out largest=" + out + " bound=" + bound, out <= bound);
+		Assert.assertTrue("in largest=" + in + " bound=" + bound, in <= bound);
 	}
 
 	/**

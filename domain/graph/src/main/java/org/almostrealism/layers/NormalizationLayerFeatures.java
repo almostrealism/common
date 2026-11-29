@@ -455,7 +455,7 @@ public interface NormalizationLayerFeatures extends MatrixFeatures, ActivationFe
 		TraversalPolicy outputShape = shape.traverse(1);
 		return layer("norm", outputShape, outputShape, input -> {
 			CollectionProducer in = c(input).reshape(-1, groups, Math.toIntExact(size / groups));
-			CollectionProducer out = in.standardize(2, eps);
+			CollectionProducer out = in.subtractMean(2).divide(in.variance(2).add(c(eps)).sqrt());
 			out = out.reshape(-1, Math.toIntExact(size)).traverse(1);
 
 			if (w != null) out = out.multiply(perFeature(out, w));

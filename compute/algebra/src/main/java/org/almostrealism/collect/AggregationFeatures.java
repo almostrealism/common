@@ -22,7 +22,6 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.kernel.KernelPreferences;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.computations.WeightedSumComputation;
-import org.almostrealism.collect.computations.CollectionCustomGradientComputation;
 import org.almostrealism.collect.computations.CollectionMaxComputation;
 import org.almostrealism.collect.computations.CollectionMinComputation;
 import org.almostrealism.collect.computations.CollectionSumComputation;
@@ -266,41 +265,6 @@ public interface AggregationFeatures extends ArithmeticFeatures, ExpressionFeatu
 	 */
 	default CollectionProducer variance(Producer<PackedCollection> input) {
 		return mean(sq(subtractMean(input)));
-	}
-
-	/**
-	 * Standardizes each item of a collection to zero mean and unit variance: the deviation
-	 * of every element from its item's {@link #mean mean}, divided by the square root of the
-	 * item's {@link #variance variance} plus {@code epsilon}. The items are those of the
-	 * input's traversal, as they are for {@link #mean} and {@link #variance}, so an input
-	 * traversed to its last axis is standardized along that axis, which is what layer and
-	 * group normalization do.
-	 *
-	 * <p>The result differentiates in reverse mode by the closed form of standardization,
-	 * carried as a {@link CollectionCustomGradientComputation custom gradient}. For an item
-	 * with standardized values {@code x̂}, standard deviation {@code σ} and upstream gradient
-	 * {@code g}, the gradient with respect to the item is
-	 * {@code (g - mean(g) - x̂ · mean(g · x̂)) / σ}, two reductions of the gradient, where
-	 * the derivative rules applied to the graph of the standardization would differentiate
-	 * through its mean and its variance along every path that reaches the input. The mean is
-	 * computed once, for both the deviation and the variance.</p>
-	 *
-	 * @param input   the collection producer whose items to standardize
-	 * @param epsilon the constant added to the variance for numerical stability
-	 * @return a {@link CollectionProducer} of the standardized values, in the shape of the
-	 *         deviation of {@code input} from its mean
-	 */
-	default CollectionProducer standardize(Producer<PackedCollection> input, double epsilon) {
-		TraversalPolicy shape = shape(input);
-		CollectionProducer deviation = subtractMean(input);
-		CollectionProducer standardDeviation = mean(sq(deviation)).add(c(epsilon)).sqrt();
-		CollectionProducer standardized = deviation.divide(standardDeviation);
-
-		return new CollectionCustomGradientComputation(standardized, input, gradient -> {
-			CollectionProducer g = gradient.reshape(shape);
-			CollectionProducer projection = mean(g.multiply(standardized).reshape(shape));
-			return subtractMean(g).subtract(standardized.multiply(projection)).divide(standardDeviation);
-		});
 	}
 
 	/**

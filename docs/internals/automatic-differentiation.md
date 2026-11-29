@@ -110,35 +110,6 @@ whole (`TraversableDeltaComputation`) reads the stopped input's expression as em
 differentiates through it. `stopGradient` is therefore not a strict detach. Use it only where the
 true derivative through the stopped value is zero, so that both paths give the same result.
 
-### Supplying the reverse-mode rule: `customGradient`
-
-A value can also carry its own vector-Jacobian product. `GradientFeatures.customGradient(forward,
-source, vectorJacobianProduct)` returns a
-[`CollectionCustomGradientComputation`](../../compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionCustomGradientComputation.java),
-which, like a stop-gradient, has the shape of `forward`, evaluates to its values and embeds into a
-kernel as `forward` would. Its `OUT`-reduced delta is taken through `source` with the supplied rule,
-`gᵀ d(this)/dx = source.delta(x, OUT, vectorJacobianProduct(g))`, instead of being derived from the
-graph of `forward`; its Jacobian and its `IN`-reduced delta are those of `forward`, and so is the
-derivative of a consumer that differentiates its own expression as a whole, which reads the
-expression of `forward` and differentiates the true function without the rule. The rule must be the
-true vector-Jacobian product of `forward` with respect to `source`, and `forward` must depend on
-every target only through `source`.
-
-It is for a composite whose derivative has a closed form far smaller than the one the rules derive
-from its graph. Standardization is the case it was made for. `AggregationFeatures.standardize(input,
-epsilon)` (and `CollectionProducer.standardize(axis, epsilon)`) divides the deviation of each element
-from its item's mean by the item's standard deviation `σ`, and differentiates by
-`(g − mean(g) − x̂ · mean(g · x̂)) / σ`. The derivative rules applied to the graph of the mean and the
-variance differentiate through both reductions along every path that reaches the input, and the
-isolated kernels on each path recompute the reductions below them: for the training step of
-`SyntheticNormTrainingTest.denseMultiLayerWithNorm` (two six-feature layer normalizations,
-reproduced by `TrainingStepProfileTest`), the kernel of the squared deviations ran 24 times per
-step, where the forward pass needs it twice. `NormalizationLayerFeatures.norm`, and with it the PDSL
-`layernorm` builtin, standardizes this way. On an M1 Ultra with Metal, that step went from 4.72 to
-2.46 milliseconds, from 185 to 81 dispatches and from 54 compiled operations to 12, the kernel of
-the squared deviations from 24 runs per step to 10, and the input gradient of each normalization
-from about 1.15 to 0.17 milliseconds.
-
 ---
 
 ## 3. Inside a computation: the extension points
@@ -199,13 +170,33 @@ input), then the chain-rule matrix, then `deltaMatrix` as the last resort.
 | `CollectionSumComputation` | `deltaDependent` | every element of a group gets the group output's weight; a tangent is summed over each group |
 | `PackedCollectionRepeat` | `deltaDependent` | each input element appears in `r` copies with derivative 1, so `OUT` sums the copies' weights and `IN` repeats the input's tangent |
 | `CollectionMaxComputation` | `deltaDependent` | the derivative of the selected (argmax) element; `max` is not linear |
-| `CollectionExponentComputation` | `deltaDependent` | power rule `d/dx[uᵛ] = v·u^(v-1)·du/dx` when the base depends on the target and the exponent is constant |
-| `CollectionCustomGradientComputation` | `deltaDependent` | `OUT` through the source with the supplied vector-Jacobian product; `NONE` and `IN` are those of the forward producer |
+| `CollectionExponentComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | power rule: `deltaElement(1)` is `v·u^(v-1)`, the partial for the base; no partial is given for an exponent that depends on the target |
+| `CollectionMinusComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | `-1` at every element, so a reduced delta negates the weight or the tangent; every `subtract` goes through it |
+| `UnaryCollectionComputation` (sine, cosine, hyperbolic tangent), `CollectionExponentialComputation`, `CollectionLogarithmComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | the cofactor `g'(f(x))` — `cos x`, `-sin x`, `1 - tanh² x`, `eˣ`, `1/x` — which the `NONE` rule also multiplies by |
 
 The product computation shows the pattern clearly: `deltaElement(i)` returns the product of every
 *other* operand, which the dispatcher turns into both reduced deltas and the Jacobian. The override
 of `deltaDependent` there handles only the `NONE` Jacobian specially (via `expandAndMultiply`),
 deferring to `super.deltaDependent` for the reduced axes.
+
+An element-wise computation that implements only its `NONE` Jacobian is a defect, not a
+shortcut: its reduced deltas, which every backward pass takes, fall through to the chain rule
+through an `InputStub` or to `jacobianContraction`, and so build the diagonal `n × n` Jacobian
+and contract it. Until they declared `deltaElement`, negation, the exponential, the logarithm,
+the trigonometric functions and powers all did this, so the reverse-mode delta of every
+subtraction (and with it of `x - mean(x)`) grew with the square of its size.
+
+### A derivative belongs to a primitive, never to a composite
+
+The derivative of a composite — a mean, a variance, a normalization, an activation built from
+primitives — is whatever the rules of its primitives make of it. No computation evaluates one
+graph and differentiates by another, and no composite carries a closed-form gradient of its
+own: two producers of the same function must differentiate identically, or the written formula
+and the library method stop being interchangeable. When a written formula differentiates
+slowly, the cause is a primitive whose reduced delta forms a Jacobian, and the fix is that
+primitive's rule. A gradient that genuinely has to be written by hand belongs in a dedicated
+layer whose forward and backward are written separately, not in a producer. The rules are
+stated in [compute/CLAUDE.md](../../compute/CLAUDE.md).
 
 ### Decision guide: adding a computation
 
@@ -380,8 +371,7 @@ longer holds should be dropped from this list, not restated.
 |------|------|
 | `compute/algebra/.../collect/CollectionProducer.java` | the `delta` family — the public contract |
 | `compute/algebra/.../calculus/ReduceAxis.java` | the axis a delta contracts, and its result/weight shapes |
-| `compute/algebra/.../collect/GradientFeatures.java` | `jacobianContraction` / `jacobianGradient` — the full-Jacobian reference; `stopGradient` and `customGradient` |
-| `compute/algebra/.../collect/AggregationFeatures.java` | `mean`, `variance` and `standardize`, which differentiates by its closed form |
+| `compute/algebra/.../collect/GradientFeatures.java` | `jacobianContraction` / `jacobianGradient` — the full-Jacobian reference |
 | `compute/algebra/.../collect/computations/CollectionProducerComputationBase.java` | the extension points (`deltaDependent`, `deltaElement`, `deltaMatrix`, `isChainRuleSupported`) |
 | `compute/algebra/.../calculus/InputStub.java` | isolates one input for the chain-rule `deltaPartial` |
 | `base/code/.../kernel/ExpressionMatrix.java` | sparse Jacobian at the expression level |

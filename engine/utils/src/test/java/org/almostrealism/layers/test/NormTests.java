@@ -235,28 +235,6 @@ public class NormTests extends TestSuiteBase implements LayerFeatures, GradientT
 	}
 
 	/**
-	 * Tests the reverse-mode delta of {@link org.almostrealism.collect.AggregationFeatures#standardize
-	 * standardization}, which is taken by its closed form, against the analytic group-norm
-	 * Jacobian at the medium size, where the full Jacobian could not be materialized.
-	 */
-	@Test(timeout = 60000)
-	public void standardizeDeltaMedium() {
-		int total = 28 * 28 * 28;
-		int groups = 4;
-		double eps = Hardware.getLocalHardware().epsilon();
-
-		PackedCollection weights = new PackedCollection(total).randnFill();
-		PackedCollection o = new PackedCollection(total).randFill();
-		PackedCollection grad = new PackedCollection(total).randFill();
-
-		PackedCollection result = cp(o).reshape(-1, groups, total / groups)
-				.standardize(2, eps).reshape(total).multiply(cp(weights))
-				.delta(cp(o), ReduceAxis.OUT, cp(grad)).evaluate();
-		Assert.assertEquals(total, result.getMemLength());
-		validateDelta(groups, total / groups, o, grad, weights, result, eps);
-	}
-
-	/**
 	 * Validates a reverse-mode normalization delta against the analytic group-norm Jacobian.
 	 *
 	 * <p>For a group of {@code N} elements with mean {@code mu}, standard deviation

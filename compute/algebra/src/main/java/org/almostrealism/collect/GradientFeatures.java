@@ -18,10 +18,7 @@ package org.almostrealism.collect;
 
 import io.almostrealism.relation.Producer;
 import org.almostrealism.calculus.ReduceAxis;
-import org.almostrealism.collect.computations.CollectionCustomGradientComputation;
 import org.almostrealism.collect.computations.CollectionStopGradientComputation;
-
-import java.util.function.UnaryOperator;
 
 /**
  * Factory interface for gradient and differentiation operations on collections.
@@ -75,32 +72,6 @@ public interface GradientFeatures extends ComparisonFeatures {
 	 */
 	default CollectionProducer stopGradient(Producer<PackedCollection> producer) {
 		return new CollectionStopGradientComputation(producer);
-	}
-
-	/**
-	 * Returns the values of {@code forward}, differentiated in reverse mode by a supplied
-	 * rule: the {@link ReduceAxis#OUT output-reduced} delta of the result, the
-	 * vector-Jacobian product, is taken through {@code source} with
-	 * {@code vectorJacobianProduct} instead of being derived from the graph of
-	 * {@code forward}. The result evaluates exactly as {@code forward} does, and embeds into a
-	 * kernel as {@code forward} would; every other delta is that of {@code forward}.
-	 *
-	 * <p>The rule must be the true vector-Jacobian product of {@code forward} with respect to
-	 * {@code source}, and {@code forward} must depend on every target of differentiation only
-	 * through {@code source} (see {@link CollectionCustomGradientComputation}).</p>
-	 *
-	 * @param forward               the producer whose values to pass through
-	 * @param source                the producer that {@code forward} is a function of
-	 * @param vectorJacobianProduct maps a weight in the shape of {@code forward} to the
-	 *                              vector-Jacobian product of {@code forward} with respect to
-	 *                              {@code source}, in the shape of {@code source}
-	 * @return a producer of the values of {@code forward}, differentiated by the rule
-	 * @throws IllegalArgumentException if {@code forward} or {@code source} does not have a shape
-	 */
-	default CollectionProducer customGradient(Producer<PackedCollection> forward,
-											  Producer<PackedCollection> source,
-											  UnaryOperator<CollectionProducer> vectorJacobianProduct) {
-		return new CollectionCustomGradientComputation(forward, source, vectorJacobianProduct);
 	}
 
 	/**
