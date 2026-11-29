@@ -14,9 +14,13 @@ Network access is only ever permitted to a host the allowlist recognises.
 A request that names a host and cannot be verified is a block; the
 guard fails closed.
 """
+import glob
 import os
+import pwd
 import re
+import subprocess
 import sys
+import tempfile
 
 if __name__ != "__main__" and not __package__:
     HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,7 +29,9 @@ if __name__ != "__main__" and not __package__:
 
 from urllib.parse import urlparse
 
-from exfil_bash_lex import GuardError, normalize_host
+from exfil_bash_lex import (GuardError, SSH_REFUSED_ENV, SYSTEM_PREFIXES,
+                            is_glob_or_brace, is_shell_expanded, normalize_host,
+                            shutil_which)
 
 
 # Patterns that mark an inline program (or a script file) as network-capable.
@@ -296,8 +302,49 @@ def _check_upload_tool(prog, argv, piped, ctx):
     return f"{prog}:" + ",".join(urls)
 
 
+# Option tables, one per program, because ``-F``/``-o`` mean the same thing to
+# ssh/scp/sftp but the other value flags differ (ssh's ``-l`` is a login name,
+# scp's is a bandwidth limit). Each lists the short options whose value is the
+# next token (or is attached), so ``_ssh_parse`` does not read a value as a
+# positional or vice versa. ssh gains ``-w`` (tunnel device), which the old
+# shared table omitted.
 _SSH_VALUE_FLAGS = frozenset({"-p", "-l", "-i", "-o", "-F", "-J", "-L", "-R", "-D", "-W",
-                              "-b", "-c", "-e", "-m", "-O", "-Q", "-S", "-E", "-B", "-I", "-P"})
+                              "-w", "-b", "-c", "-e", "-m", "-O", "-Q", "-S", "-E", "-B",
+                              "-I", "-P"})
+_SCP_VALUE_FLAGS = frozenset({"-c", "-D", "-F", "-i", "-J", "-l", "-o", "-P", "-S"})
+_SFTP_VALUE_FLAGS = frozenset({"-B", "-b", "-D", "-F", "-i", "-J", "-l", "-o", "-P",
+                               "-R", "-S", "-s"})
+_VALUE_FLAGS_FOR = {"ssh": _SSH_VALUE_FLAGS, "scp": _SCP_VALUE_FLAGS,
+                    "sftp": _SFTP_VALUE_FLAGS, "rsync": _SSH_VALUE_FLAGS}
+
+# The forwarding/control short flags refused outright on an ``ssh`` command
+# (owner decision 7): local/remote/dynamic forwarding and tunnelling route
+# traffic to an endpoint the allowlist never sees, and the control socket can
+# attach to a master whose connection leads anywhere.
+_SSH_FORWARD_FLAGS = frozenset({"-W", "-L", "-R", "-D", "-w", "-O", "-S", "-M"})
+
+# Resolution bounds.
+_MAX_PROXYJUMP_DEPTH = 10
+_MAX_SSH_RESOLUTIONS = 16
+_MAX_INCLUDE_FILES = 64
+_MAX_INCLUDE_BYTES = 1 << 20
+_MAX_INCLUDE_GLOB_MATCHES = 64
+_MAX_INCLUDE_DEPTH = 16
+_SSH_RESOLVE_TIMEOUT = 5
+_MAX_BINARY_SCAN_BYTES = 32 << 20
+
+# The system-wide client config path OpenSSH compiles in, per install prefix.
+# OpenSSH's ``_PATH_HOST_CONFIG_FILE`` is ``$(sysconfdir)/ssh_config``; these are
+# the packagers' defaults. The table is load-bearing (owner decision 10): the
+# resolver reads a system config, and resolves scp/sftp, only when the path a
+# binary embeds equals this table's entry for the binary's prefix — a binary
+# with no entry, or a mismatch, blocks rather than resolving against a guessed
+# file. Confirm each entry against the lab nodes' binaries before trusting it.
+_KNOWN_SSH_SYSCONF = {
+    "/usr/": "/etc/ssh/ssh_config",
+    "/opt/homebrew/": "/opt/homebrew/etc/ssh/ssh_config",
+    "/opt/local/": "/opt/local/etc/ssh/ssh_config",
+}
 
 # These environment variables choose or redirect rsync's transport, so any of
 # them can route a copy off the host even when the destination itself is
@@ -342,57 +389,833 @@ def _require_lab(host, prog, ctx):
                           f"lab host (see .claude/hooks/exfil-allowlist.txt)")
 
 
-def _check_ssh_family(prog, argv, ctx):
+# --- Testing seams -------------------------------------------------------
+# The resolver reads its config roots and locates ``ssh`` through these
+# module-level names so a test can point them at a fixture tree and a fake
+# binary without touching the real environment (see the design plan's
+# "Testing seam").
+
+def _passwd_home():
+    """The invoking user's home from the passwd database — where OpenSSH reads
+    ``~/.ssh/config`` and expands ``~``, regardless of ``$HOME`` — or ``None``
+    when the uid has no passwd entry (resolution then blocks, fail closed)."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return None
+
+
+def _read_binary_head(path):
+    """The first bytes of a binary (capped), or ``None`` if it cannot be read."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(_MAX_BINARY_SCAN_BYTES)
+    except OSError:
+        return None
+
+
+def _embedded_paths(binary_path, suffix):
+    """Absolute paths ending in ``suffix`` found as whole tokens in ``binary_path``.
+
+    A compiled-in path is a run of printable, non-space bytes starting at ``/``
+    and ending exactly at ``suffix`` (not followed by another path byte), so
+    ``/etc/ssh/ssh_config`` is found while the ``/ssh`` inside it is not matched
+    for the ``/ssh`` suffix. Works on a real binary's NUL-terminated strings and
+    on a fixture script that merely contains the literal path.
+    """
+    data = _read_binary_head(binary_path)
+    if data is None:
+        return []
+    pattern = re.compile(rb"(?<![\x21-\x7e])(/[\x21-\x7e]*?" + re.escape(suffix.encode()) + rb")(?![\x21-\x7e])")
+    out = []
+    seen = set()
+    for match in pattern.finditer(data):
+        value = match.group(1).decode("utf-8", "replace")
+        if value not in seen:
+            seen.add(value)
+            out.append(value)
+    return out
+
+
+def _system_ssh_config_path(binary_realpath):
+    """The validated system-wide config path for the binary the resolver runs.
+
+    Owner decision 10: the ``_KNOWN_SSH_SYSCONF`` table is load-bearing. The
+    binary's install prefix must have a table entry, the binary must embed that
+    exact path, and the embedded path must be unique — otherwise the resolver
+    cannot prove which file ``ssh -G`` reads and the caller blocks. Returns the
+    validated path (which may not exist on disk — that is an absent system
+    config), or ``None`` to signal a block.
+    """
+    prefix = next((p for p in _KNOWN_SSH_SYSCONF if binary_realpath.startswith(p)), None)
+    if prefix is None:
+        return None
+    expected = _KNOWN_SSH_SYSCONF[prefix]
+    candidates = _embedded_paths(binary_realpath, "/ssh_config")
+    if candidates != [expected]:
+        return None
+    return expected
+
+
+def _trusted_binary_realpath(name):
+    """The realpath of ``name`` on ``PATH`` when it is a trusted system binary.
+
+    Returns the realpath (under ``SYSTEM_PREFIXES``), ``None`` when ``name`` is
+    not found on ``PATH`` at all (the command cannot run; the caller reproduces
+    the base branch's literal match), or the sentinel ``_UNTRUSTED`` when it is
+    found but outside the system prefixes (owner decision 2: block).
+    """
+    path = shutil_which(name)
+    if path is None:
+        return None
+    real = os.path.realpath(path)
+    return real if real.startswith(SYSTEM_PREFIXES) else _UNTRUSTED
+
+
+_UNTRUSTED = object()
+
+
+def _scp_helper_ssh(binary_realpath):
+    """The ssh helper a trusted scp/sftp binary execs, validated as the sibling
+    ``ssh`` (OpenSSH's ``$(bindir)/ssh``), or ``None`` to signal a block.
+
+    The helper path is read statically (byte search, nothing executed) and must
+    be the only embedded ``/ssh`` candidate, name an existing file under
+    ``SYSTEM_PREFIXES``, and equal the realpath of the ``ssh`` installed beside
+    the scp/sftp binary (owner decision 10 / review decision 45).
+    """
+    sibling = os.path.join(os.path.dirname(binary_realpath), "ssh")
+    candidates = _embedded_paths(binary_realpath, "/ssh")
+    if len(candidates) != 1:
+        return None
+    helper = candidates[0]
+    if not os.path.exists(helper):
+        return None
+    helper_real = os.path.realpath(helper)
+    if not helper_real.startswith(SYSTEM_PREFIXES):
+        return None
+    if not os.path.exists(sibling) or os.path.realpath(sibling) != helper_real:
+        return None
+    return helper_real
+
+
+# --- Config-chain scanning ----------------------------------------------
+
+_INCLUDE_UNCERTAIN = re.compile(r"[%$]")
+
+
+def _config_directive_dangerous(key, rest):
+    """Whether a config ``key`` with the remaining tokens ``rest`` is one the
+    scan must block on: it executes a command during resolution (``Match exec``)
+    or on the real connection (``ProxyCommand``/``LocalCommand``/
+    ``KnownHostsCommand``/``PermitLocalCommand yes``), performs canonicalization
+    DNS, loads an attacker-named provider library, or opens a forwarding/control
+    channel the allowlist never sees (owner decisions 7, 11)."""
+    key_l = key.lower()
+    value = " ".join(rest).strip()
+    value_l = value.lower()
+    if key_l == "match":
+        return any(tok.lower() == "exec" for tok in rest)
+    if key_l == "proxycommand":
+        return value_l not in ("", "none")
+    if key_l in ("localcommand", "knownhostscommand"):
+        return bool(value)
+    if key_l == "permitlocalcommand":
+        return value_l in ("yes", "true")
+    if key_l == "canonicalizehostname":
+        return value_l not in ("", "no", "false")
+    if key_l in ("canonicaldomains", "canonicalizepermittedcnames"):
+        return bool(value)
+    if key_l in ("pkcs11provider", "securitykeyprovider"):
+        return value_l not in ("", "none")
+    if key_l in ("localforward", "remoteforward", "dynamicforward", "tunnel",
+                 "tunneldevice", "controlmaster", "controlpath"):
+        return value_l not in ("", "no", "none")
+    return False
+
+
+class _ScanBlock(Exception):
+    """Raised inside the config scan to abort with a block reason."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _ConfigScan:
+    """Scans the reachable SSH config chain without executing anything.
+
+    Produces the block/clean/absent verdict, the inlined snapshot text (so the
+    resolver's ``ssh -G`` reads the exact bytes the scan cleared — owner
+    decision 6), and the set of every path the chain reaches (so an earlier
+    same-line write into it poisons the scan)."""
+
+    def __init__(self, passwd_home):
+        self.passwd_home = passwd_home
+        self.chain_paths = set()
+        self.files_read = 0
+        self.bytes_read = 0
+        self.any_present = False
+
+    def _expand(self, path, base_dir):
+        if _INCLUDE_UNCERTAIN.search(path):
+            raise _ScanBlock("an SSH config Include path uses a %-token or ${ENV} the scanner "
+                             "cannot reproduce; the config it names cannot be vouched for")
+        if path.startswith("~"):
+            if self.passwd_home is None:
+                raise _ScanBlock("the invoking user has no passwd entry, so the SSH config path "
+                                 "cannot be located; resolution is refused")
+            path = os.path.join(self.passwd_home, path[2:]) if path.startswith("~/") else None
+            if path is None:
+                raise _ScanBlock("an SSH config Include uses ~user expansion the scanner cannot "
+                                 "reproduce; the config it names cannot be vouched for")
+        elif not os.path.isabs(path):
+            path = os.path.join(base_dir, path)
+        return os.path.normpath(path)
+
+    def _glob(self, pattern):
+        if pattern.startswith("/") and set(pattern[:3]) <= set("/*?"):
+            raise _ScanBlock("an SSH config Include glob is rooted at the filesystem root; its "
+                             "traversal cannot be bounded, so the config cannot be vouched for")
+        matches = []
+        for path in glob.iglob(pattern):
+            matches.append(path)
+            if len(matches) > _MAX_INCLUDE_GLOB_MATCHES:
+                raise _ScanBlock("an SSH config Include glob matches more files than the scan "
+                                 "will read; the config cannot be vouched for")
+        return sorted(matches)
+
+    def scan_file(self, path, base_dir, depth, out):
+        """Scan one config file into ``out`` (inlined snapshot lines)."""
+        self.chain_paths.add(path)
+        if depth > _MAX_INCLUDE_DEPTH:
+            raise _ScanBlock("the SSH config Include chain is deeper than the scanner follows; "
+                             "the config cannot be vouched for")
+        if not os.path.exists(path):
+            return
+        self.any_present = True
+        self.files_read += 1
+        if self.files_read > _MAX_INCLUDE_FILES:
+            raise _ScanBlock("the SSH config chain includes more files than the scan will read; "
+                             "the config cannot be vouched for")
+        try:
+            with open(path, "rb") as handle:
+                raw = handle.read(_MAX_INCLUDE_BYTES + 1)
+        except OSError:
+            raise _ScanBlock(f"an SSH config file in the chain ({path}) cannot be read; the "
+                             f"config cannot be vouched for")
+        if len(raw) > _MAX_INCLUDE_BYTES:
+            raise _ScanBlock("an SSH config file in the chain is larger than the scan will read; "
+                             "the config cannot be vouched for")
+        self.bytes_read += len(raw)
+        if self.bytes_read > _MAX_INCLUDE_BYTES:
+            raise _ScanBlock("the SSH config chain is larger than the scan will read; the config "
+                             "cannot be vouched for")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise _ScanBlock("an SSH config file in the chain is not valid text; the config "
+                             "cannot be vouched for")
+        user_base = os.path.join(self.passwd_home, ".ssh") if self.passwd_home else base_dir
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                out.append(line)
+                continue
+            tokens = stripped.replace("=", " ", 1).split()
+            key = tokens[0]
+            rest = tokens[1:]
+            if _config_directive_dangerous(key, rest):
+                raise _ScanBlock(f"an SSH config directive ({key}) would execute a command, load "
+                                 f"a library, canonicalize a hostname or open a forwarding channel "
+                                 f"during or after resolution; denied")
+            if key.lower() == "include":
+                for spec in rest:
+                    self._include(spec, user_base, depth, out)
+                continue
+            out.append(line)
+
+    def _include(self, spec, user_base, depth, out):
+        resolved = self._expand(spec, user_base)
+        matched = self._glob(resolved) if glob.has_magic(resolved) else [resolved]
+        for path in matched:
+            self.chain_paths.add(path)
+            self.scan_file(path, os.path.dirname(path), depth + 1, out)
+
+
+def _scan_chain(roots, passwd_home):
+    """Scan the config roots (each ``(path, base_dir)``). Returns
+    ``(status, snapshot_text, chain_paths)`` with status ``"block"``,
+    ``"clean"`` or ``"absent"``. A block carries its reason as the snapshot."""
+    scan = _ConfigScan(passwd_home)
+    out = []
+    try:
+        for path, base_dir in roots:
+            scan.scan_file(path, base_dir, 0, out)
+    except _ScanBlock as exc:
+        return "block", exc.reason, scan.chain_paths
+    status = "clean" if scan.any_present else "absent"
+    return status, "\n".join(out) + "\n", scan.chain_paths
+
+
+def _check_ssh_family(prog, argv, env, markers, ctx):
+    """Check an ssh/scp/sftp/rsync command, resolving each destination through
+    ``ssh -G`` before the allowlist match. See the design plan for the full
+    contract; every uncertain condition fails closed."""
     if prog == "rsync":
-        for a in argv[1:]:
-            if a == "--":
-                break
-            if a == "--rsync-path" or a.startswith("--rsync-path="):
-                raise _GuardError("rsync --rsync-path runs an arbitrary command on the remote "
-                                  "host, which can forward the transferred data to an "
-                                  "unallowlisted destination; denied")
-            # ``-e``/``--rsh`` substitutes the transport with an arbitrary
-            # command, which can forward the transferred data onward even to an
-            # allowlisted host. ``e`` is rsync's only lowercase short option
-            # that does this (capital ``-E`` is ``--executability``), so any
-            # single-dash cluster containing a lowercase ``e`` is refused along
-            # with the long spellings.
-            if a == "--rsh" or a.startswith("--rsh="):
-                raise _GuardError("rsync --rsh substitutes the transport with an arbitrary "
-                                  "command, which can forward the transferred data to an "
-                                  "unallowlisted destination; denied")
-            if a.startswith("-") and not a.startswith("--") and "e" in a[1:]:
-                raise _GuardError("rsync -e substitutes the transport with an arbitrary command, "
-                                  "which can forward the transferred data to an unallowlisted "
-                                  "destination; denied")
-    positionals, options = _ssh_positionals(argv, _SSH_VALUE_FLAGS)
-    for flag, value in options:
-        if flag == "-o" and re.match(r"(?i)^\s*(ProxyCommand|ProxyJump|LocalCommand|PermitLocalCommand)",
-                                    value):
-            raise _GuardError(f"{prog} -o {value!r} routes the session through another command; denied")
-        if flag == "-J":
-            for hop in value.split(","):
-                _require_lab(hop, f"{prog} jump host", ctx)
-        if flag == "-S" and prog == "scp":
-            raise _GuardError("scp -S substitutes the transport program; denied")
-    hosts = []
-    if prog == "ssh":
-        if not positionals:
-            raise _GuardError("ssh has no host argument")
-        hosts.append(positionals[0])
+        _check_rsync_transport(argv)
+    resolver = _SshResolver(prog, argv, env, markers, ctx)
+    return resolver.run()
+
+
+def _check_rsync_transport(argv):
+    for a in argv[1:]:
+        if a == "--":
+            break
+        if a == "--rsync-path" or a.startswith("--rsync-path="):
+            raise _GuardError("rsync --rsync-path runs an arbitrary command on the remote "
+                              "host, which can forward the transferred data to an "
+                              "unallowlisted destination; denied")
+        # ``-e``/``--rsh`` substitutes the transport with an arbitrary command,
+        # which can forward the transferred data onward even to an allowlisted
+        # host. ``e`` is rsync's only lowercase short option that does this
+        # (capital ``-E`` is ``--executability``), so any single-dash cluster
+        # containing a lowercase ``e`` is refused along with the long spellings.
+        if a == "--rsh" or a.startswith("--rsh="):
+            raise _GuardError("rsync --rsh substitutes the transport with an arbitrary "
+                              "command, which can forward the transferred data to an "
+                              "unallowlisted destination; denied")
+        if a.startswith("-") and not a.startswith("--") and "e" in a[1:]:
+            raise _GuardError("rsync -e substitutes the transport with an arbitrary command, "
+                              "which can forward the transferred data to an unallowlisted "
+                              "destination; denied")
+
+
+_REMOTE_SPEC_FULL = re.compile(
+    r"^((?:[A-Za-z0-9_.-]+)@)?(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*)(::?)(?!//)")
+_O_REJECT_KEYS = frozenset({
+    "proxycommand", "proxyjump", "localcommand", "knownhostscommand", "include",
+    "localforward", "remoteforward", "dynamicforward", "tunnel", "tunneldevice",
+    "controlmaster", "controlpath", "canonicaldomains", "canonicalizepermittedcnames",
+    "pkcs11provider", "securitykeyprovider",
+})
+
+
+class _ResolveFailed(Exception):
+    """``ssh -G`` could not be launched, timed out, or exited non-zero."""
+
+
+def _dest_userhost(token):
+    """``(user@host-with-port-stripped, had_user)`` for an ssh destination token."""
+    if "://" in token:
+        parsed = urlparse(token)
+        host = parsed.hostname or ""
+        if parsed.username:
+            return f"{parsed.username}@{host}", True
+        return host, False
+    user = ""
+    rest = token
+    if "@" in rest:
+        user, rest = rest.rsplit("@", 1)
+    if rest.startswith("[") and "]" in rest:
+        host = rest[:rest.index("]") + 1]
     else:
+        host = rest.split(":", 1)[0]
+    return (f"{user}@{host}" if user else host), bool(user)
+
+
+def _reject_o_value(prog, value):
+    """Raise when a command-line ``-o key=value`` names a routing, command-
+    executing, canonicalization, provider, config-source or forwarding/control
+    key the resolver refuses before resolution."""
+    key, _, val = value.partition("=")
+    key_l = key.strip().lower()
+    val_l = val.strip().lower()
+    if key_l in _O_REJECT_KEYS:
+        raise _GuardError(f"{prog} -o {value!r} routes the session, executes a command, loads a "
+                          f"library, canonicalizes the host or adds an unscanned config; denied")
+    if key_l == "permitlocalcommand" and val_l in ("yes", "true"):
+        raise _GuardError(f"{prog} -o {value!r} enables local command execution; denied")
+    if key_l == "canonicalizehostname" and val_l not in ("", "no", "false"):
+        raise _GuardError(f"{prog} -o {value!r} would make resolution perform canonicalization "
+                          f"DNS; denied")
+
+
+def _forward_region(tokens, value_flags, snapshot):
+    """Rebuild an ssh option region for ``ssh -G``: swap any ``-F`` value for the
+    isolated ``snapshot``, drop ``-J`` (its hops are resolved separately), and
+    keep every other option (and its value) in place and in order."""
+    out = []
+    saw_f = False
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "-F":
+            out += ["-F", snapshot]
+            saw_f = True
+            i += 2
+            continue
+        if tok.startswith("-F") and len(tok) > 2:
+            out += ["-F", snapshot]
+            saw_f = True
+            i += 1
+            continue
+        if tok == "-J":
+            i += 2
+            continue
+        if tok.startswith("-J") and len(tok) > 2:
+            i += 1
+            continue
+        if tok in value_flags and i + 1 < len(tokens):
+            out += [tok, tokens[i + 1]]
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    return out, saw_f
+
+
+class _SshResolver:
+    """Resolves an ssh/scp/sftp/rsync command's destinations through ``ssh -G``
+    before the allowlist match, failing closed on every uncertainty."""
+
+    def __init__(self, prog, argv, env, markers, ctx):
+        self.prog = prog
+        self.argv = argv
+        self.env = env
+        self.markers = markers
+        self.ctx = ctx
+        self.value_flags = _VALUE_FLAGS_FOR[prog]
+        self.resolve = True
+        self.resolver_ssh = None
+        self.snapshot = None
+        self.primary_pre = []
+        self.primary_post = []
+        self.f_value = None
+        self.has_override = False
+        self.chain_absent = True
+        self.resolutions = 0
+        self.visited = set()
+
+    # -- step 1 ----------------------------------------------------------
+    def _refuse_environment(self):
+        for name, _value in self.env:
+            if name in SSH_REFUSED_ENV:
+                raise _GuardError(f"{self.prog} runs under a command-scoped {name}= override, which "
+                                  f"changes which binary, library or config it uses; denied")
+        if self.ctx.ssh_env_names & SSH_REFUSED_ENV:
+            name = sorted(self.ctx.ssh_env_names & SSH_REFUSED_ENV)[0]
+            raise _GuardError(f"{self.prog} follows an earlier {name}= override (assignment, export, "
+                              f"unset, source or eval) on the same line, which changes which binary, "
+                              f"library or config it uses; denied")
+        if self.markers.env_override:
+            raise _GuardError(f"{self.prog} runs under an env -i/-u that clears or unsets a "
+                              f"binary/library/config-selecting variable; denied")
+
+    # -- step 2 ----------------------------------------------------------
+    def _locate_binaries(self):
+        if "/" in self.argv[0]:
+            raise _GuardError(f"{self.prog} is invoked by path ({self.argv[0]!r}); a path-qualified "
+                              f"ssh-family program is not the trusted system binary; denied")
+        if self.markers.uid_wrapper:
+            raise _GuardError(f"{self.prog} runs under a uid-changing wrapper (sudo/doas); it reads "
+                              f"another user's SSH config the guard cannot inspect; denied")
+        if self.prog in self.ctx.ssh_hashed_names:
+            raise _GuardError(f"{self.prog}'s command lookup was redefined by an earlier hash "
+                              f"builtin on the same line; the real binary is not the trusted one; "
+                              f"denied")
+        family = _trusted_binary_realpath(self.prog)
+        if family is None:
+            self.resolve = False
+            return
+        if family is _UNTRUSTED:
+            raise _GuardError(f"{self.prog} on PATH resolves outside the trusted system prefixes; "
+                              f"denied")
+        if self.prog in ("ssh", "rsync"):
+            ssh_real = _trusted_binary_realpath("ssh") if self.prog == "rsync" else family
+            if ssh_real is None:
+                self.resolve = False
+                return
+            if ssh_real is _UNTRUSTED:
+                raise _GuardError("the ssh used to resolve the destination resolves outside the "
+                                  "trusted system prefixes; denied")
+            self.resolver_ssh = ssh_real
+        else:
+            helper = _scp_helper_ssh(family)
+            if helper is None:
+                raise _GuardError(f"{self.prog}'s compiled-in ssh helper cannot be validated as the "
+                                  f"trusted sibling ssh; denied")
+            self.resolver_ssh = helper
+
+    # -- step 4/5 --------------------------------------------------------
+    def _reject_whole_argv(self):
+        _, options = _ssh_positionals(self.argv, self.value_flags)
+        for flag, value in options:
+            if flag == "-o":
+                _reject_o_value(self.prog, value)
+            if flag == "-S" and self.prog in ("scp", "sftp"):
+                raise _GuardError(f"{self.prog} -S substitutes the transport program; denied")
+            if flag == "-D" and self.prog in ("scp", "sftp"):
+                raise _GuardError(f"{self.prog} -D connects to a local server, bypassing ssh; denied")
+            if flag in _SSH_FORWARD_FLAGS and self.prog == "ssh":
+                raise _GuardError(f"ssh {flag} opens a forwarding or control channel to an endpoint "
+                                  f"the allowlist never checks; denied")
+
+    def _note_f_value(self, value):
+        if value.startswith("~"):
+            raise _GuardError(f"{self.prog} -F {value!r} begins with a tilde whose expansion the "
+                              f"guard cannot determine unambiguously; pass an absolute path; denied")
+        if "$" in value or "`" in value:
+            raise _GuardError(f"{self.prog} -F {value!r} is computed at run time; denied")
+        self.f_value = value
+        self.has_override = True
+
+    # -- parsing (pre-scan: discover destination, hops and -F) ------------
+    def _collect(self):
+        self.dest_tokens, self.jump_tokens, self.literal_tokens = [], [], []
+        self._pre, self._post, self._scp_o = [], [], []
+        if self.prog == "ssh":
+            self._collect_ssh()
+        elif self.prog in ("scp", "sftp"):
+            self._collect_scp()
+        else:
+            self._collect_rsync()
+
+    def _collect_opt(self, argv, i, out):
+        tok = argv[i]
+        flag, value = None, None
+        if len(tok) > 2 and tok[:2] in self.value_flags:
+            flag, value = tok[:2], tok[2:]
+            out.append(tok)
+            i += 1
+        elif tok in self.value_flags:
+            flag = tok
+            out.append(tok)
+            if i + 1 < len(argv):
+                value = argv[i + 1]
+                out.append(argv[i + 1])
+                i += 2
+            else:
+                i += 1
+        else:
+            out.append(tok)
+            i += 1
+        if flag == "-F" and value is not None:
+            self._note_f_value(value)
+        if flag == "-l" and self.prog == "ssh":
+            self.has_override = True
+        if flag == "-o" and value is not None:
+            self.has_override = True
+        return i
+
+    def _region_jumps(self, tokens):
+        hops = []
+        i = 0
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok == "-J" and i + 1 < len(tokens):
+                hops += tokens[i + 1].split(",")
+                i += 2
+                continue
+            if tok.startswith("-J") and len(tok) > 2:
+                hops += tok[2:].split(",")
+            i += 1
+        return hops
+
+    def _add_jump(self, hop):
+        self.jump_tokens.append(_dest_userhost(hop)[0])
+
+    def _collect_ssh(self):
+        argv = self.argv
+        i, dest = 1, None
+        while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-", "--"):
+            i = self._collect_opt(argv, i, self._pre)
+        if i < len(argv) and argv[i] == "--":
+            i += 1
+        if i < len(argv):
+            dest = argv[i]
+            i += 1
+        while i < len(argv) and argv[i].startswith("-") and argv[i] not in ("-", "--"):
+            i = self._collect_opt(argv, i, self._post)
+        if i < len(argv) and argv[i] == "--":
+            i += 1
+        remote = argv[i:]
+        if dest is None:
+            raise _GuardError("ssh has no host argument")
+        for hop in self._region_jumps(self._pre + self._post):
+            self._add_jump(hop)
+        self._literal_remote_jumps(remote)
+        userhost, had_user = _dest_userhost(dest)
+        if had_user:
+            self.has_override = True
+        self.dest_tokens = [userhost]
+
+    def _literal_remote_jumps(self, remote):
+        i = 0
+        while i < len(remote):
+            if remote[i] == "-J" and i + 1 < len(remote):
+                for hop in remote[i + 1].split(","):
+                    _require_lab(_dest_userhost(hop)[0], f"{self.prog} jump host", self.ctx)
+                i += 2
+                continue
+            i += 1
+
+    def _collect_scp(self):
+        argv = self.argv
+        i, operands = 1, []
+        while i < len(argv):
+            tok = argv[i]
+            if tok == "--":
+                operands = argv[i + 1:]
+                break
+            if tok.startswith("-") and tok != "-":
+                i = self._collect_opt(argv, i, self._pre)
+                continue
+            operands = argv[i:]
+            break
+        for tok in operands:
+            if tok.startswith("-") and tok != "-":
+                raise _GuardError(f"{self.prog} has an option-like token after an operand "
+                                  f"({tok!r}); whether it is parsed as an option depends on the "
+                                  f"build, so it is refused as ambiguous; denied")
+        for hop in self._region_jumps(self._pre):
+            self._add_jump(hop)
+        for flag, value in _ssh_positionals(["x"] + self._pre, self.value_flags)[1]:
+            if flag == "-o":
+                self._scp_o += ["-o", value]
+        for tok in operands:
+            spec = self._remote_host(tok)
+            if spec is not None:
+                self.dest_tokens.append(spec)
+        if self.prog == "sftp" and not self.dest_tokens:
+            for tok in operands:
+                if tok and not tok.startswith("-"):
+                    self.dest_tokens.append(_dest_userhost(tok)[0])
+                    break
+
+    def _collect_rsync(self):
+        positionals, _options = _ssh_positionals(self.argv, self.value_flags)
         for tok in positionals:
             if "://" in tok:
-                hosts.append(_extract_hosts_from_url(tok) or "")
-            elif _REMOTE_SPEC.match(tok) and not re.match(r"^[A-Za-z]:[\\/]", tok):
-                hosts.append(_REMOTE_SPEC.match(tok).group(1))
-            elif prog == "sftp":
-                hosts.append(tok)
-        if prog == "sftp" and not hosts:
-            raise _GuardError("sftp has no host argument")
-    for host in hosts:
-        _require_lab(host, prog, ctx)
-    return f"{prog}:" + ",".join(_normalize_host(h) for h in hosts)
+                self.literal_tokens.append(_extract_hosts_from_url(tok) or "")
+                continue
+            match = _REMOTE_SPEC_FULL.match(tok)
+            if match and not re.match(r"^[A-Za-z]:[\\/]", tok):
+                host = (match.group(1) or "") + match.group(2)
+                if match.group(3) == "::":
+                    self.literal_tokens.append(host)
+                else:
+                    self.dest_tokens.append(host)
+
+    def _remote_host(self, tok):
+        if "://" in tok:
+            parsed = urlparse(tok)
+            if not parsed.hostname:
+                return None
+            return (f"{parsed.username}@{parsed.hostname}" if parsed.username
+                    else parsed.hostname)
+        match = _REMOTE_SPEC_FULL.match(tok)
+        if match and match.group(3) == ":" and not re.match(r"^[A-Za-z]:[\\/]", tok):
+            return (match.group(1) or "") + match.group(2)
+        return None
+
+    # -- forwarding (post-scan, once the snapshot path exists) -----------
+    def _build_forwarding(self):
+        if self.prog == "ssh":
+            pre_f, saw1 = _forward_region(self._pre, self.value_flags, self.snapshot)
+            post_f, saw2 = _forward_region(self._post, self.value_flags, self.snapshot)
+            if not (saw1 or saw2):
+                pre_f = ["-F", self.snapshot] + pre_f
+            self.primary_pre, self.primary_post = pre_f, post_f
+        elif self.prog in ("scp", "sftp"):
+            self.primary_pre = ["-F", self.snapshot] + self._scp_o
+            self.primary_post = []
+        else:
+            self.primary_pre = ["-F", self.snapshot]
+            self.primary_post = []
+
+    # -- step 3 (config chain scan and snapshot) -------------------------
+    def _config_roots(self):
+        home = _passwd_home()
+        user_config = os.path.normpath(os.path.join(home, ".ssh", "config")) if home else None
+        if self.f_value is not None:
+            path = self.f_value
+            if not os.path.isabs(path):
+                base = self.ctx.require_cwd(f"cannot locate {self.prog} -F {path!r}")
+                path = os.path.join(base, path)
+            user_base = os.path.join(home, ".ssh") if home else os.path.dirname(path)
+            roots = [(os.path.normpath(path), user_base)]
+            extra = {user_config} if user_config else set()
+        else:
+            if home is None:
+                raise _GuardError(f"{self.prog}: the invoking user has no passwd entry, so the SSH "
+                                  f"config cannot be located; denied")
+            system = _system_ssh_config_path(self.resolver_ssh)
+            if system is None:
+                raise _GuardError(f"{self.prog}: the system SSH config path cannot be confirmed for "
+                                  f"the resolving binary against the known-paths table; denied")
+            roots = [(user_config, os.path.join(home, ".ssh")),
+                     (system, os.path.dirname(system))]
+            extra = set()
+        return roots, extra
+
+    def _scan(self):
+        roots, extra = self._config_roots()
+        status, snapshot_text, chain_paths = _scan_chain(roots, _passwd_home())
+        if status == "block":
+            raise _GuardError(f"{self.prog}: {snapshot_text}")
+        self.chain_absent = status == "absent"
+        self._check_poison({os.path.normpath(p) for p in chain_paths} | extra)
+        handle, path = tempfile.mkstemp(prefix="exfil-ssh-cfg-")
+        with os.fdopen(handle, "w", encoding="utf-8") as snap:
+            snap.write(snapshot_text)
+        self.snapshot = path
+
+    def _check_poison(self, chain_paths):
+        if self.ctx.ssh_chain_poison:
+            raise _GuardError(f"{self.prog} follows an earlier command on the same line that is not "
+                              f"proven to leave the SSH config chain untouched; the scan cannot be "
+                              f"trusted, so resolution is refused; denied")
+        home = _passwd_home()
+        for token, cwd in self.ctx.ssh_chain_writes:
+            resolved = _resolve_config_path(token, cwd, home)
+            if resolved is None or resolved in chain_paths:
+                raise _GuardError(f"{self.prog} follows a write into the SSH config chain earlier on "
+                                  f"the same line (or its own redirection); the scanned config may "
+                                  f"differ from what the real ssh reads; denied")
+
+    # -- resolution ------------------------------------------------------
+    def _run_ssh_g(self, argv):
+        try:
+            result = subprocess.run(argv, capture_output=True, text=True,
+                                    timeout=_SSH_RESOLVE_TIMEOUT, check=False)
+        except (OSError, subprocess.SubprocessError):
+            raise _ResolveFailed()
+        if result.returncode != 0:
+            raise _ResolveFailed()
+        return result.stdout
+
+    def _parse_g_output(self, output):
+        values = {}
+        for line in output.splitlines():
+            parts = line.strip().split(None, 1)
+            if not parts:
+                continue
+            key = parts[0].lower()
+            if key in ("hostname", "proxyjump", "proxycommand"):
+                if key in values:
+                    raise _GuardError(f"{self.prog}: ssh -G reported a duplicate {key} line; the "
+                                      f"resolution cannot be trusted; denied")
+                values[key] = parts[1] if len(parts) > 1 else ""
+        if "hostname" not in values:
+            raise _GuardError(f"{self.prog}: ssh -G reported no hostname; the resolution cannot be "
+                              f"trusted; denied")
+        return values
+
+    def _resolve(self, argv, dest, is_hop, depth):
+        self.resolutions += 1
+        if self.resolutions > _MAX_SSH_RESOLUTIONS:
+            raise _GuardError(f"{self.prog}: resolving the destination needed more ssh -G calls than "
+                              f"allowed (a deep or cyclic ProxyJump chain); denied")
+        try:
+            output = self._run_ssh_g(argv)
+        except _ResolveFailed:
+            if is_hop:
+                raise _GuardError(f"{self.prog}: a ProxyJump hop could not be resolved; denied")
+            if self.has_override or not self.chain_absent:
+                raise _GuardError(f"{self.prog}: ssh -G failed and the command carries a "
+                                  f"host/config-selecting override or a reachable config, so the "
+                                  f"literal destination is not provably the effective one; denied")
+            return [_dest_userhost(dest)[0]]
+        values = self._parse_g_output(output)
+        if values.get("proxycommand", "none").strip().lower() not in ("", "none"):
+            raise _GuardError(f"{self.prog}: the resolved config routes through a ProxyCommand; "
+                              f"denied")
+        hosts = [values["hostname"]]
+        proxyjump = values.get("proxyjump", "none").strip()
+        if proxyjump.lower() not in ("", "none"):
+            for hop in proxyjump.split(","):
+                hosts += self._resolve_hop(hop, depth + 1)
+        return hosts
+
+    def _resolve_primary(self, dest):
+        argv = [self.resolver_ssh, "-G"] + self.primary_pre + [dest] + self.primary_post
+        return self._resolve(argv, dest, False, 0)
+
+    def _resolve_hop(self, hop, depth):
+        if depth > _MAX_PROXYJUMP_DEPTH:
+            raise _GuardError(f"{self.prog}: the ProxyJump chain is deeper than the resolver "
+                              f"follows; denied")
+        userhost = _dest_userhost(hop)[0]
+        key = normalize_host(userhost)
+        if key in self.visited:
+            raise _GuardError(f"{self.prog}: the ProxyJump chain cycles through {key!r}; denied")
+        self.visited.add(key)
+        argv = [self.resolver_ssh, "-G", "-F", self.snapshot, userhost]
+        return self._resolve(argv, userhost, True, depth)
+
+    # -- orchestration ---------------------------------------------------
+    def run(self):
+        self._refuse_environment()
+        self._locate_binaries()
+        self._reject_whole_argv()
+        self._collect()
+        if not self.resolve:
+            return self._literal_only()
+        self._scan()
+        try:
+            self._build_forwarding()
+            return self._resolve_all()
+        finally:
+            if self.snapshot and os.path.exists(self.snapshot):
+                os.unlink(self.snapshot)
+
+    def _resolve_all(self):
+        checked = []
+        for hop in self.jump_tokens:
+            for host in self._resolve_hop(hop, 1):
+                _require_lab(host, f"{self.prog} jump host", self.ctx)
+                checked.append(host)
+        for dest in self.dest_tokens:
+            for host in self._resolve_primary(dest):
+                _require_lab(host, self.prog, self.ctx)
+                checked.append(host)
+        for tok in self.literal_tokens:
+            _require_lab(tok, self.prog, self.ctx)
+            checked.append(tok)
+        if not checked and self.prog in ("ssh", "sftp"):
+            raise _GuardError(f"{self.prog} has no host argument")
+        return f"{self.prog}:" + ",".join(_normalize_host(h) for h in checked)
+
+    def _literal_only(self):
+        checked = []
+        for tok in self.jump_tokens:
+            _require_lab(tok, f"{self.prog} jump host", self.ctx)
+            checked.append(tok)
+        for tok in self.dest_tokens + self.literal_tokens:
+            _require_lab(tok, self.prog, self.ctx)
+            checked.append(tok)
+        if not checked and self.prog in ("ssh", "sftp"):
+            raise _GuardError(f"{self.prog} has no host argument")
+        return f"{self.prog}:" + ",".join(_normalize_host(h) for h in checked)
+
+
+def _resolve_config_path(token, cwd, passwd_home):
+    """Resolve a write target to the absolute path it names, for the config-chain
+    poison check, or ``None`` when it cannot be resolved (a computed/glob target,
+    a ``~user``, or a relative path with an unknown cwd — each fails closed)."""
+    if is_shell_expanded(token) or is_glob_or_brace(token):
+        return None
+    if token.startswith("~"):
+        if token.startswith("~/") and passwd_home:
+            token = os.path.join(passwd_home, token[2:])
+        else:
+            return None
+    if not os.path.isabs(token):
+        if cwd is None:
+            return None
+        token = os.path.join(cwd, token)
+    return os.path.normpath(token)
 
 
 def _check_raw_socket_tool(prog, argv, ctx):
