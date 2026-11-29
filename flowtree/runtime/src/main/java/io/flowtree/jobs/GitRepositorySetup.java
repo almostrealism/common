@@ -642,8 +642,11 @@ class GitRepositorySetup implements ConsoleFeatures {
 
         stashDependentChanges(gitOps, depPath);
 
-        if (gitOps.execute("fetch", "origin") != 0) {
-            warn("git fetch origin failed in dependent repo: " + depPath);
+        if (GitOperations.retryTransient(SYNC_ATTEMPTS, SYNC_BACKOFF_MILLIS,
+                () -> gitOps.execute("fetch", "origin")) != 0) {
+            throw new TransientGitException("Failed to fetch from origin in dependent repo "
+                    + depPath + " after " + SYNC_ATTEMPTS + " attempts -- the freshness and"
+                    + " base-synchronization decisions require up-to-date origin refs");
         }
 
         String currentBranch = gitOps.executeWithOutput(
@@ -857,12 +860,47 @@ class GitRepositorySetup implements ConsoleFeatures {
 
         String conflicted = gitOps.executeWithOutput(
                 "diff", "--name-only", "--diff-filter=U").trim();
-        gitOps.execute("merge", "--abort");
+        String cleanupNote = abortDependentMerge(gitOps, depPath);
         throw new IOException("Merge conflict synchronizing dependent repo " + depPath
                 + " branch " + targetBranch + " with " + remoteBase
                 + " -- the dependent branch cannot be brought up to date automatically and the"
                 + " job is failed rather than pushing a branch behind the base. Conflicted files: "
-                + (conflicted.isEmpty() ? "(none reported)" : conflicted.replace("\n", ", ")));
+                + (conflicted.isEmpty() ? "(none reported)" : conflicted.replace("\n", ", "))
+                + cleanupNote);
+    }
+
+    /**
+     * Aborts the conflicted merge left by {@link #synchronizeDependent} so a
+     * reused dependent clone is not inherited with {@code MERGE_HEAD} and a
+     * conflicted index still in place by the next job.
+     *
+     * <p>A bare {@code git merge --abort} can itself fail, which the caller
+     * previously ignored — leaving the in-progress merge behind while reporting
+     * the conflict as handled. When the abort fails this falls back to
+     * {@code git reset --hard HEAD}, which clears {@code MERGE_HEAD} and the
+     * conflicted index just as {@link #wipeWorkingTree(GitOperations)} does. The
+     * returned note records whether cleanup succeeded so the thrown conflict
+     * error surfaces a cleanup failure rather than hiding it.</p>
+     *
+     * @param gitOps  git operations bound to the dependent repo
+     * @param depPath the dependent repo's working directory
+     * @return a human-readable note describing the cleanup outcome, to be
+     *         appended to the conflict error message
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private String abortDependentMerge(GitOperations gitOps, String depPath)
+            throws IOException, InterruptedException {
+        if (gitOps.execute("merge", "--abort") == 0) {
+            return "";
+        }
+        if (gitOps.execute("reset", "--hard", "HEAD") == 0) {
+            return " (merge --abort failed; reset --hard HEAD cleared the in-progress merge)";
+        }
+        warn("Failed to abort or reset the conflicted merge in dependent repo " + depPath
+                + " -- the reused clone still holds an in-progress merge");
+        return " (WARNING: could not abort the merge; the reused clone in " + depPath
+                + " still holds MERGE_HEAD and a conflicted index)";
     }
 
     @Override

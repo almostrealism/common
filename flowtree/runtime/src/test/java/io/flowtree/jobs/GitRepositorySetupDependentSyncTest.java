@@ -17,6 +17,7 @@
 package io.flowtree.jobs;
 
 import io.flowtree.git.GitOperations;
+import io.flowtree.git.TransientGitException;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.After;
 import org.junit.Assert;
@@ -258,15 +259,43 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
                 Files.exists(depClone.resolve(".git/MERGE_HEAD")));
     }
 
+    /**
+     * A dependent fetch that cannot reach origin fails the job loudly rather than
+     * warning and continuing: the freshness and base-synchronization decisions
+     * depend on up-to-date origin refs, so building against stale refs is not
+     * allowed. The dependent clone's origin is pointed at a non-existent path
+     * after the clone step so only the fetch fails.
+     */
+    @Test(timeout = 90000)
+    public void dependentFetchFailureFailsLoudly() throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+
+        GitRepositorySetup setup = newDependentSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentRepos();
+        Assert.assertEquals(Collections.singletonList(depClone.toString()),
+                setup.getDependentRepoPaths());
+
+        git(depClone, "remote", "set-url", "origin",
+                root.resolve("absent-origin.git").toString());
+
+        try {
+            setup.prepareDependentReposBranches();
+            Assert.fail("a failed dependent fetch must fail loudly, not warn and continue");
+        } catch (TransientGitException e) {
+            Assert.assertTrue("message must name the failed fetch and the repo: " + e.getMessage(),
+                    e.getMessage().contains("Failed to fetch from origin")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+    }
+
     // ==================== Fixture helpers ====================
 
     /**
-     * Runs {@link GitRepositorySetup#prepareDependentRepos()} then
-     * {@link GitRepositorySetup#prepareDependentReposBranches()} with the branch
-     * pull-request state forced to {@code state}.
+     * Builds a {@link GitRepositorySetup} for the single dependent repo with its
+     * branch pull-request state forced to {@code state}, without running any
+     * preparation step.
      */
-    private void prepareDependent(PullRequestDetector.BranchPullRequestState state)
-            throws IOException, InterruptedException {
+    private GitRepositorySetup newDependentSetup(PullRequestDetector.BranchPullRequestState state) {
         CodingAgentJob job = new CodingAgentJob("ops", "dependent sync");
         job.setWorkingDirectory(working.toString());
         job.setTargetBranch(TARGET);
@@ -277,6 +306,17 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
 
         GitRepositorySetup setup = new GitRepositorySetup(job);
         setup.setBranchStateResolver((url, branch) -> state);
+        return setup;
+    }
+
+    /**
+     * Runs {@link GitRepositorySetup#prepareDependentRepos()} then
+     * {@link GitRepositorySetup#prepareDependentReposBranches()} with the branch
+     * pull-request state forced to {@code state}.
+     */
+    private void prepareDependent(PullRequestDetector.BranchPullRequestState state)
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = newDependentSetup(state);
         setup.prepareDependentRepos();
         Assert.assertEquals(Collections.singletonList(depClone.toString()),
                 setup.getDependentRepoPaths());
