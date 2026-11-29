@@ -260,6 +260,11 @@ A Node has a **kind** (`NodeKind`) that decides how it runs a job. A *native* No
 runs on. A *Docker* Node (`DockerNode`) runs each job in a fresh container and
 reports the result back, so one host Server can offer isolated container capacity
 alongside native capacity rather than running a whole Server inside each container.
+A *Colima* Node (`ColimaNode`) is a Docker Node whose containers run under Colima:
+it passes `docker --context <name>` on every `run` and `rm`, using
+`nodes.<i>.context` when set and Colima's default `colima` context otherwise, so a
+host that also runs Docker Desktop never sends its containers to the wrong daemon.
+A `docker` Node accepts `nodes.<i>.context` too; without it, it uses the ambient context.
 A Node's kind, labels and resource limits come from an indexed `nodes.<i>.*`
 configuration (`NodeConfig`); the legacy `nodes.initial` count still produces a
 homogeneous group of native Nodes, so existing deployments behave identically.
@@ -281,9 +286,10 @@ Servers discover each other through explicit connection (host + port) or through
 | `Server` | Accepts peer connections, manages a `NodeGroup`, routes jobs |
 | `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds); manages one or more `JobFactory` tasks, polling each for work per cycle |
 | `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
-| `NodeKind` | A Node's kind (`native` or `docker`); constructs the matching `Node` subtype |
-| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits) read from `nodes.<i>.*` |
+| `NodeKind` | A Node's kind (`native`, `docker` or `colima`); constructs the matching `Node` subtype |
+| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context) read from `nodes.<i>.*` |
 | `DockerNode` | A `Node` that runs each job in a fresh Docker container for isolation |
+| `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |
 | `ClaudeCodeJob` | Executes a Claude Code prompt, commits results to git |
 | `GitManagedJob` | Base class; handles branch setup, commit, push, and workspace locking |
@@ -365,7 +371,7 @@ flowtree/
   docs/                     # Architecture and integration guides
   src/main/java/io/flowtree/
     Server.java             # Core server with peer networking
-    node/                   # Node, NodeKind, NodeConfig, DockerNode, NodeGroup, Client, Proxy
+    node/                   # Node, NodeKind, NodeConfig, DockerNode, ColimaNode, NodeGroup, Client, Proxy
     msg/                    # Message, Connection, NodeProxy
     jobs/                   # ClaudeCodeJob, GitManagedJob, ExternalProcessJob
     slack/                  # FlowTreeController, SlackListener, SlackNotifier

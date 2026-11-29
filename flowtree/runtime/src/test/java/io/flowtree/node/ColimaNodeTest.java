@@ -154,6 +154,20 @@ public class ColimaNodeTest extends TestSuiteBase {
 				ColimaNode.DEFAULT_CONTEXT, ColimaNode.context(colimaConfig()));
 	}
 
+	/**
+	 * An empty configured context (a {@code nodes.<i>.context=} line with no value) is
+	 * treated as unset, so the Node still names Colima's default rather than passing an
+	 * empty {@code --context} or falling back to the ambient daemon.
+	 */
+	@Test(timeout = 10000)
+	public void emptyConfiguredContextFallsBackToTheDefault() {
+		NodeConfig config = new NodeConfig(0, NodeKind.COLIMA, Map.of("platform", "linux"),
+				"flowtree/agent:test", null, null, "");
+
+		Assert.assertEquals("an empty context resolves to colima", ColimaNode.DEFAULT_CONTEXT,
+				ColimaNode.context(config));
+	}
+
 	/** A configured context overrides Colima's default, for a non-standard profile name. */
 	@Test(timeout = 10000)
 	public void configuredContextOverridesTheDefault() {
