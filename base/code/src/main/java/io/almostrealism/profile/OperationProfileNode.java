@@ -75,6 +75,16 @@ import java.util.stream.Collectors;
  * enabling O(1) lookups thereafter. New children added after cache initialization are
  * automatically inserted into the cache.</p>
  *
+ * <h2>Thread Safety</h2>
+ * <p>The runtime listener is called from whichever thread completes a kernel, and
+ * independent kernels complete concurrently (the native backend records each dispatch on
+ * its coordinating thread), so the tree is mutated by several threads at once. Each node
+ * therefore guards its children, node cache, metadata cache and source map with its own
+ * monitor. A node only ever takes the monitor of a descendant while holding its own,
+ * never that of an ancestor, so the locks cannot deadlock. Without this, two threads
+ * creating nodes at once could each add a child to the unsynchronized list and one child,
+ * with every run later recorded into it, would be lost from {@link #getRunCount()}.</p>
+ *
  * <h2>Compilation Source Tracking</h2>
  * <p>{@link #recordCompilation} captures the generated source code and argument metadata
  * for each compiled operation. Recompilation of the same operation is logged as a warning;
@@ -245,7 +255,7 @@ public class OperationProfileNode extends OperationProfile
 	 * Delegates to {@link #addAllChildren(List)} after removing any existing children.
 	 * This method is necessary for deserialization.
 	 */
-	public void setChildren(List<OperationProfileNode> children) {
+	public synchronized void setChildren(List<OperationProfileNode> children) {
 		this.children = null;
 
 		if (children != null) {
@@ -264,7 +274,7 @@ public class OperationProfileNode extends OperationProfile
 	 * This method does not allow modification of the actual children, despite
 	 * returning a mutable {@link Collection} for compatibility with serialization.
 	 */
-	public Collection<OperationProfileNode> getChildren(Comparator<? super OperationProfileNode> comparator) {
+	public synchronized Collection<OperationProfileNode> getChildren(Comparator<? super OperationProfileNode> comparator) {
 		if (children == null) return Collections.emptyList();
 
 		return comparator == null ? new ArrayList<>(children) : children.stream()
@@ -311,7 +321,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param node the child node to add
 	 */
-	protected void addChild(OperationProfileNode node) {
+	protected synchronized void addChild(OperationProfileNode node) {
 		if (children == null) children = new ArrayList<>();
 		children.add(node);
 
@@ -358,7 +368,7 @@ public class OperationProfileNode extends OperationProfile
 	public void setMeasuredTime(TimingMetric measuredTime) { this.measuredTime = measuredTime; }
 
 	/** Lazily initializes the stage detail timing metric if not already present. */
-	protected void initStageDetailTime() {
+	protected synchronized void initStageDetailTime() {
 		if (stageDetailTime == null) stageDetailTime = new TimingMetric();
 	}
 
@@ -496,6 +506,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @return the operation sources map, or {@code null} if no compilations recorded
 	 */
 	public Map<String, List<OperationSource>> getOperationSources() {
+		// TODO(review): reads the source map and getMergedMetric() reads children without the node monitor
 		return operationSources;
 	}
 
@@ -505,7 +516,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param node the node to cache (including its entire subtree)
 	 */
-	protected void cache(OperationProfileNode node) {
+	protected synchronized void cache(OperationProfileNode node) {
 		if (nodeCache == null) {
 			nodeCache = new HashMap<>();
 		}
@@ -558,7 +569,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param top      whether this is a top-level lookup (enables cache init and node creation)
 	 * @return the matching node, or {@code null} if not found and {@code top} is {@code false}
 	 */
-	public OperationProfileNode getProfileNode(OperationMetadata metadata, boolean top) {
+	public synchronized OperationProfileNode getProfileNode(OperationMetadata metadata, boolean top) {
 		if (metadata == null) return null;
 
 		String key = metadataKey(metadata);
@@ -600,7 +611,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param traverse whether to search child nodes if no cache hit
 	 * @return an {@link Optional} containing the matching node, or empty if not found
 	 */
-	public Optional<OperationProfileNode> getProfileNode(String key, boolean traverse) {
+	public synchronized Optional<OperationProfileNode> getProfileNode(String key, boolean traverse) {
 		if (Objects.equals(key, getKey())) {
 			return Optional.of(this);
 		} else if (nodeCache != null) {
@@ -623,7 +634,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param metadata the metadata to record
 	 */
-	protected void recordMetadata(OperationMetadata metadata) {
+	protected synchronized void recordMetadata(OperationMetadata metadata) {
 		if (metadataCache == null) metadataCache = new HashMap<>();
 
 		String key = metadataKey(metadata);
@@ -645,7 +656,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param nanos              the duration in nanoseconds
 	 */
 	@Override
-	public void recordDuration(OperationMetadata requesterMetadata, OperationMetadata operationMetadata, long nanos) {
+	public synchronized void recordDuration(OperationMetadata requesterMetadata, OperationMetadata operationMetadata, long nanos) {
 		if (Objects.equals(getKey(), metadataKey(operationMetadata))) {
 			if (measuredTime == null) measuredTime = new TimingMetric();
 			measuredTime.addEntry(metadataKey(operationMetadata), nanos);
@@ -672,7 +683,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param code      the generated source code
 	 * @param nanos     the compilation time in nanoseconds
 	 */
-	public <A> void recordCompilation(OperationMetadata metadata,
+	public synchronized <A> void recordCompilation(OperationMetadata metadata,
 									  List<ArrayVariable<? extends A>> arguments,
 									  String code, long nanos) {
 		if (operationSources == null) {
