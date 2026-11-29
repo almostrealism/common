@@ -343,9 +343,10 @@ class GitHubClient:
     def list_open_pulls(self, base):
         """Every open pull request against ``base``, most recently updated first.
 
-        Each carries its ``number``, ``title``, ``body`` and ``head.ref``, which
-        the master-failure gate reads to tell whether a failing test is already
-        being handled by a pull request in flight. Paged to the end, since an
+        Each carries its ``number``, ``title``, ``body``, ``head.ref`` and the
+        ``head.repo``/``base.repo`` the master-failure gate reads to tell
+        whether a failing test is already being handled by a pull request in
+        flight from this repository rather than a fork. Paged to the end, since an
         older pull request beyond the first page may be the one that names a
         failure, and missing it would start a round that repeats it."""
         pulls = []

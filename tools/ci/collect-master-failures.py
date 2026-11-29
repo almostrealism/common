@@ -166,17 +166,35 @@ def _ambiguous_simple_names(failures):
     return {test for tests in by_simple.values() if len(tests) > 1 for test in tests}
 
 
+def _is_same_repo(pull):
+    """Whether ``pull`` originates from the base repository rather than a fork.
+
+    A fork pull request can carry any head branch name, so a ``qa/master-fix-``
+    head branch only marks a trusted round when its head repository is the base
+    repository. ``head.repo`` is ``None`` when the fork was deleted, which is
+    likewise not this repository."""
+    head_repo = (pull.get("head") or {}).get("repo") or {}
+    base_repo = (pull.get("base") or {}).get("repo") or {}
+    head_name = head_repo.get("full_name")
+    base_name = base_repo.get("full_name")
+    return bool(head_name) and head_name == base_name
+
+
 def tracked_by_open_pr(failures, open_pulls):
     """Map each failing test named by an open tracking pull request to the
     references of the pull requests that name it (``#<number>``, else the head
     branch).
 
-    Only a pull request whose head branch starts with one of
-    ``TRACKING_BRANCH_PREFIXES`` counts: an unrelated pull request that merely
-    mentions a failing test is not a round working on it, and counting it could
-    hold the only repair round off and leave master red. A failing test with no
-    tracking pull request naming it is absent from the map, so a round is held
-    off only when every failing test is present.
+    Only a pull request from this repository (not a fork) whose head branch
+    starts with one of ``TRACKING_BRANCH_PREFIXES`` counts: an unrelated pull
+    request that merely mentions a failing test is not a round working on it,
+    and counting it could hold the only repair round off and leave master red.
+    A branch name is not tied to this repository — a fork pull request may use
+    a ``qa/master-fix-`` head branch and name the test — so the head repository
+    must match the base repository (as CI's pull-request-entry guards require)
+    before the branch-prefix marker is trusted. A failing test with no tracking
+    pull request naming it is absent from the map, so a round is held off only
+    when every failing test is present.
 
     For a test whose simple name is shared by another failing test in a
     different package, only its fully-qualified name is matched, so a pull
@@ -185,8 +203,11 @@ def tracked_by_open_pr(failures, open_pulls):
     ambiguous = _ambiguous_simple_names(failures)
     tracked = {}
     for pull in open_pulls:
-        branch = str((pull.get("head") or {}).get("ref") or "")
+        head = pull.get("head") or {}
+        branch = str(head.get("ref") or "")
         if not branch.startswith(TRACKING_BRANCH_PREFIXES):
+            continue
+        if not _is_same_repo(pull):
             continue
         text = "%s\n%s" % (pull.get("title") or "", pull.get("body") or "")
         number = pull.get("number")
