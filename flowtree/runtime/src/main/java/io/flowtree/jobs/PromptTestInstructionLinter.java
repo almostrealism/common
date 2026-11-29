@@ -23,6 +23,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -131,6 +132,17 @@ public class PromptTestInstructionLinter {
 
 	/** Quotation marks and brackets that close inline code or a quotation after a word. */
 	private static final Pattern TRAILING_QUOTES = Pattern.compile("[`'\")]+$");
+
+	/** The whitespace Python's argument-less {@code str.split()} breaks a command on, so this
+	 * linter tokenizes a Maven invocation into the same words {@code prompt_test_lint.py} does.
+	 * Java's bare {@code \s} is ASCII-only; a non-ASCII separator such as a non-breaking space
+	 * between {@code mvn} and {@code test} would otherwise keep the test phase hidden from the
+	 * controller while the submit-side linter still splits on it and refuses the command.
+	 * {@link Pattern#UNICODE_CHARACTER_CLASS} makes {@code \s} match the Unicode White_Space
+	 * property; the ASCII information separators U+001C through U+001F are whitespace to
+	 * {@code str.split()} but not to that property, so they are added to the class explicitly. */
+	private static final Pattern COMMAND_WHITESPACE =
+			Pattern.compile("[\\s\\u001c-\\u001f]+", Pattern.UNICODE_CHARACTER_CLASS);
 
 	/** Splits a prompt line on the same chain operators a shell would, by plain text rather
 	 * than full tokenization -- prompt lines are English prose and commonly contain unescaped
@@ -342,9 +354,9 @@ public class PromptTestInstructionLinter {
 	 */
 	private static boolean commandRunsTestPhase(String arguments) {
 		boolean expectsValue = false;
-		for (String raw : arguments.trim().split("\\s+")) {
+		for (String raw : COMMAND_WHITESPACE.split(arguments)) {
 			if (raw.isEmpty()) {
-				return false;
+				continue;
 			}
 			String unquoted = LEADING_QUOTES.matcher(raw).replaceAll("");
 			String stripped = TRAILING_QUOTES.matcher(unquoted).replaceAll("");
@@ -354,7 +366,7 @@ public class PromptTestInstructionLinter {
 			if (word.isEmpty()) {
 				return false;
 			}
-			String lower = word.toLowerCase();
+			String lower = word.toLowerCase(Locale.ROOT);
 			if (expectsValue) {
 				expectsValue = false;
 			} else if (word.startsWith("-")) {
@@ -719,7 +731,7 @@ public class PromptTestInstructionLinter {
 			return false;
 		}
 		String first = stripped.split("\\s+", 2)[0];
-		return first.startsWith("-") || MVN_LIFECYCLE_PHASES.contains(first.toLowerCase());
+		return first.startsWith("-") || MVN_LIFECYCLE_PHASES.contains(first.toLowerCase(Locale.ROOT));
 	}
 
 	/**

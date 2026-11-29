@@ -20,6 +20,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -112,6 +113,32 @@ public class PromptTestInstructionLinterTest extends TestSuiteBase {
 	public void mvnTestWithQuotedOptionValueRejected() {
 		assertFalse(violationsFor("Run mvn -pl \"engine/utils\" test to check your fix.").isEmpty());
 		assertFalse(violationsFor("Run mvn -pl 'engine/utils' test to check your fix.").isEmpty());
+	}
+
+	/** A non-ASCII separator between the launcher and the test phase (here a non-breaking space)
+	 * must still tokenize into the same words the submit-side linter sees, or the controller
+	 * accepts a broad command the submit path rejects. Java's bare {@code \s} is ASCII-only, so
+	 * this exercises the Unicode-aware command tokenizer. */
+	@Test(timeout = 10000)
+	public void mvnTestWithNonBreakingSpaceSeparatorRejected() {
+		assertFalse(violationsFor("Run mvn\u00a0test -pl engine/utils to check your fix.").isEmpty());
+	}
+
+	/** Protocol parsing must be locale-independent, like Python's {@code str.lower()}. Under a
+	 * Turkish default locale {@code "VERIFY".toLowerCase()} maps the uppercase I to a dotless i,
+	 * so the result is not {@code "verify"} and a default-locale lowercasing would fail to
+	 * recognize the broad phase and let the command through. The linter lowercases with
+	 * {@link Locale#ROOT}, so the command is rejected under any default locale. */
+	@Test(timeout = 10000)
+	public void mvnTestPhaseRecognizedUnderTurkishLocale() {
+		Locale previous = Locale.getDefault();
+		try {
+			Locale.setDefault(new Locale("tr", "TR"));
+			assertFalse(violationsFor("Run mvn VERIFY to check your fix.").isEmpty());
+			assertFalse(violationsFor("Run mvn INSTALL -pl engine/utils to check your fix.").isEmpty());
+		} finally {
+			Locale.setDefault(previous);
+		}
 	}
 
 	/** "mvn test -Dtest=Class#method" is accepted. */
