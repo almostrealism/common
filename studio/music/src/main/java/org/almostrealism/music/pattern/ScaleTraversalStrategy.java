@@ -32,6 +32,7 @@ import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Defines how melodic pattern elements traverse the current musical scale.
@@ -72,8 +73,12 @@ import java.util.List;
  *
  * <h2>Non-Melodic Handling</h2>
  *
- * <p>For non-melodic (percussive) elements, only the first key from the scale is used,
- * and a warning is logged if multiple scale positions are specified.</p>
+ * <p>For non-melodic (percussive) elements, only the first key from the scale is used.
+ * Multiple scale positions on such an element are legitimate (a layer's scale traversal
+ * depth applies to every element it generates, melodic or not), so the extra positions are
+ * ignored and a warning is logged only the first time it happens in the process. A live
+ * render traverses every element on every buffer, so warning each time would flood the
+ * log.</p>
  *
  * @see PatternElement
  * @see RenderedNoteAudio
@@ -86,6 +91,12 @@ public enum ScaleTraversalStrategy implements CodeFeatures, ConsoleFeatures {
 	CHORD,
 	/** Scale positions are traversed sequentially across element repetitions. */
 	SEQUENCE;
+
+	/**
+	 * Whether the multiple-scale-position warning for non-melodic material has been logged.
+	 * Shared by every strategy, so the warning appears once per process.
+	 */
+	private static final AtomicBoolean nonMelodicPositionsReported = new AtomicBoolean();
 
 	/**
 	 * Converts a pattern element into a list of renderable note audio destinations.
@@ -162,9 +173,7 @@ public enum ScaleTraversalStrategy implements CodeFeatures, ConsoleFeatures {
 					time -> automationLevel.getResultant(c(actualTime).add(time));
 
 			if (!melodic) {
-				if (element.getScalePositions().size() > 1) {
-					warn("Multiple scale position for non-melodic material");
-				}
+				warnIfMultipleScalePositions(element);
 
 				if (keys.isEmpty()) continue;
 
@@ -236,9 +245,7 @@ public enum ScaleTraversalStrategy implements CodeFeatures, ConsoleFeatures {
 			int velocity = resolveVelocity(element);
 
 			if (!melodic) {
-				if (element.getScalePositions().size() > 1) {
-					warn("Multiple scale position for non-melodic material");
-				}
+				warnIfMultipleScalePositions(element);
 
 				long onsetTicks = framesToTicks(context.frameForPosition(actualPosition), sampleRate);
 				long durationTicks = computeDurationTicks(element, context);
@@ -269,6 +276,22 @@ public enum ScaleTraversalStrategy implements CodeFeatures, ConsoleFeatures {
 		}
 
 		return events;
+	}
+
+	/**
+	 * Logs, once per process, that a non-melodic element carries more than one scale position.
+	 * Only the first key is used for such an element, so the condition does not change the
+	 * output; it is reported once because a live render traverses every element on every
+	 * buffer.
+	 *
+	 * @param element the non-melodic element being traversed
+	 */
+	private void warnIfMultipleScalePositions(PatternElement element) {
+		if (element.getScalePositions().size() > 1
+				&& nonMelodicPositionsReported.compareAndSet(false, true)) {
+			warn("Multiple scale positions for non-melodic material; only the first key is used"
+					+ " (further occurrences are not reported)");
+		}
 	}
 
 	/**
