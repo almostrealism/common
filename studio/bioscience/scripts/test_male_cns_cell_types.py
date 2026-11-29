@@ -254,12 +254,13 @@ class RateConstantsTest(unittest.TestCase):
             male_cns_cell_types.require_rate_constants({"constants": extra})
 
 
-def _write_matrix_metadata(directory, names, annotation_rows):
-    """Writes ``cell-types.txt`` and ``cell-type-annotations.tsv`` with the given rows."""
+def _write_matrix_metadata(directory, names, annotation_rows, header=male_cns_cell_types.ANNOTATIONS_HEADER):
+    """Writes ``cell-types.txt`` and ``cell-type-annotations.tsv`` with the given header and rows."""
     with open(os.path.join(directory, male_cns_cell_types.TYPES_OUTPUT), "w") as out:
         out.write("".join(name + "\n" for name in names))
     with open(os.path.join(directory, male_cns_cell_types.ANNOTATIONS_OUTPUT), "w") as out:
-        out.write("type\tsuperclass\tclass\n")
+        if header is not None:
+            out.write(header + "\n")
         out.write("".join(row + "\n" for row in annotation_rows))
 
 
@@ -269,10 +270,32 @@ class TypeMetadataTest(unittest.TestCase):
     NAMES = ["A", "B", "C"]
     ROWS = ["A\tcb_sensory\tgustatory", "B\tcb_motor\t", "C\tol_sensory\tvisual"]
 
-    def read(self, names, rows):
+    def read(self, names, rows, header=male_cns_cell_types.ANNOTATIONS_HEADER):
         with tempfile.TemporaryDirectory() as directory:
-            _write_matrix_metadata(directory, names, rows)
+            _write_matrix_metadata(directory, names, rows, header)
             return male_cns_cell_types.read_type_metadata(directory)
+
+    def test_header_is_what_the_writers_emit(self):
+        self.assertEqual("type\tsuperclass\tclass", male_cns_cell_types.ANNOTATIONS_HEADER)
+
+    def test_leading_blank_line_accepted(self):
+        names, superclasses, _ = self.read(self.NAMES, self.ROWS, "\n" + male_cns_cell_types.ANNOTATIONS_HEADER)
+        self.assertEqual(self.NAMES, names)
+        self.assertEqual(["cb_sensory", "cb_motor", "ol_sensory"], superclasses)
+
+    def test_missing_or_wrong_header_rejected(self):
+        """A file without the exact header must not lose its first row to the header slot."""
+        for header in (None, "superclass\ttype\tclass", "type\tsuperclass", "Type\tSuperclass\tClass",
+                       "type,superclass,class"):
+            rows = self.ROWS if header is not None else [self.ROWS[0]] + self.ROWS
+            with self.subTest(header=header), self.assertRaises(SystemExit) as raised:
+                self.read(self.NAMES, rows, header)
+            self.assertIn("header", str(raised.exception))
+
+    def test_empty_annotations_rejected(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.read(self.NAMES, [], None)
+        self.assertIn("header", str(raised.exception))
 
     def test_reads_annotations(self):
         names, superclasses, classes = self.read(self.NAMES, self.ROWS)

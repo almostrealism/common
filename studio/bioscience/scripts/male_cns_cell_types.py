@@ -56,6 +56,9 @@ ANNOTATIONS_OUTPUT = "cell-type-annotations.tsv"
 SPOT_CHECKS_OUTPUT = "spot-checks.json"
 WEIGHTS_TEXT_OUTPUT = "cell-type-weights.tsv"
 COUNTS_OUTPUT = "cell-type-counts.tsv"
+ANNOTATIONS_HEADER = "type\tsuperclass\tclass"
+COUNTS_HEADER = "type\tsize\tout_synapses"
+WEIGHTS_TEXT_HEADER = "post\tpre\tweight"
 
 LARGEST_CHECKS = 100
 SAMPLED_CHECKS = 80
@@ -508,7 +511,8 @@ def read_type_metadata(directory):
     """Reads the type names and annotations of a cell-type matrix directory.
 
     ``cell-type-annotations.tsv`` must hold exactly one ``type``, ``superclass``,
-    ``class`` row per line of ``cell-types.txt``, in the same order: the control
+    ``class`` row per line of ``cell-types.txt``, in the same order, after the
+    ``ANNOTATIONS_HEADER`` line: the control
     draw and the row scale index these lists by type, so a short or malformed
     file would silently change the experiment.
 
@@ -516,12 +520,16 @@ def read_type_metadata(directory):
         ``(names, superclasses, classes)``.
 
     Raises:
-        SystemExit: if the annotations do not give one three-field row per type.
+        SystemExit: if the header is missing or wrong, or the annotations do not
+            give one three-field row per type.
     """
     with open(os.path.join(directory, TYPES_OUTPUT)) as source:
         names = [line.rstrip("\n") for line in source if line.strip()]
     with open(os.path.join(directory, ANNOTATIONS_OUTPUT)) as source:
-        rows = [line.rstrip("\n") for line in source if line.strip()][1:]
+        lines = [line.rstrip("\r\n") for line in source if line.strip()]
+    if not lines or lines[0] != ANNOTATIONS_HEADER:
+        raise SystemExit("%s does not start with the header %r" % (ANNOTATIONS_OUTPUT, ANNOTATIONS_HEADER))
+    rows = lines[1:]
     if len(rows) != len(names):
         raise SystemExit("%s has %d rows for the %d types of %s"
                          % (ANNOTATIONS_OUTPUT, len(rows), len(names), TYPES_OUTPUT))
@@ -688,11 +696,11 @@ def write_text_tensors(directory, names, matrix, sizes, out_synapses):
     if os.path.exists(stale):
         os.remove(stale)
     with open(os.path.join(directory, COUNTS_OUTPUT), "w") as out:
-        out.write("type\tsize\tout_synapses\n")
+        out.write(COUNTS_HEADER + "\n")
         out.write("".join("%s\t%d\t%d\n" % (n, s, o) for n, s, o in zip(names, sizes, out_synapses)))
     values = np.asarray(matrix, dtype=np.float32)
     with open(os.path.join(directory, WEIGHTS_TEXT_OUTPUT), "w") as out:
-        out.write("post\tpre\tweight\n")
+        out.write(WEIGHTS_TEXT_HEADER + "\n")
         out.write("".join("%d\t%d\t%.9g\n" % (post, pre, values[post, pre])
                           for post, pre in zip(*np.nonzero(values))))
 
@@ -706,6 +714,7 @@ def read_text_tensors(directory):
     """
     import numpy as np
 
+    # TODO(review): require COUNTS_HEADER / WEIGHTS_TEXT_HEADER here, as read_type_metadata does.
     with open(os.path.join(directory, COUNTS_OUTPUT)) as source:
         rows = [line.rstrip("\n").split("\t") for line in source][1:]
     weights = np.zeros((len(rows), len(rows)), dtype=np.float32)
@@ -867,7 +876,7 @@ def circuit_main(argv):
     with open(os.path.join(args.output, TYPES_OUTPUT), "w") as out:
         out.write("".join(name + "\n" for name in cut_names))
     with open(os.path.join(args.output, ANNOTATIONS_OUTPUT), "w") as out:
-        out.write("type\tsuperclass\tclass\n")
+        out.write(ANNOTATIONS_HEADER + "\n")
         out.write("".join("%s\t%s\t%s\n" % (names[i], superclasses[i], classes[i]) for i in kept))
     with open(os.path.join(args.output, SPOT_CHECKS_OUTPUT), "w") as out:
         json.dump(checks, out, indent=1)
@@ -927,7 +936,7 @@ def main(argv=None):
         out.write("".join(name + "\n" for name in names))
     annotations = male_cns.majority_annotations(body_types, superclasses, classes)
     with open(os.path.join(args.output, ANNOTATIONS_OUTPUT), "w") as out:
-        out.write("type\tsuperclass\tclass\n")
+        out.write(ANNOTATIONS_HEADER + "\n")
         out.write("".join("%s\t%s\t%s\n" % ((name,) + annotations[name]) for name in names))
     with open(os.path.join(args.output, SPOT_CHECKS_OUTPUT), "w") as out:
         json.dump(checks, out, indent=1)
