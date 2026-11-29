@@ -440,6 +440,32 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A table that does not begin with its exact header line is rejected rather than read with
+	 * its first row taken for the header: an entry list without the header would otherwise load
+	 * with its first entry silently dropped.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsMissingOrWrongHeader() throws IOException {
+		String entries = TEXT_WEIGHTS.substring(TEXT_WEIGHTS_HEADER.length());
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, entries));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, "pre\tpost\tweight\n" + entries));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, ""));
+
+		String rows = TEXT_COUNTS.substring(CellTypeConnectome.COUNTS_HEADER.length() + 1);
+		assertThrowsLoad(writeTextDirectory("Name\t4\t17\n" + rows, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory("type\tout_synapses\tsize\n" + rows, TEXT_WEIGHTS));
+
+		String annotated = ANNOTATIONS.substring(CellTypeConnectome.ANNOTATIONS_HEADER.length() + 1);
+		assertThrowsLoad(writeDirectory(3, String.join("\n", NAMES), "type\tclass\tsuperclass\n" + annotated));
+		assertThrowsLoad(writeDirectory(3, String.join("\n", NAMES), ""));
+
+		String blankFirst = "\n" + CellTypeConnectome.WEIGHTS_TEXT_HEADER + "\n" + entries;
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(writeTextDirectory(TEXT_COUNTS, blankFirst))) {
+			assertExpectedTensors(connectome);
+		}
+	}
+
+	/**
 	 * Asserts that loading {@code directory} throws {@link IllegalArgumentException}.
 	 *
 	 * @param directory the connectome directory
