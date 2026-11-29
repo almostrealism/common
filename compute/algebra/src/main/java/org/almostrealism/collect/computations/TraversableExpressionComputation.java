@@ -176,8 +176,12 @@ public abstract class TraversableExpressionComputation
 	/**
 	 * Element-count threshold above which a {@link #isConstant() constant} expression is isolated
 	 * into its own kernel by {@link #isIsolationTarget(ProcessContext)}.
+	 *
+	 * <p>Exposed as a mutable field so the isolation boundary can be tuned without a rebuild — for
+	 * example to widen or narrow it while characterizing a backend. In production it is only read,
+	 * never written. Promoting it to a configuration or hardware setting read once (so it is not
+	 * global mutable state on a core base class) is tracked as a follow-up rather than done here.</p>
 	 */
-	// TODO(review): public static non-final threshold is unsynchronized global state on a core base class; consider a config/hardware setting read once
 	public static long isolationConstantSizeThreshold = 1L << 15;
 
 	/**
