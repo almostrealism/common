@@ -1,0 +1,351 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.jobs;
+
+import io.flowtree.git.GitOperations;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
+
+/**
+ * Verifies that {@link GitRepositorySetup#prepareDependentReposBranches()}
+ * brings a dependent repo's branch up to date with its base branch before the
+ * agent runs, never builds on a stale same-named branch whose pull request has
+ * already merged (or closed, or is behind the base with none), and fails loudly
+ * when the base-branch merge conflicts.
+ *
+ * <p>Each test uses real local git repositories so the exact commands the setup
+ * issues are exercised. The dependent repo's pull-request state is injected via
+ * {@link GitRepositorySetup#setBranchStateResolver}, so no network is touched.</p>
+ */
+public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
+
+    /** Identity the job authors its git work under. */
+    private static final String JOB_NAME = "Job Identity";
+
+    /** Email the job authors its git work under. */
+    private static final String JOB_EMAIL = "job-identity@example.com";
+
+    /** The branch the job targets in both the primary and dependent repos. */
+    private static final String TARGET = "feature/dependent-change";
+
+    /** Clone URL whose repo name ("dep") matches the pre-seeded dependent clone. */
+    private static final String DEP_URL = "https://example.com/dep.git";
+
+    /** Temporary parent directory holding every repository for one test. */
+    private Path root;
+
+    /** The primary repo's working clone (the job's working directory). */
+    private Path working;
+
+    /** The bare repository standing in for the dependent repo's {@code origin}. */
+    private Path depBare;
+
+    /** The working clone of the dependent repo, cloned as a sibling of {@link #working}. */
+    private Path depClone;
+
+    /** A second clone of the dependent origin, used to advance {@code master} out of band. */
+    private Path depPublisher;
+
+    /**
+     * Builds the primary repo clone, a dependent origin with a working clone
+     * matching the dependent repo name, and an out-of-band publisher clone used
+     * to advance the dependent origin's master.
+     */
+    @Before
+    public void setUp() throws IOException, InterruptedException {
+        root = Files.createTempDirectory("git-dep-sync");
+
+        Path[] primary = seededOrigin("working");
+        working = primary[1];
+
+        Path[] dep = seededOrigin("dep");
+        depBare = dep[0];
+        depClone = dep[1];
+
+        depPublisher = root.resolve("dep-publisher");
+        git(root, "clone", "-q", depBare.toString(), depPublisher.toString());
+        configureIdentity(depPublisher);
+    }
+
+    /** Recursively deletes the temporary repositories. */
+    @After
+    public void tearDown() throws IOException {
+        if (root != null && Files.exists(root)) {
+            try (Stream<Path> walk = Files.walk(root)) {
+                walk.sorted(Comparator.reverseOrder())
+                        .forEach(p -> { try { Files.delete(p); } catch (IOException ignored) { } });
+            }
+        }
+    }
+
+    /**
+     * The incident the fix addresses in its benign form: a dependent branch that
+     * is behind the base branch and whose pull request is still open is merged up
+     * to date before the agent runs, so a consumer that builds against it sees the
+     * base branch's latest content.
+     */
+    @Test(timeout = 90000)
+    public void openBranchBehindBaseIsMergedUpToDate() throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        prepareDependent(PullRequestDetector.BranchPullRequestState.OPEN);
+
+        Assert.assertEquals("must remain on the target branch",
+                TARGET, currentBranch(depClone));
+        Assert.assertTrue("base branch's new file must be present after the sync merge",
+                Files.exists(depClone.resolve("from-base.txt")));
+        Assert.assertTrue("the branch's own commit must be preserved",
+                Files.exists(depClone.resolve("dep-only.txt")));
+    }
+
+    /**
+     * A dependent branch whose same-named pull request has already merged is not
+     * built on: the setup resets it to the base branch so the agent starts fresh,
+     * dropping the stale head rather than pushing new work onto a merged branch
+     * that is behind the base.
+     */
+    @Test(timeout = 90000)
+    public void mergedPullRequestBranchStartsFreshFromBase()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        prepareDependent(PullRequestDetector.BranchPullRequestState.MERGED);
+
+        Assert.assertEquals("must remain on the target branch",
+                TARGET, currentBranch(depClone));
+        Assert.assertEquals("branch must be reset to origin/master",
+                git(depPublisher, "rev-parse", "origin/master").trim(),
+                git(depClone, "rev-parse", "HEAD").trim());
+        Assert.assertFalse("the stale branch's own commit must be dropped",
+                Files.exists(depClone.resolve("dep-only.txt")));
+        Assert.assertTrue("the base branch's content must be present",
+                Files.exists(depClone.resolve("from-base.txt")));
+    }
+
+    /**
+     * A closed-unmerged pull request is treated like a merged one: the branch is
+     * finished and the agent starts fresh from the base.
+     */
+    @Test(timeout = 90000)
+    public void closedPullRequestBranchStartsFreshFromBase()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        prepareDependent(PullRequestDetector.BranchPullRequestState.CLOSED);
+
+        Assert.assertFalse("the stale branch's own commit must be dropped",
+                Files.exists(depClone.resolve("dep-only.txt")));
+        Assert.assertTrue("the base branch's content must be present",
+                Files.exists(depClone.resolve("from-base.txt")));
+    }
+
+    /**
+     * A branch with no pull request that is behind the base branch is stale and
+     * started fresh, matching the task's definition of staleness.
+     */
+    @Test(timeout = 90000)
+    public void noPullRequestBranchBehindBaseStartsFresh()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        prepareDependent(PullRequestDetector.BranchPullRequestState.NONE);
+
+        Assert.assertFalse("a branch behind the base with no PR must be restarted",
+                Files.exists(depClone.resolve("dep-only.txt")));
+    }
+
+    /**
+     * A branch with no pull request that is NOT behind the base (a branch a prior
+     * job just created from the current base, whose companion pull request has
+     * not opened yet) is reused, not discarded.
+     */
+    @Test(timeout = 90000)
+    public void noPullRequestBranchNotBehindBaseIsReused()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+
+        prepareDependent(PullRequestDetector.BranchPullRequestState.NONE);
+
+        Assert.assertTrue("an up-to-date branch with no PR must be kept",
+                Files.exists(depClone.resolve("dep-only.txt")));
+    }
+
+    /**
+     * When the base-branch merge conflicts, the setup fails loudly: it aborts the
+     * merge (leaving no {@code MERGE_HEAD} behind) and throws rather than letting
+     * the job push a branch still behind the base.
+     */
+    @Test(timeout = 90000)
+    public void conflictingBaseMergeFailsLoudly() throws IOException, InterruptedException {
+        // Both the branch and the base change README.md in incompatible ways.
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve("README.md"), "branch side\n", StandardCharsets.UTF_8);
+        git(depClone, "commit", "-q", "-am", "branch edits README");
+        git(depClone, "push", "-q", "origin", TARGET);
+
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.writeString(depPublisher.resolve("README.md"), "base side\n", StandardCharsets.UTF_8);
+        git(depPublisher, "commit", "-q", "-am", "base edits README");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        try {
+            prepareDependent(PullRequestDetector.BranchPullRequestState.OPEN);
+            Assert.fail("a conflicting base-branch merge must fail loudly");
+        } catch (IOException e) {
+            Assert.assertTrue("message must name the conflict and the repo: " + e.getMessage(),
+                    e.getMessage().contains("Merge conflict") && e.getMessage().contains("README.md"));
+        }
+
+        Assert.assertFalse("the conflicted merge must be aborted, leaving no MERGE_HEAD",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+    }
+
+    // ==================== Fixture helpers ====================
+
+    /**
+     * Runs {@link GitRepositorySetup#prepareDependentRepos()} then
+     * {@link GitRepositorySetup#prepareDependentReposBranches()} with the branch
+     * pull-request state forced to {@code state}.
+     */
+    private void prepareDependent(PullRequestDetector.BranchPullRequestState state)
+            throws IOException, InterruptedException {
+        CodingAgentJob job = new CodingAgentJob("ops", "dependent sync");
+        job.setWorkingDirectory(working.toString());
+        job.setTargetBranch(TARGET);
+        job.setBaseBranch("master");
+        job.setDependentRepos(Collections.singletonList(DEP_URL));
+        job.setGitUserName(JOB_NAME);
+        job.setGitUserEmail(JOB_EMAIL);
+
+        GitRepositorySetup setup = new GitRepositorySetup(job);
+        setup.setBranchStateResolver((url, branch) -> state);
+        setup.prepareDependentRepos();
+        Assert.assertEquals(Collections.singletonList(depClone.toString()),
+                setup.getDependentRepoPaths());
+        setup.prepareDependentReposBranches();
+    }
+
+    /**
+     * Creates {@link #TARGET} from the dependent origin's master, adds a commit
+     * carrying {@code file}, and pushes the branch — so the dependent clone is
+     * left on the target branch with a commit of its own.
+     */
+    private void pushDependentBranchWithOwnCommit(String file, String content)
+            throws IOException, InterruptedException {
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve(file), content, StandardCharsets.UTF_8);
+        git(depClone, "add", file);
+        git(depClone, "commit", "-q", "-m", "dependent branch commit");
+        git(depClone, "push", "-q", "origin", TARGET);
+    }
+
+    /**
+     * Commits {@code file} on the dependent origin's master through the
+     * out-of-band publisher clone, so {@code origin/master} advances past the
+     * point the target branch was created from.
+     */
+    private void advanceDependentMaster(String file, String content)
+            throws IOException, InterruptedException {
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.writeString(depPublisher.resolve(file), content, StandardCharsets.UTF_8);
+        git(depPublisher, "add", file);
+        git(depPublisher, "commit", "-q", "-m", "advance base branch");
+        git(depPublisher, "push", "-q", "origin", "master");
+    }
+
+    /**
+     * Builds a bare origin seeded with one commit on {@code master} and a working
+     * clone of it, both children of {@link #root}.
+     *
+     * @param name the basename; the bare origin is {@code <name>.git} and the
+     *             clone is {@code <name>}, matching the repo name
+     *             {@link WorkspaceResolver#extractRepoName(String)} derives
+     * @return the pair {@code {bare, clone}}
+     */
+    private Path[] seededOrigin(String name) throws IOException, InterruptedException {
+        Path bareDir = root.resolve(name + ".git");
+        git(root, "init", "-q", "--bare", "--initial-branch=master", bareDir.toString());
+
+        Path seed = Files.createDirectory(root.resolve(name + "-seed"));
+        git(seed, "init", "-q", "--initial-branch=master");
+        configureIdentity(seed);
+        Files.writeString(seed.resolve("README.md"), "seed\n", StandardCharsets.UTF_8);
+        git(seed, "add", "README.md");
+        git(seed, "commit", "-q", "-m", "seed");
+        git(seed, "remote", "add", "origin", bareDir.toString());
+        git(seed, "push", "-q", "origin", "master");
+
+        Path clone = root.resolve(name);
+        git(root, "clone", "-q", bareDir.toString(), clone.toString());
+        configureIdentity(clone);
+        return new Path[] {bareDir, clone};
+    }
+
+    /** Returns the current branch name of {@code dir}. */
+    private static String currentBranch(Path dir) throws IOException, InterruptedException {
+        return git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim();
+    }
+
+    /** Configures a committable identity in {@code dir}'s local git config. */
+    private static void configureIdentity(Path dir) throws IOException, InterruptedException {
+        git(dir, "config", "user.name", JOB_NAME);
+        git(dir, "config", "user.email", JOB_EMAIL);
+        git(dir, "config", "commit.gpgsign", "false");
+    }
+
+    /**
+     * Runs a git sub-command in {@code dir} independently of the code under test,
+     * failing the test when it exits non-zero.
+     */
+    private static String git(Path dir, String... args) throws IOException, InterruptedException {
+        GitOperations.Result result = run(dir, args);
+        Assert.assertEquals("git " + String.join(" ", args) + ": " + result.output(),
+                0, result.exitCode());
+        return result.output();
+    }
+
+    /** Runs a git sub-command in {@code dir} and returns its result whatever the exit code. */
+    private static GitOperations.Result run(Path dir, String... args)
+            throws IOException, InterruptedException {
+        String[] cmd = new String[args.length + 1];
+        cmd[0] = GitOperations.resolveGitCommand();
+        System.arraycopy(args, 0, cmd, 1, args.length);
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.directory(dir.toFile());
+        pb.redirectErrorStream(true);
+        GitOperations.augmentPath(pb);
+        Process process = pb.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        return new GitOperations.Result(List.of(args), process.waitFor(), output);
+    }
+}
