@@ -447,7 +447,9 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	 * Standardization written out as the formula it is, the deviation from the mean divided
 	 * by the square root of the mean squared deviation, differentiates by the derivative
 	 * rules alone to the closed form {@code (g - mean(g) - x̂ · mean(g · x̂)) / σ} along each
-	 * row, and its reduced deltas form no computation larger than the input.
+	 * row, and its reduced deltas form no computation larger than the input. The Jacobian
+	 * {@code (δᵢⱼ - 1/n - x̂ᵢ x̂ⱼ / n) / σ} of each row is symmetric, so the input-reduced
+	 * delta of a tangent equal to {@code g} has the same closed form, and both axes are checked.
 	 */
 	@Test(timeout = 120000)
 	public void standardization() {
@@ -487,6 +489,7 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 		CollectionProducer standardized = deviation.divide(standardDeviation);
 
 		assertMatches("out", expected, evaluate(standardized.delta(target, ReduceAxis.OUT, cp(gradient))));
+		assertMatches("in", expected, evaluate(standardized.delta(target, ReduceAxis.IN, cp(gradient))));
 		assertReduced(standardized, target, cp(gradient));
 	}
 
