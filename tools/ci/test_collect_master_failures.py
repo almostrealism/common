@@ -25,11 +25,12 @@ def _run(run_id=7, conclusion="failure", event="push", branch="master", status="
 class FakeClient:
     """Recorded GitHub payloads in place of GitHubClient."""
 
-    def __init__(self, runs, jobs=(), logs=None, pulls=(), comparison="ahead"):
+    def __init__(self, runs, jobs=(), logs=None, pulls=(), open_pulls=(), comparison="ahead"):
         self.runs = list(runs)
         self.jobs = list(jobs)
         self.logs = logs or {}
         self.pulls = list(pulls)
+        self.open_pulls = list(open_pulls)
         self.comparison = comparison
         self.compared = []
 
@@ -44,6 +45,9 @@ class FakeClient:
 
     def list_closed_pulls(self, base):
         return self.pulls
+
+    def list_open_pulls(self, base):
+        return self.open_pulls
 
     def compare(self, base_sha, head_sha):
         self.compared.append((base_sha, head_sha))
@@ -93,6 +97,30 @@ class TestLatestFixMerge(unittest.TestCase):
         self.assertIsNone(collector.latest_fix_merge([]))
 
 
+class TestTrackedByOpenPr(unittest.TestCase):
+    _FAILURES = {"org.example.FooTest#computesSum": ["test"],
+                 "org.example.BarTest#scales": ["test-cuda"]}
+
+    def test_a_qualified_name_in_a_pr_body_is_tracked(self):
+        pulls = [{"number": 42, "title": "fix", "body": "Repairs org.example.FooTest#computesSum."}]
+        self.assertEqual({"org.example.FooTest#computesSum": ["#42"]},
+                         collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_a_simple_class_dot_method_in_a_title_is_tracked(self):
+        pulls = [{"number": 7, "title": "BarTest.scales timeout", "body": ""}]
+        self.assertEqual({"org.example.BarTest#scales": ["#7"]},
+                         collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_a_bare_method_name_is_not_a_match(self):
+        pulls = [{"number": 9, "title": "rework scales helper", "body": "computesSum refactor"}]
+        self.assertEqual({}, collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_the_head_branch_names_a_pr_with_no_number(self):
+        pulls = [{"head": {"ref": "qa/master-fix-x"}, "title": "", "body": "BarTest#scales"}]
+        self.assertEqual({"org.example.BarTest#scales": ["qa/master-fix-x"]},
+                         collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+
 class TestDecide(unittest.TestCase):
     _FAILURES = {"org.example.FooTest#computesSum": ["test"]}
 
@@ -110,6 +138,19 @@ class TestDecide(unittest.TestCase):
 
     def test_no_run_starts_none(self):
         self.assertFalse(collector.decide(None, {}, True)[0])
+
+    def test_every_failure_tracked_by_an_open_pr_starts_none(self):
+        dispatch, reason = collector.decide(
+            _run(), self._FAILURES, True, {"org.example.FooTest#computesSum": ["#42"]})
+        self.assertFalse(dispatch)
+        self.assertIn("known failure", reason)
+        self.assertIn("#42", reason)
+
+    def test_one_untracked_failure_still_starts_a_round(self):
+        failures = {"org.example.FooTest#computesSum": ["test"],
+                    "org.example.NewTest#regressed": ["test-mac"]}
+        self.assertTrue(collector.decide(
+            _run(), failures, True, {"org.example.FooTest#computesSum": ["#42"]})[0])
 
 
 class TestMain(unittest.TestCase):
@@ -158,6 +199,19 @@ class TestMain(unittest.TestCase):
         out = self._main(FakeClient([_run(conclusion="success")]), "--gate")
         self.assertIn("dispatch=false", out)
         self.assertIn("failing_count=0", out)
+
+    def test_the_gate_holds_off_a_run_whose_only_failure_an_open_pr_names(self):
+        open_pulls = [{"number": 1131, "title": "Repair the FIR dispatch",
+                       "body": "Fixes org.example.FooTest#computesSum on CPU media."}]
+        out = self._main(self._failing_client(open_pulls=open_pulls), "--gate")
+        self.assertIn("dispatch=false", out)
+        self.assertIn("known failure", out)
+        self.assertIn("#1131", out)
+
+    def test_the_gate_dispatches_when_a_failure_has_no_open_pr(self):
+        open_pulls = [{"number": 1131, "title": "unrelated", "body": "nothing to see"}]
+        out = self._main(self._failing_client(open_pulls=open_pulls), "--gate")
+        self.assertIn("dispatch=true", out)
 
     def test_the_leads_name_each_failing_test_and_lane(self):
         out = self._main(self._failing_client())

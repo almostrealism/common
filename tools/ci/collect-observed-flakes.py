@@ -340,6 +340,16 @@ class GitHubClient:
             "/repos/%s/pulls?state=closed&base=%s&sort=updated&direction=desc&per_page=%d"
             % (self.repo, urllib.parse.quote(base, safe=""), min(100, limit)))
 
+    def list_open_pulls(self, base, limit=100):
+        """The most recently updated open pull requests against ``base``.
+
+        Each carries its ``number``, ``title``, ``body`` and ``head.ref``, which
+        the master-failure gate reads to tell whether a failing test is already
+        being handled by a pull request in flight."""
+        return self._request(
+            "/repos/%s/pulls?state=open&base=%s&sort=updated&direction=desc&per_page=%d"
+            % (self.repo, urllib.parse.quote(base, safe=""), min(100, limit)))
+
     def compare(self, base_sha, head_sha):
         """GitHub's comparison of two commits; its ``status`` is ``ahead`` or
         ``identical`` when ``head_sha`` contains ``base_sha``."""

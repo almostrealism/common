@@ -25,7 +25,21 @@ A round starts only when all of these hold (``--gate``):
   - that run's commit contains the merge of the most recent master-fix pull
     request, if any. Master runs take hours, so after a fix merges the newest
     completed run is often still one that started before it; dispatching from
-    it would send a second agent after a failure that is already fixed.
+    it would send a second agent after a failure that is already fixed;
+  - at least one failing test is not already being handled. A master-fix round
+    that cannot fix a failure in-round records it, and the only record this
+    gate can read is a pull request: a fix an earlier round opened, or — once
+    the round escalates a backlog task into the ``ready`` stage (see
+    ``prompts/master-fix.txt``) — the task-planning round's branch. This gate
+    runs in CI with only a ``GITHUB_TOKEN``; the FlowTree controller exposes no
+    tracker search, so a tracker task on its own is invisible here and the
+    escalation step is what turns it into a pull request this gate then sees.
+    When every failing test in the newest run is named by an open pull request,
+    the round would only repeat the last one, so it does not start. An open
+    pull request is unmerged by definition, and the gate reads the newest
+    completed run, so a fix that had merged would show in a greener run instead:
+    a test still failing here with an open pull request naming it is a known
+    failure that nothing has merged a fix for since.
 
 How many rounds may be open at once is not decided here: the round's
 cadence gate (``qa-cadence.sh``, one round per branch prefix) holds every
@@ -103,11 +117,51 @@ def latest_fix_merge(pulls):
     return max(merged, key=lambda pull: pull["merged_at"]).get("merge_commit_sha")
 
 
-def decide(run, failures, contains_fix):
+def _pr_names_test(text, test):
+    """Whether ``text`` names the failing test ``pkg.Class#method``.
+
+    Matched conservatively, on the ``Class#method`` or ``Class.method`` form a
+    round writes when it names a test (fully-qualified or simple class), never
+    on the bare method name: a false match would wrongly hold a round off and
+    leave master red, so an uncertain match counts as not named."""
+    pkg_class, _, method = test.partition("#")
+    if not method:
+        return False
+    simple = pkg_class.rsplit(".", 1)[-1]
+    tokens = (
+        "%s#%s" % (pkg_class, method), "%s.%s" % (pkg_class, method),
+        "%s#%s" % (simple, method), "%s.%s" % (simple, method),
+    )
+    return any(token in text for token in tokens)
+
+
+def tracked_by_open_pr(failures, open_pulls):
+    """Map each failing test named by an open pull request to the references of
+    the pull requests that name it (``#<number>``, else the head branch).
+
+    A failing test with no open pull request naming it is absent from the map,
+    so a round is held off only when every failing test is present."""
+    # TODO(review): matches any open PR naming the test, not only master-fix/escalation PRs; an unrelated PR could hold off a round and leave master red.
+    tracked = {}
+    for pull in open_pulls:
+        text = "%s\n%s" % (pull.get("title") or "", pull.get("body") or "")
+        number = pull.get("number")
+        ref = "#%s" % number if number else (pull.get("head") or {}).get("ref", "")
+        for test in failures:
+            if _pr_names_test(text, test):
+                tracked.setdefault(test, []).append(ref)
+    return tracked
+
+
+def decide(run, failures, contains_fix, tracked=None):
     """Whether a fix round should start, and why: ``(dispatch, reason)``.
 
     ``contains_fix`` is whether the run's commit contains the latest fix merge
-    (``True`` when there has been none)."""
+    (``True`` when there has been none). ``tracked`` maps a failing test to the
+    open pull requests that name it (see ``tracked_by_open_pr``); a round is
+    held off when every failing test is already being handled by a pull request
+    in flight."""
+    tracked = tracked or {}
     if run is None:
         return False, "no completed master push run was found"
     if run.get("conclusion") != "failure":
@@ -118,6 +172,12 @@ def decide(run, failures, contains_fix):
     if not contains_fix:
         return False, ("master run %s is for a commit that predates the latest master-fix "
                        "merge; its failures may already be fixed" % run.get("id"))
+    if all(test in tracked for test in failures):
+        refs = sorted({ref for found in tracked.values() for ref in found if ref})
+        return False, ("master run %s has %d known failure(s), tracked by %s; a round would "
+                       "only repeat the last one" % (
+                           run.get("id"), len(failures),
+                           ", ".join(refs) if refs else "an open pull request"))
     return True, "master run %s has %d failing test(s)" % (run.get("id"), len(failures))
 
 
@@ -178,10 +238,12 @@ def main(argv=None):
         return 0
 
     contains_fix = True
+    tracked = {}
     if failures:
         contains_fix = _contains(client, latest_fix_merge(client.list_closed_pulls(MASTER)),
                                  run.get("head_sha", ""))
-    dispatch, reason = decide(run, failures, contains_fix)
+        tracked = tracked_by_open_pr(failures, client.list_open_pulls(MASTER))
+    dispatch, reason = decide(run, failures, contains_fix, tracked)
     print("::notice::%s — %s" % ("starting a master-fix round" if dispatch else "no round", reason))
     print("dispatch=%s" % ("true" if dispatch else "false"))
     print("run_id=%s" % ((run or {}).get("id", "")))
