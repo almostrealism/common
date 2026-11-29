@@ -18,6 +18,7 @@ package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.almostrealism.uml.Signature;
 import io.flowtree.git.GitOperations;
 
 import java.io.File;
@@ -25,11 +26,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -106,9 +104,6 @@ class NewTypeAudit {
 
     /** Path fragment identifying a main-source Java file. */
     private static final String MAIN_SOURCE = "src/main/java/";
-
-    /** Digest of a type's source and justification, keying its audit outcome. */
-    private static final String DIGEST = "SHA-256";
 
     /** Parses the scanner's JSON output. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -378,13 +373,7 @@ class NewTypeAudit {
             }
         }
         String entry = a.getLedgerEntry() == null ? "" : a.getLedgerEntry();
-        try {
-            byte[] digest = MessageDigest.getInstance(DIGEST)
-                    .digest((text + "\u0000" + entry).getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException(DIGEST + " is unavailable", e);
-        }
+        return Signature.sha256(text + "\u0000" + entry);
     }
 
     /**

@@ -17,6 +17,7 @@
 package org.almostrealism.audio.filter;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -42,7 +43,7 @@ import org.almostrealism.collect.PackedCollection;
  * those with the tap index. This matches Java's exact 12 dB/oct biquad (a windowed-sinc FIR
  * of the same order is far steeper and audibly diverges during a cutoff sweep).</p>
  */
-public class BiquadResponseTable implements CodeFeatures {
+public class BiquadResponseTable implements CodeFeatures, Destroyable {
 	/** Number of log-spaced cutoff bins in the table. */
 	public static final int BINS = 1024;
 
@@ -61,6 +62,9 @@ public class BiquadResponseTable implements CodeFeatures {
 
 	/** Whether the responses are of the high-pass design rather than the low-pass one. */
 	private final boolean high;
+
+	/** The table {@link #rows} gathers from, tabulated on first use. */
+	private PackedCollection table;
 
 	/**
 	 * Describes the table of one biquad design.
@@ -144,17 +148,18 @@ public class BiquadResponseTable implements CodeFeatures {
 
 	/**
 	 * Builds a {@code [rows, taps]} producer selecting, for each of the {@code [rows]} cutoffs,
-	 * the row of {@code table} for the bin nearest that cutoff:
+	 * the row of this table for the bin nearest that cutoff:
 	 * {@code bin = floor(BIN_SCALE * ln(cutoff / MIN_FREQUENCY) + 0.5)}. Entirely device-side
 	 * (log, scale, floor, indexed gather). The bins of every cutoff are computed and gathered
 	 * together, so a bank of per-channel cutoffs compiles to one kernel rather than one per
-	 * channel.
+	 * channel. The table is {@link #tabulate() tabulated} on the first call and held by this
+	 * instance, which every returned producer reads until {@link #destroy()}.
 	 *
-	 * @param table   a table {@link #tabulate() tabulated} from this description
 	 * @param cutoffs shape-{@code [rows]} cutoff producer in Hz (bounded to the table's range)
 	 * @return a {@code [rows, taps]} coefficient producer
 	 */
-	public CollectionProducer rows(PackedCollection table, Producer<PackedCollection> cutoffs) {
+	public CollectionProducer rows(Producer<PackedCollection> cutoffs) {
+		if (table == null) table = tabulate();
 		int rows = shape(cutoffs).getTotalSize();
 		CollectionProducer bin = floor(add(
 				multiply(
@@ -166,5 +171,14 @@ public class BiquadResponseTable implements CodeFeatures {
 				bin.multiply((double) taps).repeat(1, taps),
 				integers(0, taps).repeat(0, rows));
 		return c(shape(rows, taps), cp(table), positions);
+	}
+
+	/** Releases the table {@link #rows} reads, if it was tabulated. */
+	@Override
+	public void destroy() {
+		if (table != null) {
+			table.destroy();
+			table = null;
+		}
 	}
 }
