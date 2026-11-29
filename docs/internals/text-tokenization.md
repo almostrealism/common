@@ -61,12 +61,19 @@ unknown character, and which models use it:
 | `Qwen3Tokenizer` (`org.almostrealism.ml.qwen3`) | `engine/ml` | `tokenizer.bin` + `merges.txt` | GPT-2 byte-to-Unicode remapping (`ByteLevelEncoder`) | byte-level remap (no character is out of vocabulary) | public `BOS_TOKEN` / `EOS_TOKEN` constants; `encode` adds on request | Qwen3 |
 | `BPE.encode(...)` + `Llama2` (`org.almostrealism.ml`, `org.almostrealism.ml.llama2`) | `engine/ml` | llama2.c `tokenizer.bin` (score + token per entry), loaded by `Llama2` | highest-score greedy merge; a leading space is stripped from the first generated token on decode | none — a character missing from the vocabulary throws | `Llama2` prepends BOS (id 1) itself before the encoded ids | Llama2 |
 | `SentencePieceTokenizer` (`org.almostrealism.ml`) | `extern/ml-djl` | a SentencePiece `.model` file, via DJL `SpTokenizer` | `U+2581`, replaced with a space on decode | delegated to DJL | delegated to DJL | DJL-backed paths |
+| `Clap2Tokenizer` (`org.almostrealism.ml.clap`), over `TiktokenBPETokenizer` (`org.almostrealism.ml.tokenization`) | `engine/ml` | tiktoken rank file (`r50k_base`: one base64 token + rank per line; the rank is both the id and the merge order, with no separate merge list) | GPT-2 `r50k` byte-level pre-tokenization, the lowest-rank adjacent pair merged first | byte-level remap (no character is out of vocabulary) | `Clap2Config` BOS/EOS/PAD, reserved above the encoding's vocabulary | the CLAP2 text tower (`Clap2TextEncoder`) |
 
 Two classes named for SentencePiece sit in different modules and must not be confused: the
 `engine/ml` `SentencePieceBPETokenizer` reads the platform's own `ARTK` binary and implements the
 SentencePiece BPE scheme in Java; the `extern/ml-djl` `SentencePieceTokenizer` is a thin wrapper
 over DJL's native `SpTokenizer` and a `.model` file. The `llms.txt` index entry for `ml-djl` names
 the DJL one; this page is about the `engine/ml` path.
+
+`TiktokenBPETokenizer` is to the tiktoken family what `ByteLevelBPETokenizer` is to the Qwen3
+family: a shared base, not a tokenizer used directly. It reads a tiktoken rank file (a vocabulary
+whose ranks are both the token ids and the merge order, with no separate merge list) and a subclass
+supplies the encoding's split pattern and control tokens. `Clap2Tokenizer` is the one concrete
+subclass today, the GPT-2 `r50k` encoding of the CLAP2 text tower.
 
 `MidiTokenizer` and `SkyTntTokenizerV2` (in the studio modules) are *not* text tokenizers: they
 turn MIDI events into compound token sequences. They are mentioned here only so a reader searching
