@@ -19,6 +19,7 @@ package io.flowtree.jobs;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.flowtree.git.RepositoryUrl;
+import io.flowtree.github.PullRequest;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.net.HttpURLConnection;
@@ -91,9 +92,7 @@ public class PullRequestDetector implements ConsoleFeatures {
             }
 
             String owner = ownerRepo.split("/")[0];
-            String apiPath = "/repos/" + ownerRepo +
-                "/pulls?head=" + owner + ":" + targetBranch +
-                "&state=open&per_page=1";
+            String apiPath = pullsHeadQueryPath(ownerRepo, owner, targetBranch, "open", 1);
 
             String responseBody = null;
 
@@ -109,6 +108,140 @@ public class PullRequestDetector implements ConsoleFeatures {
             log("Could not detect PR URL: " + e.getMessage());
             return Optional.empty();
         }
+    }
+
+    /**
+     * The state of the most relevant pull request whose head is a given branch,
+     * used to decide whether a dependent-repo branch may be reused or must be
+     * started fresh from its base branch.
+     *
+     * <p>A branch with an {@link #OPEN} pull request is the live companion of an
+     * in-flight change and is reused. A {@link #MERGED} or {@link #CLOSED} one is
+     * finished: its head is stale, so building a new change on it reopens landed
+     * work and, when the branch is behind its base, breaks consumers that build
+     * against it. {@link #NONE} means no pull request has ever named the branch,
+     * and {@link #UNKNOWN} means GitHub could not be asked — the caller treats
+     * the latter conservatively and reuses the branch rather than discarding
+     * work on a failed lookup.</p>
+     */
+    public enum BranchPullRequestState {
+        /** At least one open pull request has this branch as its head. */
+        OPEN,
+        /** No pull request is open, and the newest one for the branch merged. */
+        MERGED,
+        /** No pull request is open, and the newest one for the branch was closed unmerged. */
+        CLOSED,
+        /** No pull request has ever named this branch as its head. */
+        NONE,
+        /** GitHub could not be queried (no proxy, a transport error, or a non-GitHub remote). */
+        UNKNOWN
+    }
+
+    /**
+     * Resolves the {@link BranchPullRequestState} of {@code targetBranch} in the
+     * GitHub repository named by {@code remoteUrl}.
+     *
+     * <p>Queries every pull request whose head is the branch ({@code state=all}),
+     * so a merged or closed pull request is seen as well as an open one — the
+     * open-only {@link #detect(String, String, String)} cannot tell a branch with
+     * no pull request from one whose pull request has already landed. When any
+     * pull request is open the branch is {@link BranchPullRequestState#OPEN};
+     * otherwise the newest pull request decides between {@code MERGED} and
+     * {@code CLOSED}; an empty listing is {@code NONE}; and any failure to reach
+     * GitHub is {@code UNKNOWN}.</p>
+     *
+     * @param remoteUrl     the dependent repository's git remote URL
+     * @param targetBranch  the branch whose pull-request state is wanted
+     * @param workstreamUrl the workstream URL for controller proxy resolution,
+     *                      or {@code null} if unavailable
+     * @return the branch's pull-request state, never {@code null}
+     */
+    public BranchPullRequestState detectBranchState(String remoteUrl, String targetBranch,
+            String workstreamUrl) {
+        try {
+            String ownerRepo = extractOwnerRepo(remoteUrl);
+            if (ownerRepo == null) {
+                log("Could not extract owner/repo from remote URL: " + remoteUrl);
+                return BranchPullRequestState.UNKNOWN;
+            }
+            if (workstreamUrl == null || workstreamUrl.isEmpty()) {
+                log("No workstream URL available, cannot query GitHub API for branch PR state");
+                return BranchPullRequestState.UNKNOWN;
+            }
+
+            String owner = ownerRepo.split("/")[0];
+            String apiPath = pullsHeadQueryPath(ownerRepo, owner, targetBranch, "all", 100);
+
+            return classifyBranchState(queryViaProxy(apiPath, workstreamUrl, owner));
+        } catch (Exception e) {
+            log("Could not detect branch PR state: " + e.getMessage());
+            return BranchPullRequestState.UNKNOWN;
+        }
+    }
+
+    /**
+     * Classifies a {@code GET /pulls?head=...&state=all} response body into a
+     * {@link BranchPullRequestState}.
+     *
+     * <p>A {@code null} body is a failed query ({@code UNKNOWN}); so is a body
+     * that is not a JSON array, since a proxy or API error object (or a
+     * {@code null} literal) is not evidence that the branch has no pull request —
+     * treating it as {@code NONE} could discard work on a branch behind its base.
+     * An empty array is a branch with no pull request ({@code NONE}). An open pull
+     * request wins outright; otherwise the newest pull request (GitHub returns the
+     * listing newest-first) decides between {@code MERGED} and {@code CLOSED}.</p>
+     *
+     * @param responseBody the raw JSON array body, or {@code null} on failure
+     * @return the classified state, never {@code null}
+     */
+    BranchPullRequestState classifyBranchState(String responseBody) {
+        if (responseBody == null) {
+            return BranchPullRequestState.UNKNOWN;
+        }
+        try {
+            JsonNode root = objectMapper.readTree(responseBody);
+            if (!root.isArray()) {
+                return BranchPullRequestState.UNKNOWN;
+            }
+            if (root.isEmpty()) {
+                return BranchPullRequestState.NONE;
+            }
+            for (JsonNode node : root) {
+                if (new PullRequest(node).isOpen()) {
+                    return BranchPullRequestState.OPEN;
+                }
+            }
+            return new PullRequest(root.get(0)).isMerged()
+                    ? BranchPullRequestState.MERGED : BranchPullRequestState.CLOSED;
+        } catch (Exception e) {
+            log("Failed to parse branch PR state response: " + e.getMessage());
+            return BranchPullRequestState.UNKNOWN;
+        }
+    }
+
+    /**
+     * Builds the GitHub REST path listing pull requests whose head is
+     * {@code owner:targetBranch}, with the branch name URL-encoded.
+     *
+     * <p>The branch segment is encoded because a ref may legitimately contain
+     * {@code &} or {@code #}: left raw, the controller proxy decodes the outer
+     * {@code url} parameter and the GitHub URL it then builds reads those
+     * characters as query syntax or a fragment, so the lookup queries the wrong
+     * branch or none at all. The {@code owner:} separator is deliberately left
+     * literal so GitHub still parses the {@code head} filter.</p>
+     *
+     * @param ownerRepo    the {@code owner/repo} slug
+     * @param owner        the repository owner, used as the {@code head} prefix
+     * @param targetBranch the branch whose pull requests are listed
+     * @param state        the {@code state} filter ({@code open} or {@code all})
+     * @param perPage      the {@code per_page} page size
+     * @return the GitHub API path, ready to be proxied
+     */
+    static String pullsHeadQueryPath(String ownerRepo, String owner,
+            String targetBranch, String state, int perPage) {
+        return "/repos/" + ownerRepo + "/pulls?head=" + owner + ":"
+                + URLEncoder.encode(targetBranch, StandardCharsets.UTF_8)
+                + "&state=" + state + "&per_page=" + perPage;
     }
 
     /**
