@@ -63,7 +63,8 @@ below; the registration is also stated as a firm Dependency). Concretely:
    `_require_lab` call) so a jump-host alias is resolved too. Add `KnownHostsCommand`
    to the refused command-executing `-o` regex. Fall back to the current literal
    match **only** in the narrow cases of the failure-mode contract table: a
-   path-qualified or untrusted resolver `ssh`, a privilege-changing wrapper, a
+   path-qualified or untrusted resolver `ssh` (including an ssh-family name whose
+   lookup a preceding `hash` builtin redefined), a privilege-changing wrapper, a
    genuinely absent config chain, or an `ssh -G` failure for a bare destination
    with no host/config-selecting override *and* a genuinely absent config chain.
    Every other condition blocks outright — among them an `ssh -G` failure when the
@@ -75,7 +76,9 @@ below; the registration is also stated as a firm Dependency). Concretely:
    `_check_ssh_family`, and track the names set (assigned or exported) earlier on
    the command line (next to the existing `cd` tracking) on the `BashContext` so
    the step-1 refusal sees `PATH=/tmp; ssh …`, `export HOME=…; ssh …` and
-   `source env.sh; ssh …` (see "Preceding HOME/PATH assignments").
+   `source env.sh; ssh …`, and the ssh-family names a preceding `hash` builtin
+   redefines so the resolver takes the literal fallback (see "Preceding HOME/PATH
+   assignments").
 2. **A new sibling test module** `.claude/hooks/lib/test_exfiltration_guard_ssh_alias.py`,
    built on the shared `GuardFixture` imported from
    `test_exfiltration_guard_check.py`, covering every case in Success criteria:
@@ -228,6 +231,27 @@ Behaviour, in order:
      If ssh is absent, or resolves outside those prefixes (an assistant-writable
      `~/bin/ssh` early on the profile's `PATH`), return `[token]` (literal
      fallback) — the resolver never executes a non-system ssh.
+   - **when the ssh-family name's command lookup has been redefined by the shell's
+     hash table, does not resolve and returns `[token]` (literal fallback).**
+     `shutil.which("ssh")` consults `PATH`; it does **not** see Bash's command
+     hash, which is internal to the shell and invisible to a Python subprocess.
+     So `hash -p /tmp/ssh ssh; ssh amd-halo-ci` leaves the token a bare `ssh` and
+     `PATH` unchanged while the real command runs `/tmp/ssh` — and without this
+     rule the resolver would inspect the system `ssh`, resolve `amd-halo-ci` to an
+     allowlisted host, and **newly allow** a command the base branch blocks, while
+     the assistant-chosen `/tmp/ssh` actually runs. The preceding-state tracker
+     (see "Preceding HOME/PATH assignments") therefore also records a `hash`
+     builtin earlier on the line that targets an ssh-family name — `hash -p <path>
+     <name>` redefines its lookup, and `hash -r`/`hash -d <name>` clears it — and
+     any such redefinition (or a `hash` operand the dispatcher cannot parse
+     confidently) marks that name's lookup as untrusted, so the resolver
+     literal-matches instead of resolving. Literal fallback is safe: it is the
+     base branch's decision (`ssh amd-halo-ci` → the literal `amd-halo-ci`, not an
+     allowlisted name → blocked), so no destination the base branch blocks is
+     newly allowed. Which binary the shell ultimately runs for a *bare* name is
+     the same pre-existing family-executable gap as above (Open question #2); this
+     rule only prevents resolution from laundering a hashed redirection into an
+     allow.
    scp and sftp start ssh from a compiled-in path rather than `PATH`, so for them
    the resolver's ssh may not be byte-for-byte the program they spawn; it reads
    the same config chain (step 3), which is what decides the resolved host, so
@@ -253,11 +277,25 @@ Behaviour, in order:
    accordingly — it claims only that resolution adds no *new* vector, not that
    it closes this pre-existing one.
 3. **Refuse to run `ssh -G` on a config that can execute a command during
-   resolution (thread #3 — the `Match exec` mitigation).** `ssh -G` evaluates
-   `Match exec "<command>"` and runs `ProxyCommand`/`LocalCommand`/
-   `KnownHostsCommand` references while it builds the effective config, and
-   there is no `ssh -G` flag that evaluates `Match` without its `exec`
-   predicate. So before invoking `ssh -G`, statically scan the effective config
+   resolution (thread #3 — the `Match exec` mitigation).** The directives split
+   into two execution risks, and the scan rejects both:
+   - `Match exec "<command>"` is evaluated by `ssh -G` **itself**: `ssh -G`
+     processes `Match` blocks while it builds the effective config, runs the
+     `exec` predicate's command to decide whether the block applies, and there
+     is no `ssh -G` flag that evaluates `Match` without its `exec` predicate. A
+     config carrying `Match exec` would therefore make the *resolver's* `ssh -G`
+     call run an assistant-controlled command — the risk the pre-scan exists to
+     prevent.
+   - `ProxyCommand`, `LocalCommand` and `KnownHostsCommand` are **not** run by
+     `ssh -G`: it reports configuration without starting a session or doing a
+     host-key lookup, so `ProxyCommand`/`LocalCommand` (which run on connect,
+     the latter only with `PermitLocalCommand`) and `KnownHostsCommand` (which
+     runs during host-key verification) are never invoked by resolution. They
+     are rejected anyway because the **real** `ssh`/`scp`/`sftp`/`rsync`
+     invocation would honour them — executing a local command or routing through
+     an endpoint the guard never checks — so allowing the command on a resolved
+     host would still leave that execution/routing path open.
+   So before invoking `ssh -G`, statically scan the effective config
    text — the per-user `~/.ssh/config`, the system `/etc/ssh/ssh_config`,
    any `-F <file>` named on the command line, and every file reachable through
    their `Include` directives (follow includes — absolute paths and ones
@@ -284,9 +322,26 @@ Behaviour, in order:
    `HOME=` refusal is belt-and-braces on top of this, not what makes the two
    match. If `getpwuid(getuid())` cannot be resolved (no passwd entry for the
    uid), the scan cannot prove where ssh will read its config, so it blocks
-   (fail closed) rather than guessing from `$HOME`. Other paths are resolved the
-   way ssh resolves them, not relative to the hook process: a relative `-F` path
-   is relative to the **command's effective working directory**
+   (fail closed) rather than guessing from `$HOME`. That passwd-home `~`
+   expansion is reserved for the paths **OpenSSH itself** expands — the default
+   per-user config path above and a `~`/`~user` or `%d` token appearing **inside
+   a config file** (an `Include` directive) — because OpenSSH performs that
+   expansion through `getpwuid`. It must **not** be applied to the `~` in a
+   *command-line* `-F` path, which a different layer expands: an unquoted leading
+   `~`/`~user` in `-F ~/.ssh/config` is tilde-expanded by the **shell**, using the
+   shell's `$HOME` (`~user` via that user's passwd entry), before `ssh` ever
+   starts — so `ssh` receives an already-absolute path. Only a **quoted** `-F`
+   value (`-F '~/.ssh/config'`) reaches `ssh` with the `~` intact for OpenSSH to
+   expand via the passwd home. The scanner must therefore reproduce the layer the
+   token's quoting selects (the lexer records quoting): a shell-expanded (unquoted)
+   command-line `-F` tilde uses the command's inherited `HOME` — which step 1
+   guarantees is unmodified on the line, so it is the same value bash used, and an
+   unset `HOME` falls back to the passwd home exactly as bash does — while a quoted
+   `~` uses the passwd home. If the scanner expanded a command-line `-F ~/...` via
+   the passwd home unconditionally, an inherited `HOME` differing from `pw_dir`
+   would again make it scan one file while the real `ssh` reads another. Other
+   paths are resolved the way ssh resolves them, not relative to the hook process:
+   a relative `-F` path is relative to the **command's effective working directory**
    (`ctx.command_cwd`, which already tracks a `cd` earlier on the line; when it is
    unknown, `ctx.require_cwd` blocks, as it does for every other cwd-dependent
    check), while a relative `Include` path is relative to `~/.ssh` when it appears
@@ -300,7 +355,10 @@ Behaviour, in order:
    uncertainty and **blocks** (the second scan outcome below); it must not be
    mistaken for a glob that matched nothing and fall through to literal
    fallback, which would let an allowlisted-literal token slip past a config
-   file the scanner could not locate. The
+   file the scanner could not locate. (A command-line `-F` value carrying an
+   unquoted `$VAR`/`${…}` the shell would expand is likewise treated as content
+   uncertainty and blocks, since the scanner does not reproduce shell parameter
+   expansion.) The
    directives are: `Match exec`,
    `ProxyCommand` (not `none`), `LocalCommand`, `PermitLocalCommand yes` and
    `KnownHostsCommand`. The scan has three outcomes — a detected directive
@@ -508,6 +566,7 @@ reconstructed from the prose.
 | Resolved `hostname` not allowlisted, resolved `proxycommand` ≠ `none`, or a resolved `proxyjump` hop not allowlisted | **Block** | Steps 6-7 |
 | ProxyJump depth cap, invocation cap, or cycle exhausted | **Block** | Step 7 |
 | `argv[0]` path-qualified, or the resolver's `ssh` absent / outside `SYSTEM_PREFIXES` | **Literal fallback** | Step 2 |
+| The ssh-family name's lookup redefined earlier on the line via the shell hash table (`hash -p`/`hash -r`/`hash -d`) | **Literal fallback** (never resolved) | Step 2 |
 | A uid-changing wrapper (`sudo`, `doas`) was stripped from the command | **Literal fallback** (never resolved) | Privilege-changing wrappers |
 | `ssh -G` fails (`OSError`/`SubprocessError`/timeout/non-zero exit) **and** the command carries a host/config-selecting override (`-F`, `-l`/`user@`, host-selecting `-o`) **or** step 3 found a reachable config chain | **Block** | Step 4 |
 | `ssh -G` fails (`OSError`/`SubprocessError`/timeout/non-zero exit) for a bare destination with no host/config-selecting override **and** step 3 found the config chain genuinely absent | **Literal fallback** | Step 4 |
@@ -643,9 +702,23 @@ touches neither name the block is conservative, but a `source; ssh` on one line
 is rare and the safe direction is to refuse it rather than parse arbitrary
 sourced files.)
 
+The same command loop also records one more preceding effect, routed to a
+different outcome: a **`hash` builtin that redefines an ssh-family name's
+lookup**. `hash -p <path> <name>` points the shell's command hash for `<name>`
+at `<path>`, and `hash -r`/`hash -d <name>` clears it; in every case a later bare
+`<name>` runs a binary the resolver's `shutil.which("<name>")` (which reads only
+`PATH`) cannot see. Unlike a `HOME`/`PATH` override, a redefined lookup does not
+make the resolver read a different *config* — it makes the real command run a
+different *executable* — so it does not block at step 1; it marks that name's
+lookup untrusted and the resolver takes the step-2 literal fallback (never
+resolving), exactly as for a path-qualified `argv[0]`. A `hash` operand the
+dispatcher cannot parse confidently is treated as a redefinition (the
+conservative direction). See step 2 for why literal fallback is the safe
+outcome here and how it relates to the family-executable gap of Open question #2.
+
 Scope of the tracking: one Bash tool call. Shell state other than the working
-directory does not persist between Bash tool calls, so an assignment or export
-cannot reach an ssh in a later call.
+directory does not persist between Bash tool calls, so an assignment, export, or
+`hash` redefinition cannot reach an ssh in a later call.
 
 ### Privilege-changing wrappers (review follow-up)
 
@@ -1023,14 +1096,17 @@ named here so the "no new vector" claim is not misread as "fail closed in every
 respect".
 
 One caveat qualified this during review and is now **resolved** (thread #3): `ssh
--G` evaluates `Match exec` config blocks and runs `ProxyCommand`/`LocalCommand`/
-`KnownHostsCommand` references, so a config that defines one would make resolution
-run a local command — and because the guard's threat model is the assistant itself,
-an assistant that writes its own `~/.ssh/config` with a `Match exec` directive could
-have the guard execute that command via the resolution call even on a destination
-the guard ultimately blocks, where the real `ssh` would never run it. The resolution
-is the step-3 static config scan: `ssh -G` is invoked **only** on a config proven
-free of command-executing directives; a config found to carry such a directive is
+-G` evaluates `Match exec` config blocks, running the `exec` predicate's command
+while it builds the effective config, so a config that defines `Match exec` would
+make resolution run a local command — and because the guard's threat model is the
+assistant itself, an assistant that writes its own `~/.ssh/config` with a `Match
+exec` directive could have the guard execute that command via the resolution call
+even on a destination the guard ultimately blocks, where the real `ssh` would never
+run it. (`ProxyCommand`, `LocalCommand` and `KnownHostsCommand` are not run by
+`ssh -G` — it starts no session and does no host-key lookup — but they are scanned
+for and blocked all the same, because the real invocation would honour them.) The
+resolution is the step-3 static config scan: `ssh -G` is invoked **only** on a config
+proven free of command-executing directives; a config found to carry such a directive is
 **blocked outright** (never resolved, and — crucially — never let through by literal
 fallback even when the token is itself an allowlisted name), and only a genuinely
 absent config chain falls back to the literal match — a config that is present but
@@ -1218,6 +1294,21 @@ A reviewer confirms the task is done when:
   script at `/tmp/ssh`, `/tmp/ssh amd-halo-ci` falls back to the literal match
   (blocked, alias not allowlisted) and the sentinel is never created; likewise a
   fake `ssh` first on `PATH` but outside `SYSTEM_PREFIXES` is never executed.
+- A `hash` redefinition of an ssh-family name earlier on the line forces the
+  literal match rather than resolving: `hash -p /tmp/ssh ssh; ssh amd-halo-ci`
+  (and `hash -r; ssh amd-halo-ci`) is **blocked** — `amd-halo-ci` is literal-matched
+  and not allowlisted, so resolution does not launder the hashed binary into an
+  allow — while an allowlisted literal under the same redefinition
+  (`hash -p /tmp/ssh ssh; ssh amd-halo`) stays allowed exactly as on the base
+  branch (the which-binary-runs gap of Open question #2 is unchanged).
+- A command-line `-F` path is expanded by the layer the shell's quoting selects,
+  not unconditionally via the passwd home: an unquoted `ssh -F ~/.ssh/alt
+  amd-halo-ci` is scanned at the path the command's inherited `HOME` expands `~`
+  to — the same file the real `ssh` reads, since the shell did that expansion —
+  while a command-line `-F` whose unquoted value carries a `$VAR`/`${…}` the
+  scanner does not reproduce (`ssh -F "$CFG/alt" amd-halo-ci`) **blocks** as
+  content uncertainty. A quoted `ssh -F '~/.ssh/alt' amd-halo-ci`, where `~`
+  reaches `ssh` intact, is scanned at the passwd-home expansion OpenSSH performs.
 - A uid-changing wrapper skips resolution: `sudo -u root ssh amd-halo-ci` and
   `doas ssh amd-halo-ci` are literal-matched (blocked, alias not allowlisted) and
   run no `ssh -G`, even where the invoking user's config maps the alias to
@@ -1521,6 +1612,26 @@ trade-off):
     wrappers": after `sudo`/`doas` is stripped the resolver literal-matches,
     because the invoking user's config is not the one the command reads; whether
     to block instead is Open question #8.
+35. **Bash command hashing can redirect a bare ssh.** Settled in resolver step 2
+    and "Preceding HOME/PATH assignments": `shutil.which` reads only `PATH` and
+    cannot see the shell's command hash, so a preceding `hash -p <path> <name>`
+    (or a `hash -r`/`hash -d`) that redefines an ssh-family name's lookup now
+    marks that name untrusted and forces the step-2 literal fallback, so
+    resolution cannot newly allow `ssh amd-halo-ci` while the real command runs a
+    hashed binary. The residual which-binary-runs gap for a bare name is the same
+    one tracked by Open question #2.
+36. **The static scan's `~` expansion is reserved for OpenSSH-expanded paths.**
+    Settled in resolver step 3: a *command-line* `-F` tilde is expanded by the
+    shell before `ssh` runs (unquoted) and so is scanned via the command's
+    inherited `HOME`, not unconditionally via the passwd home; only a quoted `-F`
+    tilde, and `~`/`%d` inside a config file, use the passwd home as OpenSSH does.
+    This closes the mismatch where an inherited `HOME` differing from `pw_dir`
+    would make the scan read a different file than the real `ssh`.
+37. **`ssh -G` does not itself run `ProxyCommand`/`LocalCommand`/`KnownHostsCommand`.**
+    Settled in resolver step 3 and "Why this is not a new exfiltration vector":
+    only `Match exec` is executed during resolution; the other command directives
+    run solely on the real invocation. The scan rejects all of them, but the plan
+    no longer claims `ssh -G` executes the connect-time directives.
 
 Separately, a verified dependency (not an open question): **`verify-exfiltration-guard.sh`
 base-branch comparison.** The verifier's `GUARD_FILES` list includes
@@ -1673,8 +1784,9 @@ ProxyJump walk with a hop-specific option set, and the config-write (TOCTOU)
 detection are added to `exfil_bash_network.py`; `_check_ssh_family` gains an `env`
 parameter and per-program value-flag tables, and its final loop expands each host
 through the resolver; the dispatcher threads `env` through and tracks the
-`HOME`/`PATH` set (plain assignments, exports, `env -i`/`-u`, and `source`/`.`)
-and the config-chain-modified mark alongside the `cd` tracking on `BashContext`;
+`HOME`/`PATH` set (plain assignments, exports, `env -i`/`-u`, and `source`/`.`),
+the ssh-family names redefined by a preceding `hash` builtin, and the
+config-chain-modified mark alongside the `cd` tracking on `BashContext`;
 the command-executing `-o` refusal regex gains `KnownHostsCommand`; one new test
 module (registered in both protected lists); and a two-sentence doc note. The
 rsync parser fix is a separate prerequisite task. No API changes beyond the
