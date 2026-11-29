@@ -20,9 +20,9 @@ import static io.flowtree.JsonFieldExtractor.MAPPER;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import io.flowtree.JsonFieldExtractor;
+import io.almostrealism.uml.Signature;
 import org.almostrealism.io.ConsoleFeatures;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -31,8 +31,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 
 /**
  * Forgiving parser for opencode's JSON output.
@@ -71,24 +69,14 @@ final class OpencodeOutputParser {
      *
      * @param input     the text to fingerprint; {@code null} yields {@code "null"}
      * @param maxHexLen  maximum number of leading hex characters to return
-     * @return the truncated hex digest, or a {@code hashCode}-based fallback if
-     *         SHA-256 is unavailable
+     * @return the truncated hex digest of {@link Signature#sha256(String)}
      */
     private static String sha256Prefix(String input, int maxHexLen) {
         if (input == null) {
             return "null";
         }
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder();
-            for (byte b : digest) {
-                hex.append(String.format("%02x", b));
-            }
-            return hex.substring(0, Math.min(maxHexLen, hex.length()));
-        } catch (NoSuchAlgorithmException e) {
-            return Integer.toHexString(input.hashCode());
-        }
+        String hex = Signature.sha256(input);
+        return hex.substring(0, Math.min(maxHexLen, hex.length()));
     }
 
     /**

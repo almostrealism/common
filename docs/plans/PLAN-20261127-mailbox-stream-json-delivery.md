@@ -1,18 +1,19 @@
 ---
-status: in-progress
+status: completed
 created: 2026-11-27
-closed:
+closed: 2026-11-28
 tracker: [5f13d1c7-e94d-43d8-a614-1ec04f7aff93]
 ---
 
 # PLAN-20261127: Deliver mailbox messages to a running Claude session via stream-json input
 
-Status: in progress. This document began as the design pass the tracker task asked for;
-implementation has since started against it. It is written against the code on
+Status: completed (closed with the tracker task). This document began as the design pass
+the tracker task asked for, and implementation started against it: the runner-side mechanism
+in §0 landed (default-off), while the later stages recorded there were not carried further
+before the task was closed. It is written against the code on
 `feature/mailbox-stream-json-delivery`, and every mechanism it names is cited to a real
 class and method so the implementation stages can be checked against it. See
-**§0 Implementation status** immediately below for what has landed and what is deferred,
-and why.
+**§0 Implementation status** immediately below for what landed and what was left, and why.
 
 ---
 
@@ -44,7 +45,8 @@ off; verified by unit tests):**
   stdin immediately (EOF) so a flagged session still terminates — the plumbing without
   delivery, exactly as §10 Stage 3 specifies.
 
-**Deferred (not in this change), with the reason:**
+**Not carried further (left unimplemented when the task closed), with the reason each was
+deferred at the time:**
 
 - **Stage 2 (job axis)** — threading `deliverMailboxToSession` through `CodingAgentJob` /
   `CodingAgentJobFactory` / `CodingAgentJobCodec` / `FlowTreeApiEndpoint` /
