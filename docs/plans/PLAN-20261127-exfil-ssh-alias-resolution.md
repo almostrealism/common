@@ -2248,7 +2248,10 @@ non-`ci/` branch. A guard-*library* edit therefore **does** trip the integrity c
 it is not limited to workflow-file edits — so the implementing job must run the
 workflow with `override_integrity_checks` set, exactly as the design doc's "Adding an
 allowlisted host" step 4 prescribes for any enforcement-file change. The new sibling
-test module is not in `GUARD_FILES`, so adding it does not itself trip CHECK 3; the
+test module does not itself trip CHECK 3, even once Scope item 4a lists it in
+`GUARD_FILES`: CHECK 3 skips a listed file that does not exist at the merge base,
+and the tampering step's `PROTECTED_FILES` loop one that does not exist on
+`origin/master`, each treating it as a first-time introduction. Only later edits to the module are compared. The
 edit to `exfil_bash_network.py` (and any new case added to
 `test_exfiltration_guard_check.py`) is what requires the override. This is a
 dependency to satisfy at submission time, not a reason to weaken the check.
