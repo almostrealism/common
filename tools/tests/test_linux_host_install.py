@@ -99,6 +99,17 @@ _FAKE_MVN = r"""#!/bin/bash
 echo "Apache Maven ${FAKE_MVN_VERSION:-3.9.10} (fake)"
 """
 
+
+def _fake_mvn(version):
+    """A stand-in ``mvn`` that reports a fixed version.
+
+    Unlike ``_FAKE_MVN`` (whose version follows ``FAKE_MVN_VERSION`` at run
+    time), this bakes the version in, so a single install can see two mvn
+    binaries that report different versions in different PATH directories —
+    which is how the precedence tests decide which one the installer picks.
+    """
+    return "#!/bin/bash\necho \"Apache Maven %s (fake)\"\n" % version
+
 _FAKE_DOCKER = r"""#!/bin/bash
 [ "$1" = info ] && exit "${FAKE_DOCKER_INFO_RC:-0}"
 exit 0
@@ -328,35 +339,48 @@ class PreconditionTests(_InstallFixture):
         self.assertNotIn("older than 3.9", result.stderr)
         self.assertIn("is not registered", result.stderr)
 
-    def _move_mvn_to_tool_dir(self):
-        """Moves mvn out of PATH into a directory only FLOWTREE_AGENT_PATH names."""
-        tools = os.path.join(self.tmp, "opt", "maven", "bin")
-        os.makedirs(tools)
-        shutil.move(os.path.join(self.bin, "mvn"), os.path.join(tools, "mvn"))
-        return tools
-
     def test_maven_reached_only_through_agent_path_is_found(self):
-        tools = self._move_mvn_to_tool_dir()
+        # The mvn on the ordinary PATH (and so any system mvn behind it) is too
+        # old; the only new-enough mvn lives in a directory nothing but
+        # FLOWTREE_AGENT_PATH names. Reaching the registration step therefore
+        # proves the installer used the agent-path mvn — had it ignored the
+        # setting, it would have fallen through to the 3.8.6 and refused it.
+        _write(os.path.join(self.bin, "mvn"), _fake_mvn("3.8.6"), True)
+        tools = os.path.join(self.tmp, "opt", "maven", "bin")
+        _write(os.path.join(tools, "mvn"), _fake_mvn("3.9.10"), True)
         with open(self.env_file, "a") as f:
             f.write("FLOWTREE_AGENT_PATH=%s\n" % tools)
         result = self.run_install()
-        self.assertEqual(1, result.returncode)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertNotIn("older than 3.9", result.stderr)
         self.assertNotIn("mvn is not on PATH", result.stderr)
         self.assertIn("is not registered", result.stderr)
 
-    # TODO(review): relies on no real mvn in /usr/bin (which run_install's PATH keeps); assert precedence with a 3.8 fake instead.
     def test_agent_path_replaces_the_default_tool_path(self):
+        # A too-old mvn sits in the default tool path (~/.local/bin), a
+        # new-enough one in the fixture bin behind it. Without the setting the
+        # default path wins and the install refuses the 3.8.6; pointing
+        # FLOWTREE_AGENT_PATH elsewhere must DROP the default path entirely
+        # (replace, not augment), so the fixture bin's 3.9.10 is reached. A
+        # system mvn cannot decide either case: the fixture bin's mvn precedes
+        # it on PATH in both runs.
         default_tools = os.path.join(self.home, ".local", "bin")
-        os.makedirs(default_tools)
-        shutil.move(os.path.join(self.bin, "mvn"), os.path.join(default_tools, "mvn"))
-        self.assertIn("is not registered", self.run_install().stderr)
-        shutil.rmtree(os.path.join(self.agent_home, "lib"))
-        with open(self.env_file, "a") as f:
-            f.write("FLOWTREE_AGENT_PATH=%s\n" % os.path.join(self.tmp, "nowhere"))
-        result = self.run_install()
-        self.assertEqual(1, result.returncode)
-        self.assertIn("mvn is not on PATH", result.stderr)
+        _write(os.path.join(default_tools, "mvn"), _fake_mvn("3.8.6"), True)
+        _write(os.path.join(self.bin, "mvn"), _fake_mvn("3.9.10"), True)
+
+        refused = self.run_install()
+        self.assertEqual(1, refused.returncode, refused.stderr)
+        self.assertIn("older than 3.9", refused.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib")))
+
+        elsewhere = os.path.join(self.tmp, "agent-path")
+        os.makedirs(elsewhere)
+        with open(self.env_file, "a") as f:
+            f.write("FLOWTREE_AGENT_PATH=%s\n" % elsewhere)
+        result = self.run_install()
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertNotIn("older than 3.9", result.stderr)
+        self.assertIn("is not registered", result.stderr)
 
     def test_installer_and_launcher_share_the_default_tool_path(self):
         def default_tool_path(name):
