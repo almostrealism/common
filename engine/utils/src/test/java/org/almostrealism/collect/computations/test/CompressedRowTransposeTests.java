@@ -28,6 +28,8 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
+import org.almostrealism.collect.computations.CollectionPermute;
+import org.almostrealism.collect.computations.PackedCollectionEnumerate;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -338,6 +340,70 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 
 		assertSameElements(b -> cp(denseTranspose(square, b)).traverse(1).multiply(c(2.0)),
 				b -> cp(square).transpose().traverse(1).multiply(c(2.0)));
+	}
+
+	/**
+	 * Returns the fixed matrix in ordinary dense memory, as the transpose of its dense transpose.
+	 *
+	 * @param matrix the sparse matrix
+	 * @param backend the backend to evaluate on
+	 * @return the dense {@code (rows, cols)} matrix
+	 */
+	private PackedCollection denseMatrix(PackedCollection matrix, ComputeRequirement backend) {
+		PackedCollection dense = evaluate(cp(denseTranspose(matrix, backend)).transpose(), backend);
+		assertTrue("the reference should be dense", dense.getShape().getOrder() == null);
+		return dense;
+	}
+
+	/**
+	 * Only an enumeration that amounts to a transpose is resolved to the structural transpose:
+	 * a window of two columns of a sparse matrix, or an enumeration of the rows, remains an
+	 * enumeration read through the matrix's ordering, and its elements equal the same
+	 * enumeration of the dense matrix. A dense matrix has no ordering to transpose, so its
+	 * column enumeration remains an enumeration although it is a transpose.
+	 */
+	@Test(timeout = 60000)
+	public void nonTransposeEnumerationStaysAnEnumeration() {
+		PackedCollection matrix = sparse();
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
+
+		CollectionProducer windows = cp(matrix).enumerate(1, 2);
+		assertTrue(windows instanceof PackedCollectionEnumerate);
+		assertFalse(((PackedCollectionEnumerate) windows).isTranspose());
+		assertTrue(shape(windows).getOrder() != order.transpose());
+
+		CollectionProducer rows = cp(matrix).enumerate(0, 1);
+		assertTrue(rows instanceof PackedCollectionEnumerate);
+		assertFalse(((PackedCollectionEnumerate) rows).isTranspose());
+
+		PackedCollection dense = denseMatrix(matrix, backends().get(0));
+		CollectionProducer denseColumns = cp(dense).enumerate(1, 1);
+		assertTrue(denseColumns instanceof PackedCollectionEnumerate);
+		assertTrue(((PackedCollectionEnumerate) denseColumns).isTranspose());
+
+		assertSameElements(b -> cp(denseMatrix(matrix, b)).enumerate(1, 2).multiply(c(2.0)),
+				b -> cp(matrix).enumerate(1, 2).multiply(c(2.0)));
+		assertSameElements(b -> cp(denseMatrix(matrix, b)).enumerate(0, 1).multiply(c(2.0)),
+				b -> cp(matrix).enumerate(0, 1).multiply(c(2.0)));
+	}
+
+	/**
+	 * Only the permutation that swaps the two axes of a sparse matrix is resolved to the
+	 * structural transpose: the identity permutation remains a permutation and reads the matrix
+	 * untransposed.
+	 */
+	@Test(timeout = 60000)
+	public void identityPermuteIsNotTransposed() {
+		PackedCollection matrix = sparse();
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
+
+		CollectionProducer identity = cp(matrix).permute(0, 1);
+		assertTrue(identity instanceof CollectionPermute);
+		assertTrue(shape(identity).getOrder() != order.transpose());
+		assertTrue(Arrays.equals(new long[] { 4, 6 }, shape(identity).extentLong()));
+
+		assertSameElements(b -> cp(denseMatrix(matrix, b)).multiply(c(2.0)),
+				b -> cp(matrix).permute(0, 1).multiply(c(2.0)));
 	}
 
 	/** The product of the transpose is the segmented reduction, not a dense product. */
