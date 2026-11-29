@@ -98,12 +98,15 @@ _VALUE = "placeholder-value"
 # docs-review.txt and doc-qa.txt restrict to `docs/`, which already contains the
 # log, so they need no exception; goal-decomposition.txt commits nothing at all, so
 # it has no file set to extend and reports the observation in its summary instead.
-# TODO(review): project-planning.txt also commits only to docs/plans/ (plan doc + MANAGER_LOG.md); evaluate whether it is a fixed-scope round needing the same exception.
+# project-planning.txt and task-planning.txt are the two planning rounds: both fix
+# their deliverables to files under `docs/plans/`, which excludes the log, so both
+# carry the exception.
 _VENDOR_LOG = "docs/internals/vendor-promotion-log.md"
 _FIXED_SCOPE_PROMPTS = (
     "retrospective.txt",
     "coverage.txt",
     "task-planning.txt",
+    "project-planning.txt",
 )
 # The auto-review reviewer prompt bounds its fixes to the branch's declared scope
 # and routes anything outside it to a follow-up. It must not treat a row appended
@@ -531,12 +534,18 @@ class PromptBuilderTests(unittest.TestCase):
         instruction appends a row to the vendor-promotion log. Each such prompt
         names that log as an always-permitted exception and points at the
         CLAUDE.md rule that requires it.
+
+        Asserting the "always permitted" wording — not merely that the path and
+        an unrelated CLAUDE.md mention both appear somewhere — is deliberate: an
+        edit that kept both strings while declaring the log forbidden would be a
+        regression this test must catch.
         """
         for name in _FIXED_SCOPE_PROMPTS:
             with self.subTest(prompt=name):
                 text = _read(os.path.join(_PROMPT_DIR, name))
                 self.assertIn(_VENDOR_LOG, text)
                 self.assertIn("CLAUDE.md", text)
+                self.assertIn("always permitted", text)
 
     def test_scope_reviewer_accepts_the_vendor_promotion_log(self):
         """The scope-bounded reviewer must not flag a vendor-promotion-log row as
