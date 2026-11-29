@@ -86,7 +86,7 @@ public class SampleMixerTest extends TestSuiteBase {
 
 		sampleMixer.setFrame(128.0);
 		for (int i = 0; i < 2; i++) {
-			Assert.assertEquals("each channel clock is set to the seeked frame",
+			Assert.assertEquals("each channel clock is set to the requested frame",
 					128.0, sampleMixer.getSample(i).getClock().getFrame(), 0.0);
 		}
 	}
