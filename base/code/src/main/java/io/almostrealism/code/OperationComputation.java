@@ -83,6 +83,9 @@ public interface OperationComputation<T> extends Computation<T>, Operation {
 		public Collection<Process<?, ?>> getDestinations() { return op.getDestinations(); }
 
 		@Override
+		public boolean hasHiddenMemory() { return op.hasHiddenMemory(); }
+
+		@Override
 		public OperationMetadata getMetadata() {
 			return op instanceof OperationInfo ? ((OperationInfo) op).getMetadata() : null;
 		}

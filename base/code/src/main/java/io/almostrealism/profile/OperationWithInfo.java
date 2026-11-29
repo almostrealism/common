@@ -91,6 +91,9 @@ public class OperationWithInfo implements Operation, OperationInfo {
 	public Collection<Process<?, ?>> getDestinations() { return operation.getDestinations(); }
 
 	@Override
+	public boolean hasHiddenMemory() { return operation.hasHiddenMemory(); }
+
+	@Override
 	public Runnable get() { return new RunnableWithInfo(getMetadata(), operation.get()); }
 
 	@Override

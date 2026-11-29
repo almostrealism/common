@@ -16,12 +16,16 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.profile.OperationMetadata;
+import io.almostrealism.profile.OperationWithInfo;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.graph.CollectionReceptor;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.mem.ExecutionStep;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.util.TestSuiteBase;
@@ -238,6 +242,41 @@ public class ExecutionStepTest extends TestSuiteBase {
 
 		ExecutionStep withCallback = new ExecutionStep(new CollectionReceptor(dest, null, () -> { }).push(p(in)));
 		Assert.assertFalse(withCallback.isResolvable());
+	}
+
+	/**
+	 * A wrapper that isolates an operation, or attaches profiling metadata to it, reports the
+	 * hidden memory of the operation it wraps, so a step over the wrapper is not resolvable
+	 * when the wrapped operation is not, even though the wrapper exposes the wrapped children.
+	 */
+	@Test(timeout = 60000)
+	public void wrappersReportHiddenMemoryOfWrappedOperation() {
+		PackedCollection a = new PackedCollection(8);
+		PackedCollection b = new PackedCollection(8);
+
+		Assignment<PackedCollection> visible = a(p(b), cp(a).multiply(2.0));
+		Assignment<PackedCollection> hidden =
+				new Assignment<>(8, p(b), cp(a).multiply(2.0)) {
+					@Override
+					public boolean hasHiddenMemory() { return true; }
+				};
+		Assert.assertFalse(hidden.getChildren().isEmpty());
+
+		OperationMetadata metadata = new OperationMetadata("wrapped", "wrapped operation");
+		List<Process<Process<?, ?>, Runnable>> visibleWrappers =
+				List.of(visible.isolate(), OperationWithInfo.of(metadata, visible));
+		List<Process<Process<?, ?>, Runnable>> hiddenWrappers =
+				List.of(hidden.isolate(), OperationWithInfo.of(metadata, hidden));
+
+		for (Process<Process<?, ?>, Runnable> wrapper : visibleWrappers) {
+			Assert.assertFalse(wrapper.hasHiddenMemory());
+			Assert.assertTrue(new ExecutionStep(wrapper).isResolvable());
+		}
+
+		for (Process<Process<?, ?>, Runnable> wrapper : hiddenWrappers) {
+			Assert.assertTrue(wrapper.hasHiddenMemory());
+			Assert.assertFalse(new ExecutionStep(wrapper).isResolvable());
+		}
 	}
 
 	/**
