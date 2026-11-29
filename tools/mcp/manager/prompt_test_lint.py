@@ -179,11 +179,15 @@ class _MvnTestSegmentMatcher:
 
     # A launcher written as a command token: longest name first so "mvn.cmd"
     # is not read as "mvn" followed by ".cmd", and not glued to a following
-    # word or path character ("mvn-plugin", "mvn/bin").
+    # word or path character ("mvn-plugin", "mvn/bin"). Any closing quote of a
+    # quoted launcher (`"mvn" test`, `'mvn' test`) is consumed with the match so
+    # the scan of its arguments begins at the phase word rather than at a
+    # quote-only token, which `_command_runs_test_phase` would read as an empty
+    # word and stop on -- accepting the broad command the submit side rejects.
     _MVN_COMMAND_PATTERN = re.compile(
         r"(?<![\w.-])(?:" + "|".join(
             re.escape(n) for n in sorted(_MVN_LAUNCHER_NAMES, key=lambda n: (-len(n), n)))
-        + r")(?![\w/-])",
+        + r")(?![\w/-])[`'\")]*",
         re.IGNORECASE)
     # Maven options that take their value as the next word ("-pl engine/utils").
     _VALUE_OPTIONS = frozenset({

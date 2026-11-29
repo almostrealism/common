@@ -113,10 +113,14 @@ public class PromptTestInstructionLinter {
 
 	/** Matches a Maven launcher written as a command word: longest name first, so {@code mvn.cmd}
 	 * is not read as {@code mvn} followed by {@code .cmd}, and not glued to a following word or
-	 * path character ({@code mvn-plugin}, {@code mvn/bin}). */
+	 * path character ({@code mvn-plugin}, {@code mvn/bin}). Any closing quote of a quoted launcher
+	 * ({@code "mvn" test}, {@code 'mvn' test}) is consumed with the match so {@link
+	 * #commandRunsTestPhase} begins scanning at the phase word rather than at a quote-only token,
+	 * which it would read as an empty word and stop on -- accepting the broad command the
+	 * submit-side {@code prompt_test_lint.py} rejects. */
 	private static final Pattern MVN_COMMAND_PATTERN = Pattern.compile(
 			"(?<![\\w.-])(?:" + alternation(PostCompletionCommandValidator.MVN_LAUNCHER_NAMES)
-					+ ")(?![\\w/-])", Pattern.CASE_INSENSITIVE);
+					+ ")(?![\\w/-])[`'\")]*", Pattern.CASE_INSENSITIVE);
 
 	/** Maven options that take their value as the next word ({@code -pl engine/utils}), lower-cased. */
 	private static final Set<String> VALUE_OPTIONS = new HashSet<>(Arrays.asList(
@@ -723,15 +727,21 @@ public class PromptTestInstructionLinter {
 	 * {@code -DskipTests}) or a Maven lifecycle phase as its first word ({@code clean},
 	 * {@code install}). A command split across lines continues with one of these; an ordinary
 	 * prose sentence following a line that merely mentions {@code mvn} continues with a word like
-	 * "to"/"and"/"then" and must NOT be joined.
+	 * "to"/"and"/"then" and must NOT be joined. The first token is taken with the Unicode-aware
+	 * {@link #COMMAND_WHITESPACE}, matching Python's {@code str.strip().split()}: Java's
+	 * {@link String#trim()} and bare {@code \s} are ASCII-only, so a continuation introduced by a
+	 * non-ASCII separator such as a non-breaking space would otherwise be joined by the submit-side
+	 * linter but not here, hiding the command from the controller.
 	 */
 	private static boolean opensWithMavenArgument(String nextLine) {
-		String stripped = nextLine.trim();
-		if (stripped.isEmpty()) {
-			return false;
+		for (String token : COMMAND_WHITESPACE.split(nextLine)) {
+			if (token.isEmpty()) {
+				continue;
+			}
+			return token.startsWith("-")
+					|| MVN_LIFECYCLE_PHASES.contains(token.toLowerCase(Locale.ROOT));
 		}
-		String first = stripped.split("\\s+", 2)[0];
-		return first.startsWith("-") || MVN_LIFECYCLE_PHASES.contains(first.toLowerCase(Locale.ROOT));
+		return false;
 	}
 
 	/**

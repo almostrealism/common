@@ -905,6 +905,24 @@ class TestLintPromptForBroadTestInstructions(unittest.TestCase):
                 self.assertTrue(lint_prompt_for_broad_test_instructions(prompt),
                                 "a quoted option value must not bypass the guard")
 
+    def test_quoted_launcher_does_not_hide_the_test_phase(self):
+        # A quoted launcher ("mvn" test / 'mvn' test) attaches a closing quote
+        # to the launcher word; the command scan must consume it and still read
+        # the "test" phase rather than stopping on a quote-only token.
+        for prompt in ('Run "mvn" test to check your change.',
+                       "Run 'mvn' test to check your change.",
+                       'Run `mvn` test to check your change.'):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(lint_prompt_for_broad_test_instructions(prompt),
+                                "a quoted launcher must not bypass the guard")
+
+    def test_non_breaking_space_separated_mvn_test_rejected(self):
+        # A non-ASCII separator between launcher and phase must tokenize the
+        # same way the controller does; Python's str.split() is Unicode-aware.
+        hits = lint_prompt_for_broad_test_instructions(
+            "Run mvn\u00a0test -pl engine/utils to check your change.")
+        self.assertTrue(hits)
+
     def test_bare_dtest_class_mention_not_flagged(self):
         hits = lint_prompt_for_broad_test_instructions(
             "Run it with -Dtest=NotifierRegistryTest to confirm the fix.")

@@ -141,6 +141,26 @@ public class PromptTestInstructionLinterTest extends TestSuiteBase {
 		}
 	}
 
+	/** A quoted launcher attaches its closing quote to the launcher word; the command scan must
+	 * consume that quote and still read the "test" phase rather than stopping on a quote-only
+	 * token, or a direct {@code /api/submit} prompt such as {@code Run "mvn" test} bypasses the
+	 * guard the submit-side linter enforces. */
+	@Test(timeout = 10000)
+	public void mvnTestWithQuotedLauncherRejected() {
+		assertFalse(violationsFor("Run \"mvn\" test to check your fix.").isEmpty());
+		assertFalse(violationsFor("Run 'mvn' test to check your fix.").isEmpty());
+		assertFalse(violationsFor("Run `mvn` test to check your fix.").isEmpty());
+	}
+
+	/** A command split across lines whose continuation is introduced by a non-ASCII separator
+	 * (here a non-breaking space before the lifecycle phase) must be joined and linted the same
+	 * way the submit-side linter joins it; {@link String#trim()} and bare {@code \s} are
+	 * ASCII-only, so the continuation check uses the Unicode-aware whitespace class. */
+	@Test(timeout = 10000)
+	public void mvnTestContinuationWithNonBreakingSpaceRejected() {
+		assertFalse(violationsFor("Run mvn\n\u00a0test -pl engine/utils to check your fix.").isEmpty());
+	}
+
 	/** "mvn test -Dtest=Class#method" is accepted. */
 	@Test(timeout = 10000)
 	public void mvnTestWithSelectorAccepted() {
