@@ -881,12 +881,12 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		/**
 		 * Releases the compiled model this side owns, then the adapter's cached filter
 		 * response tables. The adapter goes last because the compiled graph gathers rows
-		 * from those tables until it is torn down.
+		 * from those tables until it is torn down. The two releases are aggregated with
+		 * {@link Destroyable#releaseAll(Iterable)} so that a throw from the compiled model
+		 * still frees the adapter's tables, keeping the model-first order.
 		 */
 		private void destroy() {
-			// TODO(review): a throwing compiled.destroy() skips adapter.destroy(); consider Destroyable.releaseAll.
-			compiled.destroy();
-			adapter.destroy();
+			Destroyable.releaseAll(List.of(compiled::destroy, adapter::destroy));
 		}
 
 		/**
