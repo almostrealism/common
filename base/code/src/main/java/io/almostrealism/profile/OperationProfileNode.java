@@ -368,7 +368,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param measuredTime the timing metric to set
 	 */
-	public void setMeasuredTime(TimingMetric measuredTime) { this.measuredTime = measuredTime; }
+	public synchronized void setMeasuredTime(TimingMetric measuredTime) { this.measuredTime = measuredTime; }
 
 	/** Lazily initializes the stage detail timing metric if not already present. */
 	protected synchronized void initStageDetailTime() {
@@ -414,7 +414,10 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @return the measured duration in seconds
 	 */
-	public double getMeasuredDuration() { return measuredTime == null ? 0 : measuredTime.getTotal(); }
+	public double getMeasuredDuration() {
+		TimingMetric measured = getMeasuredTime();
+		return measured == null ? 0 : measured.getTotal();
+	}
 
 	/**
 	 * Returns the duration directly attributed to this node (excluding children).

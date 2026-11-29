@@ -106,6 +106,31 @@ public class OperationProfileNodeConcurrentReadTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A node without measured time reports a measured duration of zero; once a measured metric
+	 * is set, the measured duration is that metric's total and it takes precedence as the
+	 * merged metric over the children.
+	 */
+	@Test(timeout = 10000)
+	public void measuredTimeTakesPrecedence() {
+		OperationProfileNode root = new OperationProfileNode("root");
+		Assert.assertEquals(0.0, root.getMeasuredDuration(), 0.0);
+		root.getRuntimeListener().recordDuration(null, new OperationMetadata("child", "child operation"), 1000);
+
+		TimingMetric measured = new TimingMetric();
+		measured.addEntry("root", 2_000_000_000L);
+		root.setMeasuredTime(measured);
+
+		Assert.assertSame(measured, root.getMeasuredTime());
+		Assert.assertTrue(measured.getTotal() > 0);
+		Assert.assertEquals(measured.getTotal(), root.getMeasuredDuration(), 0.0);
+		Assert.assertSame(measured, root.getMergedMetric());
+
+		root.setMeasuredTime(null);
+		Assert.assertEquals(0.0, root.getMeasuredDuration(), 0.0);
+		Assert.assertNotSame(measured, root.getMergedMetric());
+	}
+
+	/**
 	 * Iterating the operation sources while another thread compiles new operations never fails,
 	 * every snapshot is no larger than the final map, and the final map holds every operation.
 	 */
