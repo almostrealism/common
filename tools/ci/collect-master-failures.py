@@ -38,12 +38,16 @@ Usage:
 
 Reads ``GITHUB_TOKEN`` (and ``GITHUB_REPOSITORY`` when ``--repo`` is omitted)
 from the environment. Without ``--gate`` it prints a Markdown leads section.
-With ``--gate`` it prints ``dispatch=true|false``, ``run_id=<id>`` and
-``failing_count=<N>``, one per line, for the workflow to append to
-``$GITHUB_OUTPUT``, and a ``::notice::`` line saying why.
+With ``--gate`` it prints ``dispatch=true|false``, ``run_id=<id>``,
+``failing_count=<N>`` and ``required_labels=<JSON object, or empty>``, one per
+line, for the workflow to append to ``$GITHUB_OUTPUT``, and a ``::notice::``
+line saying why. ``required_labels`` pins the round to macOS only when a test
+failed on a Metal lane (see ``required_labels()``); empty lets any Node take
+it.
 """
 import argparse
 import importlib.util
+import json
 import os
 import sys
 
@@ -60,6 +64,12 @@ MASTER = "master"
 ROUND_BRANCH_PREFIX = "qa/master-fix-"
 # Conclusions of a completed run that did not test the merged commit.
 NOT_A_RESULT = ("cancelled", "skipped")
+# The lanes that run on Metal, and the labels that place a round on a Node with
+# it. Named exactly, like remediation-required-labels.sh: a new Metal lane is
+# added here deliberately (test_collect_master_failures.py keeps this set and
+# analysis.yaml's macOS jobs in step).
+METAL_LANES = frozenset(("test-mac", "test-media-mac"))
+MACOS_LABELS = {"platform": "macos"}
 
 
 def latest_completed_master_run(runs):
@@ -90,6 +100,20 @@ def failing_tests(jobs, job_log):
         for name in flakes.surefire_failures(job_log(job["id"])):
             lanes.setdefault(name, set()).add(lane)
     return {name: sorted(found) for name, found in lanes.items()}
+
+
+def required_labels(failures):
+    """The Node labels the round must run on, as a compact JSON object, or
+    ``""`` when any Node will do.
+
+    A failure on a Metal lane can only be reproduced where Metal is available,
+    so when any failing test failed on one the round is pinned to macOS. Every
+    other lane runs on Linux (CPU, OpenCL, CUDA), which the macOS host cannot
+    reproduce either, so pinning such a round only queues it behind the other
+    macOS-pinned rounds; it is left for whichever Node is free."""
+    if any(lane in METAL_LANES for found in failures.values() for lane in found):
+        return json.dumps(MACOS_LABELS, separators=(",", ":"), sort_keys=True)
+    return ""
 
 
 def latest_fix_merge(pulls):
@@ -186,6 +210,7 @@ def main(argv=None):
     print("dispatch=%s" % ("true" if dispatch else "false"))
     print("run_id=%s" % ((run or {}).get("id", "")))
     print("failing_count=%d" % len(failures))
+    print("required_labels=%s" % required_labels(failures))
     return 0
 
 
