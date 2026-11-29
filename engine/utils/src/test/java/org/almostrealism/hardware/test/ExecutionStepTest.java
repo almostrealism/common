@@ -16,11 +16,15 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.Operator;
 import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationWithInfo;
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Operation;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.color.computations.GeneratedColorProducer;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.graph.CollectionReceptor;
 import org.almostrealism.hardware.MemoryData;
@@ -32,6 +36,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -277,6 +282,149 @@ public class ExecutionStepTest extends TestSuiteBase {
 			Assert.assertTrue(wrapper.hasHiddenMemory());
 			Assert.assertFalse(new ExecutionStep(wrapper).isResolvable());
 		}
+	}
+
+	/**
+	 * The isolation wrapper of a plain {@link Operation} reports the hidden memory and the
+	 * destinations of the operation it wraps, since it exposes the wrapped operation's children
+	 * in place of the operation itself.
+	 */
+	@Test(timeout = 60000)
+	public void isolatedOperationReportsWrappedHiddenMemory() {
+		PackedCollection a = new PackedCollection(8);
+
+		Process<Process<?, ?>, Runnable> visible = new ChildOperation(p(a), false).isolate();
+		Process<Process<?, ?>, Runnable> hidden = new ChildOperation(p(a), true).isolate();
+		Assert.assertFalse(hidden.getChildren().isEmpty());
+
+		Assert.assertFalse(visible.hasHiddenMemory());
+		Assert.assertEquals(1, visible.getDestinations().size());
+		Assert.assertTrue(new ExecutionStep(visible).isResolvable());
+
+		Assert.assertTrue(hidden.hasHiddenMemory());
+		Assert.assertFalse(new ExecutionStep(hidden).isResolvable());
+	}
+
+	/**
+	 * The wrappers that present a producer as an {@link Operator}, isolate an operator, or pair a
+	 * color producer with its generator expose the wrapped producer's children in place of the
+	 * producer, so each reports the wrapped producer's hidden memory: a producer with children
+	 * that touches memory they do not expose makes the wrapper hidden too.
+	 */
+	@Test(timeout = 60000)
+	public void producerWrappersReportHiddenMemoryOfWrappedProducer() {
+		PackedCollection a = new PackedCollection(8);
+
+		ChildProducer visible = new ChildProducer(p(a), false);
+		ChildProducer hidden = new ChildProducer(p(a), true);
+
+		List<Process<?, ?>> visibleWrappers = List.of(Operator.of(visible),
+				Operator.of(visible).isolate(), GeneratedColorProducer.fromProducer(this, visible));
+		List<Process<?, ?>> hiddenWrappers = List.of(Operator.of(hidden),
+				Operator.of(hidden).isolate(), GeneratedColorProducer.fromProducer(this, hidden));
+
+		for (Process<?, ?> wrapper : visibleWrappers) {
+			Assert.assertFalse(wrapper.getChildren().isEmpty());
+			Assert.assertFalse(wrapper.hasHiddenMemory());
+		}
+
+		for (Process<?, ?> wrapper : hiddenWrappers) {
+			Assert.assertFalse(wrapper.getChildren().isEmpty());
+			Assert.assertTrue(wrapper.hasHiddenMemory());
+		}
+	}
+
+	/**
+	 * A copy reads its source and writes its target, so it exposes what it touches only when both
+	 * are processes. A source produced by a producer that is not a process is absent from the
+	 * copy's children; the copy then reports hidden memory, and a step over it is not resolvable,
+	 * even though its target is visible.
+	 */
+	@Test(timeout = 60000)
+	public void copyWithOpaqueOperandHasHiddenMemory() {
+		PackedCollection src = new PackedCollection(8);
+		PackedCollection dst = new PackedCollection(8);
+
+		MemoryDataCopy visible = new MemoryDataCopy("visible", p(src), p(dst), 8);
+		Assert.assertFalse(visible.hasHiddenMemory());
+		Assert.assertTrue(new ExecutionStep(visible).isResolvable());
+
+		Producer<PackedCollection> closure = () -> args -> src;
+		MemoryDataCopy opaqueSource = new MemoryDataCopy("opaqueSource", closure, p(dst), 8);
+		Assert.assertEquals(1, opaqueSource.getChildren().size());
+		Assert.assertTrue(opaqueSource.hasHiddenMemory());
+		Assert.assertFalse(new ExecutionStep(opaqueSource).isResolvable());
+
+		MemoryDataCopy opaqueTarget = new MemoryDataCopy("opaqueTarget", p(src), closure, 8);
+		Assert.assertTrue(opaqueTarget.hasHiddenMemory());
+		Assert.assertFalse(new ExecutionStep(opaqueTarget).isResolvable());
+
+		Assert.assertTrue(new MemoryDataCopy("fixed", src, dst).hasHiddenMemory());
+	}
+
+	/**
+	 * An {@link Operation} with one child, which it reports as its destination, and which declares
+	 * whether it touches memory beyond that child.
+	 */
+	private static class ChildOperation implements Operation {
+		/** The only child of this operation. */
+		private final Process<?, ?> child;
+		/** Whether this operation touches memory its child does not expose. */
+		private final boolean hidden;
+
+		/**
+		 * Creates an operation over the given child.
+		 *
+		 * @param child  the child, which must be a {@link Process}
+		 * @param hidden whether the operation touches memory the child does not expose
+		 */
+		ChildOperation(Producer<?> child, boolean hidden) {
+			this.child = (Process<?, ?>) child;
+			this.hidden = hidden;
+		}
+
+		@Override
+		public Collection<Process<?, ?>> getChildren() { return List.of(child); }
+
+		@Override
+		public Collection<Process<?, ?>> getDestinations() { return List.of(child); }
+
+		@Override
+		public boolean hasHiddenMemory() { return hidden; }
+
+		@Override
+		public Runnable get() { return () -> { }; }
+	}
+
+	/**
+	 * A {@link Producer} with one child which declares whether it touches memory beyond that child.
+	 */
+	private static class ChildProducer implements Producer<PackedCollection>,
+			Process<Process<?, ?>, Evaluable<? extends PackedCollection>> {
+		/** The only child of this producer. */
+		private final Process<?, ?> child;
+		/** Whether this producer touches memory its child does not expose. */
+		private final boolean hidden;
+
+		/**
+		 * Creates a producer over the given child.
+		 *
+		 * @param child  the child, which must be a {@link Process}
+		 * @param hidden whether the producer touches memory the child does not expose
+		 */
+		ChildProducer(Producer<?> child, boolean hidden) {
+			this.child = (Process<?, ?>) child;
+			this.hidden = hidden;
+		}
+
+		@Override
+		public Collection<Process<?, ?>> getChildren() { return List.of(child); }
+
+		@Override
+		public boolean hasHiddenMemory() { return hidden; }
+
+		@Override
+		public Evaluable<PackedCollection> get() { return args -> new PackedCollection(8); }
 	}
 
 	/**

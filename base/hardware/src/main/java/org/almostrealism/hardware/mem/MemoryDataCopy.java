@@ -330,6 +330,19 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A copy touches both its source and its target, so it exposes what it touches only
+	 * when both were given as producers that are {@link Process}es, the children of this copy.
+	 * A copy of raw suppliers or fixed {@link MemoryData}, or one whose source or target is a
+	 * producer that is not a process, reads or writes memory no walk of its tree can find.</p>
+	 */
+	@Override
+	public boolean hasHiddenMemory() {
+		return !(sourceProducer instanceof Process) || !(targetProducer instanceof Process);
+	}
+
+	/**
 	 * Returns the compiled form of this copy, a {@link Runner}: a {@link Runnable} that is also
 	 * {@link Submittable}, so that an operation list chains it rather than completing everything
 	 * ahead of it on the host.

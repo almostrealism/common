@@ -550,6 +550,36 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A negative offset is refused before the memory is released, even onto a target long enough
+	 * that the offset and the length of the memory together still fit within it, so the memory
+	 * keeps its own storage and the values it held.
+	 */
+	@Test(timeout = 60000)
+	public void relocationAtNegativeOffsetKeepsMemory() {
+		PackedCollection a = transientCollection();
+		a.fill(3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0);
+
+		PackedCollection target = new PackedCollection(SIZE);
+
+		for (int offset : new int[] { -1, Integer.MIN_VALUE }) {
+			try {
+				a.relocate(target, offset);
+				Assert.fail("memory must not be relocated before the start of its target");
+			} catch (HardwareException e) {
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains("out of bounds"));
+			}
+
+			Assert.assertNull(a.getDelegate());
+			Assert.assertFalse(a.isDestroyed());
+			Assert.assertTrue(a.isTransient());
+		}
+
+		for (int i = 0; i < SIZE; i++) {
+			Assert.assertEquals(3.0 + i, a.toDouble(i), 0.0);
+		}
+	}
+
+	/**
 	 * Memory given a delegate ordering with no delegate is refused relocation before anything
 	 * changes, whether onto a shorter target, a target it fits or none, because the move would
 	 * discard the ordering; it keeps its own memory and the values it held.

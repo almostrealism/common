@@ -148,6 +148,12 @@ public interface Operation extends Process<Process<?, ?>, Runnable>, Supplier<Ru
 		public Runnable get() { return op.get(); }
 
 		@Override
+		public Collection<Process<?, ?>> getDestinations() { return op.getDestinations(); }
+
+		@Override
+		public boolean hasHiddenMemory() { return op.hasHiddenMemory(); }
+
+		@Override
 		public long getOutputSize() {
 			return op.getOutputSize();
 		}

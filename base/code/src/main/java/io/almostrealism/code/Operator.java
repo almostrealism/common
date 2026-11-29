@@ -89,6 +89,11 @@ public interface Operator<T> extends Process<Process<?, ?>, Evaluable<? extends 
 						((Process<Process<?, ?>, ?>) producer).getChildren() :
 						List.of();
 			}
+
+			@Override
+			public boolean hasHiddenMemory() {
+				return !(producer instanceof Process) || ((Process<?, ?>) producer).hasHiddenMemory();
+			}
 		};
 	}
 
@@ -117,6 +122,9 @@ public interface Operator<T> extends Process<Process<?, ?>, Evaluable<? extends 
 		public Collection<Process<?, ?>> getChildren() {
 			return op.getChildren();
 		}
+
+		@Override
+		public boolean hasHiddenMemory() { return op.hasHiddenMemory(); }
 
 		@Override
 		public Evaluable<T> get() {

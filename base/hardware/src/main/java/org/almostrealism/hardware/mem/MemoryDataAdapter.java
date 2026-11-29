@@ -278,9 +278,9 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			throw new IllegalArgumentException("Circular delegate reference");
 		} else if (m.getDelegateDepth() > 25) {
 			throw new IllegalStateException("Delegation depth exceeded");
-		} else if (offset >= extent) {
+		} else if (offset < 0 || offset >= extent) {
 			throw new HardwareException("Delegate offset is out of bounds");
-		} else if (offset + getDelegatedLength() > extent) {
+		} else if ((long) offset + getDelegatedLength() > extent) {
 			throw new HardwareException("MemoryData extends beyond the length of the delegate");
 		}
 	}

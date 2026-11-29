@@ -119,6 +119,18 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	}
 
 	/**
+	 * Reports the hidden memory of the wrapped producer, since {@link #getChildren()} presents
+	 * its children in place of the producer itself. A wrapped producer that is not a
+	 * {@link Process} exposes nothing, and is hidden.
+	 *
+	 * @return true when the wrapped producer may touch memory its tree does not expose
+	 */
+	@Override
+	public boolean hasHiddenMemory() {
+		return !(p instanceof Process) || ((Process<?, ?>) p).hasHiddenMemory();
+	}
+
+	/**
 	 * Returns the inputs of the wrapped producer when it is a collection computation,
 	 * matching {@link #getChildren()}, which presents the wrapped producer's children.
 	 *
