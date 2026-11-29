@@ -199,6 +199,55 @@ class TextTensorsTest(unittest.TestCase):
         np.testing.assert_array_equal(np.zeros((1, 1), dtype=np.float32), tensors["weights"])
         np.testing.assert_array_equal([2], tensors["type_sizes"])
 
+    def _replace_header(self, directory, filename, header):
+        """Rewrites the first line of ``filename``; ``None`` removes it, keeping the data rows."""
+        path = os.path.join(directory, filename)
+        with open(path) as source:
+            lines = source.read().splitlines()
+        lines = lines[1:] if header is None else [header] + lines[1:]
+        with open(path, "w") as out:
+            out.write("".join(line + "\n" for line in lines))
+
+    def _write_pair(self, directory):
+        male_cns_cell_types.write_text_tensors(directory, ["A", "B"], np.array([[0, 5], [-2, 0]], dtype=np.float32),
+                                               np.array([1, 4], dtype=np.int32), np.array([3, 9], dtype=np.int32))
+
+    def test_missing_or_wrong_header_rejected(self):
+        cases = [(male_cns_cell_types.COUNTS_OUTPUT, male_cns_cell_types.COUNTS_HEADER),
+                 (male_cns_cell_types.WEIGHTS_TEXT_OUTPUT, male_cns_cell_types.WEIGHTS_TEXT_HEADER)]
+        for filename, header in cases:
+            fields = header.split("\t")
+            for bad in [None, "\t".join(reversed(fields)), "\t".join(fields[:2]), header.upper(),
+                        ",".join(fields), header + "\textra"]:
+                with self.subTest(filename=filename, header=bad), tempfile.TemporaryDirectory() as directory:
+                    self._write_pair(directory)
+                    self._replace_header(directory, filename, bad)
+                    with self.assertRaises(SystemExit) as raised:
+                        male_cns_cell_types.read_text_tensors(directory)
+                    self.assertIn(filename, str(raised.exception))
+
+    def test_empty_table_rejected(self):
+        for filename in [male_cns_cell_types.COUNTS_OUTPUT, male_cns_cell_types.WEIGHTS_TEXT_OUTPUT]:
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:
+                self._write_pair(directory)
+                open(os.path.join(directory, filename), "w").close()
+                with self.assertRaises(SystemExit):
+                    male_cns_cell_types.read_text_tensors(directory)
+
+    def test_blank_lines_and_crlf_accepted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_pair(directory)
+            for filename in [male_cns_cell_types.COUNTS_OUTPUT, male_cns_cell_types.WEIGHTS_TEXT_OUTPUT]:
+                path = os.path.join(directory, filename)
+                with open(path) as source:
+                    lines = source.read().splitlines()
+                with open(path, "w", newline="") as out:
+                    out.write("\r\n" + "".join(line + "\r\n" for line in lines) + "\n")
+            tensors = male_cns_cell_types.read_text_tensors(directory)
+        np.testing.assert_array_equal(np.array([[0, 5], [-2, 0]], dtype=np.float32), tensors["weights"])
+        np.testing.assert_array_equal([1, 4], tensors["type_sizes"])
+        np.testing.assert_array_equal([3, 9], tensors["type_out_synapses"])
+
 
 class MatchedControlTest(unittest.TestCase):
     """Sensory, non-gustatory, within 20% of outgoing synapses, never repeated."""

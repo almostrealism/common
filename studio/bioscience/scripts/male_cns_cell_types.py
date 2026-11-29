@@ -507,6 +507,27 @@ def restrict_bodies(body_ids, body_types, superclasses, classes, kept_names):
             [superclasses[i] for i in keep], [classes[i] for i in keep])
 
 
+def read_table_rows(directory, filename, header):
+    """Reads the non-blank data lines of a tab-separated table that must open with ``header``.
+
+    Blank lines are skipped, so a blank line before the header is accepted, but the
+    first non-blank line must equal ``header`` exactly, as the Java
+    ``CellTypeConnectome`` reader requires; otherwise a wrong header would be
+    accepted, and a file with no header would silently lose its first row.
+
+    Returns:
+        the lines after the header, without line terminators.
+
+    Raises:
+        SystemExit: if the file is empty or does not start with ``header``.
+    """
+    with open(os.path.join(directory, filename)) as source:
+        lines = [line.rstrip("\r\n") for line in source if line.strip()]
+    if not lines or lines[0] != header:
+        raise SystemExit("%s does not start with the header %r" % (filename, header))
+    return lines[1:]
+
+
 def read_type_metadata(directory):
     """Reads the type names and annotations of a cell-type matrix directory.
 
@@ -525,11 +546,7 @@ def read_type_metadata(directory):
     """
     with open(os.path.join(directory, TYPES_OUTPUT)) as source:
         names = [line.rstrip("\n") for line in source if line.strip()]
-    with open(os.path.join(directory, ANNOTATIONS_OUTPUT)) as source:
-        lines = [line.rstrip("\r\n") for line in source if line.strip()]
-    if not lines or lines[0] != ANNOTATIONS_HEADER:
-        raise SystemExit("%s does not start with the header %r" % (ANNOTATIONS_OUTPUT, ANNOTATIONS_HEADER))
-    rows = lines[1:]
+    rows = read_table_rows(directory, ANNOTATIONS_OUTPUT, ANNOTATIONS_HEADER)
     if len(rows) != len(names):
         raise SystemExit("%s has %d rows for the %d types of %s"
                          % (ANNOTATIONS_OUTPUT, len(rows), len(names), TYPES_OUTPUT))
@@ -714,14 +731,11 @@ def read_text_tensors(directory):
     """
     import numpy as np
 
-    # TODO(review): require COUNTS_HEADER / WEIGHTS_TEXT_HEADER here, as read_type_metadata does.
-    with open(os.path.join(directory, COUNTS_OUTPUT)) as source:
-        rows = [line.rstrip("\n").split("\t") for line in source][1:]
+    rows = [line.split("\t") for line in read_table_rows(directory, COUNTS_OUTPUT, COUNTS_HEADER)]
     weights = np.zeros((len(rows), len(rows)), dtype=np.float32)
-    with open(os.path.join(directory, WEIGHTS_TEXT_OUTPUT)) as source:
-        for line in list(source)[1:]:
-            post, pre, value = line.split("\t")
-            weights[int(post), int(pre)] = float(value)
+    for line in read_table_rows(directory, WEIGHTS_TEXT_OUTPUT, WEIGHTS_TEXT_HEADER):
+        post, pre, value = line.split("\t")
+        weights[int(post), int(pre)] = float(value)
     return {"weights": weights,
             "type_sizes": np.array([int(r[1]) for r in rows], dtype=np.int32),
             "type_out_synapses": np.array([int(r[2]) for r in rows], dtype=np.int32)}
