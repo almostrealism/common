@@ -794,19 +794,35 @@ def get_run_artifacts(owner: str, repo: str, run_id: int, artifact: str = "",
     }
 
 
-def get_workflow_run_status(owner: str, repo: str, run_id: int) -> dict:
+def get_workflow_run_status(owner: str, repo: str, run_id: int,
+                            attempt: int = 0) -> dict:
     """Fetch a single workflow run together with its jobs and failed steps.
+
+    By default the run is read as its latest attempt left it: GitHub's
+    ``runs/{id}/jobs`` endpoint applies ``filter=latest``. A re-run of failed
+    jobs replaces their entries there, so a failure that a retry overwrote is
+    only reachable through ``runs/{id}/attempts/{n}/jobs``, which is what an
+    explicit ``attempt`` reads. The job ids returned for an earlier attempt
+    are ordinary job ids that ``get_job_logs`` can read.
 
     Args:
         owner: Repository owner (org or user).
         repo: Repository name.
         run_id: The numeric workflow run id.
+        attempt: The 1-based run attempt to read. 0 (the default) reads the
+            latest attempt, exactly as before attempts were selectable.
 
     Returns:
         dict with ok=True, a shaped ``run``, a ``jobs`` list (each with its
-        failed_steps), and a ``summary`` (total/failed job counts and the
-        run's status/conclusion); or an ok=False error dict.
+        failed_steps), a ``summary`` (total/failed job counts and the
+        attempt's status/conclusion), ``attempt`` (the attempt read) and
+        ``attempts`` (how many attempts the run has); or an ok=False error
+        dict, including when ``attempt`` names an attempt the run does not
+        have.
     """
+    if attempt < 0:
+        return {"ok": False, "error": "attempt must be 1 or more (0 = latest)"}
+
     run_result = _github_request(
         "GET", f"/repos/{owner}/{repo}/actions/runs/{run_id}")
     if isinstance(run_result, dict) and run_result.get("ok") is False:
@@ -814,8 +830,33 @@ def get_workflow_run_status(owner: str, repo: str, run_id: int) -> dict:
     if not isinstance(run_result, dict):
         return {"ok": False, "error": "Unexpected response fetching workflow run"}
 
-    jobs_result = _github_request(
-        "GET", f"/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100")
+    attempts = run_result.get("run_attempt") or 1
+    if attempt > attempts:
+        return {
+            "ok": False,
+            "error": (f"Run {run_id} has {attempts} attempt(s); "
+                      f"attempt {attempt} does not exist"),
+            "attempts": attempts,
+        }
+
+    if attempt:
+        attempt_result = _github_request(
+            "GET",
+            f"/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}")
+        if isinstance(attempt_result, dict) and attempt_result.get("ok") is False:
+            return attempt_result
+        if not isinstance(attempt_result, dict):
+            return {"ok": False,
+                    "error": "Unexpected response fetching run attempt"}
+        run_result = attempt_result
+        jobs_result = _github_request(
+            "GET", f"/repos/{owner}/{repo}/actions/runs/{run_id}"
+                   f"/attempts/{attempt}/jobs?per_page=100")
+        if isinstance(jobs_result, dict) and jobs_result.get("ok") is False:
+            return jobs_result
+    else:
+        jobs_result = _github_request(
+            "GET", f"/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100")
 
     jobs = []
     failed_jobs = 0
@@ -833,6 +874,8 @@ def get_workflow_run_status(owner: str, repo: str, run_id: int) -> dict:
         "ok": True,
         "run": run,
         "jobs": jobs,
+        "attempt": attempt or attempts,
+        "attempts": attempts,
         "summary": {
             "total_jobs": len(jobs),
             "failed_jobs": failed_jobs,
