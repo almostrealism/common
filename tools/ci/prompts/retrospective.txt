@@ -157,6 +157,30 @@ Hold every finding to this bar:
 Rank the proposals across all three categories by the improvement you expect
 against the effort and risk of making it.
 
+## Verify every claim before you finish
+
+Earlier reports reached review with factual errors that a later review job had
+to correct, at about twice the cost of the run itself. The errors had one shape:
+a claim written without re-reading what it was about. Before you finish the
+report, check it claim by claim against the source, not against your notes:
+
+1. Absence claims. For every finding that says a file lacks something — a
+   prompt without a guard, a script without a check — re-open that file and
+   resolve each of its @include lines by reading the fragment it names. A
+   prompt that carries a guard through an @include does not lack it; a past
+   report said two prompts lacked a guard that both included.
+2. Counts. Re-derive every number in the report and the ledger row from the
+   data it came from, and check that each item counted belongs to the set it
+   is counted in. A past count of the "longest queue waits" included a job
+   that never started, so it had no wait at all.
+3. Quotations. Re-read every quoted memory, commit message or PR comment and
+   check that the quoted words appear together in that one source under the id
+   you cite. A past draft spliced two memories into one quotation.
+
+Correct a claim that does not survive the check, or drop it, and drop any
+finding or proposal that no longer has the evidence it needs. Do this before
+the final pass over "What to produce" below.
+
 ## What to produce
 
 These are the two things you created as stubs in "Write your report skeleton
