@@ -86,17 +86,20 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
-	 * Returns the dense transpose of a matrix, enumerating its columns so that every logical
-	 * element is read through its ordering and stored in ordinary memory, as the reference a
-	 * computation of the sparse transpose is compared with.
+	 * Returns the dense transpose of a matrix, enumerating the columns of an element-wise
+	 * computation of it (doubled, then halved, which is exact) so that every logical element is
+	 * read through its ordering and stored in ordinary memory, as the reference a computation of
+	 * the sparse transpose is compared with. An enumeration of the matrix itself would resolve
+	 * to the sparse transpose under test, and a product with one is simplified to the matrix.
 	 *
 	 * @param matrix the matrix
 	 * @param backend the backend to evaluate on
 	 * @return the dense {@code (cols, rows)} transpose
 	 */
 	private PackedCollection denseTranspose(PackedCollection matrix, ComputeRequirement backend) {
-		CollectionProducer columns = cp(matrix).enumerate(1, 1);
-		PackedCollection dense = evaluate(columns.reshape(shape(columns).trim()), backend);
+		CollectionProducer columns = cp(matrix).multiply(c(2.0)).enumerate(1, 1);
+		PackedCollection doubled = evaluate(columns.reshape(shape(columns).trim()), backend);
+		PackedCollection dense = evaluate(cp(doubled).multiply(c(0.5)), backend);
 		assertTrue("the reference should be dense", dense.getShape().getOrder() == null);
 		return dense;
 	}
@@ -247,6 +250,94 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 				assertEquals("element " + i + " on " + backend, expected[i], actual[i]);
 			}
 		}
+	}
+
+	/**
+	 * Asserts, on every available backend, that two computations produce the same elements.
+	 *
+	 * @param expected the reference computation
+	 * @param actual   the computation under test
+	 */
+	private void assertSameElements(Function<ComputeRequirement, CollectionProducer> expected,
+									Function<ComputeRequirement, CollectionProducer> actual) {
+		for (ComputeRequirement backend : backends()) {
+			PackedCollection e = evaluate(expected.apply(backend), backend);
+			PackedCollection a = evaluate(actual.apply(backend), backend);
+			assertEquals("size on " + backend, e.getShape().getTotalSize(), a.getShape().getTotalSize());
+
+			double[] ev = e.toArray(0, e.getShape().getTotalSize());
+			double[] av = a.toArray(0, a.getShape().getTotalSize());
+			for (int i = 0; i < ev.length; i++) {
+				assertEquals("element " + i + " on " + backend, ev[i], av[i]);
+			}
+		}
+	}
+
+	/**
+	 * An enumeration that amounts to a transpose, written directly rather than through
+	 * {@code transpose()}, stays sparse: it carries the ordering of the transpose in the shape of
+	 * the enumeration, and its elements equal those of the dense transpose.
+	 */
+	@Test(timeout = 60000)
+	public void enumerateTransposeIsSparse() {
+		PackedCollection matrix = sparse();
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
+		TraversalPolicy shape = shape(cp(matrix).enumerate(1, 1));
+		assertTrue(Arrays.equals(new long[] { 6, 4, 1 }, shape.extentLong()));
+		assertTrue("the enumeration should carry the ordering of the transpose", shape.getOrder() == order.transpose());
+
+		assertSameElements(b -> cp(denseTranspose(matrix, b)).multiply(c(2.0)),
+				b -> cp(matrix).enumerate(1, 1).reshape(shape(6, 4)).multiply(c(2.0)));
+	}
+
+	/**
+	 * Transposing a sparse matrix along axis 1, or permuting its two axes, is the same transpose
+	 * and stays sparse, so a product of either is the segmented reduction.
+	 */
+	@Test(timeout = 60000)
+	public void transposeAlongAxisAndPermuteAreSparse() {
+		PackedCollection matrix = sparse();
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
+		CollectionProducer x = cp(pack(1.0, 2.0, 3.0, 4.0));
+
+		assertTrue(shape(cp(matrix).transpose(1)).getOrder() == order.transpose());
+		assertTrue(shape(cp(matrix).permute(1, 0)).getOrder() == order.transpose());
+		assertTrue(matmul(cp(matrix).transpose(1), x) instanceof SegmentedWeightedSumComputation);
+		assertTrue(matmul(cp(matrix).permute(1, 0), x) instanceof SegmentedWeightedSumComputation);
+
+		assertSameElements(b -> matmul(cp(denseTranspose(matrix, b)), x), b -> matmul(cp(matrix).transpose(1), x));
+		assertSameElements(b -> matmul(cp(denseTranspose(matrix, b)), x), b -> matmul(cp(matrix).permute(1, 0), x));
+	}
+
+	/**
+	 * Reshaping the transpose keeps the ordering of the transpose, rather than handing the new
+	 * shape to the matrix, which would read the matrix untransposed.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfTransposeKeepsItsOrdering() {
+		PackedCollection matrix = sparse();
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) matrix.getShape().getOrder();
+		assertTrue(shape(cp(matrix).transpose().reshape(shape(24))).getOrder() == order.transpose());
+
+		assertSameElements(b -> cp(denseTranspose(matrix, b)).reshape(shape(24)).add(c(1.0)),
+				b -> cp(matrix).transpose().reshape(shape(24)).add(c(1.0)));
+		assertSameElements(b -> cp(denseTranspose(matrix, b)).reshape(shape(24)).add(c(1.0)),
+				b -> cp(matrix).transpose().reshape(shape(2, 12)).reshape(shape(24)).add(c(1.0)));
+	}
+
+	/**
+	 * Changing the traversal axis of the transpose of a square sparse matrix keeps the ordering
+	 * of the transpose, although the shapes of the transpose and of the matrix are equal.
+	 */
+	@Test(timeout = 60000)
+	public void traverseOfSquareTransposeKeepsItsOrdering() {
+		PackedCollection square = new PackedCollection(shape(4, 4), 0, pack(1.0, 2.0, -3.0, 4.0), 0,
+				CompressedRowTraversalOrdering.of(4, new int[] { 0, 1, 1, 3, 4 }, new int[] { 2, 0, 3, 1 }));
+		CompressedRowTraversalOrdering order = (CompressedRowTraversalOrdering) square.getShape().getOrder();
+		assertTrue(shape(cp(square).transpose().traverse(1)).getOrder() == order.transpose());
+
+		assertSameElements(b -> cp(denseTranspose(square, b)).traverse(1).multiply(c(2.0)),
+				b -> cp(square).transpose().traverse(1).multiply(c(2.0)));
 	}
 
 	/** The product of the transpose is the segmented reduction, not a dense product. */
