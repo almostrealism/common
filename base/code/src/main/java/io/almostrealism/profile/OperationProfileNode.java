@@ -348,10 +348,13 @@ public class OperationProfileNode extends OperationProfile
 	/**
 	 * Sets the metadata cache. Primarily used during deserialization.
 	 *
-	 * @param metadata the metadata cache to set
+	 * <p>The map is copied, so a caller that keeps and later modifies it cannot change
+	 * the cache without taking the node's monitor.</p>
+	 *
+	 * @param metadata the metadata cache to set, or {@code null} to clear it
 	 */
 	public synchronized void setMetadata(Map<String, String> metadata) {
-		this.metadataCache = metadata;
+		this.metadataCache = metadata == null ? null : new HashMap<>(metadata);
 	}
 
 	/**
@@ -380,16 +383,19 @@ public class OperationProfileNode extends OperationProfile
 	 * durations recorded via {@link #getScopeListener(boolean)} with
 	 * {@code exclusive=false}.
 	 *
+	 * <p>A compilation thread may initialize the metric while a reader inspects it,
+	 * so it is read under the node's monitor.</p>
+	 *
 	 * @return the stage detail time metric, or {@code null} if none recorded
 	 */
-	public TimingMetric getStageDetailTime() { return stageDetailTime; }
+	public synchronized TimingMetric getStageDetailTime() { return stageDetailTime; }
 
 	/**
 	 * Sets the stage detail timing metric. Primarily used during deserialization.
 	 *
 	 * @param stageDetailTime the timing metric to set
 	 */
-	public void setStageDetailTime(TimingMetric stageDetailTime) { this.stageDetailTime = stageDetailTime; }
+	public synchronized void setStageDetailTime(TimingMetric stageDetailTime) { this.stageDetailTime = stageDetailTime; }
 
 	/**
 	 * Returns the human-readable detail string for the given metadata key.
@@ -516,10 +522,28 @@ public class OperationProfileNode extends OperationProfile
 	 * Sets the map of compiled operation sources keyed by metadata key.
 	 * Primarily used during deserialization.
 	 *
-	 * @param operationSources the operation sources map to set
+	 * <p>The map and each of its source lists are copied, so a caller that keeps and later
+	 * modifies them cannot change the sources without taking the node's monitor.</p>
+	 *
+	 * @param operationSources the operation sources map to set, or {@code null} to clear it
 	 */
 	public synchronized void setOperationSources(Map<String, List<OperationSource>> operationSources) {
-		this.operationSources = operationSources;
+		this.operationSources = copySources(operationSources);
+	}
+
+	/**
+	 * Returns a copy of the given operation sources map in which each source list is also
+	 * copied, so the result shares no mutable structure with the argument.
+	 *
+	 * @param sources the map to copy, which may be {@code null}
+	 * @return the deep copy, or {@code null} if {@code sources} is {@code null}
+	 */
+	private static Map<String, List<OperationSource>> copySources(Map<String, List<OperationSource>> sources) {
+		if (sources == null) return null;
+
+		Map<String, List<OperationSource>> copy = new HashMap<>();
+		sources.forEach((key, list) -> copy.put(key, new ArrayList<>(list)));
+		return copy;
 	}
 
 	/**
@@ -533,11 +557,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @return a snapshot of the operation sources, or {@code null} if no compilations recorded
 	 */
 	public synchronized Map<String, List<OperationSource>> getOperationSources() {
-		if (operationSources == null) return null;
-
-		Map<String, List<OperationSource>> snapshot = new HashMap<>();
-		operationSources.forEach((key, sources) -> snapshot.put(key, new ArrayList<>(sources)));
-		return snapshot;
+		return copySources(operationSources);
 	}
 
 	/**

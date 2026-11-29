@@ -20,6 +20,7 @@ import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.profile.OperationSource;
 import io.almostrealism.profile.OperationTimingListener;
+import io.almostrealism.profile.ScopeTimingListener;
 import org.almostrealism.io.TimingMetric;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -28,6 +29,8 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -128,6 +131,88 @@ public class OperationProfileNodeConcurrentReadTests extends TestSuiteBase {
 		root.setMeasuredTime(null);
 		Assert.assertEquals(0.0, root.getMeasuredDuration(), 0.0);
 		Assert.assertNotSame(measured, root.getMergedMetric());
+	}
+
+	/**
+	 * The setters copy their arguments: modifying the map passed to {@link
+	 * OperationProfileNode#setMetadata} or {@link OperationProfileNode#setOperationSources},
+	 * or a source list inside it, afterwards does not change the node, and {@code null}
+	 * clears the state.
+	 */
+	@Test(timeout = 10000)
+	public void settersCopyCallerOwnedState() {
+		OperationProfileNode source = new OperationProfileNode("source");
+		source.recordCompilation(new OperationMetadata("compiled", "compiled operation"),
+				null, "kernel source", 5000);
+
+		Map<String, List<OperationSource>> sources = source.getOperationSources();
+		Map<String, String> metadata = new HashMap<>();
+		metadata.put("key", "detail");
+
+		OperationProfileNode root = new OperationProfileNode("root");
+		root.setOperationSources(sources);
+		root.setMetadata(metadata);
+
+		sources.values().iterator().next().clear();
+		sources.put("extra", new ArrayList<>());
+		metadata.put("other", "other detail");
+		metadata.put("key", "changed");
+
+		Assert.assertEquals(1, root.getOperationSources().size());
+		Assert.assertEquals("kernel source",
+				root.getOperationSources().values().iterator().next().get(0).getSource());
+		Assert.assertEquals(1, root.getMetadata().size());
+		Assert.assertEquals("detail", root.getMetadataDetail("key"));
+		Assert.assertEquals("other", root.getMetadataDetail("other"));
+
+		root.setOperationSources(null);
+		root.setMetadata(null);
+		Assert.assertNull(root.getOperationSources());
+		Assert.assertNull(root.getMetadata());
+	}
+
+	/**
+	 * Non-exclusive stage times recorded by several threads at once all land in a single stage
+	 * detail metric, and a metric installed with {@link OperationProfileNode#setStageDetailTime}
+	 * is the one later stages are recorded into rather than being replaced.
+	 */
+	@Test(timeout = 60000)
+	public void stageDetailRecordedConcurrently() throws InterruptedException {
+		OperationProfileNode root = new OperationProfileNode("root");
+		OperationMetadata operation = new OperationMetadata("staged", "staged operation");
+		Assert.assertNull(root.getProfileNode(operation).getStageDetailTime());
+
+		ScopeTimingListener listener = root.getScopeListener(false);
+		int threads = 4;
+		AtomicReference<Throwable> failure = new AtomicReference<>();
+		List<Thread> workers = new ArrayList<>();
+		for (int t = 0; t < threads; t++) {
+			Thread worker = new Thread(() -> {
+				try {
+					IntStream.range(0, OPERATIONS).forEach(i ->
+							listener.recordDuration(operation, operation, "optimize", 1000));
+				} catch (Throwable e) {
+					failure.set(e);
+				}
+			});
+			workers.add(worker);
+			worker.start();
+		}
+
+		for (Thread worker : workers) worker.join();
+		Assert.assertNull(failure.get());
+
+		OperationProfileNode node = root.getProfileNode(operation);
+		TimingMetric stages = node.getStageDetailTime();
+		Assert.assertNotNull(stages);
+		Assert.assertEquals(threads * OPERATIONS, stages.getCounts().get("optimize").intValue());
+
+		TimingMetric installed = new TimingMetric();
+		node.setStageDetailTime(installed);
+		listener.recordDuration(operation, operation, "compile", 1000);
+		Assert.assertSame(installed, node.getStageDetailTime());
+		Assert.assertEquals(1, installed.getCounts().get("compile").intValue());
+		Assert.assertNull(installed.getCounts().get("optimize"));
 	}
 
 	/**
