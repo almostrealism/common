@@ -923,6 +923,20 @@ public class GitOperations implements ConsoleFeatures {
     }
 
     /**
+     * Checks whether an {@code origin} remote is configured for this repository.
+     * A repository with none has no remote refs to fetch or compare against, so
+     * a caller can skip remote-dependent steps rather than treating the absence
+     * as a fetch failure.
+     *
+     * @return {@code true} if an {@code origin} remote is configured
+     * @throws IOException          if the git process cannot be started
+     * @throws InterruptedException if the current thread is interrupted
+     */
+    public boolean hasOriginRemote() throws IOException, InterruptedException {
+        return execute("remote", "get-url", "origin") == 0;
+    }
+
+    /**
      * Checks out {@code branch}, creating it from {@code startPoint} when it
      * exists neither locally nor on {@code origin} and {@code create} is
      * {@code true}.
