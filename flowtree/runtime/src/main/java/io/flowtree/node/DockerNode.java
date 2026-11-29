@@ -84,6 +84,7 @@ import java.util.function.Consumer;
  * @author  Michael Murray
  * @see ContainerLauncher
  * @see CodingAgentJobWorker
+ * @see ColimaNode
  * @see <a href="../docs/node-relay.md">Node Relay and Job Routing</a>
  */
 public class DockerNode extends Node {
@@ -189,7 +190,8 @@ public class DockerNode extends Node {
 	 * @param config    the typed configuration supplying the id, image and resource limits.
 	 */
 	public DockerNode(NodeGroup parent, int maxJobs, int maxPeers, NodeConfig config) {
-		this(parent, maxJobs, maxPeers, config, new DockerCliContainerLauncher());
+		this(parent, maxJobs, maxPeers, config,
+				new DockerCliContainerLauncher(config.context()));
 	}
 
 	/**
