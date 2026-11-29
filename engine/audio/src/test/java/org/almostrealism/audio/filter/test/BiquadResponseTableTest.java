@@ -63,19 +63,24 @@ public class BiquadResponseTableTest extends TestSuiteBase {
 	/**
 	 * After {@link BiquadResponseTable#destroy()} (called twice, which must be harmless) a new
 	 * {@link BiquadResponseTable#rows} call tabulates the table again and still selects the
-	 * correct rows.
+	 * correct rows. {@link BiquadResponseTable#tabulated()} tracks whether the table is held,
+	 * flipping true once {@link BiquadResponseTable#rows} tabulates it and false again on destroy.
 	 */
 	@Test(timeout = 120_000)
 	public void rowsRetabulateAfterDestroy() {
 		BiquadResponseTable table = new BiquadResponseTable(SAMPLE_RATE, TAPS, RESONANCE, true);
 		try (PackedCollection reference = table.tabulate();
 			 PackedCollection cutoffs = cutoffs()) {
+			Assert.assertFalse("an unused table holds nothing", table.tabulated());
 			try (PackedCollection first = table.rows(cp(cutoffs)).evaluate()) {
+				Assert.assertTrue("rows tabulates and holds the table", table.tabulated());
 				assertSelected(first, reference);
 			}
 			table.destroy();
 			table.destroy();
+			Assert.assertFalse("destroy releases the held table", table.tabulated());
 			try (PackedCollection second = table.rows(cp(cutoffs)).evaluate()) {
+				Assert.assertTrue("rows re-tabulates after destroy", table.tabulated());
 				assertSelected(second, reference);
 			}
 		} finally {

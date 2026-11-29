@@ -20,6 +20,7 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.filter.AudioPassFilter;
+import org.almostrealism.audio.filter.BiquadResponseTable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareOperator;
@@ -142,6 +143,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 				releases.add(((PackedCollection) value)::destroy);
 			}
 		}
+		releases.add(adapter::destroy);
 		releases.add(mixdown::destroy);
 		releases.add(efx::destroyConsolidatedBuffers);
 		releases.add(genomeParams::destroy);
@@ -425,6 +427,33 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		Assert.assertTrue("each bus ring must hold at least two frames, held " + ring / layers,
 				ring / layers >= 2 * signalSize);
 		Assert.assertEquals(layers, ((PackedCollection) args.get("bus_heads")).getShape().getTotalSize());
+	}
+
+	/**
+	 * The adapter holds one {@link BiquadResponseTable} per filter design, tabulated once and
+	 * shared by the hp/lp automation gathers and the wet coefficient bank, and {@link
+	 * MixdownManagerPdslAdapter#destroy()} releases both so the tabulated storage does not
+	 * outlive the adapter.
+	 */
+	@Test(timeout = 300_000)
+	public void responseTablesCachedAndReleased() {
+		buildFixture();
+
+		BiquadResponseTable hp = adapter.responseTable(true);
+		BiquadResponseTable lp = adapter.responseTable(false);
+		Assert.assertSame("the high-pass table must be cached", hp, adapter.responseTable(true));
+		Assert.assertSame("the low-pass table must be cached", lp, adapter.responseTable(false));
+		Assert.assertNotSame("each design holds its own table", hp, lp);
+		Assert.assertTrue("building the wet args tabulates the high-pass table", hp.tabulated());
+		Assert.assertTrue("building the wet args tabulates the low-pass table", lp.tabulated());
+
+		adapter.destroy();
+		Assert.assertFalse("destroy releases the high-pass table", hp.tabulated());
+		Assert.assertFalse("destroy releases the low-pass table", lp.tabulated());
+		Assert.assertNotSame("destroy clears the cache so a later use re-tabulates",
+				hp, adapter.responseTable(true));
+
+		adapter.destroy();
 	}
 
 	/** Builds the wet-layer fixture with {@link #CHANNELS} channels; see {@link #buildFixture(int)}. */

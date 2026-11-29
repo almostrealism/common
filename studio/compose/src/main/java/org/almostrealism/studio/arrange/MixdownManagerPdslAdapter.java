@@ -82,7 +82,8 @@ import java.util.stream.IntStream;
  * decoupled during the cutover.
  */
 @Deprecated
-public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFeatures {
+public class MixdownManagerPdslAdapter
+		implements CellFeatures, OptimizeFactorFeatures, Destroyable {
 
 	/**
 	 * Longest reverb tap in seconds — the top of the Java {@link DelayNetwork} per-line
@@ -165,6 +166,16 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * tests and the centre-parity test rely on.
 	 */
 	private final ChannelInfo.StereoChannel stereoSide;
+
+	/**
+	 * The high-pass biquad response table, tabulated on first use and held so that the two
+	 * {@link #automationRefresh} gathers and the {@link #wetFilterCoefficients} bank share one
+	 * tabulation rather than compiling a fresh one each. Released by {@link #destroy()}.
+	 */
+	private BiquadResponseTable hpResponseTable;
+
+	/** The low-pass biquad response table, held and released like {@link #hpResponseTable}. */
+	private BiquadResponseTable lpResponseTable;
 
 	/**
 	 * Creates a structural-only adapter. Only the methods deriving constants from the
@@ -671,16 +682,48 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	}
 
 	/**
-	 * Describes the response table of one filter design at this adapter's sample rate, tap
+	 * The response table of one filter design at this adapter's sample rate, tap count and the
+	 * project resonance, held by this adapter so the hp/lp gathers in {@link #automationRefresh}
+	 * and the {@link #wetFilterCoefficients} bank all read a single tabulation. The instance
+	 * tabulates lazily on its first {@link BiquadResponseTable#rows} call; {@link #destroy()}
+	 * releases the tabulated storage. Package-private so the test in this package can assert the
+	 * caching and the release.
+	 *
+	 * @param high true for the high-pass design; false for low-pass
+	 * @return the cached table for this design
+	 */
+	BiquadResponseTable responseTable(boolean high) {
+		if (high) {
+			if (hpResponseTable == null) hpResponseTable = newResponseTable(true);
+			return hpResponseTable;
+		}
+		if (lpResponseTable == null) lpResponseTable = newResponseTable(false);
+		return lpResponseTable;
+	}
+
+	/**
+	 * Describes a fresh response table of one filter design at this adapter's sample rate, tap
 	 * count and the project resonance.
 	 *
 	 * @param high true for the high-pass design; false for low-pass
-	 * @return the table description
+	 * @return a new, un-tabulated table description
 	 */
-	private BiquadResponseTable responseTable(boolean high) {
-		// TODO(review): each call tabulates a new table that is never destroyed; hold one per design and destroy it with the args.
+	private BiquadResponseTable newResponseTable(boolean high) {
 		return new BiquadResponseTable(config.sampleRate, config.filterOrder + 1,
 				FixedFilterChromosome.defaultResonance, high);
+	}
+
+	/**
+	 * Releases the tabulated storage of the held response tables. The adapter must outlive every
+	 * compiled graph whose gathers read these tables, so this is called only once the runner or
+	 * test fixture that owns those graphs has torn them down.
+	 */
+	@Override
+	public void destroy() {
+		Destroyable.destroy(hpResponseTable);
+		Destroyable.destroy(lpResponseTable);
+		hpResponseTable = null;
+		lpResponseTable = null;
 	}
 
 	/**

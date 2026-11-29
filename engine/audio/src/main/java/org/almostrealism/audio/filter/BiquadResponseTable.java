@@ -173,6 +173,16 @@ public class BiquadResponseTable implements CodeFeatures, Destroyable {
 		return c(shape(rows, taps), cp(table), positions);
 	}
 
+	/**
+	 * Whether this table is currently tabulated and held — true after the first {@link #rows}
+	 * call and before {@link #destroy()}.
+	 *
+	 * @return true once the table has been tabulated and not yet released
+	 */
+	public boolean tabulated() {
+		return table != null;
+	}
+
 	/** Releases the table {@link #rows} reads, if it was tabulated. */
 	@Override
 	public void destroy() {
