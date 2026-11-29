@@ -667,6 +667,39 @@ class PromptBuilderTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
+    def test_master_fix_reads_the_earlier_attempt_after_an_infrastructure_retry(self):
+        """A re-run of a master run's failed lanes hides the original failure
+        behind the retry's jobs, and a retry that died on an infrastructure
+        crash carries no test failure at all. Rendered exactly as qa-round.yaml
+        renders the master-fix template, the prompt must tell the round to read
+        the earlier attempt with the attempt parameter of
+        `github_workflow_run_status`, ahead of the diagnosis steps.
+        """
+        leads = os.path.join(self.tmp, "leads.md")
+        with open(leads, "w") as f:
+            f.write("- FooTest#bar on test-cuda (0), run 1234\n")
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/master-fix-20261129-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/master-fix.txt",
+            "LEADS_FILE": leads,
+        })
+        env.pop("TEMPLATE_VARS", None)
+        result = subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertIn("FooTest#bar", text)
+        for phrase in ("infrastructure crash", "forked VM terminating",
+                       "`attempt` parameter", "`attempts`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertLess(text.index("`attempt` parameter"), text.index("## How to work"))
+
     def test_concept_alignment_renders_through_the_qa_round_builder(self):
         """The concept-alignment round passes its template by path to the
         generic qa-round builder, so it is not among the fixed-shape builders
