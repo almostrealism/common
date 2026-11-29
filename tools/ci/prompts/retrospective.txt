@@ -178,8 +178,10 @@ report, check it claim by claim against the source, not against your notes:
    you cite. A past draft spliced two memories into one quotation.
 
 Correct a claim that does not survive the check, or drop it, and drop any
-finding or proposal that no longer has the evidence it needs. Do this before
-the final pass over "What to produce" below.
+finding or proposal that no longer has the evidence it needs. If dropping or
+correcting a proposal changes the set you ranked above, redo that ranking so
+the "Proposals ranked" output names only the survivors in their final order.
+Do this before the final pass over "What to produce" below.
 
 ## What to produce
 

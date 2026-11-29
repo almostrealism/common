@@ -568,6 +568,7 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("spliced two memories", section)
         self.assertIn("Correct a claim", section)
         self.assertIn("drop it", section)
+        self.assertIn("redo that ranking", section)
 
     def test_flaky_hunt_bounds_its_runs_and_routes_follow_ups_in_scope(self):
         """The flaky-hunt pilot must stay inside the test-execution limits and
