@@ -151,6 +151,34 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
     }
 
     /**
+     * The regression this fix closes: a merged pull request whose remote head was
+     * deleted (GitHub auto-deletes merged branches) but which survives as a stale
+     * local branch in a reused dependent clone. No {@code origin/<target>} exists,
+     * so the remote-head advance is skipped, yet the branch is still finished and
+     * must be started fresh from the base rather than merged back to life. Before
+     * the fix the staleness check was gated on the remote head existing, so this
+     * branch had the base merged into its abandoned head instead of being reset.
+     */
+    @Test(timeout = 90000)
+    public void mergedBranchWithDeletedRemoteHeadStartsFreshFromBase()
+            throws IOException, InterruptedException {
+        createLocalStaleBranchNoRemote("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        prepareDependent(PullRequestDetector.BranchPullRequestState.MERGED);
+
+        Assert.assertEquals("must remain on the target branch",
+                TARGET, currentBranch(depClone));
+        Assert.assertEquals("branch must be reset to origin/master",
+                git(depPublisher, "rev-parse", "origin/master").trim(),
+                git(depClone, "rev-parse", "HEAD").trim());
+        Assert.assertFalse("the stale branch's own commit must be dropped",
+                Files.exists(depClone.resolve("dep-only.txt")));
+        Assert.assertTrue("the base branch's content must be present",
+                Files.exists(depClone.resolve("from-base.txt")));
+    }
+
+    /**
      * A closed-unmerged pull request is treated like a merged one: the branch is
      * finished and the agent starts fresh from the base.
      */
@@ -267,6 +295,22 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         git(depClone, "add", file);
         git(depClone, "commit", "-q", "-m", "dependent branch commit");
         git(depClone, "push", "-q", "origin", TARGET);
+    }
+
+    /**
+     * Creates {@link #TARGET} from the dependent origin's master and adds a commit
+     * carrying {@code file}, leaving the dependent clone on the target branch but
+     * never pushing it — so the branch exists only locally and no
+     * {@code origin/<target>} ref is present, standing in for a merged branch whose
+     * remote head GitHub has deleted while a stale local branch survives in a
+     * reused dependent clone.
+     */
+    private void createLocalStaleBranchNoRemote(String file, String content)
+            throws IOException, InterruptedException {
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve(file), content, StandardCharsets.UTF_8);
+        git(depClone, "add", file);
+        git(depClone, "commit", "-q", "-m", "dependent branch commit");
     }
 
     /**

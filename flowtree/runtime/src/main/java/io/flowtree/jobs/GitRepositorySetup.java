@@ -680,10 +680,7 @@ class GitRepositorySetup implements ConsoleFeatures {
             return;
         }
 
-        // TODO(review): shouldStartFresh is gated on remoteExists, so a merged/closed branch
-        //  whose remote head was deleted but which survives as a stale local branch (reused
-        //  dependent clone) skips the reset-to-base and merges base into the stale head instead.
-        if (remoteExists && shouldStartFresh(gitOps, depPath, targetBranch, baseBranch)) {
+        if (shouldStartFresh(gitOps, depPath, targetBranch, baseBranch)) {
             log("Dependent repo branch " + targetBranch + " in " + depPath
                 + " is stale (its pull request merged/closed, or it is behind origin/" + baseBranch
                 + " with no pull request); starting fresh from origin/" + baseBranch);

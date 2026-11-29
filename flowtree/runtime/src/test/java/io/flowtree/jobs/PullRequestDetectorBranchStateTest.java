@@ -86,4 +86,37 @@ public class PullRequestDetectorBranchStateTest extends TestSuiteBase {
         Assert.assertEquals(PullRequestDetector.BranchPullRequestState.UNKNOWN,
                 detector.classifyBranchState("not json"));
     }
+
+    /**
+     * A well-formed but non-array body — a proxy or GitHub error object — is not
+     * evidence that no pull request exists, so it must be UNKNOWN rather than NONE;
+     * reporting NONE could reset a branch behind its base and discard work.
+     */
+    @Test(timeout = 30000)
+    public void errorObjectBodyIsUnknown() {
+        Assert.assertEquals(PullRequestDetector.BranchPullRequestState.UNKNOWN,
+                detector.classifyBranchState("{\"message\":\"Not Found\"}"));
+    }
+
+    /** A JSON {@code null} literal is also non-array, hence UNKNOWN, not NONE. */
+    @Test(timeout = 30000)
+    public void jsonNullLiteralIsUnknown() {
+        Assert.assertEquals(PullRequestDetector.BranchPullRequestState.UNKNOWN,
+                detector.classifyBranchState("null"));
+    }
+
+    /**
+     * The branch segment of the pull-request query path is URL-encoded, so a ref
+     * containing {@code &} or {@code #} cannot be read as query syntax or a
+     * fragment once the controller proxy decodes the outer url parameter. The
+     * {@code owner:} separator stays literal so GitHub still parses the head filter.
+     */
+    @Test(timeout = 30000)
+    public void queryPathEncodesBranchButNotSeparator() {
+        String path = PullRequestDetector.pullsHeadQueryPath(
+                "octo/repo", "octo", "feature/a&b#c", "all", 100);
+        Assert.assertEquals(
+                "/repos/octo/repo/pulls?head=octo:feature%2Fa%26b%23c&state=all&per_page=100",
+                path);
+    }
 }
