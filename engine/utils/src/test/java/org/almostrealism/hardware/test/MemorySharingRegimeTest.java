@@ -18,6 +18,7 @@ package org.almostrealism.hardware.test;
 
 import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemorySharingRegime;
@@ -505,6 +506,46 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		} catch (UnsupportedOperationException e) {
 			Assert.assertNull(second.getDelegate());
 		}
+	}
+
+	/**
+	 * A target the memory does not fit within, by length or by offset, is refused before the
+	 * memory is released, so the memory keeps its own storage and the values it held; a target it
+	 * fits within exactly is then accepted.
+	 */
+	@Test(timeout = 60000)
+	public void relocationOntoUndersizedTargetKeepsMemory() {
+		PackedCollection a = transientCollection();
+		a.fill(3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0);
+
+		PackedCollection small = new PackedCollection(SIZE - 1);
+		PackedCollection exact = new PackedCollection(SIZE);
+
+		try {
+			a.relocate(small, 0);
+			Assert.fail("memory must not be relocated onto a target shorter than it");
+		} catch (HardwareException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("beyond the length"));
+		}
+
+		try {
+			a.relocate(exact, 1);
+			Assert.fail("memory must not be relocated past the end of its target");
+		} catch (HardwareException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("beyond the length"));
+		}
+
+		Assert.assertNull(a.getDelegate());
+		Assert.assertFalse(a.isDestroyed());
+		Assert.assertTrue(a.isTransient());
+		for (int i = 0; i < SIZE; i++) {
+			Assert.assertEquals(3.0 + i, a.toDouble(i), 0.0);
+		}
+
+		a.relocate(exact, 0);
+		Assert.assertSame(exact, a.getDelegate());
+		Assert.assertEquals(0, a.getDelegateOffset());
+		Assert.assertFalse(a.isDestroyed());
 	}
 
 	/**
