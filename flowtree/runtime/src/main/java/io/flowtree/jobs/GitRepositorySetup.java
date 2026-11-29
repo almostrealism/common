@@ -642,7 +642,8 @@ class GitRepositorySetup implements ConsoleFeatures {
 
         stashDependentChanges(gitOps, depPath);
 
-        if (GitOperations.retryTransient(SYNC_ATTEMPTS, SYNC_BACKOFF_MILLIS,
+        if (gitOps.hasOriginRemote()
+                && GitOperations.retryTransient(SYNC_ATTEMPTS, SYNC_BACKOFF_MILLIS,
                 () -> gitOps.execute("fetch", "origin")) != 0) {
             throw new TransientGitException("Failed to fetch from origin in dependent repo "
                     + depPath + " after " + SYNC_ATTEMPTS + " attempts -- the freshness and"
