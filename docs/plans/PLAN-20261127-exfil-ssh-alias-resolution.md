@@ -51,7 +51,7 @@ below; the registration is also stated as a firm Dependency). Concretely:
    host through `ssh -G` before the existing `_require_lab` allowlist match,
    considering the resolved `hostname`, `proxyjump` and `proxycommand`, subject to
    the env-override refusal (command-scoped *and* set — assigned or exported —
-   earlier on the same line, and after a `source`/`.`), the trusted-binary rule
+   earlier on the same line, and after a `source`/`.` or an `eval`), the trusted-binary rule
    (never run a path-qualified or non-system `ssh`), the pre-`ssh -G` config scan
    (which locates the per-user config via the passwd home and *blocks* a config
    that can execute commands or that it cannot fully read/parse, rather than
@@ -78,8 +78,8 @@ below; the registration is also stated as a firm Dependency). Concretely:
    **`.claude/hooks/lib/exfil_bash_dispatch.py`** — pass `env` to
    `_check_ssh_family`, and track the names set (assigned or exported) earlier on
    the command line (next to the existing `cd` tracking) on the `BashContext` so
-   the step-1 refusal sees `PATH=/tmp; ssh …`, `export HOME=…; ssh …` and
-   `source env.sh; ssh …`, and the ssh-family names a preceding `hash` builtin
+   the step-1 refusal sees `PATH=/tmp; ssh …`, `export HOME=…; ssh …`,
+   `source env.sh; ssh …` and `eval 'PATH=/tmp'; ssh …`, and the ssh-family names a preceding `hash` builtin
    redefines so the resolver takes the literal fallback (see "Preceding HOME/PATH
    assignments").
    **`.claude/hooks/lib/exfil_bash_lex.py`** — receives the `SYSTEM_PREFIXES`
@@ -87,8 +87,9 @@ below; the registration is also stated as a firm Dependency). Concretely:
    so the resolver in the network module can read the one trusted-binary seam
    without importing the dispatcher (which already imports the network module);
    and — for the quote-aware command-line `-F` tilde contract of step 3 — gains
-   a token-metadata path so `_tokenize` records whether each token was quoted
-   (today it runs POSIX `shlex`, which drops quotes). See "Module dependency
+   a token-metadata path so `_tokenize` records each token's tilde-expansion
+   state (whether the shell expanded a leading `~`, not merely whether the token
+   was quoted — today it runs POSIX `shlex`, which drops quotes entirely). See "Module dependency
    direction" and "Command-line `-F` tilde and the lexer" for both, including the
    fail-closed alternative to the lexer change.
 2. **A new sibling test module** `.claude/hooks/lib/test_exfiltration_guard_ssh_alias.py`,
@@ -100,7 +101,8 @@ below; the registration is also stated as a firm Dependency). Concretely:
    (blocked), `-o HostName=` override in both attached and separate spellings and
    `-F`/`-Ffile` (blocked), a relative `-F` after a `cd` (resolved in the
    command's directory), `HOME=`/`PATH=` environment overrides leading, set
-   (assigned or exported) earlier on the line, and after a `source`/`.`
+   (assigned or exported) earlier on the line, and after a `source`/`.` or an
+   `eval` that could set them
    (blocked), a path-qualified ssh executable (not run by the resolver), rsync's
    own `-F`/`-o` switches (not forwarded), a jump hop that does **not** inherit
    the target's `-o HostName=` (so a target override cannot clear a
@@ -375,12 +377,23 @@ Behaviour, in order:
      invocation would honour them — executing a local command or routing through
      an endpoint the guard never checks — so allowing the command on a resolved
      host would still leave that execution/routing path open.
-   So before invoking `ssh -G`, statically scan the effective config
-   text — the per-user `~/.ssh/config`, the system config **of the exact ssh the
-   resolver will run** (see "The system config path" below; `/etc/ssh/ssh_config`
-   only for a build that compiles that path in),
-   any `-F <file>` named on the command line, and every file reachable through
-   their `Include` directives (follow includes — absolute paths and ones
+   So before invoking `ssh -G`, statically scan the **effective** config
+   text — exactly the files OpenSSH reads for this invocation, selected the way
+   ssh selects them, not all possible roots unconditionally. A command-line
+   `-F <file>` **replaces the default per-user config and suppresses the
+   system-wide config**: `ssh -F file` reads `file` as the per-user config and
+   ignores both `~/.ssh/config` and the system config (`ssh_config(5)`), so when
+   a `-F` is present the scan root is that `-F` file alone. When no `-F` is
+   present, the roots are the default per-user `~/.ssh/config` **and** the system
+   config **of the exact ssh the resolver will run** (see "The system config
+   path" below; `/etc/ssh/ssh_config` only for a build that compiles that path
+   in). Scanning the system config (or the default `~/.ssh/config`) while a `-F`
+   is present would read a file `ssh -G -F file` never reads and could raise a
+   false block for a directive outside the effective chain — the plan describes
+   this as an *exact* effective-chain scan, so the root selection must mirror
+   OpenSSH rather than union all three. From whichever roots apply, follow every
+   file reachable through
+   their `Include` directives (absolute paths and ones
    relative to `~/.ssh` or the system config's directory alike — to a bounded depth, expanding
    `~` and globs, and bounded in **breadth** as well as depth: the total number
    of files included across the chain, the total bytes read, and the number of
@@ -428,18 +441,22 @@ Behaviour, in order:
    *command-line* `-F` path, which a different layer expands: an unquoted leading
    `~`/`~user` in `-F ~/.ssh/config` is tilde-expanded by the **shell**, using the
    shell's `$HOME` (`~user` via that user's passwd entry), before `ssh` ever
-   starts — so `ssh` receives an already-absolute path. Only a **quoted** `-F`
-   value (`-F '~/.ssh/config'`) reaches `ssh` with the `~` intact for OpenSSH to
-   expand via the passwd home. The scanner must therefore reproduce the layer the
-   token's quoting selects — **which requires the lexer to record each token's
-   quoting; today's POSIX `shlex` tokeniser drops quotes, so the two spellings are
+   starts — so `ssh` receives an already-absolute path. A `-F` value whose leading
+   `~` the shell did **not** expand — because it was quoted (`-F '~/.ssh/config'`),
+   backslash-escaped (`-F \~/.ssh/config`), or in a partially-quoted spelling that
+   leaves the `~` out of expansion position — reaches `ssh` with the `~` intact for
+   OpenSSH to expand via the passwd home. The scanner must therefore reproduce the
+   layer the shell's actual tilde-expansion selects — **which requires the lexer to
+   record each token's tilde-expansion state (whether the shell expanded the
+   leading `~`), not merely a quoting bit; today's POSIX `shlex` tokeniser drops
+   quotes, so the spellings are
    indistinguishable at the token level. See "Command-line `-F` tilde and the
    lexer" for the token-metadata change this needs and the fail-closed
-   alternative.** With that metadata: a shell-expanded (unquoted)
+   alternative.** With that metadata: a shell-expanded
    command-line `-F` tilde uses the command's inherited `HOME` — which step 1
    guarantees is unmodified on the line, so it is the same value bash used, and an
-   unset `HOME` falls back to the passwd home exactly as bash does — while a quoted
-   `~` uses the passwd home. If the scanner expanded a command-line `-F ~/...` via
+   unset `HOME` falls back to the passwd home exactly as bash does — while a
+   `~` the shell left intact uses the passwd home. If the scanner expanded a command-line `-F ~/...` via
    the passwd home unconditionally, an inherited `HOME` differing from `pw_dir`
    would again make it scan one file while the real `ssh` reads another. Other
    paths are resolved the way ssh resolves them, not relative to the hook process:
@@ -728,7 +745,7 @@ reconstructed from the prose.
 
 | Condition | Outcome | Where |
 | --- | --- | --- |
-| `HOME`/`PATH`, or a loader/helper var (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`), set or unset for the command — leading, earlier on the line, or via `source`/`.` (incl. `env -i`/`-u`, `unset`) | **Block** | Step 1 |
+| `HOME`/`PATH`, or a loader/helper var (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`), set or unset for the command — leading, earlier on the line, or via `source`/`.`/`eval` (incl. `env -i`/`-u`, `unset`) | **Block** | Step 1 |
 | Command-executing `-o` (`ProxyCommand`/`ProxyJump`/`LocalCommand`/`PermitLocalCommand`/`KnownHostsCommand`), `scp -S`, rsync transport flags | **Block** (before resolution) | Faithful resolution |
 | Config-source `-o` key (`Include`) that adds an unscanned config file | **Block** (before resolution) | Faithful resolution |
 | Command-executing directive detected in a readable config | **Block** | Step 3 |
@@ -780,7 +797,7 @@ loader and local-helper variables that alter the `ssh` process itself —
 `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`,
 `DYLD_LIBRARY_PATH`, `SSH_ASKPASS` and `SSH_ASKPASS_REQUIRE` — are refused on the
 same step-1 footing as `HOME`/`PATH`, in every form the gate covers (leading, set
-earlier on the line, through a `source`/`.`, and the `env -i`/`-u` wrapper
+earlier on the line, through a `source`/`.`/`eval`, and the `env -i`/`-u` wrapper
 markers): each can inject code into the real `ssh` or make it spawn a local
 helper — a change the resolver's `ssh -G`, run without those variables, cannot
 see — so an attacker could make the real command behave unlike the resolved host.
@@ -864,23 +881,35 @@ as for a leading assignment. The same tracking and block apply to the
 loader/local-helper names listed under "Command-scoped environment"
 (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`,
 `DYLD_LIBRARY_PATH`, `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`): a preceding
-assignment, export, `unset`/`export -n`, or `source`/`.` that touches one of
+assignment, export, `unset`/`export -n`, `source`/`.`, or `eval` that touches one of
 them adds it to the set, and an ssh-family command after it blocks. A
 substitution body, which is analysed after the
 list, is analysed with the set treated as "unknown", i.e. as if both were set —
 the analogue of the existing `ctx.at(None)` rule for a line that changes
 directory.
 
-**`source`/`.` fails closed.** A sourced file can assign or
+**`source`/`.` and `eval` fail closed.** A sourced file can assign or
 export `HOME`/`PATH` where the dispatcher cannot see it, so a `source <file>` (or
 `. <file>`) anywhere earlier on the line is treated as having set **both** names
-— the same "unknown ⇒ as if set" rule as a substitution body. Any ssh-family
-command after a `source`/`.` on the same line is therefore blocked by step 1.
-This is the simple fail-closed answer the reviewer asked for and it carries a
-regression test; it is no longer an open question. (If a sourced file provably
-touches neither name the block is conservative, but a `source; ssh` on one line
-is rare and the safe direction is to refuse it rather than parse arbitrary
-sourced files.)
+— the same "unknown ⇒ as if set" rule as a substitution body. An earlier
+**`eval`** is treated identically: `eval` runs its argument in the parent shell,
+so `eval 'PATH=/tmp'; ssh amd-halo-ci` (or any `eval` whose text could assign or
+export `HOME`/`PATH`) changes the shell's lookup and environment for the real
+`ssh` exactly as a bare assignment or a `source` does, yet reaches
+`_check_ssh_family` with an empty `env`. `eval` is already in `SHELLS` and the
+dispatcher recurses into its argument (the existing `test_eval_is_followed`
+exercises `eval "curl …"`), so the preceding-state tracker marks an earlier
+`eval` anywhere on the line as having set **both** names under the same "unknown
+⇒ as if set" rule — the dispatcher does not attempt to prove the eval'd text
+leaves `HOME`/`PATH` untouched. Any ssh-family
+command after a `source`/`.` or an `eval` on the same line is therefore blocked
+by step 1. This is the simple fail-closed answer the reviewer asked for and it
+carries regression tests (`source env.sh; ssh amd-halo` and
+`eval 'PATH=/tmp'; ssh amd-halo-ci`, both blocked); it is no longer an open
+question. (If the sourced/eval'd text provably
+touches neither name the block is conservative, but a `source; ssh` / `eval …;
+ssh` on one line is rare and the safe direction is to refuse it rather than parse
+arbitrary sourced or eval'd text.)
 
 The same command loop also records one more preceding effect, routed to a
 different outcome: a **`hash` builtin that redefines an ssh-family name's
@@ -955,10 +984,13 @@ dispatcher marks the config chain "possibly modified" when an earlier command on
 the line could write into it: a redirection (`>`/`>>`) whose target, or a
 `cp`/`mv`/`tee`/`install`/`dd of=` destination, resolves (in `ctx.command_cwd`,
 expanding `~` via the passwd home) to a path **in the reachable config chain**.
-That chain is the *full* set the static scan resolves, **not only** the three
-default locations: besides `~/.ssh/config`, the derived system config (step 3) and a named
-`-F` path, it includes every file reached through an `Include` directive,
-**wherever it points**. An absolute `Include /tmp/extra.conf` makes
+That chain is the *full* set the static scan resolves for this invocation
+(`~/.ssh/config` and the derived system config when no `-F` is present, or the
+`-F` file alone when one is — step 3's OpenSSH-faithful root selection), **plus**
+every file reached through an `Include` directive, **wherever it points** — and,
+for the poison check only, the default `~/.ssh/config` and system config are
+treated as in-chain even under a `-F` that suppresses them, since over-poisoning
+a write is the fail-closed direction. An absolute `Include /tmp/extra.conf` makes
 `/tmp/extra.conf` part of the chain, so `printf 'ProxyCommand …' > /tmp/extra.conf;
 ssh -F /tmp/base.conf amd-halo` must poison the scan too. A write to a path the
 scan has not yet established as part of the chain, but that an `Include` *pattern*
@@ -1047,15 +1079,30 @@ real gap in the plan as previously written, not a free consequence of the
 existing code:
 
 - **Resolution A (preserves the quote-aware contract): extend the lexer to carry
-  per-token quoting.** `_tokenize` (and the `_split_operators` pass over its
-  output) would return, alongside each token, whether a leading `~`/`~user` in it
-  was inside quotes — enough for step 3 to pick the shell-`HOME` vs passwd-home
-  expansion. Because the tokeniser output feeds every program check in the guard,
+  each token's tilde-expansion state.** `_tokenize` (and the `_split_operators`
+  pass over its output) would return, alongside each token, **whether the shell
+  performed tilde expansion on a leading `~`/`~user`** — not merely whether the
+  `~` was inside quotes. A bare "was it quoted" boolean is insufficient, because
+  the shell leaves the `~` intact (unexpanded, reaching `ssh` for passwd-home
+  expansion) in more cases than quoting: a backslash-escaped `-F \~/alt`, and a
+  partially-quoted spelling where the leading `~` is not in tilde-expansion
+  position, both reach `ssh` with the `~` intact even though the `~` character
+  itself was not "inside quotes". Classifying those as shell-expanded would scan
+  them under the shell's `HOME` while `ssh` expands via the passwd home, so the
+  scan and `ssh -G` would read different files. The metadata must therefore
+  record the actual outcome — shell-expanded (an absolute path reaches `ssh`) vs
+  `~`-preserving (the `~` reaches `ssh`) — which is exactly what step 3 needs to
+  pick the shell-`HOME` vs passwd-home expansion. Because the tokeniser output
+  feeds every program check in the guard,
   this is an interface change with several consumers; it must be made additive (a
   parallel metadata list, or a token wrapper the existing consumers ignore) so the
-  curl/wget/git paths are unaffected. This keeps the behaviour the success
-  criteria describe (unquoted `-F ~/alt` resolved at the inherited `HOME`, quoted
-  `-F '~/alt'` at the passwd home).
+  curl/wget/git paths are unaffected. **If the lexer cannot reproduce the shell's
+  tilde-expansion decision precisely for every spelling (quoted, escaped,
+  partially quoted), Resolution B is the required safe fallback — a lossy
+  boolean approximation is not acceptable, since it would silently scan the
+  wrong file.** This keeps the behaviour the success
+  criteria describe (a shell-expanded `-F ~/alt` resolved at the inherited
+  `HOME`; a `~`-preserving `-F '~/alt'` or `-F \~/alt` at the passwd home).
 - **Resolution B (fail-closed, no lexer change): block any tilde-bearing
   command-line `-F`.** A command-line `-F` value whose first path segment begins
   with `~`/`~user` is treated as content uncertainty and **blocks** — the scanner
@@ -1654,8 +1701,11 @@ A reviewer confirms the task is done when:
   to — the same file the real `ssh` reads, since the shell did that expansion —
   while a command-line `-F` whose unquoted value carries a `$VAR`/`${…}` the
   scanner does not reproduce (`ssh -F "$CFG/alt" amd-halo-ci`) **blocks** as
-  content uncertainty. A quoted `ssh -F '~/.ssh/alt' amd-halo-ci`, where `~`
-  reaches `ssh` intact, is scanned at the passwd-home expansion OpenSSH performs.
+  content uncertainty. A command-line `-F` whose
+  leading `~` reaches `ssh` intact — whether because it was quoted
+  (`ssh -F '~/.ssh/alt' amd-halo-ci`) or backslash-escaped
+  (`ssh -F \~/.ssh/alt amd-halo-ci`) — is scanned at the passwd-home expansion
+  OpenSSH performs.
 - A uid-changing wrapper skips resolution: `sudo -u root ssh amd-halo-ci` and
   `doas ssh amd-halo-ci` are literal-matched (blocked, alias not allowlisted) and
   run no `ssh -G`, even where the invoking user's config maps the alias to
@@ -2003,10 +2053,14 @@ trade-off):
     hashed binary. The residual which-binary-runs gap for a bare name is the same
     one tracked by Open question #2.
 36. **The static scan's `~` expansion is reserved for OpenSSH-expanded paths.**
-    Settled in resolver step 3: a *command-line* `-F` tilde is expanded by the
-    shell before `ssh` runs (unquoted) and so is scanned via the command's
-    inherited `HOME`, not unconditionally via the passwd home; only a quoted `-F`
-    tilde, and `~`/`%d` inside a config file, use the passwd home as OpenSSH does.
+    Settled in resolver step 3: a *command-line* `-F` tilde the shell expands is
+    scanned via the command's
+    inherited `HOME`, not unconditionally via the passwd home; a `-F` tilde the
+    shell leaves intact (quoted, escaped `\~`, or partially quoted), and `~`/`%d`
+    inside a config file, use the passwd home as OpenSSH does. The lexer metadata
+    records the shell's tilde-expansion outcome, not a bare quoting bit (Open
+    question #9); Resolution B blocks all tilde-bearing `-F` if that metadata is
+    infeasible.
     This closes the mismatch where an inherited `HOME` differing from `pw_dir`
     would make the scan read a different file than the real `ssh`.
 37. **`ssh -G` does not itself run `ProxyCommand`/`LocalCommand`/`KnownHostsCommand`.**
@@ -2039,9 +2093,12 @@ approver trade-off):
     Settled in "Command-line `-F` tilde and the lexer": today's `_tokenize` runs
     POSIX `shlex` and drops quotes, so `-F ~/x` and `-F '~/x'` are
     indistinguishable, making step 3's quote-dependent expansion unimplementable as
-    written. The plan now states the two resolutions — extend the lexer to carry
-    per-token quoting (Resolution A, a scoped interface change) or block any
-    tilde-bearing command-line `-F` (Resolution B, fail-closed, no lexer change) —
+    written, and an escaped `\~` or partially-quoted spelling reaches `ssh` with
+    the `~` intact just as a quoted one does, so a bare quoting bit is not enough.
+    The plan now states the two resolutions — extend the lexer to carry
+    per-token tilde-expansion state (Resolution A, a scoped interface change) or block any
+    tilde-bearing command-line `-F` (Resolution B, fail-closed, no lexer change,
+    the required fallback if the precise metadata is infeasible) —
     and defers the choice to the approver as Open question #9.
 
 An eighth review round (Copilot, PR #1133 HEAD) raised four more points, each
@@ -2246,9 +2303,14 @@ should decide deliberately.
    expands `~` via the command's `$HOME`) from a quoted `-F '~/…'` (`ssh` expands
    `~` via the passwd home), but the POSIX `shlex` tokeniser discards quotes, so
    the two cannot be told apart without new token metadata (see "Command-line
-   `-F` tilde and the lexer"). Resolution A extends the lexer to carry per-token
-   quoting and keeps the quote-aware behaviour, at the cost of a cross-cutting
-   interface change touching every program check that consumes the token stream.
+   `-F` tilde and the lexer"). Resolution A extends the lexer to carry each
+   token's tilde-expansion state (whether the shell expanded the leading `~`,
+   which an escaped `\~` or a partially-quoted spelling leaves intact just as
+   quoting does — so the metadata records the expansion outcome, not merely a
+   quoting bit) and keeps the quote-aware behaviour, at the cost of a
+   cross-cutting interface change touching every program check that consumes the
+   token stream; if the lexer cannot reproduce the shell's tilde-expansion
+   decision precisely, Resolution B is the required fallback.
    Resolution B blocks any tilde-bearing command-line `-F` as content
    uncertainty — fail-closed, no lexer change, but it refuses a legitimate
    `ssh -F ~/.ssh/alt alias` (the user can pass an absolute path instead). The
