@@ -336,10 +336,13 @@ public class OperationProfileNode extends OperationProfile
 	 * Returns the metadata cache mapping operation keys to their human-readable
 	 * detail strings. Used during serialization and by summary formatters.
 	 *
-	 * @return the metadata cache, or {@code null} if no metadata has been recorded
+	 * <p>The runtime listener may record metadata concurrently, so this returns a copy
+	 * taken under the node's monitor rather than the live cache.</p>
+	 *
+	 * @return a snapshot of the metadata cache, or {@code null} if no metadata has been recorded
 	 */
-	public Map<String, String> getMetadata() {
-		return metadataCache;
+	public synchronized Map<String, String> getMetadata() {
+		return metadataCache == null ? null : new HashMap<>(metadataCache);
 	}
 
 	/**
@@ -347,7 +350,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param metadata the metadata cache to set
 	 */
-	public void setMetadata(Map<String, String> metadata) {
+	public synchronized void setMetadata(Map<String, String> metadata) {
 		this.metadataCache = metadata;
 	}
 
@@ -358,7 +361,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @return the measured time metric, or {@code null} if none recorded
 	 */
-	public TimingMetric getMeasuredTime() { return measuredTime; }
+	public synchronized TimingMetric getMeasuredTime() { return measuredTime; }
 
 	/**
 	 * Sets the measured time metric. Primarily used during deserialization.
@@ -395,7 +398,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param key the metadata key to look up
 	 * @return the detail string, or the key if not found, or empty string if key is {@code null}
 	 */
-	public String getMetadataDetail(String key) {
+	public synchronized String getMetadataDetail(String key) {
 		if (key == null) return "";
 
 		if (metadataCache != null && metadataCache.containsKey(key)) {
@@ -473,19 +476,37 @@ public class OperationProfileNode extends OperationProfile
 	 * for this node and its descendants. Prefers the measured time if available,
 	 * then the node's own metric, then recursively merges child metrics.
 	 *
+	 * <p>The children are snapshotted under the node's monitor, so a child added
+	 * concurrently is either fully included or absent, and each child's metric is
+	 * merged outside this node's monitor.</p>
+	 *
 	 * @return the merged metric, or {@code null} if no timing data exists
 	 */
 	public TimingMetric getMergedMetric() {
-		if (measuredTime != null) return measuredTime;
+		TimingMetric measured = getMeasuredTime();
+		if (measured != null) return measured;
 		if (getMetric() != null) return getMetric();
-		if (children == null) return null;
+
+		List<OperationProfileNode> snapshot = childSnapshot();
+		if (snapshot == null) return null;
 
 		TimingMetric metric = new TimingMetric();
-		getChildren().stream()
+		snapshot.stream()
 				.map(OperationProfileNode::getMergedMetric)
 				.filter(Objects::nonNull)
 				.forEach(metric::addAll);
 		return metric;
+	}
+
+	/**
+	 * Returns a copy of the direct children taken under this node's monitor, or
+	 * {@code null} when no child has ever been added. Unlike {@link #getChildren()},
+	 * this distinguishes a node without children from a node whose child list is empty.
+	 *
+	 * @return a snapshot of the children, or {@code null} if there are none
+	 */
+	protected synchronized List<OperationProfileNode> childSnapshot() {
+		return children == null ? null : new ArrayList<>(children);
 	}
 
 	/**
@@ -494,7 +515,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param operationSources the operation sources map to set
 	 */
-	public void setOperationSources(Map<String, List<OperationSource>> operationSources) {
+	public synchronized void setOperationSources(Map<String, List<OperationSource>> operationSources) {
 		this.operationSources = operationSources;
 	}
 
@@ -503,11 +524,17 @@ public class OperationProfileNode extends OperationProfile
 	 * key to the list of {@link OperationSource} instances that were compiled
 	 * for that operation.
 	 *
-	 * @return the operation sources map, or {@code null} if no compilations recorded
+	 * <p>{@link #recordCompilation} may add sources concurrently, so this returns a copy of
+	 * the map and of each source list taken under the node's monitor, never the live map.</p>
+	 *
+	 * @return a snapshot of the operation sources, or {@code null} if no compilations recorded
 	 */
-	public Map<String, List<OperationSource>> getOperationSources() {
-		// TODO(review): reads the source map and getMergedMetric() reads children without the node monitor
-		return operationSources;
+	public synchronized Map<String, List<OperationSource>> getOperationSources() {
+		if (operationSources == null) return null;
+
+		Map<String, List<OperationSource>> snapshot = new HashMap<>();
+		operationSources.forEach((key, sources) -> snapshot.put(key, new ArrayList<>(sources)));
+		return snapshot;
 	}
 
 	/**
@@ -598,7 +625,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param key the metadata key to search for
 	 * @return an {@link Optional} containing the matching node, or empty if not found
 	 */
-	public Optional<OperationProfileNode> getProfileNode(String key) {
+	public synchronized Optional<OperationProfileNode> getProfileNode(String key) {
 		return getProfileNode(key, children != null);
 	}
 
@@ -790,7 +817,7 @@ public class OperationProfileNode extends OperationProfile
 	@Override
 	public String summary() {
 		if (getMetric() != null) return getMetric().summary(getName(), this::getMetadataDetail);
-		if (children != null) return getMergedMetric().summary(getName(), this::getMetadataDetail);
+		if (childSnapshot() != null) return getMergedMetric().summary(getName(), this::getMetadataDetail);
 		return super.summary();
 	}
 
