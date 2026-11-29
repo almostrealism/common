@@ -69,11 +69,18 @@ def run(run_dir: Path, module: str, project_root: Path,
     """
     output_file = run_dir / "output.txt"
 
+    # The group id whose modules this run treats as upstream internal
+    # dependencies, read from the target reactor's own root pom (defaulting to
+    # this project's group id). Resolving it once keeps every preflight step
+    # below consistent, including for a run against a sibling consumer project.
+    group_id = preflight.resolve_internal_group_id(project_root)
+
     # Always surface installed-artifact ages first: `mvn test -pl <module>`
     # recompiles only <module>, so a dependency edited but not reinstalled
     # runs stale. This banner makes that obvious before the test launches.
     try:
-        age_report = preflight.format_artifact_age_report(project_root, module)
+        age_report = preflight.format_artifact_age_report(
+            project_root, module, group_id=group_id)
         write_section(output_file, "dependency artifact ages (~/.m2)", age_report)
     except Exception as exc:  # noqa: BLE001 - a reporting error must never break a run
         write_section(
@@ -82,7 +89,8 @@ def run(run_dir: Path, module: str, project_root: Path,
             f"Artifact-age report unavailable: {exc}")
 
     try:
-        missing = preflight.find_missing_upstream_artifacts(project_root, module)
+        missing = preflight.find_missing_upstream_artifacts(
+            project_root, module, group_id=group_id)
     except Exception as exc:  # noqa: BLE001
         # Inspection failures short-circuit the run (action="failed"), mirroring seed failures.
         # find_missing_upstream_artifacts already returns [] on expected filesystem errors, so this
@@ -104,12 +112,12 @@ def run(run_dir: Path, module: str, project_root: Path,
         write_section(
             output_file,
             "skipped (upstream artifacts present)",
-            f"All direct org.almostrealism dependencies of {module}\n"
+            f"All direct {group_id} dependencies of {module}\n"
             "are already installed in ~/.m2; no seed needed.",
         )
         return preflight.PreflightResult(
             action="skipped",
-            reason="All direct org.almostrealism dependencies already installed",
+            reason=f"All direct {group_id} dependencies already installed",
         )
 
     missing_summary = ", ".join(
@@ -134,7 +142,8 @@ def run(run_dir: Path, module: str, project_root: Path,
             pass
 
     result = preflight.seed_upstream_artifacts(
-        project_root, module, output_writer=_writer, timeout_seconds=timeout_seconds)
+        project_root, module, output_writer=_writer, timeout_seconds=timeout_seconds,
+        group_id=group_id)
 
     if result.action == "seeded":
         write_section(
