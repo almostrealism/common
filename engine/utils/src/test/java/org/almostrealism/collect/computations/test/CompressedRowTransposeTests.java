@@ -409,6 +409,35 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
+	 * Reshaping a sparse matrix into another shape of the same size that carries the same
+	 * ordering reads the memory through that ordering directly. The ordering maps a flat logical
+	 * index, which a reshape preserves, so element {@code i} of the {@code (2, 12)} result is
+	 * element {@code i} of the {@code (4, 6)} matrix in row-major order, on the host and in a
+	 * kernel on every available backend.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeIntoSameOrderingOfOtherDimensionsPreservesLogicalElements() {
+		PackedCollection matrix = sparse();
+		TraversalOrdering order = matrix.getShape().getOrder();
+		PackedCollection reshaped = matrix.reshape(new TraversalPolicy(order, 2, 12));
+		assertTrue(Arrays.equals(new long[] { 2, 12 }, reshaped.getShape().extentLong()));
+		double[] expected = {
+				-1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+				3.0, -4.0, 5.0, 6.0, -7.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0 };
+
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("host element " + i, expected[i], reshaped.toDouble(i));
+		}
+
+		for (ComputeRequirement backend : backends()) {
+			PackedCollection result = evaluate(cp(reshaped).multiply(c(1.0)), backend);
+			for (int i = 0; i < expected.length; i++) {
+				assertEquals("element " + i + " on " + backend, expected[i], result.toDouble(i));
+			}
+		}
+	}
+
+	/**
 	 * Reshaping a collection read through one permutation into a shape carrying an unrelated
 	 * permutation composes the two: each element of the result is the element of the collection
 	 * at the position the second permutation names, not the element of the underlying memory at
