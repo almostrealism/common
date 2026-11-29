@@ -139,9 +139,7 @@ public class CollectionMinusComputation extends TransitiveDeltaExpressionComputa
 	 * @param shape The {@link TraversalPolicy} defining the dimensional structure of the computation.
 	 *              This determines how the collection will be traversed and processed during computation.
 	 *              Must match the shape of the input collection for element-wise negation.
-	 * @param arguments Variable number of {@link Producer} arguments representing the collections to negate.
-	 *                  In practice, this should contain exactly one producer representing the input collection.
-	 *                  The producer will be evaluated to obtain the collection to negate.
+	 * @param input The {@link Producer} of the collection to negate, the only input of a negation.
 	 * 
 	 * @throws IllegalArgumentException if the shape is null or incompatible with the arguments
 	 * 
@@ -160,12 +158,12 @@ public class CollectionMinusComputation extends TransitiveDeltaExpressionComputa
 	 * // Result: [-1.0, 2.0, -3.0]
 	 * }</pre>
 	 * 
-	 * @see #CollectionMinusComputation(TraversalPolicy, Producer[])
+	 * @see #CollectionMinusComputation(String, TraversalPolicy, Producer)
 	 * @see TraversalPolicy
 	 * @see Producer
 	 */
-	public CollectionMinusComputation(TraversalPolicy shape, Producer<PackedCollection>... arguments) {
-		this("minus", shape, arguments);
+	public CollectionMinusComputation(TraversalPolicy shape, Producer<PackedCollection> input) {
+		this("minus", shape, input);
 	}
 
 	/**
@@ -184,8 +182,10 @@ public class CollectionMinusComputation extends TransitiveDeltaExpressionComputa
 	 * @param shape The {@link TraversalPolicy} defining how the computation will traverse
 	 *              and process the collection elements. Must be compatible with the
 	 *              input collections provided by the suppliers.
-	 * @param arguments Variable number of {@link PackedCollection} {@link Producer}s
-	 * 
+	 * @param input The {@link Producer} of the collection to negate, the only input of a
+	 *              negation, so that every input differentiated through {@link #deltaElement}
+	 *              is one the expression reads
+	 *
 	 * @throws IllegalArgumentException if name is null, shape is null, or arguments are incompatible
 	 * 
 	 * <p><strong>Usage Example (Advanced):</strong></p>
@@ -205,8 +205,8 @@ public class CollectionMinusComputation extends TransitiveDeltaExpressionComputa
 	 * @see TransitiveDeltaExpressionComputation#TransitiveDeltaExpressionComputation(String, TraversalPolicy, Producer[])
 	 */
 	protected CollectionMinusComputation(String name, TraversalPolicy shape,
-										 Producer<PackedCollection>... arguments) {
-		super(name, shape, arguments);
+										 Producer<PackedCollection> input) {
+		super(name, shape, input);
 	}
 
 	/**
