@@ -34,8 +34,10 @@ A round starts only when all of these hold (``--gate``):
     runs in CI with only a ``GITHUB_TOKEN``; the FlowTree controller exposes no
     tracker search, so a tracker task on its own is invisible here and the
     escalation step is what turns it into a pull request this gate then sees.
-    When every failing test in the newest run is named by an open pull request,
-    the round would only repeat the last one, so it does not start. An open
+    When every failing test in the newest run is named by an open pull request
+    on one of those branches (``TRACKING_BRANCH_PREFIXES``; any other pull
+    request that mentions the test is not a round working on it), the round
+    would only repeat the last one, so it does not start. An open
     pull request is unmerged by definition, and the gate reads the newest
     completed run, so a fix that had merged would show in a greener run instead:
     a test still failing here with an open pull request naming it is a known
@@ -59,6 +61,7 @@ With ``--gate`` it prints ``dispatch=true|false``, ``run_id=<id>`` and
 import argparse
 import importlib.util
 import os
+import re
 import sys
 
 
@@ -72,6 +75,10 @@ _spec.loader.exec_module(flakes)
 # branches (the branch-prefix "Master Failure Dispatch" passes to qa-round).
 MASTER = "master"
 ROUND_BRANCH_PREFIX = "qa/master-fix-"
+# Branches whose open pull requests record a failure as handled: a master-fix
+# round's own, and a task-planning round's (the branch "Task Planning" creates
+# for a task an escalation raised to ``ready``).
+TRACKING_BRANCH_PREFIXES = (ROUND_BRANCH_PREFIX, "project/task-")
 # Conclusions of a completed run that did not test the merged commit.
 NOT_A_RESULT = ("cancelled", "skipped")
 
@@ -122,31 +129,39 @@ def _pr_names_test(text, test):
 
     Matched conservatively, on the ``Class#method`` or ``Class.method`` form a
     round writes when it names a test (fully-qualified or simple class), never
-    on the bare method name: a false match would wrongly hold a round off and
-    leave master red, so an uncertain match counts as not named."""
+    on the bare method name, and only as a whole token: ``FooTest#computesSum``
+    does not match ``FooTest#computesSumHelper`` or ``other.FooTest#computesSum``.
+    A false match would wrongly hold a round off and leave master red, so an
+    uncertain match counts as not named."""
     pkg_class, _, method = test.partition("#")
     if not method:
         return False
     simple = pkg_class.rsplit(".", 1)[-1]
-    tokens = (
-        "%s#%s" % (pkg_class, method), "%s.%s" % (pkg_class, method),
-        "%s#%s" % (simple, method), "%s.%s" % (simple, method),
-    )
-    return any(token in text for token in tokens)
+    names = "|".join(re.escape(name) for name in {pkg_class, simple})
+    pattern = r"(?<![\w.$])(?:%s)[#.]%s(?![\w$])" % (names, re.escape(method))
+    return re.search(pattern, text) is not None
 
 
 def tracked_by_open_pr(failures, open_pulls):
-    """Map each failing test named by an open pull request to the references of
-    the pull requests that name it (``#<number>``, else the head branch).
+    """Map each failing test named by an open tracking pull request to the
+    references of the pull requests that name it (``#<number>``, else the head
+    branch).
 
-    A failing test with no open pull request naming it is absent from the map,
-    so a round is held off only when every failing test is present."""
-    # TODO(review): matches any open PR naming the test, not only master-fix/escalation PRs; an unrelated PR could hold off a round and leave master red.
+    Only a pull request whose head branch starts with one of
+    ``TRACKING_BRANCH_PREFIXES`` counts: an unrelated pull request that merely
+    mentions a failing test is not a round working on it, and counting it could
+    hold the only repair round off and leave master red. A failing test with no
+    tracking pull request naming it is absent from the map, so a round is held
+    off only when every failing test is present."""
+    # TODO(review): master-fix.txt never tells a round to name the test as Class#method in its PR title/body, so this may rarely match.
     tracked = {}
     for pull in open_pulls:
+        branch = str((pull.get("head") or {}).get("ref") or "")
+        if not branch.startswith(TRACKING_BRANCH_PREFIXES):
+            continue
         text = "%s\n%s" % (pull.get("title") or "", pull.get("body") or "")
         number = pull.get("number")
-        ref = "#%s" % number if number else (pull.get("head") or {}).get("ref", "")
+        ref = "#%s" % number if number else branch
         for test in failures:
             if _pr_names_test(text, test):
                 tracked.setdefault(test, []).append(ref)

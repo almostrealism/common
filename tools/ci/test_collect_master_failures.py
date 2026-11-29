@@ -101,19 +101,56 @@ class TestTrackedByOpenPr(unittest.TestCase):
     _FAILURES = {"org.example.FooTest#computesSum": ["test"],
                  "org.example.BarTest#scales": ["test-cuda"]}
 
+    _ROUND = {"ref": "qa/master-fix-20261120-000000"}
+
     def test_a_qualified_name_in_a_pr_body_is_tracked(self):
-        pulls = [{"number": 42, "title": "fix", "body": "Repairs org.example.FooTest#computesSum."}]
+        pulls = [{"number": 42, "head": self._ROUND, "title": "fix",
+                  "body": "Repairs org.example.FooTest#computesSum."}]
         self.assertEqual({"org.example.FooTest#computesSum": ["#42"]},
                          collector.tracked_by_open_pr(self._FAILURES, pulls))
 
-    def test_a_simple_class_dot_method_in_a_title_is_tracked(self):
-        pulls = [{"number": 7, "title": "BarTest.scales timeout", "body": ""}]
+    def test_a_simple_class_dot_method_in_a_task_planning_title_is_tracked(self):
+        pulls = [{"number": 7, "head": {"ref": "project/task-20261120-000000"},
+                  "title": "BarTest.scales timeout", "body": ""}]
         self.assertEqual({"org.example.BarTest#scales": ["#7"]},
                          collector.tracked_by_open_pr(self._FAILURES, pulls))
 
     def test_a_bare_method_name_is_not_a_match(self):
-        pulls = [{"number": 9, "title": "rework scales helper", "body": "computesSum refactor"}]
+        pulls = [{"number": 9, "head": self._ROUND, "title": "rework scales helper",
+                  "body": "computesSum refactor"}]
         self.assertEqual({}, collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_an_unrelated_pr_naming_the_test_is_not_a_tracker(self):
+        pulls = [{"number": 11, "head": {"ref": "feature/sum-rework"},
+                  "title": "Touches org.example.FooTest#computesSum", "body": "BarTest#scales"},
+                 {"number": 12, "head": {"ref": "project/plan-20261120-000000"},
+                  "title": "FooTest#computesSum", "body": ""},
+                 {"number": 13, "title": "FooTest#computesSum", "body": ""}]
+        self.assertEqual({}, collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_a_longer_method_name_is_not_a_match(self):
+        pulls = [{"number": 14, "head": self._ROUND, "title": "",
+                  "body": "FooTest#computesSumHelper and BarTest.scalesDown"}]
+        self.assertEqual({}, collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_a_class_in_another_package_or_with_a_prefix_is_not_a_match(self):
+        pulls = [{"number": 15, "head": self._ROUND, "title": "",
+                  "body": "org.other.FooTest#computesSum and MyBarTest.scales"}]
+        self.assertEqual({}, collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_a_name_followed_by_punctuation_is_a_match(self):
+        pulls = [{"number": 16, "head": self._ROUND, "title": "",
+                  "body": "(FooTest#computesSum), BarTest.scales()"}]
+        self.assertEqual({"org.example.FooTest#computesSum": ["#16"],
+                          "org.example.BarTest#scales": ["#16"]},
+                         collector.tracked_by_open_pr(self._FAILURES, pulls))
+
+    def test_a_failure_without_a_method_is_never_tracked(self):
+        pulls = [{"number": 17, "head": self._ROUND, "title": "org.example.FooTest", "body": ""}]
+        self.assertEqual({}, collector.tracked_by_open_pr({"org.example.FooTest": ["test"]}, pulls))
+
+    def test_no_open_pulls_tracks_nothing(self):
+        self.assertEqual({}, collector.tracked_by_open_pr(self._FAILURES, []))
 
     def test_the_head_branch_names_a_pr_with_no_number(self):
         pulls = [{"head": {"ref": "qa/master-fix-x"}, "title": "", "body": "BarTest#scales"}]
@@ -201,7 +238,8 @@ class TestMain(unittest.TestCase):
         self.assertIn("failing_count=0", out)
 
     def test_the_gate_holds_off_a_run_whose_only_failure_an_open_pr_names(self):
-        open_pulls = [{"number": 1131, "title": "Repair the FIR dispatch",
+        open_pulls = [{"number": 1131, "head": {"ref": "qa/master-fix-20261120-000000"},
+                       "title": "Repair the FIR dispatch",
                        "body": "Fixes org.example.FooTest#computesSum on CPU media."}]
         out = self._main(self._failing_client(open_pulls=open_pulls), "--gate")
         self.assertIn("dispatch=false", out)
@@ -209,7 +247,14 @@ class TestMain(unittest.TestCase):
         self.assertIn("#1131", out)
 
     def test_the_gate_dispatches_when_a_failure_has_no_open_pr(self):
-        open_pulls = [{"number": 1131, "title": "unrelated", "body": "nothing to see"}]
+        open_pulls = [{"number": 1131, "head": {"ref": "qa/master-fix-20261120-000000"},
+                       "title": "unrelated", "body": "nothing to see"}]
+        out = self._main(self._failing_client(open_pulls=open_pulls), "--gate")
+        self.assertIn("dispatch=true", out)
+
+    def test_the_gate_dispatches_when_only_an_unrelated_pr_names_the_failure(self):
+        open_pulls = [{"number": 1140, "head": {"ref": "feature/fir"}, "title": "FIR cleanup",
+                       "body": "Also touches org.example.FooTest#computesSum."}]
         out = self._main(self._failing_client(open_pulls=open_pulls), "--gate")
         self.assertIn("dispatch=true", out)
 
@@ -221,6 +266,34 @@ class TestMain(unittest.TestCase):
     def test_the_leads_say_when_nothing_failed(self):
         out = self._main(FakeClient([_run(conclusion="success")]))
         self.assertIn("No failing test", out)
+
+
+class TestListOpenPulls(unittest.TestCase):
+    def test_every_page_of_open_pulls_is_read(self):
+        pages = {1: [{"number": n} for n in range(100)], 2: [{"number": 100}]}
+        paths = []
+
+        class _PagedClient(collector.flakes.GitHubClient):
+            def _request(self, path, raw=False):
+                paths.append(path)
+                return pages.get(int(path.rsplit("page=", 1)[1]), [])
+
+        pulls = _PagedClient("o/r", token="").list_open_pulls("master")
+        self.assertEqual(101, len(pulls))
+        self.assertEqual(2, len(paths))
+        self.assertIn("state=open", paths[0])
+        self.assertIn("base=master", paths[0])
+
+    def test_a_short_first_page_is_the_only_request(self):
+        paths = []
+
+        class _OnePageClient(collector.flakes.GitHubClient):
+            def _request(self, path, raw=False):
+                paths.append(path)
+                return [{"number": 1}]
+
+        self.assertEqual([{"number": 1}], _OnePageClient("o/r", token="").list_open_pulls("master"))
+        self.assertEqual(1, len(paths))
 
 
 if __name__ == "__main__":
