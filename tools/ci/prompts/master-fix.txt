@@ -79,6 +79,18 @@ retried, has no chance to shake off.
 
 @include ${TEST_RUNNER_FRAGMENT}
 
+## Name each failing test in your pull request
+
+When this round opens a pull request — a fix, or a record of a failure you could
+not repair here — list every failing test you worked from in its description,
+each as its fully-qualified `pkg.Class#method` (the exact form of the leads
+above). The gate that starts these rounds reads the open pull requests to tell
+whether a failure is already being handled, and it recognises a test only by
+that token: a description that does not carry it leaves the gate unable to see
+that this round covered the failure, so the next round is dispatched for the
+same one. Write the token verbatim; do not abbreviate the class or drop the
+method.
+
 ## What counts as success
 
 1. Every listed failure fixed in code, each fix shown by the named test passing

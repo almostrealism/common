@@ -124,7 +124,7 @@ def latest_fix_merge(pulls):
     return max(merged, key=lambda pull: pull["merged_at"]).get("merge_commit_sha")
 
 
-def _pr_names_test(text, test):
+def _pr_names_test(text, test, allow_simple=True):
     """Whether ``text`` names the failing test ``pkg.Class#method``.
 
     Matched conservatively, on the ``Class#method`` or ``Class.method`` form a
@@ -132,14 +132,38 @@ def _pr_names_test(text, test):
     on the bare method name, and only as a whole token: ``FooTest#computesSum``
     does not match ``FooTest#computesSumHelper`` or ``other.FooTest#computesSum``.
     A false match would wrongly hold a round off and leave master red, so an
-    uncertain match counts as not named."""
+    uncertain match counts as not named.
+
+    ``allow_simple`` is ``False`` when another failing test shares this test's
+    simple ``Class#method`` under a different package: the simple form is then
+    ambiguous between them, so only the fully-qualified name may match."""
     pkg_class, _, method = test.partition("#")
     if not method:
         return False
-    simple = pkg_class.rsplit(".", 1)[-1]
-    names = "|".join(re.escape(name) for name in {pkg_class, simple})
-    pattern = r"(?<![\w.$])(?:%s)[#.]%s(?![\w$])" % (names, re.escape(method))
+    names = {pkg_class}
+    if allow_simple:
+        names.add(pkg_class.rsplit(".", 1)[-1])
+    alternation = "|".join(re.escape(name) for name in names)
+    pattern = r"(?<![\w.$])(?:%s)[#.]%s(?![\w$])" % (alternation, re.escape(method))
     return re.search(pattern, text) is not None
+
+
+def _ambiguous_simple_names(failures):
+    """The failing tests whose simple ``Class#method`` is shared by another
+    failing test in a different package.
+
+    When ``org.one.FooTest#checks`` and ``org.two.FooTest#checks`` both fail, a
+    pull request naming only ``FooTest#checks`` cannot tell which it tracks, so
+    neither may be matched on the simple form (only on its fully-qualified
+    name). Returned as a set of the test keys that must suppress the fallback."""
+    by_simple = {}
+    for test in failures:
+        pkg_class, _, method = test.partition("#")
+        if not method:
+            continue
+        simple = pkg_class.rsplit(".", 1)[-1]
+        by_simple.setdefault((simple, method), set()).add(test)
+    return {test for tests in by_simple.values() if len(tests) > 1 for test in tests}
 
 
 def tracked_by_open_pr(failures, open_pulls):
@@ -152,8 +176,13 @@ def tracked_by_open_pr(failures, open_pulls):
     mentions a failing test is not a round working on it, and counting it could
     hold the only repair round off and leave master red. A failing test with no
     tracking pull request naming it is absent from the map, so a round is held
-    off only when every failing test is present."""
-    # TODO(review): master-fix.txt never tells a round to name the test as Class#method in its PR title/body, so this may rarely match.
+    off only when every failing test is present.
+
+    For a test whose simple name is shared by another failing test in a
+    different package, only its fully-qualified name is matched, so a pull
+    request naming the ambiguous simple form tracks neither (see
+    ``_ambiguous_simple_names``)."""
+    ambiguous = _ambiguous_simple_names(failures)
     tracked = {}
     for pull in open_pulls:
         branch = str((pull.get("head") or {}).get("ref") or "")
@@ -163,7 +192,7 @@ def tracked_by_open_pr(failures, open_pulls):
         number = pull.get("number")
         ref = "#%s" % number if number else branch
         for test in failures:
-            if _pr_names_test(text, test):
+            if _pr_names_test(text, test, test not in ambiguous):
                 tracked.setdefault(test, []).append(ref)
     return tracked
 
@@ -257,7 +286,13 @@ def main(argv=None):
     if failures:
         contains_fix = _contains(client, latest_fix_merge(client.list_closed_pulls(MASTER)),
                                  run.get("head_sha", ""))
-        tracked = tracked_by_open_pr(failures, client.list_open_pulls(MASTER))
+        try:
+            tracked = tracked_by_open_pr(failures, client.list_open_pulls(MASTER))
+        except (OSError, ValueError) as error:
+            # Like _contains: an unavailable tracking check must never be what
+            # stops a round for a real failure, so a failed lookup leaves the
+            # map empty and the round dispatches.
+            sys.stderr.write("listing open pull requests failed: %s\n" % error)
     dispatch, reason = decide(run, failures, contains_fix, tracked)
     print("::notice::%s — %s" % ("starting a master-fix round" if dispatch else "no round", reason))
     print("dispatch=%s" % ("true" if dispatch else "false"))

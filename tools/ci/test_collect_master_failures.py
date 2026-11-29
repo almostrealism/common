@@ -152,6 +152,18 @@ class TestTrackedByOpenPr(unittest.TestCase):
     def test_no_open_pulls_tracks_nothing(self):
         self.assertEqual({}, collector.tracked_by_open_pr(self._FAILURES, []))
 
+    def test_a_shared_simple_name_across_packages_is_not_tracked_by_the_simple_form(self):
+        failures = {"org.one.FooTest#checks": ["test"], "org.two.FooTest#checks": ["test-cuda"]}
+        pulls = [{"number": 20, "head": self._ROUND, "title": "", "body": "FooTest#checks"}]
+        self.assertEqual({}, collector.tracked_by_open_pr(failures, pulls))
+
+    def test_a_shared_simple_name_across_packages_is_tracked_by_the_qualified_form(self):
+        failures = {"org.one.FooTest#checks": ["test"], "org.two.FooTest#checks": ["test-cuda"]}
+        pulls = [{"number": 21, "head": self._ROUND, "title": "",
+                  "body": "org.one.FooTest#checks only"}]
+        self.assertEqual({"org.one.FooTest#checks": ["#21"]},
+                         collector.tracked_by_open_pr(failures, pulls))
+
     def test_the_head_branch_names_a_pr_with_no_number(self):
         pulls = [{"head": {"ref": "qa/master-fix-x"}, "title": "", "body": "BarTest#scales"}]
         self.assertEqual({"org.example.BarTest#scales": ["qa/master-fix-x"]},
@@ -257,6 +269,15 @@ class TestMain(unittest.TestCase):
                        "body": "Also touches org.example.FooTest#computesSum."}]
         out = self._main(self._failing_client(open_pulls=open_pulls), "--gate")
         self.assertIn("dispatch=true", out)
+
+    def test_the_gate_dispatches_when_listing_open_pulls_fails(self):
+        client = self._failing_client()
+        def _raise(base):
+            raise OSError("rate limited")
+        client.list_open_pulls = _raise
+        out = self._main(client, "--gate")
+        self.assertIn("dispatch=true", out)
+        self.assertIn("failing_count=1", out)
 
     def test_the_leads_name_each_failing_test_and_lane(self):
         out = self._main(self._failing_client())
