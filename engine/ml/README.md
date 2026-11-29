@@ -223,6 +223,22 @@ Producer<PackedCollection<?>> rotatedQ = ropeRotation(
 );
 ```
 
+### 7. CLAP2 Audio-Text Model
+
+`Clap2` (`org.almostrealism.ml.clap`) is a contrastive audio-text model: an audio
+tower (`Clap2AudioEncoder`) and a text tower (`Clap2TextEncoder`) embed a clip and a
+caption into a shared space, and the score of a caption is the cosine similarity of
+the two embeddings (`similarity`), or that similarity times the learned temperature
+(`logits`). Both towers are defined in `/pdsl/clap2.pdsl`; the audio front end is
+native (a 32 kHz log-mel spectrogram cut into patches), and the architecture of any
+size of the released family is read from the weights by `Clap2Config.of(...)`.
+
+The text tower tokenizes captions with `Clap2Tokenizer` (the GPT-2 `r50k` tiktoken
+encoding; see [Text Tokenization](../../docs/internals/text-tokenization.md)). For
+zero-shot tagging a caller builds a `TagVocabulary` — an ordered list of tags, each
+with one or more caption sentences — which `Clap2.embed(vocabulary)` embeds once per
+vocabulary so every clip is scored against the stored tag embeddings.
+
 ## Key Interfaces and Classes
 
 ### StateDictionary
