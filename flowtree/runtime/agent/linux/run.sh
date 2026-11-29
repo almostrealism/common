@@ -83,8 +83,11 @@ fi
 
 # ── JVM args ────────────────────────────────────────────────────────
 
-JAVA_OPTS="${AGENT_JVM_OPTS:--Xmx2048m}"
-JAVA_OPTS="${JAVA_OPTS} -Dflowtree.workingDirectory=${FLOWTREE_WORKING_DIR}"
+# AGENT_JVM_OPTS is a space-separated option list, intentionally word-split
+# into array elements; the workingDirectory grant is appended as one element so
+# a workspace path containing spaces reaches the JVM as a single argument.
+read -r -a JVM_OPTS <<< "${AGENT_JVM_OPTS:--Xmx2048m}"
+JVM_OPTS+=("-Dflowtree.workingDirectory=${FLOWTREE_WORKING_DIR}")
 
 # ── Node labels ─────────────────────────────────────────────────────
 #
@@ -108,9 +111,8 @@ echo "  Java:       $(command -v java || echo 'NOT FOUND on PATH')"
 echo "  Claude:     $(command -v claude || echo 'NOT FOUND on PATH')"
 echo "  Docker:     $(command -v docker || echo 'not on PATH')"
 
-# The grant sits outside JAVA_OPTS so an AGENT_JVM_OPTS override cannot drop it.
-# shellcheck disable=SC2086
-exec java --enable-native-access=ALL-UNNAMED ${JAVA_OPTS} \
+# --enable-native-access sits outside AGENT_JVM_OPTS so an override cannot drop it.
+exec java --enable-native-access=ALL-UNNAMED "${JVM_OPTS[@]}" \
     -cp "${AGENT_HOME}/lib/*" \
     io.flowtree.Server \
     "${AGENT_HOME}/conf/agent.properties"

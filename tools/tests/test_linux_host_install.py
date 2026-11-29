@@ -612,5 +612,62 @@ class ScriptHygieneTests(unittest.TestCase):
         self.assertIn("Operations only", result.stdout)
 
 
+class LauncherTests(unittest.TestCase):
+    """``run.sh`` builds the JVM command and execs the Server.
+
+    The launcher is run for real against a fake ``java`` that records the
+    argument vector it was handed, so the test can assert how each JVM option
+    survives shell expansion.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="linux_launcher_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.agent_home = os.path.join(self.tmp, "flowtree-agent")
+        os.makedirs(os.path.join(self.agent_home, "bin"))
+        shutil.copy2(os.path.join(_LINUX_DIR, "run.sh"),
+                     os.path.join(self.agent_home, "bin", "run.sh"))
+        self.argv_out = os.path.join(self.tmp, "java.argv")
+        self.bin = os.path.join(self.tmp, "bin")
+        _write(os.path.join(self.bin, "java"),
+               "#!/bin/bash\n: > \"${JAVA_ARGV_OUT}\"\n"
+               "for a in \"$@\"; do printf '%s\\n' \"$a\" >> \"${JAVA_ARGV_OUT}\"; done\n"
+               "exit 0\n", True)
+
+    def _run(self, **env_keys):
+        env_file = os.path.join(self.agent_home, "agent.env")
+        lines = ["FLOWTREE_ROOT_HOST=controller\n", "CLAUDE_CODE_OAUTH_TOKEN=token\n"]
+        lines += ["%s=\"%s\"\n" % (k, v) for k, v in env_keys.items()]
+        _write(env_file, "".join(lines))
+        os.chmod(env_file, 0o600)
+        env = {
+            "PATH": "/usr/bin:/bin",
+            "HOME": self.tmp,
+            "FLOWTREE_AGENT_PATH": self.bin,
+            "JAVA_ARGV_OUT": self.argv_out,
+        }
+        result = subprocess.run(["bash", os.path.join(self.agent_home, "bin", "run.sh")],
+                                capture_output=True, text=True, env=env, timeout=60)
+        log = os.path.join(self.agent_home, "logs", "agent.log")
+        self.assertEqual(0, result.returncode, _read(log) if os.path.exists(log) else result.stderr)
+        with open(self.argv_out) as f:
+            return f.read().splitlines()
+
+    def test_working_directory_with_spaces_is_one_jvm_argument(self):
+        workspace = os.path.join(self.tmp, "work space dir")
+        argv = self._run(FLOWTREE_WORKING_DIR=workspace)
+        self.assertIn("-Dflowtree.workingDirectory=%s" % workspace, argv)
+
+    def test_agent_jvm_opts_are_split_into_separate_arguments(self):
+        argv = self._run(AGENT_JVM_OPTS="-Xmx512m -Xms256m")
+        self.assertIn("-Xmx512m", argv)
+        self.assertIn("-Xms256m", argv)
+
+    def test_native_access_grant_precedes_the_configured_options(self):
+        argv = self._run(AGENT_JVM_OPTS="-Xmx512m")
+        self.assertEqual("--enable-native-access=ALL-UNNAMED", argv[0])
+        self.assertIn("io.flowtree.Server", argv)
+
+
 if __name__ == "__main__":
     unittest.main()
