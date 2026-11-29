@@ -109,8 +109,18 @@ public class MixerTest extends TestSuiteBase {
 				2, mixer.getCells().size());
 
 		Mixer.OutputGroup groupA = mixer.getOutputGroup("a");
+		Mixer.OutputGroup groupB = mixer.getOutputGroup("b");
 		Assert.assertSame("getGroupCells head is the group's summation cell",
 				groupA.groupOutput(), mixer.getGroupCells("a").get(0));
+
+		Assert.assertSame("channel 0 is wired to group a's summation cell",
+				groupA.groupOutput(), mixer.getChannel(0).getReceptor());
+		Assert.assertSame("channel 1 is wired to group a's summation cell",
+				groupA.groupOutput(), mixer.getChannel(1).getReceptor());
+		Assert.assertSame("channel 2 is wired to group b's summation cell",
+				groupB.groupOutput(), mixer.getChannel(2).getReceptor());
+		Assert.assertSame("channel 3 is wired to group b's summation cell",
+				groupB.groupOutput(), mixer.getChannel(3).getReceptor());
 	}
 
 	/** Applying groups with no groups configured is a no-op that leaves the default sum in place. */
