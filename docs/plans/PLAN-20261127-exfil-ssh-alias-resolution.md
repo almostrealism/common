@@ -193,7 +193,8 @@ def _resolve_ssh_destination(token, options, env, prog, ctx) -> list[str]:
     the literal token is provably the effective destination or no resolution
     could faithfully run: the resolver's ssh is path-qualified or outside
     SYSTEM_PREFIXES, or (scp/sftp) their compiled-in ssh helper cannot be
-    found exactly once and trusted, or the invocation bypasses ssh (sftp -S/-D)
+    found exactly once, validated as the ssh installed beside the scp/sftp
+    binary, and trusted, or the invocation bypasses ssh (sftp -S/-D)
     (step 2); the resolving binary's system config path cannot be determined
     (step 3); a uid-changing wrapper (sudo/doas) was stripped,
     so the invoking user's config is not the one the command reads
@@ -303,10 +304,19 @@ Behaviour, in order:
      `SYSTEM_PREFIXES`, then reads its helper path **statically** — a byte search
      of that binary for the absolute NUL-terminated string ending in `/ssh` that
      the build embeds; nothing is executed — and resolves with that helper,
-     provided exactly one such string is found, it names an existing file, and its
-     realpath lies under `SYSTEM_PREFIXES`. Zero or several candidates, a missing
-     helper, or an untrusted one means the resolver cannot reproduce the real
-     client's ssh, so it returns `[token]` (literal fallback, the base branch's
+     but only when the candidate is **positively validated**, not merely unique
+     (review follow-up): exactly one such string is found, it names an existing
+     file whose realpath lies under `SYSTEM_PREFIXES`, **and** that realpath equals
+     the realpath of the `ssh` installed beside the scp/sftp binary (the `ssh` in
+     the directory of the scp/sftp binary's own realpath). OpenSSH's build sets
+     `_PATH_SSH_PROGRAM` to `$(bindir)/ssh`, so a stock `/usr/bin/scp` must name
+     `/usr/bin/ssh` and a Homebrew `scp` its own Cellar `bin/ssh`. Uniqueness alone
+     is not proof: an unrelated embedded string can be the only `/ssh` candidate
+     while the real helper path is stored in a form the search misses, and the
+     resolver would then run `ssh -G` through a binary the command never uses.
+     Zero or several candidates, a candidate that is not the sibling `ssh`, a
+     missing helper, or an untrusted one means the resolver cannot prove which ssh
+     the real client runs, so it returns `[token]` (literal fallback, the base branch's
      decision; no `ssh -G` runs). rsync is different: it execs its remote shell
      (`ssh` by default) through `PATH`, so for rsync `shutil.which("ssh")` *is* the
      program rsync runs and the `PATH` rule above applies unchanged.
@@ -447,16 +457,32 @@ Behaviour, in order:
    So the scanner derives the path from the **exact binary the resolver will run**
    (step 2's trusted `ssh`, or the scp/sftp helper): it reads that binary
    statically — a byte search for the NUL-terminated absolute string ending in
-   `/ssh_config` the build embeds; nothing is executed — and requires exactly one
-   such candidate. When none or several are found, the path cannot be proven, so
-   the resolver returns `[token]` (literal fallback, no `ssh -G` runs) rather than
-   scanning a guessed file; an extracted path that does not exist is an absent
-   system config, as on a node with no `/etc/ssh/ssh_config` today. The per-user
+   `/ssh_config` the build embeds; nothing is executed — and requires the result
+   to be **positively validated**, not merely unique (review follow-up). Exactly
+   one candidate must be found, **and** it must equal the system config path that
+   a named table, `_KNOWN_SSH_SYSCONF`, gives for the install prefix of the
+   binary's realpath. The starting entries are `/usr/` → `/etc/ssh/ssh_config`,
+   `/opt/homebrew/` → `/opt/homebrew/etc/ssh/ssh_config` and `/opt/local/` →
+   `/opt/local/etc/ssh/ssh_config`, each to be confirmed against the lab nodes'
+   binaries before implementation (Open question #10). The binary scan then only
+   confirms that the build matches the table. The table is what makes the path
+   known, because uniqueness proves nothing. An unrelated string such as a
+   documentation path can be the only `/ssh_config` candidate while the real path
+   is stored in a form the search misses. A scanner that trusted it would clear
+   the wrong file, and `ssh -G` would then read the real, unscanned one and
+   execute any `Match exec` in it. That is the exact failure the scan exists to
+   prevent, and it is not fail-closed. So when the binary's prefix has no table
+   entry, when no candidate or several are found, or when the one candidate
+   differs from the table's path, the path is not proven. The resolver then
+   returns `[token]` (literal fallback, no `ssh -G` runs) instead of scanning a
+   guessed file. A validated path whose file does not exist is an absent system
+   config, as on a node with no `/etc/ssh/ssh_config` today. The per-user
    path needs no derivation: `~/.ssh/config` (`_PATH_SSH_USER_CONFFILE`) is
    relative to the passwd home in every build. A test drives the derivation with
-   fake binaries embedding `/etc/ssh/ssh_config`, a non-default path whose file
-   carries a `Match exec` (blocked, sentinel not created), and no or two
-   candidates (literal fallback).
+   fake binaries embedding the table's path, a table-matching non-default path
+   whose file carries a `Match exec` (blocked, sentinel not created), no or two
+   candidates, and a sole candidate that differs from the table's path while the
+   table's file carries a `Match exec` (literal fallback, sentinel not created).
    OpenSSH additionally expands `%`-tokens (for example `%d` for the home
    directory) and `${ENV}` environment references in `Include` and `-F` paths —
    both keywords are in `ssh_config(5)`'s token and environment-variable lists —
@@ -707,9 +733,9 @@ reconstructed from the prose.
 | `ssh -G` fails (`OSError`/`SubprocessError`/timeout/non-zero exit) for a bare destination with no host/config-selecting override **and** step 3 found the config chain genuinely absent | **Literal fallback** | Step 4 |
 | Config chain genuinely absent (no user/system config, no `-F`, `Include` glob matches nothing) | **Literal fallback** | Step 3 |
 | rsync daemon-mode (`host::module`) or `rsync://` destination (no ssh) | **Literal fallback** (never resolved) | Faithful resolution |
-| scp/sftp binary untrusted, or its compiled-in ssh helper not statically found exactly once / missing / outside `SYSTEM_PREFIXES` | **Literal fallback** (never resolved) | Step 2 |
+| scp/sftp binary untrusted, or its compiled-in ssh helper not statically found exactly once / not the `ssh` installed beside it / missing / outside `SYSTEM_PREFIXES` | **Literal fallback** (never resolved) | Step 2 |
 | `sftp -S`, `sftp -D` (or `scp -D`) replaces or bypasses ssh | **Literal fallback** (never resolved) | Step 2 |
-| The resolver's ssh embeds no, or several, system config paths | **Literal fallback** (never resolved) | Step 3 (system config path) |
+| The resolver's ssh has no `_KNOWN_SSH_SYSCONF` entry for its prefix, or embeds no, several, or a different system config path than that entry | **Literal fallback** (never resolved) | Step 3 (system config path) |
 | Forwarding/control present (`-W`/`-L`/`-R`/`-D`/`-w`/`-S`/`-O`/`-M`, their `-o` keys, or in the resolved config) | Resolved hosts **and** literal tokens must all be allowlisted (resolution can only add a block) | Step 6 |
 | ssh: option-like token in the remote-command region | Not forwarded (command data); command-executing `-o` refusal still applies | Option region and order |
 | scp/sftp: option-like token after the first operand | **Block** (option region not portable) | Option region and order |
@@ -1588,14 +1614,21 @@ A reviewer confirms the task is done when:
   helper (statically embedded in a fake `scp`) whose config maps it to a
   non-allowlisted host, `scp f amd-halo-ci:/x` is **blocked**; a fake `scp`
   embedding no or two helper paths is literal-matched (blocked, alias not
-  allowlisted) with no `ssh -G` run. `sftp -S /tmp/x amd-halo-ci` and
+  allowlisted) with no `ssh -G` run, and so is a fake `scp` whose one embedded
+  helper path is not the `ssh` installed beside it. `sftp -S /tmp/x amd-halo-ci` and
   `sftp -D /tmp/x amd-halo-ci` are literal-matched (blocked) and `/tmp/x` is never
   run.
-- The system config is derived from the resolving binary: a fake trusted ssh whose
-  embedded system config path is not `/etc/ssh/ssh_config` and whose file there
+- The system config is derived from the resolving binary, validated against
+  `_KNOWN_SSH_SYSCONF` (the test patches the table and `SYSTEM_PREFIXES` to the
+  fixture's temporary prefix, since a fake binary cannot live under `/usr/`): a
+  fake trusted ssh whose embedded system config path is not
+  `/etc/ssh/ssh_config` but matches its patched table entry, and whose file there
   carries a `Match exec` that would `touch` a sentinel is **blocked** with no
   sentinel created; a binary embedding no or several `/ssh_config` paths is
-  literal-matched.
+  literal-matched; and a binary whose only embedded `/ssh_config` path differs
+  from its `_KNOWN_SSH_SYSCONF` entry, while the entry's file carries a
+  `Match exec` that would `touch` a sentinel, is literal-matched with no `ssh -G`
+  run and no sentinel created.
 - The option region is OpenSSH's, in order: `ssh evil-alias true -o
   HostName=amd-halo` is **blocked** (the remote-command `-o` is not forwarded);
   `ssh bob@amd-halo-ci -l alice`, where `Match user alice` routes to `amd-halo` and
@@ -1954,11 +1987,14 @@ remains Open question #6):
     binary; when it cannot be found exactly once, or is untrusted, the resolver
     literal-matches. `sftp -S`/`sftp -D` (and `scp -D`) bypass ssh and are never
     resolved; whether to refuse them outright is Open question #10.
+    (Tightened by #45: the helper must also be the `ssh` installed beside the
+    scp/sftp binary.)
 42. **The system config path is derived from the resolving binary.** Settled in
     resolver step 3 ("The system config path"): `/etc/ssh/ssh_config` is a
     build-time value, so the scanner reads the compiled-in path from the binary it
     will run, statically, and literal-matches when it cannot determine exactly one.
     Relative system-config `Include`s are resolved against that path's directory.
+    (Tightened by #45: uniqueness is necessary but not sufficient.)
 43. **Options are taken from OpenSSH's option region, in order.** Settled in
     "Option region and order": `_ssh_positionals` scans the whole argv, so a
     remote-command `-o HostName=` would have been forwarded (a bypass), and
@@ -1975,6 +2011,22 @@ remains Open question #6):
     the command line or in the resolved config, every literal destination token
     must also be allowlisted. ssh's per-program value-flag table gains `-w`
     (tunnel device), which `_SSH_VALUE_FLAGS` omits today.
+
+A ninth review round (Copilot, PR #1133 HEAD) raised one more point, settled as
+follows (the concurrent-writer race thread remains Open question #6):
+
+45. **A unique embedded path is not a proven path.** Settled in resolver step 2
+    and "The system config path". Decisions #41 and #42 trusted any string that
+    was the only candidate, but an unrelated string, such as a documentation path,
+    can be the sole `/ssh` or `/ssh_config` match while the real path is stored
+    in a form the search misses. The scan would then clear the wrong file, and
+    `ssh -G` would read the real, unscanned config and could execute a
+    `Match exec` in it. The earlier "fail-closed" claim did not hold for that
+    case. A candidate is now accepted only on positive validation. The scp/sftp
+    helper must be the `ssh` installed beside the scp/sftp binary, which is
+    OpenSSH's `$(bindir)/ssh`. The system config must equal the
+    `_KNOWN_SSH_SYSCONF` entry for the binary's install prefix. A binary with no
+    table entry, or a mismatch, means literal fallback with no `ssh -G` run.
 
 Separately, a verified dependency (not an open question): **`verify-exfiltration-guard.sh`
 base-branch comparison.** The verifier's `GUARD_FILES` list includes
@@ -2139,15 +2191,29 @@ should decide deliberately.
     helper and the system `ssh_config` by a static byte search of a trusted binary,
     because neither path can be queried without executing something (`ssh -v -G`
     prints the config files it reads, but it evaluates `Match exec` while doing so).
-    The search is fail-closed — no unique candidate means literal fallback — but a
-    build that stores the path unusually (split strings, compressed sections) would
-    put every alias on that node back to today's literal behaviour, and an
-    unrelated embedded string ending in `/ssh` or `/ssh_config` would also force
-    the fallback. The approver should confirm this against the lab nodes' actual
+    Since decision #45 the search only confirms a path. The sibling-`ssh` rule and
+    the `_KNOWN_SSH_SYSCONF` table are what establish it, so an unrelated sole
+    candidate can no longer misdirect the scan. Two costs remain for the approver.
+    First, a build that stores the path unusually (split strings, compressed
+    sections), an unrelated extra string ending in `/ssh` or `/ssh_config`, or an
+    install prefix with no table entry puts every alias on that node back to
+    today's literal behaviour. Second, the table's starting entries (`/usr/`,
+    `/opt/homebrew/`, `/opt/local/`) are taken from those packagers' default
+    `sysconfdir` and must be confirmed against the lab nodes' actual
     `ssh`/`scp`/`sftp` binaries (stock `/usr/bin` on macOS and Linux, and Homebrew)
-    before implementation, or choose a narrower rule: a fixed per-prefix table, or
-    resolving scp/sftp only when the helper is the same file as
-    `shutil.which("ssh")`. Separately, `sftp -S`/`sftp -D` (and `scp -D`) are only
+    before implementation. A Linux distribution that sets a different
+    `sysconfdir` for `/usr/bin/ssh` would make the table wrong for it.
+    Two narrower alternatives exist. The resolver could resolve scp/sftp only when
+    their helper is the same file as `shutil.which("ssh")`. Or it could drop
+    the binary read for the system config entirely: run
+    `ssh -G -F <scanned user config>`, since `-F` makes ssh skip the system-wide
+    file. That keeps any unscanned config out of the resolver's own `ssh -G`. But
+    the real client still reads the system config for every key the user config
+    leaves unset, so a system-config `ProxyJump` or `ProxyCommand` for the
+    resolved host would go unseen and be newly allowed. This alternative is
+    therefore safe only if the system config is still located and scanned, which
+    is the problem it was meant to avoid. It pairs naturally with Open question
+    #6's snapshot, but it does not replace the path derivation. Separately, `sftp -S`/`sftp -D` (and `scp -D`) are only
     literal-matched here, so `sftp -S /tmp/x amd-halo` stays allowed as on the base
     branch; refusing them like `scp -S` would close that pre-existing gap at the
     cost of a behaviour change.
@@ -2165,7 +2231,8 @@ the ssh-family names redefined by a preceding `hash` builtin, and the
 config-chain-modified mark alongside the `cd` tracking on `BashContext`;
 the command-executing `-o` refusal regex gains `KnownHostsCommand`;
 the ssh option parse is limited to OpenSSH's option region and preserves order;
-the static compiled-in-path reads (scp/sftp helper, system config) and the
+the static compiled-in-path reads (scp/sftp helper validated as the sibling
+`ssh`, system config validated against the `_KNOWN_SSH_SYSCONF` table) and the
 forwarding/control literal-token rule are added to the resolver;
 `SYSTEM_PREFIXES` and the `shutil_which` wrapper move down into
 `exfil_bash_lex.py` so the resolver reads them without a circular import; one new
