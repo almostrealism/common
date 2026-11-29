@@ -72,6 +72,19 @@ public class NumberFormatsTest extends TestSuiteBase {
 	}
 
 	/**
+	 * SHA-256 output is the 64-digit lowercase hex digest of the UTF-8 bytes of the input.
+	 */
+	@Test(timeout = 10_000)
+	public void sha256IsHexDigestOfUtf8Bytes() {
+		Assert.assertEquals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+				Signature.sha256(""));
+		Assert.assertEquals("a1b919cf31980dbef59657ecdaa43c81395cc1811c717200de05d6473b05e526",
+				Signature.sha256("almostrealism"));
+		Assert.assertEquals("4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c",
+				Signature.sha256("é"));
+	}
+
+	/**
 	 * Asserts that {@code value} formats the same through {@link NumberFormats#formatNumber(Number)}
 	 * as through {@link NumberFormats#displayFormat}, when it is in the display range.
 	 */
