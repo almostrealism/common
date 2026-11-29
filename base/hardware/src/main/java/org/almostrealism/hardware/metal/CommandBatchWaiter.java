@@ -18,6 +18,7 @@ package org.almostrealism.hardware.metal;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 
 /**
  * One thread's registration as a waiter on the closed {@link CommandBatch}es it waits for off a
@@ -60,6 +61,35 @@ final class CommandBatchWaiter {
 	 * @return the batch being waited for
 	 */
 	CommandBatch getTarget() { return batches.get(batches.size() - 1); }
+
+	/**
+	 * Waits, on the calling thread, for every batch ahead of the {@link #getTarget() target} to
+	 * complete, in queue order, stopping at the first whose buffer failed. A wait for a target
+	 * held for a host-signaled bridge calls this before waiting for the target's commit, so a
+	 * failure ahead of it is seen without waiting for foreign work that may never settle.
+	 *
+	 * @param interruptible whether an interrupt ends the wait for a batch to be committed
+	 * @param failed        whether a completed batch's command buffer failed
+	 * @return true if every earlier batch completed without a failure, false if one failed or
+	 *         the wait was interrupted
+	 */
+	boolean awaitAheadOfTarget(boolean interruptible, Predicate<MTLCommandBuffer> failed) {
+		CommandBatch target = getTarget();
+
+		for (CommandBatch c : batches) {
+			if (c == target) return true;
+
+			if (interruptible) {
+				if (!c.awaitCompletion()) return false;
+			} else {
+				c.awaitCompletionUninterruptibly();
+			}
+
+			if (failed.test(c.getBuffer())) return false;
+		}
+
+		return true;
+	}
 
 	/** Withdraws this registration from every batch, unless it has already been withdrawn. */
 	void withdraw() {
