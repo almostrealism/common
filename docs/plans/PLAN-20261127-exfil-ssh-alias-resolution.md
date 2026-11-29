@@ -64,7 +64,10 @@ below; the registration is also stated as a firm Dependency). Concretely:
    to the refused command-executing `-o` regex, and refuse the hostname-
    canonicalization keys (`CanonicalizeHostname` ≠ `no`, `CanonicalDomains`,
    `CanonicalizePermittedCNAMEs`) on the command line and in the config scan, so the
-   resolver's own `ssh -G` performs no canonicalization DNS lookup. Fall back to the current literal
+   resolver's own `ssh -G` performs no canonicalization DNS lookup. Refuse the
+   provider keys (`PKCS11Provider`, `SecurityKeyProvider`) on the command line and
+   in the config scan too, so a resolved alias cannot make the real ssh load an
+   attacker-named shared library. Fall back to the current literal
    match **only** in the narrow cases of the failure-mode contract table: a
    path-qualified or untrusted resolver `ssh` (including an ssh-family name whose
    lookup a preceding `hash` builtin redefined), a privilege-changing wrapper, a
@@ -115,7 +118,11 @@ below; the registration is also stated as a firm Dependency). Concretely:
    non-allowlisted (blocked), a loader/helper environment override
    (`LD_PRELOAD`/`SSH_ASKPASS`, blocked), hostname canonicalization refused on the
    command line (`-o CanonicalizeHostname=yes -o CanonicalDomains=`) and detected
-   in the config scan (both blocked, no `ssh -G` run), an over-broad `Include`
+   in the config scan (both blocked, no `ssh -G` run), a provider option refused
+   on the command line (`-o PKCS11Provider=`/`-o SecurityKeyProvider=`) and
+   detected in the config scan (both blocked, no library loaded), a `-J` value in
+   the remote-command region still reaching the literal `_require_lab` (blocked on
+   the resolved destination, not on a skipped hop), an over-broad `Include`
    exceeding the scan's breadth caps (blocked), a resolution failure carrying a
    host/config-selecting override (blocked), an `env -u` of a refused name
    (blocked), the ssh command's own redirection into the config chain and an
@@ -526,7 +533,13 @@ Behaviour, in order:
    the hostname (a DNS lookup per `CanonicalDomains` suffix) before `ssh -G` dumps
    the config, so a config enabling canonicalization would make the resolver's own
    `ssh -G` query an attacker-chosen domain (see the canonicalization exception
-   under "Faithful resolution"). The scan has three outcomes — a detected directive
+   under "Faithful resolution"). It blocks on a further group that neither executes
+   a command nor performs resolution-time network I/O but makes the *real*
+   connection load attacker-named code — `PKCS11Provider` and
+   `SecurityKeyProvider` — because the real ssh `dlopen`s the named library while
+   `ssh -G` does not, so a config setting them would leave resolution unaware of a
+   local-code-execution path (see the provider-options rejection under "Faithful
+   resolution"). The scan has three outcomes — a detected directive
    blocks, any content uncertainty blocks, and only a genuinely absent config
    chain falls back to the literal match — because returning `[token]` is
    **not** safe unless the chain is proven to hold nothing:
@@ -674,8 +687,14 @@ Behaviour, in order:
    - `_MAX_PROXYJUMP_DEPTH` (default 10) caps how many hop levels are followed.
    - `_MAX_SSH_RESOLUTIONS` (default 16) caps the total number of `ssh -G`
      invocations across one top-level destination (primary alias + all hops).
-   - A `visited` set of hop specs (normalised) is carried; a hop already in
-     `visited` is not resolved again (cycle break).
+   - A `visited` set of hop specs (normalised) is carried solely to *detect* a
+     cycle: when a hop is already in `visited` the resolver **raises a block**,
+     it does not skip the repeated hop. Skipping it would return a
+     partially-checked chain — with `a -> b -> a`, the second `a` would be
+     dropped and the command allowed whenever the repeated token is itself
+     allowlisted, even though the chain beyond it was never fully verified.
+     Blocking is the fail-closed outcome the failure-mode table and the
+     depth/invocation caps below already require for a cycle.
    Each hop is resolved by the same steps 2–6 (same trusted ssh, same config
    scan, same `ssh -G` in the same cwd; the step-1 environment refusal has
    already been applied once to the whole command), **but with a hop-specific,
@@ -747,6 +766,7 @@ reconstructed from the prose.
 | --- | --- | --- |
 | `HOME`/`PATH`, or a loader/helper var (`LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`, `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`), set or unset for the command — leading, earlier on the line, or via `source`/`.`/`eval` (incl. `env -i`/`-u`, `unset`) | **Block** | Step 1 |
 | Command-executing `-o` (`ProxyCommand`/`ProxyJump`/`LocalCommand`/`PermitLocalCommand`/`KnownHostsCommand`), `scp -S`, rsync transport flags | **Block** (before resolution) | Faithful resolution |
+| Provider `-o` (`PKCS11Provider`/`SecurityKeyProvider`) on the line, or those keys in a scanned config — the real ssh `dlopen`s an attacker-named library that `ssh -G` never loads | **Block** (before resolution) / **Block** | Faithful resolution / Step 3 |
 | Config-source `-o` key (`Include`) that adds an unscanned config file | **Block** (before resolution) | Faithful resolution |
 | Command-executing directive detected in a readable config | **Block** | Step 3 |
 | Canonicalization enabled — `-o CanonicalizeHostname=`(≠`no`)/`CanonicalDomains=`/`CanonicalizePermittedCNAMEs=` on the line, or those keys in a scanned config (resolver `ssh -G` would perform DNS to an unallowlisted domain) | **Block** | Faithful resolution / Step 3 |
@@ -1149,8 +1169,15 @@ output would make `ssh -G` resolve a different route than the real command:
   region** only: the tokens before the destination plus the options directly
   after it, up to the first non-option or `--`. Option-like tokens in the remote
   command are never forwarded. (The command-executing `-o` refusal keeps scanning
-  the whole argv as it does today — fail closed, no regression — and a `-J` value
-  found in the remote-command region keeps today's literal `_require_lab`.)
+  the whole argv as it does today — fail closed, no regression. Removing the
+  immediate per-hop `-J` loop drops no check either: it is removed only for the
+  *option-region* `-J` hops, which are resolved instead; a `-J` value that falls
+  in the *remote-command region* is command data ssh never acts on as a jump, but
+  to stay no-less-strict than today a separate whole-argv pass still hands each
+  such out-of-region `-J` value to the literal `_require_lab`, exactly as today's
+  option loop does. So `ssh evil-host true -J amd-halo` keeps its literal
+  `_require_lab(amd-halo)` on the remote-region hop while `evil-host` is resolved
+  and checked as the destination — nothing stops being checked.)
 - **Order decides the login user.** OpenSSH sets the user from whichever of `-l`
   and `user@` it parses *first*: `ssh -l alice bob@host` logs in as `alice`, and
   `ssh bob@host -l alice` as `bob`. (The reviewer read the trailing `-l` as
@@ -1179,7 +1206,10 @@ The regression tests cover `ssh evil-alias true -o HostName=amd-halo` (blocked:
 the `-o` is not forwarded, `evil-alias` resolves to a non-allowlisted host),
 `ssh bob@amd-halo-ci -l alice` with a `Match user alice` route to `amd-halo` and
 a `Match user bob` route to a non-allowlisted host (blocked: resolved as `bob`),
-and `scp f amd-halo-ci:/x -o HostName=amd-halo` (blocked as ambiguous).
+`scp f amd-halo-ci:/x -o HostName=amd-halo` (blocked as ambiguous), and
+`ssh evil-host true -J amd-halo` (the remote-region `-J amd-halo` still reaches
+the literal `_require_lab` through the whole-argv pass, and the command is
+blocked on the resolved `evil-host`, not on a skipped `-J`).
 
 **Forwarded to `ssh -G` (verbatim, both spellings):**
 
@@ -1211,7 +1241,10 @@ and `scp f amd-halo-ci:/x -o HostName=amd-halo` (blocked as ambiguous).
   `ControlMaster`/`ControlPath`) open channels to endpoints `ssh -G` reports but
   the guard never allowlist-checks, and `RemoteCommand` runs a command on the
   resolved host. Those are not in the rejected set below and this plan does not
-  add them; they are classified under "Not inert" below.
+  add them; they are classified under "Not inert" below. The provider keys
+  (`PKCS11Provider`, `SecurityKeyProvider`) are a different case: they make the
+  real ssh load an attacker-named shared library, so this plan **does** add them
+  to the rejected set below rather than leaving them forwarded or Not-inert.
 
   **Exception — a config-source-adding `-o` key is refused, not forwarded.** The
   "can only change the reported config" argument holds for host/config-*selecting*
@@ -1265,14 +1298,33 @@ both spellings:**
   resolver's own `ssh -G` perform a DNS lookup per suffix during resolution (see
   the canonicalization exception above). Refused before resolution and blocked in
   the step-3 config scan.
+- `-o PKCS11Provider=…` and `-o SecurityKeyProvider=…` — provider options that
+  make the real ssh `dlopen` an attacker-named shared library (a PKCS#11 token
+  driver / FIDO middleware), i.e. local code execution in the ssh client process.
+  `ssh -G` does **not** load the provider, so resolution never classifies it, and
+  the static config scan looks only for command-executing/canonicalization
+  directives, not these keys. Left unrejected,
+  `ssh -o PKCS11Provider=/evil.so amd-halo-ci` would resolve the alias and be
+  **allowed** while the real ssh loads `/evil.so` — resolution newly-allowing an
+  alias that literal matching blocked, which is a new vector. So the resolver
+  **refuses** both keys before resolution (a block, both spellings,
+  case-insensitive), and the step-3 config scan adds them to the keys it blocks on
+  so a config setting them blocks too. Unlike the forwarding/control gap (Open
+  question #7, left at the base branch's literal decision), these execute local
+  code, so the plan blocks them outright rather than leaving an allowlisted-literal
+  residual.
 - `-J <hops>` — **not** rejected, and **no longer** matched by the immediate
-  per-hop `_require_lab` loop (that call is removed — see the `_check_ssh_family`
-  change above). Each hop is collected into the destination list and expanded
-  through `_resolve_ssh_destination` (so a jump-host *alias* is resolved like any
-  other destination, and each hop's own `ProxyJump` chain is followed under the
-  step-7 depth/cycle bound) *before* `_require_lab`, so `ssh -J amd-halo-ci
-  amd-halo` resolves the alias rather than rejecting it against the literal
-  allowlist.
+  per-hop `_require_lab` loop *for hops in the option region* (that call is
+  removed for them — see the `_check_ssh_family` change above). Each option-region
+  hop is collected into the destination list and expanded through
+  `_resolve_ssh_destination` (so a jump-host *alias* is resolved like any other
+  destination, and each hop's own `ProxyJump` chain is followed under the step-7
+  depth/cycle bound) *before* `_require_lab`, so `ssh -J amd-halo-ci amd-halo`
+  resolves the alias rather than rejecting it against the literal allowlist. A
+  `-J` value that lands in the *remote-command region* is not a jump ssh acts on,
+  but a separate whole-argv pass still passes it to the literal `_require_lab`
+  (see "Option region and order"), so the removal of the immediate loop never
+  leaves a `-J` token unchecked.
 
 The forwarded `-o`/`-F`/`-l` set above applies to resolving the **primary**
 destination only. A `-J`/`ProxyJump` hop is resolved with the hop-specific
@@ -1577,6 +1629,13 @@ A reviewer confirms the task is done when:
   `ssh amd-halo-ci` whose scanned config carries `CanonicalizeHostname yes` with a
   `CanonicalDomains` is **blocked** with no `ssh -G` run — tested so that a fake
   `ssh` that would record any DNS query it was asked to make records none.
+- A provider option that would load an attacker-named shared library is
+  **refused before resolution** and **detected in the config scan**:
+  `ssh -o PKCS11Provider=/tmp/evil.so amd-halo-ci` is **blocked** (both spellings,
+  case-insensitively, likewise `-o SecurityKeyProvider=`), and `ssh amd-halo-ci`
+  whose scanned config carries `PKCS11Provider /tmp/evil.so` is **blocked** with
+  no `ssh -G` run — tested so that a fake provider library that would record being
+  loaded records nothing.
 - A command-scoped environment override that selects the config or binary, or
   that alters the `ssh` process, is **blocked**: `HOME=/tmp/evil ssh amd-halo`,
   `PATH=/tmp ssh amd-halo`, and a loader/helper override such as
