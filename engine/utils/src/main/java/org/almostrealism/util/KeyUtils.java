@@ -16,9 +16,8 @@
 
 package org.almostrealism.util;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
+import io.almostrealism.uml.Signature;
+
 import java.util.UUID;
 
 /**
@@ -64,13 +63,7 @@ public class KeyUtils {
 	 * @throws RuntimeException if SHA-256 algorithm is not available (should not occur)
 	 */
 	public static String hash(String value) {
-		try {
-			MessageDigest md = MessageDigest.getInstance("SHA-256");
-			byte[] hash = md.digest(value.getBytes(StandardCharsets.UTF_8));
-			return bytesToHex(hash);
-		} catch (NoSuchAlgorithmException e) {
-			throw new RuntimeException(e);
-		}
+		return Signature.sha256(value);
 	}
 
 	/**
@@ -78,12 +71,9 @@ public class KeyUtils {
 	 *
 	 * @param bytes the byte array to convert
 	 * @return the hexadecimal representation (2 hex digits per byte)
+	 * @see Signature#hex(byte[])
 	 */
 	public static String bytesToHex(byte[] bytes) {
-		StringBuilder sb = new StringBuilder();
-		for (byte b : bytes) {
-			sb.append(String.format("%02x", b));
-		}
-		return sb.toString();
+		return Signature.hex(bytes);
 	}
 }
