@@ -5825,7 +5825,6 @@ hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalCommandRun
 hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalComputeContext.java,MetalComputeContext,investigated,Hardware module has comprehensive MCP docs.
 hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalDataContext.java,MetalDataContext,investigated,Hardware module has comprehensive MCP docs.
 hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalDeviceInfo.java,MetalDeviceInfo,investigated,Hardware module has comprehensive MCP docs.
-hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalJNIMemoryAccessor.java,MetalJNIMemoryAccessor,investigated,Hardware module has comprehensive MCP docs.
 hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalLanguageOperations.java,MetalLanguageOperations,investigated,Hardware module has comprehensive MCP docs.
 hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalMemory.java,MetalMemory,investigated,Hardware module has comprehensive MCP docs.
 hardware,hardware/src/main/java/org/almostrealism/hardware/metal/MetalMemoryProvider.java,MetalMemoryProvider,investigated,Hardware module has comprehensive MCP docs.
