@@ -29,11 +29,13 @@ import java.util.List;
  * Verifies the compile command a non-local (bundled) toolchain receives.
  *
  * <p>A bundled toolchain carries the SDK's headers in its own include directory, so that
- * directory is passed as a system include ({@code -isystem}), never as {@code -I}: warnings
- * from the SDK's headers are then suppressed by the compiler itself, while warnings in the
- * generated code are not. A bundled toolchain also cannot find the OpenCL framework, so
- * enabling native OpenCL code with one is rejected up front with a message naming the
- * setting, instead of failing at link time with "framework not found".</p>
+ * directory is passed as a system include ({@code -isystem}), never as {@code -I}: this
+ * classifies the SDK's headers as system headers, which the compiler keeps quiet on its own.
+ * (The non-local command also adds {@code -w}, which suppresses every warning today; the tests
+ * here verify flag classification, not that any particular warning reaches the console.) A
+ * bundled toolchain also cannot find the OpenCL framework, so enabling native OpenCL code with
+ * one is rejected up front with a message naming the setting, instead of failing at link time
+ * with "framework not found".</p>
  */
 public class ClangToolchainCommandTest extends TestSuiteBase {
 	/** A toolchain path that is never run; command construction only needs the path. */
@@ -48,8 +50,13 @@ public class ClangToolchainCommandTest extends TestSuiteBase {
 		Assert.assertTrue("no -isystem in " + command, flag >= 0 && flag + 1 < command.size());
 		String bundled = command.get(flag + 1);
 		Assert.assertFalse("-isystem must be followed by a directory: " + command, bundled.startsWith("-"));
-		Assert.assertFalse("the bundled includes must not also be a -I directory: " + command,
+		Assert.assertFalse("the bundled includes must not also be a concatenated -I directory: " + command,
 				command.contains("-I" + bundled));
+
+		for (int i = 0; i < command.size() - 1; i++) {
+			Assert.assertFalse("the bundled includes must not also be a separate -I directory: " + command,
+					"-I".equals(command.get(i)) && bundled.equals(command.get(i + 1)));
+		}
 	}
 
 	/** The local toolchain finds its SDK by itself and receives no bundled include directory. */

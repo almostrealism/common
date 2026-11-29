@@ -106,9 +106,13 @@ import java.util.List;
  * -LContents/Resources/lib
  * }</pre>
  *
- * <p>The bundled include directory holds the SDK's own headers, so it is a system include
- * directory: the compiler reports no warnings from those headers, while warnings in the
- * generated code remain visible.</p>
+ * <p>The bundled include directory holds the SDK's own headers, so it is passed as a system
+ * include directory ({@code -isystem}), which classifies those headers as system headers and
+ * suppresses the diagnostics the compiler would otherwise emit for them. The non-local command
+ * also adds {@code -w} (see {@link #getCommand}), which suppresses every warning, so generated-code
+ * warnings are hidden as well today; the {@code -isystem} classification keeps the bundled headers
+ * quiet independently of {@code -w}, so header noise stays suppressed if {@code -w} is ever
+ * removed.</p>
  *
  * <h2>Platform-Specific Flags</h2>
  *
