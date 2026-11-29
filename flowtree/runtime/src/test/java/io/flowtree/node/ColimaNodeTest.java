@@ -203,4 +203,47 @@ public class ColimaNodeTest extends TestSuiteBase {
 		Assert.assertFalse("the ambient invocation names no context",
 				run.contains("--context"));
 	}
+
+	/**
+	 * Cancellation names the configured context too, so a Colima Node's {@code docker rm}
+	 * removes the container on Colima's daemon rather than the ambient one. Without this a
+	 * cancelled job would leak a running container on a host that also runs Docker Desktop.
+	 */
+	@Test(timeout = 10000)
+	public void killInvocationTargetsTheConfiguredContext() {
+		List<String> kill = new DockerCliContainerLauncher(ColimaNode.DEFAULT_CONTEXT)
+				.killCommand("flowtree-job-ctx");
+
+		Assert.assertEquals("the invocation begins with the docker executable", "docker",
+				kill.get(0));
+		Assert.assertEquals("the context flag precedes the subcommand", "--context",
+				kill.get(1));
+		Assert.assertEquals("the configured context is named", ColimaNode.DEFAULT_CONTEXT,
+				kill.get(2));
+		Assert.assertEquals("the subcommand follows the global context flag", "rm",
+				kill.get(3));
+		Assert.assertEquals("the force flag removes a running container", "-f",
+				kill.get(4));
+		Assert.assertEquals("the named container is removed", "flowtree-job-ctx",
+				kill.get(5));
+	}
+
+	/**
+	 * The ambient context is left to {@code docker} on cancellation when none is
+	 * configured, so the default launcher's {@code rm} behaves exactly as it did before
+	 * contexts were configurable.
+	 */
+	@Test(timeout = 10000)
+	public void killWithoutContextLeavesTheInvocationUnflagged() {
+		List<String> kill = new DockerCliContainerLauncher().killCommand("flowtree-job-noctx");
+
+		Assert.assertEquals("the invocation begins with the docker executable", "docker",
+				kill.get(0));
+		Assert.assertEquals("no context flag is emitted for the ambient context", "rm",
+				kill.get(1));
+		Assert.assertFalse("the ambient invocation names no context",
+				kill.contains("--context"));
+		Assert.assertEquals("the named container is removed", "flowtree-job-noctx",
+				kill.get(3));
+	}
 }

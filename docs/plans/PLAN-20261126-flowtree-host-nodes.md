@@ -544,8 +544,8 @@ one-to-one onto these five stages.
   launch seam, the `CodingAgentJobWorker`, output streaming, the outer silence guard,
   cancellation (`sendKill`), resource limits and per-job transcript isolation are all
   inherited from `DockerNode` unchanged, so Colima is one more Node kind behind the
-  Stage 2 seam rather than a parallel implementation. This is where **task 609f5405 (the
-  Colima migration) plugs in**: a machine using Colima configures `nodes.<i>.kind=colima`.
+  Stage 2 seam rather than a parallel implementation. This is where **the Colima migration
+  plugs in**: a machine using Colima configures `nodes.<i>.kind=colima`.
 - `NodeKind.COLIMA` (`describesHost()=false`, like `DOCKER`) builds a `ColimaNode`, so
   the kind→Node factory wires the new kind with no type switch in `NodeGroup`.
 - Context selection is explicit and deterministic (Decision 5's open question). A new

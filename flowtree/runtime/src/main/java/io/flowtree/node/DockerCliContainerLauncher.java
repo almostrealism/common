@@ -229,14 +229,28 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 		}
 	}
 
-	@Override
-	public void kill(String containerName) {
+	/**
+	 * Builds the {@code docker rm -f} command line that removes a container, carrying the
+	 * configured {@code --context} global flag so cancellation targets the same daemon the
+	 * launch did rather than the ambient one. Shares the {@link #dockerCommand()} prefix
+	 * with {@link #runCommand(ContainerRequest)} so {@code run} and {@code rm} can never
+	 * disagree on the context.
+	 *
+	 * @param containerName  the container to remove.
+	 * @return  the full command line, starting with the {@code docker} executable.
+	 */
+	List<String> killCommand(String containerName) {
 		List<String> command = dockerCommand();
 		command.add("rm");
 		command.add("-f");
 		command.add(containerName);
+		return command;
+	}
+
+	@Override
+	public void kill(String containerName) {
 		try {
-			Process process = new ProcessBuilder(command)
+			Process process = new ProcessBuilder(killCommand(containerName))
 					.redirectErrorStream(true).start();
 			process.waitFor();
 		} catch (IOException e) {
