@@ -555,9 +555,15 @@ class PromptBuilderTests(unittest.TestCase):
         a follow-up task. A round that logged a vendor-promotion instruction on a
         fixed-scope branch carries that log file in its diff; the reviewer must
         accept it rather than revert it or file a follow-up to remove it.
+
+        Asserting the accepting wording — not merely that the log path appears —
+        is deliberate: the path alone would still be present in a prompt that
+        named the log while telling the reviewer to flag, revert, or follow-up
+        the row as out of scope, which is the opposite of the pinned behaviour.
         """
         text = _read(os.path.join(_PROMPT_DIR, _SCOPE_REVIEWER_PROMPT))
         self.assertIn(_VENDOR_LOG, text)
+        self.assertIn("never scope creep", text)
 
     def test_general_review_is_scope_bounded_with_follow_up_routing(self):
         """The auto-review prompt must bound itself to the branch's scope.
