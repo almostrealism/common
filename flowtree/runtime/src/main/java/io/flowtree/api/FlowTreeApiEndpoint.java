@@ -132,6 +132,10 @@ import io.flowtree.submission.PhaseConfigResolver;
  *       {@link io.flowtree.controller.JobStatsStore} — see {@link StatsQueryHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/stats/daily</td><td>--</td><td>Agent wall-clock time per day across every workstream, for
  *       {@code from}..{@code to} in time zone {@code tz} — see {@link io.flowtree.controller.DailyAgentTime}</td></tr>
+ *   <tr><td>GET</td><td>/api/throughput/window?preset=&amp;from=&amp;to=&amp;workstream=</td><td>--</td><td>Windowed throughput
+ *       retrospective (jobs by outcome, spend, tokens, per-kind/runner/model breakdowns) from the configured
+ *       {@link io.flowtree.controller.JobStatsStore}. Supply either {@code preset} ({@code 1h}/{@code 3h}/{@code 6h}/{@code 24h}/{@code 7d})
+ *       or both {@code from} and {@code to} as ISO-8601 instants, never both forms; optional {@code workstream} filter — see {@link ThroughputQueryHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/alerts</td><td>{@code {"text":"...","recipients":["..."],"severity":"INFO"}}</td><td>Deliver free-form text to named
  *       recipients, subject to a per-caller rate limit — see {@link AlertRequestHandler}</td></tr>
  * </table>
@@ -238,6 +242,14 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
 
     /** Handles {@code GET /api/agents} metadata requests. */
     private final AgentsQueryHandler agentsQueryHandler = new AgentsQueryHandler();
+
+    /**
+     * Handles {@code GET /api/throughput/*} retrospective queries. Reads the
+     * stats store through the live {@link #statsQueryHandler} so a store swap is
+     * picked up without reconstructing the handler.
+     */
+    private final ThroughputQueryHandler throughputQueryHandler =
+            new ThroughputQueryHandler(() -> statsQueryHandler.store());
 
     /** The kill switch for automated submissions and its config endpoint. */
     private final AutomatedJobsSwitch automatedJobs = new AutomatedJobsSwitch();
@@ -693,6 +705,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
 
         if (Method.GET.equals(method) && uri.startsWith("/api/stats")) {
             return handleStatsQuery(session);
+        }
+
+        if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
+            return throughputQueryHandler.handleWindow(session, this::errorResponse);
         }
 
         if (Method.GET.equals(method) && "/api/workstreams".equals(uri)) {
