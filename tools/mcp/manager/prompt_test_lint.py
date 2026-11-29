@@ -222,7 +222,12 @@ class _MvnTestSegmentMatcher:
             elif word.lower() not in _MVN_LIFECYCLE_PHASES \
                     and not cls._GOAL_PATTERN.match(word):
                 return False
-            if ends_sentence or raw.rstrip(cls._TRAILING_QUOTES) != raw.rstrip():
+            # A trailing quote ends the command by closing an inline-code or
+            # quotation span -- unless the token also opened with a quote, a
+            # self-contained quoted argument (mvn -pl "engine/utils" test).
+            closed_quote = raw.rstrip(cls._TRAILING_QUOTES) != raw.rstrip()
+            opened_quote = raw[:1] in cls._LEADING_QUOTES
+            if ends_sentence or (closed_quote and not opened_quote):
                 return False
         return False
 
@@ -426,26 +431,26 @@ def _instruction_lines(lines: list):
     violations = []
     opened_at = None
     for index, line in enumerate(lines):
-        marker = line.strip()
+        snippet = line.strip()[:120]
         if opened_at is None:
-            if marker == QUOTED_CI_OUTPUT_BEGIN:
+            if line == QUOTED_CI_OUTPUT_BEGIN:
                 opened_at = index
                 instructions[index] = ""
-            elif marker == QUOTED_CI_OUTPUT_END:
-                violations.append((index + 1, marker[:120],
+            elif line == QUOTED_CI_OUTPUT_END:
+                violations.append((index + 1, snippet,
                                    "quoted CI output end marker with no open block"))
             elif _MARKER_PHRASE_PATTERN.search(line):
-                violations.append((index + 1, marker[:120],
+                violations.append((index + 1, snippet,
                                    "names a quoted CI output marker without being exactly one"))
             continue
         instructions[index] = ""
-        if marker == QUOTED_CI_OUTPUT_END:
+        if line == QUOTED_CI_OUTPUT_END:
             opened_at = None
-        elif marker == QUOTED_CI_OUTPUT_BEGIN:
-            violations.append((index + 1, marker[:120],
+        elif line == QUOTED_CI_OUTPUT_BEGIN:
+            violations.append((index + 1, snippet,
                                "quoted CI output begin marker inside an open block"))
         elif not _is_quoted_line(line):
-            violations.append((index + 1, marker[:120],
+            violations.append((index + 1, snippet,
                                "line inside a quoted CI output block is not quoted with \"> \""))
     if opened_at is not None:
         violations.append((opened_at + 1, QUOTED_CI_OUTPUT_BEGIN[:120],

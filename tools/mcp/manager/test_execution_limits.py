@@ -896,6 +896,15 @@ class TestLintPromptForBroadTestInstructions(unittest.TestCase):
             "Please run mvn test to check your change compiles and passes.")
         self.assertTrue(hits)
 
+    def test_quoted_option_value_does_not_hide_the_test_phase(self):
+        # A quoted -pl value is a self-contained argument the command reads
+        # past; the closing quote must not end the scan before "test".
+        for prompt in ('Run mvn -pl "engine/utils" test to check your change.',
+                       "Run mvn -pl 'engine/utils' test to check your change."):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(lint_prompt_for_broad_test_instructions(prompt),
+                                "a quoted option value must not bypass the guard")
+
     def test_bare_dtest_class_mention_not_flagged(self):
         hits = lint_prompt_for_broad_test_instructions(
             "Run it with -Dtest=NotifierRegistryTest to confirm the fix.")

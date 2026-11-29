@@ -364,7 +364,12 @@ public class PromptTestInstructionLinter {
 			} else if (!MVN_LIFECYCLE_PHASES.contains(lower) && !GOAL.matcher(word).matches()) {
 				return false;
 			}
-			if (endsSentence || !TRAILING_QUOTES.matcher(raw).replaceAll("").equals(raw)) {
+			// A trailing quote ends the command by closing an inline-code or
+			// quotation span -- unless the token also opened with a quote, a
+			// self-contained quoted argument (mvn -pl "engine/utils" test).
+			boolean closedQuote = !TRAILING_QUOTES.matcher(raw).replaceAll("").equals(raw);
+			boolean openedQuote = LEADING_QUOTES.matcher(raw).find();
+			if (endsSentence || (closedQuote && !openedQuote)) {
 				return false;
 			}
 		}
@@ -578,8 +583,10 @@ public class PromptTestInstructionLinter {
 		if (prompt == null || prompt.trim().isEmpty()) {
 			return this;
 		}
-		// split() drops the empty strings after the final newline, which are not prompt lines.
-		String[] original = prompt.split("\n");
+		// Split on the same line boundaries Python's str.splitlines() recognises, so a command
+		// hidden behind a bare carriage return or other terminator is not masked as a single
+		// quoted line; a terminator at the end does not yield a trailing empty prompt line.
+		String[] original = splitLines(prompt);
 		String[] lines = original.clone();
 		TreeMap<Integer, String> found = new TreeMap<>();
 		maskQuotedBlocks(lines, found);
@@ -620,16 +627,14 @@ public class PromptTestInstructionLinter {
 	 * @param found violations by zero-based line index, added to
 	 */
 	private static void maskQuotedBlocks(String[] lines, Map<Integer, String> found) {
-		// TODO(review): split on Python splitlines() terminators (\r, U+2028, ...) so "> a\rrun ..." in a block is refused as in prompt_test_lint.py
 		int openedAt = -1;
 		for (int i = 0; i < lines.length; i++) {
 			String line = lines[i];
-			String marker = line.trim();
 			if (openedAt < 0) {
-				if (marker.equals(QUOTED_CI_OUTPUT_BEGIN)) {
+				if (line.equals(QUOTED_CI_OUTPUT_BEGIN)) {
 					openedAt = i;
 					lines[i] = "";
-				} else if (marker.equals(QUOTED_CI_OUTPUT_END)) {
+				} else if (line.equals(QUOTED_CI_OUTPUT_END)) {
 					found.put(i, "quoted CI output end marker with no open block");
 				} else if (MARKER_PHRASE.matcher(line).find()) {
 					found.put(i, "names a quoted CI output marker without being exactly one");
@@ -638,9 +643,9 @@ public class PromptTestInstructionLinter {
 			}
 			lines[i] = "";
 			String text = line.stripTrailing();
-			if (marker.equals(QUOTED_CI_OUTPUT_END)) {
+			if (line.equals(QUOTED_CI_OUTPUT_END)) {
 				openedAt = -1;
-			} else if (marker.equals(QUOTED_CI_OUTPUT_BEGIN)) {
+			} else if (line.equals(QUOTED_CI_OUTPUT_BEGIN)) {
 				found.put(i, "quoted CI output begin marker inside an open block");
 			} else if (!text.equals(">") && !text.startsWith("> ")) {
 				found.put(i, "line inside a quoted CI output block is not quoted with \"> \"");
@@ -649,6 +654,45 @@ public class PromptTestInstructionLinter {
 		if (openedAt >= 0) {
 			found.put(openedAt, "quoted CI output block is never closed");
 		}
+	}
+
+	/** The characters Python's {@code str.splitlines()} treats as line boundaries, so this linter
+	 * sees the same lines the {@code prompt_test_lint.py} reference does. */
+	private static final String LINE_BOUNDARIES =
+			"\n\r\u000b\u000c\u001c\u001d\u001e\u0085\u2028\u2029";
+
+	/**
+	 * Splits {@code text} into lines the way Python's {@code str.splitlines()} does: on every
+	 * {@link #LINE_BOUNDARIES} character (with {@code \r\n} consumed as one boundary), with the
+	 * terminator stripped and no trailing empty line when {@code text} ends on a boundary. This
+	 * matters because a command hidden behind a bare {@code \r} inside a quoted CI output block
+	 * must land on its own line to be refused, exactly as the reference linter refuses it.
+	 *
+	 * @param text the prompt to split
+	 * @return the prompt's lines, without their terminators
+	 */
+	private static String[] splitLines(String text) {
+		List<String> result = new ArrayList<>();
+		int length = text.length();
+		int start = 0;
+		int i = 0;
+		while (i < length) {
+			char c = text.charAt(i);
+			if (LINE_BOUNDARIES.indexOf(c) >= 0) {
+				result.add(text.substring(start, i));
+				if (c == '\r' && i + 1 < length && text.charAt(i + 1) == '\n') {
+					i++;
+				}
+				i++;
+				start = i;
+			} else {
+				i++;
+			}
+		}
+		if (start < length) {
+			result.add(text.substring(start));
+		}
+		return result.toArray(new String[0]);
 	}
 
 	/** Returns the reason of the first rule in {@link #RULES} that matches {@code text}, or

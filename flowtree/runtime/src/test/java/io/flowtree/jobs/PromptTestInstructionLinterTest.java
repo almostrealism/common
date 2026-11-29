@@ -106,6 +106,14 @@ public class PromptTestInstructionLinterTest extends TestSuiteBase {
 		assertFalse(violationsFor("Run mvn clean test to check your fix.").isEmpty());
 	}
 
+	/** A quoted option value is a self-contained argument the command reads past; its closing
+	 * quote must not end the scan before the test phase, or the guard is bypassed. */
+	@Test(timeout = 10000)
+	public void mvnTestWithQuotedOptionValueRejected() {
+		assertFalse(violationsFor("Run mvn -pl \"engine/utils\" test to check your fix.").isEmpty());
+		assertFalse(violationsFor("Run mvn -pl 'engine/utils' test to check your fix.").isEmpty());
+	}
+
 	/** "mvn test -Dtest=Class#method" is accepted. */
 	@Test(timeout = 10000)
 	public void mvnTestWithSelectorAccepted() {
