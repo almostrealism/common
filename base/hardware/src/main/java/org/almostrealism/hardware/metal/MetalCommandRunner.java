@@ -692,7 +692,9 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * callback of the bridge's foreign work reaches the executor, which may be before or after
 	 * the wait registers; waiting for the commit settles the wait the same way in both cases. A
 	 * commit wait ended by an interrupt leaves the interrupt for {@link #awaitInOrder} to act
-	 * on.</p>
+	 * on. Before a held buffer's commit is waited for, every buffer ahead of it is waited for
+	 * (see {@link CommandBatchWaiter#awaitAheadOfTarget}), so a failure among them is reported without
+	 * waiting for the bridge's foreign work, which may never settle.</p>
 	 *
 	 * @param waiter        the caller's registration on the oldest committed buffers, up to the
 	 *                      buffer of the dispatch being waited for
@@ -705,7 +707,10 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	private boolean awaitSignal(CommandBatchWaiter waiter, long value, OperationMetadata requester,
 								boolean interruptible) {
 		CommandBatch target = waiter.getTarget();
-		// TODO(review): confirm an earlier failed buffer is still reported promptly when the target's commit waits on foreign work
+		if (!target.isCommitted() && !waiter.awaitAheadOfTarget(interruptible, b -> errorOf(b) != null)) {
+			return false;
+		}
+
 		if (interruptible) {
 			if (!target.awaitCommit()) return false;
 		} else {
