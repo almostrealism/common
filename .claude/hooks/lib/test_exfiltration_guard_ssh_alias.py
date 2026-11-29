@@ -94,6 +94,10 @@ if entry.get("malformed") == "dup":
     print("hostname a")
     print("hostname b")
     sys.exit(0)
+if entry.get("malformed") == "empty":
+    print("hostname a")
+    print("proxycommand")
+    sys.exit(0)
 host = override_host or entry.get("hostname")
 if host is None:
     bare = dest or ""
@@ -425,6 +429,14 @@ class ResolutionFailureTests(SshAliasFixture):
         self.set_map({"amd-halo": {"malformed": "dup"}})
         self.assertBlocked(self.bash("ssh amd-halo"))
 
+    def test_recognized_key_with_no_value_blocks(self):
+        # A zero-exit answer carrying a recognized key with no value (e.g. a
+        # bare `proxycommand` line) is malformed, not a clean `none`, and the
+        # strict schema must fail closed rather than accept it as resolved.
+        self.absent_system_config()
+        self.set_map({"amd-halo": {"malformed": "empty"}})
+        self.assertBlocked(self.bash("ssh amd-halo"))
+
 
 class JumpHostTests(SshAliasFixture):
     """-J jump-host aliases resolve before the allowlist match, and a hop does
@@ -455,6 +467,16 @@ class ScpSftpRsyncTests(SshAliasFixture):
         self._install_fake_client("scp")
         self.set_map({"amd-halo-ci": {"hostname": "amd-halo"}})
         self.assertAllowed(self.bash("scp f amd-halo-ci:/x"))
+
+    def test_two_destinations_sharing_a_jump_not_a_cycle(self):
+        # Cycle detection is scoped to each top-level destination. Two scp
+        # destinations that route through the same configured jump are not a
+        # cycle, so the shared hop must not be reported as one for the second.
+        self._install_fake_client("scp")
+        self.set_map({"h1": {"hostname": "amd-halo", "proxyjump": "commonjump"},
+                      "h2": {"hostname": "amd-halo", "proxyjump": "commonjump"},
+                      "commonjump": {"hostname": "amd-halo"}})
+        self.assertAllowed(self.bash("scp f h1:/x h2:/y"))
 
     def test_scp_option_after_operand_blocks(self):
         self._install_fake_client("scp")

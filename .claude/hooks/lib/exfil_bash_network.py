@@ -1106,7 +1106,10 @@ class _SshResolver:
                 if key in values:
                     raise _GuardError(f"{self.prog}: ssh -G reported a duplicate {key} line; the "
                                       f"resolution cannot be trusted; denied")
-                values[key] = parts[1] if len(parts) > 1 else ""
+                if len(parts) < 2:
+                    raise _GuardError(f"{self.prog}: ssh -G reported a {key} line with no value; "
+                                      f"the resolution cannot be trusted; denied")
+                values[key] = parts[1]
         if "hostname" not in values:
             raise _GuardError(f"{self.prog}: ssh -G reported no hostname; the resolution cannot be "
                               f"trusted; denied")
@@ -1172,11 +1175,13 @@ class _SshResolver:
 
     def _resolve_all(self):
         checked = []
+        self.visited = set()
         for hop in self.jump_tokens:
             for host in self._resolve_hop(hop, 1):
                 _require_lab(host, f"{self.prog} jump host", self.ctx)
                 checked.append(host)
         for dest in self.dest_tokens:
+            self.visited = set()
             for host in self._resolve_primary(dest):
                 _require_lab(host, self.prog, self.ctx)
                 checked.append(host)
