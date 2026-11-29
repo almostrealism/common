@@ -23,6 +23,8 @@ import re
 import sys
 import unittest
 
+import yaml
+
 _MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 _DOCKERFILE = os.path.join(_MANAGER_DIR, "Dockerfile")
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_MANAGER_DIR)))
@@ -32,6 +34,7 @@ if _COMMON_DIR not in sys.path:
     sys.path.insert(0, _COMMON_DIR)
 
 import docs_retriever  # noqa: E402
+import snapshot_index  # noqa: E402
 
 # COPY sources are relative to the build context, which is the repo root.
 _MANAGER_COPY_PREFIX = "tools/mcp/manager/"
@@ -345,12 +348,60 @@ class SnapshotIndexPackagingTests(unittest.TestCase):
     def test_scripts_are_staged_for_the_index(self):
         self.assertIn("COPY scripts/ ./scripts/", _docs_stage_text())
 
+    def test_the_index_reads_path_change_dates_rebuild_writes(self):
+        # The build context has no .git, so rebuild.sh writes the git log the
+        # index needs for file change dates into the context it copies.
+        match = re.search(r"--path-dates\s+(\S+)", _docs_stage_text())
+        self.assertIsNotNone(match, "the docs stage does not pass --path-dates")
+        self.assertTrue(match.group(1).startswith("tools/"),
+                        f"{match.group(1)} is not inside the copied tools/ tree")
+        rebuild = os.path.join(_REPO_ROOT, "flowtree", "runtime", "rebuild.sh")
+        with open(rebuild) as handle:
+            self.assertIn(f'PATH_DATES_FILE="{match.group(1)}"', handle.read())
+        with open(os.path.join(_REPO_ROOT, ".gitignore")) as handle:
+            self.assertIn(match.group(1), handle.read())
+
+    def test_rebuild_reads_as_much_history_as_the_index_assumes(self):
+        # A shorter git log than PATH_DATES_WINDOW_DAYS would leave a recent
+        # note's changed files undated, so the note would wrongly stay current.
+        rebuild = os.path.join(_REPO_ROOT, "flowtree", "runtime", "rebuild.sh")
+        with open(rebuild) as handle:
+            windows = re.findall(r"git log --since=(\d+)\.days\.ago", handle.read())
+        self.assertEqual(windows, [str(snapshot_index.PATH_DATES_WINDOW_DAYS)])
+
     def test_compose_passes_the_corpus_commit(self):
         compose = os.path.join(_REPO_ROOT, "flowtree", "runtime", "controller",
                                "docker-compose.yml")
         with open(compose) as handle:
             text = handle.read()
         self.assertIn("CORPUS_COMMIT: ${CORPUS_COMMIT:-unknown}", text)
+
+    def test_ci_image_build_passes_the_checked_out_commit(self):
+        """The CI ``docker-build`` job records the commit it checked out.
+
+        Without the build argument the CI-built image reports the corpus
+        commit ``unknown``. The value must name the commit the job's checkout
+        fetched: the pull request head, or the pushed commit when there is none.
+        """
+        analysis = os.path.join(_REPO_ROOT, ".github", "workflows", "analysis.yaml")
+        with open(analysis) as handle:
+            steps = yaml.safe_load(handle)["jobs"]["docker-build"]["steps"]
+        build = next((step for step in steps
+                      if "tools/mcp/manager/Dockerfile" in step.get("run", "")), None)
+        self.assertIsNotNone(build, "docker-build no longer builds ar-manager")
+        self.assertEqual(build.get("env", {}).get("CORPUS_COMMIT"),
+                         "${{ github.event.pull_request.head.sha || github.sha }}")
+        self.assertIn('--build-arg "CORPUS_COMMIT=${CORPUS_COMMIT}"', build["run"])
+        verify = next((step for step in steps
+                       if '["corpus"]["commit"]' in step.get("run", "")), None)
+        self.assertIsNotNone(verify, "docker-build does not check the recorded commit")
+        self.assertEqual(verify.get("env", {}).get("CORPUS_COMMIT"),
+                         build["env"]["CORPUS_COMMIT"])
+        self.assertIn('[ "$RECORDED" != "$CORPUS_COMMIT" ]', verify["run"])
+        checkout = next(step for step in steps
+                        if str(step.get("uses", "")).startswith("actions/checkout"))
+        self.assertEqual(checkout.get("with", {}).get("ref"),
+                         "${{ github.event.pull_request.head.sha }}")
 
 
 class DockerfilePackagingTests(unittest.TestCase):

@@ -218,7 +218,7 @@ def memory_recall(
                 degraded_cause = synthesis.cause
                 degraded_instruction = synthesis.agent_instruction
             else:
-                body, _, _, _ = consult_engine.parse_trailer(synthesis.text)
+                body, _, _, _, _ = consult_engine.parse_trailer(synthesis.text)
                 summary = evidence.expand(body) or None
         except Exception as e:
             # Backend failures arrive as a degraded Synthesis, so this is an
@@ -573,7 +573,7 @@ def inference_health() -> dict:
             "next_steps": [
                 "Confirm the inference dependencies are importable in this image",
                 "Set AR_CONSULTANT_BACKEND or start a local model "
-                "(see tools/mcp/consultant/README.md)",
+                "(see tools/mcp/manager/README.md#inference-backends)",
             ],
         }
 
@@ -611,8 +611,11 @@ def consult(
     claim by evidence ID. The corpus ships inside this server, so this works
     from any repository rather than only from a checkout.
 
-    Every evidence item carries a tier: ``A`` (documentation or index fact,
-    present fact for the snapshot), ``B`` (current note — may answer what the
+    Every evidence item carries a tier: ``M`` (a curated concept-map entry —
+    the type that already represents a concept you are touching, and how it is
+    meant to be extended; presented first, ahead of document fragments), ``A``
+    (documentation or index fact, present fact for the snapshot), ``B`` (current
+    note — may answer what the
     documentation lacks, and the answer then says so), ``B'`` (true only on
     its own unmerged branch), ``C``/``C✗`` (historical or stale note — history
     only). Citations such as ``[D1: path:start-end]`` name the range the model
