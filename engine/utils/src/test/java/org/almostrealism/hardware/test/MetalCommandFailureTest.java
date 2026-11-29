@@ -31,6 +31,8 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertSame;
@@ -274,6 +276,56 @@ public class MetalCommandFailureTest extends TestSuiteBase {
 		}
 
 		assertEquals(0, runner.getErrorCompletionCount());
+	}
+
+	/**
+	 * A wait for a dispatch whose buffer is held for a host-signaled bridge that is never
+	 * released still throws the failure of a buffer ahead of it, promptly. The earlier buffer is
+	 * itself held for a bridge until the wait has registered on both buffers, so no completion
+	 * drain can record its failure first: only the waiter's own drain can, and the wait must
+	 * reach it without waiting for the later buffer's foreign work, which never settles here.
+	 */
+	@Test(timeout = 60000)
+	public void earlierFailureIsReportedWhileLaterBufferIsHeld() throws InterruptedException {
+		MetalComputeContext metal = SemaphoreChainBatchingTest.metalContext();
+		if (metal == null) {
+			log("skipping, no MetalComputeContext available");
+			return;
+		}
+
+		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
+		MetalCommandRunner.enableHostSignaledBridges = true;
+		FailingRunner runner = new FailingRunner(metal.getMtlQueue());
+		DefaultLatchSemaphore earlier = new DefaultLatchSemaphore((Semaphore) null, 1);
+		DefaultLatchSemaphore never = new DefaultLatchSemaphore((Semaphore) null, 1);
+		AtomicReference<Throwable> waitFailure = new AtomicReference<>();
+
+		try {
+			MetalSemaphore failed = runner.submit(null, NOTHING, earlier, null);
+			runner.failBufferOf(failed);
+
+			// The second bridged dispatch closes the failed dispatch's buffer and is held behind it
+			MetalSemaphore held = runner.submit(null, NOTHING, never, null);
+			assertNotSame(failed.getCommandBuffer(), held.getCommandBuffer());
+
+			Thread waiter = new Thread(() -> waitFailure.set(NativeExecutionFailureTest.failureOf(held)));
+			waiter.start();
+			MetalCommandRunnerSignalWaitTest.awaitCommitWait(waiter);
+
+			earlier.countDown();
+			waiter.join(TimeUnit.SECONDS.toMillis(10));
+
+			assertFalse("The earlier failure must end the wait without the later bridge being released",
+					waiter.isAlive());
+			assertMetalFailure(waitFailure.get());
+		} finally {
+			earlier.countDown();
+			never.countDown();
+			runner.destroy();
+			MetalCommandRunner.enableHostSignaledBridges = bridges;
+		}
+
+		assertEquals(1, runner.getErrorCompletionCount());
 	}
 
 	/**
