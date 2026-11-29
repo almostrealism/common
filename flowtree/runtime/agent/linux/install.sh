@@ -151,8 +151,8 @@ for path_value in "${AGENT_HOME}" "${ENV_FILE}"; do
     esac
 done
 
-require_agent_env
 require_private_env_file
+require_agent_env
 
 # Probe the tools the service will find: run.sh puts FLOWTREE_AGENT_PATH (or
 # its per-user default, kept identical to the one here) ahead of PATH, so a

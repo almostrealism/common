@@ -440,6 +440,20 @@ class PreconditionTests(_InstallFixture):
                 self.assertIn("chmod 600 %s" % self.env_file, result.stderr)
                 self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib")))
 
+    def test_writable_env_file_is_refused_before_its_contents_are_sourced(self):
+        # The env file is sourced as shell to read its keys, so the permission
+        # check must run first: a group/world-writable file an attacker owns
+        # must be rejected before any command it holds can run as the installer.
+        sentinel = os.path.join(self.tmp, "sourced-marker")
+        with open(self.env_file, "a") as f:
+            f.write("touch %s\n" % sentinel)
+        os.chmod(self.env_file, 0o666)
+        result = self.run_install()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("readable or writable by other accounts", result.stderr)
+        self.assertFalse(os.path.exists(sentinel),
+                         "env file was sourced before its permissions were checked")
+
     def test_owner_only_env_file_reached_through_a_symlink_is_accepted(self):
         # The mode that matters is the file's, not the link's (always 0777).
         target = os.path.join(self.tmp, "secrets", "agent.env")
