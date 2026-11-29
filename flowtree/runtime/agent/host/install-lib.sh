@@ -61,7 +61,9 @@ require_agent_env() {
 # Called after require_agent_env, which has already checked the file exists.
 # The mode is tested with `find -perm` (following a symlink to the file it
 # names) because stat's flags differ between GNU and BSD.
-# TODO(review): ../macos/install.sh does not call this yet; its env file holds the same credential.
+# Only ../linux/install.sh calls it so far: enabling it in ../macos/install.sh
+# would refuse existing 0644 deploys there, so that rollout is a separate
+# tracked task rather than part of the Linux install path.
 require_private_env_file() {
     local exposed
     exposed="$(find -L "${ENV_FILE}" -prune \( -perm -040 -o -perm -020 \
