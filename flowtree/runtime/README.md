@@ -255,15 +255,17 @@ system unit in place of the LaunchDaemon:
 
 ```bash
 # as the account the Server should run as
-cp agent/linux/agent.env.example ~/flowtree-agent/agent.env           # then fill it in
-cp agent/linux/nodes.properties.example ~/flowtree-agent/nodes.properties   # optional typed node list
+install -D -m 600 agent/linux/agent.env.example ~/flowtree-agent/agent.env   # then fill it in
+install -D -m 644 agent/linux/nodes.properties.example ~/flowtree-agent/nodes.properties   # optional typed node list
 ./agent/linux/install.sh
 # first time only: it stops and prints the one `sudo` command (register-unit.sh,
 # run from a checkout the administrator owns) that registers the unit;
 # run it as an administrator, then run install.sh again
 ```
 
-`install.sh` refuses to start without Maven 3.9 or later (jobs isolate their
+`install.sh` refuses to start when the env file, which holds the agent's
+credential, can be read or written by any account but its owner, without
+Maven 3.9 or later (jobs isolate their
 Maven installs with a split local repository) and, when the node list
 configures a Docker Node, without a Docker daemon the account can reach. It
 builds and atomically swaps the JARs under `~/flowtree-agent`, appends the

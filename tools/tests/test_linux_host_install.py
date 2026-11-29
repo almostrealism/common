@@ -184,6 +184,7 @@ class _InstallFixture(unittest.TestCase):
         self.env_file = os.path.join(self.agent_home, "agent.env")
         _write(self.env_file, "FLOWTREE_ROOT_HOST=controller\nFLOWTREE_ROOT_PORT=7766\n"
                               "CLAUDE_CODE_OAUTH_TOKEN=token\n")
+        os.chmod(self.env_file, 0o600)
         self.rendered_unit = os.path.join(self.agent_home, "conf", _UNIT_NAME)
 
         self.state = os.path.join(self.tmp, "systemd")
@@ -403,6 +404,85 @@ class PreconditionTests(_InstallFixture):
         result = self.run_install(FAKE_DOCKER_INFO_RC="1")
         self.assertEqual(1, result.returncode)
         self.assertIn("'docker info' fails", result.stderr)
+
+    def test_docker_node_detection_accepts_every_properties_separator(self):
+        # java.util.Properties ends a key at `=`, `:` or whitespace, so each of
+        # these lines configures a Docker Node for the runtime.
+        for line in ("nodes.1.kind:docker", "nodes.1.kind docker", "nodes.1.kind = docker",
+                     "nodes.1.kind\t:\tDocker", "  nodes.1.kind=docker  "):
+            with self.subTest(line=line):
+                _write(os.path.join(self.agent_home, "nodes.properties"),
+                       "nodes.0.kind=native\n%s\n" % line)
+                result = self.run_install(FAKE_DOCKER_INFO_RC="1")
+                self.assertEqual(1, result.returncode)
+                self.assertIn("'docker info' fails", result.stderr)
+
+    def test_non_docker_kinds_do_not_require_a_daemon(self):
+        # Neither a different value nor a different key is a Docker Node, so
+        # an unreachable daemon must not stop the install.
+        for line in ("nodes.1.kind=dockerish", "nodes.1.kinds=docker",
+                     "nodes.1.labels.kind=docker", "# nodes.1.kind=docker"):
+            with self.subTest(line=line):
+                _write(os.path.join(self.agent_home, "nodes.properties"),
+                       "nodes.0.kind=native\n%s\n" % line)
+                result = self.run_install(FAKE_DOCKER_INFO_RC="1")
+                self.assertEqual(1, result.returncode)
+                self.assertNotIn("configures a docker Node", result.stderr)
+                self.assertIn("is not registered", result.stderr)
+
+    def test_env_file_readable_by_other_accounts_is_refused(self):
+        for mode in (0o644, 0o640, 0o604, 0o620, 0o602):
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.env_file, mode)
+                result = self.run_install()
+                self.assertEqual(1, result.returncode)
+                self.assertIn("readable or writable by other accounts", result.stderr)
+                self.assertIn("chmod 600 %s" % self.env_file, result.stderr)
+                self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib")))
+
+    def test_owner_only_env_file_reached_through_a_symlink_is_accepted(self):
+        # The mode that matters is the file's, not the link's (always 0777).
+        target = os.path.join(self.tmp, "secrets", "agent.env")
+        os.makedirs(os.path.dirname(target))
+        shutil.move(self.env_file, target)
+        os.chmod(target, 0o400)
+        os.symlink(target, self.env_file)
+        result = self.run_install()
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertNotIn("readable or writable by other accounts", result.stderr)
+        self.assertIn("is not registered", result.stderr)
+
+    def test_missing_ps_is_refused_before_staging(self):
+        # Without ps the agent cannot be identified by start time, so every
+        # process would look as if it had exited. Mask ps from a PATH that
+        # otherwise holds every system command.
+        masked = os.path.join(self.tmp, "system-without-ps")
+        os.makedirs(masked)
+        for directory in ("/usr/bin", "/bin", "/usr/sbin", "/sbin"):
+            for name in os.listdir(directory):
+                link = os.path.join(masked, name)
+                if name != "ps" and not os.path.lexists(link):
+                    os.symlink(os.path.join(directory, name), link)
+        empty = os.path.join(self.tmp, "agent-path")
+        os.makedirs(empty)
+        with open(self.env_file, "a") as f:
+            f.write("FLOWTREE_AGENT_PATH=%s\n" % empty)
+        result = self.run_install(PATH=self.bin + os.pathsep + masked)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("ps is not on PATH", result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib")))
+
+    def test_launcher_is_replaced_by_rename_not_rewritten_in_place(self):
+        # A rewrite in place keeps the inode systemd may be executing; a rename
+        # swaps in a new one, so a restart reads the old launcher or the new.
+        self.render()
+        launcher = os.path.join(self.agent_home, "bin", "run.sh")
+        first = os.stat(launcher).st_ino
+        self.render()
+        self.assertNotEqual(first, os.stat(launcher).st_ino)
+        self.assertEqual(_read(os.path.join(_LINUX_DIR, "run.sh")), _read(launcher))
+        self.assertTrue(os.access(launcher, os.X_OK))
+        self.assertFalse(os.path.exists(launcher + ".new"))
 
     def test_node_list_is_appended_to_the_installed_properties(self):
         _write(os.path.join(self.agent_home, "nodes.properties"),

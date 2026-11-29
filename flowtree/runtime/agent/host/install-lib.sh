@@ -55,6 +55,24 @@ require_agent_env() {
     fi
 }
 
+# Fails unless only the owner can read or write the env file. It holds the
+# agent's credential, and on a host where other accounts can traverse the
+# home directory an ordinary 0644 copy of the example would hand it to them.
+# Called after require_agent_env, which has already checked the file exists.
+# The mode is tested with `find -perm` (following a symlink to the file it
+# names) because stat's flags differ between GNU and BSD.
+# TODO(review): ../macos/install.sh does not call this yet; its env file holds the same credential.
+require_private_env_file() {
+    local exposed
+    exposed="$(find -L "${ENV_FILE}" -prune \( -perm -040 -o -perm -020 \
+        -o -perm -004 -o -perm -002 \) -print)"
+    if [ -n "${exposed}" ]; then
+        echo "ERROR: ${ENV_FILE} is readable or writable by other accounts." >&2
+        echo "  It holds the agent's credential; restrict it with: chmod 600 ${ENV_FILE}" >&2
+        exit 1
+    fi
+}
+
 # ── Maven ──────────────────────────────────────────────────────────
 #
 # Jobs isolate their installed artifacts with Maven's split local repository

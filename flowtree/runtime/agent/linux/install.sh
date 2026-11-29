@@ -10,7 +10,8 @@
 # container, this host runs one Server, and containers are a kind of Node.
 #
 # What it does, in order:
-#   1. Refuses to start without the env file the service will need, without
+#   1. Refuses to start without the env file the service will need (readable
+#      by this account only, since it holds the credential), without
 #      Maven 3.9 or later (jobs isolate their Maven installs with a split
 #      local repository, which older Maven silently ignores), and — when the
 #      node list configures a Docker Node — without a Docker daemon this
@@ -151,6 +152,7 @@ for path_value in "${AGENT_HOME}" "${ENV_FILE}"; do
 done
 
 require_agent_env
+require_private_env_file
 
 # Probe the tools the service will find: run.sh puts FLOWTREE_AGENT_PATH (or
 # its per-user default, kept identical to the one here) ahead of PATH, so a
@@ -159,7 +161,10 @@ DEFAULT_TOOL_PATH="/usr/local/bin:${HOME}/.local/bin:${HOME}/.npm-global/bin"
 AGENT_TOOL_PATH="$(read_env_key FLOWTREE_AGENT_PATH)"
 export PATH="${AGENT_TOOL_PATH:-${DEFAULT_TOOL_PATH}}:${PATH}"
 
-for cmd in java systemctl ss mvn; do
+# ps identifies the running agent by pid AND start time before it is
+# signalled; without it every process would look as if it had already exited,
+# and the old process could be accepted as its own replacement.
+for cmd in java systemctl ss ps mvn; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         echo "ERROR: ${cmd} is not on PATH for $(id -un)." >&2
         exit 1
@@ -180,11 +185,13 @@ fi
 
 # Each node entry is a line `nodes.<i>.kind=<kind>`. A Docker Node is useful
 # only if this account can drive the daemon; finding that out at the first
-# job would leave a Node that accepts work it can never run. NodeKind.forKey
+# job would leave a Node that accepts work it can never run. The runtime
+# reads the file with java.util.Properties, which ends a key at the first
+# `=`, `:` or whitespace, so all three separators are matched here. NodeKind
 # matches the value case-insensitively, so the kind is detected the same way
-# here (the key stays lowercase, as the Java parser matches it case-sensitively).
+# (the key stays lowercase, as the Java parser matches it case-sensitively).
 if [ -f "${NODES_FILE}" ] \
-        && grep -Eq '^[[:space:]]*nodes\.[0-9]+\.kind[[:space:]]*=[[:space:]]*[Dd][Oo][Cc][Kk][Ee][Rr][[:space:]]*$' "${NODES_FILE}"; then
+        && grep -Eq '^[[:space:]]*nodes\.[0-9]+\.kind([[:space:]]*[=:]|[[:space:]])[[:space:]]*[Dd][Oo][Cc][Kk][Ee][Rr][[:space:]]*$' "${NODES_FILE}"; then
     if ! command -v docker >/dev/null 2>&1; then
         echo "ERROR: ${NODES_FILE} configures a docker Node, but docker is not on PATH for $(id -un)." >&2
         exit 1
@@ -240,8 +247,11 @@ stage_runtime
     fi
 } > "${AGENT_HOME}/conf/agent.properties.new"
 mv "${AGENT_HOME}/conf/agent.properties.new" "${AGENT_HOME}/conf/agent.properties"
-cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"
-chmod +x "${AGENT_HOME}/bin/run.sh"
+# The launcher is replaced the same way: Restart=always may start it at any
+# moment, and must never execute a partially copied script.
+cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh.new"
+chmod +x "${AGENT_HOME}/bin/run.sh.new"
+mv "${AGENT_HOME}/bin/run.sh.new" "${AGENT_HOME}/bin/run.sh"
 
 INSTALLED_JARS=("${AGENT_HOME}"/lib/*.jar)
 echo "Installed ${#INSTALLED_JARS[@]} JARs to ${AGENT_HOME}/lib"
