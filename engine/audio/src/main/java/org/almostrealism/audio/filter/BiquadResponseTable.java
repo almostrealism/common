@@ -16,8 +16,6 @@
 
 package org.almostrealism.audio.filter;
 
-import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -43,7 +41,7 @@ import org.almostrealism.collect.PackedCollection;
  * those with the tap index. This matches Java's exact 12 dB/oct biquad (a windowed-sinc FIR
  * of the same order is far steeper and audibly diverges during a cutoff sweep).</p>
  */
-public class BiquadResponseTable implements CodeFeatures, Destroyable {
+public class BiquadResponseTable implements CodeFeatures {
 	/** Number of log-spaced cutoff bins in the table. */
 	public static final int BINS = 1024;
 
@@ -63,8 +61,8 @@ public class BiquadResponseTable implements CodeFeatures, Destroyable {
 	/** Whether the responses are of the high-pass design rather than the low-pass one. */
 	private final boolean high;
 
-	/** The table {@link #rows} gathers from, tabulated on first use. */
-	private PackedCollection table;
+	/** The response producer {@link #rows} gathers from, built on first use and shared thereafter. */
+	private CollectionProducer table;
 
 	/**
 	 * Describes the table of one biquad design.
@@ -82,12 +80,18 @@ public class BiquadResponseTable implements CodeFeatures, Destroyable {
 	}
 
 	/**
-	 * Computes the table, entirely as a {@link CollectionProducer} graph evaluated into a new
-	 * {@code [BINS, taps]} collection, which the caller owns.
+	 * Describes the whole {@code [BINS, taps]} table as a {@link CollectionProducer} graph over
+	 * log-spaced cutoffs. The graph has no runtime inputs, so it is effectively a constant:
+	 * process optimization isolates it and evaluates it once, which is why {@link #rows} can read
+	 * it as the source of a per-buffer gather without the table being recomputed each buffer. The
+	 * producer is built on the first call and shared by every later call so the hp/lp gathers of
+	 * one design read a single subgraph.
 	 *
-	 * @return the response table
+	 * @return the response-table producer
 	 */
-	public PackedCollection tabulate() {
+	public CollectionProducer tabulate() {
+		if (table != null) return table;
+
 		int tail = taps - 1;
 		double r = resonance;
 		double span = Math.log(20000.0 / AudioPassFilter.MIN_FREQUENCY);
@@ -140,9 +144,7 @@ public class BiquadResponseTable implements CodeFeatures, Destroyable {
 				add(multiply(aCoef.repeat(1, tail), cos(nTheta)),
 						multiply(bCoef.repeat(1, tail), sin(nTheta))));
 
-		CollectionProducer response = concat(1, a1.reshape(BINS, 1), general);
-		PackedCollection table = new PackedCollection(new TraversalPolicy(BINS, taps));
-		Destroyable.runOnce(a(BINS * taps, cp(table), response).get());
+		table = concat(1, a1.reshape(BINS, 1), general);
 		return table;
 	}
 
@@ -152,14 +154,13 @@ public class BiquadResponseTable implements CodeFeatures, Destroyable {
 	 * {@code bin = floor(BIN_SCALE * ln(cutoff / MIN_FREQUENCY) + 0.5)}. Entirely device-side
 	 * (log, scale, floor, indexed gather). The bins of every cutoff are computed and gathered
 	 * together, so a bank of per-channel cutoffs compiles to one kernel rather than one per
-	 * channel. The table is {@link #tabulate() tabulated} on the first call and held by this
-	 * instance, which every returned producer reads until {@link #destroy()}.
+	 * channel. The {@link #tabulate() table producer} is the constant source of the gather, so
+	 * every returned producer reads one isolated tabulation of this design.
 	 *
 	 * @param cutoffs shape-{@code [rows]} cutoff producer in Hz (bounded to the table's range)
 	 * @return a {@code [rows, taps]} coefficient producer
 	 */
 	public CollectionProducer rows(Producer<PackedCollection> cutoffs) {
-		if (table == null) table = tabulate();
 		int rows = shape(cutoffs).getTotalSize();
 		CollectionProducer bin = floor(add(
 				multiply(
@@ -170,25 +171,6 @@ public class BiquadResponseTable implements CodeFeatures, Destroyable {
 		Producer<PackedCollection> positions = add(
 				bin.multiply((double) taps).repeat(1, taps),
 				integers(0, taps).repeat(0, rows));
-		return c(shape(rows, taps), cp(table), positions);
-	}
-
-	/**
-	 * Whether this table is currently tabulated and held — true after the first {@link #rows}
-	 * call and before {@link #destroy()}.
-	 *
-	 * @return true once the table has been tabulated and not yet released
-	 */
-	public boolean tabulated() {
-		return table != null;
-	}
-
-	/** Releases the table {@link #rows} reads, if it was tabulated. */
-	@Override
-	public void destroy() {
-		if (table != null) {
-			table.destroy();
-			table = null;
-		}
+		return c(shape(rows, taps), tabulate(), positions);
 	}
 }

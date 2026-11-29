@@ -879,14 +879,12 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 		}
 
 		/**
-		 * Releases the compiled model this side owns, then the adapter's cached filter
-		 * response tables. The adapter goes last because the compiled graph gathers rows
-		 * from those tables until it is torn down. The two releases are aggregated with
-		 * {@link Destroyable#releaseAll(Iterable)} so that a throw from the compiled model
-		 * still frees the adapter's tables, keeping the model-first order.
+		 * Releases the compiled model this side owns. The adapter holds no native storage of its
+		 * own — its filter response tables are producers the compiled graph isolates and the
+		 * compiled model releases — so there is nothing else for this side to free.
 		 */
 		private void destroy() {
-			Destroyable.releaseAll(List.of(compiled::destroy, adapter::destroy));
+			compiled.destroy();
 		}
 
 		/**
@@ -992,7 +990,6 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 							   int bufferSize, List<Runnable> rollback) {
 		MixdownManagerPdslAdapter adapter =
 				new MixdownManagerPdslAdapter(mixdown, efx, config, side);
-		rollback.add(adapter::destroy);
 		Map<String, Object> args = buildTime.measure(BUILD_ARGS, adapter::buildArgsMap);
 		CompiledModel compiled = compileMixdownModel(loader, program, layerName, shape, args);
 		rollback.add(compiled::destroy);

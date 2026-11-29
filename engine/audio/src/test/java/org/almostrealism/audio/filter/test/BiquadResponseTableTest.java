@@ -26,8 +26,8 @@ import org.junit.Test;
 /**
  * Verifies the row selection of {@link BiquadResponseTable#rows}: each cutoff of a bank selects
  * the row of {@link BiquadResponseTable#tabulate()} for its nearest log-spaced bin, in bank
- * order, including the bottom and top bins at the table's range bounds; and the table the
- * instance holds can be released and re-tabulated.
+ * order, including the bottom and top bins at the table's range bounds; and that the instance
+ * builds its response-table producer once and shares it across gathers.
  */
 public class BiquadResponseTableTest extends TestSuiteBase {
 	/** Audio sample rate in Hz. */
@@ -48,6 +48,29 @@ public class BiquadResponseTableTest extends TestSuiteBase {
 	 */
 	private static final double[] CUTOFFS = { AudioPassFilter.MIN_FREQUENCY, 1000.0, 20000.0 };
 
+	/**
+	 * At a production tap count the table exceeds the constant-isolation threshold, so the gather
+	 * over the response-table producer is isolated and compiled rather than inlined per gathered
+	 * element (which would overflow the native compiler). The gathered rows still match the table.
+	 */
+	@Test(timeout = 120_000)
+	public void productionTapCountGatherIsIsolated() {
+		int taps = 41;
+		BiquadResponseTable table = new BiquadResponseTable(SAMPLE_RATE, taps, RESONANCE, true);
+		try (PackedCollection reference = table.tabulate().evaluate();
+			 PackedCollection cutoffs = cutoffs();
+			 PackedCollection rows = table.rows(cp(cutoffs)).evaluate()) {
+			Assert.assertEquals(CUTOFFS.length * taps, rows.getShape().getTotalSize());
+			for (int i = 0; i < CUTOFFS.length; i++) {
+				int b = bin(CUTOFFS[i]);
+				for (int t = 0; t < taps; t++) {
+					Assert.assertEquals("row " + i + " tap " + t,
+							reference.toDouble(b * taps + t), rows.toDouble(i * taps + t), EPS);
+				}
+			}
+		}
+	}
+
 	/** Each cutoff of a high-pass bank selects its own nearest-bin row, in order. */
 	@Test(timeout = 120_000)
 	public void highPassRowsSelectNearestBins() {
@@ -61,30 +84,22 @@ public class BiquadResponseTableTest extends TestSuiteBase {
 	}
 
 	/**
-	 * After {@link BiquadResponseTable#destroy()} (called twice, which must be harmless) a new
-	 * {@link BiquadResponseTable#rows} call tabulates the table again and still selects the
-	 * correct rows. {@link BiquadResponseTable#tabulated()} tracks whether the table is held,
-	 * flipping true once {@link BiquadResponseTable#rows} tabulates it and false again on destroy.
+	 * {@link BiquadResponseTable#tabulate()} builds the response-table producer once and returns
+	 * that same instance on every call, and repeated {@link BiquadResponseTable#rows} gathers over
+	 * the same instance keep selecting the correct rows — the producer is reusable, not consumed.
 	 */
 	@Test(timeout = 120_000)
-	public void rowsRetabulateAfterDestroy() {
+	public void tabulateIsSharedAcrossGathers() {
 		BiquadResponseTable table = new BiquadResponseTable(SAMPLE_RATE, TAPS, RESONANCE, true);
-		try (PackedCollection reference = table.tabulate();
+		Assert.assertSame("tabulate must build one shared producer", table.tabulate(), table.tabulate());
+		try (PackedCollection reference = table.tabulate().evaluate();
 			 PackedCollection cutoffs = cutoffs()) {
-			Assert.assertFalse("an unused table holds nothing", table.tabulated());
 			try (PackedCollection first = table.rows(cp(cutoffs)).evaluate()) {
-				Assert.assertTrue("rows tabulates and holds the table", table.tabulated());
 				assertSelected(first, reference);
 			}
-			table.destroy();
-			table.destroy();
-			Assert.assertFalse("destroy releases the held table", table.tabulated());
 			try (PackedCollection second = table.rows(cp(cutoffs)).evaluate()) {
-				Assert.assertTrue("rows re-tabulates after destroy", table.tabulated());
 				assertSelected(second, reference);
 			}
-		} finally {
-			table.destroy();
 		}
 	}
 
@@ -95,13 +110,11 @@ public class BiquadResponseTableTest extends TestSuiteBase {
 	 */
 	private void assertRowsSelectNearestBins(boolean high) {
 		BiquadResponseTable table = new BiquadResponseTable(SAMPLE_RATE, TAPS, RESONANCE, high);
-		try (PackedCollection reference = table.tabulate();
+		try (PackedCollection reference = table.tabulate().evaluate();
 			 PackedCollection cutoffs = cutoffs();
 			 PackedCollection rows = table.rows(cp(cutoffs)).evaluate()) {
 			Assert.assertEquals(CUTOFFS.length * TAPS, rows.getShape().getTotalSize());
 			assertSelected(rows, reference);
-		} finally {
-			table.destroy();
 		}
 	}
 

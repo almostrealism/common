@@ -143,7 +143,6 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 				releases.add(((PackedCollection) value)::destroy);
 			}
 		}
-		releases.add(adapter::destroy);
 		releases.add(mixdown::destroy);
 		releases.add(efx::destroyConsolidatedBuffers);
 		releases.add(genomeParams::destroy);
@@ -193,7 +192,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		for (boolean high : new boolean[] { true, false }) {
 			String key = high ? "wet_hp_coeffs" : "wet_filter_coeffs";
 			try (PackedCollection bank = evaluateArg(key);
-				 PackedCollection table = adapter.biquadResponseTable(high)) {
+				 PackedCollection table = adapter.biquadResponseTable(high).evaluate()) {
 				int[] bins = new int[CHANNELS];
 				for (int ch = 0; ch < CHANNELS; ch++) {
 					try (PackedCollection bounded = bound(high ? wetFilter.highPassFrequency(ch)
@@ -229,7 +228,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		log("hp_cutoff bins=" + Arrays.toString(bins));
 		assertDistinctBins("hp_cutoff", bins);
 
-		try (PackedCollection table = adapter.biquadResponseTable(true)) {
+		try (PackedCollection table = adapter.biquadResponseTable(true).evaluate()) {
 			for (int ch = 0; ch < CHANNELS; ch++) {
 				assertRow("hp_coeffs", bank, ch, table, bins[ch] * TAPS);
 			}
@@ -267,7 +266,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 			MixdownManagerPdslAdapter.hpCutoffOverrideHz = overrides[i];
 			buildFixture();
 			PackedCollection bank = (PackedCollection) args.get("hp_coeffs");
-			try (PackedCollection table = adapter.biquadResponseTable(true)) {
+			try (PackedCollection table = adapter.biquadResponseTable(true).evaluate()) {
 				for (int ch = 0; ch < CHANNELS; ch++) {
 					assertRow("hp_coeffs(override=" + overrides[i] + ")", bank, ch, table,
 							expectedBins[i] * TAPS);
@@ -346,7 +345,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 			for (boolean high : new boolean[] { true, false }) {
 				String key = (high ? "wet_hp_coeffs" : "wet_filter_coeffs") + "(side=" + side + ")";
 				try (PackedCollection bank = evaluateArg(high ? "wet_hp_coeffs" : "wet_filter_coeffs");
-					 PackedCollection table = adapter.biquadResponseTable(high)) {
+					 PackedCollection table = adapter.biquadResponseTable(high).evaluate()) {
 					for (int ch = 0; ch < CHANNELS; ch++) {
 						int bin;
 						try (PackedCollection bounded = bound(high ? wetFilter.highPassFrequency(ch)
@@ -430,13 +429,14 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	}
 
 	/**
-	 * The adapter holds one {@link BiquadResponseTable} per filter design, tabulated once and
-	 * shared by the hp/lp automation gathers and the wet coefficient bank, and {@link
-	 * MixdownManagerPdslAdapter#destroy()} releases both so the tabulated storage does not
-	 * outlive the adapter.
+	 * The adapter holds one {@link BiquadResponseTable} per filter design, so the hp/lp automation
+	 * gathers and the wet coefficient bank share a single response-table producer rather than
+	 * describing a fresh one each. Each design keeps its own table, and repeated lookups of one
+	 * design return the same instance, so its {@link BiquadResponseTable#tabulate()} producer is
+	 * built once and reused across every gather.
 	 */
 	@Test(timeout = 300_000)
-	public void responseTablesCachedAndReleased() {
+	public void responseTablesCached() {
 		buildFixture();
 
 		BiquadResponseTable hp = adapter.responseTable(true);
@@ -444,16 +444,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		Assert.assertSame("the high-pass table must be cached", hp, adapter.responseTable(true));
 		Assert.assertSame("the low-pass table must be cached", lp, adapter.responseTable(false));
 		Assert.assertNotSame("each design holds its own table", hp, lp);
-		Assert.assertTrue("building the wet args tabulates the high-pass table", hp.tabulated());
-		Assert.assertTrue("building the wet args tabulates the low-pass table", lp.tabulated());
-
-		adapter.destroy();
-		Assert.assertFalse("destroy releases the high-pass table", hp.tabulated());
-		Assert.assertFalse("destroy releases the low-pass table", lp.tabulated());
-		Assert.assertNotSame("destroy clears the cache so a later use re-tabulates",
-				hp, adapter.responseTable(true));
-
-		adapter.destroy();
+		Assert.assertSame("repeated tabulation reuses one producer", hp.tabulate(), hp.tabulate());
 	}
 
 	/** Builds the wet-layer fixture with {@link #CHANNELS} channels; see {@link #buildFixture(int)}. */

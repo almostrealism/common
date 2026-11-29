@@ -83,7 +83,7 @@ import java.util.stream.IntStream;
  */
 @Deprecated
 public class MixdownManagerPdslAdapter
-		implements CellFeatures, OptimizeFactorFeatures, Destroyable {
+		implements CellFeatures, OptimizeFactorFeatures {
 
 	/**
 	 * Longest reverb tap in seconds — the top of the Java {@link DelayNetwork} per-line
@@ -168,13 +168,13 @@ public class MixdownManagerPdslAdapter
 	private final ChannelInfo.StereoChannel stereoSide;
 
 	/**
-	 * The high-pass biquad response table, tabulated on first use and held so that the two
-	 * {@link #automationRefresh} gathers and the {@link #wetFilterCoefficients} bank share one
-	 * tabulation rather than compiling a fresh one each. Released by {@link #destroy()}.
+	 * The high-pass biquad response table, held so that the two {@link #automationRefresh}
+	 * gathers and the {@link #wetFilterCoefficients} bank share one response-table producer
+	 * rather than describing a fresh one each.
 	 */
 	private BiquadResponseTable hpResponseTable;
 
-	/** The low-pass biquad response table, held and released like {@link #hpResponseTable}. */
+	/** The low-pass biquad response table, held and shared like {@link #hpResponseTable}. */
 	private BiquadResponseTable lpResponseTable;
 
 	/**
@@ -603,12 +603,6 @@ public class MixdownManagerPdslAdapter
 		// a single-channel render this resolves to that channel's own gene.
 		refresh.add(a(1, cp(lpCutoff), lpCutoffProducer(config.channel(0))));
 
-		// The FIR coefficient slots hold the TRUNCATED IMPULSE RESPONSE of Java's
-		// AudioPassFilter biquad at the current cutoff. The IR recurrence cannot be built
-		// as a producer graph (each unrolled step embeds copies of the two previous
-		// subtrees — an exponential expression tree), so the responses are tabulated once
-		// at build time over log-spaced cutoff bins and each refresh SELECTS a row with a
-		// device-side gather: bin = round((bins-1) * ln(cutoff/10) / ln(20000/10)).
 		refresh.add(a(config.channels * taps, cp(hpCoeffs), responseTable(true).rows(
 				perChannelProducer(config.channels, ch -> hpCutoffProducer(config.channel(ch))))));
 		refresh.add(a(taps, cp(lpCoeffs), responseTable(false).rows(
@@ -669,25 +663,24 @@ public class MixdownManagerPdslAdapter
 	}
 
 	/**
-	 * Tabulates this adapter's {@link BiquadResponseTable} for one filter design: the
-	 * truncated impulse responses of {@link AudioPassFilter}'s biquad over log-spaced
-	 * cutoffs, evaluated once at argument-build time so each per-buffer refresh only selects
-	 * a row with a device-side gather.
+	 * The producer describing this adapter's {@link BiquadResponseTable} for one filter design:
+	 * the truncated impulse responses of {@link AudioPassFilter}'s biquad over log-spaced cutoffs.
+	 * The graph has no runtime inputs, so process optimization isolates it and evaluates it once;
+	 * each per-buffer refresh then selects a row from it with a device-side gather.
 	 *
 	 * @param high true for the high-pass design; false for low-pass
-	 * @return the response table, owned by the caller
+	 * @return the response-table producer
 	 */
-	public PackedCollection biquadResponseTable(boolean high) {
+	public CollectionProducer biquadResponseTable(boolean high) {
 		return responseTable(high).tabulate();
 	}
 
 	/**
 	 * The response table of one filter design at this adapter's sample rate, tap count and the
 	 * project resonance, held by this adapter so the hp/lp gathers in {@link #automationRefresh}
-	 * and the {@link #wetFilterCoefficients} bank all read a single tabulation. The instance
-	 * tabulates lazily on its first {@link BiquadResponseTable#rows} call; {@link #destroy()}
-	 * releases the tabulated storage. Package-private so the test in this package can assert the
-	 * caching and the release.
+	 * and the {@link #wetFilterCoefficients} bank all read a single response-table producer. The
+	 * instance builds that producer lazily on its first {@link BiquadResponseTable#tabulate()}
+	 * call. Package-private so the test in this package can assert the caching.
 	 *
 	 * @param high true for the high-pass design; false for low-pass
 	 * @return the cached table for this design
@@ -711,19 +704,6 @@ public class MixdownManagerPdslAdapter
 	private BiquadResponseTable newResponseTable(boolean high) {
 		return new BiquadResponseTable(config.sampleRate, config.filterOrder + 1,
 				FixedFilterChromosome.defaultResonance, high);
-	}
-
-	/**
-	 * Releases the tabulated storage of the held response tables. The adapter must outlive every
-	 * compiled graph whose gathers read these tables, so this is called only once the runner or
-	 * test fixture that owns those graphs has torn them down.
-	 */
-	@Override
-	public void destroy() {
-		Destroyable.destroy(hpResponseTable);
-		Destroyable.destroy(lpResponseTable);
-		hpResponseTable = null;
-		lpResponseTable = null;
 	}
 
 	/**

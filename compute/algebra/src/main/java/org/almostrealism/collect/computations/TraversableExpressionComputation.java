@@ -19,6 +19,7 @@ package org.almostrealism.collect.computations;
 import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.sequence.Index;
@@ -170,6 +171,36 @@ public abstract class TraversableExpressionComputation
 		return getInputs().stream().skip(1)
 				.map(c -> c instanceof Computable && c.isConstant())
 				.reduce(true, (a, b) -> a && b);
+	}
+
+	/**
+	 * Element-count threshold above which a {@link #isConstant() constant} expression is isolated
+	 * into its own kernel by {@link #isIsolationTarget(ProcessContext)}.
+	 */
+	// TODO(review): public static non-final threshold is unsynchronized global state on a core base class; consider a config/hardware setting read once
+	public static long isolationConstantSizeThreshold = 1L << 15;
+
+	/**
+	 * Determines whether this computation should be isolated into its own kernel.
+	 *
+	 * <p>Beyond the compute-requirement rule inherited from the supertype, a large
+	 * {@link #isConstant() constant} expression is an isolation target (when
+	 * {@link #isIsolationPermitted() isolation is permitted}). A constant has no runtime inputs,
+	 * so the optimizer can evaluate it once into a buffer and every consumer reads that buffer.
+	 * Without isolation a consumer that reads the expression by a runtime index — an indexed
+	 * gather {@code c(shape, collection, index)} — inlines the whole closed-form computation once
+	 * per gathered element, and the generated source grows past what the native compiler can
+	 * build. The {@link #isolationConstantSizeThreshold threshold} keeps small constants inline.</p>
+	 *
+	 * @param context the current process context
+	 * @return {@code true} if this computation should be isolated
+	 */
+	@Override
+	public boolean isIsolationTarget(ProcessContext context) {
+		if (super.isIsolationTarget(context)) return true;
+
+		return isConstant() && isIsolationPermitted()
+				&& getShape().getTotalSizeLong() > isolationConstantSizeThreshold;
 	}
 
 	/**
