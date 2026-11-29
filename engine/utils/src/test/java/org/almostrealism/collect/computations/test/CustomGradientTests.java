@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.compute.Process;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerParallelProcess;
@@ -27,6 +28,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Verifies {@link GradientFeatures#customGradient}: the result evaluates to exactly the values of
@@ -104,6 +106,34 @@ public class CustomGradientTests extends TestSuiteBase {
 
 		Assert.assertEquals(custom.getShape(), regenerated.getShape());
 		assertEquals(cp(x).multiply(4.0).evaluate(), regenerated.evaluate());
+		assertEquals(cp(weight).multiply(4.0).evaluate(),
+				regenerated.delta(in, ReduceAxis.OUT, cp(weight)).evaluate());
+	}
+
+	/**
+	 * A custom gradient regenerated over a replaced forward child evaluates, and differentiates
+	 * along every path other than the output-reduced one, by the replacement, while the
+	 * output-reduced delta keeps the source and rule. The replacement here deliberately computes
+	 * different values, so that which producer each result comes from is visible in its value.
+	 */
+	@Test(timeout = 60000)
+	public void regeneratedOverAReplacedChild() {
+		PackedCollection x = new PackedCollection(shape(2, 3)).randnFill();
+		PackedCollection weight = new PackedCollection(shape(2, 3)).randnFill();
+		CollectionProducer in = cp(x).traverse(1);
+
+		CollectionCustomGradientComputation custom =
+				new CollectionCustomGradientComputation(in.multiply(4.0), in, g -> g.multiply(4.0));
+		List<Process<?, ?>> children = new ArrayList<>(custom.getChildren());
+		children.set(1, (Process<?, ?>) in.multiply(6.0));
+		CollectionProducerParallelProcess regenerated = custom.generate(children);
+
+		Assert.assertNotSame(custom, regenerated);
+		Assert.assertEquals(custom.getShape(), regenerated.getShape());
+		assertEquals(cp(x).multiply(6.0).evaluate(), regenerated.evaluate());
+		assertEquals(in.multiply(6.0).delta(in).evaluate(), regenerated.delta(in).evaluate());
+		assertEquals(cp(weight).multiply(6.0).evaluate(),
+				regenerated.delta(in, ReduceAxis.IN, cp(weight)).evaluate());
 		assertEquals(cp(weight).multiply(4.0).evaluate(),
 				regenerated.delta(in, ReduceAxis.OUT, cp(weight)).evaluate());
 	}
