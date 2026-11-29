@@ -242,6 +242,18 @@ public class DockerNode extends Node {
 	}
 
 	/**
+	 * The {@link ContainerLauncher} this Node was built with. Package-private so a test can
+	 * confirm which launcher a production constructor wired in — in particular that a
+	 * {@link ColimaNode} passes its resolved {@code docker} context through to the launcher
+	 * rather than silently dropping it to the ambient daemon.
+	 *
+	 * @return  the launcher that starts and cancels this Node's containers.
+	 */
+	ContainerLauncher launcher() {
+		return launcher;
+	}
+
+	/**
 	 * Runs the dequeued job in a fresh container instead of in-process. Encodes the
 	 * job, starts the worker container, streams its output under the outer silence
 	 * guard, forwards the job's output to its consumer, and maps a non-zero exit onto
