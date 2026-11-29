@@ -128,7 +128,7 @@ import java.util.List;
 public class CollectionMinusComputation extends TransitiveDeltaExpressionComputation {
 
 	/**
-	 * Creates a new CollectionMinusComputation with the specified shape and producer arguments.
+	 * Creates a new CollectionMinusComputation with the specified shape and input producer.
 	 * This is the primary constructor for creating minus computations that operate on
 	 * {@link Producer} instances.
 	 * 
