@@ -386,7 +386,10 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 *                                       case for an implementation that cannot be moved
 	 * @throws IllegalStateException         if this data is {@link #isPinned() pinned}, or if
 	 *                                       {@code target} is not {@code null} and this data
-	 *                                       is already a view of other memory
+	 *                                       is already a view of other memory, or if this data
+	 *                                       reads its memory through a
+	 *                                       {@link #getDelegateOrdering() delegate ordering},
+	 *                                       which a move would discard
 	 */
 	default void relocate(MemoryData target, int offset) {
 		throw new UnsupportedOperationException("Only transient memory can be relocated");

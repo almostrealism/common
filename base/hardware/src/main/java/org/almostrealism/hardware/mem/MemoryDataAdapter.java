@@ -528,7 +528,9 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 * <p>The target is checked before anything changes, so a target this data does not fit
 	 * within is refused with this data still holding its memory and values. Only then is the
 	 * memory this data holds deallocated, as by {@link #destroy()}, and the delegate set. The
-	 * check of the pins and the move are one step with respect to {@link #pin()}.</p>
+	 * check of the pins and the move are one step with respect to {@link #pin()}. Data with a
+	 * {@link #getDelegateOrdering() delegate ordering} is refused, since the move sets no ordering
+	 * and the length of this data would change between the check and the move.</p>
 	 *
 	 * @throws HardwareException if this data does not fit within {@code target} at {@code offset}
 	 */
@@ -540,6 +542,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 			throw new IllegalStateException("Pinned memory cannot be relocated");
 		} else if (target != null && delegateMem != null) {
 			throw new IllegalStateException("Memory that is already a view of other memory cannot be relocated");
+		} else if (delegateOrder != null) {
+			throw new IllegalStateException("Memory read through a delegate ordering cannot be relocated");
 		}
 
 		checkDelegate(target, offset);

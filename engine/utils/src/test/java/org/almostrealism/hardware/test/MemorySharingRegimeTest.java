@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.compute.Process;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareException;
@@ -546,6 +547,38 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 		Assert.assertSame(exact, a.getDelegate());
 		Assert.assertEquals(0, a.getDelegateOffset());
 		Assert.assertFalse(a.isDestroyed());
+	}
+
+	/**
+	 * Memory given a delegate ordering with no delegate is refused relocation before anything
+	 * changes, whether onto a shorter target, a target it fits or none, because the move would
+	 * discard the ordering; it keeps its own memory and the values it held.
+	 */
+	@Test(timeout = 60000)
+	public void relocationOfOrderedMemoryIsRefused() {
+		PackedCollection a = transientCollection();
+		a.fill(3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0);
+
+		a.setDelegate(null, 0, new DefaultTraversalOrdering(SIZE - 1));
+
+		MemoryData[] targets = { new PackedCollection(SIZE - 1), new PackedCollection(SIZE), null };
+
+		for (MemoryData target : targets) {
+			try {
+				a.relocate(target, 0);
+				Assert.fail("memory read through a delegate ordering must not be relocated");
+			} catch (IllegalStateException e) {
+				Assert.assertTrue(e.getMessage(), e.getMessage().contains("delegate ordering"));
+			}
+
+			Assert.assertNull(a.getDelegate());
+			Assert.assertFalse(a.isDestroyed());
+			Assert.assertTrue(a.isTransient());
+		}
+
+		for (int i = 0; i < SIZE; i++) {
+			Assert.assertEquals(3.0 + i, a.toDouble(i), 0.0);
+		}
 	}
 
 	/**
