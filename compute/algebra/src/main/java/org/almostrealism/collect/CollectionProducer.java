@@ -769,6 +769,19 @@ public interface CollectionProducer extends
 	}
 
 	/**
+	 * Standardizes each item along the specified axis to zero mean and unit variance,
+	 * differentiating by the closed form of standardization.
+	 *
+	 * @param axis    the axis along which to standardize
+	 * @param epsilon the constant added to the variance for numerical stability
+	 * @return a producer for the standardized collection
+	 * @see #standardize(Producer, double)
+	 */
+	default CollectionProducer standardize(int axis, double epsilon) {
+		return standardize(traverse(axis, this), epsilon);
+	}
+
+	/**
 	 * Applies the sigmoid function (1 / (1 + e^-x)) element-wise to this collection.
 	 *
 	 * @return a producer for the element-wise sigmoid
