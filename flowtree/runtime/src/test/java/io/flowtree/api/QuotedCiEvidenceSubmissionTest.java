@@ -55,6 +55,10 @@ public class QuotedCiEvidenceSubmissionTest extends TestSuiteBase {
 	/** The quoted failure log, relative to the repository root. */
 	private static final String FIXTURE = "tools/ci/testdata/python-tests-shard-variable-failure.txt";
 
+	/** A failure log whose assertion message names {@code mvn} beside the word "Install", which
+	 * the controller once refused as a Maven instruction; relative to the repository root. */
+	private static final String MAVEN_MESSAGE_FIXTURE = "tools/ci/testdata/python-tests-mvn-on-path-failure.txt";
+
 	/** The auto-resolve builder for a {@code python-tests} failure, relative to the root. */
 	private static final String BUILDER = "tools/ci/prompts/build-python-failure-prompt.sh";
 
@@ -75,7 +79,7 @@ public class QuotedCiEvidenceSubmissionTest extends TestSuiteBase {
 	/** The prompt the builder produces from the log is accepted, and still carries the evidence. */
 	@Test(timeout = 60000)
 	public void builtPromptQuotingTheLogIsAccepted() throws IOException, InterruptedException {
-		String prompt = buildPrompt();
+		String prompt = buildPrompt(FIXTURE);
 		assertNull("the built prompt must be accepted", submit(prompt));
 		assertTrue(prompt.contains("TestCiPromptTemplatesLintClean"));
 		assertTrue(prompt.contains(PLACEHOLDER));
@@ -86,10 +90,22 @@ public class QuotedCiEvidenceSubmissionTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void instructionOutsideTheQuotedLogIsRejected() throws IOException, InterruptedException {
 		List<String> logLines = new ArrayList<>();
-		Response response = submit(buildPrompt() + "\n" + SHARD_INSTRUCTION + "\n", logLines);
+		Response response = submit(buildPrompt(FIXTURE) + "\n" + SHARD_INSTRUCTION + "\n", logLines);
 		assertNotNull("an instruction naming the shard variables must be refused", response);
 		assertEquals(1, logLines.size());
 		assertTrue(logLines.get(0), logLines.get(0).contains("AR_TEST_GROUP"));
+	}
+
+	/** The prompt built from a log quoting a Maven error message is accepted, and an instruction
+	 * written outside its quoted block is still refused. */
+	@Test(timeout = 60000)
+	public void builtPromptQuotingAMavenErrorIsAccepted() throws IOException, InterruptedException {
+		String prompt = buildPrompt(MAVEN_MESSAGE_FIXTURE);
+		assertNull("the built prompt must be accepted", submit(prompt));
+		assertTrue(prompt.contains("Install Maven 3.9"));
+		List<String> logLines = new ArrayList<>();
+		assertNotNull(submit(prompt + "\nThen run mvn install -pl engine/utils.\n", logLines));
+		assertEquals(1, logLines.size());
 	}
 
 	/** Validates {@code prompt} as {@code /api/submit} does; {@code null} means accepted. */
@@ -107,15 +123,15 @@ public class QuotedCiEvidenceSubmissionTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Runs the {@code python-tests} auto-resolve builder on the fixture log and returns the
-	 * prompt it writes.
+	 * Runs the {@code python-tests} auto-resolve builder on the failure log at {@code fixture}
+	 * (relative to the repository root) and returns the prompt it writes.
 	 */
-	private String buildPrompt() throws IOException, InterruptedException {
+	private String buildPrompt(String fixture) throws IOException, InterruptedException {
 		Path root = repositoryRoot();
 		Path output = Files.createTempFile("quoted-ci-evidence-", ".txt");
 		try {
 			ProcessBuilder builder = new ProcessBuilder("bash", root.resolve(BUILDER).toString(),
-					root.resolve(FIXTURE).toString(), output.toString());
+					root.resolve(fixture).toString(), output.toString());
 			builder.environment().put("BRANCH", "ci/example");
 			builder.environment().put("COMMIT_SHA", "0".repeat(40));
 			builder.redirectErrorStream(true);

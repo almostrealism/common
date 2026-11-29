@@ -1,0 +1,14 @@
+test_agent_path_replaces_the_default_tool_path (test_linux_host_install.PreconditionTests) ... FAIL
+
+======================================================================
+FAIL: test_agent_path_replaces_the_default_tool_path (test_linux_host_install.PreconditionTests)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/runner/work/common/common/tools/tests/test_linux_host_install.py", line 358, in test_agent_path_replaces_the_default_tool_path
+    self.assertIn("mvn is not on PATH", result.stderr)
+AssertionError: 'mvn is not on PATH' not found in 'ERROR: mvn on PATH is older than 3.9 (or unreadable).\n  Jobs on this host isolate their Maven installs with a split local\n  repository, which older Maven silently ignores. Install Maven 3.9 or\n  later for runner, or put it first on PATH (FLOWTREE_AGENT_PATH).\n'
+
+----------------------------------------------------------------------
+Ran 1723 tests in 230.612s
+
+FAILED (failures=1, skipped=4)
