@@ -376,6 +376,57 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 				((PackedCollection) args.get("wet_pan")).getShape().getTotalSize());
 	}
 
+	/**
+	 * The efx-on map fills its build-time constants through one batched operation list, run
+	 * after the automation refresh rather than before it, and skips the base map's own refresh.
+	 * This checks every slot that batching fills: {@code volume_prev} holds the current volume
+	 * (so the first buffer's volume ramp starts from it, not from zero), the reverb taps and
+	 * Householder feedback equal the adapter's standalone evaluations, every channel sends only
+	 * into the first bus line, and the bus rings span whole frames with at least the minimum
+	 * headroom for every line.
+	 */
+	@Test(timeout = 300_000)
+	public void wetArgsMapFillsBatchedConstants() {
+		buildFixture();
+		PackedCollection volume = (PackedCollection) args.get("volume");
+		PackedCollection volumePrev = (PackedCollection) args.get("volume_prev");
+		boolean audible = false;
+		for (int ch = 0; ch < CHANNELS; ch++) {
+			Assert.assertEquals("volume_prev[" + ch + "]", volume.toDouble(ch),
+					volumePrev.toDouble(ch), EPS);
+			audible |= Math.abs(volume.toDouble(ch)) > EPS;
+		}
+		Assert.assertTrue("the fixture's volume is zero, so volume_prev parity is untested", audible);
+
+		PackedCollection reverbDelays = (PackedCollection) args.get("reverb_delays");
+		int reverbTaps = reverbDelays.getShape().getTotalSize();
+		try (PackedCollection expected = adapter.reverbTapDelays()) {
+			assertEquals("reverb_delays", expected, reverbDelays);
+		}
+		try (PackedCollection expected = adapter.householderMatrix(reverbTaps, 1.0 / reverbTaps)) {
+			assertEquals("reverb_feedback", expected,
+					(PackedCollection) args.get("reverb_feedback"));
+		}
+
+		int layers = (Integer) args.get("delay_layers");
+		PackedCollection send = (PackedCollection) args.get("bus_send");
+		Assert.assertEquals(CHANNELS * layers, send.getShape().getTotalSize());
+		for (int ch = 0; ch < CHANNELS; ch++) {
+			for (int j = 0; j < layers; j++) {
+				Assert.assertEquals("bus_send[" + ch + ", " + j + "]", j == 0 ? 1.0 : 0.0,
+						send.toDouble(ch * layers + j), EPS);
+			}
+		}
+
+		int signalSize = SAMPLE_RATE / 16;
+		int ring = ((PackedCollection) args.get("bus_buffers")).getShape().getTotalSize();
+		Assert.assertEquals("bus rings must span whole frames per line", 0,
+				ring % (layers * signalSize));
+		Assert.assertTrue("each bus ring must hold at least two frames, held " + ring / layers,
+				ring / layers >= 2 * signalSize);
+		Assert.assertEquals(layers, ((PackedCollection) args.get("bus_heads")).getShape().getTotalSize());
+	}
+
 	/** Builds the wet-layer fixture with {@link #CHANNELS} channels; see {@link #buildFixture(int)}. */
 	private void buildFixture() {
 		buildFixture(CHANNELS);

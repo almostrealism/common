@@ -142,7 +142,7 @@ public class BiquadResponseTable implements CodeFeatures, Destroyable {
 
 		CollectionProducer response = concat(1, a1.reshape(BINS, 1), general);
 		PackedCollection table = new PackedCollection(new TraversalPolicy(BINS, taps));
-		a(BINS * taps, cp(table), response).get().run();
+		Destroyable.runOnce(a(BINS * taps, cp(table), response).get());
 		return table;
 	}
 

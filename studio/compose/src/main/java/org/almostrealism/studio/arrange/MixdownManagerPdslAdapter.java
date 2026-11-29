@@ -678,6 +678,7 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * @return the table description
 	 */
 	private BiquadResponseTable responseTable(boolean high) {
+		// TODO(review): each call tabulates a new table that is never destroyed; hold one per design and destroy it with the args.
 		return new BiquadResponseTable(config.sampleRate, config.filterOrder + 1,
 				FixedFilterChromosome.defaultResonance, high);
 	}
