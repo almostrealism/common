@@ -79,6 +79,15 @@ below; the registration is also stated as a firm Dependency). Concretely:
    `source env.sh; ssh …`, and the ssh-family names a preceding `hash` builtin
    redefines so the resolver takes the literal fallback (see "Preceding HOME/PATH
    assignments").
+   **`.claude/hooks/lib/exfil_bash_lex.py`** — receives the `SYSTEM_PREFIXES`
+   tuple and the `shutil_which` wrapper moved down from `exfil_bash_dispatch.py`,
+   so the resolver in the network module can read the one trusted-binary seam
+   without importing the dispatcher (which already imports the network module);
+   and — for the quote-aware command-line `-F` tilde contract of step 3 — gains
+   a token-metadata path so `_tokenize` records whether each token was quoted
+   (today it runs POSIX `shlex`, which drops quotes). See "Module dependency
+   direction" and "Command-line `-F` tilde and the lexer" for both, including the
+   fail-closed alternative to the lexer change.
 2. **A new sibling test module** `.claude/hooks/lib/test_exfiltration_guard_ssh_alias.py`,
    built on the shared `GuardFixture` imported from
    `test_exfiltration_guard_check.py`, covering every case in Success criteria:
@@ -149,6 +158,27 @@ hostname they are asked about.
 The guard already shells out to a trusted binary (the `Git` wrapper runs
 `subprocess.run(["git", …])` with a timeout and converts every failure to a
 block). The alias resolver follows the same shape with `ssh -G`.
+
+**Module dependency direction (review follow-up).** The resolver lives in
+`exfil_bash_network.py`, but the trusted-binary seam it needs — the
+`SYSTEM_PREFIXES` prefix tuple and the `shutil_which` indirection — lives today
+in `exfil_bash_dispatch.py`, and the dependency edge already runs the other way:
+`exfil_bash_dispatch.py` imports `_check_ssh_family` (and the rest of the
+network checks) from `exfil_bash_network.py`, while `exfil_bash_network.py`
+imports only from `exfil_bash_lex.py`. Importing `SYSTEM_PREFIXES`/`shutil_which`
+back into the resolver would therefore create a circular import
+(`network → dispatch → network`), and copying them into the network module
+would let the trust rule and its test seam drift between two definitions. So
+this change first **moves `SYSTEM_PREFIXES` and the `shutil_which` wrapper down
+into `exfil_bash_lex.py`** — the lowest-level module, which both
+`exfil_bash_network.py` and `exfil_bash_dispatch.py` already import — and
+`exfil_bash_dispatch._check_program_file` reads them from there unchanged. The
+resolver then reads the same single definitions from `exfil_bash_lex`, adding no
+edge from network to dispatch. The trusted-location test seam (a test that adds
+the fixture directory to the trusted prefixes, or redirects `shutil_which` to a
+fake `ssh`) patches the one `exfil_bash_lex` name both call sites now share, so
+the two cannot diverge. This relocation is a required, low-risk part of the
+change and is named in Scope item 1.
 
 ### The resolver
 
@@ -226,8 +256,10 @@ Behaviour, in order:
      pre-existing gap, tracked separately as tracker task
      `dfed2140-25dc-4290-b718-b41d0561236b`.)
    - otherwise locates `ssh` with `shutil.which("ssh")` and requires its
-     `os.path.realpath` to lie under the dispatcher's `SYSTEM_PREFIXES`
-     (`exfil_bash_dispatch.py`, the same trust rule `_check_program_file` uses).
+     `os.path.realpath` to lie under the shared `SYSTEM_PREFIXES` (relocated to
+     `exfil_bash_lex.py` so the resolver can read it without a circular import —
+     see "Module dependency direction" — the same trust rule
+     `_check_program_file` uses).
      If ssh is absent, or resolves outside those prefixes (an assistant-writable
      `~/bin/ssh` early on the profile's `PATH`), return `[token]` (literal
      fallback) — the resolver never executes a non-system ssh.
@@ -308,7 +340,23 @@ Behaviour, in order:
    over a very large tree, cannot make the scan enumerate and read an unbounded
    number of files before `ssh -G` ever runs; exceeding any cap is content
    uncertainty and **blocks**, per the second scan outcome below) — for any
-   command-executing directive. **The per-user config
+   command-executing directive. **The glob-match cap must be enforced *during* an
+   abortable, lazy traversal, not by counting a fully materialised match set
+   (review follow-up).** A plain `glob.glob(pattern)` — and in particular a
+   recursive `glob.glob(pattern, recursive=True)` on a `**` pattern — walks and
+   materialises the entire match set before returning, so counting its length
+   afterwards has already incurred the unbounded directory I/O and memory the cap
+   is meant to prevent. So the scanner must (a) never expand a pattern
+   recursively — OpenSSH's `Include` globbing is non-recursive `fnmatch`-style, so
+   a literal `**` segment is treated as the ordinary (non-recursive) glob OpenSSH
+   applies, and a pattern the scanner cannot bound this way is content uncertainty
+   that **blocks** — and (b) consume the match stream lazily (`glob.iglob`, or an
+   equivalent `os.scandir` walk), aborting and blocking the instant the running
+   count would exceed `_MAX_INCLUDE_GLOB_MATCHES` or the bytes/files caps, rather
+   than building the full list first. An absolute glob rooted at or above a
+   filesystem root (`/**`, `/*`) whose bounded traversal cannot be guaranteed is
+   rejected up front as content uncertainty (**block**), not expanded. The caps
+   then bound the actual work, not merely the result. **The per-user config
    must be located exactly as OpenSSH locates it: from the passwd-database home
    directory (`pwd.getpwuid(os.getuid()).pw_dir`), not from `$HOME`, and `~`
    must expand to that same passwd home.** OpenSSH builds the default user
@@ -333,7 +381,11 @@ Behaviour, in order:
    starts — so `ssh` receives an already-absolute path. Only a **quoted** `-F`
    value (`-F '~/.ssh/config'`) reaches `ssh` with the `~` intact for OpenSSH to
    expand via the passwd home. The scanner must therefore reproduce the layer the
-   token's quoting selects (the lexer records quoting): a shell-expanded (unquoted)
+   token's quoting selects — **which requires the lexer to record each token's
+   quoting; today's POSIX `shlex` tokeniser drops quotes, so the two spellings are
+   indistinguishable at the token level. See "Command-line `-F` tilde and the
+   lexer" for the token-metadata change this needs and the fail-closed
+   alternative.** With that metadata: a shell-expanded (unquoted)
    command-line `-F` tilde uses the command's inherited `HOME` — which step 1
    guarantees is unmodified on the line, so it is the same value bash used, and an
    unset `HOME` falls back to the passwd home exactly as bash does — while a quoted
@@ -848,6 +900,51 @@ sentinel). Residual limits — a
 *concurrent* writer that races the scan and the `ssh -G` reread, which single-line
 analysis cannot see — are noted in Open questions.
 
+### Command-line `-F` tilde and the lexer (review follow-up)
+
+Step 3 distinguishes an **unquoted** command-line `-F ~/…` (the shell expands
+`~` via the command's `$HOME` before `ssh` starts) from a **quoted**
+`-F '~/…'` (the `~` reaches `ssh`, which expands it via the passwd home). That
+distinction is only observable if the tokeniser preserves each token's quoting
+— and it does **not** today: `_tokenize` in `exfil_bash_lex.py` runs
+`shlex.shlex(command, posix=True)`, which strips quotes before any token is
+returned, so `-F ~/.ssh/config` and `-F '~/.ssh/config'` arrive as byte-identical
+tokens. The flat `list[str]` the lexer returns carries no quoting metadata, and
+nothing downstream (`_ssh_positionals`, `match_flag`) can recover it. `is_glob_or_brace`'s
+own docstring records the same limitation for metacharacters: "The tokenizer has
+already removed quoting, so a quoted literal metacharacter is treated the same
+way." So the step-3 quote-aware `-F` tilde contract is **not implementable with
+the current lexer**, and the Scope must fund one of two resolutions — this is a
+real gap in the plan as previously written, not a free consequence of the
+existing code:
+
+- **Resolution A (preserves the quote-aware contract): extend the lexer to carry
+  per-token quoting.** `_tokenize` (and the `_split_operators` pass over its
+  output) would return, alongside each token, whether a leading `~`/`~user` in it
+  was inside quotes — enough for step 3 to pick the shell-`HOME` vs passwd-home
+  expansion. Because the tokeniser output feeds every program check in the guard,
+  this is an interface change with several consumers; it must be made additive (a
+  parallel metadata list, or a token wrapper the existing consumers ignore) so the
+  curl/wget/git paths are unaffected. This keeps the behaviour the success
+  criteria describe (unquoted `-F ~/alt` resolved at the inherited `HOME`, quoted
+  `-F '~/alt'` at the passwd home).
+- **Resolution B (fail-closed, no lexer change): block any tilde-bearing
+  command-line `-F`.** A command-line `-F` value whose first path segment begins
+  with `~`/`~user` is treated as content uncertainty and **blocks** — the scanner
+  cannot prove which expansion layer applies without the quoting the lexer
+  discarded, exactly as it already blocks a `-F "$CFG/alt"` it cannot reproduce.
+  This needs no lexer work and stays strictly fail-closed, at the cost of refusing
+  a legitimate `ssh -F ~/.ssh/alt alias` outright (the user can pass an absolute
+  `-F` path to avoid the block).
+
+The approver should choose (recorded as Open question #9). If Resolution B is
+taken, decision #36, resolver step 3's tilde paragraph, and the command-line
+`-F` success criterion must be restated as "tilde-bearing `-F` blocks" rather
+than "unquoted resolves / quoted uses passwd home"; if Resolution A is taken, the
+lexer token-metadata change is a required, cross-cutting part of the Scope (named
+in Scope item 1). Either way the plan no longer silently assumes a lexer
+capability that does not exist.
+
 ### Faithful resolution and its options (thread #1 — the exact forwarding contract)
 
 `ssh -G` honours the same config-selecting options the real command would, so the
@@ -1125,8 +1222,10 @@ the alias argument (and exits non-zero for the "resolution failure" case). This
 exercises the real subprocess path end to end. Because step 2 refuses to run an
 ssh outside `SYSTEM_PREFIXES`, and the fixture's temp directory is outside them,
 the trusted-location rule needs a seam: keep the trusted prefixes in one
-module-level name the resolver reads (or locate ssh through one module-level
-function, as `exfil_bash_dispatch.shutil_which` already is) so a test can add the
+module-level name the resolver reads (the `SYSTEM_PREFIXES` relocated to
+`exfil_bash_lex.py`; see "Module dependency direction"), and locate ssh through
+one module-level function (the `shutil_which` wrapper relocated to the same
+module, as `exfil_bash_dispatch` already uses one), so a test can add the
 fixture directory for its duration. One test must leave the seam alone and prove
 the converse: a fake `ssh` placed first on `PATH` outside the trusted prefixes is
 **not executed** (its sentinel file is never created) and the literal match
@@ -1633,6 +1732,35 @@ trade-off):
     run solely on the real invocation. The scan rejects all of them, but the plan
     no longer claims `ssh -G` executes the connect-time directives.
 
+A seventh review round (Copilot, PR #1133 HEAD) raised three more points, all
+valid against the live hook code and settled the same way (its fourth open
+thread — the concurrent-writer race — remains Open question #6, a deliberate
+approver trade-off):
+
+38. **The resolver's trusted-binary seam must not create a circular import.**
+    Settled in "Module dependency direction" and Scope item 1: `SYSTEM_PREFIXES`
+    and the `shutil_which` wrapper live today in `exfil_bash_dispatch.py`, which
+    already imports `_check_ssh_family` from `exfil_bash_network.py`; a resolver in
+    the network module reading them from the dispatcher would be a circular import,
+    and duplicating them would let the trust rule drift. Both are moved down into
+    `exfil_bash_lex.py` (which both modules already import), so the resolver and
+    `_check_program_file` read one shared definition and one shared test seam.
+39. **The `Include`-glob cap must bound the traversal, not just the result.**
+    Settled in resolver step 3: a plain/`recursive=True` `glob` materialises the
+    whole match set before it can be counted, so the match cap is enforced during
+    an abortable lazy walk (`glob.iglob`/`os.scandir`) that blocks the instant the
+    running count exceeds `_MAX_INCLUDE_GLOB_MATCHES` (or the bytes/files caps),
+    `**` is never expanded recursively, and an absolute glob whose bounded
+    traversal cannot be guaranteed is rejected up front as content uncertainty.
+40. **The quote-aware command-line `-F` tilde needs lexer support it lacks.**
+    Settled in "Command-line `-F` tilde and the lexer": today's `_tokenize` runs
+    POSIX `shlex` and drops quotes, so `-F ~/x` and `-F '~/x'` are
+    indistinguishable, making step 3's quote-dependent expansion unimplementable as
+    written. The plan now states the two resolutions — extend the lexer to carry
+    per-token quoting (Resolution A, a scoped interface change) or block any
+    tilde-bearing command-line `-F` (Resolution B, fail-closed, no lexer change) —
+    and defers the choice to the approver as Open question #9.
+
 Separately, a verified dependency (not an open question): **`verify-exfiltration-guard.sh`
 base-branch comparison.** The verifier's `GUARD_FILES` list includes
 `exfil_bash_network.py` and `test_exfiltration_guard_check.py`, and its CHECK 3
@@ -1775,6 +1903,20 @@ should decide deliberately.
    uid-changing wrapper closes that, at the cost of refusing `sudo ssh` lines the
    base branch allows. Either is consistent with this plan; the approver should
    choose; how often lab nodes run `sudo ssh` should inform it.
+9. **How should a tilde-bearing command-line `-F` be handled, given the lexer
+   drops quotes?** The step-3 contract distinguishes an unquoted `-F ~/…` (shell
+   expands `~` via the command's `$HOME`) from a quoted `-F '~/…'` (`ssh` expands
+   `~` via the passwd home), but the POSIX `shlex` tokeniser discards quotes, so
+   the two cannot be told apart without new token metadata (see "Command-line
+   `-F` tilde and the lexer"). Resolution A extends the lexer to carry per-token
+   quoting and keeps the quote-aware behaviour, at the cost of a cross-cutting
+   interface change touching every program check that consumes the token stream.
+   Resolution B blocks any tilde-bearing command-line `-F` as content
+   uncertainty — fail-closed, no lexer change, but it refuses a legitimate
+   `ssh -F ~/.ssh/alt alias` (the user can pass an absolute path instead). The
+   approver should choose; the frequency of `-F ~/…` on lab nodes should inform
+   it. Whichever is chosen, decision #36, resolver step 3's tilde paragraph, and
+   the `-F` success criterion are restated to match before implementation.
 
 ## Estimated complexity
 
@@ -1787,8 +1929,14 @@ through the resolver; the dispatcher threads `env` through and tracks the
 `HOME`/`PATH` set (plain assignments, exports, `env -i`/`-u`, and `source`/`.`),
 the ssh-family names redefined by a preceding `hash` builtin, and the
 config-chain-modified mark alongside the `cd` tracking on `BashContext`;
-the command-executing `-o` refusal regex gains `KnownHostsCommand`; one new test
-module (registered in both protected lists); and a two-sentence doc note. The
-rsync parser fix is a separate prerequisite task. No API changes beyond the
-internal `_check_ssh_family` signature and `BashContext`, no new Maven/Python
-module, no production-code changes outside the hook library.
+the command-executing `-o` refusal regex gains `KnownHostsCommand`;
+`SYSTEM_PREFIXES` and the `shutil_which` wrapper move down into
+`exfil_bash_lex.py` so the resolver reads them without a circular import; one new
+test module (registered in both protected lists); and a two-sentence doc note.
+The rsync parser fix is a separate prerequisite task. Beyond the internal
+`_check_ssh_family` signature, the `BashContext` additions, and the
+`exfil_bash_lex` seam relocation there are no API changes — **unless** the
+approver takes Resolution A for the command-line `-F` tilde (Open question #9),
+which adds a per-token quoting field to the lexer's output and so touches every
+guard check that consumes the token stream; Resolution B needs no lexer change.
+No new Maven/Python module, no production-code changes outside the hook library.
