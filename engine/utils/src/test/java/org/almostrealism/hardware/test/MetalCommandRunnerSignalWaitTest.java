@@ -16,6 +16,8 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ctx.SubmissionStream;
 import org.almostrealism.hardware.metal.MTLCommandBuffer;
@@ -27,6 +29,8 @@ import org.almostrealism.hardware.metal.MetalSemaphore;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -62,6 +66,9 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 
 	/** The error text of a buffer the failing runner reports as failed. */
 	private static final String FAILURE = "Reported command buffer failure";
+
+	/** How long after a wait begins the foreign work a bridged dispatch waits for settles. */
+	private static final long BRIDGE_DELAY_MILLIS = 200;
 
 	/**
 	 * Each of a sequence of dispatches, each waited for at once, is settled by its buffer's
@@ -185,6 +192,40 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 						0.0, (double) (runner.getDrainedWaitCount() - drained));
 			});
 		} finally {
+			MetalCommandRunner.enableHostSignaledBridges = bridges;
+			SubmissionStream.quietCommitMicros = quiet;
+		}
+	}
+
+	/**
+	 * A wait for a dispatch whose buffer is still held for its host-signaled bridge when the wait
+	 * begins is settled by the buffer's signal once the bridge is released and the buffer
+	 * committed, exactly as a wait for a buffer that was ready when it closed. Whether the bridge
+	 * has been signaled by the time a wait registers depends on when its callback thread runs,
+	 * so the way the wait is settled must not depend on it. The bridge here is released only
+	 * after the wait has begun, which makes the held case the one exercised.
+	 */
+	@Test(timeout = 120000)
+	public void heldBufferIsSettledBySignalOnceCommitted() {
+		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
+		int quiet = SubmissionStream.quietCommitMicros;
+		MetalCommandRunner.enableHostSignaledBridges = true;
+		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(120);
+		ScheduledExecutorService release = Executors.newSingleThreadScheduledExecutor();
+
+		try {
+			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
+				DefaultLatchSemaphore foreign = new DefaultLatchSemaphore((Semaphore) null, 1);
+				MetalSemaphore bridged = runner.submit(null, buffer -> { }, foreign, null);
+
+				release.schedule(foreign::countDown, BRIDGE_DELAY_MILLIS, TimeUnit.MILLISECONDS);
+				bridged.waitFor();
+
+				assertEquals("A wait for a buffer held for its bridge must be settled by its signal",
+						runner.isPollingForCompletion() ? 1.0 : 0.0, (double) runner.getSignalCompletionCount());
+			});
+		} finally {
+			release.shutdownNow();
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
 			SubmissionStream.quietCommitMicros = quiet;
 		}

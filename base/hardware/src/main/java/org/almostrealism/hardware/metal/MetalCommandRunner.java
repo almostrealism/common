@@ -656,7 +656,7 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 
 			CommandBatchWaiter pending = registered.get();
 			if (pending == null) drainedWaits.incrementAndGet();
-			finished = pending == null || awaitSignal(pending, value, requester)
+			finished = pending == null || awaitSignal(pending, value, requester, interruptible)
 					|| awaitInOrder(pending, requester, interruptible);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
@@ -687,14 +687,31 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * inspecting the buffers fails, the waiter is withdrawn before the failure is rethrown, as it
 	 * is when a wait for the buffers' completion ends.</p>
 	 *
-	 * @param waiter    the caller's registration on the oldest committed buffers, up to the
-	 *                  buffer of the dispatch being waited for
-	 * @param value     the timeline value of the dispatch being waited for
-	 * @param requester metadata of the operation waiting for completion, or {@code null}
+	 * <p>The dispatch's buffer is first waited for until it has been committed, without
+	 * occupying a core. A buffer held for a host-signaled bridge is committed only once the
+	 * callback of the bridge's foreign work reaches the executor, which may be before or after
+	 * the wait registers; waiting for the commit settles the wait the same way in both cases. A
+	 * commit wait ended by an interrupt leaves the interrupt for {@link #awaitInOrder} to act
+	 * on.</p>
+	 *
+	 * @param waiter        the caller's registration on the oldest committed buffers, up to the
+	 *                      buffer of the dispatch being waited for
+	 * @param value         the timeline value of the dispatch being waited for
+	 * @param requester     metadata of the operation waiting for completion, or {@code null}
+	 * @param interruptible whether an interrupt ends the wait for the buffer to be committed
 	 * @return true if the signal ended the wait and the buffers have been drained, false if the
 	 *         caller must wait for the buffers' completion instead
 	 */
-	private boolean awaitSignal(CommandBatchWaiter waiter, long value, OperationMetadata requester) {
+	private boolean awaitSignal(CommandBatchWaiter waiter, long value, OperationMetadata requester,
+								boolean interruptible) {
+		CommandBatch target = waiter.getTarget();
+		// TODO(review): confirm an earlier failed buffer is still reported promptly when the target's commit waits on foreign work
+		if (interruptible) {
+			if (!target.awaitCommit()) return false;
+		} else {
+			target.awaitCommitUninterruptibly();
+		}
+
 		boolean settled;
 
 		try {
@@ -733,9 +750,9 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * </ul>
 	 *
 	 * <p>A buffer that has not been committed yet, because it or a buffer closed before it waits
-	 * for a host-signaled bridge, cannot signal, so it is not polled for: the caller waits for it
-	 * to be committed instead, without occupying its core. The waiter is registered on every one
-	 * of the buffers, so none of them is released while it is inspected here.</p>
+	 * for a host-signaled bridge, cannot signal, so it is not polled for: {@link #awaitSignal}
+	 * waits for it to be committed first, without occupying its core. The waiter is registered on
+	 * every one of the buffers, so none of them is released while it is inspected here.</p>
 	 *
 	 * @param waiter the caller's registration on the oldest committed buffers, up to the buffer of
 	 *               the dispatch being waited for
