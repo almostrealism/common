@@ -49,6 +49,14 @@ def _load_server():
 server = _load_server()
 
 
+# A justification long enough to clear workstream_register's
+# MIN_JUSTIFICATION_LENGTH gate so the call reaches the controller.
+NEW_PROJECT_JUSTIFICATION = (
+    "a new standalone project spanning many days; no existing workstream "
+    "on this repository is its home"
+)
+
+
 def _grant_all_scopes():
     server._set_scopes(
         [
@@ -112,7 +120,7 @@ class DispatchCapableForwardingTest(unittest.TestCase):
         _clear_token_context()
         mock_get.return_value = []
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new"}
-        server.workstream_register(default_branch="feature/new")
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/new")
         payload = mock_post.call_args[0][1]
         self.assertIn("dispatchCapable", payload)
         self.assertIs(payload["dispatchCapable"], False)
@@ -125,7 +133,7 @@ class DispatchCapableForwardingTest(unittest.TestCase):
         _clear_token_context()
         mock_get.return_value = []
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new"}
-        server.workstream_register(
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/new", dispatch_capable=True
         )
         payload = mock_post.call_args[0][1]
@@ -208,7 +216,7 @@ class DispatchCapableEnforcementMatrixTest(unittest.TestCase):
         )
         _warm_dispatch_cache(set())  # caller not dispatch-capable
         with self.assertRaises(PermissionError) as ctx:
-            server.workstream_register(
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/child", dispatch_capable=True
             )
         self.assertIn("ws-inert", str(ctx.exception))
@@ -266,7 +274,7 @@ class DispatchCapableEnforcementMatrixTest(unittest.TestCase):
         )
         _warm_dispatch_cache(set())
         with self.assertRaises(PermissionError):
-            server.workstream_register(default_branch="feature/child")
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/child")
         with self.assertRaises(PermissionError):
             server.workstream_update_config(
                 workstream_id="ws-inert",
@@ -285,12 +293,12 @@ class DispatchCapableEnforcementMatrixTest(unittest.TestCase):
         # First: dispatch-capable -> permitted.
         _warm_dispatch_cache({"ws-was-orch"})
         mock_post.return_value = {"ok": True, "workstreamId": "ws-child"}
-        first = server.workstream_register(default_branch="feature/a")
+        first = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/a")
         self.assertTrue(first["ok"], msg=first)
         # Operator revokes; cache refresh now omits the workstream.
         _warm_dispatch_cache(set())
         with self.assertRaises(PermissionError):
-            server.workstream_register(default_branch="feature/b")
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/b")
 
     @patch.object(server, "_controller_post")
     def test_warm_cache_missing_caller_denies(self, mock_post):
@@ -302,7 +310,7 @@ class DispatchCapableEnforcementMatrixTest(unittest.TestCase):
         )
         _warm_dispatch_cache({"ws-other"})
         with self.assertRaises(PermissionError):
-            server.workstream_register(default_branch="feature/x")
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
         mock_post.assert_not_called()
 
 

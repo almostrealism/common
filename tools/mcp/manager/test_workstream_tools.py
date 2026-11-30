@@ -20,6 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
+    NEW_PROJECT_JUSTIFICATION,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -409,7 +410,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_basic(self, mock_post):
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new"}
-        result = server.workstream_register(default_branch="feature/new")
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/new")
         mock_post.assert_called_once()
         payload = mock_post.call_args[0][1]
         self.assertEqual(payload["defaultBranch"], "feature/new")
@@ -420,7 +421,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_with_all_fields(self, mock_post):
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-full"}
-        server.workstream_register(
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/full",
             base_branch="develop",
             repo_url="https://github.com/org/repo",
@@ -441,7 +442,7 @@ class TestWorkstreamRegister(unittest.TestCase):
         workstream_update_config call was made to say so."""
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-plan"}
-        server.workstream_register(
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_path="docs/plans/X.md",
             plan_instructions="Write the plan",
@@ -453,7 +454,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_explicit_planning_document_wins_over_plan_path(self, mock_post):
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-both"}
-        server.workstream_register(
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             planning_document="docs/plans/EXPLICIT.md",
             plan_path="docs/plans/X.md",
@@ -466,7 +467,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_no_planning_document_when_neither_is_given(self, mock_post):
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-none"}
-        server.workstream_register(default_branch="feature/x")
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
         payload = mock_post.call_args_list[0][0][1]
         self.assertNotIn("planningDocument", payload)
 
@@ -474,14 +475,14 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_suggests_repo_url(self, mock_post):
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-no-repo"}
-        result = server.workstream_register(default_branch="feature/x")
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
         steps_text = " ".join(result["next_steps"])
         self.assertIn("repo_url", steps_text)
 
     def test_register_rejects_legacy_model(self):
         """The dropped `model` param is rejected with a 400-style error."""
         _grant_all_scopes()
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/me", model="sonnet")
         self.assertFalse(result["ok"])
         self.assertIn("model", result["error"])
@@ -491,7 +492,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_rejects_legacy_effort(self):
         """The dropped `effort` param is rejected."""
         _grant_all_scopes()
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/me", effort="medium")
         self.assertFalse(result["ok"])
         self.assertIn("effort", result["error"])
@@ -500,7 +501,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_rejects_legacy_runners(self):
         """The dropped `runners` map is rejected."""
         _grant_all_scopes()
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             runners='{"primary":"opencode","deduplication":"opencode"}',
         )
@@ -511,7 +512,7 @@ class TestWorkstreamRegister(unittest.TestCase):
     def test_register_rejects_legacy_default_runner(self):
         """The dropped `default_runner` shortcut is rejected."""
         _grant_all_scopes()
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             default_runner="opencode",
         )
@@ -524,9 +525,50 @@ class TestWorkstreamRegister(unittest.TestCase):
         """No runners argument means no runners key in the payload."""
         _grant_all_scopes()
         mock_post.return_value = {"ok": True, "workstreamId": "ws-no-runners"}
-        server.workstream_register(default_branch="feature/x")
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
         payload = mock_post.call_args[0][1]
         self.assertNotIn("runners", payload)
+
+    @patch.object(server, "_controller_post")
+    def test_register_refuses_missing_justification(self, mock_post):
+        """A workstream is a long-lived collection of work; registering one
+        without a justification is refused before any controller round-trip."""
+        _grant_all_scopes()
+        result = server.workstream_register(default_branch="feature/new")
+        self.assertFalse(result["ok"])
+        self.assertIn("justification", result["error"])
+        self.assertIn("collection of work", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_controller_post")
+    def test_register_refuses_too_short_justification(self, mock_post):
+        """A one-word justification cannot name the project, why no existing
+        workstream is its home, and the span, so it is refused too."""
+        _grant_all_scopes()
+        result = server.workstream_register(
+            default_branch="feature/new", justification="fix")
+        self.assertFalse(result["ok"])
+        self.assertIn("justification", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_controller_post")
+    def test_register_accepts_a_legitimate_new_project(self, mock_post):
+        """A justification describing a genuinely new, multi-day project
+        reaches the controller. The justification is a client-side gate, not
+        a workstream field, so it is not forwarded in the payload."""
+        _grant_all_scopes()
+        mock_post.return_value = {"ok": True, "workstreamId": "ws-new-project"}
+        result = server.workstream_register(
+            default_branch="feature/new-engine",
+            repo_url="https://github.com/org/repo",
+            planning_document="docs/plans/PLAN-new-engine.md",
+            justification=NEW_PROJECT_JUSTIFICATION,
+        )
+        self.assertTrue(result["ok"])
+        mock_post.assert_called_once()
+        payload = mock_post.call_args[0][1]
+        self.assertEqual(payload["defaultBranch"], "feature/new-engine")
+        self.assertNotIn("justification", payload)
 
 class TestWorkstreamUpdateConfig(unittest.TestCase):
 
@@ -1109,14 +1151,14 @@ class TestWorkstreamRegisterScope(unittest.TestCase):
     def test_scoped_requires_workspace_id(self, mock_post):
         _set_workspaces("TAAA")
         with self.assertRaises(PermissionError):
-            server.workstream_register(default_branch="feature/x")
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
         mock_post.assert_not_called()
 
     @patch.object(server, "_controller_post")
     def test_scoped_rejects_out_of_scope_workspace(self, mock_post):
         _set_workspaces("TAAA")
         with self.assertRaises(PermissionError):
-            server.workstream_register(
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/x", workspace_id="TBBB")
         mock_post.assert_not_called()
 
@@ -1124,7 +1166,7 @@ class TestWorkstreamRegisterScope(unittest.TestCase):
     def test_scoped_passes_workspace_to_controller(self, mock_post):
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
         _set_workspaces("TAAA")
-        server.workstream_register(
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x", workspace_id="TAAA")
         args, _ = mock_post.call_args
         self.assertEqual("/api/workstreams", args[0])
@@ -1134,7 +1176,7 @@ class TestWorkstreamRegisterScope(unittest.TestCase):
     def test_unscoped_need_not_pass_slack_workspace(self, mock_post):
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
         # No workspace scope set — rely on controller-side derivation.
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             repo_url="git@github.com:almostrealism/common.git")
         self.assertTrue(result["ok"])
@@ -1145,7 +1187,7 @@ class TestWorkstreamRegisterScope(unittest.TestCase):
     def test_workspace_id_param_routes_like_legacy(self, mock_post):
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
         _set_workspaces("almostrealism")
-        server.workstream_register(
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x", workspace_id="almostrealism")
         args, _ = mock_post.call_args
         self.assertEqual("/api/workstreams", args[0])
@@ -1163,7 +1205,7 @@ class TestWorkstreamRegisterScope(unittest.TestCase):
         concept, so the caller is told the real one instead.
         """
         _set_workspaces("TAAA")
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x", slack_workspace_id="TAAA")
         self.assertFalse(result["ok"])
         self.assertIn("use workspace_id", result["error"])
@@ -1181,7 +1223,7 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
         _reset_workspace_cache()
 
     def test_rejects_both_plan_content_and_plan_instructions(self):
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_content="# Plan",
             plan_instructions="Write a plan about X",
@@ -1198,7 +1240,7 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
             "branch": "feature/x", "commit_sha": "abc123",
             "repo": "almostrealism/common",
         }
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_content="# Plan for X",
         )
@@ -1217,7 +1259,7 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
             "ok": False,
             "error": "403: Resource not accessible by personal access token",
         }
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_content="# Plan",
         )
@@ -1237,7 +1279,7 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
         mock_commit.side_effect = PermissionError(
             "Token does not have required scope: pipeline")
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_content="# Plan",
         )
@@ -1251,7 +1293,7 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
     def test_plan_instructions_submits_job(self, mock_post, mock_submit):
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
         mock_submit.return_value = {"ok": True, "jobId": "j-42"}
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_instructions="Describe how we will refactor the foo subsystem.",
             plan_path="docs/plans/foo.md",
@@ -1276,7 +1318,7 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
         to seed the one-shot plan-writing job."""
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
         mock_submit.return_value = {"ok": True, "jobId": "j-42"}
-        server.workstream_register(
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_instructions="Describe how we will refactor the foo subsystem.",
         )
@@ -1291,7 +1333,7 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
     def test_plan_instructions_submit_rejected_still_registers(self, mock_post, mock_submit):
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
         mock_submit.return_value = {"ok": False, "error": "No agents connected"}
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/x",
             plan_instructions="Describe the plan.",
         )
@@ -1303,6 +1345,6 @@ class TestWorkstreamRegisterPlanFollowup(unittest.TestCase):
     @patch.object(server, "_controller_post")
     def test_no_plan_fields_leaves_plan_absent(self, mock_post):
         mock_post.return_value = {"ok": True, "workstreamId": "w-1"}
-        result = server.workstream_register(default_branch="feature/x")
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
         self.assertTrue(result["ok"])
         self.assertNotIn("plan", result)

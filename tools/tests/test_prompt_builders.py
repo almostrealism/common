@@ -615,6 +615,31 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertLess(check, survey,
                         "the in-flight check must precede the survey")
 
+    def test_retrospective_verifies_its_claims_before_finishing(self):
+        """The retrospective must re-check its own claims before finishing.
+
+        Reports reached review with absence claims that missed an
+        `@include`, counts that took in an item outside the counted set, and
+        quotations spliced from two memories. The prompt now closes with a
+        verification step covering all three, placed after the findings and
+        before the final "What to produce" pass, that corrects or drops any
+        claim that does not survive.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "retrospective.txt"))
+        heading = "## Verify every claim before you finish"
+        self.assertIn(heading, text)
+        step = text.index(heading)
+        section = text[step:text.index("## What to produce")]
+        self.assertLess(text.index("## Produce findings"), step,
+                        "verification must follow the findings")
+        self.assertIn("@include", section)
+        self.assertIn("Re-derive every number", section)
+        self.assertIn("never started", section)
+        self.assertIn("spliced two memories", section)
+        self.assertIn("Correct a claim", section)
+        self.assertIn("drop it", section)
+        self.assertIn("redo that ranking", section)
+
     def test_flaky_hunt_bounds_its_runs_and_routes_follow_ups_in_scope(self):
         """The flaky-hunt pilot must stay inside the test-execution limits and
         not weaken the test that reveals a flake.

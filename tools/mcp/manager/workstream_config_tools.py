@@ -15,6 +15,17 @@ import server
 from server import mcp
 
 
+# The shortest justification accepted by ``workstream_register``. A workstream
+# is a long-lived collection of work, so registering one is a deliberate act
+# that the caller must explain: what project it is, why no existing workstream
+# on the repo is its home, and the expected span of the work. A value below
+# this length cannot carry those three things, so it is refused before any
+# controller round-trip. The threshold is deliberately modest — one real
+# sentence clears it — because the check exists to stop a blank or one-word
+# "fix", not to police prose.
+MIN_JUSTIFICATION_LENGTH = 40
+
+
 def _parse_tracker_capabilities(value: str) -> tuple:
     """Split a comma-separated tracker-capability list and check each entry.
 
@@ -39,6 +50,7 @@ def _parse_tracker_capabilities(value: str) -> tuple:
 @mcp.tool()
 def workstream_register(
     default_branch: str,
+    justification: str = "",
     base_branch: str = "master",
     repo_url: str = "",
     planning_document: str = "",
@@ -70,15 +82,35 @@ def workstream_register(
 ) -> dict:
     """Register a new workstream for a branch/repo combination.
 
-    A workstream represents a body of work (feature, project, bug fix)
-    with its own git branch, configuration, and Slack channel. Agents
-    are assigned to workstreams to receive tasks.
+    A workstream is a collection of work that fits together and lives for
+    many days while a project completes. It is **not** a commit, and **not**
+    a PR per change: one workstream carries a whole feature, redesign, or
+    investigation across all the commits and pull requests that finishing it
+    takes. It has its own long-lived git branch, configuration, and Slack
+    channel, and agents are assigned to it to receive tasks over its lifetime.
+
+    Registering a workstream for a single-sentence or single-file change, a
+    documentation tweak, or to record the owner's decisions about work that
+    already has a workstream is **not permitted**. When the owner weighs in on
+    active work, that input is a task on the existing workstream for that work,
+    not a reason to register a new one. Registration is refused, naming the
+    workstream that already owns the plan, when a non-archived workstream on
+    the same repository already lists the planning document the new branch
+    would target — the obvious case being a ``docs/...`` branch whose only
+    purpose is to edit an existing plan document.
 
     If a workstream already exists for the same branch and repo, the
     existing workstream is returned instead of creating a duplicate.
 
     Args:
         default_branch: The git branch agents will commit to (required).
+        justification: Required. A short explanation of why this is a
+            long-lived collection of work deserving its own workstream:
+            what project it belongs to, why no existing workstream on the
+            repository is its home, and the expected span of the work.
+            Registration is refused when it is empty or too short to carry
+            those three things — this is the mechanical half of the rule that
+            a workstream is not a one-off change.
         base_branch: The base branch for new branch creation (default: "master").
         repo_url: Git repository URL for automatic checkout.
         planning_document: Path to a planning document for broader context.
@@ -264,6 +296,29 @@ def workstream_register(
         model=model, effort=effort, default_runner=default_runner, runners=runners)
     if err:
         return err
+    # A workstream is a long-lived collection of work, so registering one is a
+    # deliberate act the caller must justify. Enforced here, before any
+    # controller round-trip, so a one-off change (a doc tweak, a one-file fix,
+    # recording owner decisions about work that already has a workstream) is
+    # turned away rather than minting a workstream. The checked text must name
+    # the project, why no existing workstream is its home, and the work's span.
+    stripped_justification = justification.strip() if justification else ""
+    if len(stripped_justification) < MIN_JUSTIFICATION_LENGTH:
+        return {
+            "ok": False,
+            "error": (
+                "workstream_register requires a justification. A workstream is a "
+                "collection of work that fits together and lives for many days "
+                "while a project completes — not a commit, and not a PR per "
+                "change. Registering one for a single-sentence or single-file "
+                "change, a doc tweak, or to record owner decisions about work "
+                "that already has a workstream is not permitted; owner input on "
+                "active work goes to that work's existing workstream. Pass a "
+                "justification naming the project, why no existing workstream on "
+                "the repo is its home, and the expected span of the work "
+                f"(at least {MIN_JUSTIFICATION_LENGTH} characters)."
+            ),
+        }
     err = server._check_short_strings(
         default_branch=default_branch, base_branch=base_branch,
         repo_url=repo_url, planning_document=planning_document,
