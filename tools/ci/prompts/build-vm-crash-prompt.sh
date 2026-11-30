@@ -46,8 +46,10 @@ source "${SCRIPT_DIR}/prompt-render.sh"
 
 # ── Read crash summary if available ────────────────────────────────
 CRASH_SUMMARY=""
+QUOTED_CRASH_SUMMARY=""
 if [ -f "${CRASH_DIR}/crash-summary.txt" ]; then
     CRASH_SUMMARY=$(redact_ci_shard_variables < "${CRASH_DIR}/crash-summary.txt")
+    QUOTED_CRASH_SUMMARY=$(quote_ci_output < "${CRASH_DIR}/crash-summary.txt")
 fi
 
 # ── Extract crashed test class names from the summary ──────────────
@@ -161,7 +163,7 @@ cat >> "$OUTPUT_FILE" <<EOF
 
 Branch: "${BRANCH}" (commit ${COMMIT_SHA})
 
-${CRASH_SUMMARY}
+${QUOTED_CRASH_SUMMARY}
 
 ---
 

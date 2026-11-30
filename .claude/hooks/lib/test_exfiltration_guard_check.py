@@ -26,6 +26,8 @@ import sys
 import tempfile
 import unittest
 
+import guard_test_env
+
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE_PATH = os.path.join(HERE, "exfiltration_guard_check.py")
@@ -76,6 +78,7 @@ class GuardFixture(unittest.TestCase):
         self.outside = os.path.join(self.outside_dir, "scratch.html")
         with open(self.outside, "w", encoding="utf-8") as handle:
             handle.write("<p>scratchpad rendering</p>\n")
+        guard_test_env.isolate_ssh_config(self)
 
     def _write(self, rel, text):
         path = os.path.join(self.root, rel)
