@@ -1484,4 +1484,11 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 
 	protected static void setAbortableDepth(int depth) { abortableDepth = depth; }
 
+	/**
+	 * Returns the nesting depth beyond which an operation list is abortable.
+	 *
+	 * @return the current abortable depth
+	 */
+	protected static int getAbortableDepth() { return abortableDepth; }
+
 }

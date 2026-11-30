@@ -429,6 +429,7 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assert.assertFalse(outer.hasHiddenMemory());
 		Assert.assertTrue(new ExecutionStep(outer).isResolvable());
 
+		int previous = AbortableDepth.current();
 		AbortableDepth.set(1);
 		try {
 			Assert.assertTrue(outer.hasHiddenMemory());
@@ -436,8 +437,9 @@ public class ExecutionStepTest extends TestSuiteBase {
 			Assert.assertFalse(new ExecutionStep(outer).isResolvable());
 			Assert.assertTrue(new ExecutionStep(inner).isResolvable());
 		} finally {
-			AbortableDepth.reset();
+			AbortableDepth.set(previous);
 		}
+		Assert.assertEquals(previous, AbortableDepth.current());
 
 		Assert.assertFalse(outer.hasHiddenMemory());
 	}
@@ -471,8 +473,12 @@ public class ExecutionStepTest extends TestSuiteBase {
 
 	/** Gives the tests access to the abortable depth of {@link OperationList}. */
 	private static final class AbortableDepth extends OperationList {
-		/** The default abortable depth. */
-		private static final int DEFAULT = 1000;
+		/**
+		 * Returns the abortable depth of every operation list.
+		 *
+		 * @return the depth beyond which a list is abortable
+		 */
+		static int current() { return getAbortableDepth(); }
 
 		/**
 		 * Sets the abortable depth of every operation list.
@@ -480,9 +486,6 @@ public class ExecutionStepTest extends TestSuiteBase {
 		 * @param depth the depth beyond which a list is abortable
 		 */
 		static void set(int depth) { setAbortableDepth(depth); }
-
-		/** Restores the default abortable depth. */
-		static void reset() { setAbortableDepth(DEFAULT); }
 	}
 
 	/**
