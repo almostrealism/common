@@ -75,6 +75,7 @@ public class ClaudeCodeRunnerTest extends TestSuiteBase {
         assertTrue(cap.supportsMcpHttpTransport());
         assertTrue(cap.supportsMcpStdioTransport());
         assertTrue(cap.supportsPermissionDenialReporting());
+        assertTrue("Claude keeps stdin open for stream-json user turns", cap.supportsStreamingInput());
         assertTrue(cap.supportedModels().contains("claude-opus-4-7"));
     }
 
@@ -248,6 +249,43 @@ public class ClaudeCodeRunnerTest extends TestSuiteBase {
     }
 
     /**
+     * When the request asks for mid-session mailbox delivery, the command line
+     * gains {@code --input-format stream-json} so the CLI reads further user
+     * turns from stdin while the session runs. The initial prompt is still
+     * passed with {@code -p}, and {@code --output-format stream-json} is
+     * unchanged.
+     */
+    @Test(timeout = 5000)
+    public void buildCommandLineAddsInputFormatWhenDeliverMailboxSet() {
+        ClaudeCodeRunner runner = new ClaudeCodeRunner();
+        AgentRunRequest req = AgentRunRequest.builder()
+                .prompt("do the thing")
+                .workingDirectory(Path.of("/tmp"))
+                .allowedTools("Read,Edit")
+                .mcpConfigJson("{\"mcpServers\":{}}")
+                .maxTurns(7)
+                .deliverMailboxToSession(true)
+                .build();
+
+        List<String> cmd = runner.buildCommandLine(req);
+        assertFlagFollows(cmd, "--input-format", "stream-json");
+        assertFlagFollows(cmd, "--output-format", "stream-json");
+        assertFlagFollows(cmd, "-p", "do the thing");
+    }
+
+    /**
+     * Default-off guarantee: a request that does not ask for mailbox delivery
+     * produces a command line with no {@code --input-format} flag, byte-identical
+     * to how every session launches today.
+     */
+    @Test(timeout = 5000)
+    public void buildCommandLineOmitsInputFormatByDefault() {
+        List<String> cmd = new ClaudeCodeRunner().buildCommandLine(minimalRequest());
+        assertFalse("an unflagged session must not request streaming stdin: " + cmd,
+                cmd.contains("--input-format"));
+    }
+
+    /**
      * A granted session runs in {@code bypassPermissions}. Without it the CLI
      * holds back writes to {@code .claude/}, environment and credential files
      * for a human to approve per call, and a headless job has no human: the
@@ -352,6 +390,38 @@ public class ClaudeCodeRunnerTest extends TestSuiteBase {
         assertEquals(3, result.numTurns());
         assertEquals(0.25, result.costUsd(), 0.0001);
         assertEquals(List.of("Bash", "Edit"), result.deniedToolNames());
+    }
+
+    /**
+     * The parser must surface the token counts from the result's {@code usage}
+     * block under the canonical {@link AgentRunResult} token accessors, mapping
+     * Anthropic's {@code cache_creation}/{@code cache_read} naming to the
+     * cache-write/cache-read measures the throughput retrospective records.
+     */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonExtractsUsageTokens() {
+        String sample = "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,"
+                + "\"total_cost_usd\":0.1,\"usage\":{\"input_tokens\":1200,"
+                + "\"output_tokens\":340,\"cache_read_input_tokens\":5000,"
+                + "\"cache_creation_input_tokens\":80}}";
+
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(sample, 0, false, SILENT);
+
+        assertEquals(1200L, result.inputTokens());
+        assertEquals(340L, result.outputTokens());
+        assertEquals(5000L, result.cacheReadTokens());
+        assertEquals(80L, result.cacheWriteTokens());
+    }
+
+    /** With no {@code usage} block the token accessors all read zero. */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonNoUsageReadsZeroTokens() {
+        String sample = "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1}";
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(sample, 0, false, SILENT);
+        assertEquals(0L, result.inputTokens());
+        assertEquals(0L, result.outputTokens());
+        assertEquals(0L, result.cacheReadTokens());
+        assertEquals(0L, result.cacheWriteTokens());
     }
 
     /**

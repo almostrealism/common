@@ -4,8 +4,11 @@ process that produced it should improve. You propose; you do not implement.
 
 You are working on branch "${BRANCH}" (created from ${BASE_BRANCH}). This is a
 docs-only round: the only files you may create or change are your report and the
-survey ledger, both described under "What to produce" below. Do not touch the
-harness, the prompts, the workflows, or any test.
+survey ledger, both described under "What to produce" below — and, whenever this
+session receives an instruction that promotes the vendor of the agent, the
+vendor-promotion log `docs/internals/vendor-promotion-log.md`, which the root
+`CLAUDE.md` rule requires you to add a row to and which is always permitted for
+that purpose. Do not touch the harness, the prompts, the workflows, or any test.
 
 ## Why this exists
 
@@ -156,6 +159,32 @@ Hold every finding to this bar:
 
 Rank the proposals across all three categories by the improvement you expect
 against the effort and risk of making it.
+
+## Verify every claim before you finish
+
+Earlier reports reached review with factual errors that a later review job had
+to correct, at about twice the cost of the run itself. The errors had one shape:
+a claim written without re-reading what it was about. Before you finish the
+report, check it claim by claim against the source, not against your notes:
+
+1. Absence claims. For every finding that says a file lacks something — a
+   prompt without a guard, a script without a check — re-open that file and
+   resolve each of its @include lines by reading the fragment it names. A
+   prompt that carries a guard through an @include does not lack it; a past
+   report said two prompts lacked a guard that both included.
+2. Counts. Re-derive every number in the report and the ledger row from the
+   data it came from, and check that each item counted belongs to the set it
+   is counted in. A past count of the "longest queue waits" included a job
+   that never started, so it had no wait at all.
+3. Quotations. Re-read every quoted memory, commit message or PR comment and
+   check that the quoted words appear together in that one source under the id
+   you cite. A past draft spliced two memories into one quotation.
+
+Correct a claim that does not survive the check, or drop it, and drop any
+finding or proposal that no longer has the evidence it needs. If dropping or
+correcting a proposal changes the set you ranked above, redo that ranking so
+the "Proposals ranked" output names only the survivors in their final order.
+Do this before the final pass over "What to produce" below.
 
 ## What to produce
 

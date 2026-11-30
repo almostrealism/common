@@ -45,25 +45,29 @@ import project  # noqa: E402
 from server_under_test import server  # noqa: E402
 
 
-def _write_root_pom(project_root: Path, version: str = "0.74") -> None:
+def _write_root_pom(project_root: Path, version: str = "0.74",
+                    group_id: str = "org.almostrealism",
+                    artifact_id: str = "common") -> None:
     (project_root / "pom.xml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
         '    <modelVersion>4.0.0</modelVersion>\n'
-        '    <groupId>org.almostrealism</groupId>\n'
-        '    <artifactId>common</artifactId>\n'
+        f'    <groupId>{group_id}</groupId>\n'
+        f'    <artifactId>{artifact_id}</artifactId>\n'
         f'    <version>{version}</version>\n'
         '    <packaging>pom</packaging>\n'
         '</project>\n'
     )
 
 
-def _write_module_pom(project_root: Path, module: str, ar_deps: list) -> None:
+def _write_module_pom(project_root: Path, module: str, ar_deps: list,
+                      group_id: str = "org.almostrealism",
+                      parent_artifact_id: str = "common") -> None:
     dep_blocks = []
     for artifact_id, version in ar_deps:
         dep_blocks.append(
             "        <dependency>\n"
-            "            <groupId>org.almostrealism</groupId>\n"
+            f"            <groupId>{group_id}</groupId>\n"
             f"            <artifactId>{artifact_id}</artifactId>\n"
             f"            <version>{version}</version>\n"
             "        </dependency>"
@@ -75,8 +79,8 @@ def _write_module_pom(project_root: Path, module: str, ar_deps: list) -> None:
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
         '    <parent>\n'
-        '        <groupId>org.almostrealism</groupId>\n'
-        '        <artifactId>common</artifactId>\n'
+        f'        <groupId>{group_id}</groupId>\n'
+        f'        <artifactId>{parent_artifact_id}</artifactId>\n'
         '        <version>0.74</version>\n'
         '    </parent>\n'
         '    <modelVersion>4.0.0</modelVersion>\n'
@@ -88,8 +92,9 @@ def _write_module_pom(project_root: Path, module: str, ar_deps: list) -> None:
     )
 
 
-def _install_jar(repository: Path, artifact_id: str, version: str) -> None:
-    base = repository / "org" / "almostrealism" / artifact_id / version
+def _install_jar(repository: Path, artifact_id: str, version: str,
+                 group_id: str = "org.almostrealism") -> None:
+    base = repository.joinpath(*group_id.split("."), artifact_id, version)
     base.mkdir(parents=True, exist_ok=True)
     (base / f"{artifact_id}-{version}.jar").write_bytes(b"")
 
@@ -290,6 +295,53 @@ class StartRunPreflightIntegrationTests(unittest.TestCase):
         output = self._read_output(run_id)
         self.assertIn("PREFLIGHT: skipped", output)
         self.assertEqual(1, len(_FakePopen.launched))
+
+    def test_consumer_group_reactor_seeds_its_own_modules(self):
+        """A reactor published under its own group id seeds that group's deps.
+
+        This is the generalization that lets a consumer project use preflight
+        through ``start_test_run(project=...)``: the group id treated as
+        internal is read from the target reactor's root pom, not hard-coded, so
+        a project laid out like this one but under its own group id is seeded
+        rather than silently skipped (and its test run no longer fails on an
+        unresolvable dependency).
+        """
+        # Re-lay the sandbox reactor under a consumer group id, replacing the
+        # org.almostrealism scaffold installed by setUp.
+        _write_root_pom(self._project_root, group_id="com.example.widgets",
+                        artifact_id="widgets")
+        _write_module_pom(self._project_root, "app", [("widget-core", "1.0")],
+                          group_id="com.example.widgets",
+                          parent_artifact_id="widgets")
+        seed_calls = []
+
+        def fake_runner(cmd, cwd, writer, timeout_seconds=None):
+            seed_calls.append(list(cmd))
+            if writer is not None:
+                writer("[fake mvn] BUILD SUCCESS\n")
+            _install_jar(self._m2, "widget-core", "1.0",
+                         group_id="com.example.widgets")
+            return 0
+
+        with patch.object(preflight, "_default_runner", fake_runner):
+            run_id, _ = self._runner.start_run(
+                server.RunConfig(module="app"))
+
+        # The consumer's own upstream dependency was recognised and seeded;
+        # with the group id hard-coded to org.almostrealism it would have been
+        # invisible, and the seed would not have run.
+        self.assertEqual(
+            1, len(seed_calls),
+            f"expected one seed for the consumer-group dep, got {seed_calls}")
+        self.assertEqual(
+            ["mvn", "-pl", "app", "-am", "install", "-DskipTests", "-B"],
+            seed_calls[0])
+        output = self._read_output(run_id)
+        self.assertIn("PREFLIGHT: seeding 1 upstream artifact(s)", output)
+        self.assertIn("widget-core:1.0", output)
+        self.assertEqual(1, len(_FakePopen.launched))
+        meta = self._read_metadata(run_id)
+        self.assertEqual("running", meta["status"])
 
 
 class _NoOpTimer:
