@@ -261,6 +261,76 @@ public class NodeConfigTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A colima entry carries its image and the {@code docker} context it drives through
+	 * to the config, so a host with more than one daemon selects Colima's deterministically.
+	 */
+	@Test(timeout = 10000)
+	public void readsColimaContext() {
+		Properties p = new Properties();
+		p.setProperty("nodes.0.kind", "colima");
+		p.setProperty("nodes.0.image", "flowtree/agent:latest");
+		p.setProperty("nodes.0.context", "colima");
+
+		NodeConfig config = NodeConfig.parse(p).get(0);
+
+		Assert.assertEquals(NodeKind.COLIMA, config.kind());
+		Assert.assertEquals("flowtree/agent:latest", config.image());
+		Assert.assertEquals("the configured docker context is read", "colima",
+				config.context());
+	}
+
+	/** A container entry with no {@code nodes.<i>.context} leaves the context unset. */
+	@Test(timeout = 10000)
+	public void contextIsNullWhenUnset() {
+		Properties p = new Properties();
+		p.setProperty("nodes.0.kind", "docker");
+		p.setProperty("nodes.0.image", "flowtree/agent:latest");
+
+		Assert.assertNull("an unset context leaves the Node kind to pick its default",
+				NodeConfig.parse(p).get(0).context());
+	}
+
+	/**
+	 * A {@code nodes.<i>.context} with no matching {@code nodes.<i>.kind} is reported
+	 * rather than silently dropped, exactly as an orphan image is.
+	 */
+	@Test(timeout = 10000)
+	public void contextWithoutKindRejected() {
+		Properties p = new Properties();
+		p.setProperty("nodes.0.kind", "colima");
+		p.setProperty("nodes.0.image", "flowtree/agent:latest");
+		p.setProperty("nodes.1.context", "colima");
+
+		try {
+			NodeConfig.parse(p);
+			Assert.fail("a context for an index with no kind must be rejected");
+		} catch (IllegalArgumentException expected) {
+			// a misconfigured node must surface rather than lose its context
+		}
+	}
+
+	/**
+	 * A per-node label named {@code context} is stored as a label, not misread as the
+	 * {@code nodes.<i>.context} daemon selector.
+	 */
+	@Test(timeout = 10000)
+	public void perNodeLabelNamedContextIsNotTheContextSelector() {
+		Properties p = new Properties();
+		p.setProperty("nodes.0.kind", "colima");
+		p.setProperty("nodes.0.image", "flowtree/agent:latest");
+		p.setProperty("nodes.0.labels.context", "edge");
+
+		NodeConfig config = NodeConfig.parse(p).get(0);
+		Node node = new Node(null, 0, 4, 4);
+		config.applyLabels(node, Collections.emptyMap());
+
+		Assert.assertNull("a label named context is not the daemon selector",
+				config.context());
+		Assert.assertEquals("a per-node label named context is stored as a label", "edge",
+				node.getLabels().get("context"));
+	}
+
+	/**
 	 * A {@code nodes.<i>.image} with no matching {@code nodes.<i>.kind} is reported
 	 * rather than silently dropped, exactly as an orphan label is.
 	 */
