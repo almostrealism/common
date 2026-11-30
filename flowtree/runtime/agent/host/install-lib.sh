@@ -30,6 +30,16 @@ read_env_key() {
     ( set +u; set -a; . "${ENV_FILE}"; set +a; printf '%s' "${!1:-}" )
 }
 
+# Puts the tool path the service will run with ahead of PATH, so the tool
+# probes and the image builds find what the service finds: run.sh prepends
+# FLOWTREE_AGENT_PATH from the env file, or else its platform default, which
+# the caller passes as $1 and keeps identical to the one in its run.sh.
+apply_agent_tool_path() {
+    local agent_tool_path
+    agent_tool_path="$(read_env_key FLOWTREE_AGENT_PATH)"
+    export PATH="${agent_tool_path:-$1}:${PATH}"
+}
+
 # Fails unless the env file exists and names a controller and a credential.
 # Sets ROOT_HOST and ROOT_PORT for the caller.
 # shellcheck disable=SC2034 # ROOT_HOST and ROOT_PORT are the caller's

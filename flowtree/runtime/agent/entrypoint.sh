@@ -17,7 +17,8 @@
 #   FLOWTREE_WORKING_DIR     - container-local workspace root
 #   GIT_USER_NAME            - fallback git author name
 #   GIT_USER_EMAIL           - fallback git author email
-#   MAVEN_OPTS               - JVM options for the worker (default: -Xmx2048m)
+#   MAVEN_OPTS               - JVM options for the worker: the host's
+#                              AGENT_JVM_OPTS (default: -Xmx2048m)
 
 set -euo pipefail
 

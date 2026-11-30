@@ -94,7 +94,7 @@ values directly.
 | `CLAUDE_CODE_OAUTH_TOKEN` | Yes* | -- | OAuth token from `claude setup-token` |
 | `FLOWTREE_ROOT_HOST` | Yes | -- | Controller hostname or IP |
 | `FLOWTREE_ROOT_PORT` | No | `7766` | Controller FlowTree port |
-| `AGENT_JVM_OPTS` | No | `-Xmx2048m` | JVM options for the host Server |
+| `AGENT_JVM_OPTS` | No | `-Xmx2048m` | JVM options for the host Server, also passed to each container job's worker JVM as `MAVEN_OPTS` |
 | `GIT_USER_NAME` / `GIT_USER_EMAIL` | No | -- | Fallback git identity |
 | `SSH_KEY_DIR` | No | -- | Host SSH key directory, mounted read-only into containers |
 | `TRANSCRIPT_DIR_HOST` | No | `~/.flowtree/agent-transcripts` | Host root of the per-job transcript directories |

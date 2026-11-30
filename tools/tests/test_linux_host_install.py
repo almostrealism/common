@@ -685,6 +685,50 @@ class WorkerImageTests(unittest.TestCase):
         self.assertEqual([], self.build("nodes.0.kind=native\nnodes.1.kind=native\n"))
 
 
+class AgentToolPathTests(unittest.TestCase):
+    """``apply_agent_tool_path`` and its use by both host installers."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="agent-tool-path-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.env_file = os.path.join(self.tmp, "agent.env")
+
+    def _path_after_apply(self, env_text, default):
+        _write(self.env_file, env_text)
+        script = ('. "%s"; apply_agent_tool_path "$1"; printf %%s "$PATH"'
+                  % os.path.join(_AGENT_DIR, "host", "install-lib.sh"))
+        result = subprocess.run(["bash", "-c", script, "bash", default],
+                                env={"ENV_FILE": self.env_file, "PATH": "/usr/bin:/bin"},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return result.stdout
+
+    def test_configured_agent_path_replaces_the_default(self):
+        path = self._path_after_apply("FLOWTREE_AGENT_PATH=/opt/tools/bin\n", "/default/bin")
+        self.assertEqual("/opt/tools/bin:/usr/bin:/bin", path)
+
+    def test_default_is_used_when_the_agent_path_is_unset_or_empty(self):
+        for env_text in ("FLOWTREE_ROOT_HOST=controller\n", "FLOWTREE_AGENT_PATH=\n"):
+            self.assertEqual("/default/bin:/usr/bin:/bin",
+                             self._path_after_apply(env_text, "/default/bin"), env_text)
+
+    def test_macos_installer_and_launcher_share_the_default_tool_path(self):
+        def default_tool_path(name):
+            for line in _read(os.path.join(_AGENT_DIR, "macos", name)).splitlines():
+                if line.startswith("DEFAULT_TOOL_PATH="):
+                    return line
+            raise AssertionError("DEFAULT_TOOL_PATH not found in macos/%s" % name)
+        self.assertEqual(default_tool_path("run.sh"), default_tool_path("install.sh"))
+
+    def test_each_installer_applies_the_tool_path_before_probing_tools(self):
+        for installer in ("macos/install.sh", "linux/install.sh"):
+            text = _read(os.path.join(_AGENT_DIR, installer))
+            applied = text.find('apply_agent_tool_path "${DEFAULT_TOOL_PATH}"')
+            self.assertGreater(applied, 0, installer)
+            for probe in ("command -v", "\nrequire_container_runtimes"):
+                self.assertLess(applied, text.find(probe), "%s: %s" % (installer, probe))
+
+
 class ScriptHygieneTests(unittest.TestCase):
 
     def test_scripts_parse(self):

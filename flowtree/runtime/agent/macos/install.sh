@@ -131,6 +131,11 @@ fi
 
 require_agent_env
 
+# Probe the tools the service will find: run.sh puts FLOWTREE_AGENT_PATH (or
+# its default, kept identical to the one here) ahead of launchd's bare PATH.
+DEFAULT_TOOL_PATH="/opt/homebrew/bin:/opt/homebrew/opt/openjdk@17/bin:/usr/local/bin:${HOME}/.npm-global/bin"
+apply_agent_tool_path "${DEFAULT_TOOL_PATH}"
+
 for cmd in java launchctl lsof; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         echo "ERROR: ${cmd} is not on PATH for $(id -un)." >&2

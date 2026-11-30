@@ -66,6 +66,8 @@ import java.util.function.Consumer;
  * its workstream and tool URLs the same way it does in-process (that address must be
  * reachable from inside the container); the agent's own credential; the fallback git
  * identity; and the endpoint settings of the alternative runner and the consultant.
+ * The agent's JVM options ({@code AGENT_JVM_OPTS}) are forwarded as the worker's
+ * {@code MAVEN_OPTS}, so the worker JVM is sized by the same setting as the host Server.
  * The host's SSH key directory ({@code SSH_KEY_DIR}), when set, is mounted read-only.
  * Nothing else in the host environment reaches a container.</p>
  *
@@ -116,6 +118,21 @@ public class DockerNode extends Node {
 			"GIT_USER_NAME", "GIT_USER_EMAIL",
 			"OPENCODE_PROVIDER_URL", "OPENCODE_API_KEY", "OPENCODE_DEFAULT_MODEL",
 			"AR_CONSULTANT_LLAMACPP_URL");
+
+	/**
+	 * Host environment variable carrying the JVM options of the agent process. The host
+	 * Server is started with them, and the worker that runs a job inside a container is
+	 * started with the same options, so one setting governs every JVM that runs a job.
+	 */
+	static final String JVM_OPTS_ENV = "AGENT_JVM_OPTS";
+
+	/**
+	 * The container environment variable the worker image reads its JVM options from
+	 * ({@code entrypoint.sh}); {@link #JVM_OPTS_ENV} is forwarded under this name. The
+	 * host's own value of this variable is never forwarded, because it configures the
+	 * host's Maven rather than the agent.
+	 */
+	static final String WORKER_JVM_OPTS_ENV = "MAVEN_OPTS";
 
 	/**
 	 * Environment variable naming a host directory of SSH keys, mounted read-only into
@@ -584,7 +601,9 @@ public class DockerNode extends Node {
 	}
 
 	/**
-	 * Selects the {@link #FORWARDED_ENV} values that are set in the host environment.
+	 * Selects the {@link #FORWARDED_ENV} values that are set in the host environment, plus
+	 * the agent's JVM options ({@link #JVM_OPTS_ENV}) under the name the worker image
+	 * reads them from ({@link #WORKER_JVM_OPTS_ENV}).
 	 *
 	 * @param environment  the host environment.
 	 * @return  the values to forward into every container, by variable name.
@@ -595,6 +614,8 @@ public class DockerNode extends Node {
 			String value = environment.get(name);
 			if (value != null && !value.isEmpty()) forwarded.put(name, value);
 		}
+		String jvmOptions = environment.get(JVM_OPTS_ENV);
+		if (jvmOptions != null && !jvmOptions.isEmpty()) forwarded.put(WORKER_JVM_OPTS_ENV, jvmOptions);
 		return forwarded;
 	}
 

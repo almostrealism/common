@@ -307,6 +307,42 @@ public class DockerNodeTest extends TestSuiteBase {
 				env.containsKey("UNRELATED_SECRET"));
 	}
 
+	/**
+	 * The agent's JVM options reach the worker under the name the worker image reads,
+	 * while the host's own Maven options never cross into the container.
+	 */
+	@Test(timeout = 10000)
+	public void agentJvmOptionsBecomeTheWorkersJvmOptions() throws Exception {
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
+		Map<String, String> environment = Map.of(DockerNode.JVM_OPTS_ENV, "-Xmx6g -XX:+UseG1GC",
+				DockerNode.WORKER_JVM_OPTS_ENV, "-Xmx512m-host-maven");
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, environment);
+
+		node.launch(new StubContainerJob("task-jvm"));
+
+		Map<String, String> env = launcher.requests.get(0).env();
+		Assert.assertEquals("the agent JVM options size the worker", "-Xmx6g -XX:+UseG1GC",
+				env.get(DockerNode.WORKER_JVM_OPTS_ENV));
+		Assert.assertFalse("the host-side name itself is not forwarded",
+				env.containsKey(DockerNode.JVM_OPTS_ENV));
+	}
+
+	/** Without agent JVM options, the worker keeps its image default and no value is forwarded. */
+	@Test(timeout = 10000)
+	public void absentOrEmptyAgentJvmOptionsForwardNothing() throws Exception {
+		for (Map<String, String> environment : List.of(
+				Map.<String, String>of(DockerNode.WORKER_JVM_OPTS_ENV, "-Xmx512m-host-maven"),
+				Map.of(DockerNode.JVM_OPTS_ENV, ""))) {
+			StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
+			DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, environment);
+
+			node.launch(new StubContainerJob("task-jvm-default"));
+
+			Assert.assertFalse("no JVM options are forwarded for " + environment,
+					launcher.requests.get(0).env().containsKey(DockerNode.WORKER_JVM_OPTS_ENV));
+		}
+	}
+
 	/** The forwarded output keeps the coding-agent metadata the worker captured. */
 	@Test(timeout = 10000)
 	public void forwardedOutputKeepsCodingAgentMetadata() throws Exception {
