@@ -185,7 +185,10 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private TraversalOrdering delegateOrder;
 	/** Whether the contents of this data are meaningful only within a pass; see {@link #isTransient()}. */
 	private boolean transientContents;
-	/** The number of {@link #pin() pins} on this data, while any of which it is not transient. */
+	/**
+	 * The number of {@link #pin() pins} on this data, while any of which it cannot be
+	 * {@link #relocate(MemoryData, int) relocated}; it remains {@link #isTransient() transient}.
+	 */
 	private int pins;
 
 	/**
