@@ -217,6 +217,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	private Consumer<Exception> errorListener;
 	/** Thread pool for running analysis jobs in the background. */
 	private SuspendableThreadPoolExecutor executor;
+	/** The executor last shut down by {@link #stop(int)}, whose worker may still run. */
+	private SuspendableThreadPoolExecutor stoppedExecutor;
 
 	/**
 	 * The most recent {@link CompletableFuture} returned by {@link #refresh()}.
@@ -1339,38 +1341,32 @@ public class AudioLibrary implements ConsoleFeatures {
 	public void stop() { stop(5); }
 
 	/**
-	 * Stops the background analysis executor, waiting up to the given number of seconds
-	 * for the job in flight to finish. If it does not finish in time the worker is
-	 * interrupted, and this waits up to the same number of seconds again for it to
-	 * terminate. The store is flushed either way.
+	 * Stops the background analysis executor, first resuming a paused worker (which would
+	 * otherwise wait inside its taken job until interrupted), then waiting up to the given
+	 * number of seconds for the job in flight. If it does not finish in time the worker is
+	 * interrupted and this waits that long again. The store is flushed either way. Stopping
+	 * a stopped library only flushes again. When this returns {@code false}, a job that
+	 * ignored the interrupt may still {@code put} a record, so the store must stay open.
 	 *
-	 * <p>The return value tells the caller whether the worker can still write to the
-	 * store: when it is {@code false}, a job that ignored the interrupt may still be
-	 * running and may {@code put} a record after this returns, so the caller must not
-	 * close the store.</p>
-	 *
-	 * @param timeout the maximum number of seconds to wait for shutdown, and again
-	 *                for the interrupted worker to terminate
-	 * @return {@code true} if the worker has terminated (or the library was not running),
-	 *         {@code false} if it may still be running
+	 * @param timeout the maximum number of seconds to wait, and again after interrupting
+	 * @return {@code true} if the worker has terminated (or never ran), {@code false} if
+	 *         it may still be running
 	 */
 	public boolean stop(int timeout) {
 		boolean terminated = true;
 
 		try {
 			queue.clear();
-			if (executor == null) return true;
+			if (executor == null) return stoppedExecutor == null || stoppedExecutor.isTerminated();
 
+			stoppedExecutor = executor;
+			executor.resumeAllTasks();
 			executor.shutdown();
-
 			if (!executor.awaitTermination(timeout, TimeUnit.SECONDS)) {
 				executor.shutdownNow();
 				terminated = executor.awaitTermination(timeout, TimeUnit.SECONDS);
-
-				if (!terminated) {
-					warn("Analysis did not stop within " + 2 * timeout +
-							" seconds; the job in flight may still write to the store");
-				}
+				if (!terminated) warn("Analysis did not stop within " + 2 * timeout +
+						" seconds; the job in flight may still write to the store");
 			}
 		} catch (InterruptedException e) {
 			warn("Interrupted waiting for executor to shut down", e);
@@ -1378,9 +1374,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			terminated = executor.isTerminated();
 		} finally {
 			executor = null;
-			if (store != null) {
-				store.flush();
-			}
+			if (store != null) store.flush();
 		}
 
 		return terminated;
@@ -1459,10 +1453,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * any whose features belong only to another model) and submits background jobs
 	 * to compute their WaveDetails.
 	 *
-	 * <p>Store-backed items with no file in the tree (persistent entries, or
-	 * drawings carrying only frequency data) are not visited by that scan; when
-	 * revalidation finds one stale for the current model it is recomputed from
-	 * its stored data instead, rather than being dropped from {@link #allDetails()}.</p>
+	 * <p>A store-backed item with no file in the tree is handled by whether it was
+	 * meant to live without one. A persistent entry — a drawing or generated source
+	 * carrying only frequency data — is recomputed from its stored data when
+	 * revalidation finds it stale, rather than being dropped from {@link #allDetails()}.
+	 * A non-persistent record whose file is gone is an orphaned file sample (deleted,
+	 * moved, or edited since it was analysed, which changes its content identifier);
+	 * it is left out of the recomputation, so it is neither re-encoded from an FFT
+	 * reconstruction of a sample no longer in the library nor added to
+	 * {@link #allDetails()}.</p>
 	 *
 	 * <p>Returns a CompletableFuture that completes when all queued analysis jobs
 	 * have finished. Callers should use {@link #awaitRefresh()} to wait for the
@@ -1475,7 +1474,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			String modelId = currentModelId();
 			if (store != null) store.setEmbeddingModel(modelId);
 			List<String> stale = completeIdentifiers.revalidate(modelId, id -> isComplete(resolveDetails(id)));
-			if (!stale.isEmpty()) log(stale.size() + " item(s) have no " + modelId + " features and will be recomputed");
+			if (!stale.isEmpty()) log(stale.size() + " item(s) have no " + modelId + " features; recomputing those still backed by a file or marked persistent");
 
 			CompletableFuture<Void> future = new CompletableFuture<>();
 
@@ -1497,10 +1496,14 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			fileIndex.replace(index);
 
-			// Stale items with no file in the tree are recomputed from stored data.
+			// A stale record with no file is recomputed from stored data only when it
+			// is a persistent item that never needed a file (a drawing or generated
+			// source); an orphaned non-persistent file record is skipped, not resynthesised.
 			stale.stream()
 					.filter(id -> !index.containsKey(id))
-					.map(this::resolveProvider)
+					.map(this::resolveDetails)
+					.filter(d -> d != null && d.isPersistent())
+					.map(d -> resolveProvider(d.getIdentifier()))
 					.filter(Objects::nonNull)
 					.forEach(recompute::add);
 
