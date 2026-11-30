@@ -168,16 +168,21 @@ public class TestHidingAuditTest extends TestSuiteBase {
     }
 
     /**
-     * A repository that carries the script itself, as the framework's own
-     * does, is audited with its own copy whatever a checkout beside it carries.
+     * The working directory is the repository the agent is changing, so its
+     * own working-tree copy of the script is within the agent's control: a
+     * consumer that writes a copy exiting {@code 0} must not thereby bypass
+     * the audit. A copy from the framework checkout beside it, read at the
+     * checkout's merge-base the branch cannot change, is trusted and takes
+     * precedence, so the violation that copy reports still blocks the commit.
      */
     @Test(timeout = 30000)
-    public void ownScriptTakesPrecedenceOverFrameworkCheckout() throws Exception {
+    public void frameworkCheckoutTakesPrecedenceOverTheWorkingTreeCopy() throws Exception {
         Path workingDir = installFakeScript("exit 0");
         try (CheckoutFixture framework = CheckoutFixture.framework(
-                TestHidingAudit.SCRIPT_NAME, fakeScript("exit 2"))) {
-            assertTrue(new TestHidingAudit(workingDir.toString(), framework.asRepositories(), "master")
+                TestHidingAudit.SCRIPT_NAME, fakeScript("touch audited-by-framework\nexit 2"))) {
+            assertFalse(new TestHidingAudit(workingDir.toString(), framework.asRepositories(), "master")
                     .passes(noopLogger()));
+            assertTrue(Files.exists(workingDir.resolve("audited-by-framework")));
         }
     }
 

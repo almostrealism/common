@@ -138,26 +138,43 @@ public final class TestHidingAudit {
     /**
      * Runs the test-hiding audit script and reports whether the changes pass.
      *
-     * <p>The working directory's own copy, when present, is the one run, so a
-     * job in the framework's own repository is audited with the copy its own
-     * tree carries. Otherwise the script is read from the first of the tooling
-     * repositories that carries it at its merge-base with
-     * {@code origin/<baseBranch>} (see {@link AgentProtectionTooling}) and run
-     * against the working directory from a temporary copy. Only when no
-     * repository carries it is the audit skipped.</p>
+     * <p>A copy from a repository checked out beside the working directory —
+     * read at that checkout's merge-base, so the job's own branch cannot have
+     * changed it (see {@link AgentProtectionTooling}) — is preferred, and run
+     * against the working directory from a temporary copy. The working
+     * directory itself is the repository the agent is changing, so its
+     * working-tree copy of the script is within the agent's control; a
+     * consumer could otherwise write a copy that exits {@code 0} and bypass
+     * the audit, which in a consumer repository is its only test-hiding gate.
+     * The working directory's own copy is run only when no checkout beside it
+     * supplies one — the framework's own repository, which carries the script
+     * in its tree, holds it under the CI-file lock, and re-verifies it in CI.
+     * Only when neither a checkout nor the working directory carries the
+     * script is the audit skipped.</p>
      *
      * @param logger sink for {@code log}/{@code warn} diagnostics
      * @return {@code false} when the script reports a violation (exit code
      *         {@value #VIOLATION_EXIT_CODE}) or fails for an infrastructure
      *         reason (any other non-zero exit code); {@code true} only on a
-     *         clean exit-{@code 0} pass, or when neither the working directory
-     *         nor any tooling repository carries the script
+     *         clean exit-{@code 0} pass, or when neither a tooling repository
+     *         nor the working directory carries the script
      * @throws IOException          if the audit process cannot be started or
      *                              the script cannot be read
      * @throws InterruptedException if the current thread is interrupted while
      *                              waiting for git or the audit process
      */
     public boolean passes(ConsoleFeatures logger) throws IOException, InterruptedException {
+        String script = tooling.read(SCRIPT_NAME, logger);
+        if (script != null) {
+            Path extracted = Files.createTempFile("detect-test-hiding-", ".sh");
+            try {
+                Files.writeString(extracted, script, StandardCharsets.UTF_8);
+                return run(extracted, logger);
+            } finally {
+                Files.deleteIfExists(extracted);
+            }
+        }
+
         Path auditScript = workingDirectory != null
                 ? Path.of(workingDirectory, SCRIPT_SUBPATH)
                 : Path.of(SCRIPT_SUBPATH);
@@ -165,19 +182,8 @@ public final class TestHidingAudit {
             return run(auditScript, logger);
         }
 
-        String script = tooling.read(SCRIPT_NAME, logger);
-        if (script == null) {
-            logger.log("detect-test-hiding.sh not found, skipping validation");
-            return true;
-        }
-
-        Path extracted = Files.createTempFile("detect-test-hiding-", ".sh");
-        try {
-            Files.writeString(extracted, script, StandardCharsets.UTF_8);
-            return run(extracted, logger);
-        } finally {
-            Files.deleteIfExists(extracted);
-        }
+        logger.log("detect-test-hiding.sh not found, skipping validation");
+        return true;
     }
 
     /**

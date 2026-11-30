@@ -113,6 +113,20 @@ final class CheckoutFixture implements AutoCloseable {
     }
 
     /**
+     * Points {@code refs/remotes/origin/HEAD} at {@code branch}, as a clone
+     * records the remote's default branch, so a reader can resolve this
+     * checkout's own default branch when it does not share the judged
+     * repository's base-branch name.
+     *
+     * @param branch the default branch name (e.g. {@code "master"})
+     * @throws IOException          if git fails
+     * @throws InterruptedException if git is interrupted
+     */
+    void setDefaultBranch(String branch) throws IOException, InterruptedException {
+        run("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + branch);
+    }
+
+    /**
      * Commits {@code content} for {@code path} on the working tree's branch,
      * after the merge-base.
      *

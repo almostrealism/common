@@ -820,7 +820,7 @@ protected boolean validateChanges() throws Exception {
 }
 ```
 
-The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The working directory's own copy of the script is the one run. A consumer repository that builds on the framework has no copy, so the audit takes the one at the merge-base of the first dependent checkout that carries it (the framework clone a reusable QA round registers beside the consumer's checkout) — see `AgentProtectionTooling` — and runs it against the consumer's working directory. Only when no copy exists anywhere is the audit skipped.
+The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The copy run is the trusted one: a dependent checkout carries the script at a merge-base the job's branch cannot change (the framework clone a reusable QA round registers beside the consumer's checkout) — see `AgentProtectionTooling` — and that copy takes precedence over the working directory's own, which is the repository the agent is changing and so within its control. The working directory's own copy is run only when no dependent checkout supplies one — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI. Only when no copy exists anywhere is the audit skipped.
 
 ### detect-test-hiding.sh
 

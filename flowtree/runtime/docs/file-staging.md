@@ -385,9 +385,11 @@ the first of the staging configuration's *tooling repositories* that carries
 it — `FileStagingConfig.forJob` fills them from the job's dependent checkouts
 (`GitManagedJob.getDependentRepoPaths()`), which is where a reusable QA round
 places the framework for a consumer — at that repository's own merge-base of
-`origin/<baseBranch>` and `HEAD` (`AgentProtectionTooling`, in
-`flowtree/base`). A dependent checkout sits on the job's own branch, so its
-working tree and branch head are never read. The framework's own repository
+`origin/<baseBranch>` and `HEAD`, or of its own default branch
+(`refs/remotes/origin/HEAD`) and `HEAD` when it does not share the consumer's
+base-branch name (`AgentProtectionTooling`, in `flowtree/base`). A dependent
+checkout sits on the job's own branch, so its working tree and branch head are
+never read. The framework's own repository
 always carries the extractor, so the fallback is never consulted there. A
 configuration built without `forJob` names its tooling repositories with
 `FileStagingConfig.Builder.toolingRepositories(...)`; with none, the check is

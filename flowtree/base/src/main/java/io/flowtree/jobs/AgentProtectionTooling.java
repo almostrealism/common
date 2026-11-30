@@ -89,13 +89,12 @@ public final class AgentProtectionTooling {
 
     /**
      * Returns the content of {@code script} in {@value #DIRECTORY} at the
-     * merge-base of {@code origin/<baseBranch>} and {@code HEAD} in the first
-     * repository whose merge-base carries it.
+     * merge-base of each repository's base ref (see {@link #resolveBaseRef})
+     * and {@code HEAD}, from the first repository whose merge-base carries it.
      *
      * <p>A repository that is not a directory on disk, whose merge-base cannot
-     * be resolved (it has no {@code origin/<baseBranch>}, for instance), or
-     * whose merge-base does not carry the script, is passed over for the next
-     * one.</p>
+     * be resolved (see {@link #resolveBaseRef}), or whose merge-base does not
+     * carry the script, is passed over for the next one.</p>
      *
      * @param script the script's file name within {@value #DIRECTORY}, e.g.
      *               {@code "detect-test-hiding.sh"}
@@ -113,7 +112,12 @@ public final class AgentProtectionTooling {
             }
 
             GitOperations git = new GitOperations(repository, null);
-            GitOperations.Result mergeBase = git.executeForStdout("merge-base", "origin/" + baseBranch, "HEAD");
+            String baseRef = resolveBaseRef(git);
+            if (baseRef == null) {
+                continue;
+            }
+
+            GitOperations.Result mergeBase = git.executeForStdout("merge-base", baseRef, "HEAD");
             String commit = mergeBase.output().trim();
             if (!mergeBase.succeeded() || !SHA_PATTERN.matcher(commit).matches()) {
                 continue;
@@ -124,6 +128,47 @@ public final class AgentProtectionTooling {
                 logger.log("Read " + path + " from " + repository + " at merge-base " + commit);
                 return content.output();
             }
+        }
+        return null;
+    }
+
+    /**
+     * Resolves the ref whose merge-base with {@code HEAD} a repository is read
+     * at.
+     *
+     * <p>The judged repository's {@link #baseBranch} is preferred, so a
+     * repository that shares its base-branch name (the framework's own
+     * repository, or a consumer whose default branch matches the framework's)
+     * is read exactly as before. When the repository does not carry that
+     * branch — a framework checkout whose default branch differs from the
+     * consumer's base branch, for example {@code master} beside a consumer on
+     * {@code main} — its own default branch, named by
+     * {@code refs/remotes/origin/HEAD}, is used instead. The lookup therefore
+     * does not assume the judged repository and the checkout beside it share a
+     * branch name; without that fallback a mismatch would silently skip the
+     * audit and block every edited test file whole-file.</p>
+     *
+     * @param git git operations bound to the repository
+     * @return the ref to take the merge-base against (e.g. {@code "origin/master"}),
+     *         or {@code null} when neither the base branch nor a default branch
+     *         can be resolved in this repository
+     * @throws IOException          if a git process cannot be started
+     * @throws InterruptedException if interrupted while waiting for git
+     */
+    private String resolveBaseRef(GitOperations git) throws IOException, InterruptedException {
+        if (baseBranch != null && !baseBranch.isEmpty()) {
+            GitOperations.Result preferred = git.executeForStdout(
+                    "rev-parse", "--verify", "--quiet", "origin/" + baseBranch);
+            if (preferred.succeeded() && SHA_PATTERN.matcher(preferred.output().trim()).matches()) {
+                return "origin/" + baseBranch;
+            }
+        }
+
+        GitOperations.Result head = git.executeForStdout(
+                "symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+        String ref = head.output().trim();
+        if (head.succeeded() && !ref.isEmpty()) {
+            return ref;
         }
         return null;
     }

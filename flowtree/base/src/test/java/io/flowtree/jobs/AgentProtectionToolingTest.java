@@ -84,14 +84,31 @@ public class AgentProtectionToolingTest extends TestSuiteBase {
     }
 
     /**
-     * A repository whose merge-base with the base branch cannot be resolved
-     * — here it has no {@code origin/main} — supplies nothing.
+     * A repository that does not carry the judged repository's base branch and
+     * records no default branch — here it has neither {@code origin/main} nor
+     * {@code refs/remotes/origin/HEAD} — supplies nothing.
      */
     @Test(timeout = 30000)
     public void repositoryWithoutTheBaseBranchSuppliesNothing() throws Exception {
         try (CheckoutFixture framework = CheckoutFixture.framework(SCRIPT, "merge-base copy")) {
             AgentProtectionTooling tooling = new AgentProtectionTooling(framework.asRepositories(), "main");
             assertNull(tooling.read(SCRIPT, quietLogger()));
+        }
+    }
+
+    /**
+     * When the checkout does not carry the judged repository's base branch —
+     * a framework checkout whose default branch is {@code master} beside a
+     * consumer on {@code main} — the script is read at the merge-base with the
+     * checkout's own default branch instead of being skipped, so a consumer
+     * whose base-branch name differs from the framework's is still protected.
+     */
+    @Test(timeout = 30000)
+    public void fallsBackToTheCheckoutsDefaultBranchWhenTheBaseBranchIsAbsent() throws Exception {
+        try (CheckoutFixture framework = CheckoutFixture.framework(SCRIPT, "merge-base copy")) {
+            framework.setDefaultBranch("master");
+            AgentProtectionTooling tooling = new AgentProtectionTooling(framework.asRepositories(), "main");
+            assertEquals("merge-base copy", tooling.read(SCRIPT, quietLogger()));
         }
     }
 
