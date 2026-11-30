@@ -16,9 +16,12 @@
 
 package org.almostrealism.audio.filter.test;
 
+import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.audio.filter.AudioPassFilter;
 import org.almostrealism.audio.filter.BiquadResponseTable;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -61,6 +64,37 @@ public class BiquadResponseTableTest extends TestSuiteBase {
 			 PackedCollection cutoffs = cutoffs();
 			 PackedCollection rows = table.rows(cp(cutoffs)).evaluate()) {
 			Assert.assertEquals(CUTOFFS.length * taps, rows.getShape().getTotalSize());
+			for (int i = 0; i < CUTOFFS.length; i++) {
+				int b = bin(CUTOFFS[i]);
+				for (int t = 0; t < taps; t++) {
+					Assert.assertEquals("row " + i + " tap " + t,
+							reference.toDouble(b * taps + t), rows.toDouble(i * taps + t), EPS);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Reproduces the compile path {@code MixdownManagerPdslAdapter}'s automation refresh takes: a
+	 * gather over the response table assigned into a slot inside an {@link OperationList} that is
+	 * compiled through the unoptimized {@link OperationList#get()} rather than {@code evaluate()}.
+	 * That list does not optimize its members, so the gather assignment is wrapped in
+	 * {@link Process#optimized} to isolate the constant table before it is compiled, exactly as the
+	 * adapter does. At a production tap count the table exceeds the isolation threshold; without the
+	 * per-assignment optimization the closed form would inline per gathered element and overflow the
+	 * native compiler. The slot still holds the rows the bank selects.
+	 */
+	@Test(timeout = 120_000)
+	public void unoptimizedListGatherIsIsolatedWhenAssignmentOptimized() {
+		int taps = 41;
+		BiquadResponseTable table = new BiquadResponseTable(SAMPLE_RATE, taps, RESONANCE, true);
+		try (PackedCollection reference = table.tabulate().evaluate();
+			 PackedCollection cutoffs = cutoffs();
+			 PackedCollection rows = new PackedCollection(shape(CUTOFFS.length, taps))) {
+			OperationList refresh = new OperationList("Unoptimized Gather Refresh");
+			refresh.add(Process.optimized(a(CUTOFFS.length * taps, cp(rows), table.rows(cp(cutoffs)))));
+			Destroyable.runOnce(refresh.get());
+
 			for (int i = 0; i < CUTOFFS.length; i++) {
 				int b = bin(CUTOFFS[i]);
 				for (int t = 0; t < taps; t++) {

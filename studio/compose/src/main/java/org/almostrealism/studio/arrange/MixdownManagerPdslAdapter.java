@@ -17,6 +17,7 @@
 package org.almostrealism.studio.arrange;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
@@ -551,6 +552,16 @@ public class MixdownManagerPdslAdapter
 	 * {@link #baseArgsMap(boolean)} initialises a map that does not carry the efx-layer slots
 	 * yet, the constructed {@link #efx} otherwise.
 	 *
+	 * <p>The {@code hp_coeffs}/{@code lp_coeffs} gathers read the biquad
+	 * {@link BiquadResponseTable#tabulate() response table}, a large materializable constant that
+	 * {@link org.almostrealism.collect.computations.TraversableExpressionComputation#isIsolationTarget
+	 * the isolation rule} only isolates under {@link Process#optimized process optimization}. Every
+	 * consumer of this refresh compiles it through an unoptimized {@link OperationList#get()} — at
+	 * build time ({@link #baseArgsMap(boolean)}, {@link #wetArgsMap()}) and once per buffer (the
+	 * runner tick, driven by {@code tick().get()}) — so those two gather assignments are optimized
+	 * individually here. Without that the closed-form table inlines once per gathered element and
+	 * the generated source overflows the native compiler.</p>
+	 *
 	 * @param args the argument map being initialised or refreshed
 	 * @param efx  the effects manager whose slots are present in {@code args}, or {@code null}
 	 * @return an operation assigning all time-varying slots from their producers
@@ -603,10 +614,10 @@ public class MixdownManagerPdslAdapter
 		// a single-channel render this resolves to that channel's own gene.
 		refresh.add(a(1, cp(lpCutoff), lpCutoffProducer(config.channel(0))));
 
-		refresh.add(a(config.channels * taps, cp(hpCoeffs), responseTable(true).rows(
-				perChannelProducer(config.channels, ch -> hpCutoffProducer(config.channel(ch))))));
-		refresh.add(a(taps, cp(lpCoeffs), responseTable(false).rows(
-				lpCutoffProducer(config.channel(0)))));
+		refresh.add(Process.optimized(a(config.channels * taps, cp(hpCoeffs), responseTable(true).rows(
+				perChannelProducer(config.channels, ch -> hpCutoffProducer(config.channel(ch)))))));
+		refresh.add(Process.optimized(a(taps, cp(lpCoeffs), responseTable(false).rows(
+				lpCutoffProducer(config.channel(0))))));
 
 		if (efx != null) {
 			PackedCollection efxAutomation = (PackedCollection) args.get("efx_automation");
