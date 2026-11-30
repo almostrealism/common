@@ -116,7 +116,7 @@ class CheckerTests(LogDirTestBase):
     """``check_entry`` and ``check_log`` report every malformed entry."""
 
     def test_a_well_formed_entry_passes(self):
-        self.assertEqual([], LOG.check_entry(self._write("2099-01-02-ok.md")))
+        self.assertEqual([], LOG.check_entry(self._write("2099-01-02-ok-a1b2c3.md")))
 
     def test_a_misnamed_file_is_reported(self):
         for name in ("entry.md", "2099-01-02_Upper.md", "99-01-02-short.md"):
@@ -124,46 +124,68 @@ class CheckerTests(LogDirTestBase):
                 problems = LOG.check_entry(self._write(name))
                 self.assertTrue(any("file name" in p for p in problems), problems)
 
+    def test_a_name_without_the_random_suffix_is_reported(self):
+        for name in ("2099-01-02-entry.md", "2099-01-02-entry-a1b2c.md",
+                     "2099-01-02-entry-a1b2c3d.md", "2099-01-02-entry-ghijkl.md",
+                     "2099-01-02-a1b2c3.md"):
+            with self.subTest(name=name):
+                problems = LOG.check_entry(self._write(name))
+                self.assertTrue(any("suffix" in p for p in problems), problems)
+
     def test_a_date_that_disagrees_with_the_file_name_is_reported(self):
-        problems = LOG.check_entry(self._write("2099-01-05-mismatch.md"))
+        problems = LOG.check_entry(self._write("2099-01-05-mismatch-a1b2c3.md"))
         self.assertTrue(any("does not match" in p for p in problems), problems)
 
     def test_an_invalid_date_is_reported(self):
         problems = LOG.check_entry(self._write(
-            "2099-13-40-bad.md", dict(FIELDS, Date="2099-13-40")))
+            "2099-13-40-bad-a1b2c3.md", dict(FIELDS, Date="2099-13-40")))
         self.assertTrue(any("is not YYYY-MM-DD" in p for p in problems), problems)
 
     def test_a_missing_field_is_reported(self):
-        path = self.log_dir / "2099-01-02-missing.md"
+        path = self.log_dir / "2099-01-02-missing-a1b2c3.md"
         path.write_text("- **Date:** 2099-01-02\n- **Source:** s\n", encoding="utf-8")
         problems = LOG.check_entry(path)
         for field in ("What it asked", "Action taken", "Gap"):
             self.assertIn(f"missing or empty field '{field}'", problems)
 
     def test_an_unknown_field_is_reported(self):
-        problems = LOG.check_entry(self._write("2099-01-02-extra.md", extra="- **Notes:** x\n"))
+        problems = LOG.check_entry(self._write("2099-01-02-extra-a1b2c3.md", extra="- **Notes:** x\n"))
         self.assertIn("unknown field 'Notes'", problems)
 
     def test_a_gap_outside_the_vocabulary_is_reported(self):
-        problems = LOG.check_entry(self._write("2099-01-02-gap.md", dict(FIELDS, Gap="unclear")))
+        problems = LOG.check_entry(self._write("2099-01-02-gap-a1b2c3.md", dict(FIELDS, Gap="unclear")))
         self.assertTrue(any(p.startswith("Gap does not start") for p in problems), problems)
 
     def test_each_gap_prefix_is_accepted(self):
         for gap in ("none: x", "partial: x / y", "not covered: x", "n/a: x"):
             with self.subTest(gap=gap):
                 self.assertEqual([], LOG.check_entry(
-                    self._write("2099-01-02-gap.md", dict(FIELDS, Gap=gap))))
+                    self._write("2099-01-02-gap-a1b2c3.md", dict(FIELDS, Gap=gap))))
+
+    def test_a_bare_gap_word_is_accepted(self):
+        for gap in LOG.GAP_WORDS:
+            with self.subTest(gap=gap):
+                self.assertEqual([], LOG.check_entry(
+                    self._write("2099-01-02-gap-a1b2c3.md", dict(FIELDS, Gap=gap))))
+
+    def test_a_gap_that_only_begins_with_a_vocabulary_word_is_reported(self):
+        for gap in ("nonexistent", "none - x", "n/archive", "partially: x", "not covered yet"):
+            with self.subTest(gap=gap):
+                problems = LOG.check_entry(
+                    self._write("2099-01-02-gap-a1b2c3.md", dict(FIELDS, Gap=gap)))
+                self.assertTrue(any(p.startswith("Gap does not start") for p in problems),
+                                problems)
 
     def test_a_link_or_session_id_is_reported(self):
         for text in ("see " + SAMPLE_LINK,"id session_01AbC"):
             with self.subTest(text=text):
                 problems = LOG.check_entry(self._write(
-                    "2099-01-02-link.md", dict(FIELDS, **{"Action taken": text})))
+                    "2099-01-02-link-a1b2c3.md", dict(FIELDS, **{"Action taken": text})))
                 self.assertTrue(any(p.startswith("carries") for p in problems), problems)
 
     def test_naming_the_service_without_a_link_is_allowed(self):
         fields = dict(FIELDS, **{"What it asked": "Create documents on claude.ai rather than locally"})
-        self.assertEqual([], LOG.check_entry(self._write("2099-01-02-host.md", fields)))
+        self.assertEqual([], LOG.check_entry(self._write("2099-01-02-host-a1b2c3.md", fields)))
 
     def test_the_readme_is_not_an_entry(self):
         self.assertEqual([], LOG.entry_files(self.log_dir))
@@ -176,28 +198,28 @@ class CheckerTests(LogDirTestBase):
         self.assertIn("directory of entry files", problems[0][1])
 
     def test_the_command_line_check_fails_on_a_bad_entry(self):
-        self._write("2099-01-02-ok.md")
+        self._write("2099-01-02-ok-a1b2c3.md")
         args = [sys.executable, str(SCRIPT), "--dir", str(self.log_dir), "check"]
         self.assertEqual(0, subprocess.run(args, capture_output=True, timeout=60).returncode)
-        self._write("2099-01-02-gap.md", dict(FIELDS, Gap="unclear"))
+        self._write("2099-01-02-gap-a1b2c3.md", dict(FIELDS, Gap="unclear"))
         result = subprocess.run(args, capture_output=True, text=True, timeout=60)
         self.assertEqual(1, result.returncode)
-        self.assertIn("2099-01-02-gap.md", result.stderr)
+        self.assertIn("2099-01-02-gap-a1b2c3.md", result.stderr)
 
 
 class IndexTests(LogDirTestBase):
     """The summary is generated from the directory, oldest first."""
 
     def test_the_index_lists_every_entry_in_date_order(self):
-        self._write("2099-01-03-later.md", dict(FIELDS, Date="2099-01-03"))
-        self._write("2099-01-02-earlier.md")
+        self._write("2099-01-03-later-a1b2c3.md", dict(FIELDS, Date="2099-01-03"))
+        self._write("2099-01-02-earlier-a1b2c3.md")
         rows = [r for r in LOG.index(self.log_dir).splitlines() if r.startswith("| 2099")]
         self.assertEqual(2, len(rows))
-        self.assertIn("[2099-01-02-earlier](2099-01-02-earlier.md)", rows[0])
-        self.assertIn("[2099-01-03-later](2099-01-03-later.md)", rows[1])
+        self.assertIn("[2099-01-02-earlier-a1b2c3](2099-01-02-earlier-a1b2c3.md)", rows[0])
+        self.assertIn("[2099-01-03-later-a1b2c3](2099-01-03-later-a1b2c3.md)", rows[1])
 
     def test_a_pipe_in_a_value_is_escaped(self):
-        self._write("2099-01-02-pipe.md", dict(FIELDS, Source="a | b"))
+        self._write("2099-01-02-pipe-a1b2c3.md", dict(FIELDS, Source="a | b"))
         self.assertIn("a \\| b", LOG.index(self.log_dir))
 
 

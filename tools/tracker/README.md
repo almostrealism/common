@@ -174,8 +174,9 @@ ar-manager decides, from the caller's token, what each tracker call may do:
 - **A follow-up goes into the next release.** When a task with a
   `follow-up:<workstream>/<job>` source names a project but no release, the
   store (`_follow_up_release_locked` in `store.py`) takes the current release
-  to be that of the task the workstream is working on in the project, and
-  files the follow-up into the first release of the same project named by
+  to be that of the task the workstream has claimed and still holds open and
+  ready in the project (a closed task or a backlog task linked to it does not
+  count), and files the follow-up into the first release of the same project named by
   `next_release_names`: the next patch (`x.y.z` → `x.y.(z+1)`), then the next
   minor (`x.(y+1)` or `x.(y+1).0`), then the next major (`(x+1).0`), keeping the
   name's prefix — `Common 0.78` is followed by `Common 0.79`. When none of

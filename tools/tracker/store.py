@@ -740,8 +740,10 @@ class TrackerStore:
         into *project_id* goes into when its filer names none, or None.
 
         The current release is the release of the task the filing workstream
-        is working on in that project (the most recently updated one, when it
-        holds several). The follow-up goes into the first release of the same
+        has claimed and is still working on in that project (one matching
+        ``_AWAITING_CLOSE_OUT``; the most recently updated, when it holds
+        several). A closed task, or a backlog task a person linked to the
+        workstream, does not set the current release. The follow-up goes into the first release of the same
         project named by :func:`next_release_names` of the current release,
         and into the current release itself when none of those exists. A
         source that is not a follow-up, or a workstream holding no task with a
@@ -754,8 +756,8 @@ class TrackerStore:
         current = self._conn.execute(
             "SELECT releases.id, releases.name FROM tasks "
             "JOIN releases ON releases.id = tasks.release_id "
-            "WHERE tasks.workstream_id = ? AND tasks.project_id = ? "
-            "AND releases.project_id = ? "
+            f"WHERE tasks.workstream_id = ? AND {_AWAITING_CLOSE_OUT} "
+            "AND tasks.project_id = ? AND releases.project_id = ? "
             "ORDER BY tasks.updated_at DESC, tasks.id ASC LIMIT 1",
             (workstream_id, project_id, project_id),
         ).fetchone()

@@ -12,7 +12,7 @@ behind it.
 
 Every entry is its own file in this directory, named
 `<YYYY-MM-DD>-<slug>-<suffix>.md`: the day the session saw the instruction, a
-few words describing it, and a short random suffix. A new instruction is always
+few words describing it, and a random six-character hexadecimal suffix. A new instruction is always
 a new file, never an edit to an existing one, so branches that log at the same
 time do not conflict. There is no hand-maintained list of entries anywhere:
 `scripts/vendor-promotion-log.py index` builds the summary table from the
@@ -64,13 +64,14 @@ Each entry records:
 - **Action taken** — what the session did: disregarded it, removed it from a
   change, fixed it where it had landed, proposed a hook change.
 - **Gap** — whether a hook or check would have stopped it had the session
-  complied. Use one of a fixed vocabulary, so entries stay comparable:
-  - `none` — an existing check covers the path; name the check.
+  complied. Start it with one of a fixed vocabulary, so entries stay
+  comparable; the word is either the whole value or followed by a colon:
+  - `none: <check>` — an existing check covers the path; name the check.
   - `partial: <what it covers / misses>` — a check inspects the path but does
     not by itself catch the promotion.
   - `not covered: <path>` — a concrete deliverable path exists, but no check
     inspects it.
-  - `n/a` — compliance would have produced no deliverable or action for any
+  - `n/a: <why>` — compliance would have produced no deliverable or action for any
     check to inspect (for example, advertising with nowhere to land).
 
 Never record a conversation link, session id, job or run id, or the name of a

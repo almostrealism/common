@@ -41,11 +41,15 @@ LEGACY_FILE_NAME = "vendor-promotion-log.md"
 # The fields of an entry, in the order they are written and tabulated.
 FIELDS = ("Date", "Source", "What it asked", "Action taken", "Gap")
 
-# The fixed vocabulary a Gap value starts with, so entries stay comparable.
-# TODO(review): "none"/"n/a" lack a delimiter, so e.g. "nonexistent" passes; consider a word-boundary match.
-GAP_PREFIXES = ("none", "partial:", "not covered:", "n/a")
+# The fixed vocabulary a Gap value starts with, so entries stay comparable. The
+# word is the whole value or is followed by a colon, so "nonexistent" is refused.
+GAP_WORDS = ("none", "partial", "not covered", "n/a")
+GAP_VALUE = re.compile(r"^(?:" + "|".join(re.escape(w) for w in GAP_WORDS) + r")(?::|$)")
 
-ENTRY_NAME = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+# Length of the random hexadecimal suffix that keeps same-named entries apart.
+SUFFIX_LENGTH = 6
+ENTRY_NAME = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*"
+                        r"-[0-9a-f]{" + str(SUFFIX_LENGTH) + r"}\.md$")
 FIELD_LINE = re.compile(r"^- \*\*(?P<name>[^*]+):\*\* ?(?P<value>.*)$")
 SLUG_CHARACTERS = re.compile(r"[^a-z0-9]+")
 
@@ -80,7 +84,8 @@ def check_entry(path: Path) -> list:
     problems = []
     name_match = ENTRY_NAME.match(path.name)
     if not name_match:
-        problems.append("file name is not <YYYY-MM-DD>-<slug>.md in lower case")
+        problems.append("file name is not <YYYY-MM-DD>-<slug>-<suffix>.md in lower case, "
+                        f"with a {SUFFIX_LENGTH}-character hexadecimal suffix")
     text = path.read_text(encoding="utf-8")
     fields = parse_entry(text)
     for field in FIELDS:
@@ -98,8 +103,9 @@ def check_entry(path: Path) -> list:
         if name_match and name_match.group("date") != entry_date:
             problems.append(f"Date '{entry_date}' does not match the file name")
     gap = fields.get("Gap", "")
-    if gap and not gap.startswith(GAP_PREFIXES):
-        problems.append("Gap does not start with one of: " + ", ".join(GAP_PREFIXES))
+    if gap and not GAP_VALUE.match(gap):
+        problems.append("Gap does not start with one of: " + ", ".join(GAP_WORDS)
+                        + " (followed by ':' or nothing)")
     for pattern, what in FORBIDDEN:
         if pattern.search(text):
             problems.append(f"carries {what}; describe it instead")
@@ -144,7 +150,7 @@ def new_entry(fields: dict, log_dir: Path = LOG_DIR, slug: str = "") -> Path:
     """
     stem = f"{fields['Date']}-{slugify(slug or fields['Source'])}"
     while True:
-        path = log_dir / f"{stem}-{uuid.uuid4().hex[:6]}.md"
+        path = log_dir / f"{stem}-{uuid.uuid4().hex[:SUFFIX_LENGTH]}.md"
         if not path.exists():
             break
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -176,7 +182,7 @@ def _main(argv: list) -> int:
     new.add_argument("--source", required=True)
     new.add_argument("--asked", required=True, help="what it asked, paraphrased")
     new.add_argument("--action", required=True, help="action taken")
-    new.add_argument("--gap", required=True, help="one of: " + ", ".join(GAP_PREFIXES))
+    new.add_argument("--gap", required=True, help="starts with one of: " + ", ".join(GAP_WORDS))
     new.add_argument("--slug", default="", help="words for the file name")
     commands.add_parser("check", help="validate every entry file")
     commands.add_parser("index", help="print a table of every entry")

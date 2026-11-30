@@ -18,6 +18,9 @@ from starlette.testclient import TestClient
 from store import TrackerStore, FOLLOW_UP_SOURCE_PREFIX, next_release_names
 from api import create_http_app
 
+# A timestamp after any the store assigns, so a task created with it is the most recently updated.
+LATER = "2999-01-01T00:00:00+00:00"
+
 
 class NextReleaseNamesTests(unittest.TestCase):
     """The standard version increments of a release name, smallest first."""
@@ -61,10 +64,14 @@ class FollowUpReleaseTests(unittest.TestCase):
     def _release(self, name, project=None):
         return self.store.create_release(name, (project or self.project)["id"])
 
-    def _working_on(self, release, workstream="ws-1"):
-        """Link a task in *release* to *workstream*, as a claim does."""
-        self.store.create_task(title="originating work", project_id=self.project["id"],
-                               release_id=release["id"], workstream_id=workstream)
+    def _working_on(self, release, workstream="ws-1", **kwargs):
+        """Link a task in *release* to *workstream*, as a claim does: an open,
+        ready task. *kwargs* override those fields to build a task that is not
+        an active claim."""
+        fields = {"status": "open", "stage": "ready", **kwargs}
+        return self.store.create_task(title="originating work", project_id=self.project["id"],
+                                      release_id=release["id"], workstream_id=workstream,
+                                      **fields)
 
     def _file(self, release_id=None, workstream="ws-1"):
         result = self.store.file_follow_up_task(
@@ -120,6 +127,31 @@ class FollowUpReleaseTests(unittest.TestCase):
         self._working_on(current)
         self.assertEqual(chosen["id"], self._file(release_id=chosen["id"]))
         self.assertEqual(current["id"], self._file(release_id=current["id"]))
+
+    def test_a_later_backlog_task_linked_to_the_workstream_does_not_set_the_release(self):
+        current = self._release("Common 0.78")
+        following = self._release("Common 0.79")
+        other = self._release("Common 2.0")
+        self._release("Common 2.1")
+        self._working_on(current)
+        self._working_on(other, stage="backlog", created_at=LATER)
+        self.assertEqual(following["id"], self._file())
+
+    def test_a_later_closed_task_of_the_workstream_does_not_set_the_release(self):
+        current = self._release("Common 0.78")
+        following = self._release("Common 0.79")
+        old = self._release("Common 0.70")
+        self._release("Common 0.71")
+        self._working_on(current)
+        self._working_on(old, status="closed", created_at=LATER)
+        self.assertEqual(following["id"], self._file())
+
+    def test_a_workstream_with_only_inactive_tasks_files_without_a_release(self):
+        current = self._release("Common 0.78")
+        self._release("Common 0.79")
+        self._working_on(current, stage="backlog")
+        self._working_on(current, status="closed")
+        self.assertIsNone(self._file())
 
     def test_a_workstream_working_on_no_release_files_without_one(self):
         self._release("Common 0.78")
