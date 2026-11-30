@@ -50,7 +50,7 @@ def _parse_tracker_capabilities(value: str) -> tuple:
 @mcp.tool()
 def workstream_register(
     default_branch: str,
-    justification: str = "",
+    justification: str,
     base_branch: str = "master",
     repo_url: str = "",
     planning_document: str = "",
@@ -104,13 +104,19 @@ def workstream_register(
 
     Args:
         default_branch: The git branch agents will commit to (required).
-        justification: Required. A short explanation of why this is a
-            long-lived collection of work deserving its own workstream:
-            what project it belongs to, why no existing workstream on the
-            repository is its home, and the expected span of the work.
-            Registration is refused when it is empty or too short to carry
-            those three things — this is the mechanical half of the rule that
-            a workstream is not a one-off change.
+        justification: Required — it has no default, so the generated MCP
+            schema marks it required and a client cannot omit it. A short
+            explanation of why this is a long-lived collection of work
+            deserving its own workstream: what project it belongs to, why no
+            existing workstream on the repository is its home, and the
+            expected span of the work. The mechanical check is a minimum
+            length only (see ``MIN_JUSTIFICATION_LENGTH``): it turns away a
+            blank or one-word "fix" but does not parse the text or verify
+            those three things are present, so a caller who pads it can still
+            pass. The length floor is the mechanical half of the rule that a
+            workstream is not a one-off change; the three things above are
+            what a genuine justification contains, enforced by the reviewer,
+            not the gate.
         base_branch: The base branch for new branch creation (default: "master").
         repo_url: Git repository URL for automatic checkout.
         planning_document: Path to a planning document for broader context.

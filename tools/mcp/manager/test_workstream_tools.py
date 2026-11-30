@@ -530,11 +530,15 @@ class TestWorkstreamRegister(unittest.TestCase):
         self.assertNotIn("runners", payload)
 
     @patch.object(server, "_controller_post")
-    def test_register_refuses_missing_justification(self, mock_post):
+    def test_register_refuses_empty_justification(self, mock_post):
         """A workstream is a long-lived collection of work; registering one
-        without a justification is refused before any controller round-trip."""
+        with an empty justification is refused before any controller
+        round-trip. ``justification`` is a required MCP parameter (no
+        default), so a client cannot omit it from the schema; this covers an
+        explicit empty value reaching the in-body length gate."""
         _grant_all_scopes()
-        result = server.workstream_register(default_branch="feature/new")
+        result = server.workstream_register(
+            default_branch="feature/new", justification="")
         self.assertFalse(result["ok"])
         self.assertIn("justification", result["error"])
         self.assertIn("collection of work", result["error"])
