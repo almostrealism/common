@@ -743,12 +743,12 @@ class TrackerStore:
         has claimed and is still working on in that project (one matching
         ``_AWAITING_CLOSE_OUT``; the most recently updated, when it holds
         several). A closed task, or a backlog task a person linked to the
-        workstream, does not set the current release. The follow-up goes into the first release of the same
-        project named by :func:`next_release_names` of the current release,
-        and into the current release itself when none of those exists. A
-        source that is not a follow-up, or a workstream holding no task with a
-        release in the project, chooses no release. The caller holds the store
-        lock.
+        workstream, does not set the current release. The follow-up goes into
+        the first release of the same project named by
+        :func:`next_release_names` of the current release, and into the
+        current release itself when none of those exists. A source that is not
+        a follow-up, or a workstream holding no task with a release in the
+        project, chooses no release. The caller holds the store lock.
         """
         workstream_id = _follow_up_workstream(source)
         if not workstream_id:

@@ -197,6 +197,31 @@ class CheckerTests(LogDirTestBase):
         self.assertEqual(1, len(problems))
         self.assertIn("directory of entry files", problems[0][1])
 
+    def test_a_missing_log_directory_is_reported(self):
+        missing = self.internals / "absent"
+        problems = LOG.check_log(missing)
+        self.assertEqual([(missing, "the log directory is missing or is not a directory")], problems)
+
+    def test_a_file_in_place_of_the_log_directory_is_reported(self):
+        not_a_dir = self.internals / "flat"
+        not_a_dir.write_text("x\n", encoding="utf-8")
+        problems = LOG.check_log(not_a_dir)
+        self.assertEqual(1, len(problems))
+        self.assertIn("not a directory", problems[0][1])
+
+    def test_a_log_directory_without_its_readme_is_reported(self):
+        self._write("2099-01-02-ok-a1b2c3.md")
+        (self.log_dir / "README.md").unlink()
+        problems = LOG.check_log(self.log_dir)
+        self.assertEqual([(self.log_dir / "README.md", "the log directory has no README.md")],
+                         problems)
+
+    def test_the_command_line_check_fails_on_a_missing_directory(self):
+        args = [sys.executable, str(SCRIPT), "--dir", str(self.internals / "absent"), "check"]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("missing", result.stderr)
+
     def test_the_command_line_check_fails_on_a_bad_entry(self):
         self._write("2099-01-02-ok-a1b2c3.md")
         args = [sys.executable, str(SCRIPT), "--dir", str(self.log_dir), "check"]

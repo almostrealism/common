@@ -114,13 +114,24 @@ def check_entry(path: Path) -> list:
 
 def check_log(log_dir: Path = LOG_DIR) -> list:
     """Return ``(path, problem)`` pairs for every problem in the log at
-    *log_dir*, including a recreated single-file log beside it."""
+    *log_dir*, including a recreated single-file log beside it.
+
+    A missing directory, or one without its ``README.md``, is a problem rather
+    than an empty log: an empty glob would otherwise let the whole log, and the
+    page every reference points at, be deleted while the check still passed.
+    """
     problems = []
     legacy = log_dir.parent / LEGACY_FILE_NAME
     if legacy.exists():
         problems.append((legacy, "the log is a directory of entry files now; move each "
                                  "row into its own file with 'vendor-promotion-log.py new' "
                                  "and delete this file"))
+    if not log_dir.is_dir():
+        problems.append((log_dir, "the log directory is missing or is not a directory"))
+        return problems
+    readme = log_dir / "README.md"
+    if not readme.is_file():
+        problems.append((readme, "the log directory has no README.md"))
     for path in entry_files(log_dir):
         problems.extend((path, problem) for problem in check_entry(path))
     return problems
