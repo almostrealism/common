@@ -73,6 +73,7 @@ public class AudioLibraryStopTest extends TestSuiteBase {
 					library.stop(1));
 		} finally {
 			release.countDown();
+			library.stop(1);
 		}
 	}
 }
