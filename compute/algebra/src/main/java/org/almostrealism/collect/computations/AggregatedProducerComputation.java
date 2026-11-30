@@ -31,13 +31,12 @@ import io.almostrealism.sequence.Index;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.scope.ExpressionCache;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Abstract base class for computations that aggregate elements of a {@link PackedCollection}
@@ -77,7 +76,6 @@ import java.util.Map;
  *   <li><strong>{@link #enableTransitiveDelta}:</strong> Enables efficient gradient computation for aggregations</li>
  *   <li><strong>{@link #enableChainRule}:</strong> Supports chain rule application in automatic differentiation</li>
  *   <li><strong>{@link #enableIndexSimplification}:</strong> Simplifies index expressions to reduce complexity</li>
- *   <li><strong>{@link #enableIndexCache}:</strong> Caches computed index values to avoid recomputation</li>
  *   <li><strong>{@link #enableLogging}:</strong> Enables verbose logging for debugging</li>
  * </ul>
  *
@@ -175,13 +173,6 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 	public static boolean enableIndexSimplification = true;
 
 	/**
-	 * Enables caching of computed index values to avoid redundant calculations.
-	 * When true, maintains a {@link Map} of previously computed index expressions.
-	 * Default: {@code false}.
-	 */
-	public static boolean enableIndexCache = false;
-
-	/**
 	 * Enables verbose logging for debugging aggregation operations.
 	 * When true, logs detailed information about aggregation progress, index calculations,
 	 * and optimization decisions.
@@ -202,7 +193,7 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 	/** The loop row index used to iterate over input elements during aggregation kernel generation. */
 	private DefaultIndex row;
 
-	/** The reference index used for index cache lookups and offset calculations. */
+	/** The reference index used for offset calculations when the loop is replaced. */
 	private DefaultIndex ref;
 
 	/** The unique integer offset used when loop replacement is active. */
@@ -210,9 +201,6 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 
 	/** The unique numeric index used when loop replacement is active. */
 	private Expression<? extends Number> uniqueIndex;
-
-	/** Cache mapping variable prefix strings to index expressions for repeated aggregation operations. */
-	private Map<String, Expression<?>> indexCache;
 
 	/**
 	 * Constructs an aggregated producer computation with specified aggregation parameters.
@@ -252,9 +240,6 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 		super(name, shape, count, arguments);
 		this.count = count;
 		this.replaceLoop = replaceLoop;
-
-		if (enableIndexCache)
-			indexCache = new HashMap<>();
 
 		if (enableLogging)
 			log("Created AggregatedProducerComputation (" + count + " items)");
@@ -388,51 +373,35 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 	}
 
 	/**
-	 * Looks up a previously computed index expression from the cache.
-	 * Returns null if the cache is disabled or the expression is too large to cache.
+	 * Returns the value of the output element at the given index. While a kernel is compiled,
+	 * the value is built by {@link #computeValueAt(Expression)} once for each index and returned
+	 * again when it is asked for again (see
+	 * {@link ExpressionCache#getValueAt(TraversableExpression, Expression, java.util.function.Supplier)}),
+	 * which matters for aggregations such as dot products and lengths that a graph reads many
+	 * times.
 	 *
-	 * @param index the index expression to look up
-	 * @return the cached expression, or null if not found or caching is disabled
+	 * @param index the index of the output element
+	 * @return the value of the output element
 	 */
-	protected Expression<?> checkCache(Expression<?> index) {
-		if (indexCache == null || index.countNodes() > 100) return null;
-
-		String key = index.getExpression(Expression.defaultLanguage());
-		if (indexCache.containsKey(key)) {
-			if (enableLogging)
-				log("Using cached value for index " + key);
-
-			return indexCache.get(key);
-		}
-
-		return null;
+	@Override
+	public Expression<Double> getValueAt(Expression index) {
+		// TODO(review): memo ignores uniqueIndex set in prepareScope; a read before prepareScope would stay stale
+		return ExpressionCache.valueAt(this, index, () -> computeValueAt(index));
 	}
 
 	/**
-	 * Stores a computed index expression result in the cache for future reuse.
-	 * Does nothing if the cache is disabled or the expression is too large to cache.
+	 * Builds the value of the output element at the given index: the {@link #count} elements of
+	 * its group combined, starting from the initial value, or the single element read through the
+	 * unique offset when the loop is replaced.
 	 *
-	 * @param index the index expression used as the cache key
-	 * @param result the computed expression value to store
-	 * @return the result expression, unchanged
+	 * @param index the index of the output element
+	 * @return the value of the output element
 	 */
-	protected Expression<Double> cache(Expression<?> index, Expression<Double> result) {
-		if (indexCache == null || index.countNodes() > 100) return result;
-
-		String key = index.getExpression(Expression.defaultLanguage());
-		indexCache.put(key, result);
-		return result;
-	}
-
-	@Override
-	public Expression<Double> getValueAt(Expression index) {
+	protected Expression<Double> computeValueAt(Expression<?> index) {
 		if (uniqueIndex == null) {
 			if (enableIndexSimplification) {
 				index = index.simplify();
 			}
-
-			Expression e = checkCache(index);
-			if (e != null) return e;
 
 			TraversableExpression[] args = getTraversableArguments(index);
 
@@ -454,7 +423,7 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 				}
 			}
 
-			return cache(index, value);
+			return value;
 		} else {
 			Expression uniqueIndex = index
 					.multiply(Math.toIntExact(ref.getLimit().getAsLong()))
