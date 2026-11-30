@@ -17,6 +17,7 @@
 package org.almostrealism.studio.arrange.test;
 
 import org.almostrealism.audio.line.OutputLine;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.heredity.ProjectedChromosome;
 import org.almostrealism.heredity.ProjectedGenome;
 import org.almostrealism.music.arrange.ChannelSection;
@@ -134,17 +135,32 @@ public class SceneSectionManagerTest extends TestSuiteBase {
 
 	/**
 	 * {@link SceneSectionManager#removeSection(int)} must drop the section at the given index so
-	 * the registered count falls and the remaining section is the one that was not removed.
+	 * the registered count falls and the remaining section is the one that was not removed. It
+	 * must also destroy the removed section (its channel list is released, so a lookup on it no
+	 * longer resolves) while leaving the remaining section usable, and drop the removed section's
+	 * entry from the aggregated setup operations.
 	 */
 	@Test(timeout = 120000)
 	public void removeSectionDropsRegisteredSection() {
 		SceneSectionManager manager = manager(2);
 		SceneSection first = manager.addSection(0, 4);
-		manager.addSection(4, 4);
+		SceneSection second = manager.addSection(4, 4);
 		Assert.assertEquals(2, manager.getSections().size());
+		OperationList setup = (OperationList) manager.setup();
+		Assert.assertEquals("one setup entry per registered section", 2, setup.size());
 
 		manager.removeSection(1);
 		Assert.assertEquals("removing a section lowers the count", 1, manager.getSections().size());
 		Assert.assertSame("the un-removed section remains", first, manager.getSections().get(0));
+		Assert.assertEquals("the removed section's setup entry is dropped", 1, setup.size());
+
+		try {
+			second.getChannelSection(new ChannelInfo(0));
+			Assert.fail("the removed section must be destroyed, releasing its channel list");
+		} catch (NullPointerException expected) {
+			// expected
+		}
+		Assert.assertNotNull("the remaining section is not destroyed",
+				first.getChannelSection(new ChannelInfo(0)));
 	}
 }
