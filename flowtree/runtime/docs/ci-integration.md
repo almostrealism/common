@@ -807,34 +807,20 @@ Quality gates are checks that run after the agent completes its work but before 
 
 ### ClaudeCodeJob validateChanges()
 
-The `ClaudeCodeJob.validateChanges()` method is called after `doWork()` completes but before git operations begin. When `protectTestFiles` is enabled, it runs the `detect-test-hiding.sh` script:
+The `ClaudeCodeJob.validateChanges()` method is called after `doWork()` completes but before git operations begin. When `protectTestFiles` is enabled (with sensitive-file protection on), it runs the `detect-test-hiding.sh` script through `TestHidingAudit`:
 
 ```java
 protected boolean validateChanges() throws Exception {
-    if (!isProtectTestFiles()) {
-        return true;
-    }
-
-    Path auditScript = resolveWorkingPath("tools/ci/agent-protection/detect-test-hiding.sh");
-    if (auditScript == null || !Files.exists(auditScript)) {
-        return true;  // Skip if script not found
-    }
-
-    // Run: bash detect-test-hiding.sh origin/<baseBranch>
-    ProcessBuilder pb = new ProcessBuilder("bash", auditScript.toString(),
-        "origin/" + baseBranch);
-    // ...
-    int code = p.waitFor();
-
-    if (code == 2) {
-        // Exit code 2 = violations found
-        warn("Test-hiding violations detected - aborting commit");
+    if (isProtectTestFiles() && isSensitiveFileProtectionEnabled()
+            && !new TestHidingAudit(getWorkingDirectory(), getDependentRepoPaths(), getBaseBranch()).passes(this)) {
         return false;
     }
-
+    // ...
     return true;
 }
 ```
+
+The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The working directory's own copy of the script is the one run. A consumer repository that builds on the framework has no copy, so the audit takes the one at the merge-base of the first dependent checkout that carries it (the framework clone a reusable QA round registers beside the consumer's checkout) — see `AgentProtectionTooling` — and runs it against the consumer's working directory. Only when no copy exists anywhere is the audit skipped.
 
 ### detect-test-hiding.sh
 

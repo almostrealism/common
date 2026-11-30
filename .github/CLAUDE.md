@@ -538,6 +538,13 @@ adds nothing over `test-integrity-check`'s Python step; the Python suites under
 `tools/` are not in them. In `master-agent-dispatch.yaml` the
 performance, consolidation, PDSL-migration and flaky-test-hunt rounds keep it
 on, because their premise is that existing tests stay the reference.
+A consumer repository that calls `qa-round.yaml` with `protect-test-files:
+"true"` gets the same lock and the same pre-commit `detect-test-hiding.sh`
+audit even though it carries no `tools/ci/agent-protection/`: the harness
+reads those scripts from the framework checkout the round clones beside the
+consumer's (the workstream's dependent repository), at that checkout's
+merge-base (`AgentProtectionTooling`; see
+`flowtree/runtime/docs/file-staging.md`, "Consumer repositories").
 
 **A required test job's `failure` result must never go unresolved on
 `auto-resolve`'s attempt.** The `Check for incomplete test execution` step

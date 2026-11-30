@@ -378,6 +378,21 @@ the merge-base so a branch cannot alter the extractor it is judged by. The
 same script is what `validate-agent-commit.sh` uses to tell a new test
 method from an edited one.
 
+**Consumer repositories:** The extractor is the framework's, and a
+repository that builds on the framework does not carry it. When the merge-base
+of the repository being staged lacks it, `TestMethodProtection` reads it from
+the first of the staging configuration's *tooling repositories* that carries
+it — `FileStagingConfig.forJob` fills them from the job's dependent checkouts
+(`GitManagedJob.getDependentRepoPaths()`), which is where a reusable QA round
+places the framework for a consumer — at that repository's own merge-base of
+`origin/<baseBranch>` and `HEAD` (`AgentProtectionTooling`, in
+`flowtree/base`). A dependent checkout sits on the job's own branch, so its
+working tree and branch head are never read. The framework's own repository
+always carries the extractor, so the fallback is never consulted there. A
+configuration built without `forJob` names its tooling repositories with
+`FileStagingConfig.Builder.toolingRepositories(...)`; with none, the check is
+exactly what it was before the fallback existed.
+
 **A per-job lock, not the repository rule.** Guardrail 2 is on only for a job
 submitted with `protectTestFiles` — one whose premise is that the existing
 tests are the reference, above all a job sent to make failing tests pass.
@@ -387,10 +402,10 @@ allows an existing test to be edited but not weakened (see the root
 
 **Fail-safe behavior:** Any failure along the way — the merge-base cannot be
 resolved, the merge-base file listing cannot be read, base or current content
-cannot be read, the shared awk script is missing from the merge-base, or the
-awk subprocess itself fails — makes the file fail closed: it is treated as
-protected in full, the same as the whole-file check. A warning names which
-step failed.
+cannot be read, the shared awk script is missing from the merge-base and from
+every tooling repository, or the awk subprocess itself fails — makes the file
+fail closed: it is treated as protected in full, the same as the whole-file
+check. A warning names which step failed.
 
 **Rationale:** This guardrail prevents automated agents from hiding test
 failures by modifying existing tests instead of fixing production code, while
@@ -843,8 +858,9 @@ not once per file.
 
 The fail-safe behavior is critical: if any step of the check throws (network
 issues, missing refs, an unreadable merge-base listing, an unreadable file, a
-missing or failing `test-method-lines.awk` subprocess), the file is treated
-as protected in full. A warning is logged explaining why the check failed.
+`test-method-lines.awk` missing from the merge-base and from every tooling
+repository, or a failing awk subprocess), the file is treated as protected in
+full. A warning is logged explaining why the check failed.
 This prevents a
 transient error from allowing modifications to protected test files.
 

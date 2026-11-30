@@ -27,6 +27,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.Assert.assertFalse;
@@ -34,9 +35,38 @@ import static org.junit.Assert.assertTrue;
 
 /**
  * Tests for {@link TestHidingAudit#passes}, focused on how each of the
- * audit script's exit codes is interpreted.
+ * audit script's exit codes is interpreted, and on where the script comes
+ * from when the working directory's repository — a consumer of the
+ * framework — does not carry it.
  */
 public class TestHidingAuditTest extends TestSuiteBase {
+
+    /** Repository-relative path of the consumer test the real audit judges. */
+    private static final String CONSUMER_TEST_PATH = "src/test/java/ExampleTest.java";
+
+    /** The consumer test as it exists on the consumer's base branch: two assertions. */
+    private static final String CONSUMER_TEST_BASE =
+            "public class ExampleTest {\n"
+            + "    @Test\n"
+            + "    public void valuesMatch() {\n"
+            + "        assertEquals(2, 1 + 1);\n"
+            + "        assertEquals(4, 2 + 2);\n"
+            + "    }\n"
+            + "}\n";
+
+    /** The consumer test with an assertion removed — a net assertion loss. */
+    private static final String CONSUMER_TEST_WEAKENED = CONSUMER_TEST_BASE.replace(
+            "        assertEquals(4, 2 + 2);\n", "");
+
+    /** The consumer test with a new test method added and nothing else changed. */
+    private static final String CONSUMER_TEST_EXTENDED = CONSUMER_TEST_BASE.replace(
+            "    }\n}\n",
+            "    }\n\n"
+            + "    @Test\n"
+            + "    public void productsMatch() {\n"
+            + "        assertEquals(6, 2 * 3);\n"
+            + "    }\n"
+            + "}\n");
 
     /** Temp directories created during tests; cleaned up by {@link #cleanup}. */
     private final List<Path> tempDirs = new ArrayList<>();
@@ -94,6 +124,114 @@ public class TestHidingAuditTest extends TestSuiteBase {
     }
 
     /**
+     * A consumer repository that does not carry the script is audited with the
+     * copy in the framework checkout beside it, run against the consumer's own
+     * working directory, and a violation that copy reports blocks the commit.
+     */
+    @Test(timeout = 30000)
+    public void consumerRepositoryIsAuditedWithFrameworkCheckoutScript() throws Exception {
+        Path workingDir = consumerWorkingDirectory();
+        try (CheckoutFixture framework = CheckoutFixture.framework(
+                TestHidingAudit.SCRIPT_NAME, fakeScript("touch audited-here\nexit 2"))) {
+            assertFalse(new TestHidingAudit(workingDir.toString(), framework.asRepositories(), "master")
+                    .passes(noopLogger()));
+            assertTrue(Files.exists(workingDir.resolve("audited-here")));
+        }
+    }
+
+    /** A clean audit by the framework checkout's copy passes. */
+    @Test(timeout = 30000)
+    public void consumerRepositoryPassesCleanFrameworkAudit() throws Exception {
+        Path workingDir = consumerWorkingDirectory();
+        try (CheckoutFixture framework = CheckoutFixture.framework(
+                TestHidingAudit.SCRIPT_NAME, fakeScript("exit 0"))) {
+            assertTrue(new TestHidingAudit(workingDir.toString(), framework.asRepositories(), "master")
+                    .passes(noopLogger()));
+        }
+    }
+
+    /**
+     * The framework checkout's copy is taken from its merge-base: committing or
+     * writing a weaker copy into the checkout, which sits on the job's own
+     * branch, does not change what the audit runs.
+     */
+    @Test(timeout = 30000)
+    public void frameworkScriptEditedOnTheJobBranchIsNotRun() throws Exception {
+        Path workingDir = consumerWorkingDirectory();
+        try (CheckoutFixture framework = CheckoutFixture.framework(
+                TestHidingAudit.SCRIPT_NAME, fakeScript("exit 2"))) {
+            framework.commitOnBranch(TestHidingAudit.SCRIPT_SUBPATH, fakeScript("exit 0"));
+            framework.writeWorkingTree(TestHidingAudit.SCRIPT_SUBPATH, fakeScript("exit 0"));
+            assertFalse(new TestHidingAudit(workingDir.toString(), framework.asRepositories(), "master")
+                    .passes(noopLogger()));
+        }
+    }
+
+    /**
+     * A repository that carries the script itself, as the framework's own
+     * does, is audited with its own copy whatever a checkout beside it carries.
+     */
+    @Test(timeout = 30000)
+    public void ownScriptTakesPrecedenceOverFrameworkCheckout() throws Exception {
+        Path workingDir = installFakeScript("exit 0");
+        try (CheckoutFixture framework = CheckoutFixture.framework(
+                TestHidingAudit.SCRIPT_NAME, fakeScript("exit 2"))) {
+            assertTrue(new TestHidingAudit(workingDir.toString(), framework.asRepositories(), "master")
+                    .passes(noopLogger()));
+        }
+    }
+
+    /** When no checkout beside the working directory carries the script, the audit is skipped as before. */
+    @Test(timeout = 30000)
+    public void skipsWhenNoCheckoutCarriesTheScript() throws Exception {
+        Path workingDir = consumerWorkingDirectory();
+        try (CheckoutFixture unrelated = CheckoutFixture.framework(
+                "other-script.sh", fakeScript("exit 2"))) {
+            assertTrue(new TestHidingAudit(workingDir.toString(), unrelated.asRepositories(), "master")
+                    .passes(noopLogger()));
+        }
+    }
+
+    /**
+     * The framework's real audit script, taken from the checkout beside a
+     * consumer repository, judges the consumer's own tests: removing an
+     * assertion from a test that exists on the consumer's base branch blocks
+     * the commit, while adding a new test method to it passes.
+     */
+    @Test(timeout = 60000)
+    public void realFrameworkAuditJudgesConsumerTests() throws Exception {
+        try (CheckoutFixture framework = CheckoutFixture.framework(TestHidingAudit.SCRIPT_NAME, realAuditScript());
+             CheckoutFixture consumer = CheckoutFixture.create(Map.of(CONSUMER_TEST_PATH, CONSUMER_TEST_BASE))) {
+            TestHidingAudit audit = new TestHidingAudit(consumer.root(), framework.asRepositories(), "master");
+            consumer.writeWorkingTree(CONSUMER_TEST_PATH, CONSUMER_TEST_WEAKENED);
+            assertFalse(audit.passes(noopLogger()));
+
+            consumer.writeWorkingTree(CONSUMER_TEST_PATH, CONSUMER_TEST_EXTENDED);
+            assertTrue(audit.passes(noopLogger()));
+        }
+    }
+
+    /**
+     * Reads the framework's real {@code detect-test-hiding.sh}, searching
+     * upward from the JVM working directory so the test does not depend on
+     * whether Maven runs from the module or the repository root.
+     *
+     * @return the script's content
+     * @throws IOException if the script is found but cannot be read
+     */
+    private static String realAuditScript() throws IOException {
+        Path dir = Path.of("").toAbsolutePath();
+        for (int i = 0; i < 6 && dir != null; i++) {
+            Path candidate = dir.resolve(TestHidingAudit.SCRIPT_SUBPATH);
+            if (Files.isRegularFile(candidate)) {
+                return Files.readString(candidate);
+            }
+            dir = dir.getParent();
+        }
+        throw new IllegalStateException("Could not locate " + TestHidingAudit.SCRIPT_SUBPATH);
+    }
+
+    /**
      * Creates a temp working directory with a fake
      * {@code detect-test-hiding.sh} at its expected repo-relative path,
      * whose body is exactly {@code body}.
@@ -106,8 +244,32 @@ public class TestHidingAuditTest extends TestSuiteBase {
         Path workingDir = Files.createTempDirectory("test-hiding-audit-test");
         tempDirs.add(workingDir);
         Path scriptDir = Files.createDirectories(workingDir.resolve("tools/ci/agent-protection"));
-        Files.writeString(scriptDir.resolve("detect-test-hiding.sh"), "#!/usr/bin/env bash\n" + body + "\n");
+        Files.writeString(scriptDir.resolve("detect-test-hiding.sh"), fakeScript(body));
         return workingDir;
+    }
+
+    /**
+     * Creates a temp working directory standing in for a consumer repository,
+     * which carries no copy of the audit script.
+     *
+     * @return the temp working directory
+     * @throws IOException if the directory cannot be created
+     */
+    private Path consumerWorkingDirectory() throws IOException {
+        Path workingDir = Files.createTempDirectory("test-hiding-audit-consumer");
+        tempDirs.add(workingDir);
+        return workingDir;
+    }
+
+    /**
+     * Returns the source of a fake audit script whose body is exactly
+     * {@code body}.
+     *
+     * @param body the shell command(s) the fake script should run
+     * @return the script source
+     */
+    private static String fakeScript(String body) {
+        return "#!/usr/bin/env bash\n" + body + "\n";
     }
 
     /**
