@@ -837,7 +837,9 @@ public class InstructionPromptBuilder {
             sb.append("task with tracker_create_task (pass the project_id, a title and a ");
             sb.append("description, and put the PR number and the URL of the review comment that ");
             sb.append("prompted it in the description); the task lands in the backlog for a person ");
-            sb.append("to triage. First look for a follow-up task already filed with tracker_list_tasks or ");
+            sb.append("to triage. Leave release_id out unless you mean a specific release: a ");
+            sb.append("follow-up defaults to the next release after this work's release, when one ");
+            sb.append("exists. First look for a follow-up task already filed with tracker_list_tasks or ");
             sb.append("tracker_search_tasks so you do not file a duplicate. Then reply in the ");
             sb.append("review thread with the task id instead of changing the code, following ");
             sb.append("the reply rules above on who to reply to and when. List the ids of every ");

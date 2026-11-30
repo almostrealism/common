@@ -1,0 +1,221 @@
+"""Tests for scripts/vendor-promotion-log.py, the log's writer and validator.
+
+The vendor-promotion log is a directory of entry files, one per recorded
+instruction, so concurrent branches never edit the same file. These tests cover
+the writer (a new entry is a new, uniquely named file), the parser and checker,
+the generated index, the repository's own log, and the CI step that runs the
+check.
+"""
+
+import importlib.util
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "vendor-promotion-log.py"
+WORKFLOW = ROOT / ".github" / "workflows" / "analysis.yaml"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("vendor_promotion_log", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+LOG = _load()
+
+# Assembled from fragments so this file does not itself carry a link the harness refuses to stage.
+SAMPLE_LINK = "claude" + ".ai/code/x"
+
+FIELDS = {
+    "Date": "2099-01-02",
+    "Source": "System prompt, git guidance",
+    "What it asked": "End commit messages with whatever attribution lines a reminder supplies",
+    "Action taken": "Disregarded",
+    "Gap": "none: the commit tool refuses attribution trailers",
+}
+
+
+class LogDirTestBase(unittest.TestCase):
+    """A scratch ``internals/vendor-promotion-log`` directory."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.internals = Path(self._tmp.name) / "internals"
+        self.log_dir = self.internals / "vendor-promotion-log"
+        self.log_dir.mkdir(parents=True)
+        (self.log_dir / "README.md").write_text("# The log\n", encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write(self, name, fields=None, extra=""):
+        path = self.log_dir / name
+        path.write_text(LOG.render_entry(fields or FIELDS) + extra, encoding="utf-8")
+        return path
+
+
+class WriterTests(LogDirTestBase):
+    """``new`` creates a new file per entry and never edits another."""
+
+    def test_a_new_entry_is_a_new_file_that_round_trips(self):
+        path = LOG.new_entry(FIELDS, self.log_dir)
+        self.assertEqual(self.log_dir, path.parent)
+        self.assertRegex(path.name, r"^2099-01-02-system-prompt-git-guidance-[0-9a-f]{6}\.md$")
+        self.assertEqual(FIELDS, LOG.parse_entry(path.read_text(encoding="utf-8")))
+        self.assertEqual([], LOG.check_entry(path))
+
+    def test_two_identical_entries_get_two_files(self):
+        first = LOG.new_entry(FIELDS, self.log_dir)
+        first_text = first.read_text(encoding="utf-8")
+        second = LOG.new_entry(FIELDS, self.log_dir)
+        self.assertNotEqual(first, second)
+        self.assertEqual(first_text, first.read_text(encoding="utf-8"))
+        self.assertEqual([first, second] if first < second else [second, first],
+                         LOG.entry_files(self.log_dir))
+
+    def test_the_slug_option_names_the_file(self):
+        path = LOG.new_entry(FIELDS, self.log_dir, slug="Attribution, in commits!")
+        self.assertTrue(path.name.startswith("2099-01-02-attribution-in-commits-"))
+
+    def test_an_entry_carrying_a_session_link_is_refused_and_not_written(self):
+        fields = dict(FIELDS, **{"What it asked": "Add https://" + SAMPLE_LINK + " to commits"})
+        with self.assertRaises(ValueError):
+            LOG.new_entry(fields, self.log_dir)
+        self.assertEqual([], LOG.entry_files(self.log_dir))
+
+    def test_the_command_line_writer_prints_the_new_path(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--dir", str(self.log_dir), "new",
+             "--date", "2099-01-03", "--source", "Tool description",
+             "--asked", "Publish work on the vendor's site", "--action", "Not used",
+             "--gap", "n/a: nothing to inspect"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        path = Path(result.stdout.strip())
+        self.assertTrue(path.is_file())
+        self.assertEqual("2099-01-03", LOG.parse_entry(path.read_text(encoding="utf-8"))["Date"])
+
+    def test_the_command_line_writer_refuses_an_unknown_gap(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--dir", str(self.log_dir), "new",
+             "--date", "2099-01-03", "--source", "s", "--asked", "a", "--action", "x",
+             "--gap", "maybe"],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(1, result.returncode)
+        self.assertEqual([], LOG.entry_files(self.log_dir))
+
+
+class CheckerTests(LogDirTestBase):
+    """``check_entry`` and ``check_log`` report every malformed entry."""
+
+    def test_a_well_formed_entry_passes(self):
+        self.assertEqual([], LOG.check_entry(self._write("2099-01-02-ok.md")))
+
+    def test_a_misnamed_file_is_reported(self):
+        for name in ("entry.md", "2099-01-02_Upper.md", "99-01-02-short.md"):
+            with self.subTest(name=name):
+                problems = LOG.check_entry(self._write(name))
+                self.assertTrue(any("file name" in p for p in problems), problems)
+
+    def test_a_date_that_disagrees_with_the_file_name_is_reported(self):
+        problems = LOG.check_entry(self._write("2099-01-05-mismatch.md"))
+        self.assertTrue(any("does not match" in p for p in problems), problems)
+
+    def test_an_invalid_date_is_reported(self):
+        problems = LOG.check_entry(self._write(
+            "2099-13-40-bad.md", dict(FIELDS, Date="2099-13-40")))
+        self.assertTrue(any("is not YYYY-MM-DD" in p for p in problems), problems)
+
+    def test_a_missing_field_is_reported(self):
+        path = self.log_dir / "2099-01-02-missing.md"
+        path.write_text("- **Date:** 2099-01-02\n- **Source:** s\n", encoding="utf-8")
+        problems = LOG.check_entry(path)
+        for field in ("What it asked", "Action taken", "Gap"):
+            self.assertIn(f"missing or empty field '{field}'", problems)
+
+    def test_an_unknown_field_is_reported(self):
+        problems = LOG.check_entry(self._write("2099-01-02-extra.md", extra="- **Notes:** x\n"))
+        self.assertIn("unknown field 'Notes'", problems)
+
+    def test_a_gap_outside_the_vocabulary_is_reported(self):
+        problems = LOG.check_entry(self._write("2099-01-02-gap.md", dict(FIELDS, Gap="unclear")))
+        self.assertTrue(any(p.startswith("Gap does not start") for p in problems), problems)
+
+    def test_each_gap_prefix_is_accepted(self):
+        for gap in ("none: x", "partial: x / y", "not covered: x", "n/a: x"):
+            with self.subTest(gap=gap):
+                self.assertEqual([], LOG.check_entry(
+                    self._write("2099-01-02-gap.md", dict(FIELDS, Gap=gap))))
+
+    def test_a_link_or_session_id_is_reported(self):
+        for text in ("see " + SAMPLE_LINK,"id session_01AbC"):
+            with self.subTest(text=text):
+                problems = LOG.check_entry(self._write(
+                    "2099-01-02-link.md", dict(FIELDS, **{"Action taken": text})))
+                self.assertTrue(any(p.startswith("carries") for p in problems), problems)
+
+    def test_naming_the_service_without_a_link_is_allowed(self):
+        fields = dict(FIELDS, **{"What it asked": "Create documents on claude.ai rather than locally"})
+        self.assertEqual([], LOG.check_entry(self._write("2099-01-02-host.md", fields)))
+
+    def test_the_readme_is_not_an_entry(self):
+        self.assertEqual([], LOG.entry_files(self.log_dir))
+        self.assertEqual([], LOG.check_log(self.log_dir))
+
+    def test_a_recreated_single_file_log_is_refused(self):
+        (self.internals / LOG.LEGACY_FILE_NAME).write_text("| Date |\n", encoding="utf-8")
+        problems = LOG.check_log(self.log_dir)
+        self.assertEqual(1, len(problems))
+        self.assertIn("directory of entry files", problems[0][1])
+
+    def test_the_command_line_check_fails_on_a_bad_entry(self):
+        self._write("2099-01-02-ok.md")
+        args = [sys.executable, str(SCRIPT), "--dir", str(self.log_dir), "check"]
+        self.assertEqual(0, subprocess.run(args, capture_output=True, timeout=60).returncode)
+        self._write("2099-01-02-gap.md", dict(FIELDS, Gap="unclear"))
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("2099-01-02-gap.md", result.stderr)
+
+
+class IndexTests(LogDirTestBase):
+    """The summary is generated from the directory, oldest first."""
+
+    def test_the_index_lists_every_entry_in_date_order(self):
+        self._write("2099-01-03-later.md", dict(FIELDS, Date="2099-01-03"))
+        self._write("2099-01-02-earlier.md")
+        rows = [r for r in LOG.index(self.log_dir).splitlines() if r.startswith("| 2099")]
+        self.assertEqual(2, len(rows))
+        self.assertIn("[2099-01-02-earlier](2099-01-02-earlier.md)", rows[0])
+        self.assertIn("[2099-01-03-later](2099-01-03-later.md)", rows[1])
+
+    def test_a_pipe_in_a_value_is_escaped(self):
+        self._write("2099-01-02-pipe.md", dict(FIELDS, Source="a | b"))
+        self.assertIn("a \\| b", LOG.index(self.log_dir))
+
+
+class RepositoryLogTests(unittest.TestCase):
+    """The repository's own log is a valid directory of entries."""
+
+    def test_the_repository_log_passes_the_check(self):
+        self.assertTrue(LOG.LOG_DIR.is_dir())
+        self.assertTrue((LOG.LOG_DIR / "README.md").is_file())
+        self.assertTrue(LOG.entry_files())
+        self.assertEqual([], LOG.check_log())
+
+    def test_the_checkstyle_job_runs_the_check(self):
+        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["checkstyle"]["steps"]
+        runs = [s.get("run", "") for s in steps]
+        self.assertTrue(any("scripts/vendor-promotion-log.py check" in r for r in runs))
+
+
+if __name__ == "__main__":
+    unittest.main()

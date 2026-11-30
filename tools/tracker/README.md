@@ -171,6 +171,16 @@ ar-manager decides, from the caller's token, what each tracker call may do:
   `follow-up:<workstream>/<job>` taken from the job's token, and at most
   `MAX_FOLLOW_UP_TASKS_PER_JOB` (in `store.py`) per job, so a looping agent
   cannot flood the tracker.
+- **A follow-up goes into the next release.** When a task with a
+  `follow-up:<workstream>/<job>` source names a project but no release, the
+  store (`_follow_up_release_locked` in `store.py`) takes the current release
+  to be that of the task the workstream is working on in the project, and
+  files the follow-up into the first release of the same project named by
+  `next_release_names`: the next patch (`x.y.z` → `x.y.(z+1)`), then the next
+  minor (`x.(y+1)` or `x.(y+1).0`), then the next major (`(x+1).0`), keeping the
+  name's prefix — `Common 0.78` is followed by `Common 0.79`. When none of
+  those exists it uses the current release; a workstream working on no
+  release files without one. A release the filer names is used as given.
 - **A `planner`** — an agent job whose workstream holds the role in its
   `trackerCapabilities` setting (`workstream_register` /
   `workstream_update_config`, `tracker_capabilities="planner"`) — may set

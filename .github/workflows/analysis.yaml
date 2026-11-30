@@ -2089,6 +2089,19 @@ jobs:
           git ls-files -z | python3 scripts/check-temporary-identifiers.py --diff "${RUNNER_TEMP}/change.diff" 2>&1 | tee "${RUNNER_TEMP}/identifier-output.txt"
           exit ${PIPESTATUS[1]}
 
+      # The vendor-promotion log is a directory with one file per entry, so
+      # concurrent branches never edit the same file. This validates every
+      # entry and refuses a recreated single-file log. It is skipped with a
+      # notice on a head that predates the directory.
+      - name: Check vendor-promotion log entries
+        if: ${{ !cancelled() }}
+        run: |
+          if [ ! -f scripts/vendor-promotion-log.py ]; then
+            echo "::notice::scripts/vendor-promotion-log.py is not on this head; skipping"
+            exit 0
+          fi
+          python3 scripts/vendor-promotion-log.py check
+
       # Design and rationale belong in javadoc; an inline comment is a line or
       # two of nuance. The hooks that say so run only inside an agent session
       # and only on the tools they are registered for, so this step is the one
