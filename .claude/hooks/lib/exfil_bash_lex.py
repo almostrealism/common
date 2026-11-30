@@ -15,6 +15,7 @@ shell runs it as a separator.
 import os
 import re
 import shlex
+import shutil
 import sys
 
 if __name__ != "__main__" and not __package__:
@@ -24,6 +25,37 @@ if __name__ != "__main__" and not __package__:
 
 
 SHELLS = frozenset({"bash", "sh", "zsh", "ksh", "dash", "fish", "eval", "source", "."})
+
+# Filesystem prefixes a trusted, system-installed program lives under. A
+# program whose ``realpath`` starts with one of these is the OS/package
+# manager's own binary, not something an assistant wrote into the work tree
+# or a temp directory. This lives here, in the lowest-level module, because
+# both the dispatcher (``_check_program_file``) and the network module's SSH
+# resolver read it, and the network module must not import the dispatcher
+# (which already imports the network module). Keeping one definition and one
+# ``shutil_which`` seam here lets a test patch the single name both call sites
+# share.
+SYSTEM_PREFIXES = ("/bin/", "/sbin/", "/usr/", "/opt/homebrew/", "/opt/local/",
+                   "/Library/", "/System/", "/Applications/", "/nix/")
+
+# Environment variables an SSH-family command must not have set, unset or
+# overridden, because each changes which binary, library or config the real
+# ``ssh`` uses while the resolver's own ``ssh -G`` runs without the change.
+# ``HOME``/``PATH`` select the config and the binary; the loader and
+# local-helper variables inject code into, or spawn a helper from, the ssh
+# process itself. The network resolver's step-1 gate and the ``env -i``/``-u``
+# wrapper marker are both derived from this one set so they cannot drift.
+SSH_REFUSED_ENV = frozenset({
+    "HOME", "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
+})
+
+
+def shutil_which(prog_token):
+    """Locate ``prog_token`` on ``PATH`` (one indirection so a test can
+    redirect it to a fixture binary)."""
+    return shutil.which(prog_token)
 
 
 class GuardError(Exception):
@@ -559,7 +591,7 @@ _ENV_LONG_WITH_ARG = ("--unset", "--argv0")
 
 
 def _env_option_end(args):
-    """The index in ``args`` just past ``env``'s leading options.
+    """``(index just past env's leading options, env-override marker)``.
 
     The wrapper loop needs to know where ``env``'s own options stop and the
     assignments and program begin. An option that takes a value hides the next
@@ -569,6 +601,14 @@ def _env_option_end(args):
     a value in their separate spelling; the attached and ``=``-joined spellings
     carry their own.
 
+    The override marker is ``True`` when ``env`` is told to clear the whole
+    environment (``-i``/``--ignore-environment``) or to unset a name in
+    :data:`SSH_REFUSED_ENV` (``-u``/``--unset``): either changes which binary,
+    library or config the real command uses just as an assignment would, so the
+    SSH resolver's step-1 gate must see it even though no ``VAR=value`` is left
+    behind for :func:`unwrap_with_env` to capture. The marker is advisory —
+    callers that do not resolve SSH simply ignore it.
+
     Fails closed on an option the loop cannot follow: ``env -S``/
     ``--split-string`` re-parses its single argument into a whole command, and
     ``env -C``/``--chdir`` relocates the command — in the attached (``-S'…'``),
@@ -576,18 +616,33 @@ def _env_option_end(args):
     resolves ``getopt_long`` prefixes). ``--`` ends the options at ``i + 1``; a
     plain ``env FOO=bar git`` reaches the assignments with nothing skipped.
     """
+    override = False
     i = 0
     while i < len(args):
         tok = args[i]
         if tok == "--":
-            return i + 1
+            return i + 1, override
         if not tok.startswith("-") or tok == "-":
-            return i
+            return i, override
         if tok.startswith("--"):
             name = tok.split("=", 1)[0]
             if any(opt.startswith(name) for opt in _ENV_LONG_REJECTED):
                 raise GuardError("env --split-string/--chdir re-parses or relocates the command, "
                                  "which the guard cannot follow; write the command out without it")
+            if len(name) > 2 and "--ignore-environment".startswith(name):
+                override = True
+                i += 1
+                continue
+            if len(name) > 2 and "--unset".startswith(name):
+                if "=" in tok:
+                    if tok.split("=", 1)[1] in SSH_REFUSED_ENV:
+                        override = True
+                    i += 1
+                else:
+                    if i + 1 < len(args) and args[i + 1] in SSH_REFUSED_ENV:
+                        override = True
+                    i += 2
+                continue
             if "=" not in tok and any(opt.startswith(name) for opt in _ENV_LONG_WITH_ARG):
                 i += 2
                 continue
@@ -596,8 +651,14 @@ def _env_option_end(args):
         if "S" in tok[1:] or "C" in tok[1:]:
             raise GuardError("env -S/-C re-parses or relocates the command, which the guard "
                              "cannot follow; write the command out without it")
+        if "i" in tok[1:]:
+            override = True
+        if tok == "-u" and i + 1 < len(args) and args[i + 1] in SSH_REFUSED_ENV:
+            override = True
+        elif tok.startswith("-u") and len(tok) > 2 and tok[2:] in SSH_REFUSED_ENV:
+            override = True
         i += 2 if tok in _ENV_SHORT_WITH_ARG else 1
-    return i
+    return i, override
 
 
 # A leading env assignment, allowing bash's append form ``NAME+=value``. The
@@ -617,8 +678,29 @@ def _split_assignment(word):
     return name, value
 
 
+class WrapperMarkers:
+    """Side effects of the wrappers stripped from a command that the SSH
+    resolver must see, even though the real program and arguments are gone.
+
+    ``env_override`` is set when an ``env`` wrapper clears the environment
+    (``-i``) or unsets a name in :data:`SSH_REFUSED_ENV` (``-u``); ``uid_wrapper``
+    is set when a uid-changing wrapper (``sudo``/``doas``) was dropped, because
+    the real ssh then reads another user's config the resolver cannot inspect.
+    Both are advisory: callers that do not resolve SSH ignore them.
+    """
+
+    __slots__ = ("env_override", "uid_wrapper")
+
+    def __init__(self, env_override=False, uid_wrapper=False):
+        self.env_override = env_override
+        self.uid_wrapper = uid_wrapper
+
+
+_UID_WRAPPERS = frozenset({"sudo", "doas"})
+
+
 def unwrap_with_env(argv):
-    """Drop env assignments and wrapper programs; return ``(real argv, env)``.
+    """Drop env assignments and wrapper programs; return ``(real argv, env, markers)``.
 
     ``env`` is the ``(name, value)`` assignments the shell applies to the
     command before running it — the leading ``VAR=value`` words and those after
@@ -626,23 +708,32 @@ def unwrap_with_env(argv):
     returned rather than discarded because an assignment can change what the
     command operates on: ``GIT_DIR=/tmp/other.git git push`` reaches the guard
     as a plain push unless the assignment is preserved for the git check.
+
+    ``markers`` is a :class:`WrapperMarkers` recording wrapper side effects that
+    leave no ``VAR=value`` behind — an ``env -i``/``-u`` of a refused name, and a
+    stripped ``sudo``/``doas`` — which the SSH resolver reads to fail closed.
     """
     argv = list(argv)
     env = []
+    markers = WrapperMarkers()
     for _ in range(8):
         while argv and _ASSIGNMENT.match(argv[0]):
             name, value = _split_assignment(argv.pop(0))
             env.append((name, value))
         if not argv:
-            return argv, env
+            return argv, env, markers
         prog = os.path.basename(argv[0])
         if prog not in WRAPPERS:
-            return argv, env
+            return argv, env, markers
+        if prog in _UID_WRAPPERS:
+            markers.uid_wrapper = True
         if prog == "command" and len(argv) > 1 and argv[1] in ("-v", "-V"):
-            return [], env
+            return [], env, markers
         rest = argv[1:]
         if prog == "env":
-            j = _env_option_end(rest)
+            j, override = _env_option_end(rest)
+            if override:
+                markers.env_override = True
         else:
             with_arg = _WRAPPER_FLAGS_WITH_ARG.get(prog, set())
             j = 0
@@ -655,7 +746,7 @@ def unwrap_with_env(argv):
                 j += 1
         j += _WRAPPER_POSITIONALS.get(prog, 0)
         argv = rest[j:]
-    return argv, env
+    return argv, env, markers
 
 
 def _unwrap(argv):
