@@ -50,7 +50,8 @@ import java.util.function.Supplier;
  * layer constructors every PDSL program can call without registering a primitive
  * (dense, conv1d, conv_transpose1d, rmsnorm, layernorm, dynamic_tanh, softmax, log_softmax,
  * embedding, the activations including snake, the trigonometric cos and sin, slice, lerp,
- * reshape, permute, identity, scale, modulate, repeat, repeat_each, sum_channels, capture, cache_write,
+ * reshape, permute, identity, scale, modulate, blend, concat_input, repeat, repeat_each, sum_channels,
+ * capture, cache_write,
  * cache_read, scaled_dot_product, sqrt, shape, range, zeros). {@link PdslInterpreter} evaluates a call's
  * arguments and routes the call here via {@link #call(String, List, Set)}; domain
  * libraries register additional primitives through {@link PdslInterpreter#registerPrimitive},
@@ -433,17 +434,14 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 				throw new PdslParseException("concat_input() operand rank " + otherShape.getDimensions()
 						+ " does not match input rank " + inputShape.getDimensions());
 			}
-			int[] outputDims = new int[inputShape.getDimensions()];
 			for (int i = 0; i < inputShape.getDimensions(); i++) {
 				if (i != axis && otherShape.length(i) != inputShape.length(i)) {
 					throw new PdslParseException("concat_input() operand shape " + otherShape
 							+ " differs from the input " + inputShape + " on axis " + i);
 				}
-				outputDims[i] = (i == axis)
-						? inputShape.length(i) + otherShape.length(i)
-						: inputShape.length(i);
 			}
-			TraversalPolicy outputShape = shape(outputDims);
+			TraversalPolicy outputShape = inputShape.replaceDimension(axis,
+					inputShape.length(axis) + otherShape.length(axis));
 			return layer("concat_input", inputShape, outputShape,
 					input -> (CollectionProducer) concat(axis, c(input), other));
 		};
