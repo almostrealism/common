@@ -84,6 +84,7 @@ import java.util.function.Consumer;
  * @author  Michael Murray
  * @see ContainerLauncher
  * @see CodingAgentJobWorker
+ * @see ColimaNode
  * @see <a href="../docs/node-relay.md">Node Relay and Job Routing</a>
  */
 public class DockerNode extends Node {
@@ -189,7 +190,8 @@ public class DockerNode extends Node {
 	 * @param config    the typed configuration supplying the id, image and resource limits.
 	 */
 	public DockerNode(NodeGroup parent, int maxJobs, int maxPeers, NodeConfig config) {
-		this(parent, maxJobs, maxPeers, config, new DockerCliContainerLauncher());
+		this(parent, maxJobs, maxPeers, config,
+				new DockerCliContainerLauncher(config.context()));
 	}
 
 	/**
@@ -237,6 +239,18 @@ public class DockerNode extends Node {
 		this.transcriptRoot = resolveTranscriptRoot(environment);
 		this.forwardedEnv = forwardedEnv(environment);
 		this.outerSilenceGuardMillis = DEFAULT_OUTER_SILENCE_GUARD_MILLIS;
+	}
+
+	/**
+	 * The {@link ContainerLauncher} this Node was built with. Package-private so a test can
+	 * confirm which launcher a production constructor wired in — in particular that a
+	 * {@link ColimaNode} passes its resolved {@code docker} context through to the launcher
+	 * rather than silently dropping it to the ambient daemon.
+	 *
+	 * @return  the launcher that starts and cancels this Node's containers.
+	 */
+	ContainerLauncher launcher() {
+		return launcher;
 	}
 
 	/**
