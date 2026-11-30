@@ -20,6 +20,8 @@ import io.almostrealism.sequence.IndexValues;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.function.LongUnaryOperator;
+
 /**
  * A simplification must never change the value an expression computes. These cases
  * cover an integer modulo by a <em>negative</em> constant, where {@link io.almostrealism.expression.Mod}
@@ -40,52 +42,75 @@ public class ModNegativeModulusSimplifyTest extends TestSuiteBase implements Exp
 	private final LanguageOperations lang = new LanguageOperationsStub();
 
 	/** The minimal case the differential search reduced the defect to. */
-	@Test
+	@Test(timeout = 30000)
 	public void nestedNegativeModulusPreservesValue() {
 		int limit = 16;
 		DefaultIndex i = new DefaultIndex("i", limit);
 		Expression<?> e = i.subtract((Expression) e(-16L)).imod((Expression) e(-8L))
 				.add(e(-8L)).imod((Expression) e(-8L));
-		assertPreservesValue(i, limit, e);
+		assertPreservesValue(i, limit, e, x -> imod(imod(x + 16, -8, false) - 8, -8, true));
 	}
 
 	/** A single negative modulus of a sum that carries a multiple-of-modulus term. */
-	@Test
+	@Test(timeout = 30000)
 	public void negativeModulusOfSumWithMultipleTerm() {
 		int limit = 12;
 		DefaultIndex i = new DefaultIndex("i", limit);
 		// (i - 6) % -6: the -6 term is a multiple of the modulus but must not be dropped
 		Expression<?> e = i.subtract(e(6)).add(e(-6L)).imod((Expression) e(-6L));
-		assertPreservesValue(i, limit, e);
+		assertPreservesValue(i, limit, e, x -> imod(x - 12, -6, true));
 	}
 
 	/** A negative modulus by a small magnitude, over a wider index. */
-	@Test
+	@Test(timeout = 30000)
 	public void negativeModulusTwoPreservesValue() {
 		int limit = 20;
 		DefaultIndex i = new DefaultIndex("i", limit);
 		Expression<?> e = i.subtract((Expression) e(-20L)).imod((Expression) e(-2L))
 				.add(e(-2L)).imod((Expression) e(-2L));
-		assertPreservesValue(i, limit, e);
+		assertPreservesValue(i, limit, e, x -> imod(imod(x + 20, -2, false) - 2, -2, true));
 	}
 
 	/**
-	 * Asserts that simplifying {@code e} with a kernel structure context preserves its
-	 * value at every index in {@code [0, limit)}.
+	 * Integer modulo matching the framework's evaluation of {@link io.almostrealism.expression.Mod}:
+	 * {@link Math#floorMod(long, long)} when the dividend may be negative, and a truncating
+	 * {@code %} otherwise. Used to compute an expected value that does not depend on the
+	 * simplification being tested.
 	 *
-	 * @param i     the index the expression varies
-	 * @param limit the exclusive upper bound of the index
-	 * @param e     the expression
+	 * @param dividend                 the left operand value
+	 * @param mod                      the right operand value
+	 * @param dividendPossiblyNegative whether the dividend may be negative
+	 * @return the modulo result the generated code would compute
 	 */
-	private void assertPreservesValue(DefaultIndex i, int limit, Expression<?> e) {
+	private static long imod(long dividend, long mod, boolean dividendPossiblyNegative) {
+		return dividendPossiblyNegative ? Math.floorMod(dividend, mod) : dividend % mod;
+	}
+
+	/**
+	 * Asserts that simplifying {@code e} with a kernel structure context yields, at every
+	 * index in {@code [0, limit)}, the value given by {@code expected}.
+	 *
+	 * <p>The expected value is computed independently of the framework, because {@code imod}
+	 * applies the production simplification at construction time (through {@code Mod.of}).
+	 * Comparing the simplified expression against its own {@code value(...)} would therefore
+	 * compare two already-simplified trees, and a reduction that changes the value would go
+	 * undetected. The independent reference makes the test fail if the simplification is
+	 * unsound.</p>
+	 *
+	 * @param i        the index the expression varies
+	 * @param limit    the exclusive upper bound of the index
+	 * @param e        the expression
+	 * @param expected the correct value as a function of the index
+	 */
+	private void assertPreservesValue(DefaultIndex i, int limit, Expression<?> e, LongUnaryOperator expected) {
 		Expression<?> s = e.getSimplified(new DefaultKernelStructureContext(limit));
 		for (int x = 0; x < limit; x++) {
 			IndexValues v = new IndexValues().put(i, x);
-			long original = e.value(v).longValue();
 			long simplified = s.value(v).longValue();
-			if (original != simplified) {
+			long want = expected.applyAsLong(x);
+			if (simplified != want) {
 				throw new AssertionError("Simplification changed the value at i=" + x
-						+ "\n  original   = " + render(e) + "  -> " + original
+						+ "\n  expected   = " + want
 						+ "\n  simplified = " + render(s) + "  -> " + simplified);
 			}
 		}

@@ -457,6 +457,18 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * the floating-point modulo function. The integer dividend keeps the
 	 * framework's integer modulo semantics.</p>
 	 *
+	 * <p>The integer reductions rewrite the dividend using Euclidean periodicity
+	 * ({@code (a + k*m) % m == a % m}), or return the dividend when its range fits
+	 * one modulus block. Those identities only stay consistent with the evaluator
+	 * for a <em>positive</em> modulus: {@code foldIntMod} chooses {@link Math#floorMod}
+	 * versus truncated {@code %} from the dividend's static
+	 * {@link Expression#isPossiblyNegative()} status, and both the residue sign and
+	 * that status depend on the modulus sign. Dropping a negative multiple, for
+	 * instance, can leave a non-negative dividend whose truncated residue has the
+	 * opposite sign from the floored residue the original computes. A negative
+	 * constant modulus therefore keeps its {@link Mod} unreduced; a constant
+	 * dividend is still folded, with its true sign.</p>
+	 *
 	 * @param input the dividend expression
 	 * @param mod   the divisor expression
 	 * @param fp    {@code true} for floating-point modulo, {@code false} for integer modulo
@@ -494,21 +506,11 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 		if (m == 1) return new IntegerConstant(0);
 
 		if (id.isPresent()) {
-			// The dividend is a constant here, so it is possibly-negative exactly when it is
-			// negative — no need for the recursive isPossiblyNegative() bounds walk.
+			// A constant dividend is possibly-negative exactly when it is negative
 			return ExpressionFeatures.getInstance().e(foldIntMod(id.getAsLong(), m, id.getAsLong() < 0));
 		}
 
-		// Every reduction below rewrites the dividend using Euclidean periodicity
-		// (a + k*m) % m == a % m, or returns the dividend when its range fits one
-		// modulus block. Those identities only stay consistent with the evaluator
-		// for a positive modulus: foldIntMod chooses Math.floorMod vs truncated %
-		// from the dividend's static isPossiblyNegative() status, and both the
-		// residue sign and that status depend on the modulus sign. Dropping a
-		// negative multiple, for instance, can leave a non-negative dividend whose
-		// truncated residue has the opposite sign from the floored residue the
-		// original computes. A negative constant modulus therefore keeps its Mod
-		// unreduced (a constant dividend is still folded above, with its true sign).
+		// Reductions below hold only for a positive modulus (see javadoc)
 		if (m > 0) {
 			if (enableRemoveMultiples) {
 				int count = input.countNodes();
