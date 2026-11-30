@@ -217,6 +217,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	private Consumer<Exception> errorListener;
 	/** Thread pool for running analysis jobs in the background. */
 	private SuspendableThreadPoolExecutor executor;
+	/** The executor last shut down by {@link #stop(int)}, whose worker may still run. */
+	private SuspendableThreadPoolExecutor stoppedExecutor;
 
 	/**
 	 * The most recent {@link CompletableFuture} returned by {@link #refresh()}.
@@ -1339,27 +1341,43 @@ public class AudioLibrary implements ConsoleFeatures {
 	public void stop() { stop(5); }
 
 	/**
-	 * Stops the background analysis executor, waiting up to the given number of seconds.
+	 * Stops the background analysis executor, first resuming a paused worker (which would
+	 * otherwise wait inside its taken job until interrupted), then waiting up to the given
+	 * number of seconds for the job in flight. If it does not finish in time the worker is
+	 * interrupted and this waits that long again. The store is flushed either way. Stopping
+	 * a stopped library only flushes again. When this returns {@code false}, a job that
+	 * ignored the interrupt may still {@code put} a record, so the store must stay open.
 	 *
-	 * @param timeout the maximum number of seconds to wait for shutdown
+	 * @param timeout the maximum number of seconds to wait, and again after interrupting
+	 * @return {@code true} if the worker has terminated (or never ran), {@code false} if
+	 *         it may still be running
 	 */
-	public void stop(int timeout) {
+	public boolean stop(int timeout) {
+		boolean terminated = true;
+
 		try {
 			queue.clear();
-			executor.shutdown();
+			if (executor == null) return stoppedExecutor == null || stoppedExecutor.isTerminated();
 
+			stoppedExecutor = executor;
+			executor.resumeAllTasks();
+			executor.shutdown();
 			if (!executor.awaitTermination(timeout, TimeUnit.SECONDS)) {
 				executor.shutdownNow();
+				terminated = executor.awaitTermination(timeout, TimeUnit.SECONDS);
+				if (!terminated) warn("Analysis did not stop within " + 2 * timeout +
+						" seconds; the job in flight may still write to the store");
 			}
 		} catch (InterruptedException e) {
 			warn("Interrupted waiting for executor to shut down", e);
 			Thread.currentThread().interrupt();
+			terminated = executor.isTerminated();
 		} finally {
 			executor = null;
-			if (store != null) {
-				store.flush();
-			}
+			if (store != null) store.flush();
 		}
+
+		return terminated;
 	}
 
 	/**
