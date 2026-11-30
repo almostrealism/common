@@ -349,10 +349,32 @@ public class CollectionExponentComputation extends TraversableExpressionComputat
 		CollectionProducer u = (CollectionProducer) operands.get(0);
 		CollectionProducer v = (CollectionProducer) operands.get(1);
 		CollectionProducer uDelta = u.delta(target);
-		CollectionProducer scale = v.multiply(u.pow(v.add(c(-1.0))));
+		CollectionProducer scale = deltaElement(1).flatten();
 
-		scale = scale.flatten();
 		uDelta = uDelta.reshape(v.getShape().getTotalSize(), -1).traverse(0);
 		return expandAndMultiply(scale, uDelta).reshape(shape);
+	}
+
+	/**
+	 * The power {@code u^v} is element-wise in its base {@code u}, with the partial
+	 * {@code v · u^(v-1)} of the power rule, so the reduced deltas with respect to anything
+	 * reached only through the base pass a scaled weight (or tangent) on to the base rather
+	 * than contracting the diagonal Jacobian of the power. The partial with respect to the
+	 * exponent is not given here, so a target that the exponent depends on uses the general
+	 * implementation, as it does when {@link #enableCustomDelta} is off.
+	 *
+	 * @param index the position of the input, the base at {@code 1} and the exponent at {@code 2}
+	 * @return the power-rule partial for the base, or null for the exponent
+	 */
+	@Override
+	protected CollectionProducer deltaElement(int index) {
+		if (!enableCustomDelta || index != 1 ||
+				getChildren().stream().anyMatch(o -> !Countable.isFixedCount(o))) {
+			return null;
+		}
+
+		CollectionProducer u = c(getInputs().get(1));
+		CollectionProducer v = c(getInputs().get(2));
+		return v.multiply(u.pow(v.add(c(-1.0))));
 	}
 }
