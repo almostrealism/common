@@ -246,16 +246,16 @@ a volume — a shared writable directory is both a cross-workstream git-collisio
 hazard (see `FLOWTREE_COLLISIONS.md`) and a data-exfiltration channel between
 unrelated workstreams. The invariant is enforced in two places:
 
-- **In-container** (`flowtree/runtime/agent/entrypoint.sh`): the agent refuses
+- **In-container** (`flowtree/runtime/agent/entrypoint.sh`): the worker refuses
   to start if any writable mount other than `/agent-transcripts` is attached.
-- **In CI** (`tools/ci/validate_agent_volume_isolation.py`, run by the
-  *Agent Volume Isolation* workflow): the compose file fails validation if any
-  two agents could share a writable source, or if a writable mount targets
-  anything other than `/agent-transcripts`.
+- **At launch** (`DockerNode`): the host Server's container Node binds a fresh
+  host subdirectory to `/agent-transcripts` for every job and adds no other
+  writable mount (asserted by `DockerNodeTest`).
 
-`start.sh` and `rebuild.sh` create the per-agent host subdirectories for you.
-To collect a job's transcript from the host, the file is under
-`${TRANSCRIPT_DIR_HOST}/<agent>/`; see [Locating transcripts for a job](#locating-transcripts-for-a-job).
+The container Node creates each job's host subdirectory itself, named after the
+task id plus a per-launch nonce. To collect a job's transcript from the host,
+the file is under `${TRANSCRIPT_DIR_HOST}/<task id>-<nonce>/` (default root
+`~/.flowtree/agent-transcripts` of the host Server's account); see [Locating transcripts for a job](#locating-transcripts-for-a-job).
 
 ### Locating transcripts for a job
 

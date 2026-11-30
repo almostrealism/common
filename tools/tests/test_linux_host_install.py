@@ -111,7 +111,10 @@ def _fake_mvn(version):
     return "#!/bin/bash\necho \"Apache Maven %s (fake)\"\n" % version
 
 _FAKE_DOCKER = r"""#!/bin/bash
-[ "$1" = info ] && exit "${FAKE_DOCKER_INFO_RC:-0}"
+[ -n "${FAKE_DOCKER_LOG:-}" ] && echo "$*" >> "${FAKE_DOCKER_LOG}"
+for arg in "$@"; do
+    [ "$arg" = info ] && exit "${FAKE_DOCKER_INFO_RC:-0}"
+done
 exit 0
 """
 
@@ -392,6 +395,7 @@ class PreconditionTests(_InstallFixture):
         self.assertEqual(default_tool_path("run.sh"), default_tool_path("install.sh"))
 
     def test_docker_node_requires_a_reachable_daemon(self):
+        self.use_fake_tools_only()
         _write(os.path.join(self.agent_home, "nodes.properties"),
                "nodes.0.kind=native\nnodes.1.kind=docker\n")
         result = self.run_install(FAKE_DOCKER_INFO_RC="1")
@@ -399,6 +403,7 @@ class PreconditionTests(_InstallFixture):
         self.assertIn("'docker info' fails", result.stderr)
 
     def test_docker_node_detection_is_case_insensitive(self):
+        self.use_fake_tools_only()
         _write(os.path.join(self.agent_home, "nodes.properties"),
                "nodes.0.kind=native\nnodes.1.kind=Docker\n")
         result = self.run_install(FAKE_DOCKER_INFO_RC="1")
@@ -406,6 +411,7 @@ class PreconditionTests(_InstallFixture):
         self.assertIn("'docker info' fails", result.stderr)
 
     def test_docker_node_detection_accepts_every_properties_separator(self):
+        self.use_fake_tools_only()
         # java.util.Properties ends a key at `=`, `:` or whitespace, so each of
         # these lines configures a Docker Node for the runtime.
         for line in ("nodes.1.kind:docker", "nodes.1.kind docker", "nodes.1.kind = docker",
@@ -418,6 +424,7 @@ class PreconditionTests(_InstallFixture):
                 self.assertIn("'docker info' fails", result.stderr)
 
     def test_non_docker_kinds_do_not_require_a_daemon(self):
+        self.use_fake_tools_only()
         # Neither a different value nor a different key is a Docker Node, so
         # an unreachable daemon must not stop the install.
         for line in ("nodes.1.kind=dockerish", "nodes.1.kinds=docker",
@@ -429,6 +436,55 @@ class PreconditionTests(_InstallFixture):
                 self.assertEqual(1, result.returncode)
                 self.assertNotIn("configures a docker Node", result.stderr)
                 self.assertIn("is not registered", result.stderr)
+
+    def use_fake_tools_only(self):
+        """Puts the fake bin first on the tool path install.sh prepends, so a real
+        docker in /usr/local/bin cannot answer for the fake."""
+        with open(self.env_file, "a") as f:
+            f.write("FLOWTREE_AGENT_PATH=%s\n" % self.bin)
+
+    def test_colima_node_checks_its_own_context(self):
+        self.use_fake_tools_only()
+        # A Colima Node with no context drives Colima's own `colima` context,
+        # exactly as ColimaNode resolves it, never the ambient one.
+        log = os.path.join(self.tmp, "docker.log")
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=native\nnodes.1.kind=colima\nnodes.1.image=flowtree/agent:latest\n"
+               "nodes.2.kind=colima\nnodes.2.context=colima-agents\n"
+               "nodes.2.image=flowtree/agent:latest\n")
+        result = self.run_install(FAKE_DOCKER_LOG=log)
+        self.assertIn("is not registered", result.stderr)
+        calls = _read(log).splitlines()
+        self.assertIn("--context colima info", calls)
+        self.assertIn("--context colima-agents info", calls)
+        self.assertNotIn("info", calls)
+
+    def test_unreachable_colima_context_is_refused(self):
+        self.use_fake_tools_only()
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=native\nnodes.1.kind=colima\nnodes.1.image=flowtree/agent:latest\n")
+        result = self.run_install(FAKE_DOCKER_INFO_RC="1")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("'docker info' fails", result.stderr)
+        self.assertIn("'colima'", result.stderr)
+
+    def test_container_node_without_an_image_is_refused(self):
+        self.use_fake_tools_only()
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=native\nnodes.1.kind=docker\n")
+        result = self.run_install()
+        self.assertEqual(1, result.returncode)
+        self.assertIn("without nodes.1.image", result.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib")))
+
+    def test_no_build_leaves_the_worker_images_alone(self):
+        self.use_fake_tools_only()
+        log = os.path.join(self.tmp, "docker.log")
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=native\nnodes.1.kind=docker\nnodes.1.image=flowtree/agent:latest\n")
+        result = self.run_install(FAKE_DOCKER_LOG=log)
+        self.assertIn("is not registered", result.stderr)
+        self.assertFalse(any(" build " in " %s " % call for call in _read(log).splitlines()))
 
     def test_env_file_readable_by_other_accounts_is_refused(self):
         for mode in (0o644, 0o640, 0o604, 0o620, 0o602):
@@ -588,6 +644,45 @@ class UnitTemplateTests(unittest.TestCase):
         text = _read(os.path.join(_LINUX_DIR, "flowtree-agent.service"))
         for directive in ("EnvironmentFile=", "StandardOutput=", "StandardError=", "ExecStartPre="):
             self.assertNotIn("\n" + directive, text)
+
+
+class WorkerImageTests(unittest.TestCase):
+    """The shared helper that builds the agent worker image for container Nodes."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="worker_image_")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.bin = os.path.join(self.tmp, "bin")
+        _write(os.path.join(self.bin, "docker"), _FAKE_DOCKER, True)
+        self.log = os.path.join(self.tmp, "docker.log")
+        self.nodes = os.path.join(self.tmp, "nodes.properties")
+
+    def build(self, nodes_text, build="true"):
+        _write(self.nodes, nodes_text)
+        script = ('. "%s"; BUILD=%s; PROJECT_ROOT=/repo; NODES_FILE="%s"; build_worker_images'
+                  % (os.path.join(_AGENT_DIR, "host", "install-lib.sh"), build, self.nodes))
+        env = {"PATH": self.bin + os.pathsep + "/usr/bin:/bin", "FAKE_DOCKER_LOG": self.log}
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                env=env, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        return _read(self.log).splitlines() if os.path.exists(self.log) else []
+
+    def test_image_is_built_into_each_container_nodes_daemon_once(self):
+        calls = self.build(
+            "nodes.0.kind=native\n"
+            "nodes.1.kind=colima\nnodes.1.image=flowtree/agent:latest\n"
+            "nodes.2.kind=colima\nnodes.2.image=flowtree/agent:latest\n"
+            "nodes.3.kind=docker\nnodes.3.image=flowtree/agent:latest\n")
+        dockerfile = "-f /repo/flowtree/runtime/agent/Dockerfile -t flowtree/agent:latest /repo"
+        self.assertEqual(["--context colima build " + dockerfile, "build " + dockerfile], calls)
+
+    def test_no_build_builds_no_image(self):
+        calls = self.build("nodes.0.kind=colima\nnodes.0.image=flowtree/agent:latest\n",
+                           build="false")
+        self.assertEqual([], calls)
+
+    def test_native_only_node_list_builds_no_image(self):
+        self.assertEqual([], self.build("nodes.0.kind=native\nnodes.1.kind=native\n"))
 
 
 class ScriptHygieneTests(unittest.TestCase):

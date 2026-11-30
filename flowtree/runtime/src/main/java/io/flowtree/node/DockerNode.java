@@ -54,13 +54,20 @@ import java.util.function.Consumer;
  * identifier — a factory hands the same task id to every job it creates, and those
  * jobs may run concurrently on several Docker Nodes of the same host.</p>
  *
- * <p>The container runs the worker in place of the image's own entrypoint (which
- * starts a Server), so the in-image startup checks do not run; the per-job request
- * built here is what keeps the only writable mount the per-job transcript directory.
- * The controller's address ({@code FLOWTREE_ROOT_HOST}, {@code FLOWTREE_ROOT_PORT}) is
- * forwarded from the host Server's environment, so the job can resolve the
- * {@code 0.0.0.0} placeholder in its workstream and tool URLs the same way it does
- * in-process. That address must be reachable from inside the container.</p>
+ * <p>The container runs the image's own entrypoint, which in the agent image is the
+ * worker: it applies the image's startup checks (refusing any writable mount but the
+ * transcript directory) and then runs one job. The per-job request built here is what
+ * keeps the only writable mount the per-job transcript directory.</p>
+ *
+ * <p>Credentials ride the serialized job as they always have. The values a job does not
+ * carry are forwarded from the host Server's own environment as container environment
+ * variables ({@link #FORWARDED_ENV}): the controller's address ({@code FLOWTREE_ROOT_HOST},
+ * {@code FLOWTREE_ROOT_PORT}), so the job can resolve the {@code 0.0.0.0} placeholder in
+ * its workstream and tool URLs the same way it does in-process (that address must be
+ * reachable from inside the container); the agent's own credential; the fallback git
+ * identity; and the endpoint settings of the alternative runner and the consultant.
+ * The host's SSH key directory ({@code SSH_KEY_DIR}), when set, is mounted read-only.
+ * Nothing else in the host environment reaches a container.</p>
  *
  * <p>Three contracts that a Server normally supplies are met here:</p>
  * <ul>
@@ -96,22 +103,35 @@ public class DockerNode extends Node {
 	private static final String CONTAINER_NAME_PREFIX = "flowtree-job-";
 
 	/**
-	 * The classpath of the worker inside the agent image, where the image places the
-	 * runtime jar and its dependencies.
+	 * Host environment variables forwarded into every container: values a job needs
+	 * that are not serialized with it. The controller's address resolves the job's
+	 * workstream and tool URLs; the agent credential authenticates the coding agent; the
+	 * git identity is the fallback the image configures; and the remaining entries
+	 * point the alternative runner and the consultant at their inference endpoints.
+	 * Each is forwarded only when set on the host.
 	 */
-	static final String WORKER_CLASSPATH = "/app/lib/*";
+	static final List<String> FORWARDED_ENV = List.of(
+			"FLOWTREE_ROOT_HOST", "FLOWTREE_ROOT_PORT",
+			"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
+			"GIT_USER_NAME", "GIT_USER_EMAIL",
+			"OPENCODE_PROVIDER_URL", "OPENCODE_API_KEY", "OPENCODE_DEFAULT_MODEL",
+			"AR_CONSULTANT_LLAMACPP_URL");
 
 	/**
-	 * Host environment variables forwarded into every container: the controller's
-	 * address, which the job needs to resolve its workstream and tool URLs.
+	 * Environment variable naming a host directory of SSH keys, mounted read-only into
+	 * every container so a job can clone and push private repositories over SSH. The
+	 * keys are not serialized with the job, so they are supplied as a read-only mount.
 	 */
-	static final List<String> FORWARDED_ENV = List.of("FLOWTREE_ROOT_HOST", "FLOWTREE_ROOT_PORT");
+	static final String SSH_KEY_DIR_ENV = "SSH_KEY_DIR";
+
+	/** Where the agent image's {@code agent} user reads its SSH keys. */
+	static final String SSH_KEY_MOUNT = "/home/agent/.ssh";
 
 	/**
 	 * Environment variable naming the host transcript root the per-job dir sits under.
-	 * This is the same variable the agent compose file and start scripts already use to
-	 * place transcripts, so a host Server launching containers reads the root the
-	 * deployment already configures rather than one nothing sets.
+	 * This is the variable the agent deployment has always used to place transcripts,
+	 * so a host Server launching containers reads the root the deployment already
+	 * configures rather than one nothing sets.
 	 */
 	private static final String TRANSCRIPT_ROOT_ENV = "TRANSCRIPT_DIR_HOST";
 
@@ -160,6 +180,9 @@ public class DockerNode extends Node {
 
 	/** The host environment values forwarded into every container, by variable name. */
 	private final Map<String, String> forwardedEnv;
+
+	/** The host SSH key directory mounted read-only into every container, or {@code null}. */
+	private final String sshKeyDir;
 
 	/** The outer silence-guard window in milliseconds. */
 	private final long outerSilenceGuardMillis;
@@ -219,8 +242,8 @@ public class DockerNode extends Node {
 	 * @param maxPeers     maximum peer connections.
 	 * @param config       the typed configuration supplying the id, image and resource limits.
 	 * @param launcher     the launcher that starts and cancels containers.
-	 * @param environment  the host environment the transcript root and forwarded
-	 *                     controller address are read from.
+	 * @param environment  the host environment the transcript root, the forwarded
+	 *                     values and the SSH key directory are read from.
 	 */
 	DockerNode(NodeGroup parent, int maxJobs, int maxPeers, NodeConfig config,
 			ContainerLauncher launcher, Map<String, String> environment) {
@@ -238,6 +261,8 @@ public class DockerNode extends Node {
 		this.containerRoot = CodingAgentJobWorker.DEFAULT_CONTAINER_ROOT;
 		this.transcriptRoot = resolveTranscriptRoot(environment);
 		this.forwardedEnv = forwardedEnv(environment);
+		String keys = environment.get(SSH_KEY_DIR_ENV);
+		this.sshKeyDir = keys == null || keys.isEmpty() ? null : keys;
 		this.outerSilenceGuardMillis = DEFAULT_OUTER_SILENCE_GUARD_MILLIS;
 	}
 
@@ -398,8 +423,8 @@ public class DockerNode extends Node {
 
 	/**
 	 * Builds the request describing the container for one job: the image, resource
-	 * limits, the container-local workspace root, the per-job transcript mount, the
-	 * worker command, and the encoded job fed to the container's standard input.
+	 * limits, the container-local workspace root, the forwarded environment, the per-job
+	 * transcript mount, and the encoded job fed to the container's standard input.
 	 *
 	 * @param j              the job to run.
 	 * @param containerName  the unique container name.
@@ -412,10 +437,9 @@ public class DockerNode extends Node {
 				.memory(memory)
 				.env(CodingAgentJobWorker.CONTAINER_ROOT_ENV, containerRoot);
 		forwardedEnv.forEach(builder::env);
+		if (sshKeyDir != null) builder.readOnlyMount(sshKeyDir, SSH_KEY_MOUNT);
 		return builder
 				.transcript(transcriptRoot + "/" + launchId, TRANSCRIPT_MOUNT)
-				.command(List.of("java", "--enable-native-access=ALL-UNNAMED",
-						"-cp", WORKER_CLASSPATH, CodingAgentJobWorker.class.getName()))
 				.encodedJob(j.toWire())
 				.build();
 	}
@@ -499,10 +523,11 @@ public class DockerNode extends Node {
 
 	/**
 	 * Forwards the worker's output to the job's own output consumer as the job output
-	 * the worker captured — with its prompt, session id and agent exit code — so a
-	 * containerized run records the same output at the same host sink an in-process
-	 * run would. A failure inside the consumer is logged and not propagated, so a host
-	 * sink failure is never mistaken for a container failure and retried.
+	 * the worker captured — of the type the job emitted, with every field that type
+	 * carries — tagged with the host job's task id, so a containerized run records the
+	 * same output at the same host sink an in-process run would. A failure inside the
+	 * consumer is logged and not propagated, so a host sink failure is never mistaken
+	 * for a container failure and retried.
 	 *
 	 * @param j       the job the output belongs to.
 	 * @param result  the worker's parsed result.
@@ -512,7 +537,9 @@ public class DockerNode extends Node {
 		if (consumer == null) return;
 
 		try {
-			consumer.accept(result.toJobOutput(j.getTaskId()));
+			JobOutput output = result.jobOutput();
+			output.setTaskId(j.getTaskId());
+			consumer.accept(output);
 		} catch (RuntimeException e) {
 			warn("Could not deliver the output of job " + j.getTaskId()
 					+ " to its output consumer", e);

@@ -9,10 +9,9 @@ cd "$(dirname "$0")/../.."
 # directory and touches nothing else.
 FLOWTREE_HOST_DIR="${FLOWTREE_HOST_DIR:-/Users/Shared/flowtree}"
 SECRETS_DIR="${SECRETS_DIR:-${FLOWTREE_HOST_DIR}/secrets}"
-# The agent pool's configuration file. It is gitignored, so a fresh checkout
-# (a CI runner workspace, for instance) never contains it — an unattended
-# caller must point FLOWTREE_AGENT_ENV at a copy that lives outside the
-# working tree, conventionally under ${SECRETS_DIR}.
+# The agent env file --with-llm records its OPENCODE_* settings in, for the
+# host Server's container Nodes. It is gitignored, so a caller that wants the
+# settings kept points FLOWTREE_AGENT_ENV at a copy outside the working tree.
 AGENT_ENV="${FLOWTREE_AGENT_ENV:-flowtree/runtime/agent/.env}"
 
 # The controller stack's operator settings file. The compose project's own
@@ -36,8 +35,9 @@ usage() {
 Usage: flowtree/runtime/rebuild.sh [services...] [--agents] [--with-llm]
 
   No args        Rebuild all controller-stack containers
-  --agents       Also rebuild and restart the agent pool
-  --agents-only  Rebuild only the agent pool (skip controller stack)
+  --agents       Also build the per-job agent worker image and retire any
+                 Server-in-a-container agent pool still running here
+  --agents-only  Only the --agents work (skip controller stack)
   --cache        Allow Docker to reuse cached build layers (omit --no-cache).
                  Use this to sidestep transient apt/GPG signature errors from
                  ports.ubuntu.com when a previously cached layer is usable.
@@ -63,14 +63,15 @@ Examples:
   flowtree/runtime/rebuild.sh --agents --with-llm    # full stack + agents + local LLM
   flowtree/runtime/rebuild.sh flowtree-controller    # just the controller service
 
-Environment variables consulted by --agents / --agents-only:
-  FLOWTREE_AGENT_ENV     path to the agent .env file
-                         (default: flowtree/runtime/agent/.env). Set this when
-                         running from a checkout that does not carry the file,
-                         e.g. /Users/Shared/flowtree/secrets/agent.env.
-  FLOWTREE_ROOT_HOST     controller hostname, when not supplied by that file
-  CLAUDE_CODE_OAUTH_TOKEN
-                         agent OAuth token, when not supplied by that file
+Agents are not containers running a Server any more. Each machine runs one
+host Server (installed by flowtree/runtime/agent/macos/install.sh or
+flowtree/runtime/agent/linux/install.sh) whose docker/colima Nodes start one
+container per job from the agent image. --agents therefore needs no agent
+credentials: it builds that image on this daemon, proving it builds, and
+removes the agent-N containers an older deploy left behind. Restarting the
+host Server, and building the image into the daemons its Nodes use, is the
+host install's job.
+
 
 Every image is built before any running container is replaced. The new
 controller-stack images must then pass a preflight in an isolated compose
@@ -103,6 +104,9 @@ Environment variables consulted on every run:
                          always removed.
 
 Environment variables consulted by --with-llm:
+  FLOWTREE_AGENT_ENV     path to the agent env file the OPENCODE_* settings
+                         are written to (default: flowtree/runtime/agent/.env),
+                         e.g. the host Server's agent.env
   LLM_MODEL          ollama model identifier (default: qwen3-coder:30b)
   LLM_PORT           host port the ollama server listens on (default: 11434)
   OLLAMA_HOST_OVERRIDE   override the URL written into the agent .env
@@ -136,57 +140,12 @@ done
 #
 # A rehearsal builds and preflights exactly what a deploy would, under its own
 # compose project name: compose names the images it builds after the project,
-# so the live stack's image tags are never touched. Agent images are built but
-# never started, so the values the agent compose file needs to interpolate
-# (the two it requires, and the SSH key directory its volume list names) get
-# placeholders; none is a secret, and none reaches a running container.
+# so the live stack's image tags are never touched. The agent worker image is
+# built but never started, and its compose file interpolates nothing.
 if [ "${REHEARSE}" = true ]; then
   export COMPOSE_PROJECT_NAME="${REHEARSAL_PROJECT:-flowtree-rehearsal}"
-  export FLOWTREE_ROOT_HOST="${FLOWTREE_ROOT_HOST:-rehearsal.invalid}"
-  export CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-rehearsal-placeholder}"
-  export SSH_KEY_DIR="${SSH_KEY_DIR:-${FLOWTREE_HOST_DIR}/rehearsal-ssh}"
-  mkdir -p "${SSH_KEY_DIR}"
   echo "Rehearsal: building and preflighting under compose project ${COMPOSE_PROJECT_NAME};" \
     "nothing running will be stopped or replaced."
-fi
-
-# ── Agent configuration ────────────────────────────────────────────
-#
-# Loaded and validated BEFORE the Maven build so a pool that cannot be
-# configured fails in seconds rather than after a full build.
-
-load_agent_env() {
-  if [ -f "${AGENT_ENV}" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "${AGENT_ENV}"
-    set +a
-  fi
-}
-
-# Prompting is only possible with a terminal attached. An unattended caller
-# (the deploy workflow) has none, and a `read` against a closed stdin would
-# otherwise fail with no indication of what is actually missing. Name the key
-# and the file that should have supplied it instead.
-require_agent_config() {
-  echo "ERROR: $1 is required to rebuild the agent pool, and no terminal is"
-  echo "  attached to prompt for it. Supply it in ${AGENT_ENV}, or export it"
-  echo "  before invoking this script. $2"
-  exit 1
-}
-
-if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
-  load_agent_env
-  if [ ! -t 0 ]; then
-    if [ -z "${FLOWTREE_ROOT_HOST:-}" ]; then
-      require_agent_config FLOWTREE_ROOT_HOST \
-        "Set FLOWTREE_AGENT_ENV to an agent .env kept outside the working tree."
-    fi
-    if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-      require_agent_config CLAUDE_CODE_OAUTH_TOKEN \
-        "Generate one with: claude setup-token"
-    fi
-  fi
 fi
 
 # When --cache is set, drop --no-cache so Docker reuses existing build
@@ -819,10 +778,8 @@ if [ "${WITH_LLM}" = true ]; then
   OLLAMA_AGENT_URL="${OLLAMA_HOST_OVERRIDE:-http://host.docker.internal:${LLM_PORT}/v1}"
   echo "Agent containers will use OPENCODE_PROVIDER_URL=${OLLAMA_AGENT_URL}"
 
-  # Persist OPENCODE_* values into the agent .env so subsequent runs
-  # without --with-llm still point at the same endpoint, and so the
-  # `. .env` load in the agent block below sees the freshly chosen
-  # URL even though the env block runs after this one. Existing keys
+  # Persist OPENCODE_* values into the agent env file so subsequent runs
+  # without --with-llm still point at the same endpoint. Existing keys
   # are replaced in place; other operator-set values are preserved.
   mkdir -p "$(dirname "${AGENT_ENV}")"
   touch "${AGENT_ENV}"
@@ -859,56 +816,15 @@ if [ "${WITH_LLM}" = true ]; then
   echo "          OPENCODE_DEFAULT_MODEL=${LLM_MODEL}"
 fi
 
-# ── Agent pool ─────────────────────────────────────────────────────
+# ── Agent worker image ─────────────────────────────────────────────
+#
+# The image is what a host Server's docker/colima Node starts once per job;
+# its entrypoint runs one CodingAgentJobWorker and exits. Building it here
+# proves it builds (the rehearsal relies on this) before anything running is
+# replaced. No agent credentials are needed: no agent runs on this daemon.
 
 if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
-  # Reload the env file: --with-llm may have written OPENCODE_* keys into it
-  # since the pre-build load.
-  load_agent_env
-
-  if [ -z "${FLOWTREE_ROOT_HOST:-}" ]; then
-    if [ ! -t 0 ]; then
-      require_agent_config FLOWTREE_ROOT_HOST \
-        "Set FLOWTREE_AGENT_ENV to an agent .env kept outside the working tree."
-    fi
-    read -rp "Controller host: " FLOWTREE_ROOT_HOST
-    if [ -z "${FLOWTREE_ROOT_HOST}" ]; then
-      echo "ERROR: Controller host is required."
-      exit 1
-    fi
-  else
-    echo "Using controller host: ${FLOWTREE_ROOT_HOST}"
-  fi
-
-  if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
-    if [ ! -t 0 ]; then
-      require_agent_config CLAUDE_CODE_OAUTH_TOKEN \
-        "Generate one with: claude setup-token"
-    fi
-    echo ""
-    echo "A Claude Code OAuth token is required."
-    echo "Generate one by running:  claude setup-token"
-    echo ""
-    read -rp "Claude Code OAuth token: " CLAUDE_CODE_OAUTH_TOKEN
-    if [ -z "${CLAUDE_CODE_OAUTH_TOKEN}" ]; then
-      echo "ERROR: Claude Code OAuth token is required."
-      exit 1
-    fi
-  else
-    echo "Using existing OAuth token"
-  fi
-
-  export FLOWTREE_ROOT_HOST CLAUDE_CODE_OAUTH_TOKEN
-
-  # Pre-create the per-agent transcript subdirectories on the host so the
-  # bind mounts resolve. Each agent gets a DISTINCT subdir (never shared)
-  # — see the volume policy in flowtree/runtime/agent/docker-compose.yml.
-  TRANSCRIPT_DIR_HOST="${TRANSCRIPT_DIR_HOST:-${FLOWTREE_HOST_DIR}/agent-transcripts}"
-  for sub in $(grep -oE '/agent-[A-Za-z0-9_-]+:/agent-transcripts:rw' "${AGENT_COMPOSE}" | cut -d: -f1); do
-    mkdir -p "${TRANSCRIPT_DIR_HOST}${sub}"
-  done
-
-  echo "Building agent pool images (cache=${USE_CACHE}); transcripts at ${TRANSCRIPT_DIR_HOST}/<agent>/..."
+  echo "Building the agent worker image (cache=${USE_CACHE})..."
   docker compose -f "${AGENT_COMPOSE}" build ${NO_CACHE_FLAG} --pull
 fi
 
@@ -943,14 +859,12 @@ if [ "${AGENTS_ONLY}" = false ]; then
 fi
 
 if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
-  AGENT_SNAPSHOT="$(mktemp)"
-  snapshot_running "${AGENT_COMPOSE}" "${AGENT_SNAPSHOT}"
-  echo "Replacing the agent pool..."
-  # --remove-orphans clears containers from services no longer in the compose
-  # file — notably the flowtree-agent-1/-2 containers left by the old `agent`
-  # replica service, whose names the explicit agent-N services now reuse.
-  swap_stack "${AGENT_COMPOSE}" "${AGENT_SNAPSHOT}" "agent pool" --remove-orphans
-  rm -f "${AGENT_SNAPSHOT}"
+  # The agent compose project no longer defines a long-running service, so
+  # --remove-orphans removes the flowtree-agent-N Server containers an older
+  # deploy started. Nothing is started in their place: a host Server's
+  # container Nodes start one container per job.
+  echo "Retiring the Server-in-a-container agent pool..."
+  docker compose -f "${AGENT_COMPOSE}" down --remove-orphans
 fi
 
 # ── Reclaim superseded images and build cache ──────────────────────

@@ -14,11 +14,14 @@
 # The `runtime` labels below are what the end-to-end smoke (smoke.sh)
 # routes its two jobs by; keep them, or pass smoke.sh the labels you use.
 #
-# kind=docker needs the Docker Node kind, which is a later addition to the
-# runtime: on a build without it the Server rejects the unknown kind at
-# startup and install.sh reports that the agent did not connect. install.sh
-# also refuses to install a docker Node unless `docker info` works for the
-# service account.
+# Each docker/colima Node starts one container per job from its image; the
+# image's entrypoint runs a single CodingAgentJobWorker, never a Server.
+# install.sh builds that image into each container Node's daemon (its
+# nodes.<i>.context, or the ambient one) and refuses to install a container
+# Node whose daemon `docker info` cannot reach for the service account.
+#
+# There is no default platform label and no platform defaulting at
+# submission: a job with no required labels may run on any Node here.
 # ─────────────────────────────────────────────────────────────────────
 
 nodes.0.kind=native

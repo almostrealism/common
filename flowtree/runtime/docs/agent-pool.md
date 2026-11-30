@@ -1,170 +1,174 @@
 # Agent Pool
 
-A self-contained Docker setup for running a pool of FlowTree agent nodes.
-Each container runs a FlowTree `Server` that connects outbound to your
-controller and executes `ClaudeCodeJob` instances via the Claude Code CLI.
+A machine offers agent capacity to a FlowTree network by running **one host
+Server** configured with a list of typed **Nodes**. The Server is installed on
+the host — a launchd daemon on macOS, a systemd unit on Linux — and connects
+outbound to the controller. Each Node takes jobs from the network and runs
+them; what differs between Node kinds is only how a job is launched:
 
-The Docker pool runs Linux containers and has no GPU. Jobs that require
-`platform=macos` (for example, jobs that need Metal) are routed instead to a
-native macOS agent running as a launchd service alongside this pool — see
-[Native macOS agent](../README.md#native-macos-agent-launchd-with-metal) in
-the runtime README and [tools/ci/macos/README.md](../../../tools/ci/macos/README.md)
-for the runner that deploys it.
+| Kind | Class | How a job runs |
+|------|-------|----------------|
+| `native` | `Node` | In the host Server's own process, on the host (Metal available on macOS) |
+| `docker` | `DockerNode` | In a fresh container per job, on the `docker` daemon of `nodes.<i>.context` (or the ambient one) |
+| `colima` | `ColimaNode` | As `docker`, always on a Colima daemon (`nodes.<i>.context`, default `colima`) |
+
+A container Node starts the **agent worker image** once per job. The image's
+entrypoint runs a single `CodingAgentJobWorker`: it reads the encoded job from
+standard input, runs it (cloning the repository, running the Claude Code CLI,
+committing and pushing), writes the job's output as one framed line to standard
+output, and exits. There is no FlowTree Server inside a container; agents are
+Nodes of the host Server, not Servers of their own.
 
 ## Prerequisites
 
-- Docker and Docker Compose
-- Maven (for building the flowtree JAR)
+- Java 17 or later and Maven 3.9 or later on the host (the installers build
+  the runtime from source)
+- For container Nodes: the `docker` CLI and a daemon the Server's account can
+  reach (Docker Engine on Linux; Colima, started as that account, on macOS)
 - A running FlowTree controller (see [Slack Integration](slack-integration.md))
 - A Claude Code OAuth token **or** an Anthropic API key
 
 ## Quick Start
 
 ```bash
-cd flowtree/agent
-./start.sh
+# as the account the Server should run as (macOS; use agent/linux on Linux)
+cp flowtree/runtime/agent/macos/agent.env.example ~/flowtree-agent/agent.env
+cp flowtree/runtime/agent/macos/nodes.properties.example ~/flowtree-agent/nodes.properties
+chmod 600 ~/flowtree-agent/agent.env            # then fill both in
+./flowtree/runtime/agent/macos/install.sh
 ```
 
-The script will:
-1. Build the flowtree module if JARs are not present
-2. Prompt for the controller host and Claude Code token
-3. Launch the agent pool via Docker Compose
-
-On subsequent runs, previously entered values are loaded from `.env` and
-pressing Enter keeps them unchanged.
+The installer checks that every container Node's daemon is reachable, builds
+the runtime JARs, builds the agent worker image into each container Node's
+daemon, installs `agent.properties` with the node list appended, restarts the
+host Server and fails unless it connects to the controller. The first run on a
+host stops and prints the one administrator command that registers the
+service. See [Running Agents](../README.md#running-agents-one-host-server-per-machine)
+in the runtime README for each platform's details.
 
 ### Scaling
 
-The pool is defined by explicit named services in `docker-compose.yml`
-(`agent-1`, `agent-2`, …). This is deliberate: a single shared host
-bind mounted on every replica would let one agent read another agent's
-transcripts, which the volume isolation policy forbids.
+Capacity is the node list. To add a container agent, add a `nodes.<i>` entry
+(indices contiguous from 0) and rerun the installer; to remove one, delete its
+entry and renumber. Every job on a container Node gets its own container, its
+own overlay filesystem and its own transcript directory, so adding Nodes never
+introduces a shared volume.
 
-To add an agent, copy an existing `agent-N` block and give it a new
-`container_name` and a distinct host subdirectory for its transcript
-bind. To remove one, delete its service block.
+### Draining and stopping
 
-### Stopping
-
-```bash
-./start.sh --stop
-```
-
-### Status
-
-```bash
-./start.sh --status
-```
+Draining a machine drains its host Server: close job intake on the controller
+(`POST /api/config/accept-automated-jobs` with `{"accept":false}`), wait until
+`GET /api/jobs/in-flight` reports no jobs, do the work, then reopen intake.
+Restarting the Server (rerunning the installer, or signalling the process the
+service manager supervises) restarts every Node on the machine at once.
 
 ## Authentication
 
-Agent containers need credentials to run Claude Code. Two methods are
-supported; the OAuth token approach is recommended for Max/Pro/Team plans.
+Credentials are carried exactly as before: what a job carries rides the
+serialized job, and the container worker decodes and uses it. The values a job
+does not carry are read from the host Server's `agent.env` and passed to every
+job's container as environment variables — by name, so their values never
+appear in the `docker` argument list:
 
-### OAuth Token (recommended)
+| Variable | Purpose |
+|----------|---------|
+| `CLAUDE_CODE_OAUTH_TOKEN` | Claude Code OAuth token from `claude setup-token` (recommended) |
+| `ANTHROPIC_API_KEY` | Pay-as-you-go alternative to the OAuth token |
+| `FLOWTREE_ROOT_HOST`, `FLOWTREE_ROOT_PORT` | Controller address, for the job's workstream and tool URLs; must be reachable from inside a container |
+| `GIT_USER_NAME`, `GIT_USER_EMAIL` | Fallback git identity the image configures |
+| `OPENCODE_PROVIDER_URL`, `OPENCODE_API_KEY`, `OPENCODE_DEFAULT_MODEL` | The alternative runner's inference endpoint |
+| `AR_CONSULTANT_LLAMACPP_URL` | The consultant's inference endpoint |
 
-Generate a long-lived token from any machine where you can open a browser:
-
-```bash
-claude setup-token
-```
-
-Copy the resulting token and provide it when `start.sh` prompts, or set it
-in `.env`:
-
-```
-CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-...
-```
-
-The token is shared by all agent containers in the pool.
-
-### API Key
-
-If you prefer pay-as-you-go billing, set `ANTHROPIC_API_KEY` instead.
-Add it to `.env` and remove or leave blank the `CLAUDE_CODE_OAUTH_TOKEN`
-line. Update `docker-compose.yml` to pass it through:
-
-```yaml
-environment:
-  - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
-```
+`SSH_KEY_DIR`, when set in `agent.env`, names a host directory of SSH keys
+that every container mounts read-only at `/home/agent/.ssh`, for private
+repositories cloned over SSH. Nothing else in the host environment reaches a
+container. A native Node runs in the Server's own environment and uses these
+values directly.
 
 ## Configuration Reference
 
-All settings live in `flowtree/runtime/agent/.env` (copied from `.env.example`).
+`agent.env` (beside the install, kept out of any checkout, mode `0600`):
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `CLAUDE_CODE_OAUTH_TOKEN` | Yes* | -- | OAuth token from `claude setup-token` |
 | `FLOWTREE_ROOT_HOST` | Yes | -- | Controller hostname or IP |
 | `FLOWTREE_ROOT_PORT` | No | `7766` | Controller FlowTree port |
-| `AGENT_COUNT` | No | — | Removed: pool size is set by explicit agent-N services in docker-compose.yml |
-| `AGENT_CPUS` | No | `4` | CPU limit per container |
-| `AGENT_MEMORY` | No | `4g` | Memory limit per container |
-| `AGENT_JVM_OPTS` | No | `-Xmx2048m` | JVM options for the FlowTree Server |
-| `GIT_USER_NAME` | No | `FlowTree Agent` | Git author name for commits |
-| `GIT_USER_EMAIL` | No | `agent@flowtree.io` | Git author email |
-| `SSH_KEY_DIR` | No | -- | Host path to SSH keys (for private repos) |
-| `FLOWTREE_NODE_LABELS` | No | -- | Comma-separated `key:value` node labels |
+| `AGENT_JVM_OPTS` | No | `-Xmx2048m` | JVM options for the host Server |
+| `GIT_USER_NAME` / `GIT_USER_EMAIL` | No | -- | Fallback git identity |
+| `SSH_KEY_DIR` | No | -- | Host SSH key directory, mounted read-only into containers |
+| `TRANSCRIPT_DIR_HOST` | No | `~/.flowtree/agent-transcripts` | Host root of the per-job transcript directories |
+| `FLOWTREE_NODE_LABELS` | No | -- | Labels for host-resident Nodes (`key:value`, comma-separated) |
 
 \* Either `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` must be set.
 
+`nodes.properties` (the typed node list):
+
+| Key | Description |
+|-----|-------------|
+| `nodes.<i>.kind` | `native`, `docker` or `colima` |
+| `nodes.<i>.labels.<name>` | A label of this Node only; container Nodes take `platform` from here |
+| `nodes.<i>.image` | Worker image of a container Node (required for `docker`/`colima`) |
+| `nodes.<i>.cpus` / `nodes.<i>.memory` | `docker run --cpus` / `--memory` |
+| `nodes.<i>.context` | `docker` context a container Node drives |
+
+There is no default platform label and no platform defaulting at submission.
+A job with no required labels may run on any non-relay Node; a job that must
+run on a particular platform carries that required label itself.
+
 ## Working Directory
 
-Agent containers use `/workspace/project` as the workspace root, backed
-by a Docker volume. When a job arrives with a `repoUrl`, the repository is
-cloned into a subdirectory (e.g., `/workspace/project/almostrealism-common`).
-
-This is controlled by the `flowtree.workingDirectory` system property,
-which can also be set via the `nodes.workingDirectory` property in
-`conf/agent.properties`. The `start.sh` script and `docker-compose.yml`
-set this automatically via the `FLOWTREE_WORKING_DIR` environment variable.
+A container Node's job runs under `/workspace/project` on the container's
+private overlay filesystem; when the job has a `repoUrl` the repository is
+cloned into a subdirectory there. The Node passes the root as
+`FLOWTREE_WORKING_DIR`, and the worker sets `flowtree.workingDirectory` from
+it, so a host-absolute working directory carried by the job is never used
+inside the container. A native Node uses the host Server's own working
+directory (`FLOWTREE_WORKING_DIR` in `agent.env`, default
+`~/flowtree-agent/workspace`).
 
 ## How It Works
 
 ```
-                     +-----------+
-                     | Controller|
-                     | :7766     |
-                     +-----+-----+
-                           |
-              +------------+------------+
-              |            |            |
-         +----+----+  +---+----+  +----+----+
-         | Agent 1 |  | Agent 2|  | Agent 3 |
-         | Server  |  | Server |  | Server  |
-         +---------+  +--------+  +---------+
-              |            |            |
-         Claude Code  Claude Code  Claude Code
+                       +------------+
+                       | Controller |
+                       |   :7766    |
+                       +-----+------+
+                             |
+                  +----------+----------+
+                  |  host Server        |   one per machine
+                  |  NodeGroup          |
+                  |   Node 0  native    |-- runs the job in-process
+                  |   Node 1  colima    |-- docker run --rm -i --init <image>
+                  |   Node 2  colima    |-- docker run --rm -i --init <image>
+                  +---------------------+
 ```
 
-Each agent container runs:
-1. A FlowTree `Server` (Java) that connects outbound to the controller
-2. The server's `Node` receives `ClaudeCodeJob` instances from the network
-3. Each job spawns `claude -p "<prompt>"` via the Claude Code CLI
-4. Git operations (clone, branch, commit, push) happen inside the container
-5. Job completion events are posted back to the controller
+1. The host Server connects outbound to the controller and offers its Nodes.
+2. The controller routes a job to a Node whose labels satisfy the job's
+   required labels; a Node that receives a job it does not satisfy relays it.
+3. A native Node runs the job in-process. A container Node encodes the job,
+   starts a container with a fresh transcript directory, feeds the encoded job
+   to the worker's standard input, streams its output under an outer silence
+   guard, forwards the job's output to the job's own output consumer, and
+   treats a non-zero container exit as a failed job.
+4. Cancelling a task kills its running containers as well as its queued jobs.
+5. Job completion events are posted back to the controller.
 
-The controller distributes jobs across connected agents based on node
-activity and queue depth. Agents with fewer active jobs receive work first.
+## Isolation
 
-## Private Repositories
-
-To clone private repos via SSH, mount your SSH keys:
-
-```
-SSH_KEY_DIR=/path/to/.ssh
-```
-
-The keys are mounted read-only at `/home/agent/.ssh` inside the container.
+- One container per job: a private overlay filesystem, Maven install space and
+  transcript directory, by construction.
+- The only writable mount is the job's own transcript directory at
+  `/agent-transcripts`; the image's entrypoint refuses to start with any other
+  writable mount, and the Node never adds one.
+- Read-only mounts (`SSH_KEY_DIR`) cannot carry data from one job to another.
 
 ## Rebuilding
 
-To force a fresh Maven build before starting:
-
-```bash
-./start.sh --rebuild
-```
-
-This rebuilds the flowtree JAR and re-copies all dependency JARs before
-launching the Docker build.
+Rerun the installer. It rebuilds the JARs and the worker image, swaps the JARs
+in atomically and restarts the host Server. `install.sh --no-build` installs
+whatever is already built and leaves the images in the daemons as they are.
+`flowtree/runtime/rebuild.sh --agents` builds the worker image on the controller
+host's own daemon (proving it builds) and removes any `flowtree-agent-N`
+container an older Server-in-a-container deployment left behind.

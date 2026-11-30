@@ -23,6 +23,17 @@ Server
         └── Node 2
 ```
 
+There is one Server per machine. An agent machine runs one **host
+Server**, installed on the host, whose Nodes are configured as a typed
+list (`nodes.<i>.kind`, see `NodeConfig`). A Node's kind decides only how
+its worker thread launches a job (`Node.launch(Job)`): a `native` Node
+runs it in the Server's own process, while a `docker` Node (`DockerNode`)
+or `colima` Node (`ColimaNode`) runs it in a fresh container per job, whose
+worker (`CodingAgentJobWorker`) is not a Server and takes no part in the
+network. Every Node, whatever its kind, has the same queue, worker thread,
+activity thread, peer connections and relay behaviour described here, so a
+container Node is routed to and relays exactly as a native Node does.
+
 ### Server Connections vs. Peer Connections
 
 These are two distinct networking layers and confusing them is a
@@ -96,7 +107,10 @@ the relay loop in the activity thread. There is no contention.
 **On an execution Node**, the worker thread pulls jobs from the
 queue. Before executing, it checks `this.satisfies(job.getRequiredLabels())`:
 
-- **Labels match:** The worker executes the job via `job.run()`.
+- **Labels match:** The worker executes the job via `launch(job)`: a
+  native Node calls `job.run()` in-process; a container Node encodes
+  the job and runs it in a fresh container, and a non-zero container
+  exit is recorded as a failed job.
 - **Labels do not match:** The worker puts the job back at the
   **end** of the queue via `addJob(job)`, yields, and continues to
   the next job. While the worker is busy executing matching jobs,
@@ -204,10 +218,19 @@ Node uses when its queue exceeds `minJobs`.
 Each Node has a `Map<String, String>` of labels set via
 `Node.setLabel(key, value)`. Labels are configured through:
 
-- Properties file: `nodes.labels.<key>=<value>`
+- Typed node list: `nodes.<i>.labels.<key>=<value>` labels Node `<i>`
+  alone; such labels are never broadcast to its siblings
+- Properties file: `nodes.labels.<key>=<value>` (group-wide)
 - Environment variable: `FLOWTREE_NODE_LABELS=key1:value1,key2:value2`
 - Auto-detection: `platform` label is set to `macos` or `linux`
 - Auto-detection: `hostname` label identifies the machine (see below)
+
+With a typed node list, the group-wide labels and the automatic labels
+apply only to Nodes that run on the host itself (`native`). A container
+Node describes its image, not the host, so it takes `platform` from its
+own `nodes.<i>.labels.platform` and never inherits the host's `platform`
+or `hostname`. There is no default platform label: a container Node with
+no configured `platform` simply has none.
 
 Labels that describe the machine rather than the configuration are the
 `AutomaticLabel` constants. Each knows how to `detect()` its own value
@@ -260,6 +283,12 @@ Each `Job` can declare required labels via `getRequiredLabels()`.
 1. The Node does **not** have `role:relay` (relay nodes never execute).
 2. Every key-value pair in `requirements` exists in the Node's labels.
 3. If `requirements` is empty, any non-relay Node satisfies it.
+
+Nothing stamps a platform requirement onto a job by default, neither at
+submission nor on the Server. A job with no required labels may therefore
+run on any non-relay Node, native or container; a job that must run on a
+particular platform carries that required label itself, and the rules
+above then keep it off every Node of the wrong kind.
 
 ### Important Invariant
 

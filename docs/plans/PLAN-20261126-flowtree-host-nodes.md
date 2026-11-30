@@ -495,11 +495,10 @@ one-to-one onto these five stages.
 7. *sendKill* — `DockerNode.sendKill` kills the running task's container via the launcher.
 
 - Not changed here (Stage 5): the agent image's `entrypoint.sh`/`Dockerfile`/compose. That
-  image's `ENTRYPOINT` always starts a Server, so `DockerCliContainerLauncher` passes the
-  request command's first element as `--entrypoint` and the `DockerNode` command is
-  `java -cp /app/lib/* io.flowtree.jobs.CodingAgentJobWorker` (the image's library
-  directory). The in-image startup checks therefore do not run for a worker container;
-  the per-job request is what keeps the transcript directory the only writable mount.
+  image's `ENTRYPOINT` still started a Server, so `DockerCliContainerLauncher` passed the
+  request command's first element as `--entrypoint` and the `DockerNode` command was
+  `java -cp /app/lib/* io.flowtree.jobs.CodingAgentJobWorker`. **Superseded in Stage 5**:
+  the entrypoint now is the worker, and the `--entrypoint` override is gone.
 - Review-round hardening: container names and transcript directories carry a per-launch
   nonce (a factory gives every job it creates the same task id, and task ids are
   sanitized for the runtime); `sendKill` reaches every container registered for the
@@ -532,21 +531,35 @@ one-to-one onto these five stages.
   such entries is pure Stage 1. Reverting disables the kind; native Nodes and the
   old compose layout are untouched.
 
-### Stage 3 — Linux host install path (modelled on macOS)
+### Stage 3 — Linux host install path (modelled on macOS) — **IMPLEMENTED (PR #1149)**
 
-**Changes**
-- A `flowtree/runtime/agent/linux/` install path mirroring `macos/`: build/stage/
-  swap JARs atomically (`install.sh`), a systemd unit in place of the
-  launchd plist, the same split-Maven-repo precondition (`install.sh`), and
-  the same controller-connection verification (`install.sh`).
-- The host Server runs native + Docker Nodes from one typed `agent.properties`.
+**Changes (as landed)**
+- `flowtree/runtime/agent/linux/` mirrors `macos/`: `install.sh` builds, stages and swaps
+  the JARs atomically, installs `agent.properties` with the operator's typed node list
+  (`nodes.properties`, example in `nodes.properties.example`) appended, renders the
+  systemd unit (`flowtree-agent.service`) and refuses to continue unless the unit systemd
+  loaded is byte-for-byte the rendered one, enabled at boot and not awaiting a
+  daemon-reload, then restarts the Server under `Restart=always` and fails unless the new
+  process connects to the controller. `register-unit.sh` is the one-time, root-run
+  registration from an administrator-owned checkout (it validates the unit before root
+  acts on it); `run.sh` is the launcher; `smoke.sh` is the ops-gated end-to-end check
+  that sends one job to a native Node and one to a Docker Node through the controller.
+- Preconditions: an owner-only env file (it holds the credential), Maven 3.9 or later
+  (split local repository), and — when the node list configures a Docker Node — a daemon
+  the service account can reach. Never runs as root.
+- The parts that do not depend on a service manager (env-file checks, the Maven probe,
+  the build, the stage/swap and build provenance) moved into the shared
+  `flowtree/runtime/agent/host/install-lib.sh`, which `macos/install.sh` sources too.
 
-**Tests that prove it**
-- Script-level: a dry-run/CI lint of the install script (shellcheck + the existing
-  `--no-build` path) and a unit/integration check that the rendered unit matches the
-  registered one, mirroring the macOS `cmp -s` guard (`install.sh`).
-- An end-to-end smoke (ops-gated, not in the unit suite): one host Server with one
-  native and one Docker Node takes one job of each kind through the controller.
+**Tests that prove it (landed)**
+- `tools/tests/test_linux_host_install.py` drives `install.sh` against fake `systemctl`,
+  `ss`, `mvn`, `docker`, `java` and `uname`: unregistered/stale/not-enabled/
+  needs-reload units are refused, the JARs are swapped in with provenance, a running
+  agent is restarted and its replacement verified, the preconditions (env-file mode,
+  Maven version, Docker daemon, root) are enforced, and the rendered unit passes the
+  registrar's validation. Its shellcheck test skips where `shellcheck` is absent; CI does
+  not install it yet (task f92e28b2, listed under the CI-locked changes below).
+- The ops-gated smoke (`smoke.sh`) is not in the unit suite.
 
 **Rollback / migration**
 - Additive; the macOS and container deployments are unaffected. A Linux host can run
@@ -602,9 +615,9 @@ one-to-one onto these five stages.
 - A new kind behind config; reverting removes the kind. Colima and Docker hosts
   coexist on the same FlowTree network because the wire protocol is unchanged.
 
-### Stage 5 — Operations and retirement of the Server-in-a-container layout
+### Stage 5 — Operations and retirement of the Server-in-a-container layout — **IMPLEMENTED in the repository; CI-locked changes and host cutover pending**
 
-**Changes**
+**Changes (planned)**
 - Port deploy / drain / rebuild / fleet scripts from "an agent is a container
   running a Server" to "a host Server with configured Nodes": draining a machine
   drains its host Server; rebuild restarts one host Server, not N containers.
@@ -615,16 +628,184 @@ one-to-one onto these five stages.
 - Update architecture/operations docs (`flowtree/runtime/README.md`,
   `flowtree/runtime/docs/node-relay.md`, operations docs) to the new model.
 
+**Changes (as landed)**
+
+*Worker output encoding (task 9847c7db).*
+- `JobOutput` (base/io) gained a protected extension point — `encodeExtension()` /
+  `decodeExtension(String)` — so a subtype's own fields travel through
+  `JobOutput.encode()`/`decode(String)` as one segment between the timestamp and the
+  output. A plain `JobOutput` writes no segment, so its encoding is unchanged; `decode`
+  asks a fresh instance of the encoded class whether it has one. `decode` was also made
+  robust: it no longer throws on an empty output or mis-parses an output that starts
+  with `/`.
+- `CodingAgentJobOutput` has a no-argument constructor and carries its exit code,
+  session id and prompt in that segment (decimal exit code; Base64 session id and
+  prompt, `-` for null), so a prompt with line breaks or the entry separator cannot
+  corrupt the record.
+- `ContainerWorkerResult` now carries the `JobOutput.encode()` of whatever output the job
+  emitted (Base64 on the framed line, so it stays newline-safe), and `jobOutput()` decodes
+  it back to the same type. `CodingAgentJobWorker` captures any `JobOutput` with no
+  `instanceof`, and `DockerNode` forwards the decoded output tagged with the host job's
+  task id (`JobOutput.setTaskId`).
+- `ContainerWorkerResultTest` round-trips a plain `JobOutput` (every field, multi-line
+  output containing the separator) and a `CodingAgentJobOutput` (type, prompt, session id,
+  exit code, multi-line text), and an output whose session id and prompt are absent.
+
+*The agent image is only the per-job worker.*
+- `flowtree/runtime/agent/entrypoint.sh` keeps the writable-mount guard and the git
+  identity, then `exec`s one `CodingAgentJobWorker` (stdin stays attached). It never
+  starts a Server. The `Dockerfile` no longer copies `agent.properties`.
+- `DockerCliContainerLauncher` no longer passes `--entrypoint`; the container runs the
+  image's own entrypoint, so the in-image guard now runs for every job. It adds `--init`
+  (zombie reaping, which compose's `init: true` used to provide) and passes environment
+  values by name (`-e NAME`) with the values in the `docker` process's own environment,
+  so a credential never appears in the host's process table. `ContainerRequest.command()`
+  and `DockerNode.WORKER_CLASSPATH` are gone.
+- Credentials are unchanged (Decision 7): what the job carries rides the payload. The
+  values it does not carry are forwarded from the host Server's environment as container
+  environment variables (`DockerNode.FORWARDED_ENV`: `FLOWTREE_ROOT_HOST/PORT`,
+  `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `GIT_USER_NAME/EMAIL`,
+  `OPENCODE_PROVIDER_URL/API_KEY/DEFAULT_MODEL`, `AR_CONSULTANT_LLAMACPP_URL`), and
+  `SSH_KEY_DIR`, when set, is mounted read-only at `/home/agent/.ssh`. No other host value
+  reaches a container, and no credential-reference design was introduced.
+
+*Compose, rebuild and the host installers.*
+- `flowtree/runtime/agent/docker-compose.yml` defines a single build-only `agent` service
+  with no volumes, no restart policy and no fixed image name (compose names it after the
+  project, so a rehearsal never retags the image a live Node runs). The `agent-N` Server
+  services, `start.sh` and the pool's `.env.example` are removed.
+- `rebuild.sh --agents` builds that image (proving it builds, which the rehearsal relies
+  on) and then `docker compose ... down --remove-orphans` removes any `flowtree-agent-N`
+  Server container an older deploy left behind. It no longer needs or prompts for agent
+  credentials; `FLOWTREE_AGENT_ENV` is now read only by `--with-llm`. `test-rebuild.sh`
+  pins the order (image build → preflight → controller swap → retirement), that no agent
+  container is started, and that a failed image build retires nothing.
+- `host/install-lib.sh` gained the node-list helpers both installers use:
+  `container_nodes` (parses `nodes.<i>.kind/context/image` with the runtime's
+  `java.util.Properties` separators; a colima Node with no context resolves to `colima`,
+  exactly as `ColimaNode` does), `require_container_runtimes` (`docker [--context]
+  info` for every container Node, then a configured image), `build_worker_images` (builds
+  the worker image into each distinct context/image once, skipped under `--no-build`) and
+  `install_agent_properties`. `macos/install.sh` now supports `nodes.properties` too, so a
+  macOS host Server runs one native Node plus Colima Nodes; `macos/nodes.properties.example`
+  shows that list. Both `agent.env.example` files document the forwarded values.
+  `tools/tests/test_linux_host_install.py` covers the context check, the missing-image
+  refusal and the per-context image build.
+- Draining is unchanged in mechanism and now means "drain the host Server": the
+  controller's intake switch plus `GET /api/jobs/in-flight`, then the installer.
+
+*Documentation.* `flowtree/runtime/README.md` (overview, the worker image, "Running
+Agents: one host Server per machine" with a typed `agent.properties` example of one
+native Node, two Colima Nodes and a Docker Node, draining), `flowtree/runtime/docs/agent-pool.md`
+(rewritten), `flowtree/runtime/docs/node-relay.md` (one Server per machine, `launch`,
+per-Node labels, no default platform label), `flowtree/docs/operations/SETUP.md`,
+`OPENCODE.md` (transcript isolation and location), `COLIMA_DEPLOY_HOST.md` (task
+609f5405: the deploy host runs the controller stack on a service account's Colima and one
+host Server with `nodes.<i>.kind=colima` Nodes on the agent account's Colima),
+`docs/internals/standalone-modules.md` and the stack-setup tutorial.
+
+*Controller deployment.* Untouched (§4): no controller code, controller compose file or
+controller image changed.
+
 **Tests that prove it**
-- CI lint of the changed scripts; `validate_agent_volume_isolation.py` updated to
-  assert the per-job launch isolation instead of per-service compose isolation.
-- Documentation review; the "done when" checklist in the tracker task.
+- `ContainerWorkerResultTest`, `DockerNodeTest` (the image entrypoint runs unchanged with
+  `--init`; forwarded values stay out of the argument list; SSH keys are mounted
+  read-only), `ColimaNodeTest`, `NodeConfigTest`, `CodingAgentJobWorkerTest`.
+- `flowtree/runtime/test-rebuild.sh`, `tools/tests/test_linux_host_install.py`,
+  `tools/tests/test_native_access_launchers.py`, `tools/tests/test_deploy_rehearsal.py`
+  and `tools/ci/test_validate_agent_volume_isolation.py` (the real compose file still
+  validates: one agent service, no volumes).
 
 **Rollback / migration**
-- This is the only stage that removes the old path, and it runs last — after the new
-  path is proven on at least one host. Until then, old and new layouts interoperate,
-  so retirement is a fleet-wide cutover done machine by machine, reversible by
-  re-enabling a machine's compose stack.
+- This is the only stage that removes the old path. Merging it retires the
+  Server-in-a-container layout: the next `rebuild.sh --agents` removes the
+  `flowtree-agent-N` containers and starts none, and a newly built agent image no longer
+  starts a Server. It must therefore be merged only once a host is running the new layout
+  (a host Server with container Nodes), and deployed with `redeploy_agents=false` until
+  the CI-locked changes below land, because `deploy.yaml` still asserts that
+  `flowtree-agent-1/-2` were recreated. Rollback is re-deploying the commit before this
+  stage on a machine and restarting its compose stack.
+
+### Stage 5 — CI-locked changes
+
+These files are under the CI-file lock and cannot change on this branch. Apply them
+together on one `ci/...` branch, landed with or before the first agent deploy after this
+stage merges.
+
+1. **`.github/workflows/deploy.yaml`**
+   - `on.workflow_dispatch.inputs.redeploy_agents.description`: replace "Rebuild and
+     recreate the agent pool (flowtree-agent-1/-2 and the native macOS agent)" with
+     "Rebuild the agent worker image, retire any Server-in-a-container agents, and
+     reinstall the host Server (deploy-macos-agent)". *Why:* there is no pool to recreate.
+   - Remove the step "Record the agent containers being replaced" (`id: agents_before`).
+     *Why:* there are no `flowtree-agent-N` containers to record.
+   - Replace the step "Verify the agent pool was replaced" with "Verify no
+     Server-in-a-container agent remains": fail if
+     `docker ps -aq --filter 'name=^flowtree-agent-'` prints anything. *Why:* the current
+     step fails every agent deploy once `rebuild.sh --agents` retires those containers;
+     the new invariant is that none exist.
+   - In "Rebuild and restart the controller stack", drop the `FLOWTREE_AGENT_ENV`
+     variable, its `vars.FLOWTREE_AGENT_ENV` wiring and the
+     `/Users/Shared/flowtree/secrets/agent.env` fallback, and reword the comment about
+     `--agents` ("the agent image bundles the flowtree JARs … leaves flowtree-agent-1/-2
+     on the JARs") to: `--agents` builds the worker image and retires old agent
+     containers; a running agent changes only when `deploy-macos-agent` reinstalls the
+     host Server. *Why:* `rebuild.sh --agents` no longer reads agent credentials.
+   - `deploy-macos-agent` header comment: replace "The Docker pool has no GPU. This job
+     keeps a third agent — a plain JVM under launchd …" with a description of the machine's
+     one host Server (a native Node with Metal plus Colima Nodes) that `install.sh` rebuilds
+     — JARs and the worker image in the agent account's Colima — and restarts. *Why:* that
+     job is now the whole agent deploy for the host. No step change is required: it already
+     runs `macos/install.sh`, which builds the worker image into the Colima context its
+     node list names. The `ar-deploy-agent` runner account must have Colima and the
+     `docker` CLI on `FLOWTREE_AGENT_PATH`/the launchd PATH (see `COLIMA_DEPLOY_HOST.md`).
+2. **`tools/ci/drain-agent-jobs.sh`** — no functional change required: it counts the
+   controller's in-flight jobs across every workstream, which is exactly "drain the
+   machine's host Server" in the new model. Optional wording: "agent containers" →
+   "agent jobs" in the header comment.
+3. **`tools/ci/validate_agent_volume_isolation.py`** and
+   **`tools/ci/test_validate_agent_volume_isolation.py`** — assert the per-job launch
+   isolation instead of per-service compose isolation:
+   - Validator: the agent compose file must define agent services that are image builds
+     only — fail if an agent service declares any `volumes`, a `restart` policy, a
+     `command`, or an `entrypoint` (a long-running agent service is the retired layout);
+     keep "no agent services found" as an error so the file cannot silently vanish.
+     Keep the cross-service checks for any compose file passed explicitly.
+   - Tests: a case proving a compose file with an `agent-1` service carrying a transcript
+     volume now fails ("a Server-in-a-container service"), a case for `restart:` and one for
+     `command:`; the real-file test keeps passing. Per-job isolation itself (a distinct
+     `/agent-transcripts` subdirectory per launch and no other writable mount) is asserted
+     in Java by `DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory` and
+     `sshKeysAreMountedReadOnly`; reference those in the validator's docstring.
+   - `.github/workflows/analysis.yaml`, `agent_isolation_changed`: add
+     `flowtree/runtime/src/main/java/io/flowtree/node/DockerNode.java` and
+     `flowtree/runtime/src/main/java/io/flowtree/node/DockerCliContainerLauncher.java`
+     to `ISO_FILES`. *Why:* those classes now own the isolation the compose file used to
+     express.
+4. **Shellcheck in CI (task f92e28b2)** — `.github/workflows/analysis.yaml`, job
+   `python-tests`: add a step before the tests that installs shellcheck
+   (`sudo apt-get update && sudo apt-get install -y shellcheck`) so
+   `tools/tests/test_linux_host_install.py::ScriptHygieneTests::test_scripts_are_shellcheck_clean`
+   runs instead of skipping, and extend that test's script list (not CI-locked, but done
+   in the same change) to `flowtree/runtime/agent/entrypoint.sh`,
+   `flowtree/runtime/agent/macos/install.sh` and `flowtree/runtime/rebuild.sh`, all of
+   which Stage 5 changed. Fix any finding in the scripts; never exclude a check.
+5. **`tools/ci/macos/README.md`**, section "Deploying the native macOS agent": describe
+   the agent as the machine's one host Server (native Node + Colima Nodes) and add that
+   the `worker` account needs Colima started under it (as a LaunchDaemon with
+   `UserName` set to it) and `docker` on its tool PATH, because `install.sh` now builds the
+   worker image into that Colima daemon. *Why:* documentation of the runner the deploy
+   job uses; it lives under the lock.
+6. **`.github/CLAUDE.md`** (not under the lock, but it documents the workflows above and
+   should change with them): rewrite "The agent pool is part of the deploy" to say the
+   deploy builds the worker image, retires `flowtree-agent-N` containers and asserts none
+   remain, and that `deploy-macos-agent` reinstalls the host Server; update the
+   `agent-volume-isolation` job description to the per-job isolation in item 3.
+
+Done on this branch rather than deferred, because it is outside the lock: the Docker-daemon
+precondition tests in `tools/tests/test_linux_host_install.py` passed on a host with a real
+`docker` in `/usr/local/bin` (the installer's default tool path precedes the fake), so they
+now point `FLOWTREE_AGENT_PATH` at the fake bin and exercise the fake.
 
 ---
 

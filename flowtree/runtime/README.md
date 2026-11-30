@@ -4,13 +4,14 @@ FlowTree is a distributed processing framework built on a decentralized peer-to-
 
 ## System Overview
 
-A full FlowTree deployment has two parts — a **controller stack** running on a server and an **agent pool** running wherever compute is available. The controller coordinates job dispatch and integrates with external services; the agents do the actual work.
+A full FlowTree deployment has two parts — a **controller stack** running on a server and **agent capacity** running wherever compute is available. The controller coordinates job dispatch and integrates with external services; the agents do the actual work.
 
-The agent pool itself has two kinds of members: a Docker Compose pool of Linux
-containers (no GPU), and a native macOS agent running as a launchd service for
-jobs that require `platform=macos` (see
-[Native macOS agent](#native-macos-agent-launchd-with-metal) below). Both are
-deployed by the same workflow and connect outbound to the same controller.
+Agent capacity is one **host Server** per machine, installed on the host (a
+launchd daemon on macOS, a systemd unit on Linux) and configured with a typed
+list of Nodes: `native` Nodes run jobs in-process on the host (with Metal on
+macOS), and `docker`/`colima` Nodes run each job in a fresh container (see
+[Running Agents](#running-agents-one-host-server-per-machine) below). Every host
+Server connects outbound to the same controller.
 
 ```
   External triggers
@@ -36,18 +37,16 @@ deployed by the same workflow and connect outbound to the same controller.
               │ outbound :7766
               ▼
 ┌────────────────────────────────────────────────────────┐
-│  Agent Pool  (flowtree/runtime/agent/docker-compose)           │
+│  Agent machine: one host Server (launchd / systemd)    │
 │                                                        │
 │  ┌───────────┐   ┌───────────┐   ┌───────────┐        │
-│  │  agent-1  │   │  agent-2  │   │  agent-N  │        │
-│  │  Claude   │   │  Claude   │   │  Claude   │        │
-│  │  Code CLI │   │  Code CLI │   │  Code CLI │        │
+│  │  Node 0   │   │  Node 1   │   │  Node N   │        │
+│  │  native   │   │  colima   │   │  docker   │        │
+│  │ in-process│   │ container │   │ container │        │
+│  │           │   │  per job  │   │  per job  │        │
 │  └───────────┘   └───────────┘   └───────────┘        │
 └────────────────────────────────────────────────────────┘
 ```
-
-Not pictured above: a native macOS agent (launchd service, not Docker) that
-runs alongside this pool and receives jobs labeled `platform=macos`.
 
 ### Component Roles
 
@@ -57,7 +56,7 @@ runs alongside this pool and receives jobs labeled `platform=macos`.
 | **`ar-manager`** | `tools/mcp/manager/` | **Preferred entrypoint.** Python MCP server that exposes FlowTree to Claude Code agents, Claude mobile, CI pipelines, and any other HTTP client. Handles authentication, rate limiting, GitHub integration, and memory. |
 | `ar-memory` | `tools/mcp/memory/` | Semantic vector store that persists agent memories and decisions across sessions |
 | `fleet-db`, `fleet-grafana` | `tools/fleet/`, `flowtree/runtime/controller/grafana/` | Runner-fleet monitoring: the Postgres store every runner host's collector and the GitHub poller write to, and the Grafana capacity dashboard over it. Bound to the tailnet address only; see `tools/fleet/README.md`. |
-| Agent containers | `flowtree/runtime/agent/` | Each agent connects outbound to the controller, receives `ClaudeCodeJob` instances, and executes Claude Code prompts inside a Docker container with its own git workspace |
+| Agent host Server | `flowtree/runtime/agent/macos/`, `flowtree/runtime/agent/linux/` | One per machine; connects outbound to the controller and runs `ClaudeCodeJob` instances on its Nodes — in-process, or in a fresh container per job from the agent worker image (`flowtree/runtime/agent/Dockerfile`) with its own git workspace |
 
 ### ar-manager is the preferred entrypoint
 
@@ -119,30 +118,20 @@ This script (run from the repo root):
 ./flowtree/runtime/rebuild.sh ar-manager            # just the manager
 ```
 
-### Start the agent pool too
+### The agent worker image
 
 ```bash
-./flowtree/runtime/rebuild.sh --agents        # controller stack + agent pool
-./flowtree/runtime/rebuild.sh --agents-only   # agent pool only (controller already running)
+./flowtree/runtime/rebuild.sh --agents        # controller stack + agent worker image
+./flowtree/runtime/rebuild.sh --agents-only   # agent worker image only
 ```
 
-The agent image bundles the flowtree JARs, so a change under `flowtree/agents`
-reaches a running agent only through one of these two forms — rebuilding the
-controller stack alone leaves `flowtree-agent-1`/`-2` on the JARs they were last
-built with.
-
-Agent configuration comes from `flowtree/runtime/agent/.env`, which is
-gitignored. When rebuilding from a checkout that does not carry it (a CI runner
-workspace), point the script at a copy kept outside the working tree:
-
-```bash
-FLOWTREE_AGENT_ENV=/Users/Shared/flowtree/secrets/agent.env \
-  ./flowtree/runtime/rebuild.sh --agents
-```
-
-With no terminal attached, a missing `FLOWTREE_ROOT_HOST` or
-`CLAUDE_CODE_OAUTH_TOKEN` fails with the name of the missing key instead of
-waiting on a prompt.
+Agents no longer run as containers that each hold a FlowTree Server (see
+[Running Agents](#running-agents-one-host-server-per-machine)). `--agents` builds
+the agent worker image on this daemon, which proves it builds, and removes the
+`flowtree-agent-N` Server containers an older deploy left behind; it starts no
+container and needs no agent credentials. The host Server's installer builds the
+image into the daemon of every container Node it runs and restarts that Server,
+which is what reaches a running agent.
 
 ### Controller operator settings
 
@@ -196,19 +185,76 @@ Workstreams are defined in `/Users/Shared/flowtree/controller/workstreams.yaml`.
 
 ---
 
-## Running the Agent Pool
+## Running Agents: one host Server per machine
 
 See [Agent Pool](docs/agent-pool.md) for full details.
 
-```bash
-# Docker (recommended)
-./flowtree/runtime/rebuild.sh --agents-only
+Each machine that offers agent capacity runs **one FlowTree host Server**,
+installed on the host (a launchd daemon on macOS, a systemd unit on Linux) and
+configured with a typed list of **Nodes**. A native Node runs jobs in the
+Server's own process on the host; a `docker` or `colima` Node starts one
+container per job from the agent worker image, whose entrypoint runs a single
+`CodingAgentJobWorker` and exits. There is no Server inside a container. Every
+Node takes part in routing and relay exactly as before, each with its own
+labels, and the Server connects outbound to the controller on port 7766
+(`FLOWTREE_ROOT_HOST`).
 
-# Or directly
-cd flowtree/agent && ./start.sh
+### The typed node list
+
+The installers append `~/flowtree-agent/nodes.properties` (or the file
+`FLOWTREE_AGENT_NODES` names) to the installed `agent.properties`. A macOS host
+with one native Node (Metal available) and two Colima Nodes, plus a plain
+Docker Node on a second daemon context:
+
+```properties
+# conf/agent.properties as installed: the module defaults, then the node list
+server.port=-1
+nodes.peers.max=4
+nodes.jobs.max=1
+
+nodes.0.kind=native
+
+nodes.1.kind=colima
+nodes.1.labels.platform=linux
+nodes.1.image=flowtree/agent:latest
+nodes.1.cpus=4
+nodes.1.memory=4g
+
+nodes.2.kind=colima
+nodes.2.labels.platform=linux
+nodes.2.image=flowtree/agent:latest
+nodes.2.cpus=4
+nodes.2.memory=4g
+
+nodes.3.kind=docker
+nodes.3.context=desktop-linux
+nodes.3.labels.platform=linux
+nodes.3.image=flowtree/agent:latest
 ```
 
-Agents read `FLOWTREE_ROOT_HOST` to find the controller and connect outbound on port 7766.
+- Indices are the node ids and must be contiguous from 0. Without any
+  `nodes.<i>.kind` entry the Server builds the legacy homogeneous group of
+  native Nodes from `nodes.initial`.
+- Labels are per Node and never broadcast to siblings. The native Node takes the
+  host's `platform` and `hostname` automatically; a container Node takes its
+  `platform` from the file, because that is a property of its image. There is
+  no default platform label and no platform defaulting at submission: a job
+  with no required labels may run on any non-relay Node, and a job that must run
+  on a particular platform carries that required label itself.
+- A `colima` Node drives `docker --context <nodes.<i>.context>`, or Colima's own
+  `colima` context when none is set — never the ambient context. A `docker` Node
+  uses `nodes.<i>.context` when set and the ambient context otherwise.
+- `nodes.<i>.cpus` and `nodes.<i>.memory` become `docker run --cpus/--memory`.
+
+Credentials are unchanged: they ride the serialized job as they always have.
+The values a job does not carry — the agent token (`CLAUDE_CODE_OAUTH_TOKEN` or
+`ANTHROPIC_API_KEY`), the controller address, the fallback git identity and the
+`OPENCODE_*`/`AR_CONSULTANT_LLAMACPP_URL` endpoints — are read from the host
+Server's `agent.env` and passed to each job's container as environment
+variables (by name; the values never appear in the `docker` argument list).
+Each container gets its own transcript directory under `TRANSCRIPT_DIR_HOST`
+(default `~/.flowtree/agent-transcripts`) mounted at `/agent-transcripts`, and
+no other writable mount.
 
 ### Start a single agent (bare metal)
 
@@ -219,22 +265,23 @@ Agents read `FLOWTREE_ROOT_HOST` to find the controller and connect outbound on 
 Requires Java 17, Maven, Node.js, and the Claude Code CLI installed locally.
 This runs in the foreground from the checkout; it is for trying things out.
 
-### Native macOS agent (launchd, with Metal)
-
-The Docker pool runs Linux containers and has no GPU. For jobs that require
-`platform=macos`, a native agent runs as a launchd service on a Mac and is
-deployed by the same workflow that rebuilds the pool:
+### macOS host Server (launchd)
 
 ```bash
-# as the account the agent should run as
+# as the account the Server should run as
 cp agent/macos/agent.env.example ~/flowtree-agent/agent.env   # then fill it in
+cp agent/macos/nodes.properties.example ~/flowtree-agent/nodes.properties   # optional typed node list
 ./agent/macos/install.sh
 # first time only: it stops and prints the one `sudo` command (register-daemon.sh,
 # run from a checkout the administrator owns) that registers the service;
 # run it as an administrator, then run install.sh again
 ```
 
-`install.sh` builds the JARs, installs them under `~/flowtree-agent`, and
+`install.sh` checks that every container Node's daemon is reachable by this
+account (`docker [--context <name>] info`), builds the JARs and installs them
+under `~/flowtree-agent`, builds the agent worker image into each container
+Node's daemon (a Colima VM does not see images built by Docker Desktop, nor by
+another account's Colima), installs `agent.properties` with the node list, and
 restarts `com.almostrealism.flowtree-agent` — a LaunchDaemon in the system
 domain that runs as this account (`KeepAlive`, so it survives crashes and
 reboots with nobody logged in) — then fails unless the new process connects to
@@ -245,13 +292,10 @@ not there after a reboot and, on a host where the account is only reached via
 `su`, refuses bootstraps outright. `tools/ci/macos/README.md` ("Deploying the
 native macOS agent") covers the runner and the registration.
 
-### Native Linux host Server (systemd)
+### Linux host Server (systemd)
 
-On a Linux host, one host Server runs every Node of the machine — native
-Nodes that run jobs in-process and, with the Docker Node kind, Nodes that
-launch a container per job — instead of one Server inside each agent
-container. It is installed the same way as the macOS agent, with a systemd
-system unit in place of the LaunchDaemon:
+The Linux host Server is installed the same way, with a systemd system unit in
+place of the LaunchDaemon:
 
 ```bash
 # as the account the Server should run as
@@ -267,8 +311,9 @@ install -D -m 644 agent/linux/nodes.properties.example ~/flowtree-agent/nodes.pr
 credential, can be read or written by any account but its owner, without
 Maven 3.9 or later (jobs isolate their
 Maven installs with a split local repository) and, when the node list
-configures a Docker Node, without a Docker daemon the account can reach. It
-builds and atomically swaps the JARs under `~/flowtree-agent`, appends the
+configures a container Node, without a daemon the account can reach in that
+Node's context. It builds and atomically swaps the JARs under `~/flowtree-agent`,
+builds the worker image into each container Node's daemon, appends the
 node list to the installed `agent.properties`, renders
 `almostrealism-flowtree-agent.service` and fails unless it is byte-for-byte the
 unit systemd loaded, enabled at boot and not awaiting a daemon-reload. It then
@@ -276,6 +321,15 @@ restarts the process (`Restart=always` brings it back) and fails unless the new
 process connects to the controller. `agent/linux/smoke.sh` is the operations
 end-to-end check: it sends one job to the native Node and one to the Docker
 Node through the controller and requires both to succeed.
+
+### Draining and redeploying a machine
+
+Draining a machine drains its one host Server: close job intake on the
+controller (`POST /api/config/accept-automated-jobs {"accept":false}`), wait
+for in-flight jobs to finish (`GET /api/jobs/in-flight`), rerun the installer,
+and reopen intake. Restarting the host Server restarts every Node on the
+machine at once; a running container Node's job ends with it, which is why the
+drain comes first. There are no per-agent containers to replace.
 
 ---
 

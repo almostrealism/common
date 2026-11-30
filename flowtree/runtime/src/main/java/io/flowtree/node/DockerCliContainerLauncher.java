@@ -37,13 +37,18 @@ import java.util.concurrent.ExecutionException;
  * Docker Engine socket. This keeps the host Server free of a client-library
  * dependency and of raw root-equivalent socket access.
  *
- * <p>{@link #launch(ContainerRequest)} runs {@code docker run --rm -i}, feeds the
- * encoded job to the container's standard input on a separate thread, and streams its
- * combined output.
- * The first element of {@link ContainerRequest#command()} is passed as
- * {@code --entrypoint} and the rest as its arguments, so the request's command runs
- * in place of the image's own entrypoint — the agent image's entrypoint starts a
- * Server, which a container Node must never run.</p>
+ * <p>{@link #launch(ContainerRequest)} runs {@code docker run --rm -i --init}, feeds
+ * the encoded job to the container's standard input on a separate thread, and streams
+ * its combined output. The container runs the image's own entrypoint, which for the
+ * agent image runs one {@code CodingAgentJobWorker} and exits, so the image's startup
+ * checks (the writable-mount guard among them) run for every job. {@code --init} puts
+ * an init process at PID 1, so the agent's orphaned helper processes are reaped
+ * rather than accumulating as zombies under the worker JVM.</p>
+ *
+ * <p>Environment values are never written into the {@code docker} argument list, where
+ * any account on the host could read them from the process table: each variable is
+ * named with a bare {@code -e NAME}, and its value is placed in the environment of the
+ * {@code docker} process, from which the CLI copies it into the container.</p>
  *
  * <p>When a {@linkplain #DockerCliContainerLauncher(String) context} is configured,
  * every invocation carries a {@code docker --context <name>} global flag, so the
@@ -93,6 +98,7 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 		prepareTranscriptDirectory(request);
 
 		ProcessBuilder builder = new ProcessBuilder(runCommand(request));
+		builder.environment().putAll(request.env());
 		builder.redirectErrorStream(true);
 		Process process = builder.start();
 
@@ -143,8 +149,9 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 
 	/**
 	 * Returns the {@code docker run} invocation for a request: the container name,
-	 * resource limits, environment, read-only mounts and the single writable transcript
-	 * mount, then the request's command with its first element as the entrypoint.
+	 * resource limits, the names of the environment variables (whose values travel in
+	 * the {@code docker} process's own environment), read-only mounts and the single
+	 * writable transcript mount, then the image, whose own entrypoint the container runs.
 	 * It is an instance method because the invocation is this launcher's translation
 	 * of a runtime-neutral request into its own CLI.
 	 *
@@ -156,6 +163,7 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 		command.add("run");
 		command.add("--rm");
 		command.add("-i");
+		command.add("--init");
 		command.add("--name");
 		command.add(request.name());
 
@@ -168,9 +176,9 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 			command.add(request.memory());
 		}
 
-		for (Map.Entry<String, String> e : request.env().entrySet()) {
+		for (String name : request.env().keySet()) {
 			command.add("-e");
-			command.add(e.getKey() + "=" + e.getValue());
+			command.add(name);
 		}
 		for (Map.Entry<String, String> m : request.readOnlyMounts().entrySet()) {
 			command.add("-v");
@@ -181,16 +189,7 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 			command.add(request.transcriptHostDir() + ":" + request.transcriptMountPath());
 		}
 
-		List<String> containerCommand = request.command();
-		if (!containerCommand.isEmpty()) {
-			command.add("--entrypoint");
-			command.add(containerCommand.get(0));
-		}
-
 		command.add(request.image());
-		if (containerCommand.size() > 1) {
-			command.addAll(containerCommand.subList(1, containerCommand.size()));
-		}
 		return command;
 	}
 

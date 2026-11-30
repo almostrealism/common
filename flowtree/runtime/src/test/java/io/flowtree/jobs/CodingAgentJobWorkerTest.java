@@ -78,12 +78,15 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 				CodingAgentJobWorker.EXIT_COMPLETED, run.status);
 		List<ContainerWorkerResult> results = run.results();
 		Assert.assertEquals("exactly one result frame is written", 1, results.size());
+		Assert.assertTrue("the frame carries the type of output the job emitted",
+				results.get(0).jobOutput() instanceof CodingAgentJobOutput);
+		CodingAgentJobOutput output = (CodingAgentJobOutput) results.get(0).jobOutput();
 		Assert.assertEquals("the frame carries the job's output", "the agent output",
-				results.get(0).output());
+				output.getOutput());
 		Assert.assertEquals("the frame carries the agent session", "session-task-ok",
-				results.get(0).sessionId());
+				output.getSessionId());
 		Assert.assertEquals("the frame carries the prompt", "prompt-task-ok",
-				results.get(0).prompt());
+				output.getPrompt());
 		Assert.assertEquals("the job ran under the container-local root",
 				expectedContainerRoot(), ProbeJob.workingDirectorySeen);
 	}
@@ -99,7 +102,7 @@ public class CodingAgentJobWorkerTest extends TestSuiteBase {
 
 		Assert.assertEquals(CodingAgentJobWorker.EXIT_COMPLETED, run.status);
 		Assert.assertEquals("trailing whitespace in the last value survives decoding",
-				"output with trailing space  \n", run.results().get(0).output());
+				"output with trailing space  \n", run.results().get(0).jobOutput().getOutput());
 	}
 
 	/** A job that emits no output produces no result frame, as a native run fires none. */
