@@ -22,8 +22,11 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.AcceleratedOperation;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.KernelBindingListener;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.instructions.ComputableInstructionSetManager;
+import org.almostrealism.hardware.instructions.ExecutionKey;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -136,6 +139,59 @@ public class InstructionEvictionRebindTest extends TestSuiteBase {
 		PackedCollection second = held.evaluate();
 		for (int i = 0; i < 4; i++) {
 			assertEquals(a.toDouble(i) + b.toDouble(i), second.toDouble(i));
+		}
+	}
+
+	/**
+	 * A manager evicted while a dispatch retains it (so its destroy is deferred) must not be
+	 * restored to the instruction cache by a concurrent access before the deferred destroy runs.
+	 *
+	 * <p>This reproduces the regression behind {@link #rebindsAfterReplacementManager()}
+	 * deterministically. The eviction removes the manager from the cache but defers destroying it
+	 * because a dispatch is retained. Accessing the manager during that window invokes its access
+	 * listener, which previously re-registered the manager in the cache. When the deferred destroy
+	 * then released the compiled instructions and reset every operation bound to the manager, the
+	 * re-registered manager was left resident with no compiled instructions and a scope supplier
+	 * bound to a reset operation. The next operation of the same signature picked up that spent
+	 * manager, recompiled through the reset operation, and failed with a {@link HardwareException}.
+	 * After the fix the access listener does not restore a manager whose destruction has begun, so
+	 * a fresh operation compiles cleanly against a new manager.</p>
+	 */
+	@Test(timeout = 120000)
+	public void deferredDestroyDoesNotRestoreEvictedManager() {
+		PackedCollection a = new PackedCollection(4);
+		integers(1, 5).into(a.traverseEach()).evaluate();
+		PackedCollection b = new PackedCollection(4);
+		integers(1, 5).multiply(10.0).into(b.traverseEach()).evaluate();
+
+		Evaluable<PackedCollection> held = cp(a).add(cp(b)).get();
+		held.evaluate();
+
+		AcceleratedComputationEvaluable<?> op = kernel(held);
+		String signature = op.signature();
+		assertNotNull("A provider-based computation should have a signature", signature);
+
+		ComputableInstructionSetManager<ExecutionKey> manager = op.getInstructionSetManager();
+
+		// Retain the manager so the eviction's destroy is deferred, exactly as an in-flight
+		// dispatch would.
+		manager.retainForDispatch();
+		try {
+			Hardware.getLocalHardware().getComputer().evictInstructions(signature);
+
+			// Access the dying manager while its destroy is deferred. Its access listener must
+			// not restore it to the cache now that its destruction has begun.
+			manager.getOperator(op.getExecutionKey());
+		} finally {
+			manager.releaseAfterDispatch();
+		}
+
+		// A fresh operation of the same signature must compile against a new manager rather than
+		// pick up the destroyed one, and must produce correct results.
+		integers(1, 5).multiply(-1.0).add(10.0).into(a.traverseEach()).evaluate();
+		PackedCollection result = cp(a).add(cp(b)).get().evaluate();
+		for (int i = 0; i < 4; i++) {
+			assertEquals(a.toDouble(i) + b.toDouble(i), result.toDouble(i));
 		}
 	}
 
