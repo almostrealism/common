@@ -380,12 +380,18 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 	 * which matters for aggregations such as dot products and lengths that a graph reads many
 	 * times.
 	 *
+	 * <p>Only the combined form of the value is kept. Once {@link #prepareScope} has found a
+	 * unique offset, the value is a single read of the input, which costs no more to build than
+	 * to look up, and is always built afresh: the memo is keyed by this computation and the
+	 * index alone, so a combined value kept before the offset was found would otherwise be
+	 * returned in place of the direct read.</p>
+	 *
 	 * @param index the index of the output element
 	 * @return the value of the output element
 	 */
 	@Override
 	public Expression<Double> getValueAt(Expression index) {
-		// TODO(review): memo ignores uniqueIndex set in prepareScope; a read before prepareScope would stay stale
+		if (uniqueIndex != null) return computeValueAt(index);
 		return ExpressionCache.valueAt(this, index, () -> computeValueAt(index));
 	}
 
