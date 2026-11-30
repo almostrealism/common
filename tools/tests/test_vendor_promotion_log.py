@@ -274,6 +274,13 @@ class RepositoryLogTests(unittest.TestCase):
         self.assertEqual("changes", job["needs"])
         self.assertNotIn("code_changed", str(job.get("if", "")))
 
+    def test_the_check_fails_when_the_validator_is_removed(self):
+        jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        run = next(s["run"] for s in jobs["vendor-promotion-log"]["steps"]
+                   if "scripts/vendor-promotion-log.py check" in s.get("run", ""))
+        self.assertIn("origin/master:scripts/vendor-promotion-log.py", run)
+        self.assertIn("exit 1", run)
+
     def test_the_merge_gate_evaluates_the_check(self):
         gate = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["all-checks"]
         self.assertIn("vendor-promotion-log", gate["needs"])

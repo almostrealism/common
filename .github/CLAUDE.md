@@ -670,7 +670,9 @@ change's diff, so they are not judged at all.
 An entry is Markdown under `docs/`, which never sets `code_changed`, so the
 check runs in its own `vendor-promotion-log` job that needs only `changes` and
 is not gated on `code_changed`; `all-checks` evaluates its result. A head that
-predates the script skips it with a notice. `tools/tests/test_vendor_promotion_log.py`
+predates the script skips it with a notice, but a head that removed or renamed
+the script (it exists on `origin/master`, not here) fails, so the validator
+cannot be disabled by deleting it. `tools/tests/test_vendor_promotion_log.py`
 pins the script and this wiring.
 
 **A long inline comment is refused whatever wrote it.** Design and rationale

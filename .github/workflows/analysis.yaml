@@ -2165,7 +2165,9 @@ jobs:
   # recreated single-file log. An entry is a Markdown file under docs/, which
   # never sets code_changed, so this job depends only on `changes` and is NOT
   # gated on code_changed: a branch that only adds an entry is still checked.
-  # It is skipped with a notice on a head that predates the script.
+  # A head that predates the script is skipped with a notice; a head that
+  # removed or renamed it (present on origin/master, gone here) fails, so the
+  # validator cannot be disabled by deleting it.
   vendor-promotion-log:
     needs: changes
     runs-on: ubuntu-latest
@@ -2178,7 +2180,12 @@ jobs:
       - name: Check vendor-promotion log entries
         run: |
           if [ ! -f scripts/vendor-promotion-log.py ]; then
-            echo "::notice::scripts/vendor-promotion-log.py is not on this head; skipping"
+            git fetch --no-tags origin master:refs/remotes/origin/master || true
+            if git cat-file -e origin/master:scripts/vendor-promotion-log.py 2>/dev/null; then
+              echo "::error::scripts/vendor-promotion-log.py exists on origin/master but is missing from this head — the validator was removed or renamed and cannot be disabled this way"
+              exit 1
+            fi
+            echo "::notice::scripts/vendor-promotion-log.py is not on this head or origin/master; the branch predates it, skipping"
             exit 0
           fi
           python3 scripts/vendor-promotion-log.py check
