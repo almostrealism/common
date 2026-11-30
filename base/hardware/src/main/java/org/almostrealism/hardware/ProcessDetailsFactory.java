@@ -283,6 +283,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	private List<ArrayVariable<? extends T>> arguments;
 	/** Index of the output argument in {@link #arguments}; negative if no output is used. */
 	private int outputArgIndex;
+	/** Offset of the result within the output argument, stamped on every constructed {@link AcceleratedProcessDetails}. */
+	private int outputOffset;
 
 	/** Supplier of the memory replacement manager, used to redirect memory from one provider to another. */
 	private Supplier<MemoryReplacementManager> replacements;
@@ -322,10 +324,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	/**
 	 * Constructs a factory for producing {@link AcceleratedProcessDetails} instances, treating
 	 * the calling thread of every request as though it might always be one of {@code executor}'s
-	 * own (see {@link #ProcessDetailsFactory(boolean, int, List, int, Supplier, Executor,
-	 * BooleanSupplier)}). A caller using this overload has no way to report otherwise, so a
-	 * blocking argument request is always issued on a freshly spawned dedicated thread rather
-	 * than the calling thread, preserving this constructor's original behavior.
+	 * own (see {@link #ProcessDetailsFactory(boolean, int, List, int, int, Supplier, Executor,
+	 * BooleanSupplier)}), and recording no offset for the result within the output argument.
+	 * A caller using this overload has no way to report otherwise, so a blocking argument
+	 * request is always issued on a freshly spawned dedicated thread rather than the calling
+	 * thread, preserving this constructor's original behavior.
 	 *
 	 * @param fixedCount True if the kernel size is fixed at construction time
 	 * @param count Declared number of parallel work items (used when fixedCount is true)
@@ -339,7 +342,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 								 int outputArgIndex,
 								 Supplier<MemoryReplacementManager> replacements,
 								 Executor executor) {
-		this(fixedCount, count, arguments, outputArgIndex, replacements, executor, () -> true);
+		this(fixedCount, count, arguments, outputArgIndex, 0, replacements, executor, () -> true);
 	}
 
 	/**
@@ -349,6 +352,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @param count Declared number of parallel work items (used when fixedCount is true)
 	 * @param arguments Ordered list of array variables representing kernel arguments
 	 * @param outputArgIndex Index of the output argument in the arguments list; negative if no output
+	 * @param outputOffset Offset of the result within the output argument, recorded on every
+	 *                     constructed {@link AcceleratedProcessDetails} together with
+	 *                     {@code outputArgIndex}
 	 * @param replacements Supplier of the memory replacement manager
 	 * @param executor Executor for asynchronous kernel dispatch
 	 * @param isExecutorThread Reports whether the calling thread is a bounded executor
@@ -358,6 +364,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	public ProcessDetailsFactory(boolean fixedCount, int count,
 								 List<ArrayVariable<? extends T>> arguments,
 								 int outputArgIndex,
+								 int outputOffset,
 								 Supplier<MemoryReplacementManager> replacements,
 								 Executor executor,
 								 BooleanSupplier isExecutorThread) {
@@ -377,6 +384,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 		this.arguments = arguments;
 		this.outputArgIndex = outputArgIndex;
+		this.outputOffset = outputOffset;
 
 		this.replacements = replacements;
 		this.executor = executor;
@@ -782,7 +790,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 * produced by this construction.
 		 */
 		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
-											replacements.get(), executor);
+											outputArgIndex, outputOffset, replacements.get(), executor);
 
 		if (leases != null) {
 			leases.forEach(details::addDestinationLease);
