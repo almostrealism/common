@@ -117,12 +117,14 @@ Concrete, actionable deliverables:
    - Add the `clap-audio-text-tagging.md` entry to `llms.txt`'s internals index,
      in the engine/ML block beside `ml-inference-pipeline`, `latent-audio-
      composition` and `text-tokenization`.
-   - Update the `text-tokenization.md` tokenizer family tree to include the new
-     `TiktokenBPETokenizer` / `Clap2Tokenizer` byte-level lineage (the entry
-     currently names `ByteLevelBPETokenizer`/`Qwen3Tokenizer` but predates the
-     tiktoken addition), and add the matching one-line update to its `llms.txt`
-     entry.
-<!-- TODO(review): text-tokenization.md already documents the TiktokenBPETokenizer/Clap2Tokenizer lineage (merged via the tokenizer branch); only the llms.txt Text Tokenization line still omits it. Scope deliverable 3 to the llms.txt line, not the already-done body refresh. -->
+   - Add the `TiktokenBPETokenizer` / `Clap2Tokenizer` byte-level lineage to the
+     `text-tokenization.md` `llms.txt` index line, which still names only
+     `ByteLevelBPETokenizer`/`Qwen3Tokenizer`/`SentencePieceBPETokenizer`/the
+     `BPE`/Llama2 path/DJL. The body of `text-tokenization.md` already documents
+     this lineage — its family-tree row for `Clap2Tokenizer` over
+     `TiktokenBPETokenizer` and the paragraph pairing `TiktokenBPETokenizer` with
+     `ByteLevelBPETokenizer` (merged via the tiktoken tokenizer port) — so no body
+     refresh is needed; the `llms.txt` index line is the only place that omits it.
    - Cross-link from `engine/ml/README.md` section 7 to the new internals page, and
      from `latent-audio-composition.md` (the sibling audio-ML page) where a "see
      also" fits.
@@ -147,8 +149,9 @@ Concrete, actionable deliverables:
 3. Write `ClapAudioTextTaggingExamplesTest` on the synthetic path, reusing
    `Clap2SyntheticTest`'s helpers; run it narrowly
    (`test_classes:["ClapAudioTextTaggingExamplesTest"]`) and confirm green.
-4. Add the `llms.txt` entry, refresh the `text-tokenization.md` family tree and its
-   index line, and add the README/`latent-audio-composition.md` cross-links.
+4. Add the new page's `llms.txt` entry, extend the `text-tokenization.md` `llms.txt`
+   index line with the tiktoken/`Clap2Tokenizer` lineage (its body already documents
+   it), and add the README/`latent-audio-composition.md` cross-links.
 5. Run the build validator (`checkstyle`, `code_policy`, `test_timeouts`,
    `duplicate_code`); the test must carry an explicit `timeout`, extend
    `TestSuiteBase`, and keep the Producer pattern (no `.evaluate()`/`.toDouble()` in
@@ -167,8 +170,9 @@ Concrete, actionable deliverables:
    windowed embedding equals its single-window embedding; two distinct clips give
    distinct per-tag scores.
 3. `llms.txt` lists the new page in its internals index; the `text-tokenization.md`
-   family tree and its `llms.txt` line include the `TiktokenBPETokenizer` /
-   `Clap2Tokenizer` lineage; `engine/ml/README.md` section 7 links the new page.
+   `llms.txt` index line includes the `TiktokenBPETokenizer` / `Clap2Tokenizer`
+   lineage (the page body already documents it); `engine/ml/README.md` section 7
+   links the new page.
 4. The build validator is green and the new test follows every test convention.
 5. The page reports the real-weight parity figures as measured results attributed to
    the gated `Clap2NativeTaggingTest`, without asserting them in the CI drift-guard.

@@ -101,7 +101,8 @@ test reusing existing fixtures, and index/cross-link updates.
 
 1. This plan: `docs/internals/clap-audio-text-tagging.md`, the
    `ClapAudioTextTaggingExamplesTest` synthetic drift-guard, the `llms.txt` entry, the
-   `text-tokenization.md` tiktoken-lineage refresh, and the README cross-link.
+   tiktoken/`Clap2Tokenizer` addition to the `text-tokenization.md` `llms.txt` index line
+   (its body already documents the lineage), and the README cross-link.
 2. **Code quality, still open:** the 11-23 refraction exit-ray blow-up — un-flag
    `refractiveSphereShowsFloor` once the unoptimized-compile fix lands; and the sibling
    non-identity-transform reflection blow-up / `renderTwoSpheres` timeout.
