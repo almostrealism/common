@@ -134,6 +134,11 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 * {@code transientBytes=} (the memory the buffers would occupy with one each) and
 	 * {@code occupiedBytes=} (the memory they occupy afterwards).
 	 *
+	 * <p>When it fails part way, for example because another regime moved a buffer after this
+	 * one analysed it, the regime is {@link #destroy() released} before the failure is rethrown:
+	 * no block stays allocated, no pin stays held, and each buffer already moved is left without
+	 * memory, for its owner to reallocate, exactly as when a regime that succeeded is released.</p>
+	 *
 	 * @return true if any buffer was moved onto shared memory ({@link #getSharedCount()})
 	 * @throws IllegalStateException if a transient buffer the operation touches already shares
 	 *                               memory under another regime, or has no memory because one
@@ -152,6 +157,25 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			}
 		}
 
+		try {
+			return share();
+		} catch (RuntimeException e) {
+			destroy();
+			tenants.clear();
+			tenantsByBuffer.clear();
+			sharedCount = 0;
+			throw e;
+		}
+	}
+
+	/**
+	 * Performs the analysis and relocation of {@link #establish()} once its preconditions hold.
+	 * A failure part way leaves buffers moved and blocks allocated, which
+	 * {@link #establish()} releases before rethrowing.
+	 *
+	 * @return true if any buffer was moved onto shared memory
+	 */
+	private boolean share() {
 		for (int i = 0; i < steps.size(); i++) {
 			ExecutionStep step = steps.get(i);
 			for (MemoryData buffer : step.getTouched().getTransientBuffers()) {

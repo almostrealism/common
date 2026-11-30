@@ -174,6 +174,16 @@ public class Periodic extends OperationComputationAdapter<MemoryData>
 	}
 
 	/**
+	 * Returns true: the generated scope reads and writes the counter, which is an argument of
+	 * this computation but not one of its {@link #getChildren() children}, so no walk of the
+	 * process tree finds it.
+	 *
+	 * @return true
+	 */
+	@Override
+	public boolean hasHiddenMemory() { return true; }
+
+	/**
 	 * Generates a replacement for this periodic from optimized children.
 	 *
 	 * <p>If the child is still a {@link Computation}, a new {@link Periodic} is

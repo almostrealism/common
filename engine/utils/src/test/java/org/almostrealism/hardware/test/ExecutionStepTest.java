@@ -30,6 +30,8 @@ import org.almostrealism.graph.CollectionReceptor;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.computations.Assignment;
+import org.almostrealism.hardware.computations.DelegatedProducer;
+import org.almostrealism.hardware.computations.Periodic;
 import org.almostrealism.hardware.mem.ExecutionStep;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
 import org.almostrealism.util.TestSuiteBase;
@@ -360,6 +362,101 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assert.assertFalse(new ExecutionStep(opaqueTarget).isResolvable());
 
 		Assert.assertTrue(new MemoryDataCopy("fixed", src, dst).hasHiddenMemory());
+	}
+
+	/**
+	 * A periodic operation reads and writes its counter, which is not among its children, so it
+	 * reports hidden memory and a step over it is not resolvable, while a step over the operation
+	 * it repeats is.
+	 */
+	@Test(timeout = 60000)
+	public void periodicReportsItsCounterAsHidden() {
+		PackedCollection a = new PackedCollection(8);
+		PackedCollection b = new PackedCollection(8);
+
+		Assignment<PackedCollection> atom = a(p(b), cp(a).multiply(2.0));
+		Periodic periodic = new Periodic(atom, 4);
+
+		Assert.assertFalse(atom.hasHiddenMemory());
+		Assert.assertTrue(new ExecutionStep(atom).isResolvable());
+		Assert.assertEquals(List.of(atom), List.copyOf(periodic.getChildren()));
+		Assert.assertTrue(periodic.hasHiddenMemory());
+		Assert.assertFalse(new ExecutionStep(periodic).isResolvable());
+	}
+
+	/**
+	 * A list deeper than the abortable depth reads the abort flag in its kernel, which is not a
+	 * position of its tree, so it reports hidden memory; the same list at the default depth limit
+	 * does not, and nor does its shallower nested list.
+	 */
+	@Test(timeout = 60000)
+	public void listBeyondAbortableDepthHasHiddenMemory() {
+		PackedCollection a = new PackedCollection(8);
+		PackedCollection b = new PackedCollection(8);
+
+		OperationList inner = new OperationList("inner");
+		inner.add(a(p(b), cp(a).multiply(2.0)));
+		OperationList outer = new OperationList("outer");
+		outer.add(inner);
+		Assert.assertEquals(2, outer.getDepth());
+
+		Assert.assertFalse(outer.hasHiddenMemory());
+		Assert.assertTrue(new ExecutionStep(outer).isResolvable());
+
+		AbortableDepth.set(1);
+		try {
+			Assert.assertTrue(outer.hasHiddenMemory());
+			Assert.assertFalse(inner.hasHiddenMemory());
+			Assert.assertFalse(new ExecutionStep(outer).isResolvable());
+			Assert.assertTrue(new ExecutionStep(inner).isResolvable());
+		} finally {
+			AbortableDepth.reset();
+		}
+
+		Assert.assertFalse(outer.hasHiddenMemory());
+	}
+
+	/**
+	 * A delegated producer exposes the producer it wraps as its only child, rather than that
+	 * producer's children, so a step over it sees the wrapped producer's hidden memory through
+	 * the walk of its tree; a delegate of a producer that is not a process has no children and
+	 * reports hidden memory itself.
+	 */
+	@Test(timeout = 60000)
+	public void delegatedProducerExposesHiddenMemoryOfWrappedProducer() {
+		PackedCollection a = new PackedCollection(8);
+		PackedCollection b = new PackedCollection(8);
+
+		ChildProducer visible = new ChildProducer(p(a), false);
+		ChildProducer hidden = new ChildProducer(p(a), true);
+
+		DelegatedProducer<PackedCollection> visibleDelegate = new DelegatedProducer<>(visible);
+		DelegatedProducer<PackedCollection> hiddenDelegate = new DelegatedProducer<>(hidden);
+		Assert.assertEquals(List.of(hidden), List.copyOf(hiddenDelegate.getChildren()));
+
+		Assert.assertTrue(new ExecutionStep(new Assignment<>(8, p(b), visibleDelegate)).isResolvable());
+		Assert.assertFalse(new ExecutionStep(new Assignment<>(8, p(b), hiddenDelegate)).isResolvable());
+
+		Producer<PackedCollection> closure = () -> args -> a;
+		DelegatedProducer<PackedCollection> opaque = new DelegatedProducer<>(closure);
+		Assert.assertTrue(opaque.getChildren().isEmpty());
+		Assert.assertTrue(opaque.hasHiddenMemory());
+	}
+
+	/** Gives the tests access to the abortable depth of {@link OperationList}. */
+	private static final class AbortableDepth extends OperationList {
+		/** The default abortable depth. */
+		private static final int DEFAULT = 1000;
+
+		/**
+		 * Sets the abortable depth of every operation list.
+		 *
+		 * @param depth the depth beyond which a list is abortable
+		 */
+		static void set(int depth) { setAbortableDepth(depth); }
+
+		/** Restores the default abortable depth. */
+		static void reset() { setAbortableDepth(DEFAULT); }
 	}
 
 	/**

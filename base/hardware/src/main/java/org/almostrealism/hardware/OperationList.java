@@ -1090,9 +1090,13 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * what its {@link #getChildren() children} expose, even when it has no members at all.
 	 * A member that hides memory is reported by that member, including a member that is not a
 	 * {@link Process}, whose wrapper reports hidden memory.</p>
+	 *
+	 * <p>The exception is a list deeper than the abortable depth: its {@link #getScope kernel}
+	 * places the abort operation after each member, and that operation reads the thread-local
+	 * abort flag, which is not a position of this list's process tree.</p>
 	 */
 	@Override
-	public boolean hasHiddenMemory() { return false; }
+	public boolean hasHiddenMemory() { return getDepth() > abortableDepth; }
 
 	/**
 	 * Returns true if this operation list contains no operations, or contains only empty nested lists.

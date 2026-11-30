@@ -394,6 +394,47 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When a buffer is moved onto other memory by another regime after the analysis but before
+	 * this regime moves it, establishing fails, and the regime is released before the failure
+	 * reaches the caller: the tenant of the same block that was already moved is left without
+	 * memory, no shared memory is held, no pin remains and nothing is reported as shared.
+	 */
+	@Test(timeout = 60000)
+	public void failedRelocationReleasesTheRegime() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection foreign = new PackedCollection(SIZE);
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = new PackedCollection(SIZE) {
+			@Override
+			public synchronized void relocate(MemoryData target, int offset) {
+				if (target != null && getDelegate() == null) super.relocate(foreign, 0);
+				super.relocate(target, offset);
+			}
+		};
+		c.setTransient(true);
+
+		MemorySharingRegime regime = new MemorySharingRegime(disjointSequence(x, a, b, c));
+		try {
+			regime.establish();
+			Assert.fail("a buffer moved by another regime before this one moves it must fail establishing");
+		} catch (IllegalStateException e) {
+			Assert.assertEquals(0, regime.getSharedCount());
+			Assert.assertEquals(0, regime.getSharedBytes());
+			Assert.assertEquals(0, regime.getTransientCount());
+			Assert.assertFalse(regime.isShared(a));
+			Assert.assertFalse(regime.isPinning(b));
+			Assert.assertFalse(b.isPinned());
+			Assert.assertFalse(b.isDestroyed());
+			Assert.assertNull(a.getDelegate());
+			Assert.assertTrue(a.isDestroyed());
+			Assert.assertSame(foreign, c.getDelegate());
+		} finally {
+			regime.destroy();
+		}
+	}
+
+	/**
 	 * A transient buffer a regime does not move keeps the memory the compiled operation refers
 	 * to, so the regime pins it: another regime over an operation that touches it leaves it in
 	 * place, pinning it as well, until the first is destroyed. The buffers it moved are not
