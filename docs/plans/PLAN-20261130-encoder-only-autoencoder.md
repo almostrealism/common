@@ -182,7 +182,7 @@ merges.
   is tracked (it is not a Common tracker task). If the reviewer instead expects
   the consumer wiring to land in this repo, that would require identifying
   in-repo consumers that build autoencoders through `of(...)` — none exist in
-  `main` today (only tests do).
+  the main source today (only tests do).
 - **Factory shape.** The plan proposes a named `encoderOnly(...)` factory pair
   over a positional boolean on `of(...)`. If the reviewer prefers the boolean
   (or a single `of(..., boolean includeDecoder)`), the shared private builder
