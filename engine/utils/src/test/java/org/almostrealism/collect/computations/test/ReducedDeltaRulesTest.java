@@ -413,6 +413,27 @@ public class ReducedDeltaRulesTest extends TestSuiteBase implements GradientTest
 	}
 
 	/**
+	 * A power whose exponent depends on the target, {@code x^x}, declares no element-wise
+	 * partial for its exponent, so its deltas fall back to the general rule and still have
+	 * the derivative {@code x^x · (ln x + 1)} on every axis.
+	 */
+	@Test(timeout = 60000)
+	public void powerOfDependentExponent() {
+		PackedCollection input = cp(new PackedCollection(shape(SIZE)).randFill()).add(0.5).evaluate();
+		PackedCollection gradient = new PackedCollection(shape(SIZE)).randnFill();
+		double[] x = input.toArray();
+		double[] g = gradient.toArray();
+
+		double[] expected = new double[SIZE];
+		for (int i = 0; i < SIZE; i++) {
+			expected[i] = g[i] * Math.pow(x[i], x[i]) * (Math.log(x[i]) + 1.0);
+		}
+
+		CollectionProducer target = cp(input);
+		assertAllAxes(target.pow(target), target, cp(gradient), expected);
+	}
+
+	/**
 	 * The deviation of each element from the mean of its row, {@code x - mean(x)}, has the
 	 * output-reduced delta {@code g - mean(g)} along each row and the input-reduced delta
 	 * {@code t - mean(t)}, and neither forms a computation larger than the input: the mean
