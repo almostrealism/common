@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.Computation;
 import io.almostrealism.code.Operator;
 import io.almostrealism.compute.Process;
 import io.almostrealism.profile.OperationMetadata;
@@ -31,6 +32,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.computations.DelegatedProducer;
+import org.almostrealism.hardware.computations.Loop;
 import org.almostrealism.hardware.computations.Periodic;
 import org.almostrealism.hardware.mem.ExecutionStep;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
@@ -362,6 +364,30 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assert.assertFalse(new ExecutionStep(opaqueTarget).isResolvable());
 
 		Assert.assertTrue(new MemoryDataCopy("fixed", src, dst).hasHiddenMemory());
+	}
+
+	/**
+	 * A loop over a {@link Process} atom exposes that atom as its child and hides nothing, while a
+	 * loop over an atom that is not a process has no children, so it reports hidden memory and a
+	 * step over it is not resolvable.
+	 */
+	@Test(timeout = 60000)
+	public void loopReportsNonProcessAtomAsHidden() {
+		PackedCollection a = new PackedCollection(8);
+		PackedCollection b = new PackedCollection(8);
+
+		Assignment<PackedCollection> atom = a(p(b), cp(a).multiply(2.0));
+		Loop visible = new Loop(atom, 3);
+		Assert.assertEquals(List.of(atom), List.copyOf(visible.getChildren()));
+		Assert.assertFalse(visible.hasHiddenMemory());
+		Assert.assertTrue(new ExecutionStep(visible).isResolvable());
+
+		Computation<Void> opaqueAtom = atom::getScope;
+		Assert.assertFalse(opaqueAtom instanceof Process);
+		Loop hidden = new Loop(opaqueAtom, 3);
+		Assert.assertTrue(hidden.getChildren().isEmpty());
+		Assert.assertTrue(hidden.hasHiddenMemory());
+		Assert.assertFalse(new ExecutionStep(hidden).isResolvable());
 	}
 
 	/**

@@ -188,6 +188,17 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 		return Collections.emptyList();
 	}
 
+	/**
+	 * Returns true when the atom is not a {@link Process}: the generated scope then touches
+	 * the atom's memory, but the atom is not one of the {@link #getChildren() children}, so no
+	 * walk of the process tree finds it. When the atom is a child, whether it hides memory is
+	 * a question for the atom.
+	 *
+	 * @return whether the atom is absent from the process tree
+	 */
+	@Override
+	public boolean hasHiddenMemory() { return !(atom instanceof Process); }
+
 	@Override
 	public ParallelProcess<Process<?, ?>, Runnable> generate(List<Process<?, ?>> children) {
 		if (children.size() != 1) throw new IllegalArgumentException();
