@@ -669,10 +669,12 @@ change's diff, so they are not judged at all.
 `docs/internals/vendor-promotion-log/` and refuses a recreated single-file log.
 An entry is Markdown under `docs/`, which never sets `code_changed`, so the
 check runs in its own `vendor-promotion-log` job that needs only `changes` and
-is not gated on `code_changed`; `all-checks` evaluates its result. A head that
-predates the script skips it with a notice, but a head that removed or renamed
-the script (it exists on `origin/master`, not here) fails, so the validator
-cannot be disabled by deleting it. `tools/tests/test_vendor_promotion_log.py`
+is not gated on `code_changed`; `all-checks` evaluates its result. A head
+without the script is judged by its merge base with `origin/master`: a branch
+forked before the script existed skips the check with a notice, a branch whose
+merge base has the script removed or renamed it and fails, so the validator
+cannot be disabled by deleting it. A failed fetch or a missing merge base fails
+the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
 pins the script and this wiring.
 
 **A long inline comment is refused whatever wrote it.** Design and rationale

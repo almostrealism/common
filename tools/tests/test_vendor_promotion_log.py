@@ -28,6 +28,52 @@ def _load():
     return module
 
 
+def _git(cwd, *args):
+    """Runs a git command in ``cwd`` with a fixed identity and fails on error."""
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=cwd, check=True, capture_output=True, text=True)
+
+
+def _clone_with_branch(tmp, fork_after_script):
+    """Builds an origin whose master gains the validator, and a clone on a branch.
+
+    The branch is forked from master after the validator was added when
+    ``fork_after_script`` is true, and before it otherwise. The validator is a
+    stub that prints a marker and exits 7, so a test can tell it ran.
+    """
+    work = tmp / "work"
+    work.mkdir()
+    _git(work, "init", "-q", "-b", "master")
+    (work / "README").write_text("base\n")
+    _git(work, "add", "README")
+    _git(work, "commit", "-q", "-m", "base")
+    if not fork_after_script:
+        _git(work, "branch", "feature")
+    (work / "scripts").mkdir()
+    (work / "scripts" / "vendor-promotion-log.py").write_text(
+        "import sys\nprint('stub validator ran')\nsys.exit(7)\n")
+    _git(work, "add", "scripts")
+    _git(work, "commit", "-q", "-m", "add the validator")
+    if fork_after_script:
+        _git(work, "branch", "feature")
+    _git(tmp, "clone", "-q", "--bare", str(work), "origin.git")
+    _git(tmp, "clone", "-q", str(tmp / "origin.git"), "clone")
+    clone = tmp / "clone"
+    _git(clone, "checkout", "-q", "feature")
+    return clone
+
+
+def _run_check_step(cwd):
+    """Runs the vendor-promotion-log job's check step, read from the workflow, in ``cwd``."""
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    run = next(s["run"] for s in jobs["vendor-promotion-log"]["steps"]
+               if "scripts/vendor-promotion-log.py check" in s.get("run", ""))
+    return subprocess.run(["bash", "-e", "-c", run], cwd=cwd,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
 LOG = _load()
 
 # Assembled from fragments so this file does not itself carry a link the harness refuses to stage.
@@ -280,11 +326,35 @@ class RepositoryLogTests(unittest.TestCase):
         self.assertNotIn("code_changed", str(job.get("if", "")))
 
     def test_the_check_fails_when_the_validator_is_removed(self):
-        jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        run = next(s["run"] for s in jobs["vendor-promotion-log"]["steps"]
-                   if "scripts/vendor-promotion-log.py check" in s.get("run", ""))
-        self.assertIn("origin/master:scripts/vendor-promotion-log.py", run)
-        self.assertIn("exit 1", run)
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = _clone_with_branch(Path(tmp), fork_after_script=True)
+            _git(clone, "rm", "-q", "scripts/vendor-promotion-log.py")
+            _git(clone, "commit", "-q", "-m", "remove the validator")
+            result = _run_check_step(clone)
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("removed or renamed", result.stdout)
+
+    def test_a_branch_forked_before_the_validator_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = _clone_with_branch(Path(tmp), fork_after_script=False)
+            result = _run_check_step(clone)
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertIn("predates it, skipping", result.stdout)
+
+    def test_a_head_with_the_validator_runs_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = _clone_with_branch(Path(tmp), fork_after_script=True)
+            result = _run_check_step(clone)
+        self.assertEqual(7, result.returncode, result.stdout)
+        self.assertIn("stub validator ran", result.stdout)
+
+    def test_an_unreachable_base_fails_rather_than_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = _clone_with_branch(Path(tmp), fork_after_script=False)
+            _git(clone, "remote", "set-url", "origin", str(Path(tmp) / "missing.git"))
+            result = _run_check_step(clone)
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("could not fetch origin/master", result.stdout)
 
     def test_the_merge_gate_evaluates_the_check(self):
         gate = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["all-checks"]

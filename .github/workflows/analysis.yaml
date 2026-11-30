@@ -2165,9 +2165,9 @@ jobs:
   # recreated single-file log. An entry is a Markdown file under docs/, which
   # never sets code_changed, so this job depends only on `changes` and is NOT
   # gated on code_changed: a branch that only adds an entry is still checked.
-  # A head that predates the script is skipped with a notice; a head that
-  # removed or renamed it (present on origin/master, gone here) fails, so the
-  # validator cannot be disabled by deleting it.
+  # A head without the script is judged by its merge base with origin/master:
+  # absent there means the branch predates it (skipped with a notice), present
+  # there means the branch removed or renamed it (fails). An unreadable base fails.
   vendor-promotion-log:
     needs: changes
     runs-on: ubuntu-latest
@@ -2176,16 +2176,24 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
 
       - name: Check vendor-promotion log entries
         run: |
           if [ ! -f scripts/vendor-promotion-log.py ]; then
-            git fetch --no-tags origin master:refs/remotes/origin/master || true
-            if git cat-file -e origin/master:scripts/vendor-promotion-log.py 2>/dev/null; then
-              echo "::error::scripts/vendor-promotion-log.py exists on origin/master but is missing from this head — the validator was removed or renamed and cannot be disabled this way"
+            if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
+              echo "::error::could not fetch origin/master, so whether this head removed scripts/vendor-promotion-log.py cannot be decided"
               exit 1
             fi
-            echo "::notice::scripts/vendor-promotion-log.py is not on this head or origin/master; the branch predates it, skipping"
+            if ! BASE=$(git merge-base origin/master HEAD); then
+              echo "::error::this head has no merge base with origin/master, so whether it removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if git cat-file -e "${BASE}:scripts/vendor-promotion-log.py" 2>/dev/null; then
+              echo "::error::scripts/vendor-promotion-log.py exists at this head's merge base with origin/master but is missing here — the validator was removed or renamed and cannot be disabled this way"
+              exit 1
+            fi
+            echo "::notice::scripts/vendor-promotion-log.py is not at this head's merge base with origin/master; the branch predates it, skipping"
             exit 0
           fi
           python3 scripts/vendor-promotion-log.py check
