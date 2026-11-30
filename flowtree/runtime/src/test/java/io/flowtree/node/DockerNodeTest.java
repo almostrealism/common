@@ -564,6 +564,50 @@ public class DockerNodeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The public {@link DockerNode#DockerNode(io.flowtree.node.NodeGroup, int, int, NodeConfig)}
+	 * constructor — the path {@link NodeKind#DOCKER} takes — forwards the configured
+	 * {@code nodes.<i>.context} into the launcher it builds, so an ordinary Docker Node on a
+	 * host with more than one daemon still targets the daemon the configuration names. The
+	 * stub-launcher behaviour tests inject their own launcher and the command tests build the
+	 * launcher directly, so without this the production constructor could drop the context to
+	 * {@code null} and route containers to the ambient daemon while the whole suite stayed green.
+	 */
+	@Test(timeout = 10000)
+	public void productionConstructorForwardsTheConfiguredContextToTheLauncher() {
+		NodeConfig config = new NodeConfig(0, NodeKind.DOCKER, Map.of("platform", "linux"),
+				"flowtree/agent:test", "4", "4g", "remote-daemon");
+		DockerNode node = new DockerNode(null, 4, 4, config);
+
+		Assert.assertTrue("the production constructor builds a docker CLI launcher",
+				node.launcher() instanceof DockerCliContainerLauncher);
+
+		List<String> run = ((DockerCliContainerLauncher) node.launcher())
+				.runCommand(feedRequest("payload"));
+		Assert.assertEquals("the context flag precedes the subcommand", "--context", run.get(1));
+		Assert.assertEquals("the configured context reaches the launcher", "remote-daemon",
+				run.get(2));
+	}
+
+	/**
+	 * With no configured context the public constructor leaves the launcher on the ambient
+	 * context, so an ordinary Docker Node behaves exactly as it did before contexts were
+	 * configurable.
+	 */
+	@Test(timeout = 10000)
+	public void productionConstructorLeavesTheLauncherAmbientWhenNoContextIsConfigured() {
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig());
+
+		Assert.assertTrue("the production constructor builds a docker CLI launcher",
+				node.launcher() instanceof DockerCliContainerLauncher);
+
+		List<String> run = ((DockerCliContainerLauncher) node.launcher())
+				.runCommand(feedRequest("payload"));
+		Assert.assertEquals("no context flag is emitted for the ambient context", "run",
+				run.get(1));
+		Assert.assertFalse("the ambient invocation names no context", run.contains("--context"));
+	}
+
+	/**
 	 * @param encodedJob  the payload to feed.
 	 * @return  a request carrying the payload, for exercising the launcher's input feed.
 	 */
