@@ -21,6 +21,8 @@ import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.notes.NoteAudioProvider;
 import org.almostrealism.audio.tone.DefaultKeyboardTuning;
+import org.almostrealism.audio.tone.KeyPosition;
+import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.music.data.ChannelInfo;
@@ -58,11 +60,73 @@ public class BatchedNoteInputsResampleTest extends TestSuiteBase implements Audi
 	private static final int SOURCE_LENGTH = 2048;
 
 	/**
-	 * Creates a {@link NoteAudioProvider} for a named test WAV rooted at C2.
+	 * Creates a {@link NoteAudioProvider} for a named test WAV rooted at C2 under the
+	 * default tuning.
 	 */
 	private NoteAudioProvider provider(String name, double freq) {
+		return provider(name, freq, new DefaultKeyboardTuning());
+	}
+
+	/**
+	 * Creates a {@link NoteAudioProvider} for a named test WAV rooted at C2 under the
+	 * given tuning.
+	 *
+	 * @param name   the logical WAV name
+	 * @param freq   the WAV fundamental frequency
+	 * @param tuning the tuning to install, or {@code null} for none
+	 * @return the provider
+	 */
+	private NoteAudioProvider provider(String name, double freq, KeyboardTuning tuning) {
 		return NoteAudioProvider.create(getNamedTestWavPath(name, freq, 2.0, false),
-				WesternChromatic.C2, new DefaultKeyboardTuning());
+				WesternChromatic.C2, tuning);
+	}
+
+	/**
+	 * Builds the production melodic three-layer SSS note from the given layer providers
+	 * and gathers it into a {@link BatchedNoteInputs} for {@code target}.
+	 *
+	 * @param providers the three layer sample providers
+	 * @param target    the target key position, or {@code null} for unity pitch
+	 * @return the gathered batched inputs
+	 */
+	private BatchedNoteInputs melodicInputs(NoteAudioProvider[] providers, KeyPosition<?> target) {
+		List<PatternNoteAudio> choices = Arrays.asList(
+				new SimplePatternNote(providers[0]),
+				new SimplePatternNote(providers[1]),
+				new SimplePatternNote(providers[2]));
+		DoubleFunction<PatternNoteAudio> audioSelection =
+				d -> choices.get(Math.min(LAYERS - 1, (int) (d * LAYERS)));
+
+		PatternNoteFactory factory = new PatternNoteFactory();
+		factory.setLayerEnvelopes(ParameterizedEnvelopeLayers.random(LAYERS));
+		factory.setVolumeEnvelope(
+				ParameterizedVolumeEnvelope.random(ParameterizedVolumeEnvelope.Mode.NOTE_LAYER));
+		factory.setFilterEnvelope(
+				ParameterizedFilterEnvelope.random(ParameterizedFilterEnvelope.Mode.NOTE_LAYER));
+
+		ParameterSet params = ParameterSet.random();
+		PatternNote inner = factory.apply(params, ChannelInfo.Voicing.MAIN, true, 0.1, 0.4, 0.7);
+		PatternNote mid = factory.getFilterEnvelope().apply(params, ChannelInfo.Voicing.MAIN, inner);
+		PatternNote outer = factory.getVolumeEnvelope().apply(params, ChannelInfo.Voicing.MAIN, mid);
+
+		return BatchedNoteInputs.from(outer, target, 0, 0.02, 0.5, audioSelection, SOURCE_LENGTH);
+	}
+
+	/**
+	 * Returns the effective resample ratio the batched path records for a provider at
+	 * the given pitch ratio: the pitch ratio folded by any source-to-output sample-rate
+	 * conversion, exactly as {@link BatchedNoteInputs} computes it.
+	 *
+	 * @param provider  the layer provider
+	 * @param pitchRatio the target-to-root pitch ratio
+	 * @return the expected effective ratio stored in the gathered inputs
+	 */
+	private double effectiveRatio(NoteAudioProvider provider, double pitchRatio) {
+		WaveDataProvider wave = provider.getProvider();
+		if (wave.getSampleRate() != OutputLine.sampleRate) {
+			return pitchRatio * wave.getSampleRate() / (double) OutputLine.sampleRate;
+		}
+		return pitchRatio;
 	}
 
 	/**
@@ -85,30 +149,11 @@ public class BatchedNoteInputsResampleTest extends TestSuiteBase implements Audi
 	public void gatherSuppliesRawSourceAndEffectiveRatio() {
 		NoteAudioProvider[] providers = {
 				provider("rs_a.wav", 261.6), provider("rs_b.wav", 196.0), provider("rs_c.wav", 329.6) };
-		List<PatternNoteAudio> choices = Arrays.asList(
-				new SimplePatternNote(providers[0]),
-				new SimplePatternNote(providers[1]),
-				new SimplePatternNote(providers[2]));
-		DoubleFunction<PatternNoteAudio> audioSelection =
-				d -> choices.get(Math.min(LAYERS - 1, (int) (d * LAYERS)));
-
-		PatternNoteFactory factory = new PatternNoteFactory();
-		factory.setLayerEnvelopes(ParameterizedEnvelopeLayers.random(LAYERS));
-		factory.setVolumeEnvelope(
-				ParameterizedVolumeEnvelope.random(ParameterizedVolumeEnvelope.Mode.NOTE_LAYER));
-		factory.setFilterEnvelope(
-				ParameterizedFilterEnvelope.random(ParameterizedFilterEnvelope.Mode.NOTE_LAYER));
-
-		ParameterSet params = ParameterSet.random();
-		PatternNote inner = factory.apply(params, ChannelInfo.Voicing.MAIN, true, 0.1, 0.4, 0.7);
-		PatternNote mid = factory.getFilterEnvelope().apply(params, ChannelInfo.Voicing.MAIN, inner);
-		PatternNote outer = factory.getVolumeEnvelope().apply(params, ChannelInfo.Voicing.MAIN, mid);
 
 		// Target one octave below the C2 sample root → pitch-down ratio ~0.5.
 		WesternChromatic target = WesternChromatic.C1;
 
-		BatchedNoteInputs in = BatchedNoteInputs.from(
-				outer, target, 0, 0.02, 0.5, audioSelection, SOURCE_LENGTH);
+		BatchedNoteInputs in = melodicInputs(providers, target);
 		Assert.assertNotNull("gather should succeed for the melodic-SSS note", in);
 
 		DefaultKeyboardTuning tuning = new DefaultKeyboardTuning();
@@ -117,13 +162,10 @@ public class BatchedNoteInputsResampleTest extends TestSuiteBase implements Audi
 
 		for (int l = 0; l < LAYERS; l++) {
 			WaveDataProvider wave = providers[l].getProvider();
-			double effectiveRatio = ratio;
-			if (wave.getSampleRate() != OutputLine.sampleRate) {
-				effectiveRatio = ratio * wave.getSampleRate() / (double) OutputLine.sampleRate;
-			}
 			// The gather supplies the per-note effective resample ratio; the kernel resamples.
 			Assert.assertEquals("layer " + l + " effective ratio",
-					effectiveRatio, in.getScalar(BatchedNoteInputs.ratioIndex(l)), 1e-12);
+					effectiveRatio(providers[l], ratio),
+					in.getScalar(BatchedNoteInputs.ratioIndex(l)), 1e-12);
 
 			// ...and the RAW (un-resampled) channel — a cached lookup, not a per-note resample.
 			PackedCollection expected = fit(wave.getChannelData(0, 1.0));
@@ -132,6 +174,56 @@ public class BatchedNoteInputsResampleTest extends TestSuiteBase implements Audi
 				Assert.assertEquals("layer " + l + " sample " + i,
 						expected.toDouble(i), actual.toDouble(i), 1e-9);
 			}
+		}
+	}
+
+	/**
+	 * A provider without a tuning records a unity pitch ratio in the batched path, so
+	 * the batched renderer plays the note unaltered — matching the per-note
+	 * {@link NoteAudioProvider#getPitchRatio} path for a null tuning.
+	 */
+	@Test(timeout = 120000)
+	@TestDepth(2)
+	public void batchedUnityRatioForNullTuning() {
+		NoteAudioProvider[] providers = {
+				provider("rs_nt_a.wav", 261.6, null),
+				provider("rs_nt_b.wav", 196.0, null),
+				provider("rs_nt_c.wav", 329.6, null) };
+
+		BatchedNoteInputs in = melodicInputs(providers, WesternChromatic.C1);
+		Assert.assertNotNull("gather should succeed for the melodic-SSS note", in);
+
+		for (int l = 0; l < LAYERS; l++) {
+			Assert.assertEquals(1.0, providers[l].getPitchRatio(WesternChromatic.C1), 1e-12);
+			Assert.assertEquals("layer " + l + " effective ratio",
+					effectiveRatio(providers[l], 1.0),
+					in.getScalar(BatchedNoteInputs.ratioIndex(l)), 1e-12);
+		}
+	}
+
+	/**
+	 * A provider without a root records a unity pitch ratio in the batched path: there is
+	 * nothing to transpose relative to, so the note plays unaltered in the batched
+	 * renderer just as it does per-note.
+	 */
+	@Test(timeout = 120000)
+	@TestDepth(2)
+	public void batchedUnityRatioForNullRoot() {
+		NoteAudioProvider[] providers = {
+				provider("rs_nr_a.wav", 261.6), provider("rs_nr_b.wav", 196.0),
+				provider("rs_nr_c.wav", 329.6) };
+		for (NoteAudioProvider provider : providers) {
+			provider.setRoot(null);
+		}
+
+		BatchedNoteInputs in = melodicInputs(providers, WesternChromatic.C1);
+		Assert.assertNotNull("gather should succeed for the melodic-SSS note", in);
+
+		for (int l = 0; l < LAYERS; l++) {
+			Assert.assertEquals(1.0, providers[l].getPitchRatio(WesternChromatic.C1), 1e-12);
+			Assert.assertEquals("layer " + l + " effective ratio",
+					effectiveRatio(providers[l], 1.0),
+					in.getScalar(BatchedNoteInputs.ratioIndex(l)), 1e-12);
 		}
 	}
 }
