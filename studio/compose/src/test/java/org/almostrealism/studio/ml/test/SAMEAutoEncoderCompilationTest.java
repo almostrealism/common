@@ -85,6 +85,47 @@ public class SAMEAutoEncoderCompilationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An encoder-only build compiles no decoder: {@link CompiledModelAutoEncoder#getDecoder()} is
+	 * {@code null}, it reports the same rates, maximum duration and audio shape as the equivalent
+	 * {@link CompiledModelAutoEncoder#of of} build, it encodes a clip to the expected latent size, and
+	 * {@link CompiledModelAutoEncoder#decode decode} is rejected with an
+	 * {@link UnsupportedOperationException}.
+	 */
+	@Test(timeout = 240000)
+	public void encoderOnlyBuildHasNoDecoder() {
+		SAMEAutoEncoder autoencoder = smallAutoEncoder(LATENT);
+		int samples = autoencoder.alignedAudioLength(30);
+		int latentLen = autoencoder.latentLength(samples);
+
+		CompiledModelAutoEncoder reference = CompiledModelAutoEncoder.of(autoencoder, 1, samples, SAMPLE_RATE, 10.0);
+		CompiledModelAutoEncoder encoderOnly =
+				CompiledModelAutoEncoder.encoderOnly(autoencoder, 1, samples, SAMPLE_RATE, 10.0);
+		try {
+			assertTrue("reference build must have a decoder", reference.getDecoder() != null);
+			assertTrue("encoder-only build must have no decoder", encoderOnly.getDecoder() == null);
+
+			assertEquals(reference.getSampleRate(), encoderOnly.getSampleRate(), 0.0);
+			assertEquals(reference.getLatentSampleRate(), encoderOnly.getLatentSampleRate(), 0.0);
+			assertEquals(reference.getMaximumDuration(), encoderOnly.getMaximumDuration(), 0.0);
+			assertEquals(reference.getAudioShape(), encoderOnly.getAudioShape());
+
+			PackedCollection audio = new PackedCollection(shape(1, CHANNELS, samples)).randnFill();
+			PackedCollection latent = encoderOnly.encode(cp(audio)).get().evaluate();
+			assertEquals(LATENT * latentLen, latent.getShape().getTotalSize());
+
+			try {
+				encoderOnly.decode(cp(latent.reshape(shape(1, LATENT, latentLen))));
+				throw new AssertionError("expected decode to be unsupported without a decoder");
+			} catch (UnsupportedOperationException expected) {
+				// an encoder-only autoencoder cannot decode
+			}
+		} finally {
+			encoderOnly.destroy();
+			reference.destroy();
+		}
+	}
+
+	/**
 	 * Compiling for a duration aligns the clip length the duration covers at the sample rate, and the
 	 * compiled autoencoder reports that {@code [batch, channels, samples]} shape as its audio shape.
 	 */
