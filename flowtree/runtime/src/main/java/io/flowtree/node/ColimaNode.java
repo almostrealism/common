@@ -25,7 +25,7 @@ package io.flowtree.node;
  * {@link io.flowtree.jobs.CodingAgentJobWorker worker}, output streaming, cancellation,
  * resource limits and per-job isolation — is
  * inherited from {@link DockerNode} unchanged, so Colima is one more Node kind behind
- * the Stage&nbsp;2 seam rather than a parallel implementation.
+ * the {@link ContainerLauncher} seam rather than a parallel implementation.
  *
  * <p>Context selection is explicit and deterministic. The Node drives the
  * {@link NodeConfig#context() configured} context, or {@link #DEFAULT_CONTEXT Colima's

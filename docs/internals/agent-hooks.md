@@ -287,10 +287,14 @@ exfiltration guard do not cover:
   Its reads, queries and exports are allowed.
 - **An edit that adds vendor promotion to any file** is refused: a claude.ai page link
   (other than `claude.ai/api/`), a bare `session_...` id, a `Claude-Session:` trailer line,
-  a `Co-Authored-By:` trailer line naming Claude or Anthropic, or a "Generated with Claude
-  Code" credit line. Only text the edit adds is judged, so an unrelated edit of a file that
-  already carries a link is not blocked, and a placeholder such as
-  `claude.ai/code/session_...` is not a link. `commit.txt` is left to `block-private-url`.
+  a `Co-Authored-By:` (or `Written-By:`/`Assisted-By:`) trailer line naming Claude or
+  Anthropic, or a tool-credit line whose verb (generated, created, authored, produced,
+  written, assisted) takes Claude or Anthropic as the object of its "with"/"by" — the same
+  vocabulary `AuthorAttribution` refuses in a commit message. A credit may be preceded by a
+  comment leader or other non-letter decoration and is still caught. Only text the edit
+  adds is judged, so an unrelated edit of a file that already carries a link is not
+  blocked, and a placeholder that ends in an elision (a session path on that host whose id
+  is written as an ellipsis, or an angle-bracket token) is not a link. `commit.txt` is left to `block-private-url`.
 
 Test sources are exempt (a path under a `test`, `tests` or `__tests__` directory, or a file
 named `test_*.py`, `*Test.java`, `*Tests.java`, `*.test.ts` or `*.smoke.cjs`), because the

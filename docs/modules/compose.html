@@ -188,45 +188,36 @@ Cells cells = scene.getCells(output);</pre>
                 <p>AudioScene uses a two-phase execution model inherited from the <code>Temporal</code> interface:</p>
 
                 <h3>Phase 1: Setup</h3>
-                <p>Runs once before audio processing begins. Currently includes:</p>
+                <p>Runs once before audio processing begins:</p>
                 <ul>
-                    <li>Pattern rendering via <code>PatternSystemManager.sum()</code></li>
-                    <li>Buffer allocation for pattern destinations</li>
-                    <li>Automation initialization</li>
+                    <li>Automation, riser, mixdown and time initialization</li>
+                    <li>Allocation of per-channel pattern buffers sized to one batch</li>
                     <li>Effects chain compilation</li>
                 </ul>
 
                 <h3>Phase 2: Tick</h3>
-                <p>Runs repeatedly for each audio buffer:</p>
+                <p>Runs repeatedly, once per buffer of <code>bufferSize</code> frames:</p>
                 <ul>
-                    <li>Effects processing via <code>CellList</code></li>
-                    <li>Output writing</li>
-                    <li>Time advancement</li>
+                    <li>Pattern rendering for the next batch via <code>PatternAudioBuffer.prepareBatch()</code></li>
+                    <li>Effects processing via the compiled per-frame loop</li>
+                    <li>Output writing and time advancement</li>
                 </ul>
 
                 <div class="architecture-diagram">
-AudioScene.getCells(output)
+AudioScene.runnerRealTime(output, bufferSize)
     |
     +-- [SETUP PHASE] ----------------------------------------+
-    |   +-- automation.setup()                                 |
-    |   +-- riser.setup()                                      |
-    |   +-- mixdown.setup()                                    |
-    |   +-- time.setup()                                       |
-    |   +-- getPatternChannel()                                |
-    |       +-- PatternSystemManager.sum()  &lt;-- FULL RENDER    |
-    |       +-- ChannelSection.process()                       |
-    |       +-- EfxManager.apply()                             |
+    |   +-- AutomationManager.setup()                          |
+    |   +-- RiseManager.setup() (if enabled)                   |
+    |   +-- MixdownManager.setup()                             |
+    |   +-- GlobalTimeManager.setup()                          |
     +----------------------------------------------------------+
     |
     +-- [TICK PHASE] -----------------------------------------+
-    |   +-- CellList.tick()                                    |
-    |       +-- Effects processing                             |
-    |       +-- Output writing                                 |
+    |   +-- PatternAudioBuffer.prepareBatch()  (one batch)     |
+    |   +-- compiled per-frame effects loop                    |
+    |   +-- advance frame position                             |
     +----------------------------------------------------------+
-                </div>
-
-                <div class="limitation">
-                    <strong>Current Limitation:</strong> The entire pattern arrangement is rendered during setup, blocking real-time streaming. See the <a href="#realtime">Real-Time Rendering</a> section for the proposed solution.
                 </div>
             </section>
 
@@ -326,39 +317,23 @@ AudioScene.getCells(output)
             <section id="realtime">
                 <h2>Real-Time Rendering</h2>
 
-                <h3>Current Limitation</h3>
-                <p>The pattern rendering process in <code>PatternSystemManager.sum()</code> operates on the <strong>entire arrangement</strong> at once. There is no mechanism to:</p>
-                <ul>
-                    <li>Specify a frame range (e.g., "render frames 0 to 1024")</li>
-                    <li>Incrementally render patterns as playback progresses</li>
-                    <li>Defer pattern rendering to the tick phase</li>
-                </ul>
-
-                <h3>Proposed Solution</h3>
-                <p>The proposed solution involves:</p>
+                <p><code>AudioScene.runnerRealTime(output, channels, bufferSize)</code> is the only audio rendering path. It returns a <code>TemporalCellular</code> whose <code>tick()</code> advances the pipeline by exactly <code>bufferSize</code> frames:</p>
                 <ol>
-                    <li><strong>Buffer-Aware Pattern Sum</strong>: Add <code>startFrame</code> and <code>frameCount</code> parameters to <code>sum()</code> methods</li>
-                    <li><strong>Move Pattern Sum to Tick</strong>: Execute pattern rendering during tick phase</li>
-                    <li><strong>N-Frame Batch Processing</strong>: New Cell tooling for operations that run once per N frames</li>
-                    <li><strong>Incremental Auto-Volume</strong>: Replace full-buffer max computation</li>
+                    <li><code>PatternAudioBuffer.prepareBatch()</code> renders the next <code>bufferSize</code> frames of pattern audio into per-channel buffers that are reused across ticks</li>
+                    <li>The compiled per-frame effects loop runs over that batch</li>
+                    <li>The global frame position advances</li>
                 </ol>
+                <p>There is no separate offline path: health evaluation, optimizer rendering and tests all drive the same realtime runner, sized so that one tick equals one batch.</p>
 
-                <p>See <code>REALTIME_AUDIO_SCENE.md</code> and <code>REALTIME_PATTERNS.md</code> for detailed proposals.</p>
-
-                <h3>Where Buffering Works (MixdownManager)</h3>
-                <p>The <code>MixdownManager.cells()</code> method creates a <code>CellList</code> that supports buffering:</p>
+                <h3>Live Control</h3>
+                <p>Passing a <code>RealtimeRunnerOptions</code> to <code>runnerRealTime</code> returns a <code>RealtimeRunner</code>, which maps the render position through a <code>RealtimePositionWindow</code> (for a looping window that can be retargeted while playing). See the "Live Control" section of <code>studio/compose/README.md</code> for the full contract.</p>
 
                 <div class="code-example">
-<pre>// Real-time buffered output
-CellList cells = scene.getCells(output);
-BufferedOutputScheduler scheduler = cells.buffer(outputLine);
-scheduler.start();
-
-// Non-real-time buffered processing
-TemporalRunner runner = cells.buffer(destination);</pre>
+<pre>int bufferSize = AudioScene.DEFAULT_REALTIME_BUFFER_SIZE;
+TemporalCellular runner = scene.runnerRealTime(output, bufferSize);
+runner.setup().get().run();
+runner.tick().get().run();  // renders and processes one buffer</pre>
                 </div>
-
-                <p>The issue is that by the time we reach this point, the pattern data has already been fully rendered to pre-allocated buffers.</p>
             </section>
 
             <section id="configuration">
@@ -374,13 +349,8 @@ MixdownManager.enableWetSources = true;   // Enable wet source processing</pre>
 
                 <h3>PatternSystemManager Flags</h3>
                 <div class="code-example">
-<pre>PatternSystemManager.enableAutoVolume = true;      // Auto-normalize volume
-PatternSystemManager.enableLazyDestination = false; // Immediate buffer update
-PatternSystemManager.enableVerbose = false;         // Debug logging</pre>
-                </div>
-
-                <div class="tip">
-                    <strong>Performance Tip:</strong> Set <code>enableAutoVolume = false</code> for real-time rendering to avoid full-buffer computation.
+<pre>PatternSystemManager.enableVerbose = false;  // Debug logging
+PatternSystemManager.enableWarnings = true;  // Warning logging</pre>
                 </div>
             </section>
 

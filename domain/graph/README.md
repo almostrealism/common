@@ -269,11 +269,11 @@ Layers enforce strict shape validation at creation time. When a layer operator i
 ## Environment Configuration
 
 ```bash
-# Enable/disable various diagnostics
-export AR_GRAPH_CELL_WARNINGS=true          # Warn on receptor replacement
-export AR_GRAPH_IO_TRACKING=true            # Track layer inputs/outputs
-export AR_GRAPH_PROPAGATION_WARNINGS=true   # Warn on backprop issues
-export AR_GRAPH_SHAPE_WARNINGS=true         # Log shape information (validation always enabled)
+# Enable/disable various diagnostics (values are enabled/disabled; true/false is rejected)
+export AR_GRAPH_CELL_WARNINGS=enabled          # Warn on receptor replacement (off by default)
+export AR_GRAPH_IO_TRACKING=enabled            # Track layer inputs/outputs (on by default)
+export AR_GRAPH_PROPAGATION_WARNINGS=enabled   # Warn on backprop issues (on by default)
+export AR_GRAPH_SHAPE_WARNINGS=enabled         # Log shape information (on by default; validation always enabled)
 ```
 
 ## Usage Examples

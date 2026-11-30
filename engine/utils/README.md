@@ -75,6 +75,9 @@ assertEquals(expected, actual);
 assertTrue(condition);
 assertSimilar(collection1, collection2, tolerance);
 
+// Non-finite values (NaN, infinities) are compared for exact equality rather than
+// within tolerance, so a NaN result never passes assertEquals/assertSimilar
+
 // Kernel testing
 kernelTest(operation);
 
@@ -177,14 +180,21 @@ chart.display();  // ASCII chart
 
 **KeyUtils** - Cryptographic utilities:
 ```java
-String uuid = KeyUtils.generateUUID();
-String hash = KeyUtils.sha256(data);
+String uuid = KeyUtils.generateKey();   // random UUID string
+String hash = KeyUtils.hash(data);      // SHA-256 hex, delegates to Signature.sha256
 ```
 
-**ProcessFeatures** - Execute external processes:
+**ProcessFeatures** - Execute external processes (mixin; output is inherited by the console):
 ```java
-String output = executeProcess("command", args);
+int exitCode = run("command", "arg1", "arg2");
 ```
+
+**CrashAttributionRunListener** - A JUnit `RunListener` registered as a Surefire `listener`
+in this module's `pom.xml`. It logs flushed `testStarted=`/`testFinished=`/`testFailure=`/
+`testIgnored=` breadcrumbs, so when a forked test JVM dies (for example a native fault in a
+detached worker thread after its test reported finished) the console log still names the
+test in flight. It is diagnostics only and needs console output to be enabled (the default;
+`AR_IO_SYSOUT=false` suppresses it).
 
 ## Parallel Test Execution
 

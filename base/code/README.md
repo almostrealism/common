@@ -178,12 +178,19 @@ The computation framework provides the structure for building hardware-accelerat
 public class MyComputation extends ComputationBase<Double> {
     @Override
     public Scope<Double> getScope(KernelStructureContext context) {
-        Scope<Double> scope = new Scope<>("compute", getMetadata());
+        // createScope names the scope and applies the compute requirements and
+        // intermediate variables; pass Repeated::new for a loop kernel
+        Scope<Double> scope = createScope(Scope::new);
         // Build scope...
         return scope;
     }
 }
 ```
+
+A kernel scope is always created through `ComputationBase.createScope` (or
+`super.getScope`), never by calling a `Scope` constructor directly: a scope built by hand
+loses the computation's compute requirements, which `Scope.convertArgumentsToRequiredScopes`
+consults when deciding whether one kernel may absorb another.
 
 **Key Computation Classes:**
 - `Computation<T>` - Interface for computations that produce scopes

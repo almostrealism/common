@@ -11,6 +11,9 @@ containers (no GPU), and a native macOS agent running as a launchd service for
 jobs that require `platform=macos` (see
 [Native macOS agent](#native-macos-agent-launchd-with-metal) below). Both are
 deployed by the same workflow and connect outbound to the same controller.
+A Linux machine can also join as a native host Server installed by hand (see
+[Native Linux host Server](#native-linux-host-server-systemd) below), which is
+not part of the deploy workflow.
 
 ```
   External triggers
@@ -118,6 +121,22 @@ This script (run from the repo root):
 ./flowtree/runtime/rebuild.sh flowtree-controller   # just the controller
 ./flowtree/runtime/rebuild.sh ar-manager            # just the manager
 ```
+
+### Rehearse a deploy
+
+```bash
+./flowtree/runtime/rebuild.sh --rehearse --agents
+```
+
+`--rehearse` does everything a deploy does up to and including the preflight of
+the new images — the Maven build, every image build, the isolated preflight —
+then stops: nothing running is stopped, replaced or pruned. Images are built
+under a separate compose project (`REHEARSAL_PROJECT`, default
+`flowtree-rehearsal`) so the live stack's image tags are never touched. Every
+host path the script uses (secrets, data, configuration) derives from
+`FLOWTREE_HOST_DIR` (default `/Users/Shared/flowtree`), so a rehearsal on a
+machine that is not the deploy host points it at a scratch directory. CI runs
+the rehearsal as the `deploy-rehearsal` job; see "What the `deploy-rehearsal` job covers" in [`../../.github/CLAUDE.md`](../../.github/CLAUDE.md).
 
 ### Start the agent pool too
 
