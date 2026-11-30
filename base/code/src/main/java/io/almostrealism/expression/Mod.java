@@ -559,8 +559,14 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * {@code ((g * 288 + i) % 5308416) % 288}, with {@code i} below {@code 288}, the
 	 * multiple of {@code 288} is dropped and the result is {@code i}.</p>
 	 *
-	 * <p>A zero modulus on either side has no defined result, so no reduction
-	 * is attempted and the divisibility checks never divide by zero.</p>
+	 * <p>These identities hold only for positive moduli. {@link Mod} evaluates a
+	 * possibly-negative dividend with {@link Math#floorMod}, so a negative inner
+	 * modulus {@code n} produces floored residues outside {@code [0, |n|)} that the
+	 * outer modulus would not preserve: for example {@code (i % -4) % 8} with
+	 * {@code i = -5} is {@code floorMod(floorMod(-5, -4), 8) = 7}, whereas returning
+	 * the inner {@code i % -4} alone gives {@code -1}. A non-positive modulus on
+	 * either side therefore admits no reduction, which also keeps the divisibility
+	 * checks from dividing by zero.</p>
 	 */
 	@Override
 	protected Optional<Expression<?>> reducedModulo(long m) {
@@ -568,7 +574,8 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 		if (fp || inner.isEmpty()) return Optional.empty();
 
 		long n = inner.getAsLong();
-		if (n == 0 || m == 0) return Optional.empty();
+		// Only positive moduli keep these reductions value-preserving (see javadoc)
+		if (n <= 0 || m <= 0) return Optional.empty();
 
 		if (n == m || (enableRedundantModReplacement && m % n == 0)) {
 			return Optional.of(this);

@@ -48,7 +48,7 @@ public class ModNegativeModulusSimplifyTest extends TestSuiteBase implements Exp
 		DefaultIndex i = new DefaultIndex("i", limit);
 		Expression<?> e = i.subtract((Expression) e(-16L)).imod((Expression) e(-8L))
 				.add(e(-8L)).imod((Expression) e(-8L));
-		assertPreservesValue(i, limit, e, x -> imod(imod(x + 16, -8, false) - 8, -8, true));
+		assertPreservesValue(i, limit, e, x -> imod(imod(x + 16, -8, true) - 8, -8, true));
 	}
 
 	/** A single negative modulus of a sum that carries a multiple-of-modulus term. */
@@ -68,7 +68,25 @@ public class ModNegativeModulusSimplifyTest extends TestSuiteBase implements Exp
 		DefaultIndex i = new DefaultIndex("i", limit);
 		Expression<?> e = i.subtract((Expression) e(-20L)).imod((Expression) e(-2L))
 				.add(e(-2L)).imod((Expression) e(-2L));
-		assertPreservesValue(i, limit, e, x -> imod(imod(x + 20, -2, false) - 2, -2, true));
+		assertPreservesValue(i, limit, e, x -> imod(imod(x + 20, -2, true) - 2, -2, true));
+	}
+
+	/**
+	 * A <em>positive</em> outer modulus applied to a <em>negative</em> inner modulus. The
+	 * outer {@code Mod} enters the positive-modulus reduction block, where
+	 * {@link io.almostrealism.expression.Mod#reducedModulo(long)} must not drop it: with a
+	 * negative inner modulus {@code n = -4}, {@code 8 % -4 == 0} previously satisfied the
+	 * redundant-replacement identity and returned the inner {@code Mod} alone, changing the
+	 * value. For {@code i = 0} the dividend {@code i - 5 = -5} gives
+	 * {@code floorMod(floorMod(-5, -4), 8) = 7}, while the dropped inner expression is
+	 * {@code floorMod(-5, -4) = -1}.
+	 */
+	@Test(timeout = 30000)
+	public void positiveOuterNegativeInnerModulusPreservesValue() {
+		int limit = 16;
+		DefaultIndex i = new DefaultIndex("i", limit);
+		Expression<?> e = i.subtract(e(5)).imod((Expression) e(-4L)).imod((Expression) e(8L));
+		assertPreservesValue(i, limit, e, x -> imod(imod(x - 5, -4, true), 8, true));
 	}
 
 	/**
