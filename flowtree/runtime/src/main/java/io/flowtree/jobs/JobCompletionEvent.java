@@ -371,12 +371,16 @@ public class JobCompletionEvent {
     }
 
     /**
-     * Sets the error message for this event.
-     * Intended for use by subclass factory methods.
+     * Sets the error message for this event. Used by subclass factory methods
+     * and by {@link JobStatsStore#rowToEvent} to restore the persisted
+     * {@code error_message} onto an event — such as a {@link Status#SUCCESS}
+     * event — whose factory does not take one, so a diagnostic summary (for
+     * example enforcement-rule retirement reasons) survives the database round
+     * trip.
      *
      * @param errorMessage the error message
      */
-    protected void setErrorMessage(String errorMessage) {
+    public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
     }
 
@@ -700,6 +704,14 @@ public class JobCompletionEvent {
     public double getCostUsd() { return 0; }
     /** Returns the number of turns, or 0 for non-Claude jobs. */
     public int getNumTurns() { return 0; }
+    /** Returns the input tokens the job consumed, or 0 when not captured. */
+    public long getInputTokens() { return 0; }
+    /** Returns the output tokens the job produced, or 0 when not captured. */
+    public long getOutputTokens() { return 0; }
+    /** Returns the cache-read tokens the job consumed, or 0 when not captured. */
+    public long getCacheReadTokens() { return 0; }
+    /** Returns the cache-write tokens the job produced, or 0 when not captured. */
+    public long getCacheWriteTokens() { return 0; }
     /** Returns the session subtype (stop reason), or null for non-Claude jobs. */
     public String getSubtype() { return null; }
     /** Returns whether the session is an error, always false for non-Claude jobs. */
@@ -970,6 +982,11 @@ public class JobCompletionEvent {
         root.put("durationApiMs", getDurationApiMs());
         root.put("costUsd", getCostUsd());
         root.put("numTurns", getNumTurns());
+
+        root.put("inputTokens", getInputTokens());
+        root.put("outputTokens", getOutputTokens());
+        root.put("cacheReadTokens", getCacheReadTokens());
+        root.put("cacheWriteTokens", getCacheWriteTokens());
 
         root.put("subtype", getSubtype());
         root.put("sessionIsError", isSessionError());

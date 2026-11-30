@@ -16,6 +16,7 @@
 
 package io.almostrealism.uml;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -76,6 +77,7 @@ import java.util.HexFormat;
  * <ul>
  *   <li>{@link #of(Object)} - Safe signature extraction from any object</li>
  *   <li>{@link #md5(String)} - Generate MD5 hash of a signature string</li>
+ *   <li>{@link #sha256(String)} - Generate SHA-256 hash of a UTF-8 string</li>
  *   <li>{@link #hex(byte[])} - Convert byte array to hexadecimal string</li>
  * </ul>
  *
@@ -228,8 +230,36 @@ public interface Signature {
 	 * @throws RuntimeException if MD5 algorithm is not available (should not occur in practice)
 	 */
 	static String md5(String sig) {
+		return hexDigest("MD5", sig.getBytes());
+	}
+
+	/**
+	 * Computes the SHA-256 hash of a string, encoded as UTF-8.
+	 *
+	 * <p>Where {@link #md5(String)} produces compact cache keys, this produces a
+	 * collision-resistant 64-character fingerprint, suitable for content identifiers
+	 * that are persisted and compared across processes or versions.</p>
+	 *
+	 * @param value The string to hash
+	 * @return A 64-character lowercase hexadecimal SHA-256 hash of the UTF-8 bytes of {@code value}
+	 * @throws RuntimeException if SHA-256 is not available (every Java platform is required to provide it)
+	 */
+	static String sha256(String value) {
+		return hexDigest("SHA-256", value.getBytes(StandardCharsets.UTF_8));
+	}
+
+	/**
+	 * Digests {@code data} with the named {@link MessageDigest} algorithm and returns the
+	 * digest as a lowercase hexadecimal string.
+	 *
+	 * @param algorithm The digest algorithm, one every Java platform is required to provide
+	 * @param data The bytes to digest
+	 * @return The hexadecimal digest
+	 * @throws RuntimeException if the algorithm is not available
+	 */
+	private static String hexDigest(String algorithm, byte[] data) {
 		try {
-			return hex(MessageDigest.getInstance("MD5").digest(sig.getBytes()));
+			return hex(MessageDigest.getInstance(algorithm).digest(data));
 		} catch (NoSuchAlgorithmException e) {
 			throw new RuntimeException(e);
 		}

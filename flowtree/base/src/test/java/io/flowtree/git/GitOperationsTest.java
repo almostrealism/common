@@ -809,6 +809,26 @@ public class GitOperationsTest extends TestSuiteBase {
         assertTrue(result.describe(), result.describe().contains("missing.txt"));
     }
 
+    /**
+     * {@link GitOperations#hasOriginRemote()} reports {@code true} once an
+     * {@code origin} remote is configured and {@code false} for a freshly
+     * initialised repository that has none — the distinction the dependent-repo
+     * fetch relies on to skip a fetch that has nothing to retrieve rather than
+     * treating the absence as a transient failure.
+     */
+    @Test(timeout = 10000)
+    public void hasOriginRemoteReflectsWhetherOriginIsConfigured() throws Exception {
+        Path repo = initRepo();
+        GitOperations git = new GitOperations(repo.toString(), "test");
+
+        assertFalse("a repo with no origin remote must report none",
+                git.hasOriginRemote());
+
+        gitRun(repo, "remote", "add", "origin", repo.toString());
+        assertTrue("a repo with an origin remote configured must report it",
+                git.hasOriginRemote());
+    }
+
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------

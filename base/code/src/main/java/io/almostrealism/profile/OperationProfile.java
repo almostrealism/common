@@ -77,8 +77,12 @@ public class OperationProfile implements Nameable, ConsoleFeatures {
 	/** The human-readable name of this profile. */
 	protected String name;
 
-	/** The timing metric that accumulates invocation data for this profile. */
-	private TimingMetric metric;
+	/**
+	 * The timing metric that accumulates invocation data for this profile. It is created
+	 * lazily by {@link #initMetric()}, possibly by a kernel completion thread, so it is
+	 * volatile and {@link #initMetric()} assigns it under the class monitor.
+	 */
+	private volatile TimingMetric metric;
 
 	/** A function that extracts a unique string identifier from an {@link OperationMetadata} instance. */
 	private Function<OperationMetadata, String> identifier;
@@ -165,11 +169,17 @@ public class OperationProfile implements Nameable, ConsoleFeatures {
 
 	/**
 	 * Lazily initializes the timing metric if not already present, using a
-	 * unique name derived from the profile name and a global counter.
+	 * unique name derived from the profile name and a global counter. Runs may be recorded by
+	 * several threads at once, and a metric created twice would lose the entries written to the
+	 * one that is replaced, so creation and the counter are guarded by the class monitor.
 	 */
 	protected void initMetric() {
-		if (metric == null) {
-			metric = console().timing(name + "_prof" + id++);
+		if (metric != null) return;
+
+		synchronized (OperationProfile.class) {
+			if (metric == null) {
+				metric = console().timing(name + "_prof" + id++);
+			}
 		}
 	}
 

@@ -778,6 +778,17 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - **Errors carry no structured position**, and the textual position differs by source (see
   [Errors and diagnostics](#errors-and-diagnostics)).
 - **No slicing of weight groups.** `stack` always repeats over every member of the group.
+- **A layer cannot introduce or branch a second input.** `branch` and `let x = branch` fork the
+  layer's own main-path signal (`PdslInterpreter.interpretBranch` and `interpretLet` both call
+  `SequentialBlock.branch()`), and a bound `block`/`projection` parameter is applied as one stage or
+  feeds one `scaled_dot_product` operand (a second use of a branch operand is rejected). A
+  computation on a *separate* input that two later stages share therefore cannot be written in an
+  asset. This is why cross-attention stays in Java and reaches `cross_attention_sublayer.pdsl` as a
+  pre-built `block` (`SequenceAttentionFeatures.sequenceCrossAttention`): its keys and values are one
+  fused projection of a separate encoder context, feeding the score half and the context half, and
+  that projection is a single registered weight, so it can be neither branch-shared inside an asset
+  nor split into two per-operand projections without changing which gradients the backward pass
+  delivers (`SequenceCrossAttentionGradientTest` pins the single fused gradient).
 
 ## Related documentation
 

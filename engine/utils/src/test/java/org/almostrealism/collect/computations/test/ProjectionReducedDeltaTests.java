@@ -16,17 +16,13 @@
 
 package org.almostrealism.collect.computations.test;
 
-import io.almostrealism.compute.Process;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicIndexProjectionProducerComputation;
+import org.almostrealism.util.GradientTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
-
-import java.util.Collections;
-import java.util.IdentityHashMap;
-import java.util.Set;
 
 /**
  * Tests the reduced deltas of index projections: the vector-Jacobian product
@@ -36,7 +32,7 @@ import java.util.Set;
  * computed on the host, and its graph is checked to hold no computation larger than the
  * operand.
  */
-public class ProjectionReducedDeltaTests extends TestSuiteBase {
+public class ProjectionReducedDeltaTests extends TestSuiteBase implements GradientTestFeatures {
 
 	/** Rows of the matrices transposed. */
 	private static final int ROWS = 3;
@@ -255,30 +251,7 @@ public class ProjectionReducedDeltaTests extends TestSuiteBase {
 	 * @param bound the largest output allowed
 	 */
 	private void assertReduced(CollectionProducer delta, long bound) {
-		long largest = largestComputation(delta, Collections.newSetFromMap(new IdentityHashMap<>()));
+		long largest = largestComputation(delta);
 		assertTrue("largest=" + largest + " bound=" + bound, largest <= bound);
-	}
-
-	/**
-	 * Returns the largest output of any computation in the graph, other than a provider of
-	 * existing memory.
-	 *
-	 * @param node    the node to start from
-	 * @param visited the nodes already visited
-	 * @return the largest total size of any computed collection in the graph
-	 */
-	private static long largestComputation(Object node, Set<Object> visited) {
-		if (node == null || !visited.add(node)) return 0;
-
-		long largest = node instanceof CollectionProducer && !((CollectionProducer) node).isProvider() ?
-				((CollectionProducer) node).getShape().getTotalSizeLong() : 0;
-
-		if (node instanceof Process) {
-			for (Object child : ((Process<?, ?>) node).getChildren()) {
-				largest = Math.max(largest, largestComputation(child, visited));
-			}
-		}
-
-		return largest;
 	}
 }

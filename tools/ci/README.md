@@ -280,9 +280,11 @@ produce a single workstream — they are safe to run together:
   controller credential but runs no PR code, acts only on a same-repo head
   branch, and passes every PR-derived value through `env:`, the same trust rules
   `cancel-merged-pr-runs.yaml`'s `cancel-branch-jobs` job follows. On a mergeable
-  PR both paths fire; the one that loses the find-or-create race gets the
-  existing workstream back and re-applies `SETTLED_CI_TRIGGER` to it with an
-  update, so it is a duplicate-safe refresh rather than a no-op. Pinned by
+  PR that changes code both paths fire (the normal path is gated on
+  `code_changed`, so a docs-only PR runs this workflow alone); whichever loses
+  the controller's atomic lookup creates no workstream but still refreshes
+  `SETTLED_CI_TRIGGER` on the existing one with an update, so it is a
+  duplicate-safe refresh rather than a no-op. Pinned by
   `tools/tests/test_register_workstream_conflict.py`.
 
 Like every `pull_request_target` workflow, `register-workstream.yaml` takes
@@ -394,7 +396,7 @@ it knowingly does not cover are in
 
 | Script | Purpose |
 |---|---|
-| `check-ci-file-lock.sh` | Fail the `changes` job when `.github/workflows/` or `tools/ci/` change outside a `ci/...` branch (a controller-signed `Sensitive-File-Bypass` trailer lifts it) |
+| `check-ci-file-lock.sh` | Fail the `changes` job when `.github/workflows/`, `.github/actions/` or `tools/ci/` change outside a `ci/...` branch (a controller-signed `Sensitive-File-Bypass` trailer lifts it) |
 | `check-quality-gates.sh` | Evaluate quality gate pass/fail from job outputs |
 | `deception-audit.sh` | Cross-session deception pattern detection |
 | `detect-python-test-hiding.sh` | `test-integrity-check`'s Python step: a base-branch `def test_*` must survive, and a test file's assertion count must not fall |
@@ -452,7 +454,7 @@ it knowingly does not cover are in
 | `pr-feedback.txt` | Shared fragment carrying both the pull-request review-comment policy (how to find, read, act on and reply to comments) and the "new TODOs are findings" rule (every TODO the branch adds must be fixed or filed as a tracker task) — patched into every route's prompt by `append_branch_feedback`, which also appends CI's computed list of the branch's new TODOs |
 | `project-planning.txt` | Template for the planning workflow |
 | `task-planning.txt` | Template for the task-planning round |
-| `prompt-render.sh` | Sourced by the builders: expands `@include <fragment>` lines and substitutes `${VAR}` placeholders (`render_prompt`, `append_prompt_fragment`), and provides `append_branch_feedback <output> [<todos-file>]` — the one call every route makes to patch in `pr-feedback.txt` plus CI's computed new-TODO list (the TODO file is optional, so the trusted `plan-review`/`implement-plan` routes, which cannot diff the branch, still carry the fragment without a list). An `@include` line may name its fragment through a `${VAR}` resolved from the environment before expansion (so a template selects a fragment), and a resolved fragment name may not contain `/`, so a caller template can include only the framework's published fragments |
+| `prompt-render.sh` | Sourced by the builders: expands `@include <fragment>` lines and substitutes `${VAR}` placeholders (`render_prompt`, `append_prompt_fragment`), provides `quote_ci_output` and `reduce_quoted_ci_output` for quoted CI output (see "Test execution limits" below), and provides `append_branch_feedback <output> [<todos-file>]` — the one call every route makes to patch in `pr-feedback.txt` plus CI's computed new-TODO list (the TODO file is optional, so the trusted `plan-review`/`implement-plan` routes, which cannot diff the branch, still carry the fragment without a list). An `@include` line may name its fragment through a `${VAR}` resolved from the environment before expansion (so a template selects a fragment), and a resolved fragment name may not contain `/`, so a caller template can include only the framework's published fragments |
 | `verify-completion.txt` | Template for verify-completion prompt |
 
 ### Test execution limits
@@ -473,15 +475,31 @@ assignment, an unbounded pytest run — but they parse command text and are a ba
 prompt written to violate the rule fails loudly at the two mechanically-enforced surfaces
 above regardless of the hooks.
 
-Those surfaces reject any prompt that names the shard variables, including a quoted CI
-log that happens to mention them (a failing test's assertion message, a printed
-environment). So every builder passes the CI output it quotes — a failure log, a failure
-or crash summary, a round's leads, the branch's new TODO lines — through
-`prompt-render.sh`'s `redact_ci_shard_variables`, which replaces each name with
-`<redacted CI shard variable>`. Only quoted output is redacted, never a prompt's own
-instruction text, and neither lint skips any part of a prompt, so an instruction to use
-the variables is still rejected wherever it appears. `tools/tests/test_quoted_ci_evidence.py`
-and `QuotedCiEvidenceSubmissionTest` (`flowtree/runtime`) cover both lints.
+CI output quoted into a prompt is data, not instructions, but a failure log routinely
+contains text shaped like one (an assertion message naming `mvn`, a usage string, a
+printed environment that names the shard variables). So every builder passes each excerpt
+it quotes — a failure log, a failure or crash summary, a round's leads, the branch's new
+TODO lines — through `prompt-render.sh`'s `quote_ci_output`, which redacts the shard
+variable names (`redact_ci_shard_variables`), prefixes every line with `> `, and wraps the
+excerpt in the exact begin and end marker lines defined there. Both lints
+(`tools/mcp/manager/prompt_test_lint.py` and the controller's `PromptTestInstructionLinter`,
+whose marker constants must match) skip a well-formed block and read every other line as
+an instruction. The format cannot be used to smuggle one past them: a line in a block
+without the `> ` prefix, a nested begin marker, an end marker with no open block, a block
+left open, and any line naming a marker phrase without being exactly a marker each reject
+the prompt.
+
+The lints' Maven rule is command-shaped: it flags a launcher (`mvn`, `mvnw`, ...) followed
+by its own arguments — options, lifecycle phases, `plugin:goal` words — that include a
+test-running phase, not prose that merely names `mvn` and a phase word on one line.
+
+A rejection does not stall the branch silently. `submit-staged-request.sh` resubmits a
+prompt the test-limit lint refused once, with each quoted block reduced to the test ids it
+names (`reduce_quoted_ci_output`), and when the submission still fails it posts the reason
+to the workstream and sets a failing `remediation-rejected` commit status on the pull
+request's head commit. `tools/tests/test_quoted_ci_output_blocks.py`,
+`tools/tests/test_quoted_ci_evidence.py`, `tools/tests/test_submit_staged_request_retry.py`,
+`QuotedCiOutputBlockTest` and `QuotedCiEvidenceSubmissionTest` (`flowtree/runtime`) cover it.
 
 Each `build-*-prompt.sh` reads its sibling template, substitutes the environment
 variables named in its header, and writes the result to an output-file argument.

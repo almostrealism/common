@@ -21,7 +21,6 @@ import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.notes.NoteAudio;
 import org.almostrealism.audio.notes.NoteAudioProvider;
 import org.almostrealism.audio.tone.KeyPosition;
-import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.music.filter.ParameterizedFilterEnvelope;
 import org.almostrealism.music.filter.ParameterizedLayerEnvelope;
@@ -389,7 +388,7 @@ public class BatchedNoteInputs {
 		if (!(na instanceof NoteAudioProvider provider)) return false;
 
 		WaveDataProvider wave = provider.getProvider();
-		double effectiveRatio = pitchRatio(provider, target);
+		double effectiveRatio = provider.getPitchRatio(target);
 		if (wave.getSampleRate() != OutputLine.sampleRate) {
 			effectiveRatio = effectiveRatio * wave.getSampleRate() / (double) OutputLine.sampleRate;
 		}
@@ -397,14 +396,6 @@ public class BatchedNoteInputs {
 		sources[i] = sourceLength > 0 ? fit(raw, sourceLength) : raw;
 		scalars[ratioIndex(i)] = effectiveRatio;
 		return true;
-	}
-
-	/** Computes the resample ratio target/root in Hz, or 1.0 when no target or tuning is available. */
-	private static double pitchRatio(NoteAudioProvider provider, KeyPosition<?> target) {
-		KeyboardTuning tuning = provider.getTuning();
-		KeyPosition<?> root = provider.getRoot();
-		if (target == null || tuning == null || root == null) return 1.0;
-		return tuning.getTone(target).asHertz() / tuning.getTone(root).asHertz();
 	}
 
 	/**
