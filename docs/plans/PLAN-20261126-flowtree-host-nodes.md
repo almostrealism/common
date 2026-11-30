@@ -293,7 +293,7 @@ another's: distinct env, distinct `/agent-transcripts` subdir, no shared writabl
 (the `entrypoint.sh` guard and `validate_agent_volume_isolation.py` continue to hold for
 the launched containers).
 
-**Already-serialized credentials.** This per-Node injection bounds *cross-container*
+**Already-serialized credentials.** This per-container injection bounds *cross-container*
 exposure (one container cannot read another's env or transcript), but it does not by
 itself make the job wire payload secret-free: `CodingAgentJobCodec` already serializes
 `arManagerToken` and `agentEnv`, and `Node.toWire()` forwards that payload through
@@ -301,7 +301,7 @@ peers, so a relaying Node and the worker that decodes the job already receive th
 secrets before any launch-time `-e`/`:ro` injection. That in-transit exposure is
 intentionally retained — the wire is already trusted today — and per the owner decision
 above no credential-reference / redaction design replaces the inlined secrets; the
-per-Node injection boundary bounds cross-container exposure but is not, on its own, a
+per-container injection boundary bounds cross-container exposure but is not, on its own, a
 secret-free wire, and by this decision it is not meant to be.
 
 **Stage 2 behaviour (this is the settled model).** The job's credentials
