@@ -9,7 +9,8 @@ tracker: [38fb7137-92ed-4691-84b3-34595db2a24b]
 
 Plans tracker task **38fb7137-92ed-4691-84b3-34595db2a24b** — *"Stop compiling
 unused SA3 autoencoder decoders and build the blend encoder only when a blend
-starts"* — in release **Common 0.78**.
+starts"* — in the release under development (the one whose name matches the
+version in the root `pom.xml`).
 
 ## Motivation
 
