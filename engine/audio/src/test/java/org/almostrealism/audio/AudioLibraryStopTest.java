@@ -73,18 +73,22 @@ public class AudioLibraryStopTest extends TestSuiteBase {
 		CountDownLatch started = new CountDownLatch(1);
 		AtomicBoolean finished = new AtomicBoolean();
 
-		library.submitJob(new WaveDetailsJob(j -> {
-			started.countDown();
-			sleepUninterrupted(500);
-			finished.set(true);
-			return null;
-		}, null, true, AudioLibrary.HIGH_PRIORITY));
+		try {
+			library.submitJob(new WaveDetailsJob(j -> {
+				started.countDown();
+				sleepUninterrupted(500);
+				finished.set(true);
+				return null;
+			}, null, true, AudioLibrary.HIGH_PRIORITY));
 
-		Assert.assertTrue("Worker never started", started.await(10, TimeUnit.SECONDS));
-		Assert.assertTrue("stop() must report the worker terminated", library.stop(10));
-		Assert.assertTrue("stop() must wait for the job in flight", finished.get());
-		Assert.assertTrue("Stopping a stopped library must report the terminated worker",
-				library.stop(1));
+			Assert.assertTrue("Worker never started", started.await(10, TimeUnit.SECONDS));
+			Assert.assertTrue("stop() must report the worker terminated", library.stop(10));
+			Assert.assertTrue("stop() must wait for the job in flight", finished.get());
+			Assert.assertTrue("Stopping a stopped library must report the terminated worker",
+					library.stop(1));
+		} finally {
+			library.stop(1);
+		}
 	}
 
 	/**
@@ -133,6 +137,7 @@ public class AudioLibraryStopTest extends TestSuiteBase {
 					terminated);
 		} finally {
 			release.countDown();
+			library.stop(1);
 		}
 	}
 
@@ -144,30 +149,35 @@ public class AudioLibraryStopTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void stopResumesPausedWorker() throws Exception {
 		AudioLibrary library = newLibrary();
-		library.pause();
-		Assert.assertTrue(library.isPaused());
 
-		AtomicBoolean ran = new AtomicBoolean();
-		AtomicBoolean interrupted = new AtomicBoolean();
+		try {
+			library.pause();
+			Assert.assertTrue(library.isPaused());
 
-		WaveDetailsJob job = new WaveDetailsJob(j -> {
-			interrupted.set(Thread.currentThread().isInterrupted());
-			ran.set(true);
-			return null;
-		}, null, true, AudioLibrary.DEFAULT_PRIORITY);
-		library.submitJob(job);
+			AtomicBoolean ran = new AtomicBoolean();
+			AtomicBoolean interrupted = new AtomicBoolean();
 
-		long deadline = System.currentTimeMillis() + 10000;
-		while (library.getPendingJobs() > 0 && System.currentTimeMillis() < deadline) {
-			Thread.sleep(20);
+			WaveDetailsJob job = new WaveDetailsJob(j -> {
+				interrupted.set(Thread.currentThread().isInterrupted());
+				ran.set(true);
+				return null;
+			}, null, true, AudioLibrary.DEFAULT_PRIORITY);
+			library.submitJob(job);
+
+			long deadline = System.currentTimeMillis() + 10000;
+			while (library.getPendingJobs() > 0 && System.currentTimeMillis() < deadline) {
+				Thread.sleep(20);
+			}
+
+			Assert.assertEquals("Worker never took the paused job", 0, library.getPendingJobs());
+			Assert.assertFalse("A paused job must not run before stop", ran.get());
+
+			Assert.assertTrue("stop() must report the worker terminated", library.stop(30));
+			Assert.assertTrue("The paused job must run once stop resumes the worker", ran.get());
+			Assert.assertFalse("The paused job must run without being interrupted", interrupted.get());
+		} finally {
+			library.stop(1);
 		}
-
-		Assert.assertEquals("Worker never took the paused job", 0, library.getPendingJobs());
-		Assert.assertFalse("A paused job must not run before stop", ran.get());
-
-		Assert.assertTrue("stop() must report the worker terminated", library.stop(30));
-		Assert.assertTrue("The paused job must run once stop resumes the worker", ran.get());
-		Assert.assertFalse("The paused job must run without being interrupted", interrupted.get());
 	}
 
 	/**
