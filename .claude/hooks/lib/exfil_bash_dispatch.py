@@ -14,7 +14,6 @@ programs. A ``cp`` into a cloud-synced folder is also caught here:
 import os
 import re
 import shlex
-import shutil
 import sys
 
 if __name__ != "__main__" and not __package__:
@@ -23,12 +22,13 @@ if __name__ != "__main__" and not __package__:
         sys.path.insert(0, HERE)
 
 from exfil_bash_lex import (_DEFINITION, _DEV_TCP, _NETWORK_WORD, _SUBSTITUTION,
-                             SUBSTITUTION_PLACEHOLDER, _find_exec, _simple_commands,
+                             SSH_REFUSED_ENV, SUBSTITUTION_PLACEHOLDER, SYSTEM_PREFIXES,
+                             _find_exec, _simple_commands,
                              _split_heredocs, _strip_heredoc_bodies, _tokenize, _unwrap,
                              GuardError, heredoc_substitutions, is_glob_or_brace,
-                             is_shell_expanded, owner_repo, split_substitutions,
+                             is_shell_expanded, owner_repo, shutil_which, split_substitutions,
                              unwrap_with_env)
-from exfil_bash_network import (_scan_code, _scan_shell_script,
+from exfil_bash_network import (_REMOTE_SPEC, _scan_code, _scan_shell_script,
                                  PROBE_TOOLS, RAW_SOCKET_TOOLS, SSH_FAMILY,
                                  UPLOAD_TOOLS, _check_probe_tool,
                                  _check_raw_socket_tool, _check_ssh_family,
@@ -94,8 +94,6 @@ SYNCED_FOLDER_PATTERNS = re.compile(
     + r")(?:/|$)", re.IGNORECASE)
 COPY_TOOLS = frozenset({"cp", "mv", "rsync", "tee", "dd", "tar", "zip", "ln",
                         "install", "ditto", "cat", "unzip", "gzip", "bzip2", "xz"})
-SYSTEM_PREFIXES = ("/bin/", "/sbin/", "/usr/", "/opt/homebrew/", "/opt/local/",
-                   "/Library/", "/System/", "/Applications/", "/nix/")
 
 
 def _is_protected_destination(path):
@@ -601,10 +599,6 @@ def _check_program_file(prog_token, ctx, depth):
     return f"script:{prog_token}"
 
 
-def shutil_which(prog_token):
-    return shutil.which(prog_token)
-
-
 def _check_simple_command(argv, piped, heredoc, bodies, ctx, depth, has_substitution,
                           analyze_command):
     """Return an audit target string for one simple command, or raise GuardError."""
@@ -612,7 +606,7 @@ def _check_simple_command(argv, piped, heredoc, bodies, ctx, depth, has_substitu
     if raw_first.startswith("$") or _SUBSTITUTION.search(raw_first):
         raise _GuardError(f"command name {raw_first!r} is computed at run time; the guard cannot "
                           f"tell what it runs")
-    argv, env = unwrap_with_env(argv)
+    argv, env, markers = unwrap_with_env(argv)
     if not argv:
         return ""
     if os.path.basename(argv[0]) == "find":
@@ -620,8 +614,10 @@ def _check_simple_command(argv, piped, heredoc, bodies, ctx, depth, has_substitu
         # own leading ``VAR=value`` assignments; unwrap them the same way the
         # top-level command's env was captured and merge them, so the git/tar
         # checks downstream see the smuggled environment.
-        argv, inner_env = unwrap_with_env(_find_exec(argv))
+        argv, inner_env, inner_markers = unwrap_with_env(_find_exec(argv))
         env = env + inner_env
+        markers.env_override = markers.env_override or inner_markers.env_override
+        markers.uid_wrapper = markers.uid_wrapper or inner_markers.uid_wrapper
         if not argv:
             return "find"
     prog = os.path.basename(argv[0])
@@ -690,7 +686,7 @@ def _check_simple_command(argv, piped, heredoc, bodies, ctx, depth, has_substitu
     if prog in UPLOAD_TOOLS:
         return _check_upload_tool(prog, argv, piped, ctx)
     if prog in SSH_FAMILY:
-        return _check_ssh_family(prog, argv, ctx)
+        return _check_ssh_family(prog, argv, env, markers, ctx)
     if prog in RAW_SOCKET_TOOLS:
         return _check_raw_socket_tool(prog, argv, ctx)
     if prog in PROBE_TOOLS:
@@ -707,6 +703,128 @@ def _check_simple_command(argv, piped, heredoc, bodies, ctx, depth, has_substitu
         return _check_gh(argv, ctx)
     scanned = _check_program_file(argv[0], ctx, depth)
     return scanned or ""
+
+
+# The SSH line-level state helpers below let ``analyze_command`` tell what an
+# earlier command on the same command line did that a later ssh-family command
+# must fail closed on (owner decisions 2, 3): a refused-environment override, a
+# `hash` redefinition of an ssh-family lookup, and a write that may have reached
+# the SSH config chain.
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+_CONFIG_WRITE_TOOLS = frozenset({"cp", "mv", "tee", "dd", "install", "ln", "scp", "rsync"})
+# Commands proven to leave the SSH config chain untouched (they write no files of
+# their own); everything else is treated as a possible write and poisons the scan.
+_CONFIG_READONLY = frozenset({
+    "echo", "printf", "true", "false", ":", "test", "[", "pwd", "ls", "cat", "grep",
+    "egrep", "fgrep", "zgrep", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "od",
+    "xxd", "hexdump", "cmp", "diff", "comm", "stat", "file", "dirname", "basename",
+    "realpath", "readlink", "date", "sleep", "seq", "yes", "which", "command", "type",
+    "hash", "help", "jobs", "set", "export", "declare", "typeset", "readonly", "unset",
+    "alias", "unalias", "umask", "shopt", "getopts", "read", "nproc", "whoami", "id",
+    "hostname", "uname", "env", "printenv", "true", "clear", "tput",
+})
+
+
+def _strip_leading_assignments(argv):
+    """``argv`` with its leading ``VAR=value`` assignment words removed."""
+    i = 0
+    while i < len(argv) and _ASSIGN_RE.match(argv[i]):
+        i += 1
+    return argv[i:]
+
+
+def _preceding_env_names(argv):
+    """The refused-environment names an earlier command on the line sets so they
+    persist into a later ssh — a bare assignment-only command, an
+    export/declare/readonly/unset, or (treated as the whole refused set, fail
+    closed) a ``source``/``.``/``eval`` whose text the dispatcher cannot follow."""
+    rest = _strip_leading_assignments(argv)
+    if not rest:
+        names = set()
+        for tok in argv:
+            if not _ASSIGN_RE.match(tok):
+                break
+            name = tok.split("=", 1)[0].rstrip("+")
+            if name in SSH_REFUSED_ENV:
+                names.add(name)
+        return names
+    prog = os.path.basename(rest[0])
+    if prog in ("source", ".", "eval"):
+        return set(SSH_REFUSED_ENV)
+    if prog in ("export", "declare", "typeset", "readonly", "unset"):
+        names = set()
+        for operand in rest[1:]:
+            if operand.startswith("-"):
+                continue
+            name = operand.split("=", 1)[0].rstrip("+")
+            if is_shell_expanded(name) or is_glob_or_brace(name):
+                return set(SSH_REFUSED_ENV)
+            if name in SSH_REFUSED_ENV:
+                names.add(name)
+        return names
+    return set()
+
+
+def _preceding_hashed_names(argv):
+    """The ssh-family names an earlier ``hash`` builtin on the line redefined
+    (``hash -p``/``-d``) or cleared (``hash -r`` — the whole family), so a later
+    ssh-family command on the same line is run through an untrusted lookup."""
+    rest = _strip_leading_assignments(argv)
+    if not rest or os.path.basename(rest[0]) != "hash":
+        return set()
+    ops = rest[1:]
+    if any(o == "-r" or (o.startswith("-") and not o.startswith("--") and "r" in o[1:])
+           for o in ops):
+        return set(SSH_FAMILY)
+    names, i = set(), 0
+    while i < len(ops):
+        op = ops[i]
+        if op == "-p":
+            i += 2
+            continue
+        if op.startswith("-"):
+            i += 1
+            continue
+        if op in SSH_FAMILY:
+            names.add(op)
+        i += 1
+    return names
+
+
+def _config_write_dests(prog, args):
+    """The local destination operands of a copy tool, or ``None`` when its
+    argument shape is ambiguous."""
+    if prog == "scp":
+        operands = [a for a in args if not (a.startswith("-") and a != "-")]
+        if not operands:
+            return []
+        last = operands[-1]
+        if "://" in last or _REMOTE_SPEC.match(last):
+            return []
+        return [last]
+    return _copy_destinations(prog, args)
+
+
+def _config_write_effect(argv, redirects, cwd):
+    """How a command could affect the SSH config chain, for the TOCTOU poison
+    check (owner decision 3): ``("safe", ())`` when it is proven not to write,
+    ``("writes", [(token, cwd), ...])`` for writes whose target is known, or
+    ``("poison", ())`` when it is not proven to leave the chain untouched."""
+    real = _unwrap(argv)
+    prog = os.path.basename(real[0]) if real else ""
+    targets = [(target, cwd) for target in redirects]
+    if prog in _CONFIG_WRITE_TOOLS:
+        dests = _config_write_dests(prog, real[1:])
+        if dests is None:
+            return "poison", ()
+        return "writes", targets + [(dest, cwd) for dest in dests]
+    if prog == "sftp":
+        return "poison", ()
+    if redirects:
+        return "writes", targets
+    if not prog or prog in _CONFIG_READONLY:
+        return "safe", ()
+    return "poison", ()
 
 
 def analyze_command(command, ctx, depth=0):
@@ -758,6 +876,11 @@ def analyze_command(command, ctx, depth=0):
     # when the next command is already inside a sibling group.
     cwd = ctx.command_cwd
     open_groups = []
+    # SSH line-level state accumulated across the earlier commands on this line:
+    # the refused-environment names they set, the ssh-family lookups a `hash`
+    # builtin redefined, the writes that may have reached the config chain, and
+    # whether any earlier command is not proven to leave the chain untouched.
+    env_names, hashed, writes, poison = set(), set(), [], False
     try:
         for argv, piped, heredoc, subshells, redirects in commands:
             shared = 0
@@ -776,8 +899,18 @@ def analyze_command(command, ctx, depth=0):
             if os.path.basename(argv[0]) in ("cd", "pushd"):
                 cwd = _follow_cd(argv, cwd)
                 continue
-            _check_simple_command(argv, piped, heredoc, bodies, ctx.at(cwd), depth,
+            own_writes = tuple((target, cwd) for target in redirects)
+            ssh_ctx = ctx.for_ssh_line(cwd, frozenset(env_names), frozenset(hashed),
+                                       tuple(writes) + own_writes, poison)
+            _check_simple_command(argv, piped, heredoc, bodies, ssh_ctx, depth,
                                   has_substitution, analyze_command)
+            env_names |= _preceding_env_names(argv)
+            hashed |= _preceding_hashed_names(argv)
+            effect, targets = _config_write_effect(argv, redirects, cwd)
+            if effect == "poison":
+                poison = True
+            elif effect == "writes":
+                writes.extend(targets)
     except _GuardError as exc:
         return str(exc)
     # A substitution runs in whatever directory the line had reached by
@@ -814,18 +947,38 @@ _GuardError = GuardError
 
 
 class BashContext:
-    """What the Bash analysis needs from the outside world."""
+    """What the Bash analysis needs from the outside world.
 
-    def __init__(self, allowlist, git, project_toplevel, command_cwd):
+    The ``ssh_*`` fields carry the SSH resolver's line-level state — names
+    overridden, ssh-family lookups redefined by ``hash``, and writes that may
+    have reached the config chain earlier on the same command line — tracked by
+    ``analyze_command`` and read by ``_check_ssh_family`` so resolution fails
+    closed on any of them.
+    """
+
+    def __init__(self, allowlist, git, project_toplevel, command_cwd,
+                 ssh_env_names=frozenset(), ssh_hashed_names=frozenset(),
+                 ssh_chain_writes=(), ssh_chain_poison=False):
         self.allowlist = allowlist
         self.git = git
         self.project_toplevel = project_toplevel
         self.command_cwd = command_cwd
+        self.ssh_env_names = ssh_env_names
+        self.ssh_hashed_names = ssh_hashed_names
+        self.ssh_chain_writes = ssh_chain_writes
+        self.ssh_chain_poison = ssh_chain_poison
 
     def at(self, cwd):
         """The same context with a different effective working directory
         (``None`` when a ``cd`` made it undeterminable)."""
-        return BashContext(self.allowlist, self.git, self.project_toplevel, cwd)
+        return BashContext(self.allowlist, self.git, self.project_toplevel, cwd,
+                           self.ssh_env_names, self.ssh_hashed_names,
+                           self.ssh_chain_writes, self.ssh_chain_poison)
+
+    def for_ssh_line(self, cwd, env_names, hashed_names, chain_writes, chain_poison):
+        """The same context carrying the SSH resolver's line-level state."""
+        return BashContext(self.allowlist, self.git, self.project_toplevel, cwd,
+                           env_names, hashed_names, chain_writes, chain_poison)
 
     def require_cwd(self, what):
         """The effective working directory, or a block when it is unknown."""

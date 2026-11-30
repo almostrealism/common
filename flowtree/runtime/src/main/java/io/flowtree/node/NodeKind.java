@@ -69,6 +69,26 @@ public enum NodeKind {
 		Node create(NodeGroup group, int maxJobs, int maxPeers, NodeConfig config) {
 			return new DockerNode(group, maxJobs, maxPeers, config);
 		}
+	},
+
+	/**
+	 * A Node that runs each job in a fresh Colima container, a {@link DockerNode}
+	 * specialization that targets Colima's own {@code docker} context so a host that
+	 * also runs Docker Desktop reaches the right daemon. Like {@link #DOCKER} its
+	 * platform is a property of the configured {@code nodes.<i>.image}, not of the
+	 * host, so {@link #describesHost()} is {@code false} and the host's automatic
+	 * labels are not copied onto it.
+	 */
+	COLIMA("colima") {
+		@Override
+		boolean describesHost() {
+			return false;
+		}
+
+		@Override
+		Node create(NodeGroup group, int maxJobs, int maxPeers, NodeConfig config) {
+			return new ColimaNode(group, maxJobs, maxPeers, config);
+		}
 	};
 
 	/** The {@code nodes.<i>.kind} value that selects this constant. */

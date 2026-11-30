@@ -77,10 +77,10 @@ public class Elipse {
 	public static double[] getSample() {
 		double x = 1.0;
 		double y = 1.0;
-		
+
 		while (x * x + y * y > 1.0) {
-			x = Math.random();
-			y = Math.random();
+			x = 2.0 * Math.random() - 1.0;
+			y = 2.0 * Math.random() - 1.0;
 		}
 		
 		double[] a = VectorMath.multiply(Elipse.major, x, true);

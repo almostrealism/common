@@ -615,6 +615,31 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertLess(check, survey,
                         "the in-flight check must precede the survey")
 
+    def test_retrospective_verifies_its_claims_before_finishing(self):
+        """The retrospective must re-check its own claims before finishing.
+
+        Reports reached review with absence claims that missed an
+        `@include`, counts that took in an item outside the counted set, and
+        quotations spliced from two memories. The prompt now closes with a
+        verification step covering all three, placed after the findings and
+        before the final "What to produce" pass, that corrects or drops any
+        claim that does not survive.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "retrospective.txt"))
+        heading = "## Verify every claim before you finish"
+        self.assertIn(heading, text)
+        step = text.index(heading)
+        section = text[step:text.index("## What to produce")]
+        self.assertLess(text.index("## Produce findings"), step,
+                        "verification must follow the findings")
+        self.assertIn("@include", section)
+        self.assertIn("Re-derive every number", section)
+        self.assertIn("never started", section)
+        self.assertIn("spliced two memories", section)
+        self.assertIn("Correct a claim", section)
+        self.assertIn("drop it", section)
+        self.assertIn("redo that ranking", section)
+
     def test_flaky_hunt_bounds_its_runs_and_routes_follow_ups_in_scope(self):
         """The flaky-hunt pilot must stay inside the test-execution limits and
         not weaken the test that reveals a flake.
@@ -703,6 +728,36 @@ class PromptBuilderTests(unittest.TestCase):
                 self.assertIn("Fix the cause, not the place the failure surfaced", text)
                 self.assertLess(text.index("github_list_open_prs"),
                                 text.index(fix_section))
+
+    def test_master_fix_escalates_a_tracked_backlog_failure(self):
+        """A failure that blocks master and is already covered by a `backlog`
+        tracker task must be escalated, not merely appended to: the round raises
+        the task (priority and the `ready` stage) and alerts a person naming the
+        task and how long master has been red, so a human sees the stall. It also
+        states the planner-role limit a master-fix round meets when it tries to
+        raise a task it does not own, so the round does what it is permitted and
+        says what it could not.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        for phrase in ("escalate it", "backlog", "tracker_update_task", "`ready` stage",
+                       "send_alert", "master has been red", "planner",
+                       "github_list_workflow_runs", "tracker_add_artifact"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertLess(text.index("send_alert"), text.index("tracker_add_artifact"))
+
+    def test_master_fix_names_each_failing_test_in_its_pull_request(self):
+        """The known-failure gate recognises a tracking pull request only by the
+        fully-qualified `pkg.Class#method` token of each failing test, so the
+        master-fix prompt must tell the round to write that token into its pull
+        request description. Without it a round that genuinely handled a failure
+        is invisible to the gate and the next round repeats it.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        for phrase in ("pull request", "pkg.Class#method", "the gate",
+                       "already being handled"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
 
     def test_defect_hunt_assembled_prompt_includes_earlier_attempts(self):
         """The defect hunt must carry the `earlier-attempts.txt` guard the flaky

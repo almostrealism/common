@@ -64,7 +64,40 @@ job with `github_job_logs`, before you diagnose anything.
    File a tracker task with `tracker_create_task` naming the test, the lane, the
    run, the recorded failure output and your diagnosis, and report its id.
 
+5. **For a failure that blocks master and is already tracked, escalate it — do
+   not just append.** When your search above finds that a master-blocking
+   failure is already covered by an open tracker task still sitting in the
+   `backlog` stage (nobody is working it), appending another artifact to it
+   moves nothing a person sees, and the next round is handed the same failure.
+   So, for each such task:
+
+   - **Raise it.** Call `tracker_update_task` to lift its priority and move it
+     to the `ready` stage, so it can be planned and turned into a pull request
+     instead of waiting. Raising a task you do not own needs the `planner` role,
+     which a master-fix round is not granted, so this call may be refused; if it
+     is, say so in your round summary (and the pull request description, if you
+     open one) and do what you are permitted — the alert and the artifact below.
+   - **Alert a person.** Call `send_alert` to `michael` naming the task and how
+     long master has been red — the time since the last successful master
+     "Build and Test" push run, which `github_list_workflow_runs` gives you.
+     A red master holds up every pull request, so this is worth interrupting for.
+   - **Then append your evidence** to the task with `tracker_add_artifact`, as a
+     record of this run's occurrence, after you have escalated — not instead of
+     escalating.
+
 @include ${TEST_RUNNER_FRAGMENT}
+
+## Name each failing test in your pull request
+
+When this round opens a pull request — a fix, or a record of a failure you could
+not repair here — list every failing test you worked from in its description,
+each as its fully-qualified `pkg.Class#method` (the exact form of the leads
+above). The gate that starts these rounds reads the open pull requests to tell
+whether a failure is already being handled, and it recognises a test only by
+that token: a description that does not carry it leaves the gate unable to see
+that this round covered the failure, so the next round is dispatched for the
+same one. Write the token verbatim; do not abbreviate the class or drop the
+method.
 
 ## What counts as success
 
