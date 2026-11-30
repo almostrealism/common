@@ -284,12 +284,14 @@ wanted and is not to be built; the in-transit exposure that today's wire already
 is retained deliberately.
 
 Today each container gets tokens/keys from compose env and `:ro` binds
-(`docker-compose.yml`, `*vol-ssh`). In the new model the Server owns those
-values and passes per-container `-e`/`--mount ...:ro` flags when it `docker run`s a
-job, so a job in one container cannot read another's: distinct env, distinct
-`/agent-transcripts` subdir, no shared writable volume (the `entrypoint.sh` guard
-and `validate_agent_volume_isolation.py` continue to hold for the launched
-containers).
+(`docker-compose.yml`, `*vol-ssh`). In the new model the credentials a job carries
+ride the serialized job payload instead (see below), so the Server does **not** own a
+credential superset that it stamps onto each container. The per-container `-e`/`--mount
+...:ro` flags survive only for the narrow values that are *not* serialized with the job,
+plus the per-job transcript directory; a job in one container still cannot read
+another's: distinct env, distinct `/agent-transcripts` subdir, no shared writable volume
+(the `entrypoint.sh` guard and `validate_agent_volume_isolation.py` continue to hold for
+the launched containers).
 
 **Already-serialized credentials.** This per-Node injection bounds *cross-container*
 exposure (one container cannot read another's env or transcript), but it does not by
@@ -305,14 +307,18 @@ secret-free wire, and by this decision it is not meant to be.
 **Stage 2 behaviour (this is the settled model).** The job's credentials
 (`arManagerToken`, `agentEnv`) continue to travel inside the encoded job payload, exactly
 as they do on the wire between Servers now, and the containerized worker decodes and uses
-them directly. The `DockerNode` therefore injects no separate credential env of its own —
-the only writable, per-job surface it adds is a distinct transcript directory, so
+them directly. For a credential that already rides the payload, the `DockerNode` makes no
+second copy — it does not re-inject `arManagerToken`/`agentEnv` through a separate `-e`,
+so the only writable, per-job surface it adds is a distinct transcript directory, and
 cross-container isolation holds — and no new secret crosses a boundary that today's wire
 does not already cross. This matches the owner decision above: the credential-reference /
 redaction design that would replace the inlined secrets with a handle the worker resolves
-locally is not wanted, so this is the final behaviour, not an interim step. Where a value
-is not carried in the job payload, it is supplied to the worker container as an
-environment variable or a read-only mounted file.
+locally is not wanted, so this is the final behaviour, not an interim step. The one
+launch-time injection that remains is the fallback for values *not* carried in the job
+payload: such a value is supplied to the worker container as an environment variable or a
+read-only mounted file. That fallback is the complement of "no second copy", not a
+contradiction of it — the `DockerNode` injects a credential exactly when the payload does
+not already carry it, and never duplicates one that it does.
 
 ### Decision 8 — Resource limits — recommend runtime-enforced per-Node limits
 
