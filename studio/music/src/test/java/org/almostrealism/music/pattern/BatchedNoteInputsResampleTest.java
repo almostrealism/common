@@ -82,54 +82,6 @@ public class BatchedNoteInputsResampleTest extends TestSuiteBase implements Audi
 	}
 
 	/**
-	 * Builds the production melodic three-layer SSS note from the given layer providers
-	 * and gathers it into a {@link BatchedNoteInputs} for {@code target}.
-	 *
-	 * @param providers the three layer sample providers
-	 * @param target    the target key position, or {@code null} for unity pitch
-	 * @return the gathered batched inputs
-	 */
-	private BatchedNoteInputs melodicInputs(NoteAudioProvider[] providers, KeyPosition<?> target) {
-		List<PatternNoteAudio> choices = Arrays.asList(
-				new SimplePatternNote(providers[0]),
-				new SimplePatternNote(providers[1]),
-				new SimplePatternNote(providers[2]));
-		DoubleFunction<PatternNoteAudio> audioSelection =
-				d -> choices.get(Math.min(LAYERS - 1, (int) (d * LAYERS)));
-
-		PatternNoteFactory factory = new PatternNoteFactory();
-		factory.setLayerEnvelopes(ParameterizedEnvelopeLayers.random(LAYERS));
-		factory.setVolumeEnvelope(
-				ParameterizedVolumeEnvelope.random(ParameterizedVolumeEnvelope.Mode.NOTE_LAYER));
-		factory.setFilterEnvelope(
-				ParameterizedFilterEnvelope.random(ParameterizedFilterEnvelope.Mode.NOTE_LAYER));
-
-		ParameterSet params = ParameterSet.random();
-		PatternNote inner = factory.apply(params, ChannelInfo.Voicing.MAIN, true, 0.1, 0.4, 0.7);
-		PatternNote mid = factory.getFilterEnvelope().apply(params, ChannelInfo.Voicing.MAIN, inner);
-		PatternNote outer = factory.getVolumeEnvelope().apply(params, ChannelInfo.Voicing.MAIN, mid);
-
-		return BatchedNoteInputs.from(outer, target, 0, 0.02, 0.5, audioSelection, SOURCE_LENGTH);
-	}
-
-	/**
-	 * Returns the effective resample ratio the batched path records for a provider at
-	 * the given pitch ratio: the pitch ratio folded by any source-to-output sample-rate
-	 * conversion, exactly as {@link BatchedNoteInputs} computes it.
-	 *
-	 * @param provider  the layer provider
-	 * @param pitchRatio the target-to-root pitch ratio
-	 * @return the expected effective ratio stored in the gathered inputs
-	 */
-	private double effectiveRatio(NoteAudioProvider provider, double pitchRatio) {
-		WaveDataProvider wave = provider.getProvider();
-		if (wave.getSampleRate() != OutputLine.sampleRate) {
-			return pitchRatio * wave.getSampleRate() / (double) OutputLine.sampleRate;
-		}
-		return pitchRatio;
-	}
-
-	/**
 	 * Copies up to {@link #SOURCE_LENGTH} samples from {@code raw} into a new
 	 * fixed-length {@link PackedCollection} for deterministic comparison.
 	 */
@@ -175,6 +127,54 @@ public class BatchedNoteInputsResampleTest extends TestSuiteBase implements Audi
 						expected.toDouble(i), actual.toDouble(i), 1e-9);
 			}
 		}
+	}
+
+	/**
+	 * Builds the production melodic three-layer SSS note from the given layer providers
+	 * and gathers it into a {@link BatchedNoteInputs} for {@code target}.
+	 *
+	 * @param providers the three layer sample providers
+	 * @param target    the target key position, or {@code null} for unity pitch
+	 * @return the gathered batched inputs
+	 */
+	private BatchedNoteInputs melodicInputs(NoteAudioProvider[] providers, KeyPosition<?> target) {
+		List<PatternNoteAudio> choices = Arrays.asList(
+				new SimplePatternNote(providers[0]),
+				new SimplePatternNote(providers[1]),
+				new SimplePatternNote(providers[2]));
+		DoubleFunction<PatternNoteAudio> audioSelection =
+				d -> choices.get(Math.min(LAYERS - 1, (int) (d * LAYERS)));
+
+		PatternNoteFactory factory = new PatternNoteFactory();
+		factory.setLayerEnvelopes(ParameterizedEnvelopeLayers.random(LAYERS));
+		factory.setVolumeEnvelope(
+				ParameterizedVolumeEnvelope.random(ParameterizedVolumeEnvelope.Mode.NOTE_LAYER));
+		factory.setFilterEnvelope(
+				ParameterizedFilterEnvelope.random(ParameterizedFilterEnvelope.Mode.NOTE_LAYER));
+
+		ParameterSet params = ParameterSet.random();
+		PatternNote inner = factory.apply(params, ChannelInfo.Voicing.MAIN, true, 0.1, 0.4, 0.7);
+		PatternNote mid = factory.getFilterEnvelope().apply(params, ChannelInfo.Voicing.MAIN, inner);
+		PatternNote outer = factory.getVolumeEnvelope().apply(params, ChannelInfo.Voicing.MAIN, mid);
+
+		return BatchedNoteInputs.from(outer, target, 0, 0.02, 0.5, audioSelection, SOURCE_LENGTH);
+	}
+
+	/**
+	 * Returns the effective resample ratio the batched path records for a provider at
+	 * the given pitch ratio: the pitch ratio folded by any source-to-output sample-rate
+	 * conversion, exactly as {@link BatchedNoteInputs} computes it.
+	 *
+	 * @param provider  the layer provider
+	 * @param pitchRatio the target-to-root pitch ratio
+	 * @return the expected effective ratio stored in the gathered inputs
+	 */
+	private double effectiveRatio(NoteAudioProvider provider, double pitchRatio) {
+		WaveDataProvider wave = provider.getProvider();
+		if (wave.getSampleRate() != OutputLine.sampleRate) {
+			return pitchRatio * wave.getSampleRate() / (double) OutputLine.sampleRate;
+		}
+		return pitchRatio;
 	}
 
 	/**
