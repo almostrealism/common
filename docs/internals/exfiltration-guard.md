@@ -87,6 +87,30 @@ see the "Reading from such a folder" and computed-destination rows for the cases
 that *are* closed (a path spelled to reach a protected folder, or a destination
 the shell itself rewrites).
 
+## SSH config-alias resolution
+
+An ssh/scp/sftp/rsync destination is not always the host it names: an
+`~/.ssh/config` alias (`Host amd-halo-ci` / `HostName amd-halo`) is, to ssh, a
+reference to the host it maps to. So before matching an ssh-family destination
+against the allowlist, `_check_ssh_family` (`exfil_bash_network.py`) resolves it
+the way ssh itself does — `ssh -G <destination>` — and holds the resolved
+`HostName` and every `ProxyJump` hop to the allowlist, so an alias for an
+allowlisted lab host is permitted while an alias that resolves (or jumps) off the
+allowlist is still blocked. Resolution is deliberately conservative — the
+assistant is the adversary, so every uncertainty fails closed: `ssh -G` runs only
+through a trusted, system-installed ssh (never a path-qualified, untrusted or
+`hash`-redirected one, nor under `sudo`/`doas` or a binary/config-selecting
+environment override), only after a static, execution-free scan of the reachable
+config chain clears it of command-executing, canonicalization and provider
+directives, and only against a byte-for-byte snapshot of that scanned chain
+(closing the scan→exec race). A detected directive, an unreadable or
+tokenised-`Include` config, a command-line forwarding/control option, a write into
+the config chain earlier on the same line, or a resolution the scan cannot vouch
+for all block; only a genuinely absent config chain (or a bare-destination
+resolution failure with no host-selecting override and an absent chain) falls back
+to today's literal match. The cases are carried by
+`test_exfiltration_guard_ssh_alias.py`.
+
 ## Bypass classes considered
 
 The design worked through these. Each is either blocked by a rule or explicitly

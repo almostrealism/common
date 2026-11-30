@@ -17,7 +17,6 @@
 package org.almostrealism.collect;
 
 import io.almostrealism.code.MemoryProvider;
-import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.CollectionProducerBase;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
@@ -215,34 +214,30 @@ public interface CollectionProducer extends
 	}
 
 	/**
-	 * Returns the transpose of this collection by enumerating along the traversal axis.
-	 * For square diagonal 2D matrices, returns {@code this} directly as they are symmetric.
+	 * Returns the transpose of this collection, as {@link SlicingFeatures#transpose(Producer)}
+	 * produces it: a square diagonal 2D collection is returned as it is, a 2D collection whose
+	 * {@link io.almostrealism.collect.TraversalOrdering} can describe its transpose (such as a
+	 * sparse matrix in compressed-sparse-row form) is transposed without moving any element,
+	 * and any other collection is transposed by enumerating along the traversal axis.
 	 *
 	 * @return a producer for the transposed collection
 	 */
 	default CollectionProducer transpose() {
-		TraversalPolicy shape = shape(this);
-
-		if (shape.getTraversalAxis() == 0 && shape.getDimensions() == 2 &&
-				shape.length(0) == shape.length(1) &&
-				Algebraic.isDiagonal(shape.length(0), this)) {
-			// Square, diagonal, 2D matrices are symmetric
-			// and do not require any transformation
-			return this;
-		}
-
-		CollectionProducerComputation result = enumerate(shape.getTraversalAxis() + 1, 1);
-		return result.reshape(shape(result).trim());
+		return transpose(this);
 	}
 
 	/**
 	 * Returns the transpose of this collection along the specified axis.
 	 *
+	 * <p>The transpose is an enumeration, so a 2D collection transposed along axis 1 whose
+	 * ordering can describe its transpose stays sparse, as
+	 * {@link SlicingFeatures#enumerate(TraversalPolicy, TraversalPolicy, Producer)} describes.</p>
+	 *
 	 * @param axis the axis to transpose along
 	 * @return a producer for the transposed collection
 	 */
 	default CollectionProducer transpose(int axis) {
-		CollectionProducerComputation result = traverse(axis - 1).enumerate(axis, 1);
+		CollectionProducer result = traverse(axis - 1).enumerate(axis, 1);
 		return result.reshape(shape(result).trim());
 	}
 
@@ -252,7 +247,7 @@ public interface CollectionProducer extends
 	 * @param len the window length
 	 * @return a computation for the enumerated collection
 	 */
-	default CollectionProducerComputation enumerate(int len) {
+	default CollectionProducer enumerate(int len) {
 		return enumerate(0, len, len, 1);
 	}
 
@@ -263,7 +258,7 @@ public interface CollectionProducer extends
 	 * @param len  the window length
 	 * @return a computation for the enumerated collection
 	 */
-	default CollectionProducerComputation enumerate(int axis, int len) {
+	default CollectionProducer enumerate(int axis, int len) {
 		return enumerate(axis, len, len, 1);
 	}
 
@@ -275,7 +270,7 @@ public interface CollectionProducer extends
 	 * @param stride the step size between window positions
 	 * @return a computation for the enumerated collection
 	 */
-	default CollectionProducerComputation enumerate(int axis, int len, int stride) {
+	default CollectionProducer enumerate(int axis, int len, int stride) {
 		return enumerate(axis, len, stride, 1);
 	}
 
@@ -289,7 +284,7 @@ public interface CollectionProducer extends
 	 * @param repeat the number of times to repeat each window
 	 * @return a computation for the enumerated collection
 	 */
-	default CollectionProducerComputation enumerate(int axis, int len, int stride, int repeat) {
+	default CollectionProducer enumerate(int axis, int len, int stride, int repeat) {
 		return enumerate(axis, len, stride, repeat, this);
 	}
 
@@ -299,7 +294,7 @@ public interface CollectionProducer extends
 	 * @param shape the shape of each enumerated window
 	 * @return a computation for the enumerated collection
 	 */
-	default CollectionProducerComputation enumerate(TraversalPolicy shape) {
+	default CollectionProducer enumerate(TraversalPolicy shape) {
 		return enumerate(shape, this);
 	}
 
@@ -310,7 +305,7 @@ public interface CollectionProducer extends
 	 * @param stride the stride shape defining the step between windows
 	 * @return a computation for the enumerated collection
 	 */
-	default CollectionProducerComputation enumerate(TraversalPolicy shape, TraversalPolicy stride) {
+	default CollectionProducer enumerate(TraversalPolicy shape, TraversalPolicy stride) {
 		return enumerate(shape, stride, this);
 	}
 
@@ -320,7 +315,7 @@ public interface CollectionProducer extends
 	 * @param order the new dimension ordering (e.g., {1, 0} swaps dimensions)
 	 * @return a computation for the permuted collection
 	 */
-	default CollectionProducerComputation permute(int... order) {
+	default CollectionProducer permute(int... order) {
 		return permute(this, order);
 	}
 
