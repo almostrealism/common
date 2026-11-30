@@ -1,0 +1,20 @@
+/**
+ * Fixtures for the blend and concat_input built-ins, each applying one stage so the built-in can be
+ * pinned against a host reference independently of the Stable Audio 3 conditioner migration that
+ * introduced them. The operands are bound as tensors by the test.
+ */
+
+/** blend(mask, alternate): input * mask + alternate * (1 - mask), element-wise over full-shape operands. */
+layer blend_fixture(mask: weight, alternate: weight) {
+    blend(mask, alternate)
+}
+
+/** concat_input(other, 1): append the bound tensor after the input along axis 1. */
+layer concat_input_axis1(other: weight) {
+    concat_input(other, 1)
+}
+
+/** concat_input(other, 0): append the bound tensor after the input along axis 0. */
+layer concat_input_axis0(other: weight) {
+    concat_input(other, 0)
+}

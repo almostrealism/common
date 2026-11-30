@@ -123,6 +123,8 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "identity": return callIdentity(args);
 			case "scale": return callScale(args);
 			case "modulate": return callModulate(args);
+			case "blend": return callBlend(args);
+			case "concat_input": return callConcatInput(args);
 			case "repeat": return callRepeat(args);
 			case "repeat_each": return callRepeatEach(args);
 			case "sum_channels": return callSumChannels(args);
@@ -359,6 +361,92 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		PdslAxisValues offsets = axisValues("modulate() offsets", args.get(1), axis);
 		return inputShape -> modulate(inputShape, axis,
 				factors.forInput(inputShape), offsets.forInput(inputShape));
+	}
+
+	/**
+	 * Builds a block factory that linearly blends the input with a second tensor under a mask,
+	 * {@code blend(mask, alternate)}: every element becomes {@code input * mask + alternate * (1 - mask)}.
+	 * Both {@code mask} and {@code alternate} are operands the same shape as the input (a bound tensor
+	 * or a producer the caller refreshes between forward passes), normalized the way every other
+	 * operand is; a value of the input's total size is used as given and a size-1 value is broadcast.
+	 *
+	 * <p>With a hard {@code 0}/{@code 1} mask this is a per-element select between the input (where the
+	 * mask is {@code 1}) and the alternate (where it is {@code 0}); with a soft mask in {@code [0, 1]}
+	 * it is a linear interpolation. It is the composition primitive for substituting or gating part of
+	 * a signal from a separate source — a padding substitution, an attention or dropout mask applied as
+	 * a blend, a gated residual — that {@code scale(factors, axis)} and {@code modulate} cannot express,
+	 * because those scale by one value per position along a single axis rather than element-wise by a
+	 * full-shape operand. The mask and alternate are graph constants, so the stage passes its output
+	 * gradient, times the mask, to its input and delivers none to the mask or the alternate.</p>
+	 *
+	 * @param args the mask and the alternate, each a bound tensor or a producer the size of the input
+	 * @return a factory that creates the blend for any input shape
+	 */
+	private Function<TraversalPolicy, Block> callBlend(List<Object> args) {
+		if (args.size() != 2) {
+			throw new PdslParseException(
+					"blend() expects 2 arguments (mask, alternate), got " + args.size());
+		}
+		return inputShape -> {
+			CollectionProducer mask = normalizeToProducer(args.get(0), inputShape, "blend() mask");
+			CollectionProducer alternate = normalizeToProducer(args.get(1), inputShape, "blend() alternate");
+			return layer("blend", inputShape, inputShape,
+					input -> c(input).multiply(mask)
+							.add(alternate.multiply(mask.multiply(-1.0).add(1.0))));
+		};
+	}
+
+	/**
+	 * Builds a block factory that concatenates a second tensor onto the input along an axis,
+	 * {@code concat_input(other, axis)}: {@code other} is appended after the input, so an input of
+	 * shape {@code [..., length(axis), ...]} and an {@code other} of shape {@code [..., k, ...]}
+	 * (identical on every other axis) give {@code [..., length(axis) + k, ...]}. {@code other} is an
+	 * operand (a bound tensor or a producer the caller refreshes), normalized the way every other
+	 * operand is; its shape is read to size the output.
+	 *
+	 * <p>This is the composition primitive for joining a separately computed tensor onto the signal —
+	 * a learned token appended to each sequence segment, a duration or classification token added to a
+	 * prompt context, memory or register tokens — that {@code concat_blocks} cannot express, because
+	 * that concatenates sub-blocks of the <em>same</em> input and flattens the result rather than
+	 * extending one axis with an external operand. The appended operand is a graph constant, so the
+	 * stage delivers no gradient to it and passes the input's leading segment of the output gradient
+	 * back to its input.</p>
+	 *
+	 * @param args the operand to append and the integer axis to append it along
+	 * @return a factory that creates the concatenation for any input shape whose other axes match
+	 * @see org.almostrealism.collect.CollectionFeatures#concat(int, io.almostrealism.relation.Producer[])
+	 */
+	private Function<TraversalPolicy, Block> callConcatInput(List<Object> args) {
+		if (args.size() != 2) {
+			throw new PdslParseException(
+					"concat_input() expects 2 arguments (other, axis), got " + args.size());
+		}
+		int axis = toInt(args.get(1));
+		CollectionProducer other = normalizeToProducer(args.get(0), null, "concat_input() other");
+		TraversalPolicy otherShape = shape(other);
+		return inputShape -> {
+			if (axis < 0 || axis >= inputShape.getDimensions()) {
+				throw new PdslParseException("concat_input() axis " + axis
+						+ " is out of range for a " + inputShape.getDimensions() + "-D input");
+			}
+			if (otherShape.getDimensions() != inputShape.getDimensions()) {
+				throw new PdslParseException("concat_input() operand rank " + otherShape.getDimensions()
+						+ " does not match input rank " + inputShape.getDimensions());
+			}
+			int[] outputDims = new int[inputShape.getDimensions()];
+			for (int i = 0; i < inputShape.getDimensions(); i++) {
+				if (i != axis && otherShape.length(i) != inputShape.length(i)) {
+					throw new PdslParseException("concat_input() operand shape " + otherShape
+							+ " differs from the input " + inputShape + " on axis " + i);
+				}
+				outputDims[i] = (i == axis)
+						? inputShape.length(i) + otherShape.length(i)
+						: inputShape.length(i);
+			}
+			TraversalPolicy outputShape = shape(outputDims);
+			return layer("concat_input", inputShape, outputShape,
+					input -> (CollectionProducer) concat(axis, c(input), other));
+		};
 	}
 
 	/**

@@ -1,0 +1,64 @@
+/**
+ * Stable Audio 3 conditioner: a prompt encoded by a T5Gemma encoder, with the learned padding
+ * embedding substituted at every padded position, and a single duration token appended to the end
+ * of the context.
+ *
+ * This file replaces the Java assembly that used to live in StableAudio3Conditioner's constructor,
+ * which built the conditioning model as three sequential stages:
+ *   new Model(shape(batch, length));
+ *   model.add(encoder.block());        // the prompt encoder
+ *   model.add(learnedPadding(...));    // substitute the padding embedding at padded positions
+ *   model.add(appendDuration(...));    // append the duration token
+ * Those two custom stages, learnedPadding and appendDuration, were the last structure the
+ * conditioner assembled in Java; both were a single producer expression inside a layer(...) lambda.
+ * StableAudio3Conditioner now only builds the three operands (the prompt-validity mask, the
+ * broadcast padding embedding and the duration token) and the encoder block, binds them and loads
+ * this layer, so there is one definition of the composition and it is here.
+ *
+ * The prompt encoder arrives as the `prompt_encoder` block rather than being written out here,
+ * exactly as the Fourier feature stage arrives as a block in timestep_embedding.pdsl: it is already
+ * its own asset (t5gemma_encoder.pdsl) and the conditioner composes it, it does not redefine it.
+ *
+ * The validity mask, the padding embedding and the duration token are operands the conditioner
+ * computes outside this structure (the mask from the prompt, the duration token from the duration in
+ * seconds) and refreshes between forward passes, so they are producer/weight parameters bound by the
+ * caller — the way scale(factors, axis), modulate and cache_read take their operands. The mask and
+ * the padding embedding are broadcast to the full [batch, length, hidden] activation shape by the
+ * caller before binding, so `blend` here is a plain element-wise interpolation.
+ *
+ * Data flow of one forward pass over a prompt of `length` token ids:
+ *
+ *   [batch, length] token ids
+ *     prompt_encoder                     T5Gemma encoder: ids -> hidden states   [batch, length, hidden]
+ *     blend(valid, padding)              keep the encoded state where valid, else the padding
+ *                                        embedding                               [batch, length, hidden]
+ *     concat_input(duration_token, 1)    append the duration token as the final
+ *                                        context position                        [batch, length + 1, hidden]
+ *
+ * `valid` is 1 at a prompt position and 0 at a padded one (broadcast across the hidden axis), so
+ * blend passes the encoder's hidden state through at prompt positions and substitutes the learned
+ * `padding` embedding at padded ones. `duration_token` is the duration embedding laid out as one
+ * [batch, 1, hidden] position; concat_input appends it, lengthening the context by one. The last
+ * context token is therefore the duration embedding, which the conditioner also reads out as the
+ * global conditioning.
+ */
+
+/**
+ * The conditioner body: encode the prompt, substitute the padding embedding, append the duration
+ * token. [batch, length] token ids -> [batch, length + 1, hidden].
+ *
+ *   prompt_encoder                     T5Gemma encoder: ids -> hidden states   [batch, length, hidden]
+ *   blend(valid, padding)              keep the encoded state where valid, else
+ *                                      the padding embedding                   [batch, length, hidden]
+ *   concat_input(duration_token, 1)    append the duration token as the final
+ *                                      context position                        [batch, length + 1, hidden]
+ */
+layer stable_audio3_conditioner(batch: int, length: int, hidden: int,
+                                prompt_encoder: block,
+                                valid: producer([batch, length, hidden]),
+                                padding: producer([batch, length, hidden]),
+                                duration_token: producer([batch, 1, hidden])) {
+    prompt_encoder
+    blend(valid, padding)
+    concat_input(duration_token, 1)
+}
