@@ -482,10 +482,12 @@ one-to-one onto these five stages.
    variable or a mounted file).
 6. *Platform labels — no default (owner decision, 2026-11-29)* — there is no
    submission-time platform defaulting and no mandatory platform label. Every Node is
-   meant to run any job type (coding-agent jobs certainly), and a Node runs whatever job
-   is handed to it, by a peer or by routing; a job with no required labels goes wherever
-   routing sends it and may run in an unpredictable environment, which is accepted
-   peer-to-peer behaviour. No Server-level default, no `CodingAgentJobFactory`/controller
+   *capable* of running any job type (coding-agent jobs certainly); no Node kind is
+   restricted to a job type by default. Routing still respects a job's required labels:
+   a Node runs a job only when its own labels `satisfy` the job's requirements, and a job
+   with **no** required labels matches every non-relay Node and goes wherever routing
+   sends it — which may be an unpredictable environment, accepted peer-to-peer behaviour.
+   No Server-level default, no `CodingAgentJobFactory`/controller
    stamping of a platform requirement, and no required platform label at submission is
    added. A job that must run on a particular platform carries that required label itself
    (as the controller already stamps where a job needs it), and the existing per-Node
