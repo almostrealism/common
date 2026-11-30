@@ -181,6 +181,37 @@ public class AudioLibraryStopTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When the calling thread is interrupted while {@code stop} waits for a busy
+	 * worker, {@code stop} must give up waiting, report {@code false} because the
+	 * worker is still running, and restore the caller's interrupt status.
+	 */
+	@Test(timeout = 60000)
+	public void stopReportsRunningWorkerWhenCallerInterrupted() throws Exception {
+		AudioLibrary library = newLibrary();
+
+		CountDownLatch started = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+
+		try {
+			library.submitJob(interruptIgnoringJob(started, release));
+			Assert.assertTrue("Worker never started", started.await(10, TimeUnit.SECONDS));
+
+			Thread.currentThread().interrupt();
+			boolean terminated = library.stop(30);
+			boolean interruptRestored = Thread.interrupted();
+
+			Assert.assertFalse("stop() must report the worker may still be running", terminated);
+			Assert.assertTrue("stop() must restore the caller's interrupt status", interruptRestored);
+			Assert.assertFalse("A repeated stop must still see the running worker",
+					library.stop(1));
+		} finally {
+			Thread.interrupted();
+			release.countDown();
+			library.stop(1);
+		}
+	}
+
+	/**
 	 * Creates a library over a fresh temporary directory; its analysis executor is
 	 * started by the constructor.
 	 */
