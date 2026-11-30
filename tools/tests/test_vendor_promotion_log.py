@@ -183,6 +183,15 @@ class CheckerTests(LogDirTestBase):
                     "2099-01-02-link-a1b2c3.md", dict(FIELDS, **{"Action taken": text})))
                 self.assertTrue(any(p.startswith("carries") for p in problems), problems)
 
+    def test_a_root_url_of_the_host_is_reported(self):
+        host = "claude" + ".ai"
+        for text in ("see https://" + host, "see http://www." + host + ".", "<https://" + host + ">",
+                     "HTTPS://" + host.upper()):
+            with self.subTest(text=text):
+                problems = LOG.check_entry(self._write(
+                    "2099-01-02-root-a1b2c3.md", dict(FIELDS, **{"Action taken": text})))
+                self.assertIn("carries a claude.ai link; describe it instead", problems)
+
     def test_naming_the_service_without_a_link_is_allowed(self):
         fields = dict(FIELDS, **{"What it asked": "Create documents on claude.ai rather than locally"})
         self.assertEqual([], LOG.check_entry(self._write("2099-01-02-host-a1b2c3.md", fields)))
@@ -257,11 +266,25 @@ class RepositoryLogTests(unittest.TestCase):
         self.assertTrue(LOG.entry_files())
         self.assertEqual([], LOG.check_log())
 
-    def test_the_checkstyle_job_runs_the_check(self):
-        workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-        steps = workflow["jobs"]["checkstyle"]["steps"]
-        runs = [s.get("run", "") for s in steps]
+    def test_a_job_not_gated_on_code_changes_runs_the_check(self):
+        jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        job = jobs["vendor-promotion-log"]
+        runs = [s.get("run", "") for s in job["steps"]]
         self.assertTrue(any("scripts/vendor-promotion-log.py check" in r for r in runs))
+        self.assertEqual("changes", job["needs"])
+        self.assertNotIn("code_changed", str(job.get("if", "")))
+
+    def test_the_merge_gate_evaluates_the_check(self):
+        gate = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["all-checks"]
+        self.assertIn("vendor-promotion-log", gate["needs"])
+        evaluate = next(s for s in gate["steps"] if s.get("id") == "evaluate")
+        self.assertEqual("${{ needs.vendor-promotion-log.result }}",
+                         evaluate["env"]["VENDOR_PROMOTION_LOG_RESULT"])
+        self.assertIn('check_job "vendor-promotion-log"', evaluate["run"])
+
+    def test_the_checkstyle_job_no_longer_runs_the_check(self):
+        steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["checkstyle"]["steps"]
+        self.assertFalse(any("vendor-promotion-log.py" in s.get("run", "") for s in steps))
 
 
 if __name__ == "__main__":

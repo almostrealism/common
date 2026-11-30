@@ -2089,19 +2089,6 @@ jobs:
           git ls-files -z | python3 scripts/check-temporary-identifiers.py --diff "${RUNNER_TEMP}/change.diff" 2>&1 | tee "${RUNNER_TEMP}/identifier-output.txt"
           exit ${PIPESTATUS[1]}
 
-      # The vendor-promotion log is a directory with one file per entry, so
-      # concurrent branches never edit the same file. This validates every
-      # entry and refuses a recreated single-file log. It is skipped with a
-      # notice on a head that predates the directory.
-      - name: Check vendor-promotion log entries
-        if: ${{ !cancelled() }}
-        run: |
-          if [ ! -f scripts/vendor-promotion-log.py ]; then
-            echo "::notice::scripts/vendor-promotion-log.py is not on this head; skipping"
-            exit 0
-          fi
-          python3 scripts/vendor-promotion-log.py check
-
       # Design and rationale belong in javadoc; an inline comment is a line or
       # two of nuance. The hooks that say so run only inside an agent session
       # and only on the tools they are registered for, so this step is the one
@@ -2171,6 +2158,30 @@ jobs:
             cat "${RUNNER_TEMP}/comment-output.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no output captured)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # ─── Vendor-Promotion Log ──────────────────────────────────────────
+  # The log is a directory with one file per entry, so concurrent branches
+  # never edit the same file. This validates every entry and refuses a
+  # recreated single-file log. An entry is a Markdown file under docs/, which
+  # never sets code_changed, so this job depends only on `changes` and is NOT
+  # gated on code_changed: a branch that only adds an entry is still checked.
+  # It is skipped with a notice on a head that predates the script.
+  vendor-promotion-log:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Check vendor-promotion log entries
+        run: |
+          if [ ! -f scripts/vendor-promotion-log.py ]; then
+            echo "::notice::scripts/vendor-promotion-log.py is not on this head; skipping"
+            exit 0
+          fi
+          python3 scripts/vendor-promotion-log.py check
 
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
@@ -6127,6 +6138,7 @@ jobs:
       - test-timeout-check
       - duplicate-code-check
       - checkstyle
+      - vendor-promotion-log
       - python-tests
       - python-evals
       - agent-volume-isolation
@@ -6164,6 +6176,7 @@ jobs:
           DUPLICATE_CODE_RESULT: ${{ needs.duplicate-code-check.result }}
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
+          VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
@@ -6208,6 +6221,7 @@ jobs:
           check_job "agent-commit-validation" "$AGENT_COMMIT_RESULT"
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
+          check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
@@ -6252,6 +6266,7 @@ jobs:
           echo "| test-timeout-check | ${{ needs.test-timeout-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"

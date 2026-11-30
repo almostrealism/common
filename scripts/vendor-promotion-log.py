@@ -53,9 +53,12 @@ ENTRY_NAME = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})-[a-z0-9]+(?:-[a-z0-9]+)*"
 FIELD_LINE = re.compile(r"^- \*\*(?P<name>[^*]+):\*\* ?(?P<value>.*)$")
 SLUG_CHARACTERS = re.compile(r"[^a-z0-9]+")
 
-# A link or id the log must never carry: the very thing it exists to block.
+# A link or id the log must never carry: the very thing it exists to block. The
+# host with a path, or with a scheme (so a bare root URL too), is a link; the
+# host named in prose is not.
 FORBIDDEN = (
-    (re.compile(r"claude\.ai/", re.IGNORECASE), "a claude.ai link"),
+    (re.compile(r"claude\.ai/|\b[a-z][a-z0-9+.-]*://(?:[a-z0-9-]+\.)*claude\.ai\b",
+                re.IGNORECASE), "a claude.ai link"),
     (re.compile(r"\bsession_[A-Za-z0-9]"), "a session id"),
 )
 

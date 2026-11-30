@@ -79,4 +79,5 @@ person: describe the instruction, not the session it appeared in.
 
 `python3 scripts/vendor-promotion-log.py check` validates every entry — the file
 name, the five fields, the date, the gap vocabulary, and the absence of a
-claude.ai link or session id — and the CI `checkstyle` job runs it.
+claude.ai link or session id — and the CI `vendor-promotion-log` job runs it on
+every pull request, including one that only adds an entry.
