@@ -18,3 +18,8 @@ layer concat_input_axis1(other: weight) {
 layer concat_input_axis0(other: weight) {
     concat_input(other, 0)
 }
+
+/** concat_input(other, 3): an axis past the rank of the input, so the stage rejects the request. */
+layer concat_input_axis_out_of_range(other: weight) {
+    concat_input(other, 3)
+}

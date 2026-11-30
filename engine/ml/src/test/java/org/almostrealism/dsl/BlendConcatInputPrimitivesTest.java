@@ -180,6 +180,14 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 				"concat_input() should reject an operand differing on a non-append axis");
 	}
 
+	/** An axis past the rank of the input is rejected rather than silently clamped or appended. */
+	@Test(timeout = 60000)
+	public void concatInputRejectsAnAxisOutOfRange() {
+		TraversalPolicy inputShape = shape(2, 3);
+		assertRejected("concat_input_axis_out_of_range", inputShape, new PackedCollection(shape(1, 3)),
+				"concat_input() should reject axis 3 for a two-dimensional input");
+	}
+
 	/**
 	 * The appended operand is a graph constant, so the stage delivers no gradient to it and passes the
 	 * input's leading segment of the output gradient back to its input.
