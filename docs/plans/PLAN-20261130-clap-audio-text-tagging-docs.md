@@ -71,7 +71,7 @@ Concrete, actionable deliverables:
      score of a caption is the cosine similarity (`Clap2.similarity`) or the
      temperature-scaled `Clap2.logits`.
    - The **audio tower** (`Clap2AudioEncoder`): native 32 kHz log-mel front end,
-     patch and rotary-angle layout matching the reference, the PDSL transformer in
+     patch and axial rotary-angle layout matching the reference, the PDSL transformer in
      `/pdsl/clap2.pdsl`, and `encodeClip`'s fixed-window segmentation — compile one
      window, reflect-pad a short clip at its own end so a padded short clip embeds
      exactly as the clip alone, and average normalized window embeddings for a long
