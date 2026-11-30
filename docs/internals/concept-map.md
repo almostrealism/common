@@ -600,6 +600,62 @@ none can be used through a shared "encoder" type:
 
 ---
 
+## 11. Chemical structure
+
+The atomic-structure types in `domain/chemistry` (`org.almostrealism.chem`). This family is
+notable for the opposite reason to most of the others: its *interfaces* are already aligned onto
+the `base/relation` graph vocabulary (family 3), and the open items are its concrete leaf types.
+A chemical `Substance` is a graph `Node`, an `Atomic` substance is a `Factory` that constructs an
+`Atom`, and a `Molecule` is a `Graph` whose nodes are `Element`s.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Substance` | `extends Node` | `domain/chemistry` (`org.almostrealism.chem`) | none — marker; a chemical substance is a graph node |
+| `Atomic` | `extends Factory<Atom>, Substance` | `domain/chemistry` (`org.almostrealism.chem`) | inherits `Factory.construct() : Atom` and the `Substance`/`Node` marker |
+| `Molecule` | `extends Substance, Graph<Element>` | `domain/chemistry` (`org.almostrealism.chem`) | `neighbors(Element)`, `countNodes()` (both defaulted — see gaps) |
+| `Element` | `enum implements Atomic` | `domain/chemistry` (`org.almostrealism.chem`) | `getAtomicNumber()`, `getShells() : List<Shell>`, `construct() : Atom` |
+| `Alloy` | `extends ProbabilisticFactory<Atom> implements Atomic` | `domain/chemistry` (`org.almostrealism.chem`) | a probabilistic mixture that constructs an `Atom` |
+| `Atom` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getProtons()`, `getValenceShell() : Shell`; holds a `List<Shell>` |
+| `Shell` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getEnergyLevel()`, `subShells() : Iterable<SubShell>`, `merge(Shell)`, `getElectrons(int)` |
+| `SubShell` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getOrbital() : Orbital`, `getElectron(Spin, int) : Electron` |
+
+Notes on the declarations:
+
+- The alignment this family already carries is at the interface level: `Substance extends Node`
+  roots chemistry in the graph family (3), `Atomic extends Factory<Atom>` names "a thing that
+  constructs an atom" through `base/relation`'s `Factory<V>` rather than an ad-hoc `make()`, and
+  `Molecule extends Graph<Element>` states a molecule as a graph of bonded elements.
+- `domain/chemistry` reaches `base/relation` (the home of `Node`, `Graph`, `Factory`, `Parent`,
+  `Group`) transitively — its pom depends on `ar-physics` and `ar-heredity`, which reach the base
+  layer — and it already compiles against those types, so none of the links below would need a new
+  dependency.
+
+### Gaps
+
+- **`Molecule` implements `Graph<Element>` but leaves `neighbors`/`countNodes` unhonoured.**
+  `Molecule.neighbors(Element)` throws `UnsupportedOperationException` and `countNodes()` returns
+  `0` by default, and the only implementor, `Hydrocarbon`, is an empty stub that overrides neither.
+  So the element graph is a declared relationship whose adjacency and size operations do not work at
+  runtime — the same unhonoured-contract shape as `Mesh.neighbors` in family 3. Honouring it needs a
+  concrete molecule carrying real bond data, which is feature work in `domain/chemistry` (no new
+  dependency), not a member rename.
+- **`Atom`, `Shell` and `SubShell` are host-object containers that parallel the `Parent`/`Group`
+  vocabulary without implementing it.** An `Atom` holds a `List<Shell>`, a `Shell` holds an
+  `Iterable<SubShell>` (exposed as `subShells()`), and a `SubShell` yields `Electron`s — a
+  nested containment that `Parent<T>` (`getChildren() : Collection<T>`) and `Group<T>`
+  (`children() : Stream<T>`) already name. The blocker is **contract, not module**: the alignment is
+  not behaviour-preserving as the types stand. `Atom` exposes no enumeration of its shells at all
+  (only `getValenceShell()`), so making it a `Parent<Shell>`/`Group<Shell>` would *add* a capability
+  rather than rename one — "can be converted to", not "is a". `Shell.subShells()` is a real
+  enumeration, but it returns `Iterable<SubShell>` whereas `Group.children()` returns `Stream`, and
+  it is consumed by existing tests through its `Iterable` form (`for (SubShell s : shell.subShells())`),
+  so renaming it onto `Group` would change an established signature those tests depend on. These are
+  host-object, CPU-side value types rather than device-resident computation nodes, so the alignment
+  is a design decision about whether the chemistry containers should expose the general containment
+  vocabulary — recorded here and filed, not forced.
+
+---
+
 ## How to use this map
 
 To find where a concept lives and what it builds on, start from Part I and follow the link to the
