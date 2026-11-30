@@ -28,6 +28,7 @@ import argparse
 import re
 import sys
 import uuid
+from collections import Counter
 from datetime import date
 from pathlib import Path
 
@@ -97,6 +98,11 @@ def check_entry(path: Path) -> list:
     for field in fields:
         if field not in FIELDS:
             problems.append(f"unknown field '{field}'")
+    names = [match.group("name").strip() for match in
+             (FIELD_LINE.match(line.strip()) for line in text.splitlines()) if match]
+    for field, count in sorted(Counter(names).items()):
+        if count > 1:
+            problems.append(f"duplicate field '{field}'")
     entry_date = fields.get("Date", "")
     if entry_date:
         try:

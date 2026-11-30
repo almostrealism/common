@@ -152,6 +152,11 @@ class CheckerTests(LogDirTestBase):
         problems = LOG.check_entry(self._write("2099-01-02-extra-a1b2c3.md", extra="- **Notes:** x\n"))
         self.assertIn("unknown field 'Notes'", problems)
 
+    def test_a_duplicate_field_is_reported(self):
+        problems = LOG.check_entry(self._write(
+            "2099-01-02-dup-a1b2c3.md", extra="- **Date:** 2099-01-02\n"))
+        self.assertIn("duplicate field 'Date'", problems)
+
     def test_a_gap_outside_the_vocabulary_is_reported(self):
         problems = LOG.check_entry(self._write("2099-01-02-gap-a1b2c3.md", dict(FIELDS, Gap="unclear")))
         self.assertTrue(any(p.startswith("Gap does not start") for p in problems), problems)
