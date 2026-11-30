@@ -435,6 +435,85 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Retaining is all or nothing: when another regime moves a buffer after it is checked and
+	 * before it is pinned, the pins already placed on earlier buffers are removed before the
+	 * failure is rethrown, so no buffer stays pinned by a regime that failed to retain.
+	 */
+	@Test(timeout = 60000)
+	public void failedRetainReleasesItsPins() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection foreign = new PackedCollection(SIZE);
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = movedOnPin(foreign);
+
+		MemorySharingRegime regime = new MemorySharingRegime(disjointSequence(x, a, b, c));
+		try {
+			regime.retain();
+			Assert.fail("a buffer moved by another regime before it is pinned must fail retaining");
+		} catch (IllegalStateException e) {
+			assertNoPins(regime, a, b, c);
+			Assert.assertSame(foreign, c.getDelegate());
+		} finally {
+			regime.destroy();
+		}
+
+		MemorySharingRegime after = new MemorySharingRegime(disjointSequence(x, a, b, transientCollection()));
+		try {
+			Assert.assertTrue(after.establish());
+			Assert.assertTrue(after.isShared(a));
+		} finally {
+			after.destroy();
+		}
+	}
+
+	/**
+	 * A regime that falls back because a step hides memory retains the buffers the steps expose,
+	 * and that is all or nothing too: a buffer moved by another regime before it is pinned makes
+	 * {@link MemorySharingRegime#establish()} fail with no pin left on the buffers before it.
+	 */
+	@Test(timeout = 60000)
+	public void failedFallbackReleasesItsPins() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection foreign = new PackedCollection(SIZE);
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = movedOnPin(foreign);
+
+		OperationList list = new OperationList("opaque");
+		list.add(a(p(a), cp(x).multiply(2.0)));
+		list.add(() -> () -> { });
+		list.add(a(p(b), cp(a).add(1.0)));
+		list.add(a(p(c), cp(b).multiply(3.0)));
+
+		MemorySharingRegime regime = new MemorySharingRegime(list);
+		try {
+			regime.establish();
+			Assert.fail("a buffer moved by another regime before it is pinned must fail falling back");
+		} catch (IllegalStateException e) {
+			assertNoPins(regime, a, b, c);
+			Assert.assertEquals(0, regime.getSharedCount());
+			Assert.assertFalse(a.isDestroyed());
+			Assert.assertFalse(b.isDestroyed());
+		} finally {
+			regime.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that neither the regime nor anything else pins any of the given buffers.
+	 *
+	 * @param regime  the regime that failed
+	 * @param buffers the buffers its operation touches
+	 */
+	private static void assertNoPins(MemorySharingRegime regime, PackedCollection... buffers) {
+		for (PackedCollection buffer : buffers) {
+			Assert.assertFalse(regime.isPinning(buffer));
+			Assert.assertFalse(buffer.isPinned());
+		}
+	}
+
+	/**
 	 * A transient buffer a regime does not move keeps the memory the compiled operation refers
 	 * to, so the regime pins it: another regime over an operation that touches it leaves it in
 	 * place, pinning it as well, until the first is destroyed. The buffers it moved are not
@@ -684,6 +763,26 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 			public synchronized void relocate(MemoryData target, int offset) {
 				if (target != null && !isPinned()) pin();
 				super.relocate(target, offset);
+			}
+		};
+		collection.setTransient(true);
+		return collection;
+	}
+
+	/**
+	 * Creates a transient collection of {@link #SIZE} elements that another regime moves onto the
+	 * given memory just before it is first pinned, as when a concurrent relocation races with
+	 * the pin.
+	 *
+	 * @param foreign the memory the collection is moved onto
+	 * @return the collection
+	 */
+	private PackedCollection movedOnPin(PackedCollection foreign) {
+		PackedCollection collection = new PackedCollection(SIZE) {
+			@Override
+			public synchronized void pin() {
+				if (getDelegate() == null && !isPinned()) relocate(foreign, 0);
+				super.pin();
 			}
 		};
 		collection.setTransient(true);

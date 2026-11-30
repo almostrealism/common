@@ -247,6 +247,10 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 * memory, such as the passes of a model compiled for training: the compiled operation refers
 	 * to the memory those buffers hold, so no other regime may move them while it is in use.
 	 *
+	 * <p>Retaining is all or nothing. Another regime may move a buffer after it is checked and
+	 * before it is pinned, and then pinning it fails; every pin this regime placed before the
+	 * failure is removed before it is rethrown, so the regime holds no pin afterwards.</p>
+	 *
 	 * @throws IllegalStateException if a transient buffer the operation touches already shares
 	 *                               memory under another regime, or has no memory because one
 	 *                               was released
@@ -256,9 +260,20 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			step.getTouched().getTransientBuffers().forEach(this::requireOwnMemory);
 		}
 
-		for (ExecutionStep step : steps) {
-			step.getTouched().getTransientBuffers().forEach(this::pin);
+		try {
+			for (ExecutionStep step : steps) {
+				step.getTouched().getTransientBuffers().forEach(this::pin);
+			}
+		} catch (RuntimeException e) {
+			unpinAll();
+			throw e;
 		}
+	}
+
+	/** Removes every {@link MemoryData#pin() pin} this regime placed. */
+	private void unpinAll() {
+		pinned.forEach(MemoryData::unpin);
+		pinned.clear();
 	}
 
 	/**
@@ -455,8 +470,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 */
 	@Override
 	public void destroy() {
-		pinned.forEach(MemoryData::unpin);
-		pinned.clear();
+		unpinAll();
 
 		for (Tenant t : tenants) {
 			if (t.block != null && t.buffer.getDelegate() == t.block) {
