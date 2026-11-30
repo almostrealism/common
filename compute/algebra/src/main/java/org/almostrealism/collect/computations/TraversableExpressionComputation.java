@@ -174,8 +174,9 @@ public abstract class TraversableExpressionComputation
 	}
 
 	/**
-	 * Element-count threshold above which a {@link #isConstant() constant} expression is isolated
-	 * into its own kernel by {@link #isIsolationTarget(ProcessContext)}.
+	 * Element-count threshold above which a {@link #isMaterializableConstant() materializable
+	 * constant} expression is isolated into its own kernel by
+	 * {@link #isIsolationTarget(ProcessContext)}.
 	 *
 	 * <p>Exposed as a mutable field so the isolation boundary can be tuned without a rebuild — for
 	 * example to widen or narrow it while characterizing a backend. In production it is only read,
@@ -188,8 +189,8 @@ public abstract class TraversableExpressionComputation
 	 * Determines whether this computation should be isolated into its own kernel.
 	 *
 	 * <p>Beyond the compute-requirement rule inherited from the supertype, a large
-	 * {@link #isConstant() constant} expression is an isolation target (when
-	 * {@link #isIsolationPermitted() isolation is permitted}). A constant has no runtime inputs,
+	 * {@link #isMaterializableConstant() materializable constant} expression is an isolation
+	 * target (when {@link #isIsolationPermitted() isolation is permitted}). A constant has no runtime inputs,
 	 * so the optimizer can evaluate it once into a buffer and every consumer reads that buffer.
 	 * Without isolation a consumer that reads the expression by a runtime index — an indexed
 	 * gather {@code c(shape, collection, index)} — inlines the whole closed-form computation once
@@ -203,8 +204,24 @@ public abstract class TraversableExpressionComputation
 	public boolean isIsolationTarget(ProcessContext context) {
 		if (super.isIsolationTarget(context)) return true;
 
-		return isConstant() && isIsolationPermitted()
+		return isMaterializableConstant() && isIsolationPermitted()
 				&& getShape().getTotalSizeLong() > isolationConstantSizeThreshold;
+	}
+
+	/**
+	 * Indicates whether this computation is a {@link #isConstant() constant} whose value is worth
+	 * evaluating once into a buffer when it is large, so that consumers read the buffer instead of
+	 * inlining the closed-form expression per element.
+	 *
+	 * <p>Subclasses whose expression is already trivial to inline everywhere (a uniform fill such as
+	 * zeros or a single repeated value) override this to return {@code false}, because a buffer of
+	 * that value is never cheaper to read than the value itself.</p>
+	 *
+	 * @return {@code true} if a large instance should be isolated by
+	 *         {@link #isIsolationTarget(ProcessContext)}
+	 */
+	protected boolean isMaterializableConstant() {
+		return isConstant();
 	}
 
 	/**

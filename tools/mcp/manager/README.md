@@ -131,7 +131,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_pr_check_status` | github | Get CI/check status for a PR head commit |
 | `github_pr_labels` | github | Read a PR's labels and draft status (read-only) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
-| `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id |
+| `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
 | `github_run_artifacts` | github | List a workflow run's artifacts, or read files inside one (e.g. the `crash-reports-*` dumpstreams and `hs_err_pid*.log`); read-only, archives over 1 MB are refused and at most `max_bytes` (capped at 1 MB) of member content is decompressed |
 | `github_list_open_prs` | github | List open PRs for a repo |

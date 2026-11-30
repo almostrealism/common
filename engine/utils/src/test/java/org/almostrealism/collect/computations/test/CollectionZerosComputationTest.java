@@ -18,6 +18,7 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -26,6 +27,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionConstantComputation;
 import org.almostrealism.collect.computations.CollectionZerosComputation;
 import org.almostrealism.collect.computations.SingleConstantComputation;
+import org.almostrealism.collect.computations.TraversableExpressionComputation;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -342,6 +344,27 @@ public class CollectionZerosComputationTest extends TestSuiteBase implements Col
 		CollectionProducer deltaZeros = zeros.delta(target);
 		assertTrue("Delta of zeros should be zero",
 				((CollectionZerosComputation) deltaZeros).isZero());
+	}
+
+	/**
+	 * A constant fill larger than the constant-isolation threshold is not an isolation target:
+	 * a zeros must never be isolated, and a single repeated value is no cheaper to read from a
+	 * buffer than to inline. Optimizing a large zeros therefore does not reach {@code isolate()}.
+	 */
+	@Test(timeout = 30000)
+	public void largeConstantFillsAreNotIsolationTargets() {
+		long size = TraversableExpressionComputation.isolationConstantSizeThreshold * 2;
+		TraversalPolicy shape = shape((int) size);
+		CollectionZerosComputation zeros = new CollectionZerosComputation(shape);
+		SingleConstantComputation ones = new SingleConstantComputation(shape, 1.0);
+
+		Assert.assertFalse(zeros.isIsolationTarget(ProcessContext.base()));
+		Assert.assertFalse(ones.isIsolationTarget(ProcessContext.base()));
+
+		try (PackedCollection result = zeros.evaluate()) {
+			Assert.assertEquals(size, result.getMemLength());
+			Assert.assertEquals(0.0, result.toDouble((int) size - 1), 0.0);
+		}
 	}
 
 	/**

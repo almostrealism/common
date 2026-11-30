@@ -1956,8 +1956,18 @@ off. That is the hard cap: never more than one master-fix branch, however many
 master runs fail meanwhile. It sets no interval and ignores the open-PR backlog,
 because a red master holds up every pull request. The same script is the
 round's leads-script, so the prompt (`tools/ci/prompts/master-fix.txt`) starts
-from the failing tests and their lanes. The round runs on a macOS Node with the
-test lock on.
+from the failing tests and their lanes. The round runs with the test lock on.
+
+Where it runs is decided by the gate too: it prints `required_labels`, which is
+`{"platform":"macos"}` when any failing test failed on a Metal lane
+(`test-mac`, `test-media-mac`) and empty otherwise. The workflow passes that
+value as both `required-labels` (the submission) and `required-labels-json`
+(every later job on the round's workstream), so a pinned round stays on macOS
+throughout and an unpinned one can be taken by any Node, Linux included. A
+failure on a CPU, OpenCL or CUDA lane is no more reproducible on the macOS host,
+and pinning it there only queues the round behind the other macOS-pinned
+rounds. `METAL_LANES` in the script is kept equal to analysis.yaml's macOS jobs
+by `test_collect_master_failures.py`.
 
 ### What the `Goal Decomposition` reusable workflow does
 

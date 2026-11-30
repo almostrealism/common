@@ -24,6 +24,14 @@ on more than one lane usually has one cause in shared code. A test that failed
 on one lane may be that lane's backend, or a flake that a master run, never
 retried, has no chance to shake off.
 
+A run whose failed lanes were re-run keeps only its latest attempt in the
+default view, and the response's `attempts` says how many there are. When the
+latest attempt of the run failed on an infrastructure crash (a forked VM
+terminating, a runner lost mid-job) rather than on a test, the real failure is
+in an earlier attempt: read that attempt's jobs with
+`github_workflow_run_status` and its `attempt` parameter, then open its failing
+job with `github_job_logs`, before you diagnose anything.
+
 @include earlier-attempts.txt
 
 ## How to work
