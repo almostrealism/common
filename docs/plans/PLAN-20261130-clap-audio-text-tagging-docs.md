@@ -30,8 +30,10 @@ contrastive audio–text family in `org.almostrealism.ml.clap`:
   GPT-2 `r50k_base` tiktoken byte-level BPE tokenizer, so a caller's tag string is
   tokenized in-framework (no Python reference ids).
 - `TagVocabulary` — a versioned set of tags, each one or more caption sentences,
-  whose per-tag text embedding is the normalized mean of its captions' embeddings,
-  computed once per vocabulary version.
+  whose per-tag text embedding is the normalized mean of its captions' embeddings.
+  `Clap2.embed` computes it on first use and keeps it in a least-recently-used cache
+  of `Clap2.TAG_EMBEDDING_CACHE_SIZE` vocabularies, keyed by vocabulary equality
+  (version and tags), releasing the eldest when the cache overflows.
 - `Clap2.score(waveform, TagVocabulary | List<String>)` — the zero-shot tagging
   entry point: one score per tag, against a vocabulary the application defines and
   can change **without retraining**.
@@ -79,7 +81,10 @@ Concrete, actionable deliverables:
      `text-tokenization.md` rather than repeating the tokenizer family tree.
    - **Zero-shot tagging**: `TagVocabulary` (multi-caption, normalized-mean-then-
      renormalize averaging per the reference zero-shot classifier), `Clap2.embed`
-     computing and caching per-tag embeddings once per vocabulary version, and
+     computing per-tag embeddings on first use and keeping them in its
+     least-recently-used cache of `TAG_EMBEDDING_CACHE_SIZE` vocabularies (so a
+     returned embedding is owned by the model and is released once enough other
+     vocabularies have been embedded), and
      `Clap2.score` returning per-tag raw cosine (with `logits` available; per-tag
      centering/thresholds named as a consumer responsibility).
    - A **FUNDAMENTAL RULE** call-out: the scoring path is a single compiled graph,
@@ -95,20 +100,35 @@ Concrete, actionable deliverables:
      class/method/PDSL-layer name), and this page is durable documentation, so it
      must not reference any `docs/plans/` file.
 
-2. **A drift-guard test** that pins every code snippet and numeric claim the page
+2. **A drift-guard** that pins every code snippet and behavioural claim the page
    makes, on the **synthetic** path so it runs in CI on any backend with no
-   download and no Metal. The existing `Clap2SyntheticTest` (extends
-   `TestSuiteBase`, builds both towers over `Clap2WeightFixture` random weights,
-   asserts finite content-dependent embeddings, masked text padding, cosine
-   scoring, and reference patch/rotary layout) already proves most of this. Add a
-   small companion — `ClapAudioTextTaggingExamplesTest` in
-   `org.almostrealism.ml.clap` — that exercises the *tagging* worked example the
-   page teaches (build a `TagVocabulary` from a `List<String>`, `embed` once,
-   `score` a synthetic clip, and assert the properties the page states: padding a
-   short clip never changes its score; a single-window clip's windowed embedding
-   equals its single-window embedding; two distinct clips give distinct per-tag
-   scores; scores are finite and deterministic). Reuse `Clap2SyntheticTest`'s clip
-   and weight-fixture helpers rather than duplicating them. The real-weight parity
+   download and no Metal. Most of it **already exists** in two synthetic tests,
+   both extending `TestSuiteBase` and building over `Clap2WeightFixture` random
+   weights:
+   - `Clap2SyntheticTest` — finite content-dependent audio embeddings, a text
+     embedding independent of the compiled length, masked text padding, cosine
+     scoring (`similarityIsTheCosineOfTheEmbeddings`), the reference patch and
+     axial-angle layout, and caption-length and configuration validation.
+   - `Clap2TaggingTest` — exactly the tagging properties the page will teach:
+     native tokenizer ids equal the reference ids
+     (`tokenizerReproducesReferenceIds`, over the committed
+     `/clap2/r50k_probe.tiktoken` subset); a padded short clip embeds exactly as the
+     clip alone (`paddedShortClipEmbedsAsTheClipAlone`); a long clip embeds as the
+     normalized mean of its windows (`longClipAveragesItsWindows`); a tag embeds as
+     the normalized mean of its captions (`tagEmbeddingAveragesItsCaptions`); scores
+     are finite, equal the cosine of the two embeddings, repeat for the same clip,
+     differ between clips, and agree between a `List<String>` and its single-caption
+     vocabulary (`scoresAreDeterministicAndContentDependent`); and the tag-embedding
+     cache releases its least-recently-used vocabulary
+     (`tagEmbeddingCacheReleasesLeastRecentlyUsed`).
+
+   The page should cite these tests by name as its drift-guard and copy its
+   snippets from them. Only a snippet the page shows that **no** existing test
+   executes justifies new test code — and then it belongs as a new method in
+   `Clap2TaggingTest` (which already owns the `clip(...)` and tokenizer helpers;
+   `Clap2SyntheticTest`'s `clip` helper is `private` and is a different signature),
+   not a new `ClapAudioTextTaggingExamplesTest` class repeating the same assertions,
+   which the `duplicate_code` check would likely reject. The real-weight parity
    figures (cosine 0.999998, drum-clip top-3, 16/27 overall) are reported in the
    page as measured results and attributed to the gated `Clap2NativeTaggingTest`;
    the page does not assert them itself.
@@ -139,21 +159,24 @@ Concrete, actionable deliverables:
 
 ## Approach
 
-1. Read the subsystem end to end before writing a line of prose: the five main
-   classes in `org.almostrealism.ml.clap`, the tokenizer trio in
-   `org.almostrealism.ml.tokenization`, `/pdsl/clap2.pdsl`, `Clap2SyntheticTest` and
+1. Read the subsystem end to end before writing a line of prose: the six classes
+   in `org.almostrealism.ml.clap` (`Clap2`, `Clap2AudioEncoder`, `Clap2TextEncoder`,
+   `Clap2Config`, `Clap2Tokenizer`, `TagVocabulary`), `TiktokenBPETokenizer` and
+   `ByteLevelBPETokenizer` in `org.almostrealism.ml.tokenization`,
+   `/pdsl/clap2.pdsl`, `Clap2SyntheticTest`, `Clap2TaggingTest` and
    `Clap2WeightFixture`, and `engine/ml/docs/audio-tagging-feasibility.md` for the
    measured figures. Follow Rule 1: `consult` first, with CLAP2-specific keywords.
 2. Draft `docs/internals/clap-audio-text-tagging.md` as a worked example, every code
-   snippet copied from (and kept in sync with) the companion drift-guard test.
-3. Write `ClapAudioTextTaggingExamplesTest` on the synthetic path, reusing
-   `Clap2SyntheticTest`'s helpers; run it narrowly
-   (`test_classes:["ClapAudioTextTaggingExamplesTest"]`) and confirm green.
+   snippet copied from (and kept in sync with) a method of `Clap2TaggingTest` or
+   `Clap2SyntheticTest`, named in the page next to the snippet.
+3. Only for a snippet no existing method executes, add a method to
+   `Clap2TaggingTest`; run the affected classes narrowly
+   (`test_classes:["Clap2TaggingTest", "Clap2SyntheticTest"]`) and confirm green.
 4. Add the new page's `llms.txt` entry, extend the `text-tokenization.md` `llms.txt`
    index line with the tiktoken/`Clap2Tokenizer` lineage (its body already documents
    it), and add the README/`latent-audio-composition.md` cross-links.
 5. Run the build validator (`checkstyle`, `code_policy`, `test_timeouts`,
-   `duplicate_code`); the test must carry an explicit `timeout`, extend
+   `duplicate_code`); any added test method must carry an explicit `timeout`, extend
    `TestSuiteBase`, and keep the Producer pattern (no `.evaluate()`/`.toDouble()` in
    any non-boundary position). Run the inline-comment and temporary-identifier
    checks over the diff before finishing.
@@ -164,16 +187,17 @@ Concrete, actionable deliverables:
    the text tower and native tokenizer, `TagVocabulary` with caption averaging, and
    the `Clap2.score` zero-shot flow, with the FUNDAMENTAL-RULE call-out and a
    Known-limits section — citing no source line numbers and no `docs/plans/` file.
-2. `ClapAudioTextTaggingExamplesTest` passes in CI on a synthetic backend (no
-   download, no Metal) and pins every snippet and property the page states,
-   including: padding a short clip does not change its score; a single-window clip's
-   windowed embedding equals its single-window embedding; two distinct clips give
-   distinct per-tag scores.
+2. Every snippet and property the page states is executed by a named method of
+   `Clap2TaggingTest` or `Clap2SyntheticTest` (synthetic weights, no download, no
+   Metal), and both classes pass — including: a padded short clip embeds exactly as
+   the clip alone; a long clip embeds as the normalized mean of its windows; two
+   distinct clips give distinct per-tag scores. No test class duplicating those
+   assertions is added.
 3. `llms.txt` lists the new page in its internals index; the `text-tokenization.md`
    `llms.txt` index line includes the `TiktokenBPETokenizer` / `Clap2Tokenizer`
    lineage (the page body already documents it); `engine/ml/README.md` section 7
    links the new page.
-4. The build validator is green and the new test follows every test convention.
+4. The build validator is green and any added test method follows every test convention.
 5. The page reports the real-weight parity figures as measured results attributed to
    the gated `Clap2NativeTaggingTest`, without asserting them in the CI drift-guard.
 
@@ -186,7 +210,25 @@ gated real-weight test is referenced, not run.
 
 ## Estimated Complexity
 
-**Medium.** One internals page, one synthetic drift-guard test reusing existing
-fixtures, and index/cross-link updates. No production code change, no new module, no
+**Low to medium.** One internals page and index/cross-link updates; the synthetic
+drift-guard already exists (`Clap2TaggingTest`, `Clap2SyntheticTest`), so new test
+code is at most a method or two. No production code change, no new module, no
 training, no download. The effort is in reading the subsystem accurately and keeping
-every documented snippet pinned by the test.
+every documented snippet pinned by an existing test method.
+
+## Open Questions
+
+1. **Is a new page warranted beyond the README?** `engine/ml/README.md` section 7
+   already gives the model, the towers, `Clap2Config.of`, the tokenizer and
+   `TagVocabulary`/`Clap2.embed` in prose. The new page's added value is the
+   end-to-end worked example, the `encodeClip` windowing/padding semantics and the
+   known limits; the approver may prefer extending section 7 instead.
+2. **The feasibility doc.** `engine/ml/docs/audio-tagging-feasibility.md` is
+   described above as a temporary spike document, but it sits in a module `docs/`
+   directory, not `docs/plans/`. Once the internals page carries the measured
+   figures, should that document be retired, moved, or kept as the durable record
+   of the licence and memory findings? This plan does not decide it.
+3. **Cache lifetime is a caller-visible contract.** `Clap2.embed` returns a
+   collection the model may destroy after `TAG_EMBEDDING_CACHE_SIZE` other
+   vocabularies are embedded. The page must state this plainly so callers do not
+   hold the returned collection across many vocabularies.

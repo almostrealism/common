@@ -62,7 +62,8 @@ follow-up backlog — both QA-round concerns, not PM-cycle platform work.
   CLAP2-S to a cosine of 0.999998, with a zero-shot, retraining-free tagging API
   (`Clap2.score`). It is named in **no internals page**, is **absent from `llms.txt`**, and has
   only README section 7 + a temporary feasibility spike doc + Javadoc. It is drift-guardable on
-  **any** backend via `Clap2SyntheticTest` (random weights, no download, no Metal). Chosen.
+  **any** backend via `Clap2SyntheticTest` and `Clap2TaggingTest` (random weights, no download,
+  no Metal). Chosen.
 - **Code quality — owned by continuous QA and the still-open refraction arc.** The QA rounds are
   in flight, and the first reachable code-quality item is the 11-23 refraction follow-up (the
   `knownIssue` is still set), already diagnosed and handed off. The standing proposed plans
@@ -94,13 +95,14 @@ The last two cycles were code quality (refraction). Returning to documentation n
 toward an easier category: it targets a specific, verified gap in the platform's newest and most
 ambitious subsystem, touches no production code, and runs on any node. The honest caveat is that
 the refraction code-quality arc remains open (its `knownIssue` flag is still set); it is named in
-"what comes next" so it is not lost. Medium task: one internals page, one synthetic drift-guard
-test reusing existing fixtures, and index/cross-link updates.
+"what comes next" so it is not lost. Low-to-medium task: one internals page whose snippets are
+pinned by the existing synthetic `Clap2TaggingTest`/`Clap2SyntheticTest` (a review found they
+already cover the tagging properties the page teaches), and index/cross-link updates.
 
 #### What comes next
 
-1. This plan: `docs/internals/clap-audio-text-tagging.md`, the
-   `ClapAudioTextTaggingExamplesTest` synthetic drift-guard, the `llms.txt` entry, the
+1. This plan: `docs/internals/clap-audio-text-tagging.md` pinned by the existing synthetic
+   `Clap2TaggingTest`/`Clap2SyntheticTest` methods, the `llms.txt` entry, the
    tiktoken/`Clap2Tokenizer` addition to the `text-tokenization.md` `llms.txt` index line
    (its body already documents the lineage), and the README cross-link.
 2. **Code quality, still open:** the 11-23 refraction exit-ray blow-up — un-flag
