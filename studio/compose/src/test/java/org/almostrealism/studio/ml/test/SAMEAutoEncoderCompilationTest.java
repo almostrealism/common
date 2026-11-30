@@ -126,6 +126,39 @@ public class SAMEAutoEncoderCompilationTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The duration-based {@link CompiledModelAutoEncoder#encoderOnly(SAMEAutoEncoder, int, double,
+	 * double) encoderOnly} overload compiles no decoder — {@link CompiledModelAutoEncoder#getDecoder()}
+	 * is {@code null} — while still aligning the clip length the duration covers at the sample rate and
+	 * reporting that {@code [batch, channels, samples]} shape, exactly as the duration-based
+	 * {@link CompiledModelAutoEncoder#of(SAMEAutoEncoder, int, double, double) of} overload. This guards
+	 * against a regression that delegated the duration overload to {@code of(...)} and so compiled a
+	 * decoder for duration-based callers.
+	 */
+	@Test(timeout = 240000)
+	public void encoderOnlyForDurationHasNoDecoder() {
+		SAMEAutoEncoder autoencoder = smallAutoEncoder(LATENT);
+		double duration = 30.0 / SAMPLE_RATE;
+		int samples = autoencoder.alignedAudioLength(30);
+
+		CompiledModelAutoEncoder reference = CompiledModelAutoEncoder.of(autoencoder, 1, SAMPLE_RATE, duration);
+		CompiledModelAutoEncoder encoderOnly =
+				CompiledModelAutoEncoder.encoderOnly(autoencoder, 1, SAMPLE_RATE, duration);
+		try {
+			assertTrue("reference build must have a decoder", reference.getDecoder() != null);
+			assertTrue("encoder-only build must have no decoder", encoderOnly.getDecoder() == null);
+
+			assertEquals(shape(1, CHANNELS, samples), encoderOnly.getAudioShape());
+			assertEquals(reference.getAudioShape(), encoderOnly.getAudioShape());
+			assertEquals(duration, encoderOnly.getMaximumDuration(), 0.0);
+			assertEquals(reference.getSampleRate(), encoderOnly.getSampleRate(), 0.0);
+			assertEquals(reference.getLatentSampleRate(), encoderOnly.getLatentSampleRate(), 0.0);
+		} finally {
+			encoderOnly.destroy();
+			reference.destroy();
+		}
+	}
+
+	/**
 	 * Compiling for a duration aligns the clip length the duration covers at the sample rate, and the
 	 * compiled autoencoder reports that {@code [batch, channels, samples]} shape as its audio shape.
 	 */
