@@ -528,8 +528,14 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         assertEquals("workflow:build.yaml", created.getSettledCiTrigger().spec());
     }
 
-    /** The planning document an active workstream owns, used by the plan-duplication tests. */
-    private static final String PLAN_DOC = "docs/plans/PLAN-active-project.md";
+    /**
+     * A representative planning-document path an active workstream owns, used
+     * by the plan-duplication tests. The handler treats {@code planningDocument}
+     * as an opaque value compared only for equality, so any distinct path serves
+     * here; the value is deliberately self-contained rather than pointing at a
+     * real planning document.
+     */
+    private static final String PLAN_DOC = "planning/active-project.md";
     /** The long-lived branch of the workstream that already owns {@link #PLAN_DOC}. */
     private static final String PLAN_OWNER_BRANCH = "feature/active-project";
 
@@ -600,7 +606,7 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
 
         WorkstreamRegistrationHandler.Registration result = handler.register(
-                bodyWithPlan("feature/second-project", "docs/plans/PLAN-second-project.md"),
+                bodyWithPlan("feature/second-project", "planning/second-project.md"),
                 "feature/second-project");
 
         assertNull("a new project's registration must succeed", result.failure());
@@ -609,7 +615,7 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         Workstream created =
                 notifier.findWorkstreamByBranchAndRepo("feature/second-project", COMMON_REPO);
         assertNotNull("the new project's workstream is created", created);
-        assertEquals("docs/plans/PLAN-second-project.md", created.getPlanningDocument());
+        assertEquals("planning/second-project.md", created.getPlanningDocument());
     }
 
     /**
