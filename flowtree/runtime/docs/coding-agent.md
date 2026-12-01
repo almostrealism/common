@@ -268,6 +268,8 @@ in the listed classes. For a violation in surrounding code the branch did not
 write (a superclass, sibling classes, callers), or one whose fix would need
 such code changed, it files a follow-up task with `tracker_create_task` instead
 of editing it, and it keeps its edits proportionate to the change under review.
+A follow-up filed without a release goes into the release after the one the
+job's work belongs to, when that release exists (see the tracker README).
 
 **Reporting.** Each session announces the classes it covers as a harness status
 notice. After each session the rule posts the review's cumulative wall-clock
