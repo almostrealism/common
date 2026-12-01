@@ -138,6 +138,18 @@ class CutTest(unittest.TestCase):
         self.assertFalse(exact)
         self.assertEqual([0, 1, 3], kept)
 
+    def test_fallback_never_keeps_an_inactive_type(self):
+        # Types 1 and 2 are silent; 3, 4 and 5 are active but only 3 scores above zero.
+        peak = np.array([1.0, 0.0, 0.0, 2.0, 3.0, 4.0])
+        scores = np.array([0.0, 0.0, 0.0, 5.0, 0.0, 0.0])
+        kept, exact = male_cns_cell_types.select_types([peak], scores, [0], 3)
+        self.assertFalse(exact)
+        self.assertEqual([0, 3, 4], kept)
+
+        kept, exact = male_cns_cell_types.select_types([peak], np.zeros(6), [0], 3)
+        self.assertFalse(exact)
+        self.assertEqual([0, 3, 4], kept)
+
     def test_influence_follows_upstream_paths(self):
         # 0 -> 1 -> 2 (target); 3 -> 0 is three hops away; 4 is silent.
         coupling = np.zeros((5, 5))
