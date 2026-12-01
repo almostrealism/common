@@ -76,7 +76,8 @@ assertTrue(condition);
 assertSimilar(collection1, collection2, tolerance);
 
 // Non-finite values (NaN, infinities) are compared for exact equality rather than
-// within tolerance, so a NaN result never passes assertEquals/assertSimilar
+// within tolerance: a NaN actual fails against a finite expected (and vice versa), while
+// an identical non-finite pair (NaN vs NaN, +Infinity vs +Infinity) is equal
 
 // Kernel testing
 kernelTest(operation);

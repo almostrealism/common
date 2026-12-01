@@ -177,8 +177,8 @@ scene.addBreak(32);        // Reset point at measure 32
 // Set total duration
 scene.setTotalMeasures(64);
 
-// Get cells for output
-Cells cells = scene.getCells(output);</pre>
+// Build the realtime runner for output
+TemporalCellular runner = scene.runnerRealTime(output, AudioScene.DEFAULT_REALTIME_BUFFER_SIZE);</pre>
                 </div>
             </section>
 
@@ -317,13 +317,14 @@ AudioScene.runnerRealTime(output, bufferSize)
             <section id="realtime">
                 <h2>Real-Time Rendering</h2>
 
-                <p><code>AudioScene.runnerRealTime(output, channels, bufferSize)</code> is the only audio rendering path. It returns a <code>TemporalCellular</code> whose <code>tick()</code> advances the pipeline by exactly <code>bufferSize</code> frames:</p>
+                <p><code>AudioScene.runnerRealTime(output, channels, bufferSize)</code> is the high-level audio rendering path. It returns a <code>TemporalCellular</code> whose <code>tick()</code> advances the pipeline by exactly <code>bufferSize</code> frames:</p>
                 <ol>
                     <li><code>PatternAudioBuffer.prepareBatch()</code> renders the next <code>bufferSize</code> frames of pattern audio into per-channel buffers that are reused across ticks</li>
                     <li>The compiled per-frame effects loop runs over that batch</li>
                     <li>The global frame position advances</li>
                 </ol>
                 <p>There is no separate offline path: health evaluation, optimizer rendering and tests all drive the same realtime runner, sized so that one tick equals one batch.</p>
+                <p>The lower-level <code>AudioScene.getCells(output, channels, bufferSize, frameSupplier, waveCellFrame)</code> builds the same batched cell graph that the runner drives, for a caller that supplies its own frame position; each <code>tick()</code> of the returned <code>Cells</code> still renders one buffer.</p>
 
                 <h3>Live Control</h3>
                 <p>Passing a <code>RealtimeRunnerOptions</code> to <code>runnerRealTime</code> returns a <code>RealtimeRunner</code>, which maps the render position through a <code>RealtimePositionWindow</code> (for a looping window that can be retargeted while playing). See the "Live Control" section of <code>studio/compose/README.md</code> for the full contract.</p>

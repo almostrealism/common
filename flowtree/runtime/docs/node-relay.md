@@ -342,7 +342,7 @@ server connection. If jobs appear stuck on the controller:
    logs).
 2. Check that the relay Node established peers (look for "Selected"
    or connection messages).
-3. Verify `nodes.peers.max` is at least 1 (default: 2).
+3. Verify `nodes.peers.max` is at least 1 (default: 10).
 
 ### Relay Depends on Queue Exceeding minJobs
 

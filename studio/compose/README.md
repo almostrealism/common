@@ -556,7 +556,9 @@ Genome<PackedCollection> best = optimizer.getBestGenome();
 
 ## Real-Time Audio
 
-`runnerRealTime(output, channels, bufferSize)` is the only audio rendering path. Each
+`runnerRealTime(output, channels, bufferSize)` is the high-level audio rendering path
+(the lower-level `getCells(output, channels, bufferSize, frameSupplier, waveCellFrame)`
+builds the same batched cell graph for a caller that drives its own frame position). Each
 tick of the returned `TemporalCellular` calls `PatternAudioBuffer.prepareBatch()` to
 render the next `bufferSize` frames of pattern audio, then runs the compiled per-frame
 effects loop, then advances the global frame position. There is no separate offline
