@@ -164,7 +164,10 @@ Concrete, actionable deliverables:
      refresh is needed; the `llms.txt` index line is the only place that omits it.
    - Cross-link from `engine/ml/README.md` section 7 to the new internals page, and
      from `latent-audio-composition.md` (the sibling audio-ML page) where a "see
-     also" fits.
+     also" fits. While editing section 7, correct its claim that
+     `Clap2.embed(vocabulary)` "embeds once per vocabulary": the tag embeddings are
+     kept in a least-recently-used cache of `TAG_EMBEDDING_CACHE_SIZE` vocabularies,
+     so a vocabulary evicted from that cache is embedded again on its next use.
 
 **Out of scope** (do not widen the task):
 - Any change to CLAP2 production code. If a documentation pass surfaces a genuine
