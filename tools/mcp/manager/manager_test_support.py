@@ -35,6 +35,15 @@ with patch.dict(os.environ, {"AR_CONTROLLER_URL": "http://test:7780"}):
     import server
 
 
+# A justification long enough to clear workstream_register's
+# MIN_JUSTIFICATION_LENGTH gate. Tests that exercise other behaviour pass this
+# so the call reaches the controller instead of being refused for want of one.
+NEW_PROJECT_JUSTIFICATION = (
+    "a new standalone project spanning many days; no existing workstream "
+    "on this repository is its home"
+)
+
+
 def _grant_all_scopes():
     """Grant all scopes for the current request context."""
     server._set_scopes(

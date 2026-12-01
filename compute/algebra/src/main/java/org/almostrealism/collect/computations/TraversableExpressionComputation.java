@@ -176,14 +176,13 @@ public abstract class TraversableExpressionComputation
 	/**
 	 * Element-count threshold above which a {@link #isMaterializableConstant() materializable
 	 * constant} expression is isolated into its own kernel by
-	 * {@link #isIsolationTarget(ProcessContext)}.
+	 * {@link #isIsolationTarget(ProcessContext)}. Constants at or below it stay inline.
 	 *
-	 * <p>Exposed as a mutable field so the isolation boundary can be tuned without a rebuild — for
-	 * example to widen or narrow it while characterizing a backend. In production it is only read,
-	 * never written. Promoting it to a configuration or hardware setting read once (so it is not
-	 * global mutable state on a core base class) is tracked as a follow-up rather than done here.</p>
+	 * <p>Relocating this boundary off this core base class into a hardware or configuration
+	 * setting read once would be a cleaner home for it than a constant here; that is left as a
+	 * future improvement.</p>
 	 */
-	public static long isolationConstantSizeThreshold = 1L << 15;
+	public static final long isolationConstantSizeThreshold = 1L << 15;
 
 	/**
 	 * Determines whether this computation should be isolated into its own kernel.
