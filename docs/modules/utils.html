@@ -351,7 +351,7 @@ mvn test -DAR_TEST_GROUP=3 -DAR_TEST_GROUPS=4</code></pre>
                     </div>
                     <div class="class-item">
                         <h4>ProcessFeatures</h4>
-                        <p>Execute external processes and capture output. Interface for system command execution.</p>
+                        <p>Execute external processes, inheriting their output to the console and returning the exit code. Interface for system command execution.</p>
                     </div>
                     <div class="class-item">
                         <h4>KeyValueStore</h4>
@@ -374,16 +374,17 @@ chart.display();  // ASCII chart output</code></pre>
 
                 <h3>KeyUtils Usage</h3>
                 <pre><code class="language-java">// Generate unique identifier
-String uuid = KeyUtils.generateUUID();
+String uuid = KeyUtils.generateKey();
 
-// Hash data
-String hash = KeyUtils.sha256(data);</code></pre>
+// Hash data (SHA-256 hex, delegates to Signature.sha256)
+String hash = KeyUtils.hash(data);</code></pre>
 
                 <h3>ProcessFeatures Usage</h3>
                 <pre><code class="language-java">public class MyTool implements ProcessFeatures {
     public void runCommand() {
-        String output = executeProcess("command", args);
-        // Process output...
+        // Output is inherited by the console; run returns the exit code
+        int exitCode = run("command", "arg1", "arg2");
+        // Check exitCode...
     }
 }</code></pre>
             </section>

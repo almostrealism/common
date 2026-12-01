@@ -2,8 +2,8 @@
 HTTP client for the ar-memory server.
 
 Provides a high-level interface for storing, searching, and managing
-memories via the ar-memory REST API. Used by both ar-consultant and
-ar-manager to access the centralized memory service.
+memories via the ar-memory REST API. Used by ar-manager to access the
+centralized memory service.
 """
 
 import json

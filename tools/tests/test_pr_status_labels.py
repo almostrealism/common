@@ -64,6 +64,15 @@ def changed(filename, status="added"):
     return {"filename": filename, "status": status}
 
 
+def implement_run(status="completed", conclusion="success",
+                  head_branch="project/plan-x"):
+    """A run of the implementation workflow on a plan branch's head."""
+    return {"id": 99, "event": labels.IMPLEMENT_EVENT, "status": status,
+            "conclusion": conclusion if status == "completed" else None,
+            "head_branch": head_branch, "created_at": stamp(40),
+            "run_started_at": stamp(35), "updated_at": stamp(5)}
+
+
 class DeriveTest(unittest.TestCase):
     """Which state each combination of runs and checks reports."""
 
@@ -357,11 +366,57 @@ class LabelChangesTest(unittest.TestCase):
         for stage in labels.LABELS:
             for stalled in (False, True):
                 for ready in (False, True):
-                    wanted = labels.wanted_labels(stage, stalled, ready)
-                    self.assertFalse(
-                        labels.READY in wanted
-                        and labels.READY_TO_LAUNCH in wanted,
-                        (stage, stalled, ready))
+                    for plan in (False, True):
+                        wanted = labels.wanted_labels(stage, stalled, ready,
+                                                      plan)
+                        self.assertFalse(
+                            labels.READY in wanted
+                            and labels.READY_TO_LAUNCH in wanted,
+                            (stage, stalled, ready, plan))
+
+    def test_a_plan_only_branch_is_never_ready_for_review(self):
+        # The core rule: however the plan commit's own pipeline settled, a
+        # plan-only branch never carries ci: ready for review.
+        for ready in (False, True):
+            for stalled in (False, True):
+                self.assertNotIn(
+                    labels.READY,
+                    labels.wanted_labels(labels.READY, stalled, ready,
+                                         plan=True), (ready, stalled))
+
+    def test_a_plan_only_draft_shows_ready_to_launch_in_place_of_ready(self):
+        add, remove = labels.label_changes([labels.READY], labels.READY, False,
+                                           ready=True, plan=True)
+        self.assertEqual((add, remove),
+                         ([labels.READY_TO_LAUNCH], [labels.READY]))
+
+    def test_a_plan_only_non_draft_shows_needs_attention_in_place_of_ready(self):
+        # Approved off draft but not launchable as a draft and no implementation
+        # yet: it is not ready for review, it needs a person.
+        add, remove = labels.label_changes([labels.READY], labels.READY, False,
+                                           ready=False, plan=True)
+        self.assertEqual((add, remove),
+                         ([labels.NEEDS_ATTENTION], [labels.READY]))
+
+    def test_implementing_replaces_a_ready_to_launch_marker(self):
+        # The draft was approved and the implementation launched.
+        add, remove = labels.label_changes([labels.READY_TO_LAUNCH],
+                                           labels.IMPLEMENTING, False)
+        self.assertEqual((add, remove),
+                         ([labels.IMPLEMENTING], [labels.READY_TO_LAUNCH]))
+
+    def test_implementing_clears_into_the_flow_on_the_first_commit(self):
+        add, remove = labels.label_changes([labels.IMPLEMENTING],
+                                           labels.FULL_TESTS, False)
+        self.assertEqual((add, remove),
+                         ([labels.FULL_TESTS], [labels.IMPLEMENTING]))
+
+    def test_ready_to_launch_is_suppressed_beside_implementing(self):
+        # ci: implementing is an in-progress stage, so the marker is never
+        # added beside it.
+        self.assertNotIn(
+            labels.READY_TO_LAUNCH,
+            labels.wanted_labels(labels.IMPLEMENTING, False, ready=True))
 
 
 class ReadyToLaunchTest(unittest.TestCase):
@@ -453,17 +508,242 @@ class ReadyToLaunchTest(unittest.TestCase):
         facts = labels.gather(client, item)
         self.assertTrue(labels.ready_to_launch(facts, client.repo))
 
+    def test_gather_reads_the_files_of_a_non_draft_plan_candidate(self):
+        # A non-draft plan pull request is a plan candidate too: its files are
+        # read so plan_only (and so ci: implementing / the ready-for-review
+        # suppression) can be decided, but it is not ready to launch — that is
+        # the draft state.
+        item = {"number": 7, "head": {"sha": "abc", "ref": "project/plan-x",
+                                      "repo": {"full_name": "owner/repo"}}}
+        client = FakeClient([
+            ("pulls/7/files", [changed("docs/plans/PLAN-x.md")]),
+            ("pulls/7", plan_pr(draft=False)),
+            ("actions/workflows/", {"workflow_runs": []}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+        ])
+        facts = labels.gather(client, item)
+        self.assertIn("files", facts)
+        self.assertTrue(labels.plan_only(facts["files"]))
+        self.assertFalse(labels.ready_to_launch(facts, client.repo))
+
+    def test_gather_skips_the_files_of_a_fork_pull_request(self):
+        # Not a plan candidate (head is a fork), so no files request is made.
+        item = {"number": 7, "head": {"sha": "abc", "ref": "x",
+                                      "repo": {"full_name": "fork/repo"}}}
+        client = FakeClient([
+            ("pulls/7", plan_pr(head_full="fork/repo")),
+            ("actions/workflows/", {"workflow_runs": []}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+        ])
+        facts = labels.gather(client, item)
+        self.assertNotIn("files", facts)
+
     def test_gather_skips_the_files_of_a_non_draft_pr(self):
+        # Draft is no longer the gate: a non-draft pull request that is not a
+        # plan candidate (here, one targeting a branch other than the default)
+        # still skips the files request. The draft flag only decides which plan
+        # state a candidate carries, not whether its files are read.
         item = {"number": 7, "head": {"sha": "abc", "ref": "feature/x",
                                       "repo": {"full_name": "owner/repo"}}}
         client = FakeClient([
-            ("pulls/7", plan_pr(draft=False)),
+            ("pulls/7", plan_pr(draft=False, base_ref="release")),
             ("actions/workflows/", {"workflow_runs": []}),
             ("commits/abc/check-runs", {"check_runs": []}),
         ])
         facts = labels.gather(client, item)
         self.assertNotIn("files", facts)
         self.assertFalse(labels.ready_to_launch(facts, client.repo))
+
+
+class PlanOnlyTest(unittest.TestCase):
+    """``plan_only``: the branch is a launchable plan with no implementation
+    landed — docs-only with a new plan document, exactly what the launch chain
+    acts on — so it is never ready for review."""
+
+    def test_a_new_plan_with_its_workstream_yaml_is_plan_only(self):
+        self.assertTrue(labels.plan_only([
+            changed("docs/plans/PLAN-x.md"),
+            changed("docs/plans/plan-x-workstream.yaml")]))
+
+    def test_a_new_plan_beside_other_docs_is_plan_only(self):
+        # plan-ready.yaml dispatches on any docs-only PR, so a new plan beside
+        # another doc still launches an implementation and must be plan-only —
+        # otherwise the branch could read ci: ready for review while that
+        # implementation runs.
+        self.assertTrue(labels.plan_only([
+            changed("docs/plans/PLAN-x.md"),
+            changed("docs/guide.md", "modified")]))
+
+    def test_the_workstream_yaml_alone_is_not_plan_only(self):
+        # No added plan document, so implement-plan.yaml's detect-plan finds
+        # nothing to implement: not a launchable plan.
+        self.assertFalse(labels.plan_only([
+            changed("docs/plans/plan-x-workstream.yaml", "modified")]))
+
+    def test_docs_only_with_no_new_plan_is_not_plan_only(self):
+        self.assertFalse(labels.plan_only([changed("docs/guide.md")]))
+
+    def test_the_manager_log_alone_is_not_plan_only(self):
+        # The manager log is excluded from the plan contract, so a branch that
+        # only touches it is not a launchable plan.
+        self.assertFalse(labels.plan_only([
+            changed("docs/plans/MANAGER_LOG.md")]))
+
+    def test_a_modified_plan_is_not_plan_only(self):
+        # detect-plan counts a plan as added relative to the default branch; an
+        # edit to an existing plan launches nothing.
+        self.assertFalse(labels.plan_only([
+            changed("docs/plans/PLAN-x.md", "modified")]))
+
+    def test_a_code_change_is_not_plan_only(self):
+        self.assertFalse(labels.plan_only([
+            changed("docs/plans/PLAN-x.md"),
+            changed("src/main/java/Foo.java", "modified")]))
+
+    def test_no_changed_files_is_not_plan_only(self):
+        self.assertFalse(labels.plan_only([]))
+        self.assertFalse(labels.plan_only(None))
+
+    def test_an_empty_plans_dir_is_never_plan_only(self):
+        config = dataclasses.replace(labels.DEFAULTS, plans_dir="")
+        self.assertFalse(labels.plan_only([changed("docs/plans/PLAN-x.md")],
+                                          config))
+
+    def test_the_plans_dir_is_a_directory_boundary(self):
+        # A sibling such as docs/plans-archive/ is under docs/ but outside the
+        # plans directory, so it adds no plan document.
+        self.assertFalse(labels.plan_only([
+            changed("docs/plans-archive/PLAN-x.md")]))
+
+
+class ImplementationLaunchedTest(unittest.TestCase):
+    """``implementation_launched`` (the ci: implementing state): a plan-only
+    branch whose approved implementation has been dispatched and has not yet
+    committed."""
+
+    REPO = "owner/repo"
+    _UNSET = object()
+
+    def launched(self, pr=None, files=None, run=_UNSET, jobs=_UNSET,
+                 config=labels.DEFAULTS):
+        facts = {"pr": pr if pr is not None else plan_pr(draft=False),
+                 "files": files if files is not None
+                 else [changed("docs/plans/PLAN-x.md")]}
+        facts["implement_run"] = implement_run() if run is self._UNSET else run
+        implement = facts["implement_run"]
+        if jobs is not self._UNSET:
+            facts["implement_jobs"] = jobs
+        elif implement is not None and implement.get("status") == "completed":
+            # gather fetches the run's jobs only for a completed run; mirror its
+            # verify-succeeded-on-success default so the run and its jobs agree.
+            facts["implement_jobs"] = [job(
+                "implement / verify",
+                "success" if implement.get("conclusion") == "success"
+                else "skipped")]
+        return labels.implementation_launched(facts, self.REPO, config)
+
+    def test_a_dispatched_implementation_is_implementing(self):
+        self.assertTrue(self.launched())
+
+    def test_an_in_progress_launch_is_implementing(self):
+        self.assertTrue(self.launched(run=implement_run(status="in_progress")))
+
+    def test_a_failed_or_cancelled_launch_is_not_implementing(self):
+        # A dispatch that failed (an invalid plan) launched no agent, so its
+        # submit job did not succeed.
+        for conclusion in ("failure", "cancelled"):
+            self.assertFalse(
+                self.launched(run=implement_run(conclusion=conclusion)),
+                conclusion)
+
+    def test_a_successful_run_whose_submit_was_skipped_is_not_implementing(self):
+        # implement-plan.yaml skips build-prompt and verify when the branch's
+        # workstream already has a job in flight, so the run concludes success
+        # with nothing submitted — that is not a launch.
+        self.assertFalse(self.launched(jobs=[
+            job("implement / detect-plan"),
+            job("implement / register-workstream"),
+            job("implement / build-prompt", "skipped"),
+            job("implement / verify", "skipped")]))
+
+    def test_a_successful_run_whose_submit_ran_is_implementing(self):
+        self.assertTrue(self.launched(jobs=[
+            job("implement / register-workstream"),
+            job("implement / build-prompt"),
+            job("implement / verify")]))
+
+    def test_an_empty_implement_submitters_disables_it(self):
+        self.assertFalse(self.launched(config=dataclasses.replace(
+            labels.DEFAULTS, implement_submitters=())))
+
+    def test_no_launch_run_is_not_implementing(self):
+        # A draft awaiting approval: ready to launch, not yet implementing.
+        self.assertFalse(self.launched(pr=plan_pr(draft=True), run=None))
+
+    def test_a_manual_dispatch_while_still_draft_is_implementing(self):
+        # Launch does not require the PR be off draft (project_verify_branch /
+        # a hand dispatch can launch a draft); the run is the signal.
+        self.assertTrue(self.launched(pr=plan_pr(draft=True)))
+
+    def test_a_branch_with_a_commit_is_not_implementing(self):
+        # Once the agent commits, the branch is no longer plan-only, so the
+        # state clears into the normal flow.
+        self.assertFalse(self.launched(files=[
+            changed("docs/plans/PLAN-x.md"),
+            changed("src/main/java/Foo.java", "modified")]))
+
+    def test_a_fork_is_not_implementing(self):
+        self.assertFalse(self.launched(
+            pr=plan_pr(draft=False, head_full="fork/repo")))
+
+    def test_a_pr_not_targeting_the_default_branch_is_not_implementing(self):
+        self.assertFalse(self.launched(
+            pr=plan_pr(draft=False, base_ref="release/1.0")))
+
+    def test_an_empty_plans_dir_disables_it(self):
+        self.assertFalse(self.launched(
+            config=dataclasses.replace(labels.DEFAULTS, plans_dir="")))
+
+    def test_an_empty_implement_workflow_disables_it(self):
+        self.assertFalse(self.launched(
+            config=dataclasses.replace(labels.DEFAULTS, implement_workflow="")))
+
+    def test_gather_reads_the_implementation_run_of_a_plan_only_branch(self):
+        item = {"number": 7, "head": {"sha": "abc", "ref": "project/plan-x",
+                                      "repo": {"full_name": "owner/repo"}}}
+        client = FakeClient([
+            ("pulls/7/files", [changed("docs/plans/PLAN-x.md")]),
+            ("pulls/7", plan_pr(draft=False)),
+            # One list answers both the analysis.yaml runs query (the deployment
+            # run) and the verify-completion.yaml runs query (the dispatch run);
+            # gather sorts them apart by event.
+            ("actions/workflows/", {"workflow_runs": [
+                dict(run("deployment"), head_branch="project/plan-x"),
+                implement_run()]}),
+            ("actions/runs/99/jobs", {"jobs": [job("implement / verify")]}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+        ])
+        facts = labels.gather(client, item)
+        self.assertEqual(facts["implement_run"]["id"], 99)
+        self.assertEqual([j["name"] for j in facts["implement_jobs"]],
+                         ["implement / verify"])
+        self.assertTrue(labels.implementation_launched(facts, client.repo))
+
+    def test_gather_skips_the_implementation_run_when_not_plan_only(self):
+        # A branch carrying code is not plan-only, so the extra run query is
+        # never made.
+        item = {"number": 7, "head": {"sha": "abc", "ref": "project/plan-x",
+                                      "repo": {"full_name": "owner/repo"}}}
+        client = FakeClient([
+            ("pulls/7/files", [changed("docs/plans/PLAN-x.md"),
+                               changed("src/Foo.java", "modified")]),
+            ("pulls/7", plan_pr(draft=False)),
+            ("actions/workflows/", {"workflow_runs": []}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+        ])
+        facts = labels.gather(client, item)
+        self.assertNotIn("implement_run", facts)
+        self.assertFalse(labels.implementation_launched(facts, client.repo))
 
 
 class SummaryRowTest(unittest.TestCase):
@@ -725,6 +1005,10 @@ class MainTest(unittest.TestCase):
                 "labels": []}
         client = FakeClient([
             ("pulls?state=open", [item]),
+            # A plan candidate (base master, head here), so its files are read;
+            # a code change makes it not plan-only, so ci: ready for review
+            # stands.
+            ("pulls/9/files", [changed("src/main/java/Foo.java", "modified")]),
             ("pulls/9", {"number": 9, "draft": False,
                          "base": {"ref": "master",
                                   "repo": {"default_branch": "master"}},
@@ -742,6 +1026,58 @@ class MainTest(unittest.TestCase):
         self.assertNotIn(labels.READY_TO_LAUNCH, stdout)
         self.assertIn(labels.READY, summary)
         self.assertNotIn(labels.READY_TO_LAUNCH, summary)
+
+    def test_an_approved_launched_plan_reports_ci_implementing(self):
+        # The plan was approved and the implementation dispatched; the plan
+        # commit's own pipeline has passed, but the branch shows ci: implementing
+        # until the first commit lands, replacing the ci: ready to launch it
+        # carried as a draft.
+        item = {"number": 7,
+                "head": {"sha": "abc", "ref": "project/plan-x",
+                         "repo": {"full_name": "owner/repo"}},
+                "labels": [{"name": labels.READY_TO_LAUNCH}]}
+        client = FakeClient([
+            ("pulls?state=open", [item]),
+            ("pulls/7/files", [changed("docs/plans/PLAN-x.md")]),
+            ("pulls/7", plan_pr(draft=False)),
+            ("actions/workflows/", {"workflow_runs": [
+                dict(run("deployment"), head_branch="project/plan-x"),
+                implement_run()]}),
+            ("actions/runs/99/jobs", {"jobs": [job("implement / verify")]}),
+            ("commits/abc/check-runs", {"check_runs": [
+                check("All Checks", "success"),
+                check("Test Checks", "success")]}),
+        ])
+        stdout, summary = self.run_main(client)
+        self.assertIn("#7 " + labels.IMPLEMENTING + ":", stdout)
+        self.assertNotIn(labels.READY, summary)
+        self.assertNotIn(labels.READY_TO_LAUNCH, summary)
+        row = [line for line in summary.splitlines()
+               if line.startswith("| #7")][0]
+        self.assertIn("| %s |" % labels.IMPLEMENTING, row)
+
+    def test_the_first_implementation_commit_returns_to_the_normal_flow(self):
+        # A code change makes the branch no longer plan-only: ci: implementing
+        # clears and the head commit's own pipeline (here, passed) decides the
+        # label again.
+        item = {"number": 7,
+                "head": {"sha": "abc", "ref": "project/plan-x",
+                         "repo": {"full_name": "owner/repo"}},
+                "labels": [{"name": labels.IMPLEMENTING}]}
+        client = FakeClient([
+            ("pulls?state=open", [item]),
+            ("pulls/7/files", [changed("docs/plans/PLAN-x.md"),
+                               changed("src/main/java/Foo.java", "modified")]),
+            ("pulls/7", dict(plan_pr(draft=False), mergeable_state="clean")),
+            ("actions/workflows/", {"workflow_runs": [
+                dict(run("deployment"), head_branch="project/plan-x")]}),
+            ("commits/abc/check-runs", {"check_runs": [
+                check("All Checks", "success"),
+                check("Test Checks", "success")]}),
+        ])
+        stdout, summary = self.run_main(client)
+        self.assertIn("#7 " + labels.READY + ":", stdout)
+        self.assertNotIn(labels.IMPLEMENTING, summary)
 
 
 class CapStatusTest(unittest.TestCase):
@@ -822,9 +1158,28 @@ class WorkflowTest(unittest.TestCase):
 
     def test_triggers(self):
         triggers = self.workflow[True]  # YAML reads the bare key `on` as True
-        self.assertEqual(triggers["workflow_run"]["workflows"],
-                         ["Build and Test", "Auto-Resolve Submit"])
+        self.assertEqual(
+            triggers["workflow_run"]["workflows"],
+            ["Build and Test", "Auto-Resolve Submit", "Verify Completion"])
         self.assertIn("schedule", triggers)
+
+    def test_passes_the_implementation_workflow_as_an_input(self):
+        # The run whose presence on a plan branch's head means ci: implementing.
+        self.assertEqual(self.job["with"]["implement-workflow"],
+                         "verify-completion.yaml")
+
+    def test_passes_the_implementation_submit_job_as_an_input(self):
+        # implement-plan.yaml's verify job, under verify-completion.yaml's
+        # `implement` caller job: its success is what makes ci: implementing.
+        self.assertEqual(self.job["with"]["implement-submitters"],
+                         "implement / verify")
+
+    def test_runs_on_the_implementation_launch_event(self):
+        # A Verify Completion run is the launch itself, so it updates its
+        # branch's plan pull request to ci: implementing; its branch is never
+        # master, so unlike a Build and Test run it needs no master guard.
+        self.assertIn("'Verify Completion'", self.job["if"])
+        self.assertIn("'Verify Completion'", self.job["with"]["branch"])
 
     def test_calls_the_reusable_workflow(self):
         self.assertEqual(self.job["uses"],
@@ -896,7 +1251,8 @@ class ReusableWorkflowTest(unittest.TestCase):
         for name in ("workflow-file", "all-checks", "test-checks",
                      "validate-submitters", "test-submitters",
                      "staged-request", "cap-status", "plans-dir",
-                     "plan-exclude-pattern"):
+                     "plan-exclude-pattern", "implement-workflow",
+                     "implement-submitters"):
             self.assertEqual(self.inputs[name]["default"], "", name)
         self.assertIs(self.inputs["expect-test-run"]["default"], False)
 
@@ -918,7 +1274,9 @@ class ReusableWorkflowTest(unittest.TestCase):
                 ("EXPECT_TEST_RUN", "expect_test_run"),
                 ("PLANS_DIR", "plans_dir"),
                 ("DOCS_DIR", "docs_dir"),
-                ("PLAN_EXCLUDE_PATTERN", "plan_exclude_pattern")):
+                ("PLAN_EXCLUDE_PATTERN", "plan_exclude_pattern"),
+                ("IMPLEMENT_WORKFLOW", "implement_workflow"),
+                ("IMPLEMENT_SUBMITTERS", "implement_submitters")):
             self.assertIn(env_name, env, config_field)
             self.assertTrue(
                 any(field.name == config_field
@@ -967,6 +1325,28 @@ class ConfigTest(unittest.TestCase):
     def test_an_empty_plans_dir_disables_the_marker(self):
         config = labels.Config.from_env({"PLANS_DIR": ""})
         self.assertEqual(config.plans_dir, "")
+
+    def test_the_implement_workflow_default_is_this_repositorys(self):
+        self.assertEqual(labels.DEFAULTS.implement_workflow,
+                         labels.IMPLEMENT_WORKFLOW)
+
+    def test_an_empty_implement_workflow_disables_the_state(self):
+        config = labels.Config.from_env({"IMPLEMENT_WORKFLOW": ""})
+        self.assertEqual(config.implement_workflow, "")
+
+    def test_the_implement_submitters_default_is_this_repositorys(self):
+        self.assertEqual(labels.DEFAULTS.implement_submitters,
+                         labels.IMPLEMENT_SUBMITTERS)
+
+    def test_the_implement_submitters_variable_is_comma_separated(self):
+        config = labels.Config.from_env(
+            {"IMPLEMENT_SUBMITTERS": "impl / verify, impl / submit"})
+        self.assertEqual(config.implement_submitters,
+                         ("impl / verify", "impl / submit"))
+
+    def test_an_empty_implement_submitters_disables_the_state(self):
+        config = labels.Config.from_env({"IMPLEMENT_SUBMITTERS": ""})
+        self.assertEqual(config.implement_submitters, ())
 
 
 class GeneralizationTest(unittest.TestCase):

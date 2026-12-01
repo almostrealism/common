@@ -126,6 +126,7 @@ public class MetalProgram implements Signature {
 // Static helper methods
 String sig = Signature.of(object);          // Get signature or "?"
 String hash = Signature.md5(stringData);    // MD5 hash
+String id = Signature.sha256(stringData);   // SHA-256 hash of the UTF-8 bytes
 String hex = Signature.hex(byteArray);      // Hex encoding
 ```
 
@@ -245,6 +246,7 @@ public interface Signature {
 
     static <T> String of(T sig);           // Get signature or "?"
     static String md5(String sig);         // MD5 hash
+    static String sha256(String value);    // SHA-256 hash of the UTF-8 bytes
     static String hex(byte[] bytes);       // Hex encoding
 }
 ```

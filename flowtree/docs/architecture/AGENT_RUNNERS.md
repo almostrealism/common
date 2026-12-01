@@ -61,6 +61,11 @@ Carries everything the runner needs to launch one session:
 - `taskId`, `activityTag` — used for log decoration
 - `outputCapturePath` — where the runner writes its raw NDJSON / JSON output
   for archival
+- `deliverMailboxToSession` — request that the runner keep stdin open as a
+  `stream-json` channel for mid-session mailbox turns; honoured only by a runner
+  whose `supportsStreamingInput()` is true. Off by default. The stdin channel
+  exists, but the mailbox-to-stdin pump that would inject messages has not
+  landed, so a flagged session currently receives EOF on stdin at once
 
 `outputCapturePath` is owned by the orchestrator (the `claude-output/<id>.json`
 files today). The runner just writes its raw output there as a side effect of
@@ -108,8 +113,14 @@ public record AgentCapabilities(
         boolean supportsMcpHttpTransport,
         boolean supportsMcpStdioTransport,
         boolean supportsPermissionDenialReporting,
-        Set<String> supportedModels) {}
+        boolean supportsStreamingInput,
+        Set<String> supportedModels,
+        Set<String> supportedProviders) {}
 ```
+
+`supportsStreamingInput` declares that the runner can keep the session's stdin
+open as a `stream-json` input channel (`ClaudeCodeRunner` does; `OpencodeRunner`
+does not). It is what `AgentRunRequest.deliverMailboxToSession` relies on.
 
 Capability flags are intentionally **per-runner-class**, not per-session.
 They describe what the runner can faithfully report, not what the current
@@ -127,6 +138,7 @@ load time with the bundled runners:
 
 ```java
 AgentRunner runner = AgentRunnerRegistry.get(runnerName);  // throws if unknown
+AgentRunner maybe = AgentRunnerRegistry.find(runnerName);  // null if unknown or unavailable
 Set<String> known = AgentRunnerRegistry.available();
 AgentRunnerRegistry.register("custom", CustomRunner::new); // for external runners
 ```

@@ -326,6 +326,8 @@ Commit messages must not attribute authorship of the work: no `Co-Authored-By` (
 - **Removed** when every attribution occurrence is a whole line in the message's trailing block (at or after the last line of real content, blank lines allowed between). This is the shape agents actually produce, and deleting it changes nothing the agent wrote about its work. A warning naming the removed lines is logged.
 - **Refused** in every other position — inline in a line of prose, above further body content, or a message consisting only of attribution. There is no faithful automatic rewrite, so `CommitMessageBuilder.resolve()` throws `IllegalStateException`, which fails the job before any commit is made.
 
+A private Claude session link or bare session id is handled more strictly than an attribution trailer. In the agent's own `commit.txt` it is never removed: `CommitMessageBuilder` records a `PrivateLinkIncident` (with the link redacted) and throws `IllegalStateException` with `PrivateLinkDetector.blockMessage()`, failing the job before any commit. In a harness-generated fallback message (no usable `commit.txt`) the link is instead redacted with `PrivateLinkDetector.redact()` and a warning is logged, since that text is the harness's own.
+
 `CommitMessageRule` (the last enforcement rule) reports the refused case as a violation first, so the agent gets correction attempts — with the offending lines quoted back to it — before the job reaches that hard failure. Attribution the harness can strip is deliberately *not* a violation and costs no correction session.
 
 ### Validation: detect-test-hiding.sh
