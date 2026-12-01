@@ -143,7 +143,7 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 	@TestDepth(2)
 	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
 	public void sugarDrivesMn9() throws IOException {
-		int steps = 1000;
+		int steps = STEPS;
 
 		try (CellTypeConnectome connectome = loadConnectome();
 			 RatePopulation population = population(connectome)) {
@@ -214,7 +214,7 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 	@TestDepth(2)
 	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
 	public void matchesRateReference() throws IOException {
-		int steps = 1000;
+		int steps = STEPS;
 		File directory = requireResourceIn(RATES_PROPERTY, DEFAULT_RATES_DIRECTORY, RATES_MANIFEST,
 				ComputeRequirement.GPU, ComputeRequirement.CPU);
 		JsonObject manifest = NeuronConnectomeChecks.json(directory, RATES_MANIFEST).getAsJsonObject();

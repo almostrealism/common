@@ -92,6 +92,7 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 		JsonObject driven = reference.getAsJsonObject("driven");
 		JsonObject expectedFinal = reference.getAsJsonObject("final");
 		int steps = reference.getAsJsonObject("constants").get("steps").getAsInt();
+		assertEquals("the fixture's step count is not the experiment's", STEPS, steps);
 
 		try (CellTypeConnectome connectome = CellTypeConnectome.load(directory);
 			 RatePopulation population = population(connectome)) {

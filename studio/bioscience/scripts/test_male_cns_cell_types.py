@@ -137,6 +137,16 @@ class CutTest(unittest.TestCase):
         self.assertFalse(exact)
         self.assertEqual([0, 1, 3], kept)
 
+    def test_fallback_excludes_silent_types(self):
+        # Types 0 (required), 2 and 3 fire; type 1 is silent. With the scores
+        # tied, a stable sort over every type would fill the last slot with the
+        # lower-indexed silent type 1; the cut must keep an active type instead.
+        peak = np.array([1.0, 0.0, 1.0, 1.0])
+        scores = np.zeros(4)
+        kept, exact = male_cns_cell_types.select_types([peak], scores, [0], 2)
+        self.assertFalse(exact)
+        self.assertEqual([0, 2], kept)
+
     def test_influence_follows_upstream_paths(self):
         # 0 -> 1 -> 2 (target); 3 -> 0 is three hops away; 4 is silent.
         coupling = np.zeros((5, 5))

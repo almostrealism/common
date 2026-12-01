@@ -345,6 +345,19 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A counts table that gives a type a non-positive size or a negative outgoing synapse count is
+	 * rejected, rather than loaded into tensors where a zero or negative size makes
+	 * {@link CellTypeConnectome#inverseTypeSizes()} infinite or negative.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsNonPositiveCounts() throws IOException {
+		String header = "type\tsize\tout_synapses\n";
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t0\t17\nMN9\t2\t1\nKenyon\t5\t6\n", TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t-4\t17\nMN9\t2\t1\nKenyon\t5\t6\n", TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t-1\nMN9\t2\t1\nKenyon\t5\t6\n", TEXT_WEIGHTS));
+	}
+
+	/**
 	 * A text entry list whose first line is not {@link CellTypeConnectome#WEIGHTS_TEXT_HEADER}, and
 	 * a counts table whose first line is not {@link CellTypeConnectome#COUNTS_HEADER}, are rejected
 	 * rather than skipped as a header. A wrong header that still leaves a complete set of rows below

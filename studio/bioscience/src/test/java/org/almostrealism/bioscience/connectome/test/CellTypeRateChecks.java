@@ -58,6 +58,13 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	protected static final double DRIVE = 50.0;
 
 	/**
+	 * The number of steps (1 s of simulated time at {@link #DT}) each driven run of the sugar/control
+	 * experiment lasts. The committed fixture must record this step count, so that a fixture
+	 * regenerated for a different run length cannot pass CI while testing a different experiment.
+	 */
+	protected static final int STEPS = 1000;
+
+	/**
 	 * The largest absolute difference allowed between a rate the platform reaches and the FP64
 	 * rate the reference script reached for the same run. Rates lie in {@code [0, R_MAX]}.
 	 *

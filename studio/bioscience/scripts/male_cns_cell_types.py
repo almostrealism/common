@@ -443,8 +443,8 @@ def select_types(peaks, scores, required, limit):
     active. A type whose rate stays exactly zero adds nothing to any other
     type's input, so when at most ``limit`` types (counting the required ones)
     are active, all of them are kept and the cut is exact. Otherwise the
-    required types are kept and the remaining places go to the types of largest
-    score.
+    required types are kept and the remaining places go to the active types of
+    largest score, never to a silent type that adds nothing to the circuit.
 
     Args:
         peaks: a list of per-type peak-rate arrays, one per run.
@@ -465,7 +465,8 @@ def select_types(peaks, scores, required, limit):
         return sorted(active), True
     if len(required) > limit:
         raise SystemExit("the required types exceed the limit")
-    ranked = [int(i) for i in np.argsort(-np.asarray(scores), kind="stable") if int(i) not in required]
+    ranked = [int(i) for i in np.argsort(-np.asarray(scores), kind="stable")
+              if int(i) in active and int(i) not in required]
     return sorted(required | set(ranked[:limit - len(required)])), False
 
 
