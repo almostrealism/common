@@ -28,6 +28,101 @@ entries are condensed or pruned to keep it under roughly 50,000 characters.
 
 ## Planning History
 
+### 2026-11-30 — Document the native CLAP2 audio–text model and zero-shot tagging pipeline
+
+**Category:** Documentation
+**Branch:** `project/plan-20261130-183153`
+**Plan:** [`PLAN-20261130-clap-audio-text-tagging-docs.md`](PLAN-20261130-clap-audio-text-tagging-docs.md)
+
+#### What changed since last cycle
+
+The week since the 11-23 refraction-blow-up cycle was heavy on the platform, not just
+infrastructure. The refraction cycle itself landed its diagnosis (commit `7bdcce822`: the
+exit-ray blow-up is an unoptimized-compile path) but deliberately kept
+`refractiveSphereShowsFloor` `@TestProperties(knownIssue = true)` — that correctness arc is
+still open. Alongside it, a run of platform plans completed and merged: the connectome
+throughput benchmark, sparse-matrix transpose / SpMV, the PDSL mixdown true-stereo and
+all-channel render-timeout fixes, the MaleCNS/Shiu gate — and, most significantly, a **two-cycle
+native CLAP2 port**: the audio-tagging feasibility spike
+(`PLAN-20261123-audio-tagging-model-spike`) and then the full port
+(`PLAN-20261125-native-audio-text-tagging`), both `completed`. The QA/CI track stayed busy
+(master-fix known-failure gate, coverage/consolidate/defect rounds, flowtree host-node work),
+and the eighth QA retrospective (`RETRO-20261128`) flagged a red master and an untriaged
+follow-up backlog — both QA-round concerns, not PM-cycle platform work.
+
+#### Category assessment (priority order)
+
+- **Documentation — a reachable flagship gap, and it decided the cycle.** The corpus remains
+  genuinely excellent and current (60+ internals pages). But the PM must verify, not assume, and
+  a check of the subsystems that merged this window surfaced a real, first-order gap: the
+  platform's **first native multimodal model**. `engine/ml`'s `org.almostrealism.ml.clap`
+  (`Clap2`, `Clap2AudioEncoder`, `Clap2TextEncoder`, `Clap2Config`, `Clap2Tokenizer`,
+  `TagVocabulary`, plus the `TiktokenBPETokenizer`/`ByteLevelBPETokenizer` lineage) is a
+  numerically-exact, native (no-ONNX) CLAP2 contrastive audio–text model reproducing LAION
+  CLAP2-S to a cosine of 0.999998, with a zero-shot, retraining-free tagging API
+  (`Clap2.score`). It is named in **no internals page**, is **absent from `llms.txt`**, and has
+  only README section 7 + a temporary feasibility spike doc + Javadoc. It is drift-guardable on
+  **any** backend via `Clap2SyntheticTest` and `Clap2TaggingTest` (random weights, no download,
+  no Metal). Chosen.
+- **Code quality — owned by continuous QA and the still-open refraction arc.** The QA rounds are
+  in flight, and the first reachable code-quality item is the 11-23 refraction follow-up (the
+  `knownIssue` is still set), already diagnosed and handed off. The standing proposed plans
+  (`jni-native-precision-symbols`, `manual-isolation-prevention`, `ordering-bypass-guards`) are
+  unchanged. Proposing more would duplicate. Moved on.
+- **Performance — no PM-level blocker this cycle.** The connectome throughput benchmark and the
+  SpMV work just merged; the aggregate-copy arc is landed or standing. Moved on.
+- **Proof of value — the category this ultimately serves, and this documents its newest asset.**
+  The native CLAP2 tagger *is* a proof-of-value capability (native multimodal zero-shot scoring).
+  Documenting it as a tested, drift-guarded worked example is the disciplined step before building
+  the generative-audio and self-understanding work that will consume it.
+
+#### Why this task
+
+It is the disciplined pick under the priority order: documentation is category 1, and the first
+reachable flagship gap is an actively-developed subsystem whose behaviour lives only in code, a
+README section and a spike doc. The page is a clean, **tested** worked example — waveform + tag
+strings → native tokenizer → fixed-window audio embedding → per-tag cosine — drift-guarded over
+synthetic weights, so it runs on any backend with no download (no workstream settings file). It
+is a crisp non-training exemplar of THE FUNDAMENTAL RULE (every numeric step of the scoring path
+runs as compiled native code — the compiled tower models, device-side window/caption averaging, and
+the returned `similarity` producer — with no element-wise Java math), and exactly what a model
+studying the platform should be able to
+read in one page. It continues the documentation arc (tokenizer → vector index → latent-audio
+composition → native multimodal CLAP2) and plants the anchor page the generative-audio and
+multimodal-grounding proof-of-value work grows from.
+
+#### Balance across categories
+
+The last two cycles were code quality (refraction). Returning to documentation now is not drift
+toward an easier category: it targets a specific, verified gap in the platform's newest and most
+ambitious subsystem, touches no production code, and runs on any node. The honest caveat is that
+the refraction code-quality arc remains open (its `knownIssue` flag is still set); it is named in
+"what comes next" so it is not lost. Low-to-medium task: one internals page whose snippets are
+pinned by the existing synthetic `Clap2TaggingTest`/`Clap2SyntheticTest` (a review found they
+already cover the tagging properties the page teaches), and index/cross-link updates.
+
+#### What comes next
+
+1. This plan: `docs/internals/clap-audio-text-tagging.md` pinned by the existing synthetic
+   `Clap2TaggingTest`/`Clap2SyntheticTest` methods, the `llms.txt` entry, the
+   tiktoken/`Clap2Tokenizer` addition to the `text-tokenization.md` `llms.txt` index line
+   (its body already documents the lineage), and the README cross-link.
+2. **Code quality, still open:** the 11-23 refraction exit-ray blow-up — un-flag
+   `refractiveSphereShowsFloor` once the unoptimized-compile fix lands; and the sibling
+   non-identity-transform reflection blow-up / `renderTwoSpheres` timeout.
+3. **Proof of value, multimodal/generative audio:** build on this anchor toward a tested
+   on-platform demonstration that *uses* CLAP2 scoring (e.g. tagging generated audio, or
+   retrieval against the vector index), once a consumer-side path is reachable.
+4. **Proof of value, self-hosted LM:** letting a trained model read the platform's own source —
+   the deepest self-understanding aim; the vector index and now the multimodal embedding space
+   are natural substrates for it.
+5. **Documentation, when reachable:** the evolutionary generative arrangement pipeline, once a
+   synthetic (non-curated-library) path through it exists to drift-guard a worked example.
+6. **Code quality (standing, proposed):** `jni-native-precision-symbols`,
+   `manual-isolation-prevention`, `ordering-bypass-guards`.
+7. Still open from prior cycles: the reduced `matmul`/convolution-gradient forms;
+   `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` split.
+
 ### 2026-11-23 — Fix the exit-ray selection's expression-size blow-up so a refractive sphere renders the floor
 
 **Category:** Code Quality (correctness), with a general compilation-scaling payoff
@@ -441,33 +536,6 @@ no download), with the `llms.txt`/README cross-links. Ran on any node.
 
 ### 2026-11-03 — Copy read-only aggregate slices once per argument map instead of before every dispatch (condensed)
 
-The last cycle was performance (copy-once aggregate). Returning to documentation now is not drift
-toward an easier category: a whole subsystem arrived with only README + Javadoc, the index does
-not mention it, and the proof-of-value steps that would build on retrieval are either gated or
-heavier. It is a medium task touching no production code and running on any node, so no workstream
-settings file accompanies it.
-
-#### What comes next
-
-1. This plan: `docs/internals/vector-index.md`, the `VectorIndexExamplesTest` drift-guard, and the
-   `llms.txt` / `engine/ml/README.md` cross-links.
-2. **Performance, complementary:** `38f78778` — cut the *count* of per-dispatch device copies for
-   slices that must still be copied every dispatch, so the rolling KV cache beats the sliding
-   window on dispatches/byte outright.
-3. **Proof of value, self-hosted LM:** attention sinks (pin the first `k` tokens) if the rolling
-   cache's long-generation quality degrades.
-4. **Proof of value, connectome:** the MaleCNS whole-brain ingest and the Shiu et al. reproduction,
-   once the owner provides the ~2 GB tables and a Brian2 reference.
-5. **Proof of value:** conditional diffusion training.
-6. **Performance:** the reduced form for the weighted-sum `matmul` lowering (outputs > 1000) and a
-   reduced form for the convolution input gradient.
-7. Still open: `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` package
-   split; the unbuilt PDSL research/education features; letting a trained model read the platform's
-   own *source*, the deepest self-understanding aim — a natural consumer of the vector index this
-   cycle documents.
-
-### 2026-11-03 — Copy read-only aggregate slices once per argument map instead of before every dispatch (condensed)
-
 **Category:** Performance · **Branch:** `project/plan-20261103-041617` ·
 **Plan:** [`PLAN-20261103-read-only-aggregate-copy-once.md`](PLAN-20261103-read-only-aggregate-copy-once.md)
 
@@ -621,66 +689,35 @@ per-operand gradient column) with `PdslLanguageReferenceExamplesTest` parsing ev
 completed the package Javadoc (merged 2026-10-24). Its teaching companion, Tutorial 10, followed on
 2026-10-26.
 
-### 2026-10-21 → 10-22 — Make the attention family's backward pass honest (condensed)
+### 2026-10-17 → 10-22 — Autodiff docs, the reference-gradient fix, readable generation, and honest attention gradients (condensed)
 
-Two Code-Quality (correctness) cycles that closed the attention-gradient arc. **10-21** (PR #697):
-`sequenceCrossAttention` (the `DiffusionTransformer` conditioning mechanism) and
-`TransformerResamplingFeatures.resamplingLayerBlock` buffered their K/V operands through fixed tensors
-read back as constants, so their key/value projection weights received zero gradient — a conditional
-model could not learn what in its context is relevant. The plan fed K and V as graph operands and made
-the auxiliary-input path trainable (`BranchBlock implements Learning`; `Model.setParameterUpdate`
-propagates to `Learning` auxiliary inputs), proved by `SequenceCrossAttentionGradientTest`. **10-22**
-(PR #716): the three `differential_attention*` layers applied the learned per-head λ with
-`scale(lambda, 1)`, freezing the `differentialLambda` vectors at initialization — the one parameter
-that makes differential attention *differential* never trained; made trainable on the PR #697 template
-and pinned per-vector by finite difference (`DifferentialAttentionAssetTest`). With both, every
-learnable operand of every attention variant the platform ships now receives its gradient — closing the
-arc, apart from the SAME resampling site deferred to the cycle that first fine-tunes that autoencoder.
-
-### 2026-10-17 → 10-19 — Autodiff docs, the reference-gradient fix, and readable generation (condensed)
-
-Three cycles that made the reference gradient trustworthy and cashed the first readable
-self-description. **10-17 (Documentation,** PR #670**)** wrote `docs/internals/automatic-differentiation.md`
-after the derivative API consolidated onto `CollectionProducer.delta(target, axis, weight)`, naming the
-silent full-Jacobian fallback as a known limit — the explicit prerequisite for the next cycle.
-**10-18 (Code Quality,** PR #675**)** fixed that fallback: `GradientFeatures.jacobianGradient`, the
-reference every reduced-delta test checks against, produced a nondeterministically wrong weight gradient
-for the 256×64 output projection (hoisted kernel-index variables now take a 64-bit type via
-`Expression.getDeclarationType`); `DenseVectorJacobianProductTest.outputProjection` and a new
-`ConvolutionJacobianGradientTest` guard it. **10-19 (Proof of Value,** PR #685**)** then landed the first
-readable artifact of the self-understanding goal: `trainOnDocumentation` had beaten its unigram baseline
-but greedy-decoded 96 spaces, and the investigation established the collapse was the *model*, not the
-decoder, so the only acceptable fix was a better-generalizing model decoded exactly as the generator
-already does — not a weakened assertion. Its "what comes next" set the sampling-quality and KV-cache-decode
-steps the 10-25 → 10-29 cycles cashed.
+Five cycles that made the reference gradient trustworthy, cashed the first readable self-description,
+and closed the attention-gradient arc. **10-17 (Documentation,** PR #670**)** wrote
+`docs/internals/automatic-differentiation.md` and named the silent full-Jacobian fallback as a known
+limit. **10-18 (Code Quality,** PR #675**)** fixed that fallback (`GradientFeatures.jacobianGradient`
+produced a nondeterministically wrong weight gradient for the 256×64 output projection; hoisted
+kernel-index variables now take a 64-bit type). **10-19 (Proof of Value,** PR #685**)** landed the first
+readable self-description, establishing by investigation that an earlier space-collapse was the *model*,
+not the decoder — so the only acceptable fix was a better-generalizing model, not a weakened assertion.
+**10-21/10-22** (PRs #697, #716) made every learnable operand of every attention variant receive its
+gradient: `sequenceCrossAttention` and `TransformerResamplingFeatures.resamplingLayerBlock` had buffered
+K/V through fixed tensors (zero gradient to their projection weights), and the three
+`differential_attention*` layers froze the per-head λ at initialization — both made trainable and pinned
+by finite difference, apart from the SAME resampling site deferred to the cycle that first fine-tunes
+that autoencoder.
 
 ### Earlier (Sep–Oct 2026, condensed) — the self-hosted LM track from feasibility to readable generation
 
 The current self-hosted LM arc was set up by a run of cycles now fully cashed (plans since removed;
-see git history):
-
-- **2026-09-26 (log restart), native-runtime-lifecycle docs** (`project/plan-20260926-172935`, PR #562)
-  closed the back half of the execution story — what happens to a compiled kernel and its memory after
-  compilation — completing the internals corpus from Producer to released memory. It restarted this log
-  (the prior one was deleted 2026-04-06) and named performance then a self-hosted LM run as the next
-  priorities. (Context: March 2026 landed the compilation-pipeline and ML-inference internals docs and
-  deferred the `io.almostrealism.collect` split; April–September 2026 was heavy agent-infrastructure
-  investment — FlowTree, ar-manager, enforcement/test-integrity — plus the SA3 / Qwen tracks.)
-- **2026-09-29, LoRA fine-tune compile re-baseline** (`project/plan-20260929-043714`) overturned
-  `FINE_TUNE_FAIL.md`'s February "infeasible" verdict, which two compile-time fronts had made stale, and
-  measured the transformer backward pass against reality so the next cycle could scope a training run.
-- **2026-09-30, train a tiny byte-level causal transformer from scratch** (`project/plan-20260930-180401`,
-  PR #596) turned "training is feasible" into the first self-understanding artifact. The blocker was
-  missing capability, not performance: it added causal sequence attention, a trainable embedding, a byte
-  tokenizer, a text dataset and the `1/rows` NLL normalization — all general and reused since — and
-  surfaced the K/V-gradient-through-fixed-buffers defect the 10-21/10-22 cycles later finished.
-- **2026-10-05, beat the unigram baseline and generate** (`project/plan-20261005-185050`) built the
-  generation path (`SlidingWindowAutoregressiveModel`, verified against a full forward pass) and
-  established that per-step backward cost — not the model — held the run at the unigram rate, which
-  became the 2026-10-09 performance plan.
-- **2026-10-09, matmul weight-gradient VJP** (`project/plan-20261009-171224`, PR #628) replaced the
-  full-Jacobian weight gradient (~17 billion terms for the 256×64 output projection) with a
-  structure-aware vector-Jacobian product behind a capability check with a byte-identical fallback: a
-  training step went 3.6 s → 0.35 s and `trainOnDocumentation` beat its unigram baseline for the first
-  time (4.194 vs 4.912 bits/byte). It also surfaced the full-Jacobian output-projection defect the
-  2026-10-18 cycle fixed.
+see git history). The **2026-09-26** native-runtime-lifecycle docs (PR #562) completed the internals
+corpus from Producer to released memory and restarted this log (the prior one was deleted 2026-04-06).
+**2026-09-29** overturned the February "fine-tune infeasible" verdict by re-measuring the transformer
+backward pass. **2026-09-30** (PR #596) trained the first tiny byte-level causal transformer from
+scratch — adding causal sequence attention, a trainable embedding, a byte tokenizer and `1/rows` NLL
+normalization, all reused since. **2026-10-05** built the generation path
+(`SlidingWindowAutoregressiveModel`) and found per-step backward cost, not the model, held the run at
+the unigram rate. **2026-10-09** (PR #628) replaced the ~17-billion-term full-Jacobian weight gradient
+with a structure-aware vector-Jacobian product (training step 3.6 s → 0.35 s), beating the unigram
+baseline for the first time and surfacing the output-projection defect the 10-18 cycle fixed.
+(Context: March 2026 landed the compilation-pipeline and ML-inference internals docs; April–September
+2026 was heavy agent-infrastructure investment — FlowTree, ar-manager, enforcement/test-integrity.)
