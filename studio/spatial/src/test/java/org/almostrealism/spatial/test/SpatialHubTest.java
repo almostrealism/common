@@ -353,6 +353,33 @@ public class SpatialHubTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The {@code getCurrent()} proxy delivers callbacks on a daemon thread other
+	 * than the caller's, so the hub's executor never keeps the JVM alive.
+	 */
+	@Test(timeout = 30000)
+	public void soundDataHubCurrentUsesDaemonThread() throws InterruptedException {
+		SoundDataHub hub = SoundDataHub.getCurrent();
+
+		CountDownLatch latch = new CountDownLatch(1);
+		AtomicReference<Thread> callbackThread = new AtomicReference<>();
+		SoundDataListener listener = SoundDataListener.onSelected(d -> {
+			callbackThread.set(Thread.currentThread());
+			latch.countDown();
+		});
+
+		hub.addListener(listener);
+		try {
+			hub.selected(new SoundData("/daemon.wav"));
+			Assert.assertTrue("async callback should run", latch.await(10, TimeUnit.SECONDS));
+			Assert.assertNotSame(Thread.currentThread(), callbackThread.get());
+			Assert.assertTrue("hub executor thread must be a daemon",
+					callbackThread.get().isDaemon());
+		} finally {
+			hub.removeListener(listener);
+		}
+	}
+
+	/**
 	 * {@link SoundDataListener.PlayMode} exposes exactly the two documented modes.
 	 */
 	@Test(timeout = 30000)
