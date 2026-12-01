@@ -216,7 +216,9 @@ Concrete, actionable deliverables:
 3. `llms.txt` lists the new page in its internals index; the `text-tokenization.md`
    `llms.txt` index line includes the `TiktokenBPETokenizer` / `Clap2Tokenizer`
    lineage (the page body already documents it); `engine/ml/README.md` section 7
-   links the new page.
+   links the new page and no longer says `Clap2.embed` embeds "once per vocabulary";
+   `latent-audio-composition.md` carries a "see also" link to the new page, or the
+   change says why none fits.
 4. The build validator is green and any added test method follows every test convention.
 5. The page reports the real-weight parity figures as measured results attributed to
    the gated `Clap2NativeTaggingTest`, without asserting them in the CI drift-guard.
