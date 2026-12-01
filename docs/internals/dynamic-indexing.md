@@ -195,8 +195,9 @@ with respect to the stored entries, `delta(A, ReduceAxis.OUT, g)`, is a
 index metadata derived once on the host). Neither delta forms a Jacobian, so both apply to
 matrices whose logical size exceeds `int` (see `CompressedRowDeltaTests`). The `ReduceAxis.IN`
 (forward-mode) deltas are the product of `A` with the input's tangent and the product with the
-input of a matrix whose entries are the tangent; the full Jacobian (`ReduceAxis.NONE`) is not
-formed for a sparse product.
+input of a matrix whose entries are the tangent; the full Jacobian (`ReduceAxis.NONE`) has no
+reduced form and is left to the general implementation, which cannot represent it once the
+logical size of the matrix exceeds `int`.
 
 ```java
 CollectionProducer input = cp(x);
