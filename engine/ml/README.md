@@ -207,22 +207,21 @@ tree, the tiktoken rank file and the `ARTK` export format.
 ### 6. Rotary Position Embeddings (RoPE)
 
 ```java
-import org.almostrealism.layers.RotationFeatures;
+import org.almostrealism.ml.RotationFeatures;
 
-// Compute RoPE frequency matrix
-PackedCollection<?> freqCis = computeRotaryFreqs(
-    dim,          // Model dimension
-    seqLen,       // Sequence length
-    theta         // Base frequency (10000 for LLaMA, 1000000 for Qwen3)
+// Autoregressive (one position per step): a [seqLen, headDim/2, 2] table of [cos, sin]
+CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(
+    theta,        // Base frequency (10000 for LLaMA, 1000000 for Qwen3)
+    headDim,      // Per-head dimension
+    seqLen        // Maximum sequence length
 );
+CellularLayer rotateQ = ropeRotation(shape(heads, headDim / 2, 2), freqCis, position);
 
-// Apply RoPE to query/key tensors
-Producer<PackedCollection<?>> rotatedQ = ropeRotation(
-    query,
-    freqCis,
-    seqLen,
-    headDim
-);
+// Full sequence: rotate [batch, heads, seqLen, headDim] by inverse frequencies,
+// or by an explicit [seqLen, pairs] angle table (see rotaryAngles) for positions
+// that are not the row index
+CollectionProducer invFreq = computeInvFreq(headDim, theta);
+CollectionProducer rotated = applyRotaryPositionEmbedding(queries, rotaryAngles(seqLen, invFreq));
 ```
 
 ### 7. CLAP2 Audio-Text Model
