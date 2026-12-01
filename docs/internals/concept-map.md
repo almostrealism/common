@@ -652,16 +652,23 @@ Notes on the declarations:
   vocabulary without implementing it.** An `Atom` holds a `List<Shell>`, a `Shell` holds a
   `SubShell[]` (exposed as an `Iterable<SubShell>` by `subShells()`), and a `SubShell` yields `Electron`s — a
   nested containment that `Parent<T>` (`getChildren() : Collection<T>`) and `Group<T>`
-  (`children() : Stream<T>`) already name. The blocker is **contract, not module**: the alignment is
-  not behaviour-preserving as the types stand. `Atom` exposes no enumeration of its shells at all
-  (only `getValenceShell()`), so making it a `Parent<Shell>`/`Group<Shell>` would *add* a capability
-  rather than rename one — "can be converted to", not "is a". `Shell.subShells()` is a real
-  enumeration, but it returns `Iterable<SubShell>` whereas `Group.children()` returns `Stream`, and
-  it is consumed by existing tests through its `Iterable` form (`for (SubShell s : shell.subShells())`),
-  so renaming it onto `Group` would change an established signature those tests depend on. These are
-  host-object, CPU-side value types rather than device-resident computation nodes, so the alignment
-  is a design decision about whether the chemistry containers should expose the general containment
-  vocabulary — recorded here and filed, not forced.
+  (`children() : Stream<T>`) already name. Neither link is blocked by the module graph; each is an
+  API decision, and the two cases differ:
+  - `Atom` exposes no enumeration of its shells at all (only `getValenceShell()`), so making it a
+    `Parent<Shell>`/`Group<Shell>` would *add* a capability rather than rename one — "can be
+    converted to", not "is a". Whether an atom should publish its shell list is the decision.
+  - `Shell.subShells()` is a real enumeration, and `Shell` could become a `Group<SubShell>` without
+    breaking anyone: `Group` has a single abstract method, `children() : Stream<T>` (`all()` is
+    defaulted), so `Shell` can add `children()` over its `SubShell[]` and keep `subShells() :
+    Iterable<SubShell>` unchanged for its existing enhanced-for callers, including the tests under
+    `engine/utils` that iterate `for (SubShell s : shell.subShells())`. What that leaves open is
+    API shape, not feasibility: keeping both accessors gives `Shell` two enumerations of the same
+    array, while retiring `subShells()` in favour of `children()` changes a signature those tests
+    use (`Stream` is not `Iterable`, so the enhanced-for loops would need rewriting).
+
+  These are host-object, CPU-side value types rather than device-resident computation nodes, so the
+  alignment is a design decision about whether the chemistry containers should expose the general
+  containment vocabulary — recorded here and filed, not forced.
 
 ---
 
