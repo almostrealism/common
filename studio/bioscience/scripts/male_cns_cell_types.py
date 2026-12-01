@@ -638,7 +638,8 @@ def require_rate_tensors(manifest, reference, names):
     ``RATES_OUTPUT`` left by another run would otherwise be cut from without notice.
     Every run's tensors must cover the matrix's types, its final MN9 rate must be the
     manifest's ``mn9_final`` and its count of types with a positive peak must be the
-    manifest's ``active_types``.
+    manifest's ``active_types``. Every rate must be finite: a NaN or an infinity would
+    otherwise pass both comparisons and reach the influence ranking and the deviation.
 
     Args:
         manifest: the manifest the rates mode wrote.
@@ -646,14 +647,22 @@ def require_rate_tensors(manifest, reference, names):
         names: the matrix's type names, in index order.
 
     Raises:
-        SystemExit: if a tensor is missing, has the wrong length, or disagrees with the manifest.
+        SystemExit: if a tensor is missing, has the wrong length, holds a non-finite
+            rate, or disagrees with the manifest.
     """
+    import numpy as np
+
     target = names.index(MN9)
     for run in RATE_RUNS:
         final = reference.get(run + "_final")
         peak = reference.get(run + "_peak")
         if final is None or peak is None or len(final) != len(names) or len(peak) != len(names):
             raise SystemExit("the rate tensors lack %d-type final and peak rates for the %s run" % (len(names), run))
+        for kind, rates in (("final", final), ("peak", peak)):
+            bad = np.flatnonzero(~np.isfinite(rates))
+            if bad.size > 0:
+                raise SystemExit("the %s run's %s rate of %s is %r, which is not finite"
+                                 % (run, kind, names[bad[0]], float(rates[bad[0]])))
         recorded = manifest.get("mn9_final", {}).get(run)
         if recorded != float(final[target]):
             raise SystemExit("the %s run's final MN9 rate is %r in the tensors but %r in the manifest"

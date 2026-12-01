@@ -505,6 +505,27 @@ class RateTensorsTest(unittest.TestCase):
                     with self.subTest(run=run, kind=kind), self.assertRaises(SystemExit):
                         male_cns_cell_types.require_rate_tensors(manifest, tensors, self.NAMES)
 
+    def test_non_finite_rate_rejected(self):
+        for run in male_cns_cell_types.RATE_RUNS:
+            for kind in ("_final", "_peak"):
+                for position in (0, 2):
+                    for value in (float("nan"), float("inf"), float("-inf")):
+                        reference = self.reference()
+                        manifest = self.manifest(reference)
+                        reference[run + kind] = reference[run + kind].copy()
+                        reference[run + kind][position] = value
+                        with self.subTest(run=run, kind=kind, position=position, value=value), \
+                                self.assertRaises(SystemExit) as raised:
+                            male_cns_cell_types.require_rate_tensors(manifest, reference, self.NAMES)
+                        self.assertIn("not finite", str(raised.exception))
+                        self.assertIn(self.NAMES[position], str(raised.exception))
+
+    def test_largest_finite_rate_accepted(self):
+        reference = self.reference()
+        for run in male_cns_cell_types.RATE_RUNS:
+            reference[run + "_final"] = np.array([np.finfo(np.float64).max, reference[run + "_final"][1], 0.5])
+        male_cns_cell_types.require_rate_tensors(self.manifest(reference), reference, self.NAMES)
+
     def test_manifest_without_rates_rejected(self):
         with self.assertRaises(SystemExit):
             male_cns_cell_types.require_rate_tensors({}, self.reference(), self.NAMES)
