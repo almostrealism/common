@@ -434,6 +434,15 @@ document. `createWorkstreamIfMissing` closes that gap: a project's auto-resolve
 job submits with the flag, and the controller creates whatever workstream the
 branch needs on first use.
 
+A workstream is a collection of work that fits together and lives for many days
+while a project completes — not a commit, and not a PR per change. The flag
+exists for a branch that nobody registered in advance but that is still such a
+collection of work, not as a way to spin one up for a one-off: a
+single-sentence or single-file change, a documentation tweak, or recording the
+owner's decisions about work that already has a workstream. Owner input on
+active work is a task on that work's existing workstream, not a reason to
+create a new one.
+
 Two properties make this safe to leave on:
 
 - **Repository identity, not URL equality.** A repository is written several

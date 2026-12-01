@@ -26,6 +26,15 @@ def project_create_branch(
 ) -> dict:
     """Create a planning branch and dispatch the project-manager agent job.
 
+    This registers a new workstream, so the same rule applies as to
+    ``workstream_register``: a workstream is a collection of work that fits
+    together and lives for many days while a project completes — not a commit,
+    and not a PR per change. Use this to start a genuinely new project. Do not
+    use it for a one-off — a single-sentence or single-file change, a doc tweak,
+    or to record owner decisions about work that already has a workstream; owner
+    input on active work is a task on that work's existing workstream, not a
+    reason to create a new branch and workstream.
+
     This triggers the project-manager job of the "Master Agent Dispatch"
     GitHub Actions workflow, which will:
     1. Create a timestamped branch (e.g., project/plan-20260301-143022-title)
