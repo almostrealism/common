@@ -125,7 +125,13 @@ public interface OutputLine extends BufferedAudio, Destroyable {
 	 * queue, so nothing written before the call is heard afterwards.
 	 * <p>
 	 * The default implementation does nothing, which is correct for lines that
-	 * do not queue audio (file writers, test mocks).
+	 * do not queue audio (file writers, test mocks). It is not correct for a
+	 * line that wraps another line ({@link DelegatedAudioLine},
+	 * {@link OutputLineGroup}, {@link SilenceDetectionOutputLine},
+	 * {@link ChannelPairView}, {@link MultiChannelOutputLine}): every such
+	 * wrapper must forward {@link #start()}, {@link #stop()} and this method
+	 * to the line it wraps, or a scheduler writing through it cannot silence
+	 * the device.
 	 */
 	default void flush() {
 		// Default implementation does nothing

@@ -467,22 +467,32 @@ public class BufferedOutputScheduler implements CellFeatures {
 	 * After it returns no frame written before the call is heard, and the
 	 * next {@link #unsuspend()} starts from an empty queue.
 	 * <p>
+	 * The whole transition runs under the suspension lock, so a concurrent
+	 * {@link #unsuspend()} either completes before it begins or waits until
+	 * the queue has been flushed and the discard recorded; it can never
+	 * restart the line between the stop and the flush. Taking the cycle lock
+	 * while holding the suspension lock cannot deadlock, because the
+	 * processing loop never takes the suspension lock while it holds the
+	 * cycle lock.
+	 * <p>
 	 * This method is thread-safe and can be called from any thread.
 	 */
 	public void suspendAndDiscard() {
-		suspend();
+		synchronized (suspendLock) {
+			suspend();
 
-		// Release a write that is blocked waiting for queue space, so the
-		// in-flight cycle can finish and give up the cycle lock
-		output.flush();
-
-		synchronized (cycleLock) {
+			// Release a write that is blocked waiting for queue space, so the
+			// in-flight cycle can finish and give up the cycle lock
 			output.flush();
-			discarded = true;
-		}
 
-		if (enableVerbose)
-			log("Scheduler discarded queued output at cycle " + count);
+			synchronized (cycleLock) {
+				output.flush();
+				discarded = true;
+			}
+
+			if (enableVerbose)
+				log("Scheduler discarded queued output at cycle " + count);
+		}
 	}
 
 	/**

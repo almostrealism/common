@@ -884,16 +884,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Asynchronously computes details for the given file path and delivers
-	 * the result to the consumer.
+	 * Asynchronously computes details for the given file path. The returned copy
+	 * completes exceptionally if the computation fails.
 	 *
 	 * @param filePath the filesystem path to the audio file
-	 * @param consumer callback for the completed details
 	 * @param priority true for high priority, false for background
+	 * @return a future for the completed details
 	 */
-	public void getDetailsForFile(String filePath, Consumer<WaveDetails> consumer, boolean priority) {
-		getDetails(new FileWaveDataProvider(filePath), false,
-				priority ? HIGH_PRIORITY : DEFAULT_PRIORITY).thenAccept(consumer);
+	public CompletableFuture<WaveDetails> getDetailsForFile(String filePath, boolean priority) {
+		return getDetails(new FileWaveDataProvider(filePath), false,
+				priority ? HIGH_PRIORITY : DEFAULT_PRIORITY).copy();
 	}
 
 	// ── Internal core ─────────────────────────────────────────────────
