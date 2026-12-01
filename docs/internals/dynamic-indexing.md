@@ -167,8 +167,12 @@ nothing from the caller beyond the ordinary transpose:
 CollectionProducer gradient = matmul(cp(matrix).transpose(), cp(g));
 ```
 
-`CollectionProducer.transpose()` asks the ordering of a 2D collection for the ordering of its
-transpose (`TraversalOrdering.transpose(rows, cols)`, empty by default). A
+`CollectionProducer.transpose()` delegates to `SlicingFeatures.transpose(Producer)`, which asks
+the ordering of a 2D collection for the ordering of its transpose
+(`TraversalOrdering.transpose(rows, cols)`, empty by default). Every other way of writing the
+transpose of a 2D collection resolves to the same structural transpose: an enumeration that
+amounts to a transpose (`PackedCollectionEnumerate.isTranspose()`, so `transpose(1)` and
+`enumerate(1, 1)`) and `permute(1, 0)`, so none of them falls back to the dense path. A
 `CompressedRowTraversalOrdering` answers with `transpose()`: a compressed-sparse-row ordering of
 `Aᵀ` (the compressed-sparse-column structure of `A`) over the **same physical positions**. Its
 rows are the columns of `A`, and since a column's entries are not contiguous in memory, it also

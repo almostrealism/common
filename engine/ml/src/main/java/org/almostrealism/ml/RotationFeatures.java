@@ -64,12 +64,15 @@ import java.util.function.Function;
  *   <li>{@link #ropeRotation} - Single-position rotation for autoregressive generation</li>
  *   <li>{@link #applyRotaryPositionEmbedding} - Full-sequence rotation for batch processing</li>
  *   <li>{@link #computeRotaryFreqs} - Precomputes frequency tensors from inverse frequencies</li>
+ *   <li>{@link #rotaryAngles} - The {@code [seqLen, pairs]} angle table; a caller may supply its
+ *       own table (axial positions, an unrotated row) to the angle-table overloads of
+ *       {@link #applyRotaryPositionEmbedding}</li>
  * </ul>
  *
  * <h2>Usage Example (Autoregressive)</h2>
  * <pre>{@code
  * // Precompute frequency tensor
- * CollectionProducer freqCis = computeRopeFreqs(seqLen, headSize, theta);
+ * CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(theta, headSize, seqLen);
  *
  * // In attention layer
  * keys.add(ropeRotation(shape(kvHeads, headSize/2, 2), freqCis, position));

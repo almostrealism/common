@@ -71,8 +71,17 @@ import java.util.concurrent.Executors;
  * @see SoundDataListener
  */
 public class SoundDataHub implements ConsoleFeatures {
-	/** Shared single-threaded executor for asynchronous listener notifications. */
-	private static ExecutorService executor = Executors.newSingleThreadExecutor();
+	/**
+	 * Shared single-threaded executor for asynchronous listener notifications.
+	 * Its worker is a daemon thread, so a process that has used
+	 * {@link #getCurrent()} is not kept alive by the hub after its other
+	 * threads finish; the hub exposes no shutdown method.
+	 */
+	private static final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+		Thread thread = new Thread(r, "SoundDataHub");
+		thread.setDaemon(true);
+		return thread;
+	});
 
 	/** The singleton hub instance, created lazily by {@link #getCurrent()}. */
 	private static SoundDataHub current;

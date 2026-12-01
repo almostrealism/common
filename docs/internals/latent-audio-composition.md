@@ -310,6 +310,10 @@ pattern above.
 - `AudioModulator.project` does not optimize the latent graph through a
   `CompiledModelAutoEncoder` decoder (section 6).
 
+**See also:** [CLAP2 Audio–Text Tagging](clap-audio-text-tagging.md) — the sibling native audio-ML
+subsystem, which embeds a clip and a natural-language caption into one space and scores a clip
+against an arbitrary, retraining-free tag vocabulary.
+
 ---
 
 ## Related files

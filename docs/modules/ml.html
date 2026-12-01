@@ -291,22 +291,20 @@ int unk = tokenizer.getUNKToken();  // Unknown token</code></pre>
 
                 <h3>Rotary Position Embeddings (RoPE)</h3>
                 <p>RoPE encodes position information directly into the attention computation.</p>
-                <pre><code class="language-java">import org.almostrealism.layers.RotationFeatures;
+                <pre><code class="language-java">import org.almostrealism.ml.RotationFeatures;
 
-// Compute RoPE frequency matrix
-PackedCollection freqCis = computeRotaryFreqs(
-    dim,          // Model dimension
-    seqLen,       // Sequence length
-    theta         // Base frequency (10000 for LLaMA, 1000000 for Qwen3)
+// Autoregressive (one position per step): a [seqLen, headDim/2, 2] table of [cos, sin]
+CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(
+    theta,        // Base frequency (10000 for LLaMA, 1000000 for Qwen3)
+    headDim,      // Per-head dimension
+    seqLen        // Maximum sequence length
 );
+CellularLayer rotateQ = ropeRotation(shape(heads, headDim / 2, 2), freqCis, position);
 
-// Apply RoPE to query/key tensors
-Producer&lt;PackedCollection&gt; rotatedQ = ropeRotation(
-    query,
-    freqCis,
-    seqLen,
-    headDim
-);</code></pre>
+// Full sequence: rotate [batch, heads, seqLen, headDim] by inverse frequencies,
+// or by an explicit [seqLen, pairs] angle table (see rotaryAngles)
+CollectionProducer invFreq = computeInvFreq(headDim, theta);
+CollectionProducer rotated = applyRotaryPositionEmbedding(queries, rotaryAngles(seqLen, invFreq));</code></pre>
 
                 <h3>AutoregressiveModel</h3>
                 <p>Wraps a compiled model for token-by-token generation.</p>

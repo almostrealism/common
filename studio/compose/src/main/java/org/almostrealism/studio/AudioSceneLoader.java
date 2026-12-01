@@ -285,7 +285,19 @@ public class AudioSceneLoader {
 		public List<Integer> getReverbChannels() { return reverbChannels; }
 		public void setReverbChannels(List<Integer> reverbChannels) { this.reverbChannels = reverbChannels; }
 
+		/**
+		 * Returns the per-channel stereo placement in {@code [-1, 1]} (0 = centre).
+		 *
+		 * @return one entry per channel, or {@code null} when none was saved
+		 */
 		public List<Double> getPan() { return pan; }
+
+		/**
+		 * Sets the per-channel stereo placement. Channels beyond the end of the list,
+		 * or every channel when it is {@code null}, are centred when applied.
+		 *
+		 * @param pan one entry per channel in {@code [-1, 1]}, or {@code null}
+		 */
 		public void setPan(List<Double> pan) { this.pan = pan; }
 
 		public GenerationManager.Settings getGeneration() { return generation; }

@@ -353,8 +353,8 @@ For a human holding a legitimate blocked command:
 | Path | Role |
 |---|---|
 | `.claude/hooks/lib/exfiltration_guard_check.py` | the decision core, `decide(payload, hook_cwd, log_path)`; harness-neutral; re-exports `Allowlist`, `_shell_invocation`, `normalize_host`, `owner_repo`, `SHELLS`, `GuardError` for backward compatibility |
-| `.claude/hooks/lib/exfil_bash_lex.py` | shell command tokenization, comment removal and command-substitution extraction (`split_substitutions`), wrapper unwrapping, and the shared `GuardError`, `SHELLS`, `normalize_host`, `owner_repo` |
-| `.claude/hooks/lib/exfil_bash_network.py` | URL handling, curl/wget upload checks, ssh family, raw-socket and probe tools, the network-code patterns an inline program is scanned for |
+| `.claude/hooks/lib/exfil_bash_lex.py` | shell command tokenization, comment removal and command-substitution extraction (`split_substitutions`), wrapper unwrapping, and the shared `GuardError`, `SHELLS`, `normalize_host`, `owner_repo`, `SYSTEM_PREFIXES`, `SSH_REFUSED_ENV` and the `shutil_which` seam |
+| `.claude/hooks/lib/exfil_bash_network.py` | URL handling, curl/wget upload checks, ssh family (including the `_SshResolver` config-alias resolution described above), raw-socket and probe tools, the network-code patterns an inline program is scanned for |
 | `.claude/hooks/lib/exfil_bash_runner.py` | shell option grammar (`_shell_invocation`) and interpreter / script-file checks |
 | `.claude/hooks/lib/exfil_bash_vcs.py` | `git push` and `gh` checks, including the origin/host allowlist pin |
 | `.claude/hooks/lib/exfil_bash_dispatch.py` | `analyze_command` / `bash_targets` and `BashContext`; routes each simple command to the check that knows the program |
@@ -364,6 +364,9 @@ For a human holding a legitimate blocked command:
 | `.claude/hooks/lib/test_exfiltration_guard_check.py` | the behavioral authority — every rule above has cases here |
 | `.claude/hooks/lib/test_exfiltration_guard_interpreter.py` | the interpreter argument walk: what fixes the program, what after it is data, and what is refused |
 | `.claude/hooks/lib/test_exfiltration_guard_worktree.py` | `git -C` into a linked worktree: followed, and still held to the push rules; a separate repository is not |
+| `.claude/hooks/lib/test_exfiltration_guard_transport.py` | environment-borne transport and repository-selecting variables, `export`/`set` smuggling, and the other gaps closed after the main suite reached its line cap |
+| `.claude/hooks/lib/test_exfiltration_guard_ssh_alias.py` | ssh config-alias resolution, driven through a fake trusted ssh and an isolated config tree |
+| `.claude/hooks/lib/guard_test_env.py` | test support: `isolate_ssh_config` points the resolver's config seams at an empty tree so the suites do not depend on the host's ambient `~/.ssh/config` |
 | `.claude/hooks/lib/test_exfiltration_guard_pinning.py` | pushing a sibling repository: allowed only when its origin is pinned in `[git-remotes]` (case-insensitively); a `[lab-hosts]` entry alone pins nothing |
 | `tools/ci/agent-protection/verify-exfiltration-guard.sh` | CI check: presence on `HEAD`, registration coverage, and (off `ci/` branches) no change against the base; its header documents the exit codes |
 | `tools/ci/agent-protection/exfil_guard_registration.py` | shared registration parsing, used by the verifier and its tests |

@@ -182,12 +182,15 @@ public class DockerNode extends Node {
 
 	/**
 	 * Constructs a Docker Node that drives the real {@code docker} CLI. The node id is
-	 * the configuration's {@link NodeConfig#index() index}.
+	 * the configuration's {@link NodeConfig#index() index}; the CLI targets the
+	 * {@link NodeConfig#context() configured} {@code docker} context, or the ambient
+	 * context when none is configured.
 	 *
 	 * @param parent    the owning group; {@code null} starts no worker thread.
 	 * @param maxJobs   maximum queued jobs before shedding to peers.
 	 * @param maxPeers  maximum peer connections.
-	 * @param config    the typed configuration supplying the id, image and resource limits.
+	 * @param config    the typed configuration supplying the id, image, resource limits
+	 *                  and {@code docker} context.
 	 */
 	public DockerNode(NodeGroup parent, int maxJobs, int maxPeers, NodeConfig config) {
 		this(parent, maxJobs, maxPeers, config,

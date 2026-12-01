@@ -305,6 +305,23 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	protected abstract int getOutputArgumentIndex();
 
 	/**
+	 * Returns the offset of this operation's result within its
+	 * {@link #getOutputArgumentIndex() output argument}. This implementation reports {@code 0};
+	 * an operation whose result can start part-way into the output argument overrides it.
+	 *
+	 * <p>Like the output argument index, the offset is a property of the compiled instructions
+	 * the argument bindings were derived from. It is read once, when the
+	 * {@link ProcessDetailsFactory} for those bindings is created, and carried on every
+	 * {@link AcceleratedProcessDetails} that factory produces, so a caller reading a dispatch's
+	 * result uses the location of the instructions that dispatch actually ran.</p>
+	 *
+	 * @return The offset of the result within the output argument
+	 */
+	protected int getOutputOffset() {
+		return 0;
+	}
+
+	/**
 	 * Creates a {@link MemoryDataArgumentMap} bound to this operation's {@link ComputeContext}.
 	 *
 	 * <p>When this operation {@link #isArgumentAggregationSupported() supports argument
@@ -657,7 +674,7 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 		detailsFactory = new ProcessDetailsFactory<>(
 				isFixedCount(), getCount(),
-				getArgumentVariables(), getOutputArgumentIndex(),
+				getArgumentVariables(), getOutputArgumentIndex(), getOutputOffset(),
 				this::createMemoryReplacementManager,
 				getComputeContext()::runLater,
 				AbstractComputeContext::isAnyExecutorThread);
