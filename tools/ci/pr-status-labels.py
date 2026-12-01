@@ -209,6 +209,14 @@ LABELS = {
 # The jobs whose success means a remediation agent was submitted.
 VALIDATE_SUBMITTERS = ("auto-review-submit", "auto-resolve-python-submit")
 TEST_SUBMITTERS = ("auto-resolve-python-submit",)
+
+# The job of the implementation workflow whose success means the agent was
+# actually submitted. implement-plan.yaml's submit job is ``verify``, reported
+# by GitHub under this repository's caller job (verify-completion.yaml's
+# ``implement``) as ``implement / verify``. A completed implementation run
+# concludes success even when that job was skipped — the in-flight-job guard —
+# so ci: implementing is read from this job, not from the run's own conclusion.
+IMPLEMENT_SUBMITTERS = ("implement / verify",)
 STAGED_REQUEST = "auto-resolve-request"
 
 # A repository with no plan-approval workflow at all (no draft-plan convention,
@@ -274,6 +282,10 @@ class Config:
     # launched (the ci: implementing state). Empty disables that state, for a
     # repository with no such plan-implementation workflow.
     implement_workflow: str = IMPLEMENT_WORKFLOW
+    # The job of implement_workflow whose success means the implementation agent
+    # was submitted (not merely that the run finished). Empty disables the
+    # ci: implementing state, like an empty implement_workflow.
+    implement_submitters: tuple = IMPLEMENT_SUBMITTERS
 
     @classmethod
     def from_env(cls, env=None):
@@ -540,11 +552,18 @@ def implementation_launched(facts, repo, config=DEFAULTS):
     agent pushes, the head moves, the branch is no longer plan-only and this run
     no longer matches the head, so the state clears into the normal flow.
 
-    A run that failed or was cancelled launched nothing (an invalid dispatch,
-    the in-flight-job guard's refusal), so it does not count; an in-progress or
-    successful one does. Disabled when ``config.plans_dir`` or
-    ``config.implement_workflow`` is empty."""
-    if not config.plans_dir or not config.implement_workflow:
+    A completed run counts as a launch only when its submit job
+    (``config.implement_submitters`` — ``implement-plan.yaml``'s ``verify`` job)
+    succeeded. The run's own top-level conclusion is success even when that job
+    was *skipped*, which ``implement-plan.yaml`` does when ``register-workstream``
+    finds the branch's workstream already has a job in flight: the dispatch then
+    submitted nothing, so it is not a launch. A run that failed outright (an
+    invalid dispatch) has no successful submit job either. An in-progress
+    dispatch is a launch still under way, so it counts before its jobs exist.
+    Disabled when ``config.plans_dir``, ``config.implement_workflow`` or
+    ``config.implement_submitters`` is empty."""
+    if not config.plans_dir or not config.implement_workflow \
+            or not config.implement_submitters:
         return False
     if not plan_candidate_pr(facts["pr"], repo):
         return False
@@ -553,7 +572,11 @@ def implementation_launched(facts, repo, config=DEFAULTS):
     run = facts.get("implement_run")
     if run is None:
         return False
-    return run.get("status") != "completed" or run.get("conclusion") == "success"
+    # A completed run concludes success even when its submit job was skipped,
+    # so confirm the launch from that job; an in-progress dispatch counts.
+    if run.get("status") != "completed":
+        return True
+    return submitted(facts.get("implement_jobs", []), config.implement_submitters)
 
 
 def wanted_labels(label, stalled, ready, plan=False):
@@ -735,10 +758,16 @@ def gather(client, pr, config=DEFAULTS):
             implement_runs = client.get(
                 "actions/workflows/%s/runs?head_sha=%s&per_page=50"
                 % (config.implement_workflow, sha)).get("workflow_runs", [])
-            facts["implement_run"] = newest(
-                [run for run in implement_runs
-                 if run.get("head_branch") == branch
-                 and run.get("event") == IMPLEMENT_EVENT])
+            run = newest(
+                [r for r in implement_runs
+                 if r.get("head_branch") == branch
+                 and r.get("event") == IMPLEMENT_EVENT])
+            facts["implement_run"] = run
+            # A completed run concludes success even when its submit job was
+            # skipped, so confirm the launch from that job, as validate/test do.
+            if run is not None and run.get("status") == "completed":
+                facts["implement_jobs"] = client.get_all(
+                    "actions/runs/%d/jobs?filter=all" % run["id"], "jobs")
     return facts
 
 

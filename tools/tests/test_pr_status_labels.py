@@ -602,11 +602,22 @@ class ImplementationLaunchedTest(unittest.TestCase):
     REPO = "owner/repo"
     _UNSET = object()
 
-    def launched(self, pr=None, files=None, run=_UNSET, config=labels.DEFAULTS):
+    def launched(self, pr=None, files=None, run=_UNSET, jobs=_UNSET,
+                 config=labels.DEFAULTS):
         facts = {"pr": pr if pr is not None else plan_pr(draft=False),
                  "files": files if files is not None
                  else [changed("docs/plans/PLAN-x.md")]}
         facts["implement_run"] = implement_run() if run is self._UNSET else run
+        implement = facts["implement_run"]
+        if jobs is not self._UNSET:
+            facts["implement_jobs"] = jobs
+        elif implement is not None and implement.get("status") == "completed":
+            # gather fetches the run's jobs only for a completed run; mirror its
+            # verify-succeeded-on-success default so the run and its jobs agree.
+            facts["implement_jobs"] = [job(
+                "implement / verify",
+                "success" if implement.get("conclusion") == "success"
+                else "skipped")]
         return labels.implementation_launched(facts, self.REPO, config)
 
     def test_a_dispatched_implementation_is_implementing(self):
@@ -616,12 +627,32 @@ class ImplementationLaunchedTest(unittest.TestCase):
         self.assertTrue(self.launched(run=implement_run(status="in_progress")))
 
     def test_a_failed_or_cancelled_launch_is_not_implementing(self):
-        # A dispatch that failed (an invalid plan, the in-flight-job guard's
-        # refusal) launched no agent.
+        # A dispatch that failed (an invalid plan) launched no agent, so its
+        # submit job did not succeed.
         for conclusion in ("failure", "cancelled"):
             self.assertFalse(
                 self.launched(run=implement_run(conclusion=conclusion)),
                 conclusion)
+
+    def test_a_successful_run_whose_submit_was_skipped_is_not_implementing(self):
+        # implement-plan.yaml skips build-prompt and verify when the branch's
+        # workstream already has a job in flight, so the run concludes success
+        # with nothing submitted — that is not a launch.
+        self.assertFalse(self.launched(jobs=[
+            job("implement / detect-plan"),
+            job("implement / register-workstream"),
+            job("implement / build-prompt", "skipped"),
+            job("implement / verify", "skipped")]))
+
+    def test_a_successful_run_whose_submit_ran_is_implementing(self):
+        self.assertTrue(self.launched(jobs=[
+            job("implement / register-workstream"),
+            job("implement / build-prompt"),
+            job("implement / verify")]))
+
+    def test_an_empty_implement_submitters_disables_it(self):
+        self.assertFalse(self.launched(config=dataclasses.replace(
+            labels.DEFAULTS, implement_submitters=())))
 
     def test_no_launch_run_is_not_implementing(self):
         # A draft awaiting approval: ready to launch, not yet implementing.
@@ -667,10 +698,13 @@ class ImplementationLaunchedTest(unittest.TestCase):
             ("actions/workflows/", {"workflow_runs": [
                 dict(run("deployment"), head_branch="project/plan-x"),
                 implement_run()]}),
+            ("actions/runs/99/jobs", {"jobs": [job("implement / verify")]}),
             ("commits/abc/check-runs", {"check_runs": []}),
         ])
         facts = labels.gather(client, item)
         self.assertEqual(facts["implement_run"]["id"], 99)
+        self.assertEqual([j["name"] for j in facts["implement_jobs"]],
+                         ["implement / verify"])
         self.assertTrue(labels.implementation_launched(facts, client.repo))
 
     def test_gather_skips_the_implementation_run_when_not_plan_only(self):
@@ -987,6 +1021,7 @@ class MainTest(unittest.TestCase):
             ("actions/workflows/", {"workflow_runs": [
                 dict(run("deployment"), head_branch="project/plan-x"),
                 implement_run()]}),
+            ("actions/runs/99/jobs", {"jobs": [job("implement / verify")]}),
             ("commits/abc/check-runs", {"check_runs": [
                 check("All Checks", "success"),
                 check("Test Checks", "success")]}),
@@ -1111,6 +1146,12 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(self.job["with"]["implement-workflow"],
                          "verify-completion.yaml")
 
+    def test_passes_the_implementation_submit_job_as_an_input(self):
+        # implement-plan.yaml's verify job, under verify-completion.yaml's
+        # `implement` caller job: its success is what makes ci: implementing.
+        self.assertEqual(self.job["with"]["implement-submitters"],
+                         "implement / verify")
+
     def test_runs_on_the_implementation_launch_event(self):
         # A Verify Completion run is the launch itself, so it updates its
         # branch's plan pull request to ci: implementing; its branch is never
@@ -1188,7 +1229,8 @@ class ReusableWorkflowTest(unittest.TestCase):
         for name in ("workflow-file", "all-checks", "test-checks",
                      "validate-submitters", "test-submitters",
                      "staged-request", "cap-status", "plans-dir",
-                     "plan-exclude-pattern", "implement-workflow"):
+                     "plan-exclude-pattern", "implement-workflow",
+                     "implement-submitters"):
             self.assertEqual(self.inputs[name]["default"], "", name)
         self.assertIs(self.inputs["expect-test-run"]["default"], False)
 
@@ -1211,7 +1253,8 @@ class ReusableWorkflowTest(unittest.TestCase):
                 ("PLANS_DIR", "plans_dir"),
                 ("DOCS_DIR", "docs_dir"),
                 ("PLAN_EXCLUDE_PATTERN", "plan_exclude_pattern"),
-                ("IMPLEMENT_WORKFLOW", "implement_workflow")):
+                ("IMPLEMENT_WORKFLOW", "implement_workflow"),
+                ("IMPLEMENT_SUBMITTERS", "implement_submitters")):
             self.assertIn(env_name, env, config_field)
             self.assertTrue(
                 any(field.name == config_field
@@ -1268,6 +1311,20 @@ class ConfigTest(unittest.TestCase):
     def test_an_empty_implement_workflow_disables_the_state(self):
         config = labels.Config.from_env({"IMPLEMENT_WORKFLOW": ""})
         self.assertEqual(config.implement_workflow, "")
+
+    def test_the_implement_submitters_default_is_this_repositorys(self):
+        self.assertEqual(labels.DEFAULTS.implement_submitters,
+                         labels.IMPLEMENT_SUBMITTERS)
+
+    def test_the_implement_submitters_variable_is_comma_separated(self):
+        config = labels.Config.from_env(
+            {"IMPLEMENT_SUBMITTERS": "impl / verify, impl / submit"})
+        self.assertEqual(config.implement_submitters,
+                         ("impl / verify", "impl / submit"))
+
+    def test_an_empty_implement_submitters_disables_the_state(self):
+        config = labels.Config.from_env({"IMPLEMENT_SUBMITTERS": ""})
+        self.assertEqual(config.implement_submitters, ())
 
 
 class GeneralizationTest(unittest.TestCase):

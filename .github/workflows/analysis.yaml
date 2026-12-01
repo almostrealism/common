@@ -184,6 +184,7 @@ jobs:
       exfil_guard_changed: ${{ steps.filter.outputs.exfil_guard_changed }}
       agent_protection_changed: ${{ steps.filter.outputs.agent_protection_changed }}
       infra_classifier_changed: ${{ steps.filter.outputs.infra_classifier_changed }}
+      host_install_changed: ${{ steps.filter.outputs.host_install_changed }}
       agent_isolation_changed: ${{ steps.filter.outputs.agent_isolation_changed }}
       images_changed: ${{ steps.filter.outputs.images_changed }}
       # The branch this run is for, its base, and the commit under test, for
@@ -247,6 +248,7 @@ jobs:
             echo "exfil_guard_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_protection_changed=true" >> "$GITHUB_OUTPUT"
             echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_isolation_changed=true" >> "$GITHUB_OUTPUT"
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
           }
@@ -456,6 +458,25 @@ jobs:
             echo "::notice::Infrastructure-failure classifier changed — running its regression suite"
           else
             echo "infra_classifier_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Host install script detection. The native host install scripts
+          # under flowtree/runtime/agent/linux and the shared
+          # flowtree/runtime/agent/host/install-lib.sh are run and linted
+          # (shellcheck -x) by tools/tests/test_linux_host_install.py's
+          # ScriptHygieneTests, which python-tests discovers. None of those
+          # scripts (nor the flowtree-agent.service template that suite also
+          # reads) is a .py file, so a change to them would not set
+          # python_changed and the lint would never run on the edit — give them
+          # their own flag, the same reason the guard and classifier flags exist.
+          HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
+            'flowtree/runtime/agent/linux/' \
+            'flowtree/runtime/agent/host/' || true)
+          if [ -n "$HOST_INSTALL_FILES" ]; then
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Host install scripts changed — running their regression suite"
+          else
+            echo "host_install_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
           # Agent volume isolation detection. The agent-volume-isolation job
@@ -2211,12 +2232,14 @@ jobs:
   # on `changes` and runs in parallel with build/checkstyle. Fails the PR
   # when any test fails, and a failure is submitted straight away by
   # auto-resolve-python, which quotes the output this job uploads. Gated on
-  # python_changed, exfil_guard_changed, agent_protection_changed or
-  # infra_classifier_changed, so the guard suites still run when only its shell
-  # adapter, allowlist, or settings.json registration changed, the branch-check
-  # suites run when an agent-protection script changed, and the infrastructure
-  # classifier's suites run when only its shell scripts or this file's
-  # auto-review wiring changed — none of which set python_changed.
+  # python_changed, exfil_guard_changed, agent_protection_changed,
+  # infra_classifier_changed or host_install_changed, so the guard suites still
+  # run when only its shell adapter, allowlist, or settings.json registration
+  # changed, the branch-check suites run when an agent-protection script
+  # changed, the infrastructure classifier's suites run when only its shell
+  # scripts or this file's auto-review wiring changed, and the host-install
+  # script lint runs when only those shell scripts changed — none of which set
+  # python_changed.
   python-tests:
     needs: changes
     if: >-
@@ -2224,7 +2247,8 @@ jobs:
       (needs.changes.outputs.python_changed == 'true' ||
        needs.changes.outputs.exfil_guard_changed == 'true' ||
        needs.changes.outputs.agent_protection_changed == 'true' ||
-       needs.changes.outputs.infra_classifier_changed == 'true')
+       needs.changes.outputs.infra_classifier_changed == 'true' ||
+       needs.changes.outputs.host_install_changed == 'true')
     runs-on: ubuntu-latest
     # `bash` (rather than the default shell) runs every step with pipefail, so
     # piping a suite through `tee` still fails the step when the suite fails.

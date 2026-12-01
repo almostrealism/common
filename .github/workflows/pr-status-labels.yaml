@@ -99,3 +99,4 @@ jobs:
       plans-dir: "docs/plans"
       plan-exclude-pattern: "MANAGER_LOG.md"
       implement-workflow: "verify-completion.yaml"
+      implement-submitters: "implement / verify"
