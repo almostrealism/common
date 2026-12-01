@@ -289,15 +289,15 @@ exfiltration guard do not cover:
   (other than `claude.ai/api/`), a bare `session_...` id, a `Claude-Session:` trailer line,
   a `Co-Authored-By:` trailer line naming Claude or Anthropic, or a "Generated with Claude
   Code" credit line. Only text the edit adds is judged, so an unrelated edit of a file that
-  already carries a link is not blocked, and a placeholder such as
-  `claude.ai/code/session_...` is not a link. `commit.txt` is left to `block-private-url`.
+  already carries a link is not blocked, and a placeholder session path that ends in
+  `session_...` is not a link. `commit.txt` is left to `block-private-url`.
 
 Test sources are exempt (a path under a `test`, `tests` or `__tests__` directory, or a file
 named `test_*.py`, `*Test.java`, `*Tests.java`, `*.test.ts` or `*.smoke.cjs`), because the
 suites of these hooks and of the commit tool must carry the strings they prove are refused.
 
-Each block points the agent at [the vendor-promotion log](vendor-promotion-log.md), where
-every instruction of this kind is recorded. Artifact publishes are not this hook's concern:
+Each block points the agent at [the vendor-promotion log](vendor-promotion-log/README.md),
+a directory where every instruction of this kind is recorded as its own entry file. Artifact publishes are not this hook's concern:
 the [exfiltration guard](exfiltration-guard.md) already lets only an unmodified tracked file
 leave that way.
 

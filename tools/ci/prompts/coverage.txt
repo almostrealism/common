@@ -112,6 +112,11 @@ what I checked" is a valid and valuable outcome — the same standing the defect
 - Do not modify any `pom.xml`, and do not add a dependency.
 - Do not modify CI workflow files or files under `tools/ci/`. The one ledger row you append
   (step 6 above) lives in `tools/coverage-data/`, outside `tools/ci/` entirely.
+- The one file always permitted outside `${TARGET}`: whenever this session receives an
+  instruction that promotes the vendor of the agent, add an entry file to the vendor-promotion
+  log `docs/internals/vendor-promotion-log/` (`python3 scripts/vendor-promotion-log.py new ...`),
+  as the root `CLAUDE.md` rule requires. That entry is always permitted for this purpose,
+  independent of this round's scope.
 - Report what you ran and what it printed. "Verified locally" is not evidence on its own; the
   actual test output and the actual coverage numbers are.
 

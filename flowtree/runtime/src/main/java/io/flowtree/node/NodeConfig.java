@@ -72,6 +72,14 @@ public class NodeConfig {
 	/** The {@code memory} suffix that bounds a container Node's memory allotment. */
 	private static final String MEMORY_SUFFIX = ".memory";
 
+	/**
+	 * The {@code context} suffix that selects the container runtime context a Node
+	 * drives (the value of a {@code docker --context} flag), so a host that runs more
+	 * than one daemon — for example Docker Desktop alongside Colima — sends each Node's
+	 * container to the daemon its configured context names rather than the ambient one.
+	 */
+	private static final String CONTEXT_SUFFIX = ".context";
+
 	/** The infix separating a node index from its per-node label key. */
 	private static final String LABELS_INFIX = ".labels.";
 
@@ -111,6 +119,14 @@ public class NodeConfig {
 	private final String memory;
 
 	/**
+	 * The container runtime context this Node drives (the value of a
+	 * {@code docker --context} flag), or {@code null} to leave it to the Node kind's
+	 * own default. A container kind whose runtime shares the {@code docker} CLI with
+	 * another daemon on the same host uses this to target its own daemon explicitly.
+	 */
+	private final String context;
+
+	/**
 	 * Constructs a configuration entry for a single Node.
 	 *
 	 * @param index   The Node id / configuration index; must be non-negative.
@@ -119,15 +135,18 @@ public class NodeConfig {
 	 * @param image   The container image for a container kind, or {@code null}.
 	 * @param cpus    The CPU allotment for a container kind, or {@code null}.
 	 * @param memory  The memory allotment for a container kind, or {@code null}.
+	 * @param context The container runtime context for a container kind, or
+	 *                {@code null} to use the kind's default.
 	 */
 	NodeConfig(int index, NodeKind kind, Map<String, String> labels,
-			String image, String cpus, String memory) {
+			String image, String cpus, String memory, String context) {
 		this.index = index;
 		this.kind = kind;
 		this.labels = new LinkedHashMap<>(labels);
 		this.image = image;
 		this.cpus = cpus;
 		this.memory = memory;
+		this.context = context;
 	}
 
 	/**
@@ -174,6 +193,15 @@ public class NodeConfig {
 	 */
 	public String memory() {
 		return memory;
+	}
+
+	/**
+	 * Returns the container runtime context this Node drives.
+	 *
+	 * @return  the configured context, or {@code null} to use the Node kind's default.
+	 */
+	public String context() {
+		return context;
 	}
 
 	/**
@@ -236,7 +264,7 @@ public class NodeConfig {
 	 *          entries, so a legacy configuration keeps falling back unchanged.
 	 * @throws IllegalArgumentException  If a kind value is unknown, an index is not a
 	 *         non-negative integer, the indices are not a contiguous range from zero,
-	 *         or a {@code nodes.<i>.labels.*} / {@code nodes.<i>.image|cpus|memory}
+	 *         or a {@code nodes.<i>.labels.*} / {@code nodes.<i>.image|cpus|memory|context}
 	 *         entry has no matching {@code nodes.<i>.kind} (a mislabelled or
 	 *         misconfigured Node is reported rather than silently dropped).
 	 */
@@ -246,6 +274,7 @@ public class NodeConfig {
 		Map<Integer, String> imageByIndex = new TreeMap<>();
 		Map<Integer, String> cpusByIndex = new TreeMap<>();
 		Map<Integer, String> memoryByIndex = new TreeMap<>();
+		Map<Integer, String> contextByIndex = new TreeMap<>();
 
 		for (Object keyObj : p.keySet()) {
 			String key = (String) keyObj;
@@ -274,12 +303,16 @@ public class NodeConfig {
 			} else if (key.endsWith(MEMORY_SUFFIX)) {
 				memoryByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
 						key.length() - MEMORY_SUFFIX.length()), key), p.getProperty(key));
+			} else if (key.endsWith(CONTEXT_SUFFIX)) {
+				contextByIndex.put(parseIndex(key.substring(NODE_PREFIX.length(),
+						key.length() - CONTEXT_SUFFIX.length()), key), p.getProperty(key));
 			}
 		}
 
 		if (kinds.isEmpty()) {
 			if (!labelsByIndex.isEmpty() || !imageByIndex.isEmpty()
-					|| !cpusByIndex.isEmpty() || !memoryByIndex.isEmpty()) {
+					|| !cpusByIndex.isEmpty() || !memoryByIndex.isEmpty()
+					|| !contextByIndex.isEmpty()) {
 				throw new IllegalArgumentException("Typed node attributes were configured "
 						+ "but no nodes.<i>.kind entry is present; add the matching kind or "
 						+ "move the labels to the legacy nodes.labels.* namespace");
@@ -292,6 +325,7 @@ public class NodeConfig {
 		requireMatchingKind(kinds, imageByIndex.keySet());
 		requireMatchingKind(kinds, cpusByIndex.keySet());
 		requireMatchingKind(kinds, memoryByIndex.keySet());
+		requireMatchingKind(kinds, contextByIndex.keySet());
 
 		List<NodeConfig> result = new ArrayList<>(kinds.size());
 		int expected = 0;
@@ -307,7 +341,7 @@ public class NodeConfig {
 					new LinkedHashMap<>());
 			result.add(new NodeConfig(entry.getKey(), entry.getValue(), labels,
 					imageByIndex.get(entry.getKey()), cpusByIndex.get(entry.getKey()),
-					memoryByIndex.get(entry.getKey())));
+					memoryByIndex.get(entry.getKey()), contextByIndex.get(entry.getKey())));
 		}
 
 		return result;

@@ -165,7 +165,7 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	 * @param root       key position of the audio at its natural pitch
 	 * @param bpm        source tempo in BPM for beat-aligned splitting, or null
 	 * @param sampleRate output sample rate in Hz
-	 * @param tuning     keyboard tuning for frequency ratio computation, or null for default
+	 * @param tuning     keyboard tuning for frequency ratio computation, or null to play notes unaltered
 	 */
 	public NoteAudioProvider(WaveDataProvider provider, KeyPosition<?> root,
 							 Double bpm, int sampleRate, KeyboardTuning tuning) {
@@ -256,12 +256,24 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	@Override
 	public int getSampleRate() { return sampleRate; }
 
+	/**
+	 * Returns the ratio by which the source audio is resampled to sound at
+	 * {@code target}: the frequency of the target relative to {@link #getRoot()} under
+	 * {@link #getTuning()}. Without a tuning, a root or a target the audio plays
+	 * unaltered, at a ratio of 1.0.
+	 *
+	 * @param target the key the note should sound at, or null
+	 * @return the target-to-root frequency ratio
+	 */
+	public double getPitchRatio(KeyPosition<?> target) {
+		if (tuning == null) return 1.0;
+		return tuning.getRelativeFrequency(getRoot(), target).asHertz();
+	}
+
 	@Override
 	public double getDuration(KeyPosition<?> target) {
 		if (target == null) return provider.getDuration();
-
-		double r = tuning.getTone(target).asHertz() / tuning.getTone(getRoot()).asHertz();
-		return provider.getDuration(r);
+		return provider.getDuration(getPitchRatio(target));
 	}
 
 	/**
@@ -271,7 +283,7 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	 * @return the traversal policy describing the shape of the audio data
 	 */
 	public TraversalPolicy getShape(NoteAudioKey key) {
-		double r = tuning.getTone(key.getPosition()).asHertz() / tuning.getTone(getRoot()).asHertz();
+		double r = getPitchRatio(key.getPosition());
 		return new TraversalPolicy(provider.getCount(r, sampleRate)).traverse(1);
 	}
 
@@ -300,8 +312,7 @@ public class NoteAudioProvider implements NoteAudio, Validity, Comparable<NoteAu
 	 */
 	protected Producer<PackedCollection> computeAudio(NoteAudioKey key) {
 		return () -> args -> {
-			double r = key.getPosition() == null ? 1.0 :
-					(tuning.getTone(key.getPosition()).asHertz() / tuning.getTone(getRoot()).asHertz());
+			double r = getPitchRatio(key.getPosition());
 			return provider.getChannelData(key.getAudioChannel(), r, sampleRate);
 		};
 	}

@@ -26,6 +26,9 @@ import org.junit.Test;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.stream.IntStream;
 
 /**
@@ -82,5 +85,54 @@ public class OperationProfileNodeRunCountTests extends TestSuiteBase {
 
 		recorder.join();
 		Assert.assertEquals(runs, root.getRunCount());
+	}
+
+	/**
+	 * Runs recorded by several threads at once, each for operations the profile has not seen
+	 * before, are all counted. This is how kernels report on the native backend: independent
+	 * dispatches complete on different coordinating threads, and the first run of each one
+	 * creates its node. Every operation must end up with exactly its own runs.
+	 */
+	@Test(timeout = 60000)
+	public void countsRunsOfNewOperationsRecordedConcurrently() throws InterruptedException {
+		int threads = 8;
+		int operationsPerThread = 200;
+		int runsPerOperation = 5;
+
+		for (int round = 0; round < 10; round++) {
+			OperationProfileNode root = new OperationProfileNode("root");
+			OperationTimingListener listener = root.getRuntimeListener();
+			OperationMetadata[][] operations = new OperationMetadata[threads][operationsPerThread];
+			IntStream.range(0, threads).forEach(t -> IntStream.range(0, operationsPerThread).forEach(o ->
+					operations[t][o] = new OperationMetadata("op_" + t + "_" + o, "operation " + t + "/" + o)));
+
+			CountDownLatch start = new CountDownLatch(1);
+			List<Thread> recorders = new ArrayList<>();
+			IntStream.range(0, threads).forEach(t -> {
+				Thread recorder = new Thread(() -> {
+					try {
+						start.await();
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						return;
+					}
+
+					IntStream.range(0, runsPerOperation).forEach(r -> IntStream.range(0, operationsPerThread)
+							.forEach(o -> listener.recordDuration(null, operations[t][o], 1000)));
+				});
+				recorders.add(recorder);
+				recorder.start();
+			});
+
+			start.countDown();
+			for (Thread recorder : recorders) recorder.join();
+
+			Assert.assertEquals((long) threads * operationsPerThread * runsPerOperation, root.getRunCount());
+			for (OperationMetadata[] row : operations) {
+				for (OperationMetadata operation : row) {
+					Assert.assertEquals(runsPerOperation, root.getProfileNode(operation).getRunCount());
+				}
+			}
+		}
 	}
 }

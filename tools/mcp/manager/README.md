@@ -85,6 +85,20 @@ impediment, not an escape hatch from difficult but doable work.
 
 ### Starting deliberate work
 
+A workstream is a collection of work that fits together and lives for many days
+while a project completes — a whole feature, redesign, or investigation and all
+the commits and pull requests that finishing it takes. It is **not** a commit,
+and **not** a PR per change. Registering one for a single-sentence or
+single-file change, a documentation tweak, or to record the owner's decisions
+about work that already has a workstream is **not permitted**: when the owner
+weighs in on active work, that is a task on the existing workstream for that
+work, not a reason to register a new one. `workstream_register` enforces this
+mechanically — it requires a `justification` (the project, why no existing
+workstream on the repo is its home, and the expected span of the work) and
+refuses, naming the workstream that already owns the plan, when a non-archived
+workstream on the same repository already targets the planning document the new
+branch would edit.
+
 Work an operator starts on purpose — as opposed to the merge-triggered
 `plan-next-task` automation that maintains a fixed number of active project
 branches — goes through `workstream_register` directly:
@@ -131,7 +145,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_pr_check_status` | github | Get CI/check status for a PR head commit |
 | `github_pr_labels` | github | Read a PR's labels and draft status (read-only) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
-| `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id |
+| `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
 | `github_run_artifacts` | github | List a workflow run's artifacts, or read files inside one (e.g. the `crash-reports-*` dumpstreams and `hs_err_pid*.log`); read-only, archives over 1 MB are refused and at most `max_bytes` (capped at 1 MB) of member content is decompressed |
 | `github_list_open_prs` | github | List open PRs for a repo |

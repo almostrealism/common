@@ -559,6 +559,10 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			+ " so per-phase (runner, model, effort) overrides can be set at"
 			+ " workstream level",
 			registerParams.contains("phase_configs"));
+		assertTrue("workstream_register must declare justification in signature"
+			+ " so the required rationale for a new long-lived workstream is"
+			+ " visible to MCP clients and can be enforced",
+			registerParams.contains("justification"));
 
 		List<String> updateConfigParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "workstream_update_config");

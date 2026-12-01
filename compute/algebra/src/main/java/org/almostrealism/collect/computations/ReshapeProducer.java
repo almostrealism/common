@@ -323,11 +323,10 @@ public class ReshapeProducer
 
 			TraversalPolicy inputShape = ((Shape) producer).getShape();
 			return inputShape.traverse(traversalAxis);
-		} else if (shape.getOrder() == null && producer instanceof Shape
-				&& ((Shape<?>) producer).getShape().getOrder() != null) {
+		} else if (shape.getOrder() == null && getProducerOrder() != null) {
 			// A reshape preserves the flat logical index, so the elements of the
 			// reshaped producer are still found through the producer's ordering
-			return shape.withOrder(((Shape<?>) producer).getShape().getOrder());
+			return shape.withOrder(getProducerOrder());
 		} else {
 			return shape;
 		}
@@ -345,9 +344,17 @@ public class ReshapeProducer
 	 */
 	protected TraversalOrdering getOwnOrder() {
 		if (shape == null || shape.getOrder() == null) return null;
+		return shape.getOrder() == getProducerOrder() ? null : shape.getOrder();
+	}
 
-		TraversalOrdering inner = producer instanceof Shape ? ((Shape<?>) producer).getShape().getOrder() : null;
-		return shape.getOrder() == inner ? null : shape.getOrder();
+	/**
+	 * Returns the ordering carried by the shape of the reshaped producer.
+	 *
+	 * @return the ordering of the reshaped producer's shape, or {@code null} if the producer
+	 *         has none or does not describe its shape
+	 */
+	protected TraversalOrdering getProducerOrder() {
+		return producer instanceof Shape ? ((Shape<?>) producer).getShape().getOrder() : null;
 	}
 
 	/**
@@ -368,8 +375,7 @@ public class ReshapeProducer
 		}
 
 		TraversalOrdering order = getShape().getOrder();
-		if (order != null && producer instanceof Shape
-				&& order == ((Shape<?>) producer).getShape().getOrder()) {
+		if (order != null && order == getProducerOrder()) {
 			return ((Shape<?>) producer).getOrdering();
 		}
 
@@ -626,7 +632,8 @@ public class ReshapeProducer
 	 * memory in a different order, which the logical elements of the producer cannot express.
 	 * It is therefore {@link #isTraversable() not traversable}: a kernel reads it from memory
 	 * through {@link #getOrdering() its ordering}, and asking it for an expression is an
-	 * error.</p>
+	 * error. This is a postponed limitation rather than a necessity; {@link #isTraversable()}
+	 * describes what making such a reshape traversable requires.</p>
 	 *
 	 * @param index the flat index
 	 * @return the element of the reshaped producer at the same flat index, or {@code null} only
@@ -649,7 +656,9 @@ public class ReshapeProducer
 	 *
 	 * <p>The offset is the reshaped producer's, since a reshape reads the same flat index. A
 	 * reshape with an {@link #getOwnOrder() ordering of its own} reads a different element of
-	 * the producer at each index, so it reports no offset.</p>
+	 * the producer at each index, so it reports no offset. Reporting the offset the ordering
+	 * implies is postponed along with traversability of such a reshape; see
+	 * {@link #isTraversable()}.</p>
 	 */
 	@Override
 	public Expression uniqueNonZeroOffset(Index globalIndex, Index localIndex, Expression<?> targetIndex) {
@@ -665,6 +674,18 @@ public class ReshapeProducer
 	 *
 	 * <p>A reshape is traversable when the reshaped producer is, unless it has an
 	 * {@link #getOwnOrder() ordering of its own}, whose elements are read from memory.</p>
+	 *
+	 * <p>That exception is a limitation of this class, not of the operation, and it is
+	 * deliberately postponed. A reshape with an ordering of its own <em>should</em> be
+	 * traversable: {@link #getValueAt(Expression)} could map the index through the ordering and
+	 * read the reshaped producer at the resulting position, and
+	 * {@link #uniqueNonZeroOffset(Index, Index, Expression)} could report the offset the
+	 * ordering implies. Doing so needs a way to read a {@link TraversableExpression} at a
+	 * position of its memory rather than at a logical index (the two differ whenever the
+	 * reshaped producer carries an ordering itself, as a sparse matrix does), which
+	 * {@link TraversableExpression} does not offer today. Until it does, such a reshape is read
+	 * from memory through {@link #getOrdering() its ordering}, which is correct for every
+	 * producer but prevents the producer's expression from being inlined into a consumer.</p>
 	 */
 	@Override
 	public boolean isTraversable() {
@@ -718,6 +739,10 @@ public class ReshapeProducer
 	 * while optimizing for cases where the change can be applied directly to
 	 * the underlying producer.
 	 * 
+	 * <p>A reshape with an {@link #getOwnOrder() ordering of its own} keeps that ordering on the
+	 * new traversal of its shape, since the reshaped producer reads its memory in another
+	 * order.</p>
+	 *
 	 * @param axis the new traversal axis to use
 	 * @return a new ReshapeProducer with the specified traversal axis
 	 * 
@@ -731,6 +756,11 @@ public class ReshapeProducer
 	 */
 	@Override
 	public CollectionProducer traverse(int axis) {
+		if (getOwnOrder() != null) {
+			// Shape equality ignores ordering, so the reshaped producer cannot stand in for this view
+			return new ReshapeProducer(getShape().traverse(axis), producer);
+		}
+
 		if (shape == null || shape(producer).traverse(0).equals(getShape().traverse(0))) {
 			if (producer instanceof CollectionProducerComputation) {
 				return ((CollectionProducerComputation) producer).traverse(axis);
@@ -747,6 +777,11 @@ public class ReshapeProducer
 	 * while optimizing by applying the reshape directly to the underlying producer
 	 * when possible.
 	 * 
+	 * <p>A reshape with an {@link #getOwnOrder() ordering of its own} applies that ordering to a
+	 * new shape that has none: the ordering maps each flat index to a position of the reshaped
+	 * producer's memory, and a reshape preserves flat indices. A new shape with an ordering of
+	 * its own addresses the same memory directly.</p>
+	 *
 	 * @param shape the new traversal policy defining the target dimensions
 	 * @return a new ReshapeProducer with the specified shape
 	 * @throws IllegalArgumentException if the new shape has incompatible total size
@@ -762,6 +797,12 @@ public class ReshapeProducer
 	 */
 	@Override
 	public CollectionProducer reshape(TraversalPolicy shape) {
+		TraversalOrdering own = getOwnOrder();
+		if (own != null) {
+			// An ordering maps flat indices, which a reshape preserves, to the producer's memory
+			return new ReshapeProducer(shape.getOrder() == null ? shape.withOrder(own) : shape, producer);
+		}
+
 		if (producer instanceof CollectionProducerComputation) {
 			return ((CollectionProducerComputation) producer).reshape(shape);
 		}
