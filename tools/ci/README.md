@@ -258,9 +258,9 @@ declares no secret.
 
 A branch's workstream is what a coding-agent job is dispatched to. Two paths
 register it with `register-workstream.sh`, and because that script is
-duplicate-safe — the controller answers a branch it already has a workstream
-for with that workstream (atomically, via `NotifierRegistry.registerExclusively`),
-so neither path creates a second — they are safe to run together:
+duplicate-safe — the controller finds-or-creates the workstream in one atomic
+step (`NotifierRegistry.registerExclusively`), so concurrent requests still
+produce a single workstream — they are safe to run together:
 
 - **The normal path** is analysis.yaml's `register-workstream` job, on the
   `pull_request` event. Because it runs the PR-head copy of the script with the

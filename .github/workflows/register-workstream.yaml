@@ -15,13 +15,13 @@ name: "Register Workstream"
 # so it fires for a conflicted PR too. This workflow uses that to register the
 # workstream regardless of mergeability. It calls the same
 # tools/ci/register-workstream.sh the analysis.yaml job calls, and that script
-# is duplicate-safe — the controller answers a branch it already has a
-# workstream for with that workstream (atomically, via
-# NotifierRegistry.registerExclusively), so no second workstream is created —
-# so the two paths are safe to run together. On a mergeable PR both fire; the
-# one that loses the race does not create a workstream but still refreshes
-# SETTLED_CI_TRIGGER on the existing one with an update, so it is a
-# duplicate-safe refresh, not a no-op.
+# is duplicate-safe: the controller finds-or-creates the workstream in one
+# atomic step (NotifierRegistry.registerExclusively), so requests that arrive
+# together still produce a single workstream, and the script then re-applies
+# SETTLED_CI_TRIGGER to whichever workstream it got back with an update. So the
+# two paths are safe to run together: on a mergeable PR both fire, and the one
+# that loses the find-or-create race refreshes the existing workstream rather
+# than being a no-op.
 #
 # Why pull_request_target rather than pull_request:
 # `pull_request` is exactly the trigger that does not fire on a conflicted PR,
