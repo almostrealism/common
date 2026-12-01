@@ -220,6 +220,7 @@ public abstract class TraversableExpressionComputation
 	 *         {@link #isIsolationTarget(ProcessContext)}
 	 */
 	protected boolean isMaterializableConstant() {
+		// TODO(review): a large composite of integers() (e.g. integers(0, n).multiply(2)) still isolates into FP32 and can round values past 2^24
 		return isConstant();
 	}
 
