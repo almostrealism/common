@@ -345,4 +345,69 @@ public class SpatialTimeseriesTest extends TestSuiteBase {
 		Assert.assertEquals(1.0, spatial.getElementInterval(0), 1e-9);
 		Assert.assertNull(spatial.getSeries(0, 0));
 	}
+
+	/**
+	 * {@link SpatialWaveDetails#getSeries(int, int)} applies the construction-time
+	 * frame offset and length, so the returned range begins at the requested frame
+	 * and spans the requested number of frames rather than the whole wave.
+	 */
+	@Test(timeout = 30000)
+	public void spatialWaveDetailsSlicesOffsetAndLength() {
+		int sampleRate = 100;
+		int freqSampleRate = 100;
+		int bins = 1;
+		int frames = 4;
+
+		WaveDetails wave = new WaveDetails("sliced", sampleRate);
+		wave.setFreqSampleRate(freqSampleRate);
+		wave.setFreqBinCount(bins);
+		wave.setFreqChannelCount(1);
+		wave.setFreqFrameCount(frames);
+		wave.setFrameCount(frames);
+		// One bin per frame with a distinct value per frame, so the slice start is observable.
+		wave.setFreqData(PackedCollection.of(10.0, 20.0, 30.0, 40.0)
+				.reshape(new TraversalPolicy(frames, bins, 1)));
+
+		// sampleRate == freqSampleRate, so offset/length are frequency-frame indices directly.
+		SpatialWaveDetails spatial = new SpatialWaveDetails(wave, 1, 2);
+		Assert.assertEquals(1, spatial.getOffset());
+		Assert.assertEquals(2, spatial.getLength());
+
+		PackedCollection slice = spatial.getSeries(0, 0);
+		Assert.assertEquals(2, slice.getShape().length(0));
+		Assert.assertEquals(20.0, slice.toDouble(0), 1e-9);
+		Assert.assertEquals(30.0, slice.toDouble(1), 1e-9);
+	}
+
+	/**
+	 * {@link SpatialWaveDetails#getSeries(int, int)} clamps a zero-length request
+	 * to a single frame, stepping the offset back by one frame only when the
+	 * single frame would otherwise read past the end of the frequency data.
+	 */
+	@Test(timeout = 30000)
+	public void spatialWaveDetailsZeroLengthClampsToSingleFrame() {
+		int sampleRate = 100;
+		int freqSampleRate = 100;
+		int bins = 1;
+		int frames = 4;
+
+		WaveDetails wave = new WaveDetails("zero-length", sampleRate);
+		wave.setFreqSampleRate(freqSampleRate);
+		wave.setFreqBinCount(bins);
+		wave.setFreqChannelCount(1);
+		wave.setFreqFrameCount(frames);
+		wave.setFrameCount(frames);
+		wave.setFreqData(PackedCollection.of(10.0, 20.0, 30.0, 40.0)
+				.reshape(new TraversalPolicy(frames, bins, 1)));
+
+		// Zero length within bounds -> a single frame read at the requested offset.
+		PackedCollection single = new SpatialWaveDetails(wave, 2, 0).getSeries(0, 0);
+		Assert.assertEquals(1, single.getShape().length(0));
+		Assert.assertEquals(30.0, single.toDouble(0), 1e-9);
+
+		// Zero length at the end -> offset steps back one frame to stay in bounds.
+		PackedCollection last = new SpatialWaveDetails(wave, 4, 0).getSeries(0, 0);
+		Assert.assertEquals(1, last.getShape().length(0));
+		Assert.assertEquals(40.0, last.toDouble(0), 1e-9);
+	}
 }
