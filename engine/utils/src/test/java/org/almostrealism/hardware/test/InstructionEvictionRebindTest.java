@@ -16,14 +16,17 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.code.Computation;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.AcceleratedComputationEvaluable;
 import org.almostrealism.hardware.AcceleratedOperation;
+import org.almostrealism.hardware.DefaultComputer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.KernelBindingListener;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.instructions.InstructionSetManager;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -233,6 +236,63 @@ public class InstructionEvictionRebindTest extends TestSuiteBase {
 		// still reflects input changed after the eviction.
 		integers(1, 5).multiply(100.0).into(b.traverseEach()).evaluate();
 		PackedCollection second = held.evaluate();
+		for (int i = 0; i < 4; i++) {
+			assertEquals(a.toDouble(i) + b.toDouble(i), second.toDouble(i));
+		}
+	}
+
+	/**
+	 * An evaluation must read its result from the location of the instructions its dispatch is
+	 * bound to, even when a deferred eviction completes between the evaluation's load check and
+	 * its dispatch.
+	 *
+	 * <p>A destroy deferred by an in-flight dispatch runs when that dispatch's completion settles,
+	 * on a callback thread, so it can land at any point of a concurrent evaluation. This test
+	 * stands in for the in-flight dispatch by retaining the manager itself, evicts the
+	 * instructions (deferring the destroy), and releases the retain right after the next
+	 * evaluation's load check &mdash; the ordering that left the evaluation reading its output
+	 * location from a replacement manager that had not been compiled yet.</p>
+	 */
+	@Test(timeout = 120000)
+	public void evictionCompletingAfterLoadCheckKeepsOutputLocation() {
+		PackedCollection a = new PackedCollection(4);
+		integers(1, 5).into(a.traverseEach()).evaluate();
+		PackedCollection b = new PackedCollection(4);
+		integers(1, 5).multiply(10.0).into(b.traverseEach()).evaluate();
+
+		DefaultComputer computer = Hardware.getLocalHardware().getComputer();
+		Computation<PackedCollection> sum = (Computation<PackedCollection>) cp(a).add(cp(b));
+		AtomicReference<Runnable> afterLoadCheck = new AtomicReference<>();
+
+		AcceleratedComputationEvaluable<PackedCollection> held =
+				new AcceleratedComputationEvaluable<>(computer.getContext(sum), sum) {
+					@Override
+					protected void confirmLoad() {
+						super.confirmLoad();
+
+						Runnable action = afterLoadCheck.getAndSet(null);
+						if (action != null) action.run();
+					}
+				};
+
+		PackedCollection first = held.evaluate();
+		for (int i = 0; i < 4; i++) {
+			assertEquals(a.toDouble(i) + b.toDouble(i), first.toDouble(i));
+		}
+
+		String signature = held.signature();
+		assertNotNull("A provider-based computation should have a signature", signature);
+
+		InstructionSetManager<?> manager = held.getInstructionSetManager();
+		manager.retainForDispatch();
+		computer.evictInstructions(signature);
+		assertNotNull("The destroy should be deferred while the manager is retained", held.getArguments());
+
+		afterLoadCheck.set(manager::releaseAfterDispatch);
+
+		integers(1, 5).multiply(100.0).into(b.traverseEach()).evaluate();
+		PackedCollection second = held.evaluate();
+		assertTrue("The deferred destroy should have run during the evaluation", afterLoadCheck.get() == null);
 		for (int i = 0; i < 4; i++) {
 			assertEquals(a.toDouble(i) + b.toDouble(i), second.toDouble(i));
 		}
