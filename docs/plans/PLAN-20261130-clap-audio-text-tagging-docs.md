@@ -135,8 +135,8 @@ Concrete, actionable deliverables:
 
 3. **Cross-links and index updates:**
    - Add the `clap-audio-text-tagging.md` entry to `llms.txt`'s internals index,
-     in the engine/ML block beside `ml-inference-pipeline`, `latent-audio-
-     composition` and `text-tokenization`.
+     in the engine/ML block beside `ml-inference-pipeline`,
+     `latent-audio-composition` and `text-tokenization`.
    - Add the `TiktokenBPETokenizer` / `Clap2Tokenizer` byte-level lineage to the
      `text-tokenization.md` `llms.txt` index line, which still names only
      `ByteLevelBPETokenizer`/`Qwen3Tokenizer`/`SentencePieceBPETokenizer`/the

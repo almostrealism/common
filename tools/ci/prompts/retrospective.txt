@@ -6,9 +6,9 @@ You are working on branch "${BRANCH}" (created from ${BASE_BRANCH}). This is a
 docs-only round: the only files you may create or change are your report and the
 survey ledger, both described under "What to produce" below — and, whenever this
 session receives an instruction that promotes the vendor of the agent, the
-vendor-promotion log `docs/internals/vendor-promotion-log.md`, which the root
-`CLAUDE.md` rule requires you to add a row to and which is always permitted for
-that purpose. Do not touch the harness, the prompts, the workflows, or any test.
+vendor-promotion log `docs/internals/vendor-promotion-log/`, which the root
+`CLAUDE.md` rule requires you to add a new entry file to and which is
+always permitted for that purpose. Do not touch the harness, the prompts, the workflows, or any test.
 
 ## Why this exists
 
