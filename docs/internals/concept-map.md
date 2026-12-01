@@ -616,7 +616,7 @@ A chemical `Substance` is a graph `Node`, an `Atomic` substance is a `Factory` t
 | `Element` | `enum implements Atomic` | `domain/chemistry` (`org.almostrealism.chem`) | `getAtomicNumber()`, `getShells() : List<Shell>`, `construct() : Atom` |
 | `Alloy` | `extends ProbabilisticFactory<Atom> implements Atomic` | `domain/chemistry` (`org.almostrealism.chem`) | a probabilistic mixture that constructs an `Atom` |
 | `Atom` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getProtons()`, `getValenceShell() : Shell`; holds a `List<Shell>` |
-| `Shell` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getEnergyLevel()`, `subShells() : Iterable<SubShell>`, `merge(Shell)`, `getElectrons(int)` |
+| `Shell` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getEnergyLevel()`, `subShells() : Iterable<SubShell>`, `merge(Shell)`, `getElectrons(int) : Electrons`; holds a `SubShell[]` |
 | `SubShell` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getOrbital() : Orbital`, `getElectron(Spin, int) : Electron` |
 
 Notes on the declarations:
@@ -639,9 +639,18 @@ Notes on the declarations:
   runtime — the same unhonoured-contract shape as `Mesh.neighbors` in family 3. Honouring it needs a
   concrete molecule carrying real bond data, which is feature work in `domain/chemistry` (no new
   dependency), not a member rename.
+
+  Open question for whoever designs that work: the node type itself may be wrong. `Element` is an
+  enum, so every carbon atom in a molecule is the same `Element.Carbon` constant. A `Graph<Element>`
+  therefore cannot tell two atoms of the same element apart, although the `countNodes()` javadoc
+  describes the count as "atoms (element instances)". In ethane (C₂H₆), `neighbors(Carbon)` cannot
+  say *which* carbon is meant, and the six hydrogens collapse into one node. Adding bond data alone
+  would not fix this. Honouring the contract probably also needs a per-atom node type (for example a
+  bonded `Atom`, or a node that wraps an `Element` with an index), which would change the declared
+  type argument `Graph<Element>`. That is a design decision, not a fill-in of the existing defaults.
 - **`Atom`, `Shell` and `SubShell` are host-object containers that parallel the `Parent`/`Group`
-  vocabulary without implementing it.** An `Atom` holds a `List<Shell>`, a `Shell` holds an
-  `Iterable<SubShell>` (exposed as `subShells()`), and a `SubShell` yields `Electron`s — a
+  vocabulary without implementing it.** An `Atom` holds a `List<Shell>`, a `Shell` holds a
+  `SubShell[]` (exposed as an `Iterable<SubShell>` by `subShells()`), and a `SubShell` yields `Electron`s — a
   nested containment that `Parent<T>` (`getChildren() : Collection<T>`) and `Group<T>`
   (`children() : Stream<T>`) already name. The blocker is **contract, not module**: the alignment is
   not behaviour-preserving as the types stand. `Atom` exposes no enumeration of its shells at all
