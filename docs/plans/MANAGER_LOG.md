@@ -83,8 +83,10 @@ reachable flagship gap is an actively-developed subsystem whose behaviour lives 
 README section and a spike doc. The page is a clean, **tested** worked example — waveform + tag
 strings → native tokenizer → fixed-window audio embedding → per-tag cosine — drift-guarded over
 synthetic weights, so it runs on any backend with no download (no workstream settings file). It
-is a crisp non-training exemplar of THE FUNDAMENTAL RULE (the whole scoring path is one compiled
-`CollectionProducer` graph), and exactly what a model studying the platform should be able to
+is a crisp non-training exemplar of THE FUNDAMENTAL RULE (every numeric step of the scoring path
+runs as compiled native code — the compiled tower models, device-side window/caption averaging, and
+the returned `similarity` producer — with no element-wise Java math), and exactly what a model
+studying the platform should be able to
 read in one page. It continues the documentation arc (tokenizer → vector index → latent-audio
 composition → native multimodal CLAP2) and plants the anchor page the generative-audio and
 multimodal-grounding proof-of-value work grows from.
