@@ -51,6 +51,14 @@ def _load_server():
 server = _load_server()
 
 
+# A justification long enough to clear workstream_register's
+# MIN_JUSTIFICATION_LENGTH gate so the call reaches the controller.
+NEW_PROJECT_JUSTIFICATION = (
+    "a new standalone project spanning many days; no existing workstream "
+    "on this repository is its home"
+)
+
+
 def _grant_all_scopes():
     server._set_scopes(
         [
@@ -112,7 +120,7 @@ class TestWorkstreamRegisterDispatchCapable(unittest.TestCase):
         # Empty workstream list — controller unreachable / cold cache.
         mock_get.return_value = []
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new"}
-        result = server.workstream_register(default_branch="feature/new")
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/new")
         self.assertTrue(result["ok"], msg=result)
         mock_post.assert_called_once()
 
@@ -139,7 +147,7 @@ class TestWorkstreamRegisterDispatchCapable(unittest.TestCase):
         mock_post.return_value = {
             "ok": True, "workstreamId": "ws-child"
         }
-        result = server.workstream_register(
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
             default_branch="feature/child"
         )
         self.assertTrue(result["ok"], msg=result)
@@ -173,7 +181,7 @@ class TestWorkstreamRegisterDispatchCapable(unittest.TestCase):
             },
         ]
         with self.assertRaises(PermissionError) as ctx:
-            server.workstream_register(default_branch="feature/child")
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/child")
         msg = str(ctx.exception)
         self.assertIn("dispatch-capable", msg)
         self.assertIn("ws-inert", msg)
@@ -287,7 +295,7 @@ class TestDispatchCapableCache(unittest.TestCase):
         )
         mock_get.return_value = []
         with self.assertRaises(PermissionError):
-            server.workstream_register(default_branch="feature/x")
+            server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
 
     @patch.object(server, "_controller_get")
     def test_warm_cache_with_dispatch_capable_permits(self, mock_get):
@@ -304,7 +312,7 @@ class TestDispatchCapableCache(unittest.TestCase):
             mock_post.return_value = {
                 "ok": True, "workstreamId": "ws-child"
             }
-            result = server.workstream_register(
+            result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/child"
             )
             self.assertTrue(result["ok"], msg=result)

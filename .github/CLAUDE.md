@@ -94,7 +94,7 @@ event that started it. The `changes` job publishes the mode as `run_tests`.
 | | Validate run | Test run |
 |-|--------------|----------|
 | Started by | `pull_request` (every push to a PR branch) | `deployment` of the branch to the `test` environment; `push` to master; `workflow_dispatch` |
-| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
+| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `vendor-promotion-log`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
 | Remediation | `auto-review`, `auto-resolve-python` | `auto-resolve-python`, and `auto-resolve` after the flaky-test retries |
 | Gate check | **All Checks** | **Test Checks** |
 | `run_tests` | `false` | `true` |
@@ -670,6 +670,19 @@ file list and the diff and hands both to it — so agents can run it locally
 under the exfiltration guard. The `checkstyle` gating above matters more for
 this rule: a docs-only pull request's added lines are never part of a later
 change's diff, so they are not judged at all.
+
+**The vendor-promotion log is checked on every change, docs-only included.**
+`scripts/vendor-promotion-log.py check` validates each entry file under
+`docs/internals/vendor-promotion-log/` and refuses a recreated single-file log.
+An entry is Markdown under `docs/`, which never sets `code_changed`, so the
+check runs in its own `vendor-promotion-log` job that needs only `changes` and
+is not gated on `code_changed`; `all-checks` evaluates its result. A head
+without the script is judged by its merge base with `origin/master`: a branch
+forked before the script existed skips the check with a notice, a branch whose
+merge base has the script removed or renamed it and fails, so the validator
+cannot be disabled by deleting it. A failed fetch or a missing merge base fails
+the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
+pins the script and this wiring.
 
 **A long inline comment is refused whatever wrote it.** Design and rationale
 belong in javadoc; an inline comment is a line or two of nuance. One module,

@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -89,6 +90,13 @@ public final class TestHidingAudit {
     private final AgentProtectionTooling tooling;
 
     /**
+     * Whether the working directory's working-tree copy of the script may be
+     * run: only when no tooling repositories are configured, so that a job
+     * with checkouts beside it is audited only by copies read at a merge-base.
+     */
+    private final boolean trustsWorkingTree;
+
+    /**
      * Creates the audit of {@code workingDirectory}'s changes against
      * {@code baseBranch}.
      *
@@ -105,7 +113,17 @@ public final class TestHidingAudit {
     public TestHidingAudit(String workingDirectory, List<String> toolingRepositories, String baseBranch) {
         this.workingDirectory = workingDirectory;
         this.baseBranch = baseBranch != null ? baseBranch : "master";
-        this.tooling = new AgentProtectionTooling(toolingRepositories, this.baseBranch);
+        this.trustsWorkingTree = toolingRepositories == null || toolingRepositories.isEmpty();
+
+        // TODO(review): own merge-base is consulted after checkouts; TestMethodProtection prefers it first.
+        List<String> trusted = new ArrayList<>();
+        if (!trustsWorkingTree) {
+            trusted.addAll(toolingRepositories);
+            if (workingDirectory != null) {
+                trusted.add(workingDirectory);
+            }
+        }
+        this.tooling = new AgentProtectionTooling(trusted, this.baseBranch);
     }
 
     /**
@@ -146,18 +164,21 @@ public final class TestHidingAudit {
      * working-tree copy of the script is within the agent's control; a
      * consumer could otherwise write a copy that exits {@code 0} and bypass
      * the audit, which in a consumer repository is its only test-hiding gate.
-     * The working directory's own copy is run only when no checkout beside it
-     * supplies one — the framework's own repository, which carries the script
-     * in its tree, holds it under the CI-file lock, and re-verifies it in CI.
-     * Only when neither a checkout nor the working directory carries the
-     * script is the audit skipped.</p>
+     * When checkouts are configured but none carries the script at its
+     * merge-base (an older framework checkout, an unresolvable ref), the
+     * working directory's own repository is consulted the same way, at its
+     * merge-base, and its working-tree copy is never run. The working-tree
+     * copy is run only for an audit with no checkouts configured at all — the
+     * framework's own repository, which holds the script under the CI-file
+     * lock and re-verifies it in CI. When no trusted copy exists the audit is
+     * skipped with a warning.</p>
      *
      * @param logger sink for {@code log}/{@code warn} diagnostics
      * @return {@code false} when the script reports a violation (exit code
      *         {@value #VIOLATION_EXIT_CODE}) or fails for an infrastructure
      *         reason (any other non-zero exit code); {@code true} only on a
-     *         clean exit-{@code 0} pass, or when neither a tooling repository
-     *         nor the working directory carries the script
+     *         clean exit-{@code 0} pass, or when no trusted copy of the script
+     *         exists
      * @throws IOException          if the audit process cannot be started or
      *                              the script cannot be read
      * @throws InterruptedException if the current thread is interrupted while
@@ -173,6 +194,12 @@ public final class TestHidingAudit {
             } finally {
                 Files.deleteIfExists(extracted);
             }
+        }
+
+        if (!trustsWorkingTree) {
+            logger.warn("No configured checkout carries " + SCRIPT_SUBPATH
+                    + " at its merge-base; the working-tree copy is not trusted, skipping validation");
+            return true;
         }
 
         Path auditScript = workingDirectory != null

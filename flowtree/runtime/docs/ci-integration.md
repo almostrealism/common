@@ -434,6 +434,15 @@ document. `createWorkstreamIfMissing` closes that gap: a project's auto-resolve
 job submits with the flag, and the controller creates whatever workstream the
 branch needs on first use.
 
+A workstream is a collection of work that fits together and lives for many days
+while a project completes — not a commit, and not a PR per change. The flag
+exists for a branch that nobody registered in advance but that is still such a
+collection of work, not as a way to spin one up for a one-off: a
+single-sentence or single-file change, a documentation tweak, or recording the
+owner's decisions about work that already has a workstream. Owner input on
+active work is a task on that work's existing workstream, not a reason to
+create a new one.
+
 Two properties make this safe to leave on:
 
 - **Repository identity, not URL equality.** A repository is written several
@@ -820,7 +829,7 @@ protected boolean validateChanges() throws Exception {
 }
 ```
 
-The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The copy run is the trusted one: a dependent checkout carries the script at a merge-base the job's branch cannot change (the framework clone a reusable QA round registers beside the consumer's checkout) — see `AgentProtectionTooling` — and that copy takes precedence over the working directory's own, which is the repository the agent is changing and so within its control. The working directory's own copy is run only when no dependent checkout supplies one — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI. Only when no copy exists anywhere is the audit skipped.
+The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The copy run is the trusted one: a dependent checkout carries the script at a merge-base the job's branch cannot change (the framework clone a reusable QA round registers beside the consumer's checkout) — see `AgentProtectionTooling` — and that copy takes precedence over the working directory's own, which is the repository the agent is changing and so within its control. When dependent checkouts are configured but none carries the script, the working directory's own repository is consulted the same way, at its merge-base, and its working-tree copy is never run; the audit is skipped with a warning only when that also lacks it. The working-tree copy is run only for a job with no dependent checkouts at all — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI.
 
 ### detect-test-hiding.sh
 

@@ -288,18 +288,73 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         }
     }
 
+    /**
+     * A dependent repo whose default branch differs from the job's base branch
+     * (a framework on {@code master} beside a consumer on {@code main}) has no
+     * {@code origin/main}; the missing target branch is created from the
+     * dependent repo's own default branch rather than failing the job.
+     */
+    @Test(timeout = 90000)
+    public void missingTargetIsCreatedFromDefaultBranchWhenBaseBranchIsAbsent()
+            throws IOException, InterruptedException {
+        advanceDependentMaster("from-default.txt", "default branch content\n");
+
+        GitRepositorySetup setup = newDependentSetup(PullRequestDetector.BranchPullRequestState.NONE, "main");
+        setup.prepareDependentRepos();
+        setup.prepareDependentReposBranches();
+
+        Assert.assertEquals("must be on the newly created target branch",
+                TARGET, currentBranch(depClone));
+        Assert.assertEquals("target branch must start at the dependent repo's default branch",
+                git(depPublisher, "rev-parse", "origin/master").trim(),
+                git(depClone, "rev-parse", "HEAD").trim());
+        Assert.assertTrue("the default branch's content must be present",
+                Files.exists(depClone.resolve("from-default.txt")));
+    }
+
+    /**
+     * When the dependent repo carries neither {@code origin/<base>} nor a
+     * recorded default branch, creating the target branch fails loudly.
+     */
+    @Test(timeout = 90000)
+    public void missingTargetFailsWhenNeitherBaseNorDefaultBranchResolves()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = newDependentSetup(PullRequestDetector.BranchPullRequestState.NONE, "main");
+        setup.prepareDependentRepos();
+        git(depClone, "config", "remote.origin.followRemoteHEAD", "never");
+        git(depClone, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+
+        try {
+            setup.prepareDependentReposBranches();
+            Assert.fail("creating the target branch with no resolvable start point must fail");
+        } catch (IOException e) {
+            Assert.assertTrue("message must name the failed branch creation: " + e.getMessage(),
+                    e.getMessage().contains("git checkout -b " + TARGET));
+        }
+    }
+
     // ==================== Fixture helpers ====================
 
     /**
      * Builds a {@link GitRepositorySetup} for the single dependent repo with its
-     * branch pull-request state forced to {@code state}, without running any
-     * preparation step.
+     * branch pull-request state forced to {@code state} and a {@code master}
+     * base branch, without running any preparation step.
      */
     private GitRepositorySetup newDependentSetup(PullRequestDetector.BranchPullRequestState state) {
+        return newDependentSetup(state, "master");
+    }
+
+    /**
+     * Builds a {@link GitRepositorySetup} for the single dependent repo with its
+     * branch pull-request state forced to {@code state} and the job's base branch
+     * set to {@code baseBranch}, without running any preparation step.
+     */
+    private GitRepositorySetup newDependentSetup(PullRequestDetector.BranchPullRequestState state,
+                                                 String baseBranch) {
         CodingAgentJob job = new CodingAgentJob("ops", "dependent sync");
         job.setWorkingDirectory(working.toString());
         job.setTargetBranch(TARGET);
-        job.setBaseBranch("master");
+        job.setBaseBranch(baseBranch);
         job.setDependentRepos(Collections.singletonList(DEP_URL));
         job.setGitUserName(JOB_NAME);
         job.setGitUserEmail(JOB_EMAIL);

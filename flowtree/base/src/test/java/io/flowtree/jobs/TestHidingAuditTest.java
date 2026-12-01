@@ -198,6 +198,42 @@ public class TestHidingAuditTest extends TestSuiteBase {
     }
 
     /**
+     * When checkouts are configured but none carries the script, a copy the
+     * agent wrote into the working tree is not trusted: it is never run, and
+     * the audit is skipped rather than judged by it.
+     */
+    @Test(timeout = 30000)
+    public void workingTreeCopyIsNotRunWhenConfiguredCheckoutsLackTheScript() throws Exception {
+        Path workingDir = installFakeScript("touch ran-working-tree-copy\nexit 2");
+        try (CheckoutFixture unrelated = CheckoutFixture.framework(
+                "other-script.sh", fakeScript("exit 2"))) {
+            assertTrue(new TestHidingAudit(workingDir.toString(), unrelated.asRepositories(), "master")
+                    .passes(noopLogger()));
+            assertFalse(Files.exists(workingDir.resolve("ran-working-tree-copy")));
+        }
+    }
+
+    /**
+     * When configured checkouts lack the script but the working directory's
+     * own repository carries it at its merge-base, that merge-base copy
+     * judges the changes, not the weaker copy committed on the job's branch
+     * or written into its working tree.
+     */
+    @Test(timeout = 30000)
+    public void workingDirectoryMergeBaseCopyIsUsedWhenCheckoutsLackTheScript() throws Exception {
+        try (CheckoutFixture own = CheckoutFixture.framework(
+                     TestHidingAudit.SCRIPT_NAME, fakeScript("touch audited-at-merge-base\nexit 2"));
+             CheckoutFixture unrelated = CheckoutFixture.framework(
+                     "other-script.sh", fakeScript("exit 0"))) {
+            own.commitOnBranch(TestHidingAudit.SCRIPT_SUBPATH, fakeScript("exit 0"));
+            own.writeWorkingTree(TestHidingAudit.SCRIPT_SUBPATH, fakeScript("exit 0"));
+            assertFalse(new TestHidingAudit(own.root(), unrelated.asRepositories(), "master")
+                    .passes(noopLogger()));
+            assertTrue(Files.exists(Path.of(own.root(), "audited-at-merge-base")));
+        }
+    }
+
+    /**
      * The framework's real audit script, taken from the checkout beside a
      * consumer repository, judges the consumer's own tests: removing an
      * assertion from a test that exists on the consumer's base branch blocks

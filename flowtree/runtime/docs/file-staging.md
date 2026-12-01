@@ -389,7 +389,10 @@ places the framework for a consumer — at that repository's own merge-base of
 (`refs/remotes/origin/HEAD`) and `HEAD` when it does not share the consumer's
 base-branch name (`AgentProtectionTooling`, in `flowtree/base`). A dependent
 checkout sits on the job's own branch, so its working tree and branch head are
-never read. The framework's own repository
+never read. `GitRepositorySetup` creates a dependent checkout's missing
+target branch from that checkout's `origin/<baseBranch>`, or from its own
+`origin/HEAD` when it lacks that branch, so such a job reaches this lookup
+instead of failing during setup. The framework's own repository
 always carries the extractor, so the fallback is never consulted there. A
 configuration built without `forJob` names its tooling repositories with
 `FileStagingConfig.Builder.toolingRepositories(...)`; with none, the check is
