@@ -74,14 +74,15 @@ the stage label derived on the same pass, so a review starting on a later push
 removes the marker on the next call and the stateless recompute cannot leave a
 forbidden pair behind.
 
-A plan is not reviewable work, so a plan-only pull request — one whose every
-changed file is under the plans directory (``plan_only``), the plan document
-and its ``<prefix>-workstream.yaml`` and nothing else — never reads
-``ci: ready for review``. While it is a draft an approver could launch it is
+A plan is not reviewable work, so a plan-only pull request — one whose changed
+files are all under the docs directory and include at least one newly added
+plan document under the plans directory, the manager log excluded (``plan_only``,
+the same docs-only-with-an-added-plan shape the launch chain dispatches on) —
+never reads ``ci: ready for review``. While it is a draft an approver could launch it is
 ``ci: ready to launch`` as above; once approved and launched it is
 ``ci: implementing`` (below); and in the settled stage otherwise it is
 ``ci: needs attention`` rather than ready for review. ``ci: ready for review``
-returns only once the branch carries a change beyond the plans directory — an
+returns only once the branch carries a change beyond the docs directory — an
 implementation — and both runs have passed on that commit.
 
 ``ci: implementing`` is the state of an approved plan whose implementation has
