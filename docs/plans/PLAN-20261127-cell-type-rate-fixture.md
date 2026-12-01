@@ -7,8 +7,8 @@ tracker: [748c1c4a-1b70-45f5-85d3-eb8e8e4911f4]
 
 # A pipeline-profile rate-model test on a committed MaleCNS cell-type sub-matrix
 
-**Tracker task:** `748c1c4a-1b70-45f5-85d3-eb8e8e4911f4`, "Give the cell-type rate model a
-scaled-down CI test on a real MaleCNS cell-type sub-matrix". **Release:** the one under development
+**Goal:** give the cell-type rate model a scaled-down CI test on a real MaleCNS cell-type
+sub-matrix. **Release:** the one under development
 (its version is the root `pom.xml`'s).
 
 ## Implementation status
