@@ -17,6 +17,7 @@
 package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.TagModelVersion;
+import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -26,10 +27,10 @@ import org.junit.Test;
  * field, and any field carrying a newline, carriage return or one of the marker's
  * control-character separators.
  */
-public class TagModelVersionTest {
+public class TagModelVersionTest extends TestSuiteBase {
 
 	/** Ordinary values are accepted and preserved. */
-	@Test
+	@Test(timeout = 60000)
 	public void ordinaryValuesAreAccepted() {
 		TagModelVersion version = new TagModelVersion("clap", "v1");
 		Assert.assertEquals("clap", version.modelIdentifier());
@@ -37,37 +38,37 @@ public class TagModelVersionTest {
 	}
 
 	/** A null field is rejected, as before. */
-	@Test(expected = NullPointerException.class)
+	@Test(timeout = 60000, expected = NullPointerException.class)
 	public void aNullModelIdentifierIsRejected() {
 		new TagModelVersion(null, "v1");
 	}
 
 	/** A null vocabulary version is rejected, as before. */
-	@Test(expected = NullPointerException.class)
+	@Test(timeout = 60000, expected = NullPointerException.class)
 	public void aNullVocabularyVersionIsRejected() {
 		new TagModelVersion("clap", null);
 	}
 
 	/** A newline would break the line-oriented marker and is rejected. */
-	@Test(expected = IllegalArgumentException.class)
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void aNewlineInTheModelIdentifierIsRejected() {
 		new TagModelVersion("clap\nv2", "v1");
 	}
 
 	/** A carriage return is rejected. */
-	@Test(expected = IllegalArgumentException.class)
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void aCarriageReturnInTheVocabularyVersionIsRejected() {
 		new TagModelVersion("clap", "v1\r");
 	}
 
 	/** The field separator the serialization uses (U+001F) is rejected inside a field. */
-	@Test(expected = IllegalArgumentException.class)
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void theFieldSeparatorIsRejected() {
 		new TagModelVersion("clapv2", "v1");
 	}
 
 	/** The record separator the serialization uses (U+001E) is rejected inside a field. */
-	@Test(expected = IllegalArgumentException.class)
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
 	public void theRecordSeparatorIsRejected() {
 		new TagModelVersion("clap", "v1");
 	}

@@ -89,6 +89,36 @@ public class WaveDataResampleTest extends TestSuiteBase {
 				resampled(new double[] { 0.5 }, 44100, 8000), 0.0);
 	}
 
+	/**
+	 * {@link WaveData#resampledFrameCount(int, int, int)} reports the frame count a
+	 * resample produces without doing it: equal rates pass the count through, a rate
+	 * change scales and rounds, the result never drops below one, and a non-positive
+	 * rate is rejected like {@link WaveData#resample(int, int)} itself.
+	 */
+	@Test(timeout = 60000)
+	public void resampledFrameCountMatchesTheResample() {
+		Assert.assertEquals("equal rates pass the count through",
+				441, WaveData.resampledFrameCount(441, 44100, 44100));
+		Assert.assertEquals("downsampling 44.1k->32k scales and rounds",
+				320, WaveData.resampledFrameCount(441, 44100, 32000));
+		Assert.assertEquals("upsampling 8k->32k scales up",
+				800, WaveData.resampledFrameCount(200, 8000, 32000));
+		Assert.assertEquals("a count that would round to zero is clamped to one",
+				1, WaveData.resampledFrameCount(1, 44100, 8000));
+
+		// The count agrees with the length resample actually produces.
+		double[] clip = { 0.0, 1.0, 2.0, 3.0 };
+		Assert.assertEquals(resampled(clip, 4, 8).length, WaveData.resampledFrameCount(4, 4, 8));
+		Assert.assertEquals(resampled(clip, 8, 4).length, WaveData.resampledFrameCount(4, 8, 4));
+
+		try {
+			WaveData.resampledFrameCount(100, 0, 32000);
+			Assert.fail("a non-positive source rate must be rejected");
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
+	}
+
 	/** A non-positive sample rate is rejected. */
 	@Test(timeout = 60000)
 	public void nonPositiveRatesAreRejected() {

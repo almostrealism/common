@@ -306,6 +306,27 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @return mono audio for the channel at {@code sampleRate}
 	 * @throws IllegalArgumentException if either sample rate is not positive
 	 */
+	/**
+	 * Returns the number of frames {@link #resample(int, int)} produces for a source of
+	 * {@code frames} frames converted from {@code fromRate} to {@code toRate}: the frame
+	 * count scaled by the rate ratio and rounded, never below one. This lets a caller
+	 * size or reject a resampled clip (for example against a model's minimum analysis
+	 * window) without performing the resample itself.
+	 *
+	 * @param frames   the source frame count
+	 * @param fromRate the source sample rate in Hz
+	 * @param toRate   the target sample rate in Hz
+	 * @return the resampled frame count, at least one
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public static int resampledFrameCount(int frames, int fromRate, int toRate) {
+		if (fromRate <= 0 || toRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+		if (fromRate == toRate) return frames;
+		return Math.max(1, (int) Math.round(frames * (double) toRate / fromRate));
+	}
+
 	public WaveData resample(int channel, int sampleRate) {
 		if (this.sampleRate <= 0 || sampleRate <= 0) {
 			throw new IllegalArgumentException("Sample rates must be positive");
@@ -318,7 +339,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		// a zero-size buffer, so an empty channel cannot reach here (and could not be
 		// returned either). The last source frame is therefore always a valid index.
 		int frames = getFrameCount();
-		int length = Math.max(1, (int) Math.round(frames * (double) sampleRate / this.sampleRate));
+		int length = resampledFrameCount(frames, this.sampleRate, sampleRate);
 		double step = (double) this.sampleRate / sampleRate;
 
 		// Linear interpolation expressed as a producer computation so it runs through the
