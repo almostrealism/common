@@ -4,6 +4,7 @@ Provides CRUD operations for projects, releases, and tasks,
 plus full-text search via SQLite FTS5.
 """
 
+import re
 import sqlite3
 import threading
 import uuid
@@ -121,6 +122,50 @@ def _normalized_source(source: object) -> object:
     returned unchanged for the database's own NOT NULL/type handling to catch.
     """
     return source.strip() if isinstance(source, str) else source
+
+
+# A release name is a prefix followed by a two- or three-part version, such as
+# "Common 0.78" or "Common 0.78.1". The prefix is empty or ends in a character
+# that is neither a digit nor a dot, so the version is the whole numeric tail.
+_RELEASE_VERSION = re.compile(r"^(?P<prefix>(?:.*[^\d.])?)(?P<version>\d+(?:\.\d+){1,2})$")
+
+
+def next_release_names(name: str) -> list:
+    """Return the names of the releases that would follow the release *name*,
+    smallest increment first.
+
+    For a three-part version ``x.y.z`` the candidates are the next patch
+    ``x.y.(z+1)``, the next minor ``x.(y+1).0`` and the next major ``(x+1).0``;
+    for a two-part version ``x.y`` they are ``x.(y+1)`` and ``(x+1).0``. Each
+    candidate keeps the prefix of *name*, so ``"Common 0.78"`` is followed by
+    ``"Common 0.79"`` and then ``"Common 1.0"``. A name without such a version
+    has no successors and returns an empty list.
+    """
+    match = _RELEASE_VERSION.match((name or "").strip())
+    if not match:
+        return []
+    prefix = match.group("prefix")
+    parts = [int(p) for p in match.group("version").split(".")]
+    candidates = []
+    if len(parts) == 3:
+        candidates.append(f"{parts[0]}.{parts[1]}.{parts[2] + 1}")
+        candidates.append(f"{parts[0]}.{parts[1] + 1}.0")
+    else:
+        candidates.append(f"{parts[0]}.{parts[1] + 1}")
+    candidates.append(f"{parts[0] + 1}.0")
+    return [prefix + version for version in candidates]
+
+
+def _follow_up_workstream(source: object) -> Optional[str]:
+    """Return the workstream named by a ``follow-up:<workstream>/<job>``
+    source, or None when *source* is not a follow-up provenance."""
+    if not isinstance(source, str):
+        return None
+    source = source.strip()
+    if not source.startswith(FOLLOW_UP_SOURCE_PREFIX):
+        return None
+    workstream = source[len(FOLLOW_UP_SOURCE_PREFIX):].partition("/")[0].strip()
+    return workstream or None
 
 # Claim order: the most important task first, then the one waiting longest.
 _CLAIM_ORDER = "tasks.priority DESC, tasks.created_at ASC"
@@ -390,11 +435,15 @@ class TrackerStore:
         """Create a new task and return it.
 
         ``blocked_by`` lists the ids of tasks that must close before this one
-        can be claimed.
+        can be claimed. A follow-up task (``follow-up:`` source) given a
+        project but no release goes into the release
+        :meth:`_follow_up_release_locked` chooses.
         """
         task_id = task_id or str(uuid.uuid4())
         now = created_at or _now()
         with self._write():
+            if not release_id and project_id:
+                release_id = self._follow_up_release_locked(project_id, source)
             self._conn.execute(
                 "INSERT INTO tasks "
                 "(id, title, description, status, priority, stage, source, "
@@ -616,7 +665,8 @@ class TrackerStore:
         The count of the job's existing follow-up tasks and the insert run as
         one transaction under the store lock, so a looping caller cannot race
         past ``per_job_cap``. The project must exist; the release, when given,
-        is used as-is and not created.
+        is used as-is and not created. When it is not given, the release is
+        the one :meth:`_follow_up_release_locked` chooses.
 
         Returns a dict whose ``status`` is one of:
             ``ok`` — with ``task``;
@@ -671,6 +721,8 @@ class TrackerStore:
         ).fetchone()[0]
         if count >= per_job_cap:
             return {"status": "cap_reached", "count": count, "cap": per_job_cap}
+        if not release_id:
+            release_id = self._follow_up_release_locked(project_id, normalized)
         task_id = str(uuid.uuid4())
         now = _now()
         self._conn.execute(
@@ -682,6 +734,44 @@ class TrackerStore:
              release_id or None, now, now),
         )
         return {"status": "ok", "_task_id": task_id}
+
+    def _follow_up_release_locked(self, project_id: str, source: object) -> Optional[str]:
+        """Return the id of the release a follow-up task filed under *source*
+        into *project_id* goes into when its filer names none, or None.
+
+        The current release is the release of the task the filing workstream
+        has claimed and is still working on in that project (one matching
+        ``_AWAITING_CLOSE_OUT``; the most recently updated, when it holds
+        several). A closed task, or a backlog task a person linked to the
+        workstream, does not set the current release. The follow-up goes into
+        the first release of the same project named by
+        :func:`next_release_names` of the current release, and into the
+        current release itself when none of those exists. A source that is not
+        a follow-up, or a workstream holding no task with a release in the
+        project, chooses no release. The caller holds the store lock.
+        """
+        workstream_id = _follow_up_workstream(source)
+        if not workstream_id:
+            return None
+        current = self._conn.execute(
+            "SELECT releases.id, releases.name FROM tasks "
+            "JOIN releases ON releases.id = tasks.release_id "
+            f"WHERE tasks.workstream_id = ? AND {_AWAITING_CLOSE_OUT} "
+            "AND tasks.project_id = ? AND releases.project_id = ? "
+            "ORDER BY tasks.updated_at DESC, tasks.id ASC LIMIT 1",
+            (workstream_id, project_id, project_id),
+        ).fetchone()
+        if not current:
+            return None
+        for name in next_release_names(current["name"]):
+            following = self._conn.execute(
+                "SELECT id FROM releases WHERE project_id = ? AND name = ? "
+                "ORDER BY created_at ASC, id ASC LIMIT 1",
+                (project_id, name),
+            ).fetchone()
+            if following:
+                return following["id"]
+        return current["id"]
 
     # ------------------------------------------------------------------
     # Claiming work

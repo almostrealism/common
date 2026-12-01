@@ -139,7 +139,14 @@ def workstream_submit_task(
             rejecting the submission. Use it for automated submissions on
             branches nobody registered by hand — a CI auto-resolve job, for
             instance. The result reports ``workstreamCreated`` when a
-            workstream was created.
+            workstream was created. A workstream is a collection of work that
+            fits together and lives for many days while a project completes —
+            not a commit, and not a PR per change — so do not use this flag to
+            spin up a workstream for a one-off: a single-sentence or single-file
+            change, a doc tweak, or recording owner decisions about work that
+            already has a workstream. Owner input on active work is a task on
+            that work's existing workstream (pass its ``workstream_id``), not a
+            reason to create a new one.
         description: Short human-readable description of the task (shown
             in Slack notifications).
         max_turns: Maximum Claude Code turns (0 = use workstream default).
