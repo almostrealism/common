@@ -372,6 +372,14 @@ class TypeMetadataTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.read(self.NAMES, [self.ROWS[1], self.ROWS[0], self.ROWS[2]])
 
+    def test_duplicate_type_names_rejected(self):
+        """A repeated name would collapse onto one index in the name mappings, so it is refused."""
+        for names, repeated in ((["A", "B", "A"], "A"), (["A", "B", "B"], "B"), (["C", "B", "C"], "C")):
+            rows = [name + "\tcb_sensory\tgustatory" for name in names]
+            with self.subTest(names=names), self.assertRaises(SystemExit) as raised:
+                self.read(names, rows)
+            self.assertIn("type %r more than once" % repeated, str(raised.exception))
+
 
 class MatrixInputsTest(unittest.TestCase):
     """The circuit cut accepts only a reference computed from every input file of this matrix."""

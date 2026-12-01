@@ -535,17 +535,24 @@ def read_type_metadata(directory):
     ``class`` row per line of ``cell-types.txt``, in the same order, after the
     ``ANNOTATIONS_HEADER`` line: the control
     draw and the row scale index these lists by type, so a short or malformed
-    file would silently change the experiment.
+    file would silently change the experiment. Type names must be unique, as the
+    Java ``CellTypeConnectome`` loader requires: the name-to-index mappings built
+    from this list would otherwise collapse a duplicate onto one index.
 
     Returns:
         ``(names, superclasses, classes)``.
 
     Raises:
-        SystemExit: if the header is missing or wrong, or the annotations do not
-            give one three-field row per type.
+        SystemExit: if a type name is repeated, the header is missing or wrong,
+            or the annotations do not give one three-field row per type.
     """
     with open(os.path.join(directory, TYPES_OUTPUT)) as source:
         names = [line.rstrip("\n") for line in source if line.strip()]
+    seen = set()
+    for name in names:
+        if name in seen:
+            raise SystemExit("%s lists the type %r more than once" % (TYPES_OUTPUT, name))
+        seen.add(name)
     rows = read_table_rows(directory, ANNOTATIONS_OUTPUT, ANNOTATIONS_HEADER)
     if len(rows) != len(names):
         raise SystemExit("%s has %d rows for the %d types of %s"
