@@ -13,11 +13,17 @@ reference is the Javadoc of `Clap2`, `Clap2AudioEncoder`, `Clap2TextEncoder`, `C
 `Clap2Tokenizer` and `TagVocabulary`, and section 7 of the [`engine/ml` README](../../engine/ml/README.md).
 This page shows how the pieces fit together and which numerical contract each one keeps.
 
-Every code block and behavioural claim below is pinned by a named method of one of two synthetic
-tests in `engine/ml` (`org.almostrealism.ml.clap`): **`Clap2SyntheticTest`** and
+Every code block below, and the synthetic contracts it illustrates (layout, padding and masking,
+windowing, caption averaging, caching, scoring), is pinned by a named method of one of two
+synthetic tests in `engine/ml` (`org.almostrealism.ml.clap`): **`Clap2SyntheticTest`** and
 **`Clap2TaggingTest`**. Both extend `TestSuiteBase` and build over `Clap2WeightFixture` random
 weights, so they run on **any** backend with no model download and no Metal. Each snippet names
 the method that executes it; if a snippet drifts from the code, that method fails in CI.
+
+The rest of the page is not executed by those tests: the real-weight figures (§7, measured by the
+gated `Clap2NativeTaggingTest`), the native-only inference boundary, the model card's advice, and
+the weights-family and configuration details (§6) are documentation backed by the production code
+and by the [feasibility report](../../engine/ml/docs/audio-tagging-feasibility.md).
 
 ---
 
@@ -304,7 +310,7 @@ that ordinary run-to-run variation does not fail it:
 | Worst audio-embedding parity vs reference, over 27 probe clips | **0.999998** | at least `0.99999` (`AUDIO_PARITY`) |
 | Clips with a describing tag among their top 3, on raw cosine scores | **16 of 27** | at least `14` (`MIN_TOP_HITS`, `TOP = 3`) |
 | Every synthesized drum clip has a describing tag in its top 3 | yes | — |
-| Native `Clap2Tokenizer` ids vs reference dump | identical | asserted equal (synthetic `Clap2TaggingTest` covers this on any backend) |
+| Native `Clap2Tokenizer` ids vs reference dump | identical | asserted equal for every caption of the full reference dump (`tokenizerMatchesReferenceDump`); the synthetic `Clap2TaggingTest.tokenizerReproducesReferenceIds` covers the committed probe subset on any backend |
 
 The full feasibility, memory, cost and licence study is in
 [`engine/ml/docs/audio-tagging-feasibility.md`](../../engine/ml/docs/audio-tagging-feasibility.md).
@@ -324,4 +330,4 @@ The full feasibility, memory, cost and licence study is in
 | `engine/ml/src/main/resources/pdsl/clap2.pdsl` | Both towers (`clap2_audio_tower`, `clap2_text_tower`) |
 | `engine/ml/src/test/java/org/almostrealism/ml/clap/Clap2SyntheticTest.java` | Drift-guard: towers, patches, angles, similarity, padding masking |
 | `engine/ml/src/test/java/org/almostrealism/ml/clap/Clap2TaggingTest.java` | Drift-guard: tokenizer parity, windowing, tag averaging, scoring, cache |
-| `engine/ml/src/test/java/org/almostrealism/ml/clap/Clap2NativeTaggingTest.java` | Gated real-weight parity and ranking (not run in CI) |
+| `engine/ml/src/test/java/org/almostrealism/ml/clap/Clap2NativeTaggingTest.java` | Gated real-weight tokenizer parity, embedding parity and ranking (not run in CI) |
