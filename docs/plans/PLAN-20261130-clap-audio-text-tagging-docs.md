@@ -36,14 +36,20 @@ contrastive audio–text family in `org.almostrealism.ml.clap`:
   (version and tags), releasing the eldest when the cache overflows.
 - `Clap2.score(waveform, TagVocabulary | List<String>)` — the zero-shot tagging
   entry point: one score per tag, against a vocabulary the application defines and
-  can change **without retraining**.
+  can change **without retraining**. It runs the audio tower and returns an
+  unevaluated `CollectionProducer` of raw cosines; the caller evaluates it, and must
+  do so before the next `score`, because the producer reads the audio encoder's clip
+  buffer, which the next call overwrites.
 
 The port reproduces the reference CLAP2-S model to a cosine of **0.999998** on real
 weights. This is a flagship capability — zero-shot, retraining-free multimodal
 scoring that runs natively across every backend — and it is a crisp exemplar of THE
-FUNDAMENTAL RULE: the whole scoring path (log-mel front end, patch layout, caption
-averaging, cosine similarity) is one `CollectionProducer` graph compiled to native
-code, with no element-wise Java math.
+FUNDAMENTAL RULE: every numeric step of the scoring path runs as compiled native
+code with no element-wise Java math. That code is not one graph but a few: the
+compiled tower models (log-mel front end, patch layout, transformer), compiled
+device-side accumulations (window and caption averaging via `MeanDirection`), and the
+`similarity` producer that `score` returns. Java only sequences them and tokenizes
+captions.
 
 Yet this subsystem lives in **no internals page**, is **absent from `llms.txt`**'s
 internals index, and its only prose is section 7 of `engine/ml/README.md`, the
@@ -85,10 +91,16 @@ Concrete, actionable deliverables:
      least-recently-used cache of `TAG_EMBEDDING_CACHE_SIZE` vocabularies (so a
      returned embedding is owned by the model and is released once enough other
      vocabularies have been embedded), and
-     `Clap2.score` returning per-tag raw cosine (with `logits` available; per-tag
-     centering/thresholds named as a consumer responsibility).
-   - A **FUNDAMENTAL RULE** call-out: the scoring path is a single compiled graph,
-     not Java arithmetic; `score`/`embed` are the host-boundary evaluations.
+     `Clap2.score` returning an unevaluated producer of per-tag raw cosines (with
+     `logits` available; per-tag centering/thresholds named as a consumer
+     responsibility). The page must state that this producer has to be evaluated
+     before the next `score` call, because it reads the clip buffer that call
+     overwrites.
+   - A **FUNDAMENTAL RULE** call-out: every numeric step is compiled native code, not
+     Java arithmetic. The towers run as compiled models inside `score`/`embed`,
+     averaging is a device-side accumulation, and the host-boundary evaluation of the
+     scores belongs to the **caller**, who evaluates the producer `score` returns.
+     `score` does not evaluate it.
    - **Config and weights**: `Clap2Config.of(...)` reads the architecture of any
      released family size from the weights; the real-weight path is gated, the
      synthetic path is not.
@@ -129,9 +141,14 @@ Concrete, actionable deliverables:
    `Clap2SyntheticTest`'s `clip` helper is `private` and is a different signature),
    not a new `ClapAudioTextTaggingExamplesTest` class repeating the same assertions,
    which the `duplicate_code` check would likely reject. The real-weight parity
-   figures (cosine 0.999998, drum-clip top-3, 16/27 overall) are reported in the
-   page as measured results and attributed to the gated `Clap2NativeTaggingTest`;
-   the page does not assert them itself.
+   figures (audio cosine 0.999998; every synthesized drum clip with a describing tag
+   in its top 3; 16 of 27 probe clips with a describing tag in their top 3 on raw
+   cosine scores) are reported in the page as measured results and attributed to
+   the gated `Clap2NativeTaggingTest`. The page does not assert them itself. Note
+   that the gated test's own thresholds are looser than the measured figures: audio
+   parity of at least `0.99999` and at least 14 top-3 hits. The page should give
+   both the measured figures and the asserted thresholds, so neither is mistaken for
+   the other.
 
 3. **Cross-links and index updates:**
    - Add the `clap-audio-text-tagging.md` entry to `llms.txt`'s internals index,
@@ -231,4 +248,9 @@ every documented snippet pinned by an existing test method.
 3. **Cache lifetime is a caller-visible contract.** `Clap2.embed` returns a
    collection the model may destroy after `TAG_EMBEDDING_CACHE_SIZE` other
    vocabularies are embedded. The page must state this plainly so callers do not
-   hold the returned collection across many vocabularies.
+   hold the returned collection across many vocabularies. `Clap2.score` has a
+   similar contract: its producer must be evaluated before the next `score`. Both
+   contracts live only in Javadoc, and nothing in the API enforces them. Should the
+   page only document them, or should a follow-up tracker task ask whether the API
+   should enforce them? Either way it is outside this plan's documentation-only
+   scope.
