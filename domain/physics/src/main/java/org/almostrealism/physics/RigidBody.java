@@ -201,8 +201,9 @@ public interface RigidBody {
 		public void addUpdateListener(Temporal l) { this.listeners.add(l); }
 		
 		/**
-		 * Sets the mass of this body and recomputes its linear and angular momentum
-		 * to remain consistent with the current velocities.
+		 * Sets the mass of this body and recomputes its linear momentum ({@code m v}) and
+		 * angular momentum ({@code I w}, from the {@link #getInertia() inertia tensor}, which
+		 * does not depend on this mass) to remain consistent with the current velocities.
 		 *
 		 * @param mass  the new mass value
 		 */
@@ -230,7 +231,8 @@ public interface RigidBody {
 		}
 		
 		/**
-		 * Sets the angular velocity and updates angular momentum accordingly.
+		 * Sets the angular velocity and updates angular momentum accordingly, as the
+		 * {@link #getInertia() inertia tensor} applied to the angular velocity.
 		 *
 		 * @param w  the new angular velocity vector
 		 */

@@ -665,7 +665,7 @@ class GitRepositorySetup implements ConsoleFeatures {
                         + " failed (exit " + checkoutExit + ") in " + depPath);
                 }
             } else {
-                String startPoint = "origin/" + baseBranch;
+                String startPoint = dependentStartPoint(gitOps, baseBranch);
                 log("Creating branch " + targetBranch + " from " + startPoint + " in " + depPath);
                 int createExit = gitOps.execute("checkout", "-b", targetBranch, "--no-track", startPoint);
                 if (createExit != 0) {
@@ -696,6 +696,38 @@ class GitRepositorySetup implements ConsoleFeatures {
         }
 
         synchronizeDependent(gitOps, depPath, targetBranch, baseBranch);
+    }
+
+    /**
+     * Returns the revision a dependent repo's missing target branch is created
+     * from: {@code origin/<baseBranch>} when the dependent repo carries it,
+     * otherwise the dependent repo's own default branch ({@code origin/HEAD}).
+     *
+     * <p>A dependent repo need not share the primary repo's base-branch name —
+     * a framework checkout on {@code master} beside a consumer on {@code main}
+     * — and requiring {@code origin/<baseBranch>} there would fail the job
+     * before it started. When neither ref resolves, {@code origin/<baseBranch>}
+     * is returned so the branch creation fails naming the expected ref.</p>
+     *
+     * @param gitOps     git operations bound to the dependent repo
+     * @param baseBranch the job's base branch, possibly {@code null}
+     * @return the start point to create the target branch from
+     * @throws IOException          if a git process cannot be started
+     * @throws InterruptedException if a command is interrupted
+     */
+    private static String dependentStartPoint(GitOperations gitOps, String baseBranch)
+            throws IOException, InterruptedException {
+        String remoteBase = "origin/" + baseBranch;
+        boolean hasBase = baseBranch != null && !baseBranch.isEmpty()
+                && gitOps.execute("show-ref", "--verify", "--quiet",
+                        "refs/remotes/" + remoteBase) == 0;
+        if (hasBase) {
+            return remoteBase;
+        }
+        if (gitOps.execute("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD") == 0) {
+            return "origin/HEAD";
+        }
+        return remoteBase;
     }
 
     /**
