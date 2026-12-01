@@ -538,6 +538,22 @@ class ReadyToLaunchTest(unittest.TestCase):
         facts = labels.gather(client, item)
         self.assertNotIn("files", facts)
 
+    def test_gather_skips_the_files_of_a_non_draft_pr(self):
+        # Draft is no longer the gate: a non-draft pull request that is not a
+        # plan candidate (here, one targeting a branch other than the default)
+        # still skips the files request. The draft flag only decides which plan
+        # state a candidate carries, not whether its files are read.
+        item = {"number": 7, "head": {"sha": "abc", "ref": "feature/x",
+                                      "repo": {"full_name": "owner/repo"}}}
+        client = FakeClient([
+            ("pulls/7", plan_pr(draft=False, base_ref="release")),
+            ("actions/workflows/", {"workflow_runs": []}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+        ])
+        facts = labels.gather(client, item)
+        self.assertNotIn("files", facts)
+        self.assertFalse(labels.ready_to_launch(facts, client.repo))
+
 
 class PlanOnlyTest(unittest.TestCase):
     """``plan_only``: the branch carries a plan and nothing else, so it is never
