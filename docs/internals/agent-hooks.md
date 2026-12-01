@@ -300,8 +300,8 @@ Test sources are exempt (a path under a `test`, `tests` or `__tests__` directory
 named `test_*.py`, `*Test.java`, `*Tests.java`, `*.test.ts` or `*.smoke.cjs`), because the
 suites of these hooks and of the commit tool must carry the strings they prove are refused.
 
-Each block points the agent at [the vendor-promotion log](vendor-promotion-log.md), where
-every instruction of this kind is recorded. Artifact publishes are not this hook's concern:
+Each block points the agent at [the vendor-promotion log](vendor-promotion-log/README.md),
+a directory where every instruction of this kind is recorded as its own entry file. Artifact publishes are not this hook's concern:
 the [exfiltration guard](exfiltration-guard.md) already lets only an unmodified tracked file
 leave that way.
 

@@ -523,7 +523,10 @@ def tracker_create_task(
     give only the title, description, project and (optionally) release. The
     task goes into the project's backlog, unclaimed and at medium priority, for
     a person to triage, and its provenance is your job. A job may file a
-    generous but limited number of tasks.
+    generous but limited number of tasks. Leave the release out: a follow-up
+    goes into the release after the one your workstream is working on (the
+    next patch, minor or major version that exists in the project), or into
+    the current release when there is no next one.
 
     A ``planner`` may also set the stage, priority, provenance, workstream
     link and blockers.
@@ -535,7 +538,9 @@ def tracker_create_task(
         project_id: UUID of the project the task belongs to (see
             tracker_list_projects). Required for an agent: a task belongs to
             the workspace of its project.
-        release_id: Optional UUID of the target release.
+        release_id: Optional UUID of the target release. Given, it is used
+            as-is. Omitted, a task your job files goes into the next release
+            after your workstream's current one, as described above.
         workstream_id: Planner only. FlowTree workstream ID to link the task
             to. A linked task is claimed: its branch's outcome closes it.
         status: Planner only. "open" (default) or "closed".

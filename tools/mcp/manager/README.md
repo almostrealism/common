@@ -86,6 +86,20 @@ impediment, not an escape hatch from difficult but doable work.
 
 ### Starting deliberate work
 
+A workstream is a collection of work that fits together and lives for many days
+while a project completes — a whole feature, redesign, or investigation and all
+the commits and pull requests that finishing it takes. It is **not** a commit,
+and **not** a PR per change. Registering one for a single-sentence or
+single-file change, a documentation tweak, or to record the owner's decisions
+about work that already has a workstream is **not permitted**: when the owner
+weighs in on active work, that is a task on the existing workstream for that
+work, not a reason to register a new one. `workstream_register` enforces this
+mechanically — it requires a `justification` (the project, why no existing
+workstream on the repo is its home, and the expected span of the work) and
+refuses, naming the workstream that already owns the plan, when a non-archived
+workstream on the same repository already targets the planning document the new
+branch would edit.
+
 Work an operator starts on purpose — as opposed to the merge-triggered
 `plan-next-task` automation that maintains a fixed number of active project
 branches — goes through `workstream_register` directly:
