@@ -650,8 +650,8 @@ Notes on the declarations:
   type argument `Graph<Element>`. That is a design decision, not a fill-in of the existing defaults.
 - **`Atom`, `Shell` and `SubShell` are host-object containers that parallel the `Parent`/`Group`
   vocabulary without implementing it.** An `Atom` holds a `List<Shell>`, a `Shell` holds a
-  `SubShell[]` (exposed as an `Iterable<SubShell>` by `subShells()`), and a `SubShell` yields `Electron`s — a
-  nested containment that `Parent<T>` (`getChildren() : Collection<T>`) and `Group<T>`
+  `SubShell[]` (exposed as an `Iterable<SubShell>` by `subShells()`), and a `SubShell` yields
+  `Electron`s — a nested containment that `Parent<T>` (`getChildren() : Collection<T>`) and `Group<T>`
   (`children() : Stream<T>`) already name. Neither link is blocked by the module graph; each is an
   API decision, and the two cases differ:
   - `Atom` exposes no enumeration of its shells at all (only `getValenceShell()`), so making it a
