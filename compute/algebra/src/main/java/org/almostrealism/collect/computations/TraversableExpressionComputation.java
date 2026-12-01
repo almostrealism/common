@@ -214,13 +214,19 @@ public abstract class TraversableExpressionComputation
 	 *
 	 * <p>Subclasses whose expression is already trivial to inline everywhere (a uniform fill such as
 	 * zeros or a single repeated value) override this to return {@code false}, because a buffer of
-	 * that value is never cheaper to read than the value itself.</p>
+	 * that value is never cheaper to read than the value itself. A bare arithmetic sequence opts
+	 * out as well, so that its integer values are never rounded by a buffer's precision.</p>
+	 *
+	 * <p>Known limitation: a large composite built on an arithmetic sequence (for example
+	 * {@code integers(0, n).multiply(2)}) is still materializable, so when its buffer is single
+	 * precision the values past {@code 2^24} are rounded. Narrowing this rule to every leaf input
+	 * would also stop real-valued tables derived from {@code integers()} from isolating, which
+	 * is what the rule exists for; telling the two apart is a separate design decision.</p>
 	 *
 	 * @return {@code true} if a large instance should be isolated by
 	 *         {@link #isIsolationTarget(ProcessContext)}
 	 */
 	protected boolean isMaterializableConstant() {
-		// TODO(review): a large composite of integers() (e.g. integers(0, n).multiply(2)) still isolates into FP32 and can round values past 2^24
 		return isConstant();
 	}
 
