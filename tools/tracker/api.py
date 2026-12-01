@@ -1022,7 +1022,8 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         priority 0, so it is never claimable and survives the merge of the
         branch that raised it. ``source`` must start with ``follow-up:``; it is
         the filing job's provenance and the count of the job's existing
-        follow-up tasks is capped. The project must exist; the release, when
+        follow-up tasks is capped. Without a release the task goes into the
+        next release the store chooses. The project must exist; the release, when
         given, is used as-is.
         """
         auth_err = await _check_auth(request)

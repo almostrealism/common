@@ -538,6 +538,17 @@ final class WorkstreamRegistrationHandler {
      * exact match always wins, so a workstream that genuinely tracks
      * {@code (branch, repo)} is never returned as a dependent-repo match.</p>
      *
+     * <p>A genuinely new branch (no exact match above) whose
+     * {@code planningDocument} a non-archived workstream on the same repository
+     * already owns is refused rather than registered, naming that workstream
+     * (see {@link NotifierRegistry#findByRepoAndPlanningDocument}). A workstream
+     * is a long-lived collection of work, not a commit or a PR per change, so a
+     * second branch aimed at an existing plan — the obvious case being a
+     * {@code docs/...} branch that only edits a plan document — belongs on the
+     * workstream that already owns it. The check fires only when the request
+     * names a planning document, so the {@code createWorkstreamIfMissing} submit
+     * path, which forwards none, is unaffected.</p>
+     *
      * <p>Registration is idempotent under concurrency as well as in sequence:
      * the lookup and the creation run as one step
      * ({@link NotifierRegistry#registerExclusively}), so of two requests for
@@ -674,6 +685,30 @@ final class WorkstreamRegistrationHandler {
             log.accept("Workstream already exists for branch " + defaultBranch
                 + ": " + existing.getWorkstreamId() + " — returning existing");
             return Registration.alreadyRegistered(existing);
+        }
+
+        // Refuse a workstream whose plan a non-archived one already owns (see
+        // findByRepoAndPlanningDocument). Guarded on a non-empty
+        // planningDocument: a registration naming no plan cannot collide.
+        if (planningDocument != null && !planningDocument.isEmpty()) {
+            Workstream planOwner =
+                notifiers.findByRepoAndPlanningDocument(repoUrl, planningDocument);
+            if (planOwner != null) {
+                log.accept("Refusing to register branch " + defaultBranch
+                    + ": planning document " + planningDocument
+                    + " is already owned by workstream " + planOwner.getWorkstreamId());
+                return Registration.failed(errorResponse.apply(
+                    "A non-archived workstream already owns this planning document: "
+                    + planOwner.getWorkstreamId() + " (branch "
+                    + planOwner.getDefaultBranch() + "). A workstream is a collection"
+                    + " of work that fits together and lives for many days while a"
+                    + " project completes — not a commit, and not a PR per change."
+                    + " Owner input on active work, a doc tweak, or a single change"
+                    + " belongs on that existing workstream: send a task to "
+                    + planOwner.getWorkstreamId() + " instead. Register a new"
+                    + " workstream only for a genuinely new project, with its own"
+                    + " planning document."));
+            }
         }
 
         // Reuse a workstream that already covers this branch as a dependent
