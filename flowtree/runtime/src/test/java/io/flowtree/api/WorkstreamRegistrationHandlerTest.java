@@ -26,6 +26,9 @@ import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -523,5 +526,113 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
         assertNotNull("an explicit settledCiTrigger on the submit path is preserved",
                 created.getSettledCiTrigger());
         assertEquals("workflow:build.yaml", created.getSettledCiTrigger().spec());
+    }
+
+    /**
+     * A representative planning-document path an active workstream owns, used
+     * by the plan-duplication tests. The handler treats {@code planningDocument}
+     * as an opaque value compared only for equality, so any distinct path serves
+     * here; the value is deliberately self-contained rather than pointing at a
+     * real planning document.
+     */
+    private static final String PLAN_DOC = "planning/active-project.md";
+    /** The long-lived branch of the workstream that already owns {@link #PLAN_DOC}. */
+    private static final String PLAN_OWNER_BRANCH = "feature/active-project";
+
+    /**
+     * A notifier holding one workstream on {@link #COMMON_REPO} that already
+     * owns {@link #PLAN_DOC}. Its archived flag is the carve-out under test: an
+     * archived owner's plan may be revisited by a new workstream.
+     */
+    private static SlackNotifier planOwnerNotifier(boolean archived) {
+        SlackNotifier notifier = new SlackNotifier(null);
+        Workstream owner = new Workstream("C_PLAN_OWNER", "#w-active");
+        owner.setDefaultBranch(PLAN_OWNER_BRANCH);
+        owner.setRepoUrl(COMMON_REPO);
+        owner.setPlanningDocument(PLAN_DOC);
+        owner.setArchived(archived);
+        notifier.registerWorkstream(owner);
+        return notifier;
+    }
+
+    /** A registration body naming {@code branch} on {@link #COMMON_REPO} with {@code planningDocument}. */
+    private static String bodyWithPlan(String branch, String planningDocument) {
+        return "{\"defaultBranch\":\"" + branch + "\",\"baseBranch\":\"master\",\"repoUrl\":\""
+                + COMMON_REPO + "\",\"planningDocument\":\"" + planningDocument + "\"}";
+    }
+
+    /** Reads a fixed-length response's body as UTF-8 text. */
+    private static String responseText(Response response) {
+        try (InputStream in = response.getData()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * A second branch whose only target is a planning document a non-archived
+     * workstream already owns is refused, not registered. The refusal names the
+     * workstream that owns the plan so the caller sends work there instead, and
+     * no competing workstream is created.
+     */
+    @Test(timeout = 10000)
+    public void registeringADuplicatePlanDocumentIsRefused() {
+        SlackNotifier notifier = planOwnerNotifier(false);
+        String ownerId = notifier.findWorkstreamByBranchAndRepo(PLAN_OWNER_BRANCH, COMMON_REPO)
+                .getWorkstreamId();
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+
+        WorkstreamRegistrationHandler.Registration result = handler.register(
+                bodyWithPlan("docs/edit-active-plan", PLAN_DOC), "docs/edit-active-plan");
+
+        assertNotNull("a duplicate-plan registration must fail", result.failure());
+        assertNull("no workstream is created on refusal", result.workstream());
+        assertNull("the refused branch must not have been registered",
+                notifier.findWorkstreamByBranchAndRepo("docs/edit-active-plan", COMMON_REPO));
+        assertTrue("the refusal must name the workstream that owns the plan",
+                responseText(result.failure()).contains(ownerId));
+        assertEquals("only the original owner remains", 1, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * A genuinely new project — a different planning document on the same repo —
+     * registers normally; the plan-duplication refusal fires only on a document
+     * a non-archived workstream already owns.
+     */
+    @Test(timeout = 10000)
+    public void registeringAGenuinelyNewPlanDocumentSucceeds() {
+        SlackNotifier notifier = planOwnerNotifier(false);
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+
+        WorkstreamRegistrationHandler.Registration result = handler.register(
+                bodyWithPlan("feature/second-project", "planning/second-project.md"),
+                "feature/second-project");
+
+        assertNull("a new project's registration must succeed", result.failure());
+        assertNotNull(result.workstream());
+        assertFalse("a new project is not an existing match", result.existing());
+        Workstream created =
+                notifier.findWorkstreamByBranchAndRepo("feature/second-project", COMMON_REPO);
+        assertNotNull("the new project's workstream is created", created);
+        assertEquals("planning/second-project.md", created.getPlanningDocument());
+    }
+
+    /**
+     * An archived workstream's plan does not block a new workstream from the
+     * same document: its work is settled, so a successor may legitimately
+     * revisit it once the old one is closed out.
+     */
+    @Test(timeout = 10000)
+    public void anArchivedPlanOwnerDoesNotBlockItsDocument() {
+        SlackNotifier notifier = planOwnerNotifier(true);
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+
+        WorkstreamRegistrationHandler.Registration result = handler.register(
+                bodyWithPlan("feature/revived-project", PLAN_DOC), "feature/revived-project");
+
+        assertNull("an archived owner must not block the document", result.failure());
+        assertNotNull("a successor workstream is created", result.workstream());
+        assertNotNull(notifier.findWorkstreamByBranchAndRepo("feature/revived-project", COMMON_REPO));
     }
 }
