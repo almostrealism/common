@@ -325,10 +325,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * Constructs a factory for producing {@link AcceleratedProcessDetails} instances, treating
 	 * the calling thread of every request as though it might always be one of {@code executor}'s
 	 * own (see {@link #ProcessDetailsFactory(boolean, int, List, int, int, Supplier, Executor,
-	 * BooleanSupplier)}), and recording no offset for the result within the output argument.
-	 * A caller using this overload has no way to report otherwise, so a blocking argument
-	 * request is always issued on a freshly spawned dedicated thread rather than the calling
-	 * thread, preserving this constructor's original behavior.
+	 * BooleanSupplier)}). A caller using this overload has no way to report that a thread is
+	 * not an executor thread, so a blocking argument request is always issued on a freshly
+	 * spawned dedicated thread rather than the calling thread, preserving this constructor's
+	 * original behavior. The result is recorded as starting at offset {@code 0} within the
+	 * output argument.
 	 *
 	 * @param fixedCount True if the kernel size is fixed at construction time
 	 * @param count Declared number of parallel work items (used when fixedCount is true)
