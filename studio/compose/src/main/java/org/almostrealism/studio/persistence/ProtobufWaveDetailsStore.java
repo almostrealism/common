@@ -82,6 +82,9 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	/** Prefix of the marker's second line, which records the frequency layout it was validated under. */
 	private static final String LAYOUT_PREFIX = "frequency-layout=";
 
+	/** Prefix of the marker's optional third line, which records the descriptive-tag version it was validated under. */
+	private static final String TAG_PREFIX = "tag-version=";
+
 	/** The underlying disk store that handles batched serialization and index management. */
 	private final ProtobufDiskStore<Audio.WaveDetailData> diskStore;
 
@@ -312,8 +315,50 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		}
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The tag version is read from the marker's optional third line, gated on the
+	 * recorded {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency layout} exactly as
+	 * {@link #getValidatedModel()} gates the model: a marker written under a layout this
+	 * build does not understand, or before the layout was recorded, vouches for no tag
+	 * version. A marker with no third line (written by a build without descriptive
+	 * tagging, or validated with no tag provider) returns {@code null}.</p>
+	 */
+	@Override
+	public String getValidatedTagVersion() {
+		Path marker = markerPath();
+		if (!Files.exists(marker)) return null;
+
+		try {
+			String[] lines = Files.readString(marker).trim().split("\n");
+			int layout = lines.length > 1 && lines[1].startsWith(LAYOUT_PREFIX)
+					? Integer.parseInt(lines[1].substring(LAYOUT_PREFIX.length()).trim()) : 0;
+			if (layout != WaveDetails.FREQUENCY_LAYOUT_VERSION) return null;
+
+			if (lines.length > 2 && lines[2].startsWith(TAG_PREFIX)) {
+				String tag = lines[2].substring(TAG_PREFIX.length()).trim();
+				return tag.isEmpty() ? null : tag;
+			}
+			return null;
+		} catch (NumberFormatException e) {
+			warn("Unreadable frequency layout in validated-model marker at " + marker, e);
+			return null;
+		} catch (IOException e) {
+			// Degrade to a rescan rather than aborting the library open that reads this.
+			warn("Unable to read validated-model marker at " + marker, e);
+			return null;
+		}
+	}
+
 	@Override
 	public void setValidatedModel(String modelIdentifier, Predicate<Set<String>> complete) {
+		setValidatedModel(modelIdentifier, null, complete);
+	}
+
+	@Override
+	public void setValidatedModel(String modelIdentifier, String tagVersion,
+								  Predicate<Set<String>> complete) {
 		synchronized (writeLock) {
 			if (modelIdentifier == null || !complete.test(allIdentifiers())) {
 				clearValidatedModel();
@@ -323,11 +368,15 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			// The marker must never vouch for a record that is not yet on disk.
 			diskStore.flush();
 
+			// The tag line is only written when a tag version was validated, so a
+			// library with no tag provider writes a byte-identical two-line marker.
+			String contents = modelIdentifier + "\n" + LAYOUT_PREFIX + WaveDetails.FREQUENCY_LAYOUT_VERSION
+					+ (tagVersion == null ? "" : "\n" + TAG_PREFIX + tagVersion);
+
 			Path marker = markerPath();
 			Path pending = marker.resolveSibling(VALIDATED_MODEL_FILE_NAME + ".tmp");
 			try {
-				Files.writeString(pending, modelIdentifier + "\n" + LAYOUT_PREFIX
-						+ WaveDetails.FREQUENCY_LAYOUT_VERSION);
+				Files.writeString(pending, contents);
 				Files.move(pending, marker, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			} catch (IOException e) {
 				// A marker that is not written only costs a rescan next launch.

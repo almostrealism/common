@@ -99,6 +99,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/** Optional provider for computing feature vectors used in similarity scoring. */
 	private WaveDataFeatureProvider featureProvider;
 
+	/** Optional provider for computing descriptive tags on the same pass as features. */
+	private WaveTagProvider tagProvider;
+
 	/**
 	 * Creates a WaveDetailsFactory at the default bin count and window size.
 	 *
@@ -152,6 +155,23 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 */
 	public void setFeatureProvider(WaveDataFeatureProvider featureProvider) {
 		this.featureProvider = featureProvider;
+	}
+
+	/** Returns the tag provider used to compute descriptive tags, or null if none is set. */
+	public WaveTagProvider getTagProvider() {
+		return tagProvider;
+	}
+
+	/**
+	 * Sets the provider used to compute descriptive tags for each sample on the same
+	 * analysis pass that computes its features. When set, {@link #forExisting(WaveDetails)}
+	 * tags a sample whose audio is available and that does not already carry tags under
+	 * the provider's current {@link WaveTagProvider#getTagVersion() version}.
+	 *
+	 * @param tagProvider the tag provider, or null to disable descriptive tagging
+	 */
+	public void setTagProvider(WaveTagProvider tagProvider) {
+		this.tagProvider = tagProvider;
 	}
 
 	/**
@@ -312,6 +332,17 @@ public class WaveDetailsFactory implements CodeFeatures {
 			}
 
 			existing.setActiveModelIdentifier(modelId);
+		}
+
+		// Descriptive tags ride the same pass as features: a sample with audio to
+		// score that does not already carry tags under the current (model, vocabulary
+		// version) is tagged once, so a changed version is recomputed exactly as a
+		// changed feature model is.
+		if (tagProvider != null && existing.getData() != null) {
+			TagModelVersion tagVersion = tagProvider.getTagVersion();
+			if (tagVersion != null && existing.getTags(tagVersion) == null) {
+				tagProvider.tag(existing);
+			}
 		}
 
 		return existing;

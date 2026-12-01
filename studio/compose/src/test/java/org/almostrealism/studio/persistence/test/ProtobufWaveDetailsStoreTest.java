@@ -292,4 +292,53 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 			store.close();
 		}
 	}
+
+	/**
+	 * The validated-model marker records the descriptive-tag version alongside the
+	 * feature model: {@link WaveDetailsStore#needsTagReanalysis(String)} follows it the
+	 * way {@link WaveDetailsStore#needsReanalysis(String)} follows the model, a store
+	 * written with no tag version keeps the model marker and reports no validated tag
+	 * version (so a library first enabling tagging re-tags), and the recorded tag
+	 * version survives a reopen of the store.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void needsTagReanalysisFollowsTheValidatedTagVersion() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-reanalysis");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+			Assert.assertFalse("without a tag version nothing is re-tagged",
+					store.needsTagReanalysis(null));
+			Assert.assertTrue("a store never validated against the tag version is re-tagged",
+					store.needsTagReanalysis("clap2v1"));
+
+			// Validating the feature model alone leaves no tag version, so tagging a
+			// library that predates it is still reported as a re-tag.
+			store.setValidatedModel("sa3", ids -> true);
+			Assert.assertNull("a model-only marker records no tag version", store.getValidatedTagVersion());
+			Assert.assertTrue(store.needsTagReanalysis("clap2v1"));
+
+			store.setValidatedModel("sa3", "clap2v1", ids -> true);
+			Assert.assertEquals("clap2v1", store.getValidatedTagVersion());
+			Assert.assertFalse("a store validated against the tag version is a normal relaunch",
+					store.needsTagReanalysis("clap2v1"));
+			Assert.assertTrue("a changed vocabulary version is re-tagged",
+					store.needsTagReanalysis("clap2v2"));
+			Assert.assertEquals("the feature model marker is unaffected", "sa3", store.getValidatedModel());
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			Assert.assertEquals("the tag version survives a reopen", "clap2v1",
+					reopened.getValidatedTagVersion());
+			Assert.assertFalse(reopened.needsTagReanalysis("clap2v1"));
+		} finally {
+			reopened.close();
+		}
+	}
 }
