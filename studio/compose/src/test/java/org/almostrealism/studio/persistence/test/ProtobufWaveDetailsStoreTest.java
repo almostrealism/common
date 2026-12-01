@@ -341,4 +341,48 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 			reopened.close();
 		}
 	}
+
+	/**
+	 * A library configured with only a tag provider (no feature model) validates on the
+	 * tag version alone: the marker records an empty feature model and the tag version,
+	 * so the tag version is persisted rather than dropped because the model is absent, and
+	 * a same-version relaunch skips re-tagging. This is the tag-only counterpart of
+	 * {@link #needsTagReanalysisFollowsTheValidatedTagVersion()}, where a feature model is
+	 * also present.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void aTagOnlyValidationPersistsTheTagVersion() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-only");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			// No feature model, only a tag version: the marker must still vouch for the
+			// tag version rather than being cleared because the model is null.
+			store.setValidatedModel(null, "clap2v1", ids -> true);
+			Assert.assertEquals("clap2v1", store.getValidatedTagVersion());
+			Assert.assertNull("no feature model is recorded", store.getValidatedModel());
+			Assert.assertFalse("a store validated against the tag version is a normal relaunch",
+					store.needsTagReanalysis("clap2v1"));
+			Assert.assertFalse("a null feature model never needs re-analysis",
+					store.needsReanalysis(null));
+			Assert.assertTrue("a changed tag version is still re-tagged",
+					store.needsTagReanalysis("clap2v2"));
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			Assert.assertEquals("the tag version survives a reopen with no model", "clap2v1",
+					reopened.getValidatedTagVersion());
+			Assert.assertNull("no feature model survives either", reopened.getValidatedModel());
+			Assert.assertFalse(reopened.needsTagReanalysis("clap2v1"));
+		} finally {
+			reopened.close();
+		}
+	}
 }

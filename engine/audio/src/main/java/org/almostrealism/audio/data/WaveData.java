@@ -314,23 +314,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		PackedCollection source = getChannelData(channel);
 		if (this.sampleRate == sampleRate) return new WaveData(source, sampleRate);
 
+		// frames is always at least one: a WaveData wraps a PackedCollection, which rejects
+		// a zero-size buffer, so an empty channel cannot reach here (and could not be
+		// returned either). The last source frame is therefore always a valid index.
 		int frames = getFrameCount();
-		double[] samples = source.toArray(0, frames);
 		int length = Math.max(1, (int) Math.round(frames * (double) sampleRate / this.sampleRate));
 		double step = (double) this.sampleRate / sampleRate;
-		double[] result = new double[length];
-		for (int i = 0; i < length; i++) {
-			double position = i * step;
-			int index = (int) position;
-			if (index >= frames - 1) {
-				result[i] = samples[frames - 1];
-			} else {
-				double fraction = position - index;
-				result[i] = samples[index] + fraction * (samples[index + 1] - samples[index]);
-			}
-		}
 
-		return new WaveData(PackedCollection.of(result), sampleRate);
+		// Linear interpolation expressed as a producer computation so it runs through the
+		// framework's compiled, device-resident path rather than copying the samples to a
+		// host double[] and looping in Java. Output frame i reads source position i*step;
+		// the floor of that position is the left neighbour and position-floor its fraction,
+		// each clamped to the last source frame so the final frames do not read past the end.
+		Producer<PackedCollection> samples = cp(source);
+		CollectionProducer positions = integers(0, length).multiply(c(step));
+		CollectionProducer floors = floor(positions);
+		CollectionProducer fraction = subtract(positions, floors);
+		Producer<PackedCollection> last = c((double) (frames - 1));
+		Producer<PackedCollection> left = min(floors, last);
+		Producer<PackedCollection> right = min(add(floors, c(1.0)), last);
+
+		Producer<PackedCollection> leftValues = c(shape(length), samples, left);
+		Producer<PackedCollection> rightValues = c(shape(length), samples, right);
+		PackedCollection result = add(leftValues,
+				multiply(fraction, subtract(rightValues, leftValues))).evaluate();
+
+		return new WaveData(result, sampleRate);
 	}
 
 	/**

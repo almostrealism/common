@@ -296,23 +296,8 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 */
 	@Override
 	public String getValidatedModel() {
-		Path marker = markerPath();
-		if (!Files.exists(marker)) return null;
-
-		try {
-			String[] lines = Files.readString(marker).trim().split("\n");
-			String model = lines[0].trim();
-			int layout = lines.length > 1 && lines[1].startsWith(LAYOUT_PREFIX)
-					? Integer.parseInt(lines[1].substring(LAYOUT_PREFIX.length()).trim()) : 0;
-			return model.isEmpty() || layout != WaveDetails.FREQUENCY_LAYOUT_VERSION ? null : model;
-		} catch (NumberFormatException e) {
-			warn("Unreadable frequency layout in validated-model marker at " + marker, e);
-			return null;
-		} catch (IOException e) {
-			// Degrade to a rescan rather than aborting the library open that reads this.
-			warn("Unable to read validated-model marker at " + marker, e);
-			return null;
-		}
+		String[] marker = readValidatedMarker();
+		return marker == null ? null : marker[0];
 	}
 
 	/**
@@ -327,20 +312,37 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 */
 	@Override
 	public String getValidatedTagVersion() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? null : marker[1];
+	}
+
+	/**
+	 * Reads the validated-model marker, gated on the recorded
+	 * {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency layout}, and returns
+	 * {@code [model, tagVersion]} with an absent entry as {@code null}; returns
+	 * {@code null} when there is no marker, it cannot be read, or it was written under a
+	 * layout this build does not understand.
+	 *
+	 * <p>A tag-only validation (no feature model) stores an empty first line, so the
+	 * lines are split without trimming the content as a whole — a leading empty line must
+	 * survive — and each field is trimmed individually.</p>
+	 *
+	 * @return {@code [model, tagVersion]}, or {@code null} if the marker vouches for nothing
+	 */
+	private String[] readValidatedMarker() {
 		Path marker = markerPath();
 		if (!Files.exists(marker)) return null;
 
 		try {
-			String[] lines = Files.readString(marker).trim().split("\n");
-			int layout = lines.length > 1 && lines[1].startsWith(LAYOUT_PREFIX)
-					? Integer.parseInt(lines[1].substring(LAYOUT_PREFIX.length()).trim()) : 0;
+			String[] lines = Files.readString(marker).split("\n", -1);
+			int layout = lines.length > 1 && lines[1].trim().startsWith(LAYOUT_PREFIX)
+					? Integer.parseInt(lines[1].trim().substring(LAYOUT_PREFIX.length()).trim()) : 0;
 			if (layout != WaveDetails.FREQUENCY_LAYOUT_VERSION) return null;
 
-			if (lines.length > 2 && lines[2].startsWith(TAG_PREFIX)) {
-				String tag = lines[2].substring(TAG_PREFIX.length()).trim();
-				return tag.isEmpty() ? null : tag;
-			}
-			return null;
+			String model = lines[0].trim();
+			String tag = lines.length > 2 && lines[2].trim().startsWith(TAG_PREFIX)
+					? lines[2].trim().substring(TAG_PREFIX.length()).trim() : "";
+			return new String[] { model.isEmpty() ? null : model, tag.isEmpty() ? null : tag };
 		} catch (NumberFormatException e) {
 			warn("Unreadable frequency layout in validated-model marker at " + marker, e);
 			return null;
@@ -360,7 +362,10 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	public void setValidatedModel(String modelIdentifier, String tagVersion,
 								  Predicate<Set<String>> complete) {
 		synchronized (writeLock) {
-			if (modelIdentifier == null || !complete.test(allIdentifiers())) {
+			// A library configured with only a tag provider validates on the tag version
+			// alone (no feature model), so the marker is cleared only when there is nothing
+			// to vouch for — neither a model nor a tag version — or the set is incomplete.
+			if ((modelIdentifier == null && tagVersion == null) || !complete.test(allIdentifiers())) {
 				clearValidatedModel();
 				return;
 			}
@@ -368,9 +373,13 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			// The marker must never vouch for a record that is not yet on disk.
 			diskStore.flush();
 
-			// The tag line is only written when a tag version was validated, so a
-			// library with no tag provider writes a byte-identical two-line marker.
-			String contents = modelIdentifier + "\n" + LAYOUT_PREFIX + WaveDetails.FREQUENCY_LAYOUT_VERSION
+			// An absent feature model is written as an empty first line (not the literal
+			// "null"), so getValidatedModel() reads no model while the tag line below still
+			// vouches for the tag version. The tag line is only written when a tag version
+			// was validated, so a library with no tag provider writes a byte-identical
+			// two-line marker.
+			String contents = (modelIdentifier == null ? "" : modelIdentifier)
+					+ "\n" + LAYOUT_PREFIX + WaveDetails.FREQUENCY_LAYOUT_VERSION
 					+ (tagVersion == null ? "" : "\n" + TAG_PREFIX + tagVersion);
 
 			Path marker = markerPath();

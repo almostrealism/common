@@ -1,0 +1,108 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.data.test;
+
+import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+/**
+ * Verifies {@link WaveData#resample(int, int)}, which interpolates through a producer
+ * computation rather than a host-side loop: the equal-rate short circuit, the empty-channel
+ * edge case, and the linear interpolation itself (up- and down-sampling), including the
+ * clamping of the final output frames to the last source frame.
+ */
+public class WaveDataResampleTest extends TestSuiteBase {
+
+	/** A mono {@link WaveData} wrapping the given samples at the given rate. */
+	private static WaveData mono(double[] samples, int rate) {
+		return new WaveData(PackedCollection.of(samples), rate);
+	}
+
+	/** The samples of a resample, read back to the host for comparison. */
+	private static double[] resampled(double[] samples, int fromRate, int toRate) {
+		WaveData result = mono(samples, fromRate).resample(0, toRate);
+		return result.getChannelData(0).toArray(0, result.getFrameCount());
+	}
+
+	/**
+	 * A zero-frame channel cannot reach resampling: a {@link WaveData} wraps a
+	 * {@link PackedCollection}, which rejects a zero-size buffer, so {@code getFrameCount()}
+	 * is always at least one and the last-frame index resampling reads is always valid.
+	 */
+	@Test(timeout = 60000)
+	public void anEmptyWaveDataIsNotConstructible() {
+		try {
+			new WaveData(1, 0, 44100);
+			Assert.fail("a zero-frame WaveData must not be constructible");
+		} catch (IllegalArgumentException expected) {
+			// expected: PackedCollection rejects a zero-size buffer
+		}
+	}
+
+	/** Resampling to the same rate returns the samples unchanged. */
+	@Test(timeout = 60000)
+	public void sameRateIsUnchanged() {
+		double[] clip = { 0.5, -0.25, 0.375 };
+		Assert.assertArrayEquals(clip, resampled(clip, 32000, 32000), 0.0);
+	}
+
+	/** Upsampling 2x interpolates the midpoints and clamps the trailing frames to the last sample. */
+	@Test(timeout = 60000)
+	public void upsamplingInterpolatesMidpointsAndClampsTheTail() {
+		double[] clip = { 0.0, 1.0, 2.0, 3.0 };
+		// length = round(4 * 8 / 4) = 8, step = 4 / 8 = 0.5; positions 0, .5, 1, ... 3.5.
+		// The last two positions floor to frame 3, the final frame, so both read it.
+		double[] expected = { 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.0 };
+		Assert.assertArrayEquals(expected, resampled(clip, 4, 8), 1e-5);
+	}
+
+	/** Downsampling 2x keeps every other source frame. */
+	@Test(timeout = 60000)
+	public void downsamplingKeepsEveryOtherFrame() {
+		double[] clip = { 0.0, 1.0, 2.0, 3.0 };
+		// length = round(4 * 4 / 8) = 2, step = 8 / 4 = 2; positions 0 and 2.
+		double[] expected = { 0.0, 2.0 };
+		Assert.assertArrayEquals(expected, resampled(clip, 8, 4), 1e-5);
+	}
+
+	/** A clip too short to keep a frame at the lower rate still keeps one. */
+	@Test(timeout = 60000)
+	public void aClipTooShortToKeepAFrameKeepsOne() {
+		Assert.assertArrayEquals(new double[] { 0.5 },
+				resampled(new double[] { 0.5 }, 44100, 8000), 0.0);
+	}
+
+	/** A non-positive sample rate is rejected. */
+	@Test(timeout = 60000)
+	public void nonPositiveRatesAreRejected() {
+		try {
+			mono(new double[] { 0.5, 0.25 }, 0).resample(0, 32000);
+			Assert.fail("a non-positive source rate must be rejected");
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
+		try {
+			mono(new double[] { 0.5, 0.25 }, 44100).resample(0, 0);
+			Assert.fail("a non-positive target rate must be rejected");
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
+	}
+}
