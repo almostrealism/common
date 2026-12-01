@@ -226,6 +226,23 @@ class TextTensorsTest(unittest.TestCase):
                         male_cns_cell_types.read_text_tensors(directory)
                     self.assertIn(filename, str(raised.exception))
 
+    def test_wrong_field_count_rejected(self):
+        """A row with a missing or extra field is refused, as the Java reader refuses it."""
+        cases = [(male_cns_cell_types.COUNTS_OUTPUT, ["B\t4", "B\t4\t9\textra", "B\t4\t9\t"]),
+                 (male_cns_cell_types.WEIGHTS_TEXT_OUTPUT, ["1\t0", "1\t0\t-2\t7", "1\t0\t-2\t"])]
+        for filename, bad_rows in cases:
+            for bad in bad_rows:
+                with self.subTest(filename=filename, row=bad), tempfile.TemporaryDirectory() as directory:
+                    self._write_pair(directory)
+                    path = os.path.join(directory, filename)
+                    with open(path) as source:
+                        lines = source.read().splitlines()
+                    with open(path, "w") as out:
+                        out.write("".join(line + "\n" for line in lines[:2] + [bad]))
+                    with self.assertRaises(SystemExit) as raised:
+                        male_cns_cell_types.read_text_tensors(directory)
+                    self.assertIn("%s line 3 has" % filename, str(raised.exception))
+
     def test_empty_table_rejected(self):
         for filename in [male_cns_cell_types.COUNTS_OUTPUT, male_cns_cell_types.WEIGHTS_TEXT_OUTPUT]:
             with self.subTest(filename=filename), tempfile.TemporaryDirectory() as directory:

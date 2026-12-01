@@ -528,6 +528,29 @@ def read_table_rows(directory, filename, header):
     return lines[1:]
 
 
+def read_table_fields(directory, filename, header):
+    """Reads the data rows of a three-column table that must open with ``header``.
+
+    Every row must split into exactly three tab-separated fields, as the Java
+    ``CellTypeConnectome`` reader requires; a row with fewer or more fields would
+    otherwise be misread or have its extra fields silently dropped.
+
+    Returns:
+        the fields of each data row, in file order.
+
+    Raises:
+        SystemExit: if the header is missing or wrong, or a row does not hold
+            three fields.
+    """
+    result = []
+    for line, row in enumerate(read_table_rows(directory, filename, header), start=2):
+        fields = row.split("\t")
+        if len(fields) != 3:
+            raise SystemExit("%s line %d has %d fields, not 3" % (filename, line, len(fields)))
+        result.append(fields)
+    return result
+
+
 def read_type_metadata(directory):
     """Reads the type names and annotations of a cell-type matrix directory.
 
@@ -553,15 +576,12 @@ def read_type_metadata(directory):
         if name in seen:
             raise SystemExit("%s lists the type %r more than once" % (TYPES_OUTPUT, name))
         seen.add(name)
-    rows = read_table_rows(directory, ANNOTATIONS_OUTPUT, ANNOTATIONS_HEADER)
+    rows = read_table_fields(directory, ANNOTATIONS_OUTPUT, ANNOTATIONS_HEADER)
     if len(rows) != len(names):
         raise SystemExit("%s has %d rows for the %d types of %s"
                          % (ANNOTATIONS_OUTPUT, len(rows), len(names), TYPES_OUTPUT))
     superclasses, classes = [], []
-    for line, (name, row) in enumerate(zip(names, rows), start=2):
-        fields = row.split("\t")
-        if len(fields) != 3:
-            raise SystemExit("%s line %d has %d fields, not 3" % (ANNOTATIONS_OUTPUT, line, len(fields)))
+    for name, fields in zip(names, rows):
         if fields[0] != name:
             raise SystemExit("annotations do not follow " + TYPES_OUTPUT)
         superclasses.append(fields[1])
@@ -735,13 +755,16 @@ def read_text_tensors(directory):
     Returns:
         a dictionary of ``weights`` (float32, [T, T]), ``type_sizes`` and
         ``type_out_synapses`` (int32, [T]).
+
+    Raises:
+        SystemExit: if either table lacks its header or has a row that does not
+            hold three fields.
     """
     import numpy as np
 
-    rows = [line.split("\t") for line in read_table_rows(directory, COUNTS_OUTPUT, COUNTS_HEADER)]
+    rows = read_table_fields(directory, COUNTS_OUTPUT, COUNTS_HEADER)
     weights = np.zeros((len(rows), len(rows)), dtype=np.float32)
-    for line in read_table_rows(directory, WEIGHTS_TEXT_OUTPUT, WEIGHTS_TEXT_HEADER):
-        post, pre, value = line.split("\t")
+    for post, pre, value in read_table_fields(directory, WEIGHTS_TEXT_OUTPUT, WEIGHTS_TEXT_HEADER):
         weights[int(post), int(pre)] = float(value)
     return {"weights": weights,
             "type_sizes": np.array([int(r[1]) for r in rows], dtype=np.int32),
