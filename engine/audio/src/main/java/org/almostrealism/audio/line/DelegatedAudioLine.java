@@ -170,4 +170,36 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 			outputDelegate.write(sample);
 		}
 	}
+
+	/**
+	 * Starts the current output delegate, if any. Without this forwarding a
+	 * {@link BufferedOutputScheduler} writing through this line could not
+	 * start or stop the hardware line behind it.
+	 */
+	@Override
+	public void start() {
+		OutputLine out = outputDelegate;
+		if (out != null) out.start();
+	}
+
+	/**
+	 * Stops the current output delegate, if any, so that it stops consuming
+	 * its queue of written audio.
+	 */
+	@Override
+	public void stop() {
+		OutputLine out = outputDelegate;
+		if (out != null) out.stop();
+	}
+
+	/**
+	 * Discards the audio queued in the current output delegate, if any.
+	 *
+	 * @see OutputLine#flush()
+	 */
+	@Override
+	public void flush() {
+		OutputLine out = outputDelegate;
+		if (out != null) out.flush();
+	}
 }

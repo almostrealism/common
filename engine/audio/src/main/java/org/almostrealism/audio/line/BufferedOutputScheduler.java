@@ -185,6 +185,20 @@ public class BufferedOutputScheduler implements CellFeatures {
 	private long totalSuspendedDuration;
 
 	/**
+	 * Held by the loop for the duration of one processing cycle (render and
+	 * write), so that {@link #suspendAndDiscard()} can wait for a cycle that
+	 * was already running when it was called.
+	 */
+	private final Object cycleLock = new Object();
+
+	/**
+	 * Set by {@link #suspendAndDiscard()} when queued output was dropped, so
+	 * that {@link #unsuspend()} rebases the timing state on the frames that
+	 * were actually kept.
+	 */
+	private boolean discarded;
+
+	/**
 	 * Creates a new scheduler with the specified components.
 	 *
 	 * @param executor consumer that accepts and runs the scheduler's main loop
@@ -440,6 +454,38 @@ public class BufferedOutputScheduler implements CellFeatures {
 	}
 
 	/**
+	 * Suspends the scheduler like {@link #suspend()} and also discards every
+	 * frame that has been written to the output line but not yet played.
+	 * <p>
+	 * {@link #suspend()} keeps the line's queue, so the audio already handed
+	 * to the device (up to the full output buffer, about 1.5 s at the default
+	 * size) plays out after the next {@link #unsuspend()}, and on lines whose
+	 * stop does not reach the device it keeps playing straight away. This
+	 * method is for a user-initiated stop, where that queued audio is stale:
+	 * it stops the line, waits for a processing cycle that was already
+	 * running to finish its write, and then calls {@link OutputLine#flush()}.
+	 * After it returns no frame written before the call is heard, and the
+	 * next {@link #unsuspend()} starts from an empty queue.
+	 * <p>
+	 * This method is thread-safe and can be called from any thread.
+	 */
+	public void suspendAndDiscard() {
+		suspend();
+
+		// Release a write that is blocked waiting for queue space, so the
+		// in-flight cycle can finish and give up the cycle lock
+		output.flush();
+
+		synchronized (cycleLock) {
+			output.flush();
+			discarded = true;
+		}
+
+		if (enableVerbose)
+			log("Scheduler discarded queued output at cycle " + count);
+	}
+
+	/**
 	 * Resumes the scheduler from a suspended state.
 	 * <p>
 	 * When unsuspended:
@@ -449,6 +495,11 @@ public class BufferedOutputScheduler implements CellFeatures {
 	 *   <li>The main processing loop resumes execution</li>
 	 * </ul>
 	 * <p>
+	 * If the suspension discarded queued output ({@link #suspendAndDiscard()}),
+	 * the rendering clock is also rebased so that the discarded frames are not
+	 * counted as audio still waiting to be played; otherwise the scheduler
+	 * would believe it was far ahead of the device and starve it.
+	 * <p>
 	 * This method is thread-safe and can be called from any thread.
 	 * If the scheduler is not currently suspended, this method has no effect.
 	 */
@@ -456,6 +507,15 @@ public class BufferedOutputScheduler implements CellFeatures {
 		synchronized (suspendLock) {
 			if (suspended) {
 				totalSuspendedDuration += System.currentTimeMillis() - suspendTime;
+
+				if (discarded) {
+					// Treat the frames rendered so far as already played, so
+					// the rendering gap starts from zero as it does on start()
+					start = System.currentTimeMillis() - totalPaused - totalSuspendedDuration
+							- fromRealTime(getRenderedTime());
+					discarded = false;
+				}
+
 				output.start();
 
 				// Reset internal buffer-safety pause state - after a user-initiated suspend,
@@ -650,8 +710,15 @@ public class BufferedOutputScheduler implements CellFeatures {
 			if (!paused) {
 				long s = System.nanoTime();
 				regularizer.addMeasuredDuration(lastDuration);
-				next.run();
-				count++;
+
+				synchronized (cycleLock) {
+					// A suspension that arrived after the check above must not
+					// be followed by a write; suspendAndDiscard() relies on it
+					if (suspended) continue;
+
+					next.run();
+					count++;
+				}
 
 				if (getRenderedFrames() % groupSize == 0) {
 					if (!degradedMode) {
