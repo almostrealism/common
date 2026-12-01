@@ -74,6 +74,28 @@ the stage label derived on the same pass, so a review starting on a later push
 removes the marker on the next call and the stateless recompute cannot leave a
 forbidden pair behind.
 
+A plan is not reviewable work, so a plan-only pull request — one whose every
+changed file is under the plans directory (``plan_only``), the plan document
+and its ``<prefix>-workstream.yaml`` and nothing else — never reads
+``ci: ready for review``. While it is a draft an approver could launch it is
+``ci: ready to launch`` as above; once approved and launched it is
+``ci: implementing`` (below); and in the settled stage otherwise it is
+``ci: needs attention`` rather than ready for review. ``ci: ready for review``
+returns only once the branch carries a change beyond the plans directory — an
+implementation — and both runs have passed on that commit.
+
+``ci: implementing`` is the state of an approved plan whose implementation has
+been launched and has not yet pushed a commit. Approval dispatches the
+implementation workflow (``verify-completion.yaml``) on the branch, and a run
+of it on the branch's current head is the GitHub-visible record of that launch,
+the analogue of ``ci: auto-review`` reading an ``auto-review-submit`` job — see
+``implementation_launched``. It is essentially the auto-review state, one more
+``IN_PROGRESS`` stage, and it clears into the normal validate / full-tests /
+auto-review flow the moment the agent's first commit moves the head off the
+plan commit (the branch is then no longer plan-only and the launch run no
+longer matches the head). ``main`` substitutes it for whatever the plan
+commit's own pipeline would otherwise show; ``derive`` never returns it.
+
 The cap is read from the ``remediation-cap`` commit status that
 ``submit-agent-job.sh`` sets on the head commit when the controller refuses a
 remediation pass for that reason. The submit step itself stays green, and the
@@ -131,6 +153,13 @@ TEST_EVENT = "deployment"
 ALL_CHECKS = "All Checks"
 TEST_CHECKS = "Test Checks"
 
+# The workflow a plan's approval dispatches to implement it (this repository's
+# Verify Completion), and the event that dispatch fires. A run of it on a plan
+# branch's head is the GitHub-visible record that implementation was launched,
+# the signal the ci: implementing state is derived from — see implementation_launched.
+IMPLEMENT_WORKFLOW = "verify-completion.yaml"
+IMPLEMENT_EVENT = "workflow_dispatch"
+
 # The retry gate in auto-resolve-submit.yaml re-runs a failed test run until
 # this attempt; keep it equal to that workflow's MAX_ATTEMPTS.
 MAX_ATTEMPTS = 3
@@ -148,6 +177,7 @@ NEEDS_ATTENTION = "ci: needs attention"
 REVIEW_LIMIT = "ci: review limit"
 STALLED = "ci: stalled"
 READY_TO_LAUNCH = "ci: ready to launch"
+IMPLEMENTING = "ci: implementing"
 
 # The commit status submit-agent-job.sh sets on the head commit when the
 # controller refuses a remediation pass because the per-PR cap is reached.
@@ -172,6 +202,8 @@ LABELS = {
     READY_TO_LAUNCH: ("0e8a16", "Approving this draft plan launches an "
                                 "implementation agent; replaces ready for review",
                       None),
+    IMPLEMENTING: ("d4c5f9", "An agent is implementing the approved plan; it "
+                             "clears when the first commit lands", None),
 }
 
 # The jobs whose success means a remediation agent was submitted.
@@ -187,17 +219,21 @@ DOCS_DIR = "docs/"
 PLAN_EXCLUDE_PATTERN = "MANAGER_LOG.md"
 
 # The stage labels that mean an automated pass is in progress or about to run:
-# a validate run, a review agent's loop, the full test run, or a fix agent.
+# a validate run, a review agent's loop, the full test run, a fix agent, or an
+# agent implementing an approved plan (``ci: implementing``, which ``derive``
+# never returns — ``main`` substitutes it; see ``implementation_launched``).
 # A plan in one of these is by definition not ready to launch — an agent is
-# still validating, reviewing, testing or fixing it — so the ready-to-launch
-# marker is never shown beside one of them. ``ci: auto-review`` and ``ci: ready
-# to launch`` can therefore never both sit on a pull request. These are exactly
-# the stages that can stall (the ones ``LABELS`` gives a non-None time budget);
-# the settled stages (``ci: ready for review``, ``ci: needs attention``,
-# ``ci: review limit``) never stall and are where the marker is allowed. On
-# ``ci: needs attention`` and ``ci: review limit`` it sits beside the stage; on
-# ``ci: ready for review`` it takes that label's place (see ``wanted_labels``).
-IN_PROGRESS = frozenset({VALIDATING, AUTO_REVIEW, FULL_TESTS, AUTO_FIX})
+# still validating, reviewing, testing, fixing or implementing it — so the
+# ready-to-launch marker is never shown beside one of them. All but
+# ``ci: implementing`` also carry a non-None ``LABELS`` time budget and so can
+# stall; ``ci: implementing`` is in progress but never stalls, like the
+# ready-to-launch marker it supersedes. The settled stages
+# (``ci: ready for review``, ``ci: needs attention``, ``ci: review limit``)
+# never stall and are where the marker is allowed: on ``ci: needs attention``
+# and ``ci: review limit`` it sits beside the stage; on ``ci: ready for review``
+# it takes that label's place (see ``wanted_labels``).
+IN_PROGRESS = frozenset({VALIDATING, AUTO_REVIEW, FULL_TESTS, AUTO_FIX,
+                         IMPLEMENTING})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -234,6 +270,10 @@ class Config:
     plans_dir: str = PLANS_DIR
     docs_dir: str = DOCS_DIR
     plan_exclude_pattern: str = PLAN_EXCLUDE_PATTERN
+    # The workflow whose run on a plan branch's head means implementation was
+    # launched (the ci: implementing state). Empty disables that state, for a
+    # repository with no such plan-implementation workflow.
+    implement_workflow: str = IMPLEMENT_WORKFLOW
 
     @classmethod
     def from_env(cls, env=None):
@@ -388,23 +428,52 @@ def is_stalled(label, since, now):
     return now - when > datetime.timedelta(hours=hours)
 
 
-def draft_plan_pr(pr, repo):
-    """Condition 1 of ``ready_to_launch``: an open draft pull request of this
-    repository whose head is a branch here (not a fork) and whose base is the
-    repository's default branch — the state a plan branch's pull request is in
-    while it awaits approval.
+def plan_candidate_pr(pr, repo):
+    """An open pull request shaped like a plan branch's: head a branch in this
+    repository (not a fork) and base the repository's default branch — draft or
+    not.
 
-    This is ``ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
-    marked ready, base the default branch) together with ``plan-ready.yaml``'s
-    fork guard (the head is a branch in this repository). ``gather`` reads it to
-    decide whether the changed files are worth fetching; ``ready_to_launch``
-    rechecks it."""
+    A plan branch's pull request is a draft while it awaits approval and off
+    draft once approved, so the two plan states (``ready_to_launch`` while draft,
+    ``implementation_launched`` once approved) share this shape and differ only
+    in the draft flag. ``gather`` reads it to decide whether the changed files
+    are worth fetching."""
     base = pr.get("base") or {}
     head = pr.get("head") or {}
     default_branch = (base.get("repo") or {}).get("default_branch")
-    return bool(pr.get("draft")) and default_branch is not None \
+    return default_branch is not None \
         and base.get("ref") == default_branch \
         and (head.get("repo") or {}).get("full_name") == repo
+
+
+def draft_plan_pr(pr, repo):
+    """Condition 1 of ``ready_to_launch``: a ``plan_candidate_pr`` that is still
+    a draft — the state a plan branch's pull request is in while it awaits
+    approval.
+
+    This is ``ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
+    marked ready, base the default branch) together with ``plan-ready.yaml``'s
+    fork guard (the head is a branch in this repository); ``ready_to_launch``
+    rechecks it."""
+    return bool(pr.get("draft")) and plan_candidate_pr(pr, repo)
+
+
+def plan_only(files, config=DEFAULTS):
+    """Whether every changed file is under ``config.plans_dir`` — the branch
+    carries a plan (and its ``<prefix>-workstream.yaml``, which lives there too)
+    and nothing else, so no implementation has landed yet.
+
+    This is the rule that keeps a plan-only pull request from ever reading
+    ``ci: ready for review``: a plan is not reviewable work, so until the branch
+    carries a change beyond ``config.plans_dir`` it is at most ready to launch
+    (while a draft) or being implemented. A repository with no plan-approval
+    workflow leaves ``config.plans_dir`` empty, which makes nothing plan-only.
+    An empty diff is not plan-only."""
+    if not config.plans_dir:
+        return False
+    names = [item.get("filename", "") for item in (files or [])]
+    prefix = config.plans_dir.rstrip("/") + "/"
+    return bool(names) and all(name.startswith(prefix) for name in names)
 
 
 def ready_to_launch(facts, repo, config=DEFAULTS):
@@ -455,7 +524,39 @@ def ready_to_launch(facts, repo, config=DEFAULTS):
                for item in files)
 
 
-def wanted_labels(label, stalled, ready):
+def implementation_launched(facts, repo, config=DEFAULTS):
+    """Whether an implementation of an approved plan has been launched on this
+    branch and has not yet pushed a commit — the ``ci: implementing`` state.
+
+    Approving a plan (``plan-ready.yaml``, or a manual dispatch /
+    ``project_verify_branch``) dispatches ``config.implement_workflow`` on the
+    branch, which registers the workstream and submits the implementation agent.
+    That dispatch is the GitHub-visible record of "the branch's latest job is
+    the implementation job", the analogue of ``ci: auto-review`` reading an
+    ``auto-review-submit`` job: ``gather`` finds the newest such run whose head
+    is this branch's current head commit. Because the branch is still
+    ``plan_only`` — the agent has not committed — that run's head is the plan
+    commit, so its presence means launched-but-not-yet-committed. As soon as the
+    agent pushes, the head moves, the branch is no longer plan-only and this run
+    no longer matches the head, so the state clears into the normal flow.
+
+    A run that failed or was cancelled launched nothing (an invalid dispatch,
+    the in-flight-job guard's refusal), so it does not count; an in-progress or
+    successful one does. Disabled when ``config.plans_dir`` or
+    ``config.implement_workflow`` is empty."""
+    if not config.plans_dir or not config.implement_workflow:
+        return False
+    if not plan_candidate_pr(facts["pr"], repo):
+        return False
+    if not plan_only(facts.get("files"), config):
+        return False
+    run = facts.get("implement_run")
+    if run is None:
+        return False
+    return run.get("status") != "completed" or run.get("conclusion") == "success"
+
+
+def wanted_labels(label, stalled, ready, plan=False):
     """The exact set of ``ci: `` labels a pull request in stage ``label`` should
     carry. ``label_changes`` and the step-summary reporting both read it, so the
     rule that composes the wanted set lives in one place and the freshly derived
@@ -466,16 +567,26 @@ def wanted_labels(label, stalled, ready):
     ``IN_PROGRESS``): a plan an agent is still validating, reviewing, testing or
     fixing is not ready to launch, so ``ci: ready to launch`` and
     ``ci: auto-review`` (or ``ci: validating`` / ``ci: full tests`` /
-    ``ci: auto-fix``) can never both be present. On the settled stage
-    ``ci: ready for review`` the marker takes that label's place rather than
-    joining it — a settled draft plan that is ready to launch is waiting for the
-    owner to approve it off draft, not for a reviewer to merge it — so the two
-    are never both wanted. Beside the other settled stages (``ci: needs
-    attention``, ``ci: review limit``) the marker is added without replacing
-    them."""
+    ``ci: auto-fix`` / ``ci: implementing``) can never both be present. On the
+    settled stage ``ci: ready for review`` the marker takes that label's place
+    rather than joining it — a settled draft plan that is ready to launch is
+    waiting for the owner to approve it off draft, not for a reviewer to merge
+    it — so the two are never both wanted. Beside the other settled stages
+    (``ci: needs attention``, ``ci: review limit``) the marker is added without
+    replacing them.
+
+    ``plan`` marks a plan-only branch (``plan_only``): it carries no
+    implementation, so it is never ready for review. On the settled
+    ``ci: ready for review`` stage it shows ``ci: ready to launch`` when it is a
+    draft an approver could launch (``ready``), and ``ci: needs attention``
+    otherwise — never ``ci: ready for review``."""
     wanted = {label}
     if stalled:
         wanted.add(STALLED)
+    if plan and label == READY:
+        wanted.discard(READY)
+        wanted.add(READY_TO_LAUNCH if ready else NEEDS_ATTENTION)
+        return wanted
     if ready and label not in IN_PROGRESS:
         wanted.add(READY_TO_LAUNCH)
         if label == READY:
@@ -483,16 +594,17 @@ def wanted_labels(label, stalled, ready):
     return wanted
 
 
-def label_changes(current, label, stalled, ready=False):
+def label_changes(current, label, stalled, ready=False, plan=False):
     """The ``ci: `` labels to add and to remove, as two sorted lists.
 
-    The wanted set is ``wanted_labels(label, stalled, ready)``, the single place
-    that composes it, so every caller inherits the rule: the ready-to-launch
-    marker is suppressed beside an in-progress stage and replaces
-    ``ci: ready for review`` on a settled draft plan rather than joining it.
-    Every ``ci: `` label this script manages other than the wanted ones is
-    removed; labels outside that set are left alone."""
-    wanted = wanted_labels(label, stalled, ready)
+    The wanted set is ``wanted_labels(label, stalled, ready, plan)``, the single
+    place that composes it, so every caller inherits the rules: the
+    ready-to-launch marker is suppressed beside an in-progress stage and
+    replaces ``ci: ready for review`` on a settled draft plan rather than joining
+    it, and a plan-only branch never carries ``ci: ready for review``. Every
+    ``ci: `` label this script manages other than the wanted ones is removed;
+    labels outside that set are left alone."""
+    wanted = wanted_labels(label, stalled, ready, plan)
     present = set(current) & set(LABELS)
     return sorted(wanted - present), sorted(present - wanted)
 
@@ -611,11 +723,22 @@ def gather(client, pr, config=DEFAULTS):
         facts["staged"] = any(
             attempt_start is None or parse_time(a["created_at"]) >= attempt_start
             for a in artifacts)
-    # Only a draft plan pull request can carry the ready-to-launch marker, and
-    # only then are its changed files (conditions 2 and 3 of ready_to_launch)
-    # worth a request.
-    if config.plans_dir and draft_plan_pr(detail, client.repo):
+    # Only a plan branch's pull request can carry the plan states, and only
+    # then are its changed files worth a request: ready_to_launch's docs-only
+    # and new-plan conditions, and plan_only (which decides both the
+    # ready-for-review suppression and, with the implement run below,
+    # ci: implementing). A plan-only branch additionally gets the newest run of
+    # the implementation workflow on its head, the launched signal.
+    if config.plans_dir and plan_candidate_pr(detail, client.repo):
         facts["files"] = client.get_all("pulls/%d/files" % pr["number"])
+        if config.implement_workflow and plan_only(facts["files"], config):
+            implement_runs = client.get(
+                "actions/workflows/%s/runs?head_sha=%s&per_page=50"
+                % (config.implement_workflow, sha)).get("workflow_runs", [])
+            facts["implement_run"] = newest(
+                [run for run in implement_runs
+                 if run.get("head_branch") == branch
+                 and run.get("event") == IMPLEMENT_EVENT])
     return facts
 
 
@@ -663,18 +786,31 @@ def main(argv=None):
         try:
             facts = gather(client, pr, config)
             label, since, reason = derive(facts, now, config)
-            stalled = is_stalled(label, since, now)
             ready = ready_to_launch(facts, client.repo, config)
-            wanted = wanted_labels(label, stalled, ready)
+            plan = plan_only(facts.get("files"), config)
+            # An implementation launched on an approved plan replaces the plan
+            # commit's own pipeline state: the branch is being implemented, so
+            # it shows ci: implementing until the first commit lands (derive
+            # never returns it). It is dated from the launch run, like a stage.
+            if implementation_launched(facts, client.repo, config):
+                run = facts["implement_run"]
+                label, ready, plan = IMPLEMENTING, False, False
+                since = run.get("run_started_at") or run.get("created_at")
+                reason = "an agent is implementing the approved plan"
+            stalled = is_stalled(label, since, now)
+            wanted = wanted_labels(label, stalled, ready, plan)
             add, remove = label_changes(
                 [item["name"] for item in pr.get("labels", [])], label, stalled,
-                ready)
+                ready, plan)
             if not args.dry_run:
                 apply(client, pr, add, remove)
-            # Report the labels actually applied: on a settled ready-to-launch
-            # draft plan the marker replaces ci: ready for review, so the stage
-            # shown is the marker itself and never both.
-            stage = label if label in wanted else READY_TO_LAUNCH
+            # Report the labels actually applied: the stage shown is the one
+            # non-marker label in the wanted set, so a settled ready-to-launch
+            # draft plan shows the marker in place of ci: ready for review, and
+            # a plan-only pull request its substituted stage — never both.
+            stage = next((name for name in wanted
+                          if name not in (STALLED, READY_TO_LAUNCH)),
+                         READY_TO_LAUNCH)
             launch = READY_TO_LAUNCH in wanted and stage != READY_TO_LAUNCH
             rows.append(summary_row(pr, stage, since, reason, stalled, launch))
             print("#%d %s%s%s: %s (add %s, remove %s)" % (
