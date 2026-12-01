@@ -518,7 +518,7 @@ public class MixdownManagerPdslAdapter
 		// Initialise the automation slots with their current (clock-position) values so
 		// direct consumers of this map (tests, single-shot renders) see live gene values
 		// even if they never run the per-buffer refresh.
-		if (initialise) automationRefresh(args, null).get().run();
+		if (initialise) Destroyable.runOnce(automationRefresh(args, null).get());
 
 		return args;
 	}
@@ -918,7 +918,7 @@ public class MixdownManagerPdslAdapter
 		args.put("stem_efx", new PackedCollection(shape(1, config.signalSize)));
 		args.put("stem_reverb", new PackedCollection(shape(1, config.signalSize)));
 
-		automationRefresh(args, efx).get().run();
+		Destroyable.runOnce(automationRefresh(args, efx).get());
 		constants.add(a(config.channels, cp((PackedCollection) args.get("volume_prev")),
 				cp((PackedCollection) args.get("volume"))));
 		Destroyable.runOnce(constants.get());
