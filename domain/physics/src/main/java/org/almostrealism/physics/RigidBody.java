@@ -156,7 +156,7 @@ public interface RigidBody {
 		 */
 		public void update(double time) {
 			this.x.addTo(this.v.multiply(time));
-			this.r.addTo(this.in.getInverse().transformAsOffset(this.l).crossProduct(this.r));
+			this.r.addTo(this.in.getInverse().transformAsOffset(this.l).crossProduct(this.r).multiply(time));
 			
 			this.p.addTo(this.f.multiply(time));
 			this.l.addTo(this.t.multiply(time));
