@@ -290,6 +290,50 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns one channel of this audio at the given sample rate, keeping its duration:
+	 * the channel itself when it is already at that rate, otherwise a copy resampled by
+	 * linear interpolation with {@code round(frames * sampleRate / getSampleRate())}
+	 * frames (at least one), whose frame {@code i} is read at source position
+	 * {@code i * getSampleRate() / sampleRate}.
+	 *
+	 * <p>No anti-aliasing filter is applied when downsampling, so content above the
+	 * target rate's Nyquist frequency folds back. Callers whose consumer ignores the
+	 * folded band (for example a mel front end with a low upper cutoff) can accept
+	 * that; others should filter first.</p>
+	 *
+	 * @param channel    channel index
+	 * @param sampleRate the desired sample rate in Hz
+	 * @return mono audio for the channel at {@code sampleRate}
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public WaveData resample(int channel, int sampleRate) {
+		if (this.sampleRate <= 0 || sampleRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+
+		PackedCollection source = getChannelData(channel);
+		if (this.sampleRate == sampleRate) return new WaveData(source, sampleRate);
+
+		int frames = getFrameCount();
+		double[] samples = source.toArray(0, frames);
+		int length = Math.max(1, (int) Math.round(frames * (double) sampleRate / this.sampleRate));
+		double step = (double) this.sampleRate / sampleRate;
+		double[] result = new double[length];
+		for (int i = 0; i < length; i++) {
+			double position = i * step;
+			int index = (int) position;
+			if (index >= frames - 1) {
+				result[i] = samples[frames - 1];
+			} else {
+				double fraction = position - index;
+				result[i] = samples[index] + fraction * (samples[index + 1] - samples[index]);
+			}
+		}
+
+		return new WaveData(PackedCollection.of(result), sampleRate);
+	}
+
+	/**
 	 * Conforms these samples to a fixed {@code [channels, frames]} tensor: a source
 	 * with fewer channels than {@code channels} has its last channel duplicated (so a
 	 * mono source fills every channel), a source with more is truncated to
