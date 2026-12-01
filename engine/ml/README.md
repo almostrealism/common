@@ -236,8 +236,14 @@ size of the released family is read from the weights by `Clap2Config.of(...)`.
 The text tower tokenizes captions with `Clap2Tokenizer` (the GPT-2 `r50k` tiktoken
 encoding; see [Text Tokenization](../../docs/internals/text-tokenization.md)). For
 zero-shot tagging a caller builds a `TagVocabulary` — an ordered list of tags, each
-with one or more caption sentences — which `Clap2.embed(vocabulary)` embeds once per
-vocabulary so every clip is scored against the stored tag embeddings.
+with one or more caption sentences — which `Clap2.embed(vocabulary)` embeds and keeps
+in a least-recently-used cache of `Clap2.TAG_EMBEDDING_CACHE_SIZE` vocabularies, so a
+vocabulary evicted from that cache is embedded again on its next use.
+
+For the end-to-end worked example — the audio tower's fixed-window segmentation,
+`TagVocabulary` caption averaging, the `Clap2.score` zero-shot flow and its evaluation
+and cache-lifetime contracts — see
+[CLAP2 Audio–Text Tagging](../../docs/internals/clap-audio-text-tagging.md).
 
 ## Key Interfaces and Classes
 
