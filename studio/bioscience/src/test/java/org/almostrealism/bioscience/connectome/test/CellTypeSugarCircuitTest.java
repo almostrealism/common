@@ -55,6 +55,18 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	private static final double MARGIN_FRACTION = 0.9;
 
 	/**
+	 * The control types the full-matrix deterministic draw (the seeded
+	 * {@code CellTypeRateModelTest.matchedControl}) chose for this committed circuit, one per
+	 * {@link #SUGAR_GRNS} type in GRN order. The draw cannot be reproduced on the 250-type cut
+	 * because its candidate sets differ from the full matrix's, so the exact control is pinned
+	 * here: without it a fixture regenerated with a different but still valid control set (one that
+	 * satisfies {@link #assertDrivenSets}) would pass every CI lane and quietly test a different
+	 * sugar/control experiment than the one the full-matrix {@code matchesRateReference} secures.
+	 */
+	private static final List<String> EXPECTED_CONTROL =
+			List.of("GNG642", "JO-B1_a", "SAxx01", "BM_Vt_PoOc");
+
+	/**
 	 * The circuit loads through {@link CellTypeConnectome#load} and every entry the script
 	 * recomputed from the raw MaleCNS edge table equals the loaded weight exactly.
 	 */
@@ -118,7 +130,9 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * departure from the experiment: a driven baseline, a GRN run without all of
 	 * {@link #SUGAR_GRNS}, and a control that is short, gustatory, not sensory, repeated, or
 	 * outside 20% of its GRN type's outgoing synapse count. Each rejected control breaks one part
-	 * of the rule and satisfies the others, so every part is shown to be checked.
+	 * of the rule and satisfies the others, so every part is shown to be checked. The fixture's
+	 * recorded control must also be {@link #EXPECTED_CONTROL}, the full-matrix deterministic draw,
+	 * so CI holds the circuit to the exact sugar/control experiment and not merely a valid one.
 	 */
 	@Test(timeout = 300000)
 	public void drivenSetsAreTheExperiment() throws IOException {
@@ -130,6 +144,8 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 			assertDrivenSets(connectome, driven);
 
 			List<String> control = names(driven.getAsJsonArray("control"));
+			Assert.assertEquals("the fixture's control is not the deterministic full-matrix draw",
+					EXPECTED_CONTROL, control);
 			assertDrivenSetsRejected(connectome, driven, "baseline", List.of(MN9));
 			assertDrivenSetsRejected(connectome, driven, "grn", SUGAR_GRNS.subList(0, 3));
 			assertDrivenSetsRejected(connectome, driven, "control", control.subList(0, 3));

@@ -87,6 +87,15 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	/** The text layout's file of each type's size and outgoing synapse count in index order. */
 	public static final String COUNTS_FILE = "cell-type-counts.tsv";
 
+	/** The exact first line {@value #ANNOTATIONS_FILE} must begin with. */
+	public static final String ANNOTATIONS_HEADER = "type\tsuperclass\tclass";
+
+	/** The exact first line {@value #COUNTS_FILE} must begin with. */
+	public static final String COUNTS_HEADER = "type\tsize\tout_synapses";
+
+	/** The exact first line {@value #WEIGHTS_TEXT_FILE} must begin with. */
+	public static final String WEIGHTS_TEXT_HEADER = "post\tpre\tweight";
+
 	/** The loaded tensors. */
 	private final StateDictionary tensors;
 
@@ -170,7 +179,7 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 
 		List<String> superclasses = new ArrayList<>();
 		List<String> classes = new ArrayList<>();
-		for (String[] fields : typeRows(directory, ANNOTATIONS_FILE, names)) {
+		for (String[] fields : typeRows(directory, ANNOTATIONS_FILE, ANNOTATIONS_HEADER, names)) {
 			superclasses.add(fields[1]);
 			classes.add(fields[2]);
 		}
@@ -200,19 +209,42 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	}
 
 	/**
+	 * Reads the non-empty lines of a headed file, requiring the first to be the exact header.
+	 * Without this check a missing, misspelled or header-less file would have its first data row
+	 * dropped as if it were the header, which can load a corrupted or all-zero matrix.
+	 *
+	 * @param directory the connectome directory
+	 * @param file      the file name
+	 * @param header    the exact line the file must begin with
+	 * @return the non-empty lines, the header first
+	 * @throws IOException              if the file cannot be read
+	 * @throws IllegalArgumentException if the file is empty or does not begin with the header
+	 */
+	private static List<String> headedLines(File directory, String file, String header) throws IOException {
+		List<String> lines = lines(directory, file);
+		if (lines.isEmpty() || !lines.get(0).equals(header)) {
+			throw new IllegalArgumentException(file + " must begin with the header line \"" + header + "\"");
+		}
+
+		return lines;
+	}
+
+	/**
 	 * Reads a tab-separated file that has a header line followed by one row of three fields per
 	 * type, in index order, the first field being the type name.
 	 *
 	 * @param directory the connectome directory
 	 * @param file      the file name
+	 * @param header    the exact header line the file must begin with
 	 * @param names     the type names in index order
 	 * @return the fields of each type's row, in index order
 	 * @throws IOException              if the file cannot be read
-	 * @throws IllegalArgumentException if a row does not hold three fields for the type of its
-	 *                                  index, or the file does not have one row per type
+	 * @throws IllegalArgumentException if the file does not begin with the header, a row does not
+	 *                                  hold three fields for the type of its index, or the file
+	 *                                  does not have one row per type
 	 */
-	private static List<String[]> typeRows(File directory, String file, List<String> names) throws IOException {
-		List<String> rows = lines(directory, file);
+	private static List<String[]> typeRows(File directory, String file, String header, List<String> names) throws IOException {
+		List<String> rows = headedLines(directory, file, header);
 		List<String[]> result = new ArrayList<>();
 		for (int i = 1; i < rows.size(); i++) {
 			String[] fields = rows.get(i).split("\t", -1);
@@ -247,14 +279,14 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 		int t = names.size();
 		ByteBuffer sizes = values(t);
 		ByteBuffer outSynapses = values(t);
-		List<String[]> counts = typeRows(directory, COUNTS_FILE, names);
+		List<String[]> counts = typeRows(directory, COUNTS_FILE, COUNTS_HEADER, names);
 		for (int i = 0; i < t; i++) {
 			sizes.putFloat(i * Float.BYTES, Integer.parseInt(counts.get(i)[1]));
 			outSynapses.putFloat(i * Float.BYTES, Integer.parseInt(counts.get(i)[2]));
 		}
 
 		ByteBuffer weights = values(t * t);
-		List<String> entries = lines(directory, WEIGHTS_TEXT_FILE);
+		List<String> entries = headedLines(directory, WEIGHTS_TEXT_FILE, WEIGHTS_TEXT_HEADER);
 		for (int i = 1; i < entries.size(); i++) {
 			String[] fields = entries.get(i).split("\t", -1);
 			int post = fields.length == 3 ? Integer.parseInt(fields[0]) : -1;

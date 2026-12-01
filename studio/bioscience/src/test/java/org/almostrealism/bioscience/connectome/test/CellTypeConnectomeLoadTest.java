@@ -344,6 +344,39 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4.5\t17\nMN9\t2\t1\nKenyon\t5\t6\n", TEXT_WEIGHTS));
 	}
 
+	/**
+	 * A text entry list whose first line is not {@link CellTypeConnectome#WEIGHTS_TEXT_HEADER}, and
+	 * a counts table whose first line is not {@link CellTypeConnectome#COUNTS_HEADER}, are rejected
+	 * rather than skipped as a header. A wrong header that still leaves a complete set of rows below
+	 * it would otherwise silently drop no data and load a plausible but unverified matrix, and a
+	 * file of only a wrong header would load an all-zero matrix.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsMissingTextHeader() throws IOException {
+		String entriesNoHeader = "0\t1\t-3\n0\t2\t7\n1\t0\t12\n1\t2\t-1\n2\t0\t5\n2\t1\t2\n";
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, entriesNoHeader));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, "post\tpre\n" + entriesNoHeader));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, "notaheader\n"));
+
+		String countsRows = "LB3a\t4\t17\nMN9\t2\t1\nKenyon\t5\t6\n";
+		assertThrowsLoad(writeTextDirectory(countsRows, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory("typ\tsize\tout_synapses\n" + countsRows, TEXT_WEIGHTS));
+	}
+
+	/**
+	 * An annotation table whose first line is not {@link CellTypeConnectome#ANNOTATIONS_HEADER} is
+	 * rejected rather than skipped as a header, which would otherwise silently drop the first data
+	 * row or, with a wrong header above a full set of rows, load unverified annotations.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsMissingAnnotationHeader() throws IOException {
+		String wrongHeader = "name\tsuperclass\tclass\n"
+				+ "LB3a\tcb_sensory\tgustatory\n"
+				+ "MN9\tcb_motor\tmotor\n"
+				+ "Kenyon\t\t\n";
+		assertThrowsLoad(writeDirectory(3, String.join("\n", NAMES), wrongHeader));
+	}
+
 	/** A type name listed twice is rejected. */
 	@Test(timeout = 60000)
 	public void rejectsDuplicateTypeName() throws IOException {
