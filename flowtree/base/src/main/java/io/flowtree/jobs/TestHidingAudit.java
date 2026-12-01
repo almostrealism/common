@@ -84,8 +84,10 @@ public final class TestHidingAudit {
     private final String baseBranch;
 
     /**
-     * Where the script is taken from when {@link #workingDirectory} does not
-     * carry it, read at merge-bases with this audit's own {@link #baseBranch}.
+     * Where the script is read from at a merge-base with this audit's own
+     * {@link #baseBranch}: the working directory's own repository first, then
+     * the repositories checked out beside it. Empty when no tooling
+     * repositories are configured, so the working-tree copy is used instead.
      */
     private final AgentProtectionTooling tooling;
 
@@ -115,13 +117,12 @@ public final class TestHidingAudit {
         this.baseBranch = baseBranch != null ? baseBranch : "master";
         this.trustsWorkingTree = toolingRepositories == null || toolingRepositories.isEmpty();
 
-        // TODO(review): own merge-base is consulted after checkouts; TestMethodProtection prefers it first.
         List<String> trusted = new ArrayList<>();
         if (!trustsWorkingTree) {
-            trusted.addAll(toolingRepositories);
             if (workingDirectory != null) {
                 trusted.add(workingDirectory);
             }
+            trusted.addAll(toolingRepositories);
         }
         this.tooling = new AgentProtectionTooling(trusted, this.baseBranch);
     }
@@ -156,22 +157,24 @@ public final class TestHidingAudit {
     /**
      * Runs the test-hiding audit script and reports whether the changes pass.
      *
-     * <p>A copy from a repository checked out beside the working directory —
-     * read at that checkout's merge-base, so the job's own branch cannot have
-     * changed it (see {@link AgentProtectionTooling}) — is preferred, and run
+     * <p>A copy read at a merge-base, so the job's own branch cannot have
+     * changed it (see {@link AgentProtectionTooling}), is preferred, and run
      * against the working directory from a temporary copy. The working
-     * directory itself is the repository the agent is changing, so its
-     * working-tree copy of the script is within the agent's control; a
-     * consumer could otherwise write a copy that exits {@code 0} and bypass
-     * the audit, which in a consumer repository is its only test-hiding gate.
-     * When checkouts are configured but none carries the script at its
-     * merge-base (an older framework checkout, an unresolvable ref), the
-     * working directory's own repository is consulted the same way, at its
-     * merge-base, and its working-tree copy is never run. The working-tree
-     * copy is run only for an audit with no checkouts configured at all — the
-     * framework's own repository, which holds the script under the CI-file
-     * lock and re-verifies it in CI. When no trusted copy exists the audit is
-     * skipped with a warning.</p>
+     * directory's own repository is consulted first, so a framework-repository
+     * job is judged by its own merge-base copy rather than by whatever a
+     * repository checked out beside it happens to carry; the checkouts are
+     * consulted next, which is what supplies the script to a consumer
+     * repository that does not carry it. Only the working-tree copy of the
+     * working directory is within the agent's control — the merge-base copies
+     * are not — so a consumer could otherwise write a copy that exits
+     * {@code 0} and bypass the audit, which in a consumer repository is its
+     * only test-hiding gate. The working-tree copy is therefore run only for
+     * an audit with no checkouts configured at all — the framework's own
+     * repository, which holds the script under the CI-file lock and
+     * re-verifies it in CI. When checkouts are configured but no merge-base
+     * copy exists (neither the working directory's own repository nor any
+     * checkout carries the script at its merge-base) the audit is skipped with
+     * a warning, and the working-tree copy is never run.</p>
      *
      * @param logger sink for {@code log}/{@code warn} diagnostics
      * @return {@code false} when the script reports a violation (exit code

@@ -234,6 +234,27 @@ public class TestHidingAuditTest extends TestSuiteBase {
     }
 
     /**
+     * When both the working directory's own repository and a checkout beside
+     * it carry the script at their merge-base, the working directory's own
+     * copy judges the changes. A framework-repository job is therefore audited
+     * by its own merge-base script, not by whatever a repository checked out
+     * beside it happens to carry — an older or unrelated checkout cannot
+     * change which audit implementation the repository runs.
+     */
+    @Test(timeout = 30000)
+    public void workingDirectoryMergeBaseCopyTakesPrecedenceOverCheckouts() throws Exception {
+        try (CheckoutFixture own = CheckoutFixture.framework(
+                     TestHidingAudit.SCRIPT_NAME, fakeScript("touch audited-by-own\nexit 2"));
+             CheckoutFixture beside = CheckoutFixture.framework(
+                     TestHidingAudit.SCRIPT_NAME, fakeScript("touch audited-by-checkout\nexit 0"))) {
+            assertFalse(new TestHidingAudit(own.root(), beside.asRepositories(), "master")
+                    .passes(noopLogger()));
+            assertTrue(Files.exists(Path.of(own.root(), "audited-by-own")));
+            assertFalse(Files.exists(Path.of(own.root(), "audited-by-checkout")));
+        }
+    }
+
+    /**
      * The framework's real audit script, taken from the checkout beside a
      * consumer repository, judges the consumer's own tests: removing an
      * assertion from a test that exists on the consumer's base branch blocks
