@@ -97,7 +97,8 @@ under the pipeline profile in the `Run Bioscience Tests` step of every media lan
   within two synapses; `type_sizes` keep their full-matrix values. The cut is refused unless the
   `rates` reference's manifest records the SHA-256 of every matrix file the experiment read (the
   weights safetensors, `cell-types.txt` and `cell-type-annotations.tsv`) and each equals the
-  matrix's. Its tensors are text
+  matrix's, and unless `rates.safetensors` agrees with that manifest: every run's final MN9 rate
+  and count of active types must be the ones it records. Its tensors are text
   (`cell-type-weights.tsv`, the non-zero entries, and `cell-type-counts.tsv`), which
   `CellTypeConnectome.load` reads when a directory has no safetensors file; it stages the counts
   in single precision and so refuses any count above 2^24, which it could not hold exactly. The full run activates about

@@ -452,6 +452,64 @@ class MatrixInputsTest(unittest.TestCase):
                 male_cns_cell_types.require_matrix_inputs({"matrix_sha256": weights}, directory)
 
 
+class RateTensorsTest(unittest.TestCase):
+    """The circuit cut accepts only the rate tensors its manifest describes."""
+
+    NAMES = ["A", male_cns_cell_types.MN9, "B"]
+
+    def reference(self):
+        tensors = {}
+        for i, run in enumerate(male_cns_cell_types.RATE_RUNS):
+            tensors[run + "_final"] = np.array([0.0, 0.25 * i, 0.5])
+            tensors[run + "_peak"] = np.array([0.0, 0.5 * i, 0.75])
+        return tensors
+
+    def manifest(self, reference):
+        return {"mn9_final": {run: float(reference[run + "_final"][1]) for run in male_cns_cell_types.RATE_RUNS},
+                "active_types": {run: int((reference[run + "_peak"] > 0.0).sum())
+                                 for run in male_cns_cell_types.RATE_RUNS}}
+
+    def test_matching_tensors_accepted(self):
+        reference = self.reference()
+        manifest = json.loads(json.dumps(self.manifest(reference)))
+        male_cns_cell_types.require_rate_tensors(manifest, reference, self.NAMES)
+
+    def test_changed_mn9_rate_rejected(self):
+        for run in male_cns_cell_types.RATE_RUNS:
+            reference = self.reference()
+            manifest = self.manifest(reference)
+            reference[run + "_final"] = reference[run + "_final"] + np.array([0.0, 1e-12, 0.0])
+            with self.subTest(run=run), self.assertRaises(SystemExit) as raised:
+                male_cns_cell_types.require_rate_tensors(manifest, reference, self.NAMES)
+            self.assertIn("final MN9 rate", str(raised.exception))
+
+    def test_changed_active_count_rejected(self):
+        for run in male_cns_cell_types.RATE_RUNS:
+            reference = self.reference()
+            manifest = self.manifest(reference)
+            reference[run + "_peak"] = np.array([1e-9, reference[run + "_peak"][1], 0.75])
+            with self.subTest(run=run), self.assertRaises(SystemExit) as raised:
+                male_cns_cell_types.require_rate_tensors(manifest, reference, self.NAMES)
+            self.assertIn("active types", str(raised.exception))
+
+    def test_missing_or_short_tensor_rejected(self):
+        for run in male_cns_cell_types.RATE_RUNS:
+            for kind in ("_final", "_peak"):
+                reference = self.reference()
+                manifest = self.manifest(reference)
+                missing = dict(reference)
+                del missing[run + kind]
+                short = dict(reference)
+                short[run + kind] = reference[run + kind][:2]
+                for tensors in (missing, short):
+                    with self.subTest(run=run, kind=kind), self.assertRaises(SystemExit):
+                        male_cns_cell_types.require_rate_tensors(manifest, tensors, self.NAMES)
+
+    def test_manifest_without_rates_rejected(self):
+        with self.assertRaises(SystemExit):
+            male_cns_cell_types.require_rate_tensors({}, self.reference(), self.NAMES)
+
+
 def _recompute_rows(pairs, names, body_ids, body_types, transmitters, weights):
     """Recomputes spot checks row by row from a ``_Table``, as ``recompute`` does from pyarrow."""
     members = {}

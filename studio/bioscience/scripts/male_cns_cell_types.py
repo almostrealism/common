@@ -631,6 +631,39 @@ def require_matrix_inputs(manifest, directory):
                          % (json.dumps(recorded), json.dumps(actual)))
 
 
+def require_rate_tensors(manifest, reference, names):
+    """Rejects a ``RATES_OUTPUT`` that is not the one the manifest beside it describes.
+
+    The manifest's checksums and constants say nothing about the tensor file, so a
+    ``RATES_OUTPUT`` left by another run would otherwise be cut from without notice.
+    Every run's tensors must cover the matrix's types, its final MN9 rate must be the
+    manifest's ``mn9_final`` and its count of types with a positive peak must be the
+    manifest's ``active_types``.
+
+    Args:
+        manifest: the manifest the rates mode wrote.
+        reference: the tensors read from ``RATES_OUTPUT``.
+        names: the matrix's type names, in index order.
+
+    Raises:
+        SystemExit: if a tensor is missing, has the wrong length, or disagrees with the manifest.
+    """
+    target = names.index(MN9)
+    for run in RATE_RUNS:
+        final = reference.get(run + "_final")
+        peak = reference.get(run + "_peak")
+        if final is None or peak is None or len(final) != len(names) or len(peak) != len(names):
+            raise SystemExit("the rate tensors lack %d-type final and peak rates for the %s run" % (len(names), run))
+        recorded = manifest.get("mn9_final", {}).get(run)
+        if recorded != float(final[target]):
+            raise SystemExit("the %s run's final MN9 rate is %r in the tensors but %r in the manifest"
+                             % (run, float(final[target]), recorded))
+        active = int((peak > 0.0).sum())
+        if manifest.get("active_types", {}).get(run) != active:
+            raise SystemExit("the %s run has %d active types in the tensors but %r in the manifest"
+                             % (run, active, manifest.get("active_types", {}).get(run)))
+
+
 def experiment(weights, sizes, names, driven_sets, constants):
     """Runs the baseline, GRN and control runs of the sugar experiment.
 
@@ -855,6 +888,7 @@ def circuit_main(argv):
     require_matrix_inputs(manifest, args.matrix)
     require_rate_constants(manifest)
     reference = male_cns.read_safetensors(os.path.join(args.rates, RATES_OUTPUT))
+    require_rate_tensors(manifest, reference, names)
 
     index = {name: i for i, name in enumerate(names)}
     driven = manifest["driven"]
