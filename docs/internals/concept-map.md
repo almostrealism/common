@@ -661,7 +661,7 @@ Notes on the declarations:
     breaking anyone: `Group` has a single abstract method, `children() : Stream<T>` (`all()` is
     defaulted), so `Shell` can add `children()` over its `SubShell[]` and keep `subShells() :
     Iterable<SubShell>` unchanged for its existing enhanced-for callers, including the tests under
-    `engine/utils` that iterate `for (SubShell s : shell.subShells())`. What that leaves open is
+    `engine/utils` that iterate `for (SubShell sub : shell.subShells())`. What that leaves open is
     API shape, not feasibility: keeping both accessors gives `Shell` two enumerations of the same
     array, while retiring `subShells()` in favour of `children()` changes a signature those tests
     use (`Stream` is not `Iterable`, so the enhanced-for loops would need rewriting).
