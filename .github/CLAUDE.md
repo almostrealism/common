@@ -94,7 +94,7 @@ event that started it. The `changes` job publishes the mode as `run_tests`.
 | | Validate run | Test run |
 |-|--------------|----------|
 | Started by | `pull_request` (every push to a PR branch) | `deployment` of the branch to the `test` environment; `push` to master; `workflow_dispatch` |
-| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `register-workstream` | all of that, plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
+| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `vendor-promotion-log`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
 | Remediation | `auto-review`, `auto-resolve-python` | `auto-resolve-python`, and `auto-resolve` after the flaky-test retries |
 | Gate check | **All Checks** | **Test Checks** |
 | `run_tests` | `false` | `true` |
@@ -663,6 +663,19 @@ file list and the diff and hands both to it — so agents can run it locally
 under the exfiltration guard. The `checkstyle` gating above matters more for
 this rule: a docs-only pull request's added lines are never part of a later
 change's diff, so they are not judged at all.
+
+**The vendor-promotion log is checked on every change, docs-only included.**
+`scripts/vendor-promotion-log.py check` validates each entry file under
+`docs/internals/vendor-promotion-log/` and refuses a recreated single-file log.
+An entry is Markdown under `docs/`, which never sets `code_changed`, so the
+check runs in its own `vendor-promotion-log` job that needs only `changes` and
+is not gated on `code_changed`; `all-checks` evaluates its result. A head
+without the script is judged by its merge base with `origin/master`: a branch
+forked before the script existed skips the check with a notice, a branch whose
+merge base has the script removed or renamed it and fails, so the validator
+cannot be disabled by deleting it. A failed fetch or a missing merge base fails
+the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
+pins the script and this wiring.
 
 **A long inline comment is refused whatever wrote it.** Design and rationale
 belong in javadoc; an inline comment is a line or two of nuance. One module,
@@ -1277,10 +1290,10 @@ The job asserts more than "the build exits 0": it counts the markdown/HTML
 files inside the built ar-manager image and fails if the corpus is missing or
 truncated, and fails if any `.java` file survived the pruning stage.
 
-**It does not build `flowtree-controller` or the agent image.** Those need the
-Maven artifacts (`flowtree/runtime/target`) first, which would put a full
-reactor build on this job. The gap is real and has already cost one failed
-deploy: a root `.dockerignore` rule added for ar-manager excluded
+**It does not build `flowtree-controller` or the agent image, and it starts
+nothing.** `deploy-rehearsal` (below) is what proves the stack deploys; this
+job remains as a fast, path-gated check of the corpus and the build context.
+Before the rehearsal existed the gap cost several failed deploys, among them: a root `.dockerignore` rule added for ar-manager excluded
 `**/target/`, which both of those images COPY from, and nothing caught it until
 the deploy ran. `tools/tests/test_dockerignore_consistency.py` now covers that
 specific class of break statically — it cross-references every Dockerfile's
@@ -1290,6 +1303,39 @@ only at deploy. This
 matters because `_get_docs()` in `server.py` degrades **silently** when the
 corpus is absent — a broken image would start cleanly and simply answer without
 documentation grounding, which no startup check would catch.
+
+### What the `deploy-rehearsal` job covers
+
+It performs the deploy on every change, short of replacing the running stack:
+`./flowtree/runtime/rebuild.sh --rehearse --agents`, the same script the
+deploy runs. That is the deploy's own Maven build, every image the deploy
+builds (controller stack and agent pool, `--no-cache --pull`), and the deploy's
+own preflight, which starts `ar-memory`, `ar-tracker`, `flowtree-controller`
+and `ar-manager` from the new images in an isolated project and requires every
+healthcheck to pass and ar-manager's documentation corpus to be present. It
+then exits: nothing is swapped or pruned. The images are built under the
+compose project `flowtree-rehearsal`, so a rehearsal run by hand on the deploy
+host never retags the live stack's images, and every host path the stack uses
+derives from `FLOWTREE_HOST_DIR`, which the job points at a scratch directory.
+
+There is deliberately no second description of the deploy: whatever the deploy
+builds or starts, the rehearsal builds or starts, because it is the deploy.
+And it carries **no path gate** — a path list is a guess at what the images
+depend on, and that guess (plus building without starting) is how
+`ModuleNotFoundError: memory_text` and an agent image that did not build both
+reached the deploy with a green pipeline. It runs in validate runs (`All
+Checks`) and in master's push run (`Test Checks`), on `ubuntu-24.04-arm`
+because the deploy host builds `linux/arm64` images. It is skipped only in a
+`deployment`-started test run. Uploads no coverage, so it is **not** in
+`analysis.needs`; it **is** in `all-checks`.
+`tools/tests/test_deploy_rehearsal.py` and `test-rebuild.sh` pin it.
+
+**What it cannot prove.** It runs against an empty workstream list and empty
+data, so a failure that needs the deploy host's real configuration, data or
+secrets, or the host itself (a full disk, a drain that times out because jobs
+are running, the post-deploy canary waiting on the live fleet), is still found
+only by the deploy. Those failures never reach a running stack that was
+healthy: the deploy's preflight and rollback still apply.
 
 ### What the `Deploy Controller Stack` workflow does
 
@@ -1327,6 +1373,13 @@ step so a failed deploy cannot leave the controller permanently quiesced.
 
 `concurrency` does **not** cancel in progress: interrupting a half-finished
 container rebuild is worse than queueing behind it.
+
+**It deploys only a rehearsed commit.** Its first step after checkout,
+`tools/ci/require_rehearsed_commit.py`, looks up the `Build and Test` push runs
+of the master commit it checked out and fails unless the latest attempt of one
+of them has a successful `Deploy rehearsal` job. It runs before intake is
+closed, has no override, and needs `actions: read`. A commit that has not
+passed the rehearsal — still running, failed, or never run — is not deployed.
 
 **A deploy never takes the stack down on a guess.** `rebuild.sh` builds every
 image — controller stack and agent pool — before it stops any container, so a
@@ -1916,8 +1969,18 @@ off. That is the hard cap: never more than one master-fix branch, however many
 master runs fail meanwhile. It sets no interval and ignores the open-PR backlog,
 because a red master holds up every pull request. The same script is the
 round's leads-script, so the prompt (`tools/ci/prompts/master-fix.txt`) starts
-from the failing tests and their lanes. The round runs on a macOS Node with the
-test lock on.
+from the failing tests and their lanes. The round runs with the test lock on.
+
+Where it runs is decided by the gate too: it prints `required_labels`, which is
+`{"platform":"macos"}` when any failing test failed on a Metal lane
+(`test-mac`, `test-media-mac`) and empty otherwise. The workflow passes that
+value as both `required-labels` (the submission) and `required-labels-json`
+(every later job on the round's workstream), so a pinned round stays on macOS
+throughout and an unpinned one can be taken by any Node, Linux included. A
+failure on a CPU, OpenCL or CUDA lane is no more reproducible on the macOS host,
+and pinning it there only queues the round behind the other macOS-pinned
+rounds. `METAL_LANES` in the script is kept equal to analysis.yaml's macOS jobs
+by `test_collect_master_failures.py`.
 
 ### What the `Goal Decomposition` reusable workflow does
 
@@ -2170,6 +2233,67 @@ through `env`, never interpolated into `run:`. Because a fork supplies its own
 event metadata, the controller cancels only a workstream that names the event's
 head repository (`REPO_URL`, the head repo's clone URL). A branch name alone,
 or a workstream that names no repository, is never enough.
+
+### What the `Register Workstream` workflow does
+
+Lives in `.github/workflows/register-workstream.yaml`. It registers a pull
+request's head branch as a FlowTree workstream on `pull_request_target`
+(`opened`, `reopened`, `synchronize`, base `master`), by running
+`tools/ci/register-workstream.sh`.
+
+It exists because `analysis.yaml`'s `register-workstream` job cannot cover every
+pull request. GitHub starts no `pull_request` run for a pull request that
+conflicts with its base, since there is no merge commit to build, so a pull
+request opened in a conflicted state had no validate run, no `register-workstream`
+job and therefore no workstream — and without a workstream nothing can be
+dispatched to resolve the conflict. A pull request opened from a harness
+`rescue/<jobId>` branch has been one such case. `pull_request_target` runs the
+base branch's copy of the workflow and needs no merge commit, so it fires
+whatever the merge state.
+
+**It must stay in its own file**, for the reason `Cancel Merged PR Runs` does.
+It holds `FLOWTREE_CF_ACCESS_CLIENT_SECRET` under a trigger that runs in the
+base repository's context, which is safe only because the file runs nothing
+from the pull request:
+
+- its `actions/checkout` has no `ref`, so it takes the base branch and the
+  script it runs is master's copy. That is why it has no "Verify registration
+  script integrity" step: `analysis.yaml`'s job needs one because a
+  `pull_request` checkout is the pull request's own tree. Never add a `ref:`;
+- it runs only for a head branch in this repository
+  (`github.event.pull_request.head.repo.full_name == github.repository`). A
+  fork's branch could not be cloned from this repository's URL, so a workstream
+  for it would be unusable;
+- the head and base branch names reach the script through `env`, never
+  interpolated into `run:`. A branch name is chosen by the pull request's
+  author and git refs permit shell metacharacters;
+- its only permission is `contents: read`.
+
+Registration is best-effort and does not fail the run: a missing service token
+is a notice, and a failed registration is a warning.
+
+**It overlaps the `analysis.yaml` job on purpose, and neither needs to know
+about the other.** For a mergeable pull request both fire within seconds of each
+other, and for a docs-only one — which `analysis.yaml`'s job skips — this
+workflow registers while `auto-review-submit` creates the workstream on
+submission. What makes that safe is the controller, not the workflows:
+`POST /api/workstreams` returns the workstream that already exists for a branch
+and repository, and it looks for one and creates one as a single step
+(`NotifierRegistry.registerExclusively`), so requests that arrive together
+still produce one workstream. Do not add a workflow-level guard against the
+overlap (a shared concurrency group, a "was it registered already" query). A
+group keeps one pending job and drops the rest, and it would not cover the
+submissions that create a workstream themselves; a query followed by a
+registration is the same race moved into the pipeline.
+`register-workstream.sh` then applies `SETTLED_CI_TRIGGER` to the existing
+workstream with an update, so whichever path loses the race still leaves the
+trigger set.
+
+Like every `pull_request_target` workflow it runs the copy on the base branch,
+so a change to it takes effect only once merged, and cannot be exercised from
+the pull request that makes it. `tools/tests/test_register_workstream_conflict.py`
+pins the trigger, the checkout, the fork guard, the permissions and the `env`
+rule; `WorkstreamRegistrationHandlerTest` pins the controller half.
 
 ### What the `PR Status Labels` workflow does
 

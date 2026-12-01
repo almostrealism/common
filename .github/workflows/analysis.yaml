@@ -2159,6 +2159,45 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  # ─── Vendor-Promotion Log ──────────────────────────────────────────
+  # The log is a directory with one file per entry, so concurrent branches
+  # never edit the same file. This validates every entry and refuses a
+  # recreated single-file log. An entry is a Markdown file under docs/, which
+  # never sets code_changed, so this job depends only on `changes` and is NOT
+  # gated on code_changed: a branch that only adds an entry is still checked.
+  # A head without the script is judged by its merge base with origin/master:
+  # absent there means the branch predates it (skipped with a notice), present
+  # there means the branch removed or renamed it (fails). An unreadable base fails.
+  vendor-promotion-log:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Check vendor-promotion log entries
+        run: |
+          if [ ! -f scripts/vendor-promotion-log.py ]; then
+            if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
+              echo "::error::could not fetch origin/master, so whether this head removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if ! BASE=$(git merge-base origin/master HEAD); then
+              echo "::error::this head has no merge base with origin/master, so whether it removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if git cat-file -e "${BASE}:scripts/vendor-promotion-log.py" 2>/dev/null; then
+              echo "::error::scripts/vendor-promotion-log.py exists at this head's merge base with origin/master but is missing here — the validator was removed or renamed and cannot be disabled this way"
+              exit 1
+            fi
+            echo "::notice::scripts/vendor-promotion-log.py is not at this head's merge base with origin/master; the branch predates it, skipping"
+            exit 0
+          fi
+          python3 scripts/vendor-promotion-log.py check
+
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
   # Currently covers:
@@ -2285,6 +2324,12 @@ jobs:
       # pin its registration in .claude/settings.json.
       - name: Run private link hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_private_url_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The vendor-promotion hook refuses an edit that adds vendor attribution or
+      # a claude.ai link to any file, and any write to the claude.ai document
+      # connector; these also pin its registration in .claude/settings.json.
+      - name: Run vendor promotion hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_vendor_promotion_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # A branch that tracks master blocks every tool call until it is fixed;
       # these cover what such a session may still run.
@@ -2450,9 +2495,18 @@ jobs:
             | awk '{print "- repo working tree: " $1}' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build ar-manager image
-        run: docker build -f tools/mcp/manager/Dockerfile -t ar-manager:ci .
+        env:
+          # The commit the checkout above fetched. The build context has no
+          # .git, so the image learns it from this build argument, as in
+          # rebuild.sh; without it consult reports the corpus commit "unknown".
+          CORPUS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          docker build --build-arg "CORPUS_COMMIT=${CORPUS_COMMIT}" \
+            -f tools/mcp/manager/Dockerfile -t ar-manager:ci .
 
       - name: Verify the documentation corpus reached the image
+        env:
+          CORPUS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           # Assert the corpus is present and non-trivial. An empty or missing
           # corpus would leave memory_recall's documentation grounding silently
@@ -2470,6 +2524,14 @@ jobs:
             'find /app/docs-root -name "*.java" | wc -l')
           if [ "$LEAKED" -ne 0 ]; then
             echo "::error::${LEAKED} Java sources leaked into the image docs corpus."
+            exit 1
+          fi
+          # The snapshot index must record the commit passed as CORPUS_COMMIT.
+          RECORDED=$(docker run --rm --entrypoint python ar-manager:ci -c \
+            'import json, os; print(json.load(open(os.environ["AR_SNAPSHOT_INDEX"]))["corpus"]["commit"])')
+          echo "- corpus commit: $RECORDED" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RECORDED" != "$CORPUS_COMMIT" ]; then
+            echo "::error::The image's snapshot index records corpus commit '${RECORDED}', expected '${CORPUS_COMMIT}'."
             exit 1
           fi
 
@@ -2490,6 +2552,67 @@ jobs:
 
       - name: Build ar-tracker image
         run: docker build -f tools/tracker/Dockerfile -t ar-tracker:ci tools/tracker
+
+  # ─── Deploy Rehearsal ──────────────────────────────────────────────
+  # Runs the deploy itself, short of touching a running stack: the exact
+  # `flowtree/runtime/rebuild.sh` the Deploy Controller Stack workflow runs,
+  # with --rehearse. That is the deploy's own Maven build, every image build
+  # with the deploy's flags (--no-cache --pull, controller stack and agent
+  # pool), and the deploy's own preflight, which starts ar-memory, ar-tracker,
+  # flowtree-controller and ar-manager from the new images and requires every
+  # healthcheck to pass. There is no second description of the deploy to
+  # drift from the first: a change to rebuild.sh, a compose file, a
+  # Dockerfile, a build context or anything an image imports is exercised
+  # here because it is exercised by the deploy.
+  #
+  # Unconditional on purpose. It carries no path gate: a path list is a guess
+  # at what the images depend on, and the guess is how a packaging break
+  # reaches the deploy. It runs in validate runs (All Checks) and in master's
+  # push run (Test Checks), and deploy.yaml refuses to deploy a master commit
+  # whose push run has no successful `Deploy rehearsal` job. It is skipped
+  # only in a deployment-started test run, whose head the validate run
+  # already rehearsed.
+  #
+  # ubuntu-24.04-arm: the deploy host builds linux/arm64 images, so the
+  # rehearsal builds for the same architecture. Uploads no coverage, so per
+  # the analysis.needs rule it is NOT in that list; it IS in all-checks.
+  deploy-rehearsal:
+    name: Deploy rehearsal
+    needs: changes
+    if: needs.changes.result == 'success' && github.event_name != 'deployment'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      # The deploy host (the native macOS ar-deploy runner) builds with its own
+      # installed JDK, never actions/setup-java, so the rehearsal does the same:
+      # it selects the JDK of the expected major the hosted image already ships
+      # through the shared select-jdk action. This also keeps the single hosted
+      # setup-java contract (test_self_hosted_jdk.py) intact on this arm runner.
+      - name: Select and verify JDK
+        uses: ./.github/actions/select-jdk
+        with:
+          expected-major: ${{ env.EXPECTED_JDK_MAJOR }}
+
+      - name: Restore Maven dependencies
+        uses: ./.github/actions/restore-maven-cache
+        with:
+          cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
+
+      - name: Rehearse the deploy
+        env:
+          # Every host path the stack uses lives under this scratch directory.
+          FLOWTREE_HOST_DIR: ${{ runner.temp }}/flowtree
+          FLOWTREE_CONTROLLER_ENV: ${{ runner.temp }}/flowtree/secrets/controller.env
+          FLOWTREE_AGENT_ENV: ${{ runner.temp }}/flowtree/secrets/agent.env
+          FLEET_BIND_ADDR: 127.0.0.1
+          DEPLOY_WAIT_TIMEOUT: '900'
+        run: ./flowtree/runtime/rebuild.sh --rehearse --agents
 
   # ─── Flowtree Tests ────────────────────────────────────────────────
   # Runs in parallel with the test matrix after the validation gates.
@@ -6030,10 +6153,12 @@ jobs:
       - test-timeout-check
       - duplicate-code-check
       - checkstyle
+      - vendor-promotion-log
       - python-tests
       - python-evals
       - agent-volume-isolation
       - docker-build
+      - deploy-rehearsal
       - test-flowtree
       - agent-e2e-faults
       - test
@@ -6066,10 +6191,12 @@ jobs:
           DUPLICATE_CODE_RESULT: ${{ needs.duplicate-code-check.result }}
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
+          VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
           DOCKER_BUILD_RESULT: ${{ needs.docker-build.result }}
+          DEPLOY_REHEARSAL_RESULT: ${{ needs.deploy-rehearsal.result }}
           TEST_FLOWTREE_RESULT: ${{ needs.test-flowtree.result }}
           AGENT_E2E_FAULTS_RESULT: ${{ needs.agent-e2e-faults.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -6109,10 +6236,12 @@ jobs:
           check_job "agent-commit-validation" "$AGENT_COMMIT_RESULT"
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
+          check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
           check_job "docker-build"            "$DOCKER_BUILD_RESULT"
+          check_job "deploy-rehearsal"        "$DEPLOY_REHEARSAL_RESULT"
           check_job "test-flowtree"           "$TEST_FLOWTREE_RESULT"
           check_job "agent-e2e-faults"        "$AGENT_E2E_FAULTS_RESULT"
           check_job "test"                    "$TEST_RESULT"
@@ -6152,10 +6281,12 @@ jobs:
           echo "| test-timeout-check | ${{ needs.test-timeout-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| docker-build | ${{ needs.docker-build.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| deploy-rehearsal | ${{ needs.deploy-rehearsal.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| test-flowtree | ${{ needs.test-flowtree.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-e2e-faults | ${{ needs.agent-e2e-faults.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| test | ${{ needs.test.result }} |" >> "$GITHUB_STEP_SUMMARY"

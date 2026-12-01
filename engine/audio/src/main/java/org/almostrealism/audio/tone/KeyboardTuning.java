@@ -99,14 +99,15 @@ public interface KeyboardTuning {
 	/**
 	 * Returns the frequency ratio of a target note relative to a root note.
 	 *
-	 * <p>If the target is null, returns a ratio of 1.0 (unaltered).</p>
+	 * <p>If either key is null there is nothing to transpose between, and the ratio
+	 * is 1.0 (unaltered).</p>
 	 *
-	 * @param root   the root key position to compute relative to
+	 * @param root   the root key position to compute relative to, or null to return 1.0
 	 * @param target the target key position, or null to return 1.0
 	 * @return the Frequency representing the ratio of target to root
 	 */
 	default Frequency getRelativeFrequency(KeyPosition<?> root, KeyPosition<?> target) {
-		return new Frequency(target == null ? 1.0 :
-				(getTone(target).asHertz() / getTone(root).asHertz()));
+		if (root == null || target == null) return new Frequency(1.0);
+		return new Frequency(getTone(target).asHertz() / getTone(root).asHertz());
 	}
 }

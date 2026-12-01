@@ -26,9 +26,19 @@ import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 
 import static org.junit.Assert.assertEquals;
@@ -68,6 +78,13 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
     private static final String COMMON_BODY =
             "{\"defaultBranch\":\"" + BRANCH + "\",\"baseBranch\":\"master\","
             + "\"repoUrl\":\"" + COMMON_REPO + "\"}";
+    /**
+     * How long a registration held inside the pull-request lookup waits for a
+     * second registration to arrive there beside it, in milliseconds. Far
+     * longer than an unblocked thread needs to get there, so a second arrival
+     * within it means registrations overlap.
+     */
+    private static final long OVERLAP_WAIT_MILLIS = 1500;
 
     /** Builds a one-element pull-request listing in the given GitHub state. */
     private static List<PullRequest> prs(String state) {
@@ -111,7 +128,16 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
     /** Constructs the handler under test bound to {@code notifier} and {@code lookup}. */
     private static WorkstreamRegistrationHandler handler(SlackNotifier notifier,
             BiFunction<String, String, List<PullRequest>> lookup) {
-        NotifierRegistry notifiers = new NotifierRegistry(notifier, null);
+        return handler(new NotifierRegistry(notifier, null), lookup);
+    }
+
+    /**
+     * Constructs a handler under test over an existing registry, the way the
+     * endpoint does: a handler per request, every one of them over the same
+     * registry.
+     */
+    private static WorkstreamRegistrationHandler handler(NotifierRegistry notifiers,
+            BiFunction<String, String, List<PullRequest>> lookup) {
         return new WorkstreamRegistrationHandler(notifiers, Collections.emptyMap(), null,
                 session -> "", msg -> NanoHTTPD.newFixedLengthResponse(Response.Status.BAD_REQUEST,
                         "application/json", "{\"error\":\"" + msg + "\"}"),
@@ -222,6 +248,82 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
                 result.matchedAsDependentRepo());
         Workstream created = notifier.findWorkstreamByBranchAndRepo(BRANCH, COMMON_REPO);
         assertNotNull("a fresh workstream tracking Common must be created", created);
+    }
+
+    /**
+     * Two registrations of the same branch that arrive together create one
+     * workstream, not two. A pull request's opening starts more than one CI
+     * workflow that registers its branch, each request gets a handler of its
+     * own over the shared registry, and a registration talks to the network
+     * between looking for an existing workstream and storing a new one.
+     *
+     * <p>The pull-request lookup stands in for that network call. Only the
+     * first call to reach it holds there, until a later call has reached it
+     * too or {@link #OVERLAP_WAIT_MILLIS} has passed; every later call returns
+     * at once. Overlap is recorded only when a call enters while another is
+     * still inside, so a lookup the second registration makes after the first
+     * has finished is not mistaken for overlap. If registrations could
+     * overlap, the second would enter while the first waits, both would have
+     * found nothing, and both would create a workstream. Because they cannot,
+     * the second is still waiting for the first to finish, the wait runs out,
+     * and the second then finds the workstream the first created.</p>
+     */
+    @Test(timeout = 30000)
+    public void concurrentRegistrationsOfOneBranchCreateOneWorkstream() throws Exception {
+        SlackNotifier notifier = downstreamNotifier(false);
+        NotifierRegistry registry = new NotifierRegistry(notifier, null);
+        CountDownLatch firstInside = new CountDownLatch(1);
+        CountDownLatch laterArrived = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        AtomicInteger inside = new AtomicInteger();
+        AtomicBoolean overlapped = new AtomicBoolean();
+        BiFunction<String, String, List<PullRequest>> lookup = (ownerRepo, branch) -> {
+            if (inside.incrementAndGet() > 1) {
+                overlapped.set(true);
+            }
+            try {
+                if (calls.getAndIncrement() == 0) {
+                    firstInside.countDown();
+                    laterArrived.await(OVERLAP_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+                } else {
+                    laterArrived.countDown();
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                inside.decrementAndGet();
+            }
+            return Collections.emptyList();
+        };
+
+        ExecutorService requests = Executors.newFixedThreadPool(2);
+        try {
+            Future<WorkstreamRegistrationHandler.Registration> first =
+                    requests.submit(() -> handler(registry, lookup).register(COMMON_BODY, BRANCH));
+            assertTrue("the first registration must reach the lookup",
+                    firstInside.await(10, TimeUnit.SECONDS));
+            Future<WorkstreamRegistrationHandler.Registration> second =
+                    requests.submit(() -> handler(registry, lookup).register(COMMON_BODY, BRANCH));
+
+            WorkstreamRegistrationHandler.Registration firstResult = first.get(20, TimeUnit.SECONDS);
+            WorkstreamRegistrationHandler.Registration secondResult = second.get(20, TimeUnit.SECONDS);
+
+            assertFalse("the second registration must not start its lookup before the"
+                    + " first has stored its workstream", overlapped.get());
+            assertFalse("the first registration creates the workstream", firstResult.existing());
+            assertTrue("the second registration is answered with the first's workstream",
+                    secondResult.existing());
+            assertSame(firstResult.workstream(), secondResult.workstream());
+            assertFalse(secondResult.matchedAsDependentRepo());
+            long tracking = notifier.getWorkstreams().values().stream()
+                    .filter(w -> BRANCH.equals(w.getDefaultBranch()) && w.matchesRepo(COMMON_REPO))
+                    .count();
+            assertEquals("exactly one workstream may track (branch, Common)", 1, tracking);
+            assertEquals("the downstream workstream and Common's own, nothing else",
+                    2, notifier.getWorkstreams().size());
+        } finally {
+            requests.shutdownNow();
+        }
     }
 
     /**
@@ -347,5 +449,190 @@ public class WorkstreamRegistrationHandlerTest extends TestSuiteBase {
                 result.matchedAsDependentRepo());
         assertEquals(SECOND_DOWNSTREAM_REPO, result.workstream().getRepoUrl());
         assertEquals(2, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * The submit path defaults a workstream it creates without a
+     * {@code settledCiTrigger}, the same as the direct registration endpoint:
+     * {@code resolveOrRegister} rebuilds the request through
+     * {@code registrationRequest}, which omits an absent field so the create
+     * path's field-absent default ({@code deployment:test}) applies.
+     */
+    @Test(timeout = 10000)
+    public void resolveOrRegisterDefaultsAbsentSettledCiTrigger() {
+        SlackNotifier notifier = new SlackNotifier(null);
+        WorkstreamRegistrationHandler handler = handler(notifier,
+                (ownerRepo, branch) -> Collections.emptyList());
+        String body = "{\"defaultBranch\":\"feature/submit-absent\",\"baseBranch\":\"master\","
+                + "\"repoUrl\":\"" + COMMON_REPO + "\"}";
+
+        WorkstreamRegistrationHandler.Registration result = handler.resolveOrRegister(
+                body, "feature/submit-absent", COMMON_REPO, null, true);
+
+        assertNull(result.failure());
+        Workstream created = notifier.findWorkstreamByBranchAndRepo("feature/submit-absent", COMMON_REPO);
+        assertNotNull("a workstream must be created on submit", created);
+        assertNotNull("an absent settledCiTrigger on the submit path gets the default",
+                created.getSettledCiTrigger());
+        assertEquals("deployment:test", created.getSettledCiTrigger().spec());
+    }
+
+    /**
+     * The submit path preserves an <em>explicit empty</em> {@code settledCiTrigger}
+     * as a deliberate clear rather than collapsing it into the default. The
+     * rebuilt registration request keeps the field's presence, so {@code register}
+     * reads the empty value as a clear exactly as the direct endpoint does; the
+     * previous request builder dropped an empty value, turning an explicit clear
+     * into {@code deployment:test} and diverging from direct registration.
+     */
+    @Test(timeout = 10000)
+    public void resolveOrRegisterExplicitEmptySettledCiTriggerIsNotDefaulted() {
+        SlackNotifier notifier = new SlackNotifier(null);
+        WorkstreamRegistrationHandler handler = handler(notifier,
+                (ownerRepo, branch) -> Collections.emptyList());
+        String body = "{\"defaultBranch\":\"feature/submit-empty\",\"baseBranch\":\"master\","
+                + "\"repoUrl\":\"" + COMMON_REPO + "\",\"settledCiTrigger\":\"\"}";
+
+        WorkstreamRegistrationHandler.Registration result = handler.resolveOrRegister(
+                body, "feature/submit-empty", COMMON_REPO, null, true);
+
+        assertNull(result.failure());
+        Workstream created = notifier.findWorkstreamByBranchAndRepo("feature/submit-empty", COMMON_REPO);
+        assertNotNull("a workstream must be created on submit", created);
+        assertNull("an explicit empty settledCiTrigger on the submit path is honoured as a clear",
+                created.getSettledCiTrigger());
+    }
+
+    /**
+     * The submit path carries an explicit non-empty {@code settledCiTrigger}
+     * through unchanged: the rebuilt registration request names it, so the
+     * created workstream uses exactly the trigger the submission asked for
+     * rather than the default.
+     */
+    @Test(timeout = 10000)
+    public void resolveOrRegisterPreservesExplicitSettledCiTrigger() {
+        SlackNotifier notifier = new SlackNotifier(null);
+        WorkstreamRegistrationHandler handler = handler(notifier,
+                (ownerRepo, branch) -> Collections.emptyList());
+        String body = "{\"defaultBranch\":\"feature/submit-explicit\",\"baseBranch\":\"master\","
+                + "\"repoUrl\":\"" + COMMON_REPO + "\",\"settledCiTrigger\":\"workflow:build.yaml\"}";
+
+        WorkstreamRegistrationHandler.Registration result = handler.resolveOrRegister(
+                body, "feature/submit-explicit", COMMON_REPO, null, true);
+
+        assertNull(result.failure());
+        Workstream created = notifier.findWorkstreamByBranchAndRepo("feature/submit-explicit", COMMON_REPO);
+        assertNotNull("a workstream must be created on submit", created);
+        assertNotNull("an explicit settledCiTrigger on the submit path is preserved",
+                created.getSettledCiTrigger());
+        assertEquals("workflow:build.yaml", created.getSettledCiTrigger().spec());
+    }
+
+    /**
+     * A representative planning-document path an active workstream owns, used
+     * by the plan-duplication tests. The handler treats {@code planningDocument}
+     * as an opaque value compared only for equality, so any distinct path serves
+     * here; the value is deliberately self-contained rather than pointing at a
+     * real planning document.
+     */
+    private static final String PLAN_DOC = "planning/active-project.md";
+    /** The long-lived branch of the workstream that already owns {@link #PLAN_DOC}. */
+    private static final String PLAN_OWNER_BRANCH = "feature/active-project";
+
+    /**
+     * A notifier holding one workstream on {@link #COMMON_REPO} that already
+     * owns {@link #PLAN_DOC}. Its archived flag is the carve-out under test: an
+     * archived owner's plan may be revisited by a new workstream.
+     */
+    private static SlackNotifier planOwnerNotifier(boolean archived) {
+        SlackNotifier notifier = new SlackNotifier(null);
+        Workstream owner = new Workstream("C_PLAN_OWNER", "#w-active");
+        owner.setDefaultBranch(PLAN_OWNER_BRANCH);
+        owner.setRepoUrl(COMMON_REPO);
+        owner.setPlanningDocument(PLAN_DOC);
+        owner.setArchived(archived);
+        notifier.registerWorkstream(owner);
+        return notifier;
+    }
+
+    /** A registration body naming {@code branch} on {@link #COMMON_REPO} with {@code planningDocument}. */
+    private static String bodyWithPlan(String branch, String planningDocument) {
+        return "{\"defaultBranch\":\"" + branch + "\",\"baseBranch\":\"master\",\"repoUrl\":\""
+                + COMMON_REPO + "\",\"planningDocument\":\"" + planningDocument + "\"}";
+    }
+
+    /** Reads a fixed-length response's body as UTF-8 text. */
+    private static String responseText(Response response) {
+        try (InputStream in = response.getData()) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * A second branch whose only target is a planning document a non-archived
+     * workstream already owns is refused, not registered. The refusal names the
+     * workstream that owns the plan so the caller sends work there instead, and
+     * no competing workstream is created.
+     */
+    @Test(timeout = 10000)
+    public void registeringADuplicatePlanDocumentIsRefused() {
+        SlackNotifier notifier = planOwnerNotifier(false);
+        String ownerId = notifier.findWorkstreamByBranchAndRepo(PLAN_OWNER_BRANCH, COMMON_REPO)
+                .getWorkstreamId();
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+
+        WorkstreamRegistrationHandler.Registration result = handler.register(
+                bodyWithPlan("docs/edit-active-plan", PLAN_DOC), "docs/edit-active-plan");
+
+        assertNotNull("a duplicate-plan registration must fail", result.failure());
+        assertNull("no workstream is created on refusal", result.workstream());
+        assertNull("the refused branch must not have been registered",
+                notifier.findWorkstreamByBranchAndRepo("docs/edit-active-plan", COMMON_REPO));
+        assertTrue("the refusal must name the workstream that owns the plan",
+                responseText(result.failure()).contains(ownerId));
+        assertEquals("only the original owner remains", 1, notifier.getWorkstreams().size());
+    }
+
+    /**
+     * A genuinely new project — a different planning document on the same repo —
+     * registers normally; the plan-duplication refusal fires only on a document
+     * a non-archived workstream already owns.
+     */
+    @Test(timeout = 10000)
+    public void registeringAGenuinelyNewPlanDocumentSucceeds() {
+        SlackNotifier notifier = planOwnerNotifier(false);
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+
+        WorkstreamRegistrationHandler.Registration result = handler.register(
+                bodyWithPlan("feature/second-project", "planning/second-project.md"),
+                "feature/second-project");
+
+        assertNull("a new project's registration must succeed", result.failure());
+        assertNotNull(result.workstream());
+        assertFalse("a new project is not an existing match", result.existing());
+        Workstream created =
+                notifier.findWorkstreamByBranchAndRepo("feature/second-project", COMMON_REPO);
+        assertNotNull("the new project's workstream is created", created);
+        assertEquals("planning/second-project.md", created.getPlanningDocument());
+    }
+
+    /**
+     * An archived workstream's plan does not block a new workstream from the
+     * same document: its work is settled, so a successor may legitimately
+     * revisit it once the old one is closed out.
+     */
+    @Test(timeout = 10000)
+    public void anArchivedPlanOwnerDoesNotBlockItsDocument() {
+        SlackNotifier notifier = planOwnerNotifier(true);
+        WorkstreamRegistrationHandler handler = handler(notifier, (ownerRepo, branch) -> null);
+
+        WorkstreamRegistrationHandler.Registration result = handler.register(
+                bodyWithPlan("feature/revived-project", PLAN_DOC), "feature/revived-project");
+
+        assertNull("an archived owner must not block the document", result.failure());
+        assertNotNull("a successor workstream is created", result.workstream());
+        assertNotNull(notifier.findWorkstreamByBranchAndRepo("feature/revived-project", COMMON_REPO));
     }
 }

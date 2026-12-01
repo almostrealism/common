@@ -1512,6 +1512,7 @@ from memory_tools import (  # noqa: E402
 )
 from workspace_tools import (  # noqa: E402
     workspace_update_config,
+    workspace_get_config,
     workspace_secret_list_names,
     workspace_secret_render_file,
     workstream_introspect,
@@ -1542,6 +1543,7 @@ from workstream_tools import (  # noqa: E402
     workstream_delete,
     workstream_context,
 )
+from throughput_tools import throughput_window  # noqa: F401,E402
 from github_tools import (  # noqa: E402
     github_pr_find,
     github_pr_review_comments,
@@ -1555,6 +1557,8 @@ from github_tools import (  # noqa: E402
     github_read_file,
     github_pr_check_status,
     github_pr_labels,
+)
+from github_actions_tools import (  # noqa: E402
     github_list_workflow_runs,
     github_workflow_run_status,
     github_job_logs,

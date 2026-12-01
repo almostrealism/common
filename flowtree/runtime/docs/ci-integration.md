@@ -434,6 +434,15 @@ document. `createWorkstreamIfMissing` closes that gap: a project's auto-resolve
 job submits with the flag, and the controller creates whatever workstream the
 branch needs on first use.
 
+A workstream is a collection of work that fits together and lives for many days
+while a project completes — not a commit, and not a PR per change. The flag
+exists for a branch that nobody registered in advance but that is still such a
+collection of work, not as a way to spin one up for a one-off: a
+single-sentence or single-file change, a documentation tweak, or recording the
+owner's decisions about work that already has a workstream. Owner input on
+active work is a task on that work's existing workstream, not a reason to
+create a new one.
+
 Two properties make this safe to leave on:
 
 - **Repository identity, not URL equality.** A repository is written several
@@ -567,6 +576,20 @@ Creates a new workstream. When a `channelName` is provided and Slack is configur
 ```
 
 The workstream is registered in memory and persisted to the YAML config file via `SlackListener.registerAndPersistWorkstream()`.
+
+**Registration is idempotent.** A workstream is identified by its branch and repository together. When one already exists for the requested pair, nothing is created and the response is the existing workstream:
+
+```json
+{
+  "ok": true,
+  "existing": true,
+  "workstreamId": "ws-abc123"
+}
+```
+
+The other fields of the request are not applied to an existing workstream; a caller that needs them set sends them to the update endpoint, as `tools/ci/register-workstream.sh` does.
+
+This holds for requests that arrive together as well as one after another. Several callers register the same branch at the same moment by design: opening a pull request that changes code starts both the `Build and Test` pipeline's `register-workstream` job (gated on `code_changed`, so it is skipped for a docs-only PR, where only the `Register Workstream` workflow fires) and the `Register Workstream` workflow, and a job submitted with `createWorkstreamIfMissing` creates the workstream it needs through the same code. The controller looks for an existing workstream and creates a new one as a single step (`NotifierRegistry.registerExclusively`), so exactly one of those requests creates the workstream and the rest are answered with it. No caller has to coordinate with the others, and none should try to: two workstreams on one branch make a later lookup by branch alone fail as ambiguous.
 
 ### Update Endpoint
 

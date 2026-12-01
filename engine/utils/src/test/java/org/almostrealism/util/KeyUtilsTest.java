@@ -95,4 +95,11 @@ public class KeyUtilsTest extends TestSuiteBase {
 	public void bytesToHexOfEmptyArrayIsEmpty() {
 		Assert.assertEquals("", KeyUtils.bytesToHex(new byte[0]));
 	}
+
+	/** A non-ASCII value is hashed from its UTF-8 encoding. */
+	@Test(timeout = 10000)
+	public void hashEncodesValueAsUtf8() {
+		Assert.assertEquals("4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c",
+				KeyUtils.hash("é"));
+	}
 }

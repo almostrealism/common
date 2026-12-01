@@ -16,6 +16,7 @@
 
 package org.almostrealism.util;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.CodeFeatures;
@@ -24,6 +25,9 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.Hardware;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
 
@@ -251,5 +255,41 @@ public interface GradientTestFeatures extends CodeFeatures {
 		return abs(cp(dLdHatXGroup))
 				.add(c(Math.abs(dLdHatXGroupMean)))
 				.add(abs(cp(xHatGroup)).multiply(c(Math.abs(dLdHatXGroupXHatGroupMean))));
+	}
+
+	/**
+	 * Returns the largest output of any computation in the graph of a producer, other than a
+	 * provider of existing memory. A reduced delta whose graph holds a computation larger
+	 * than the forward function formed a Jacobian (or some other quadratic intermediate)
+	 * where the derivative rules should have passed a weight or a tangent through instead.
+	 *
+	 * @param node the producer or process to start from
+	 * @return the largest total size of any computed collection in the graph
+	 */
+	default long largestComputation(Object node) {
+		return largestComputation(node, Collections.newSetFromMap(new IdentityHashMap<>()));
+	}
+
+	/**
+	 * Returns the largest output of any computation in the graph of a node that has not been
+	 * visited, visiting each node of a shared subgraph once.
+	 *
+	 * @param node    the producer or process to start from
+	 * @param visited the nodes already visited, compared by identity
+	 * @return the largest total size of any computed collection in the unvisited graph
+	 */
+	private long largestComputation(Object node, Set<Object> visited) {
+		if (node == null || !visited.add(node)) return 0;
+
+		long largest = node instanceof CollectionProducer && !((CollectionProducer) node).isProvider() ?
+				((CollectionProducer) node).getShape().getTotalSizeLong() : 0;
+
+		if (node instanceof Process) {
+			for (Object child : ((Process<?, ?>) node).getChildren()) {
+				largest = Math.max(largest, largestComputation(child, visited));
+			}
+		}
+
+		return largest;
 	}
 }

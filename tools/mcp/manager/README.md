@@ -52,6 +52,7 @@ is a thin orchestration facade that:
 | `workstream_update_config` | write | Update workstream settings |
 | `phase_config_explain` | read | Explain per-phase runner/model/effort/provider resolution and dry-run validate a submission |
 | `workspace_update_config` | write | Update workspace-level config (name, default channel, runner defaults) |
+| `workspace_get_config` | read | Read a workspace's non-credential config (name, slackTeamId, default channel, defaultPhaseConfig, phaseConfigs); never returns credentials |
 | `send_message` | write | Send a Slack message |
 | `mailbox_peek` | read | Show a workstream's conversation without waiting or consuming it |
 | `job_report_blocked` | write | Report that the current job cannot proceed; ends it `BLOCKED` |
@@ -83,6 +84,20 @@ marked unverified (`blockedVerified: false`). A block is for a real
 impediment, not an escape hatch from difficult but doable work.
 
 ### Starting deliberate work
+
+A workstream is a collection of work that fits together and lives for many days
+while a project completes — a whole feature, redesign, or investigation and all
+the commits and pull requests that finishing it takes. It is **not** a commit,
+and **not** a PR per change. Registering one for a single-sentence or
+single-file change, a documentation tweak, or to record the owner's decisions
+about work that already has a workstream is **not permitted**: when the owner
+weighs in on active work, that is a task on the existing workstream for that
+work, not a reason to register a new one. `workstream_register` enforces this
+mechanically — it requires a `justification` (the project, why no existing
+workstream on the repo is its home, and the expected span of the work) and
+refuses, naming the workstream that already owns the plan, when a non-archived
+workstream on the same repository already targets the planning document the new
+branch would edit.
 
 Work an operator starts on purpose — as opposed to the merge-triggered
 `plan-next-task` automation that maintains a fixed number of active project
@@ -130,7 +145,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_pr_check_status` | github | Get CI/check status for a PR head commit |
 | `github_pr_labels` | github | Read a PR's labels and draft status (read-only) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
-| `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id |
+| `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
 | `github_run_artifacts` | github | List a workflow run's artifacts, or read files inside one (e.g. the `crash-reports-*` dumpstreams and `hs_err_pid*.log`); read-only, archives over 1 MB are refused and at most `max_bytes` (capped at 1 MB) of member content is decompressed |
 | `github_list_open_prs` | github | List open PRs for a repo |
@@ -375,8 +390,9 @@ before the submission ever reaches the controller:
   selector at all, more than those caps, a Surefire wildcard (`*`, `?`), the `+`
   method-list separator, `!` negation, a `%regex[...]` pattern, or an unresolvable
   `$VAR` is rejected — references `AR_TEST_GROUP`/`AR_TEST_GROUPS`, or runs pytest
-  against a directory, a whole file, or more than one node id instead of exactly
-  one explicit node id. A `post_completion_command` runs unattended, so it is held
+  with no path, against a directory, or with more than 5 test files or 40 node ids
+  instead of a bounded selection of explicit `.py` files or `file.py::test_name`
+  node ids. A `post_completion_command` runs unattended, so it is held
   to one stricter rule on top of that: every `-Dtest` entry must name a
   `Class#method`, not a bare class.
 - **`post_completion_timeout_seconds`** — rejected above 2400 (40 minutes).
@@ -720,6 +736,7 @@ has an ID the model cites and a tier that says what it may supply:
 
 | ID | Kind | Tier | May supply |
 |----|------|------|------------|
+| `M1` | curated concept-map entry (`docs/internals/consult-concept-map.md`), matched on the question, keywords and context; presented first | M | present fact: the type that already represents the concept and how to extend it; carried into follow-ups with its concept name and canonical types |
 | `D1` | documentation chunk | A | present fact for the snapshot |
 | `I1` | snapshot-index fact (a script's header or exit codes, a literal constant) | A | present fact for the snapshot |
 | `N1` | note, current: on the target branch or merged into it, or on the caller's own branch, within 45 days | B | a fact the documentation lacks; the answer then opens with a fixed sentence saying it rests on notes |
@@ -746,8 +763,27 @@ too. A sentence making a polarity or exclusivity claim ("only", "never",
 "does not", "always", "one X per Y") must be echoed by a cited passage that
 makes a claim of the same kind about the same things; one that is not — the
 shape of a confident "it does not do X, only Y" that no evidence says — is
-flagged `polarity`. Failing sentences are marked `[unsupported]` in the answer
-and listed in `citation_warnings`. A question naming a file the snapshot does not contain is
+flagged `polarity`. When any sentence fails, the model is asked once to revise
+its answer, from the same evidence, with each failing sentence and its reason in
+front of it (`InferenceBackend.revise`). The revision is kept only if it has
+fewer warnings, does not answer "Not documented." where the draft answered,
+leaves a non-empty answer body, keeps every `BASIS:`/`CONFLICTS:` trailer
+line the draft had (dropping just one is rejected), and leaves the draft's
+reported conflicts unchanged (the retry repairs citations, so it may not drop,
+add or rewrite a `CONFLICTS:` entry that would otherwise alter the published
+conflict metadata), does not raise the count of uncited claims (a
+grounded-but-uncited sentence is not a warning, so fixing a flagged citation by
+dropping a marker instead of correcting it must not be rewarded with a lower
+warning count), and leaves every sentence the verifier did not flag unchanged
+(the model is shown only the flagged sentences and told to keep the rest as
+they are, so a revision may not rewrite, drop, reorder or duplicate an
+unflagged, correctly cited sentence — those must survive in the draft's order
+and count — nor add a sentence beyond one in place of each flagged sentence,
+so a new claim appended or inserted between unflagged sentences keeps the
+draft, while removing a flagged sentence is accepted);
+`citation_retry` in the response records the warning counts before and after
+and which answer was `kept`. Sentences that still fail are marked
+`[unsupported]` in the answer and listed in `citation_warnings`. A question naming a file the snapshot does not contain is
 answered directly with `nonexistent: true`.
 
 The snapshot index is built in the Dockerfile's `docs` stage before the prune

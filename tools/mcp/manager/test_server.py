@@ -22,6 +22,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
+    NEW_PROJECT_JUSTIFICATION,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -340,7 +341,7 @@ class TestPhaseConfigParameters(unittest.TestCase):
         if tool == "submit":
             return server.workstream_submit_task(prompt="Task", **kwargs)
         if tool == "register":
-            return server.workstream_register(default_branch="feature/x", **kwargs)
+            return server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x", **kwargs)
         if tool == "update":
             return server.workstream_update_config(workstream_id="ws-test", **kwargs)
         if tool == "workspace":
@@ -1284,6 +1285,7 @@ class TestToolRegistration(unittest.TestCase):
             "workstream_update_config",
             "phase_config_explain",
             "workspace_update_config",
+            "workspace_get_config",
             "workstream_archive",
             "workstream_archive_many",
             "workstream_introspect",
@@ -1299,6 +1301,7 @@ class TestToolRegistration(unittest.TestCase):
             "consult",
             "inference_health",
             "workstream_context",
+            "throughput_window",
             "memory_store",
             "send_message",
             "await_message",
@@ -1365,7 +1368,7 @@ class TestToolRegistration(unittest.TestCase):
         _grant_all_scopes()
         with patch.object(server, "_controller_post",
                           return_value={"ok": True, "workstreamId": "ws-x"}) as mock_post:
-            result = server.workstream_register(
+            result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/completion-listeners",
                 completion_listeners="ws-orchestrator,ws-orchestrator-2",
             )
@@ -1388,7 +1391,7 @@ class TestToolRegistration(unittest.TestCase):
         _grant_all_scopes()
         with patch.object(server, "_controller_post",
                           return_value={"ok": True, "workstreamId": "ws-y"}) as mock_post:
-            result = server.workstream_register(
+            result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/no-listeners",
                 completion_listeners="",
             )
@@ -1401,7 +1404,7 @@ class TestToolRegistration(unittest.TestCase):
         _grant_all_scopes()
         with patch.object(server, "_controller_post",
                           return_value={"ok": True, "workstreamId": "ws-z"}) as mock_post:
-            result = server.workstream_register(
+            result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/json-listeners",
                 completion_listeners='["ws-a", "ws-b"]',
             )

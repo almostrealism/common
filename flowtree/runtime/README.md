@@ -245,15 +245,61 @@ not there after a reboot and, on a host where the account is only reached via
 `su`, refuses bootstraps outright. `tools/ci/macos/README.md` ("Deploying the
 native macOS agent") covers the runner and the registration.
 
+### Native Linux host Server (systemd)
+
+On a Linux host, one host Server runs every Node of the machine — native
+Nodes that run jobs in-process and, with the Docker Node kind, Nodes that
+launch a container per job — instead of one Server inside each agent
+container. It is installed the same way as the macOS agent, with a systemd
+system unit in place of the LaunchDaemon:
+
+```bash
+# as the account the Server should run as
+install -D -m 600 agent/linux/agent.env.example ~/flowtree-agent/agent.env   # then fill it in
+install -D -m 644 agent/linux/nodes.properties.example ~/flowtree-agent/nodes.properties   # optional typed node list
+./agent/linux/install.sh
+# first time only: it stops and prints the one `sudo` command (register-unit.sh,
+# run from a checkout the administrator owns) that registers the unit;
+# run it as an administrator, then run install.sh again
+```
+
+`install.sh` refuses to start when the env file, which holds the agent's
+credential, can be read or written by any account but its owner, without
+Maven 3.9 or later (jobs isolate their
+Maven installs with a split local repository) and, when the node list
+configures a Docker Node, without a Docker daemon the account can reach. It
+builds and atomically swaps the JARs under `~/flowtree-agent`, appends the
+node list to the installed `agent.properties`, renders
+`almostrealism-flowtree-agent.service` and fails unless it is byte-for-byte the
+unit systemd loaded, enabled at boot and not awaiting a daemon-reload. It then
+restarts the process (`Restart=always` brings it back) and fails unless the new
+process connects to the controller. `agent/linux/smoke.sh` is the operations
+end-to-end check: it sends one job to the native Node and one to the Docker
+Node through the controller and requires both to succeed.
+
 ---
 
 ## Core Architecture
 
 A FlowTree network consists of **Servers** and **Nodes**:
 
-- A **Server** listens for peer connections and manages a **NodeGroup** — a collection of Nodes that process jobs locally.
+- A **Server** listens for peer connections and manages a **NodeGroup** — a collection of Nodes that take jobs from the network and run them.
 - Each **Node** maintains peer connections to Nodes on other Servers, forming a mesh network. Nodes relay jobs to peers based on activity ratings and queue depth, naturally load-balancing work across the network.
 - Jobs are created by **JobFactory** instances and distributed through the network. When a Node finishes a job, it picks up the next one from its queue or receives relayed work from a peer.
+
+A Node has a **kind** (`NodeKind`) that decides how it runs a job. A *native* Node
+(today's `Node`) runs the job in the Server's own process, on the host the Server
+runs on. A *Docker* Node (`DockerNode`) runs each job in a fresh container and
+reports the result back, so one host Server can offer isolated container capacity
+alongside native capacity rather than running a whole Server inside each container.
+A *Colima* Node (`ColimaNode`) is a Docker Node whose containers run under Colima:
+it passes `docker --context <name>` on every `run` and `rm`, using
+`nodes.<i>.context` when set and Colima's default `colima` context otherwise, so a
+host that also runs Docker Desktop never sends its containers to the wrong daemon.
+A `docker` Node accepts `nodes.<i>.context` too; without it, it uses the ambient context.
+A Node's kind, labels and resource limits come from an indexed `nodes.<i>.*`
+configuration (`NodeConfig`); the legacy `nodes.initial` count still produces a
+homogeneous group of native Nodes, so existing deployments behave identically.
 
 ```
 Server A (port 7766)         Server B (port 7766)
@@ -270,8 +316,12 @@ Servers discover each other through explicit connection (host + port) or through
 | Class | Role |
 |-------|------|
 | `Server` | Accepts peer connections, manages a `NodeGroup`, routes jobs |
-| `NodeGroup` | Collection of `Node` instances sharing a `JobFactory` |
-| `Node` | Processes one job at a time, relays excess work to peers |
+| `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds); manages one or more `JobFactory` tasks, polling each for work per cycle |
+| `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
+| `NodeKind` | A Node's kind (`native`, `docker` or `colima`); constructs the matching `Node` subtype |
+| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context) read from `nodes.<i>.*` |
+| `DockerNode` | A `Node` that runs each job in a fresh Docker container for isolation |
+| `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |
 | `ClaudeCodeJob` | Executes a Claude Code prompt, commits results to git |
 | `GitManagedJob` | Base class; handles branch setup, commit, push, and workspace locking |
@@ -344,6 +394,16 @@ flowtree/
       register-daemon.sh    # root-only registration of the LaunchDaemon (agent or runner); run from an admin-owned checkout
       com.almostrealism.flowtree-agent.plist
       agent.env.example
+    linux/                  # Native Linux host Server (systemd system unit)
+      install.sh
+      run.sh
+      register-unit.sh      # root-only registration of the unit; run from an admin-owned checkout
+      flowtree-agent.service
+      agent.env.example
+      nodes.properties.example
+      smoke.sh              # ops end-to-end check: one native and one Docker job
+    host/
+      install-lib.sh        # steps shared by the macOS and Linux installers
   bin/                      # Bare-metal startup scripts
     start-agent.sh
     start-controller.sh
@@ -353,7 +413,7 @@ flowtree/
   docs/                     # Architecture and integration guides
   src/main/java/io/flowtree/
     Server.java             # Core server with peer networking
-    node/                   # Node, NodeGroup, Client, Proxy
+    node/                   # Node, NodeKind, NodeConfig, DockerNode, ColimaNode, NodeGroup, Client, Proxy
     msg/                    # Message, Connection, NodeProxy
     jobs/                   # ClaudeCodeJob, GitManagedJob, ExternalProcessJob
     slack/                  # FlowTreeController, SlackListener, SlackNotifier
