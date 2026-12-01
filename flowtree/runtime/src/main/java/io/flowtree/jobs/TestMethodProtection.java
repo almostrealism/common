@@ -22,6 +22,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -60,6 +61,16 @@ import java.util.regex.Pattern;
  * fields, constructors and nested classes are never locked — see the awk
  * script's header for why.</p>
  *
+ * <p>The script is the framework's. A consumer repository that builds on the
+ * framework does not carry it at its merge-base, and every edited test file
+ * there would fail closed. When the repository being judged lacks the script,
+ * it is read instead from a repository checked out beside it — a job's
+ * dependent checkout, where a reusable QA round places the framework — at
+ * that repository's own merge-base, so it is equally outside the branch's
+ * control (see {@link AgentProtectionTooling}). The framework's own
+ * repository always carries the script, so that fallback is never consulted
+ * there.</p>
+ *
  * <h2>Merge-base, not base-branch tip</h2>
  * <p>The base-branch revision compared against is the merge-base of
  * {@code origin/<baseBranch>} and {@code HEAD}, not the live tip of the base
@@ -70,15 +81,19 @@ import java.util.regex.Pattern;
  * <h2>Fail-safe behavior</h2>
  * <p>Any failure — the merge-base cannot be resolved, its file listing
  * cannot be read, the base revision or current content cannot be read, the
- * shared awk script is missing at the merge-base, or the awk subprocess
- * itself fails — makes the file fail closed: it is treated as protected in
- * full, exactly as it was before this class existed. The verdict's reason
- * always says which step failed.</p>
+ * shared awk script is missing at the merge-base (and from every repository
+ * the check may fall back to), or the awk subprocess itself fails — makes the
+ * file fail closed: it is treated as protected in full, exactly as it was
+ * before this class existed. The verdict's reason always says which step
+ * failed.</p>
  */
 class TestMethodProtection implements ConsoleFeatures {
 
+    /** File name of the shared method-extraction script within {@link AgentProtectionTooling#DIRECTORY}. */
+    private static final String AWK_SCRIPT_NAME = "test-method-lines.awk";
+
     /** Path of the shared method-extraction script, relative to the repository root. */
-    private static final String AWK_SCRIPT_PATH = "tools/ci/agent-protection/test-method-lines.awk";
+    private static final String AWK_SCRIPT_PATH = AgentProtectionTooling.DIRECTORY + AWK_SCRIPT_NAME;
 
     /** Validates that resolved merge-base output looks like a git object id. */
     private static final Pattern SHA_PATTERN = Pattern.compile("^[0-9a-fA-F]{7,40}$");
@@ -93,6 +108,38 @@ class TestMethodProtection implements ConsoleFeatures {
 
     /** Matches an identifier immediately followed by an opening parenthesis — a method or annotation call. */
     private static final Pattern IDENTIFIER_CALL = Pattern.compile("([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*\\(");
+
+    /**
+     * The repositories beside the judged one that supply the extractor when
+     * the judged repository's merge-base does not carry it.
+     */
+    private final AgentProtectionTooling tooling;
+
+    /** The extractor {@link #tooling} supplied, once it has been consulted; see {@link #toolingExtractor()}. */
+    private String toolingExtractor;
+
+    /** Whether {@link #tooling} has been consulted yet, so it is read at most once per instance. */
+    private boolean toolingConsulted;
+
+    /**
+     * Creates a check that reads the extractor only from the judged
+     * repository's merge-base.
+     */
+    TestMethodProtection() {
+        this(new AgentProtectionTooling(Collections.emptyList(), null));
+    }
+
+    /**
+     * Creates a check that reads the extractor from the judged repository's
+     * merge-base, or from {@code tooling} when that merge-base does not carry
+     * it — a consumer repository whose job has the framework checked out
+     * beside it.
+     *
+     * @param tooling the repositories to fall back to for the extractor
+     */
+    TestMethodProtection(AgentProtectionTooling tooling) {
+        this.tooling = tooling;
+    }
 
     /**
      * The outcome of evaluating one file's change against its merge-base
@@ -230,7 +277,9 @@ class TestMethodProtection implements ConsoleFeatures {
      * working tree: the working tree is the very thing under evaluation, so
      * a branch that edits {@code test-method-lines.awk} alongside a
      * modified test method could otherwise run this comparison against its
-     * own altered extractor and defeat the guardrail.</p>
+     * own altered extractor and defeat the guardrail. When {@code mergeBase}
+     * does not carry the extractor at all, it is read from this check's
+     * {@link AgentProtectionTooling} instead.</p>
      *
      * @param file             the file path to evaluate, relative to
      *                         {@code workingDirectory}
@@ -262,7 +311,7 @@ class TestMethodProtection implements ConsoleFeatures {
         try {
             awkScriptContent = mergeBaseFiles.contains(AWK_SCRIPT_PATH)
                     ? gitOps.executeOrNull("show", mergeBase + ":" + AWK_SCRIPT_PATH)
-                    : null;
+                    : toolingExtractor();
         } catch (Exception e) {
             return Verdict.blocked("exists on base branch; could not read " + AWK_SCRIPT_PATH
                     + " at merge-base: " + e.getMessage());
@@ -326,6 +375,25 @@ class TestMethodProtection implements ConsoleFeatures {
         }
 
         return Verdict.allowed("no test method changes (fixtures/helpers/fields only)");
+    }
+
+    /**
+     * Returns the extractor this check's {@link AgentProtectionTooling}
+     * supplies, consulting it on the first call only: one check evaluates
+     * every candidate file of a staging pass, and the repositories beside the
+     * judged one do not change during it.
+     *
+     * @return the extractor's content, or {@code null} when no repository
+     *         beside the judged one carries it
+     * @throws IOException          if a git process cannot be started
+     * @throws InterruptedException if interrupted while waiting for git
+     */
+    private String toolingExtractor() throws IOException, InterruptedException {
+        if (!toolingConsulted) {
+            toolingExtractor = tooling.read(AWK_SCRIPT_NAME, this);
+            toolingConsulted = true;
+        }
+        return toolingExtractor;
     }
 
     /**
