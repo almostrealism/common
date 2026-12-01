@@ -443,7 +443,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			TraversalPolicy outputShape = inputShape.replaceDimension(axis,
 					inputShape.length(axis) + otherShape.length(axis));
 			return layer("concat_input", inputShape, outputShape,
-					input -> (CollectionProducer) concat(axis, c(input), other));
+					input -> (CollectionProducer) concat(outputShape, c(input), other));
 		};
 	}
 
