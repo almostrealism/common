@@ -40,6 +40,7 @@ from test_male_cns_cell_types import (  # noqa: E402,F401
     JavaRandomTest,
     MatchedControlTest,
     MatrixInputsTest,
+    PipelineTest,
     RateConstantsTest,
     RateStepTest,
     TextTensorsTest,

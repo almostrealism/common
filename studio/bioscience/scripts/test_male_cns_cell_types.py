@@ -17,6 +17,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -449,6 +450,137 @@ class MatrixInputsTest(unittest.TestCase):
             weights = male_cns.sha256(os.path.join(directory, male_cns_cell_types.WEIGHTS_OUTPUT))
             with self.assertRaises(SystemExit):
                 male_cns_cell_types.require_matrix_inputs({"matrix_sha256": weights}, directory)
+
+
+def _recompute_rows(pairs, names, body_ids, body_types, transmitters, weights):
+    """Recomputes spot checks row by row from a ``_Table``, as ``recompute`` does from pyarrow."""
+    members = {}
+    for body, name in zip(body_ids.tolist(), body_types):
+        members.setdefault(name, set()).add(body)
+    edges = list(zip(*(weights.columns[name] for name in
+                       (male_cns.WEIGHT_PRE, male_cns.WEIGHT_POST, male_cns.WEIGHT_COUNT))))
+    checks = []
+    for post, pre, kind in pairs:
+        value = sum(male_cns.transmitter_sign(transmitters.get(p)) * c for p, q, c in edges
+                    if p in members[names[pre]] and q in members[names[post]])
+        checks.append({"post": names[post], "pre": names[pre], "post_index": post,
+                       "pre_index": pre, "kind": kind, "value": value})
+    return checks
+
+
+class PipelineTest(unittest.TestCase):
+    """The conversion, ``rates`` and ``circuit`` modes run end to end on a small synthetic release.
+
+    The release is held in memory: the readers that would open its feather files, and the
+    pyarrow-based spot-check recomputation, are replaced, so these tests need only numpy.
+    Each GRN type has exactly one control candidate, the GRNs excite ``INa`` which excites MN9,
+    the controls excite ``INb`` which inhibits MN9 and ``Zsilent``, and ``Zsilent`` is never active.
+    """
+
+    BODIES = [(1, "LB3a", "cb_sensory", "gustatory"), (2, "LB3b", "cb_sensory", "gustatory"),
+              (3, "LB3c", "cb_sensory", "gustatory"), (4, "LB3d", "cb_sensory", "gustatory"),
+              (5, "ca", "cb_sensory", "mechanosensory"), (6, "cb", "cb_sensory", "mechanosensory"),
+              (7, "cc", "cb_sensory", "mechanosensory"), (8, "cd", "cb_sensory", "mechanosensory"),
+              (9, "INa", "cb_intrinsic", ""), (10, "INa", "cb_intrinsic", ""),
+              (11, "INb", "cb_intrinsic", ""), (12, "MN9", "cb_motor", ""), (13, "Zsilent", "cb_intrinsic", "")]
+    EDGES = [(1, 9, 100), (2, 9, 200), (3, 10, 400), (4, 10, 800),
+             (5, 11, 110), (6, 11, 210), (7, 11, 410), (8, 11, 810),
+             (9, 12, 30), (10, 12, 20), (11, 12, 30), (11, 13, 5)]
+    TRANSMITTERS = {11: "gaba"}
+
+    def run_pipeline(self, root, circuit_limit=male_cns_cell_types.CIRCUIT_LIMIT):
+        """Converts, runs the reference and cuts the circuit; returns the three output directories."""
+        table = _Table(*(list(column) for column in zip(*self.EDGES)))
+        bodies = (np.array([b[0] for b in self.BODIES], dtype=np.int64), [b[1] for b in self.BODIES],
+                  [b[2] for b in self.BODIES], [b[3] for b in self.BODIES])
+        matrix, rates, circuit = (os.path.join(root, name) for name in ("matrix", "rates", "circuit"))
+        patches = [mock.patch.object(male_cns, "source_checksums",
+                                     return_value={name: "0" * 64 for name in male_cns.SOURCE_FILES}),
+                   mock.patch.object(male_cns, "read_typed_bodies", return_value=bodies),
+                   mock.patch.object(male_cns, "read_transmitters", return_value=dict(self.TRANSMITTERS)),
+                   mock.patch.object(male_cns, "read_weights", return_value=table),
+                   mock.patch.object(male_cns_cell_types, "recompute", side_effect=_recompute_rows),
+                   mock.patch.object(male_cns_cell_types.choose_pairs, "__defaults__", (3, 2, 2)),
+                   mock.patch.multiple(male_cns_cell_types, CIRCUIT_LARGEST_CHECKS=3, CIRCUIT_SAMPLED_CHECKS=2,
+                                       CIRCUIT_ZERO_CHECKS=2, CIRCUIT_LIMIT=circuit_limit)]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        male_cns_cell_types.main(["--source", "release", "--output", matrix])
+        male_cns_cell_types.main(["rates", "--matrix", matrix, "--output", rates])
+        male_cns_cell_types.main(["circuit", "--source", "release", "--matrix", matrix,
+                                  "--rates", rates, "--output", circuit])
+        return matrix, rates, circuit
+
+    def read_reference(self, circuit):
+        """Reads the ``rate-reference.json`` that the ``circuit`` mode wrote into ``circuit``."""
+        with open(os.path.join(circuit, male_cns_cell_types.RATE_REFERENCE_OUTPUT)) as source:
+            return json.load(source)
+
+    def test_rates_records_the_experiment(self):
+        with tempfile.TemporaryDirectory() as root:
+            matrix, rates, _ = self.run_pipeline(root)
+            with open(os.path.join(rates, male_cns_cell_types.MANIFEST_OUTPUT)) as source:
+                manifest = json.load(source)
+            tensors = male_cns.read_safetensors(os.path.join(rates, male_cns_cell_types.RATES_OUTPUT))
+            self.assertEqual(male_cns_cell_types.matrix_input_digests(matrix), manifest["matrix_inputs"])
+        self.assertEqual({"baseline": [], "grn": ["LB3a", "LB3b", "LB3c", "LB3d"],
+                          "control": ["ca", "cb", "cc", "cd"]}, manifest["driven"])
+        self.assertEqual(male_cns_cell_types.RATE_CONSTANTS, manifest["constants"])
+        self.assertEqual(0.0, manifest["mn9_final"]["baseline"])
+        self.assertGreater(manifest["mn9_final"]["grn"], 1.0)
+        self.assertEqual(0.0, manifest["mn9_final"]["control"])
+        self.assertEqual({"baseline": 0, "grn": 6, "control": 5}, manifest["active_types"])
+        self.assertEqual((male_cns_cell_types.RATE_CONSTANTS["steps"],), tensors["grn_mn9_trace"].shape)
+        self.assertEqual(manifest["mn9_final"]["grn"], tensors["grn_mn9_trace"][-1])
+
+    def test_exact_cut_drops_only_the_silent_type(self):
+        with tempfile.TemporaryDirectory() as root:
+            _, rates, circuit = self.run_pipeline(root)
+            reference = self.read_reference(circuit)
+            full = male_cns.read_safetensors(os.path.join(rates, male_cns_cell_types.RATES_OUTPUT))
+            names = male_cns_cell_types.read_type_metadata(circuit)[0]
+            tensors = male_cns_cell_types.read_text_tensors(circuit)
+            with open(os.path.join(circuit, "SHA256SUMS")) as sums:
+                listed = [line.split("  ") for line in sums.read().splitlines()]
+            for digest, name in listed:
+                self.assertEqual(male_cns.sha256(os.path.join(circuit, name)), digest)
+        expected = ["INa", "INb", "LB3a", "LB3b", "LB3c", "LB3d", "MN9", "ca", "cb", "cc", "cd"]
+        self.assertEqual(expected, names)
+        self.assertTrue(reference["cut"]["exact"])
+        self.assertEqual(11, reference["cut"]["kept_types"])
+        np.testing.assert_array_equal([2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], tensors["type_sizes"])
+        self.assertEqual(-30.0, tensors["weights"][names.index("MN9"), names.index("INb")])
+        self.assertEqual(1500.0, tensors["weights"][names.index("INa")].sum())
+        full_names = expected[:7] + ["Zsilent"] + expected[7:]
+        kept = [full_names.index(n) for n in names]
+        for run in ("grn", "control"):
+            np.testing.assert_allclose(full[run + "_final"][kept], reference["final"][run], rtol=0, atol=1e-12)
+            self.assertLess(reference["cut"]["deviation"][run]["max_abs"], 1e-12)
+        self.assertGreater(reference["cut"]["margin"], 1.0)
+        self.assertAlmostEqual(reference["cut"]["full_margin"], reference["cut"]["margin"], places=12)
+
+    def test_inexact_cut_keeps_the_type_reaching_mn9(self):
+        """With one free place, the excitatory GRN relay is kept over the inhibitory control relay."""
+        with tempfile.TemporaryDirectory() as root:
+            _, _, circuit = self.run_pipeline(root, circuit_limit=10)
+            reference = self.read_reference(circuit)
+            names = male_cns_cell_types.read_type_metadata(circuit)[0]
+        self.assertFalse(reference["cut"]["exact"])
+        self.assertEqual(["INa", "LB3a", "LB3b", "LB3c", "LB3d", "MN9", "ca", "cb", "cc", "cd"], names)
+        self.assertLess(reference["cut"]["deviation"]["grn"]["max_abs"], 1e-12)
+        self.assertGreater(reference["cut"]["margin"], 1.0)
+
+    def test_circuit_rejects_a_reference_from_another_matrix(self):
+        with tempfile.TemporaryDirectory() as root:
+            matrix, rates, _ = self.run_pipeline(root)
+            with open(os.path.join(matrix, male_cns_cell_types.TYPES_OUTPUT), "a") as out:
+                out.write("\n")
+            with self.assertRaises(SystemExit) as raised:
+                male_cns_cell_types.main(["circuit", "--source", "release", "--matrix", matrix,
+                                          "--rates", rates, "--output", os.path.join(root, "other")])
+            self.assertIn("not computed from this matrix", str(raised.exception))
+            self.assertFalse(os.path.exists(os.path.join(root, "other")))
 
 
 if __name__ == "__main__":
