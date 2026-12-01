@@ -27,8 +27,10 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -262,6 +264,39 @@ public class NewTypeAuditTest extends TestSuiteBase {
         assertFalse("a justification changed after the audit is audited again",
                 later.getNewTypeAudit().unaudited().isEmpty());
         assertTrue(later.getNewTypeRefusals().containsKey(PROGRESSION));
+    }
+
+    /**
+     * The recorded outcome is keyed by the lowercase hex SHA-256 digest of the declaring
+     * file's text, a NUL, and the type's ledger entry, so outcomes recorded on a branch
+     * by one version of the harness are still found by the next.
+     */
+    @Test(timeout = 300000)
+    public void outcomeIsKeyedBySha256OfSourceAndLedgerEntry() throws Exception {
+        addBranchTypes();
+        String fqn = "org.example.seq.IndexProgression";
+        Files.writeString(repo.resolve(NewTypeAudit.LEDGER_PATH),
+                "{\"types\": [{\"type\": \"" + fqn + "\","
+                        + " \"audit\": {\"verdict\": \"kept\", \"reason\": \"verified\"}}]}");
+        NewTypeAudit audit = job().getNewTypeAudit();
+        NewTypeAssessment progression = audit.scan().get(0);
+        assertNotNull(progression.getLedgerEntry());
+        audit.markAudited(List.of(fqn));
+
+        String source = Files.readString(repo.resolve(PROGRESSION), StandardCharsets.UTF_8);
+        byte[] digest = MessageDigest.getInstance("SHA-256").digest(
+                (source + "\u0000" + progression.getLedgerEntry()).getBytes(StandardCharsets.UTF_8));
+        String expected = HexFormat.of().formatHex(digest) + "\t" + NewTypeAudit.KEPT + "\t" + fqn;
+
+        Path outcomes = repo.getParent().resolve(ObjectOrientedReviewLedger.LEDGER_DIR)
+                .resolve(repo.getFileName().toString());
+        StringBuilder recorded = new StringBuilder();
+        try (Stream<Path> walk = Files.walk(outcomes)) {
+            for (Path file : walk.filter(Files::isRegularFile).collect(Collectors.toList())) {
+                recorded.append(Files.readString(file, StandardCharsets.UTF_8));
+            }
+        }
+        assertTrue(recorded.toString(), recorded.toString().contains(expected + "\n"));
     }
 
     /**

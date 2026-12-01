@@ -54,6 +54,7 @@ from the schema and invisible to MCP clients.
 @mcp.tool()
 def workstream_register(
     default_branch: str,
+    justification: str,           # <-- required (no default), so it comes before defaulted params
     base_branch: str = "master",
     required_labels: str = "",    # <-- declared here, appears in MCP schema
     dependent_repos: str = "",    # <-- declared here, appears in MCP schema

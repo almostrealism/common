@@ -480,6 +480,18 @@ public class PackedCollectionEnumerate
 	}
 
 	/**
+	 * Returns whether this enumeration is the transpose of a 2D collection: a
+	 * {@link #permutedAxis() permutation} of the whole collection, with no leading traversal
+	 * dimensions, that moves its second axis to the front. Its output is the transpose with a
+	 * trailing dimension of one, as {@code transpose()} builds it.
+	 *
+	 * @return true if this enumeration transposes a 2D collection
+	 */
+	public boolean isTranspose() {
+		return traversalDepth == 0 && inputShape.getDimensions() == 2 && permutedAxis() == 1;
+	}
+
+	/**
 	 * Returns the item axis this enumeration moves to the front when it is a permutation,
 	 * a window of length one and stride one along that axis and every other axis whole,
 	 * or {@code -1} when it is not.

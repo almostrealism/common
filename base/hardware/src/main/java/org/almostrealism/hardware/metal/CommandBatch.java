@@ -293,7 +293,7 @@ final class CommandBatch {
 	 * @return true once the batch has finished, false if the wait for the commit was interrupted
 	 */
 	boolean awaitCompletion() {
-		if (!committed.awaitCountDown() && !isCommitted()) return false;
+		if (!awaitCommit()) return false;
 
 		buffer.waitUntilCompleted();
 		return true;
@@ -305,8 +305,28 @@ final class CommandBatch {
 	 * meanwhile is restored afterwards (see {@link LatchSemaphore#waitForUninterruptibly()}).
 	 */
 	void awaitCompletionUninterruptibly() {
-		committed.waitForUninterruptibly();
+		awaitCommitUninterruptibly();
 		buffer.waitUntilCompleted();
+	}
+
+	/**
+	 * Blocks until the batch has been committed, without waiting for the GPU. The wait ends early
+	 * if the calling thread is interrupted, restoring the interrupt status, unless the commit has
+	 * happened by then (see {@link #awaitCompletion()}). Only the executor thread commits a batch,
+	 * so it must not call this for a batch that may not have been committed yet.
+	 *
+	 * @return true once the batch has been committed, false if the wait was interrupted first
+	 */
+	boolean awaitCommit() {
+		return committed.awaitCountDown() || isCommitted();
+	}
+
+	/**
+	 * Blocks until the batch has been committed, as {@link #awaitCommit()} does, without being
+	 * ended by an interrupt; an interrupt received meanwhile is restored afterwards.
+	 */
+	void awaitCommitUninterruptibly() {
+		committed.waitForUninterruptibly();
 	}
 
 	/**

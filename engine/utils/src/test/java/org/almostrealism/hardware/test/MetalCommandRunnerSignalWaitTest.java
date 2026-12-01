@@ -16,6 +16,8 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ctx.SubmissionStream;
 import org.almostrealism.hardware.metal.MTLCommandBuffer;
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 
 /**
  * Validates how a host wait for a {@link MetalCommandRunner} dispatch observes that the GPU has
@@ -62,6 +65,9 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 
 	/** The error text of a buffer the failing runner reports as failed. */
 	private static final String FAILURE = "Reported command buffer failure";
+
+	/** How long, in seconds, a test waits for a waiting thread to reach or leave its wait. */
+	private static final long THREAD_TIMEOUT_SECONDS = 30;
 
 	/**
 	 * Each of a sequence of dispatches, each waited for at once, is settled by its buffer's
@@ -188,6 +194,99 @@ public class MetalCommandRunnerSignalWaitTest extends TestSuiteBase {
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
 			SubmissionStream.quietCommitMicros = quiet;
 		}
+	}
+
+	/**
+	 * A wait for a dispatch whose buffer is still held for its host-signaled bridge when the wait
+	 * begins is settled by the buffer's signal once the bridge is released and the buffer
+	 * committed, exactly as a wait for a buffer that was ready when it closed. Whether the bridge
+	 * has been signaled by the time a wait registers depends on when its callback thread runs,
+	 * so the way the wait is settled must not depend on it. The bridge here is released only
+	 * once the waiting thread is blocked in the wait for the held buffer's commit, which makes
+	 * the held case the one exercised on every run.
+	 */
+	@Test(timeout = 120000)
+	public void heldBufferIsSettledBySignalOnceCommitted() {
+		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
+		int quiet = SubmissionStream.quietCommitMicros;
+		MetalCommandRunner.enableHostSignaledBridges = true;
+		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(120);
+
+		try {
+			withRunner(WINDOW_MICROS, MetalCommandRunner::new, runner -> {
+				DefaultLatchSemaphore foreign = new DefaultLatchSemaphore((Semaphore) null, 1);
+				MetalSemaphore bridged = runner.submit(null, buffer -> { }, foreign, null);
+				AtomicReference<Throwable> waitFailure = new AtomicReference<>();
+
+				Thread waiter = new Thread(() -> {
+					try {
+						bridged.waitFor();
+					} catch (Throwable t) {
+						waitFailure.set(t);
+					}
+				});
+
+				try {
+					waiter.start();
+					awaitCommitWait(waiter);
+					foreign.countDown();
+					waiter.join(TimeUnit.SECONDS.toMillis(THREAD_TIMEOUT_SECONDS));
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					throw new AssertionError("Interrupted while waiting for the waiting thread", e);
+				} finally {
+					foreign.countDown();
+				}
+
+				assertFalse("The wait must end once its bridge is released", waiter.isAlive());
+				assertNull("The wait for a released bridge must not fail", waitFailure.get());
+				assertEquals("A wait for a buffer held for its bridge must be settled by its signal",
+						runner.isPollingForCompletion() ? 1.0 : 0.0, (double) runner.getSignalCompletionCount());
+			});
+		} finally {
+			MetalCommandRunner.enableHostSignaledBridges = bridges;
+			SubmissionStream.quietCommitMicros = quiet;
+		}
+	}
+
+	/**
+	 * Waits until the given thread is blocked waiting for a command buffer to be committed, which
+	 * a wait for a buffer held for its host-signaled bridge does once it has registered. Shared
+	 * with the other Metal runner tests of this package that release a bridge only after a wait
+	 * on it has registered.
+	 *
+	 * @param thread the waiting thread
+	 * @throws InterruptedException if the test thread is interrupted
+	 */
+	static void awaitCommitWait(Thread thread) throws InterruptedException {
+		long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(THREAD_TIMEOUT_SECONDS);
+
+		while (!isInCommitWait(thread)) {
+			if (!thread.isAlive() || System.currentTimeMillis() > deadline) {
+				throw new AssertionError("The wait never blocked on the held buffer's commit");
+			}
+
+			Thread.sleep(5);
+		}
+	}
+
+	/**
+	 * Returns whether the given thread is blocked inside a wait for a command buffer's commit.
+	 *
+	 * @param thread the thread to inspect
+	 * @return true if the thread is waiting and a commit wait is on its stack
+	 */
+	private static boolean isInCommitWait(Thread thread) {
+		Thread.State state = thread.getState();
+		if (state != Thread.State.WAITING && state != Thread.State.TIMED_WAITING) return false;
+
+		for (StackTraceElement frame : thread.getStackTrace()) {
+			if (frame.getClassName().endsWith(".CommandBatch") && frame.getMethodName().startsWith("awaitCommit")) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
