@@ -556,28 +556,49 @@ class ReadyToLaunchTest(unittest.TestCase):
 
 
 class PlanOnlyTest(unittest.TestCase):
-    """``plan_only``: the branch carries a plan and nothing else, so it is never
-    ready for review."""
+    """``plan_only``: the branch is a launchable plan with no implementation
+    landed — docs-only with a new plan document, exactly what the launch chain
+    acts on — so it is never ready for review."""
 
-    def test_every_change_under_the_plans_dir_is_plan_only(self):
+    def test_a_new_plan_with_its_workstream_yaml_is_plan_only(self):
         self.assertTrue(labels.plan_only([
             changed("docs/plans/PLAN-x.md"),
             changed("docs/plans/plan-x-workstream.yaml")]))
 
-    def test_the_workstream_yaml_alone_is_plan_only(self):
-        # It lives in docs/plans too, so "docs/plans plus the workstream yaml"
-        # is just "everything under docs/plans".
+    def test_a_new_plan_beside_other_docs_is_plan_only(self):
+        # plan-ready.yaml dispatches on any docs-only PR, so a new plan beside
+        # another doc still launches an implementation and must be plan-only —
+        # otherwise the branch could read ci: ready for review while that
+        # implementation runs.
         self.assertTrue(labels.plan_only([
+            changed("docs/plans/PLAN-x.md"),
+            changed("docs/guide.md", "modified")]))
+
+    def test_the_workstream_yaml_alone_is_not_plan_only(self):
+        # No added plan document, so implement-plan.yaml's detect-plan finds
+        # nothing to implement: not a launchable plan.
+        self.assertFalse(labels.plan_only([
             changed("docs/plans/plan-x-workstream.yaml", "modified")]))
+
+    def test_docs_only_with_no_new_plan_is_not_plan_only(self):
+        self.assertFalse(labels.plan_only([changed("docs/guide.md")]))
+
+    def test_the_manager_log_alone_is_not_plan_only(self):
+        # The manager log is excluded from the plan contract, so a branch that
+        # only touches it is not a launchable plan.
+        self.assertFalse(labels.plan_only([
+            changed("docs/plans/MANAGER_LOG.md")]))
+
+    def test_a_modified_plan_is_not_plan_only(self):
+        # detect-plan counts a plan as added relative to the default branch; an
+        # edit to an existing plan launches nothing.
+        self.assertFalse(labels.plan_only([
+            changed("docs/plans/PLAN-x.md", "modified")]))
 
     def test_a_code_change_is_not_plan_only(self):
         self.assertFalse(labels.plan_only([
             changed("docs/plans/PLAN-x.md"),
             changed("src/main/java/Foo.java", "modified")]))
-
-    def test_a_doc_outside_the_plans_dir_is_not_plan_only(self):
-        self.assertFalse(labels.plan_only([
-            changed("docs/plans/PLAN-x.md"), changed("docs/guide.md")]))
 
     def test_no_changed_files_is_not_plan_only(self):
         self.assertFalse(labels.plan_only([]))
@@ -589,7 +610,8 @@ class PlanOnlyTest(unittest.TestCase):
                                           config))
 
     def test_the_plans_dir_is_a_directory_boundary(self):
-        # A sibling such as docs/plans-archive/ is outside the plans directory.
+        # A sibling such as docs/plans-archive/ is under docs/ but outside the
+        # plans directory, so it adds no plan document.
         self.assertFalse(labels.plan_only([
             changed("docs/plans-archive/PLAN-x.md")]))
 

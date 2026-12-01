@@ -471,57 +471,27 @@ def draft_plan_pr(pr, repo):
 
 
 def plan_only(files, config=DEFAULTS):
-    """Whether every changed file is under ``config.plans_dir`` — the branch
-    carries a plan (and its ``<prefix>-workstream.yaml``, which lives there too)
-    and nothing else, so no implementation has landed yet.
+    """Whether the changed file set is a plan an approval would launch an
+    implementation for, with none of that implementation landed yet: every
+    changed file under ``config.docs_dir`` and at least one newly added ``.md``
+    under ``config.plans_dir`` whose path does not match
+    ``config.plan_exclude_pattern`` (the manager log).
 
-    This is the rule that keeps a plan-only pull request from ever reading
-    ``ci: ready for review``: a plan is not reviewable work, so until the branch
-    carries a change beyond ``config.plans_dir`` it is at most ready to launch
-    (while a draft) or being implemented. A repository with no plan-approval
-    workflow leaves ``config.plans_dir`` empty, which makes nothing plan-only.
-    An empty diff is not plan-only."""
-    if not config.plans_dir:
-        return False
-    names = [item.get("filename", "") for item in (files or [])]
-    prefix = config.plans_dir.rstrip("/") + "/"
-    return bool(names) and all(name.startswith(prefix) for name in names)
-
-
-def ready_to_launch(facts, repo, config=DEFAULTS):
-    """Whether, if an approver switched this draft pull request to ready for
-    review now, that switch would launch an implementation agent.
-
-    It mirrors the conditions of the ``ready-plan.yaml`` -> ``plan-ready.yaml``
-    -> ``verify-completion.yaml`` -> ``implement-plan.yaml`` chain a
-    ready-for-review transition runs:
-
-    1. the pull request is an open draft of this repository, targeting its
-       default branch, with a head branch here and not a fork
-       (``ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard);
-    2. every changed file is under ``config.docs_dir`` (``plan-ready.yaml``'s
-       docs-only rule, read from the pull request's files, which GitHub
-       computes as the merge-base diff against the base);
-    3. the branch adds at least one new ``.md`` under ``config.plans_dir``
-       whose path does not match ``config.plan_exclude_pattern``
-       (``implement-plan.yaml``'s ``detect-plan``: a file added relative to
-       the default branch is ``status == "added"`` here).
+    This is exactly the shape the launch chain acts on — ``plan-ready.yaml``
+    dispatches on any docs-only pull request, and ``implement-plan.yaml``'s
+    ``detect-plan`` then needs a real added plan — so it describes the same set
+    of branches as that chain, which ``ready_to_launch`` mirrors. Keeping the
+    two aligned is the point: a plan-only pull request is the one held back from
+    ``ci: ready for review`` (a plan is not reviewable work) and the only shape
+    that can carry ``ci: implementing``, and both must cover every branch an
+    approval would launch. A branch that only edits docs, adds only the manager
+    log, or carries any file outside ``config.docs_dir`` is not plan-only.
 
     A repository with no plan-approval workflow leaves ``config.plans_dir``
-    empty, which disables the marker outright: condition 3 can never be met.
-
-    A fourth condition the chain enforces — that the branch's FlowTree
-    workstream has no job pending or running (``implement-plan.yaml``'s
-    in-flight guard, ``workstream-idle.sh``) — is NOT checked: the labeller
-    holds no controller credentials, so the marker can show while a job is in
-    flight, in which case the switch would be refused by that guard. The
-    labeller also cannot know whether the person who switches it is in
-    ``PLAN_APPROVERS``, which ``plan-ready.yaml`` requires."""
+    empty, which makes nothing plan-only. An empty diff is not plan-only."""
     if not config.plans_dir:
         return False
-    if not draft_plan_pr(facts["pr"], repo):
-        return False
-    files = facts.get("files") or []
+    files = files or []
     names = [item.get("filename", "") for item in files]
     docs_prefix = config.docs_dir.rstrip("/") + "/"
     if not names or not all(name.startswith(docs_prefix) for name in names):
@@ -534,6 +504,37 @@ def ready_to_launch(facts, repo, config=DEFAULTS):
                and item.get("filename", "").endswith(".md")
                and not (exclude and exclude.search(item.get("filename", "")))
                for item in files)
+
+
+def ready_to_launch(facts, repo, config=DEFAULTS):
+    """Whether, if an approver switched this draft pull request to ready for
+    review now, that switch would launch an implementation agent.
+
+    It mirrors the conditions of the ``ready-plan.yaml`` -> ``plan-ready.yaml``
+    -> ``verify-completion.yaml`` -> ``implement-plan.yaml`` chain a
+    ready-for-review transition runs: the pull request is an open draft of this
+    repository, targeting its default branch, with a head branch here and not a
+    fork (``ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard,
+    ``draft_plan_pr``), and its changed files are a launchable plan — docs-only
+    with a new plan document (``plan-ready.yaml``'s docs-only gate and
+    ``implement-plan.yaml``'s added-plan ``detect-plan``, ``plan_only``). A plan
+    branch keeps that file shape from its first plan commit until implementation
+    lands, so ``ready_to_launch`` is ``draft_plan_pr`` and ``plan_only``
+    together, and the marker is defined over the same branches as the
+    ``ci: implementing`` signal a launch produces.
+
+    A repository with no plan-approval workflow leaves ``config.plans_dir``
+    empty, which disables the marker outright: ``plan_only`` is never true.
+
+    Two conditions the chain enforces are NOT checked, because the labeller
+    cannot see them: that the branch's FlowTree workstream has no job pending
+    or running (``implement-plan.yaml``'s in-flight guard, ``workstream-idle.sh``),
+    and that the person who switches it is in ``PLAN_APPROVERS``
+    (``plan-ready.yaml``'s allowlist). The marker can therefore show while
+    either would refuse the switch."""
+    if not draft_plan_pr(facts["pr"], repo):
+        return False
+    return plan_only(facts.get("files"), config)
 
 
 def implementation_launched(facts, repo, config=DEFAULTS):
