@@ -507,6 +507,40 @@ public final class NotifierRegistry {
     }
 
     /**
+     * Returns the first non-archived workstream that tracks {@code repoUrl}
+     * and already names {@code planningDocument} as its planning document, or
+     * {@code null} when none does.
+     *
+     * <p>Registration uses this to refuse a second workstream that would
+     * duplicate an active one's plan. A workstream is a long-lived collection
+     * of work, not a commit or a PR per change, so a new branch whose plan is
+     * one an existing workstream already owns — the obvious case being a
+     * {@code docs/...} branch aimed only at an existing plan document — belongs
+     * on that workstream rather than on a competing registration. Archived
+     * workstreams are skipped: their plan is settled, so a new workstream may
+     * legitimately revisit the same document once the old one is closed out.</p>
+     *
+     * @param repoUrl          the repository URL the new workstream would track
+     * @param planningDocument the planning document path the new workstream names
+     * @return the first non-archived workstream on the same repository with the
+     *         same planning document, or {@code null} when none matches
+     */
+    public Workstream findByRepoAndPlanningDocument(String repoUrl, String planningDocument) {
+        if (repoUrl == null || repoUrl.isEmpty()
+                || planningDocument == null || planningDocument.isEmpty()) {
+            return null;
+        }
+        for (Workstream ws : allWorkstreams().values()) {
+            if (ws.isArchived()) continue;
+            if (!ws.matchesRepo(repoUrl)) continue;
+            if (planningDocument.equals(ws.getPlanningDocument())) {
+                return ws;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Notifies a workstream's notifier and then every workspace-independent
      * listener, isolating each from the others' failures.
      */

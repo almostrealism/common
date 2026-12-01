@@ -16,7 +16,10 @@ CORE_PATH = os.path.join(HERE, "vendor_promotion_check.py")
 WRAPPER = os.path.join(os.path.dirname(HERE), "block-vendor-promotion.sh")
 SETTINGS = os.path.join(os.path.dirname(os.path.dirname(HERE)), "settings.json")
 
-SESSION_LINK = "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv"
+#: The vendor host, assembled so this file carries no literal link (the harness scans staged files).
+HOST = "claude" + ".ai"
+SESSION_ID = "session" + "_01AbCdEfGhIjKlMnOpQrStUv"
+SESSION_LINK = "https://" + HOST + "/code/" + SESSION_ID
 
 
 def write(path, content):
@@ -38,7 +41,7 @@ class VendorDocumentTests(unittest.TestCase):
                      "mcp__claude_ai_Claude_Docs__update", "mcp__Claude_Docs__create"):
             decision = check.decide({"tool_name": tool, "tool_input": {}})
             self.assertEqual("block", decision["action"], tool)
-            self.assertIn("vendor-promotion-log.md", decision["reason"])
+            self.assertIn("docs/internals/vendor-promotion-log/", decision["reason"])
 
     def test_reads_are_allowed(self):
         for tool in ("mcp__claude_ai_Claude_Docs__read", "mcp__claude_ai_Claude_Docs__query",
@@ -57,33 +60,33 @@ class FileEditTests(unittest.TestCase):
         self.assertAction(write("src/main/java/A.java", "// see " + SESSION_LINK + "\n"), "block")
 
     def test_a_claude_ai_page_in_a_document_is_blocked(self):
-        for link in ("https://claude.ai/chat/0b7c", "claude.ai/artifact/abc123",
-                     "https://claude.ai/project/x"):
+        for link in ("https://" + HOST + "/chat/0b7c", HOST + "/artifact/abc123",
+                     "https://" + HOST + "/project/x"):
             self.assertAction(edit("docs/guide.md", "", "Notes: " + link), "block")
 
     def test_a_link_with_a_mid_path_ellipsis_is_blocked(self):
         """A real link that merely carries ``...`` mid-path is not a placeholder."""
-        for link in ("https://claude.ai/chat/real...token", "claude.ai/project/a...b/x"):
+        for link in ("https://" + HOST + "/chat/real...token", HOST + "/project/a...b/x"):
             self.assertAction(edit("docs/guide.md", "", "See " + link), "block")
 
     def test_a_trailing_ellipsis_placeholder_is_allowed(self):
         """An id elided with a trailing ``...`` (bare or closed by punctuation) is documentation."""
-        for text in ("See claude.ai/code/session_... for the record\n",
-                     "A session link (claude.ai/code/session_...).\n"):
+        for text in ("See " + HOST + "/code/session_... for the record\n",
+                     "A session link (" + HOST + "/code/session_...).\n"):
             self.assertAction(write("docs/guide.md", text), "allow")
 
     def test_an_angle_bracket_placeholder_is_allowed(self):
         """An id elided with an angle-bracket token is documentation, like a trailing ``...``."""
-        for text in ("See claude.ai/code/session_<id> for the record\n",
-                     "A session link (claude.ai/code/session_<id>).\n"):
+        for text in ("See " + HOST + "/code/session_<id> for the record\n",
+                     "A session link (" + HOST + "/code/session_<id>).\n"):
             self.assertAction(write("docs/guide.md", text), "allow")
 
     def test_a_bare_session_id_is_blocked(self):
-        self.assertAction(edit("README.md", "", "from session_01AbCdEfGhIjKlMnOpQr"), "block")
+        self.assertAction(edit("README.md", "", "from " + "session" + "_01AbCdEfGhIjKlMnOpQr"), "block")
 
     def test_attribution_lines_are_blocked(self):
         for line in ("Claude-Session: anything",
-                     "Co-Authored-By: Claude <noreply@anthropic.com>",
+                     "Co-Authored-By: Claude <noreply@" + "anthropic.com>",
                      "co-authored-by: Claude Opus",
                      "Generated with [Claude Code](https://claude.com/claude-code)",
                      "\U0001F916 Generated with Claude Code",
@@ -125,7 +128,7 @@ class FileEditTests(unittest.TestCase):
         """CLAUDE.md names the trailers and the link shape without carrying them."""
         text = ("- a `Co-Authored-By:` / `Authored-By:` / `Assisted-By:` trailer\n"
                 "- a tool credit such as \"Generated with ...\", \"Created by ...\"\n"
-                "- any claude.ai page: a Claude Code session (`claude.ai/code/session_...`)\n"
+                "- any claude.ai page: a Claude Code session (`" + HOST + "/code/session_...`)\n"
                 "- a claude.ai session link, appended as a `Claude-Session:` trailer\n")
         self.assertAction(write("CLAUDE.md", text), "allow")
 
@@ -134,7 +137,7 @@ class FileEditTests(unittest.TestCase):
                           "allow")
 
     def test_the_public_api_endpoint_is_allowed(self):
-        self.assertAction(write("tools/oauth.py", 'URL = "https://claude.ai/api/oauth"\n'), "allow")
+        self.assertAction(write("tools/oauth.py", 'URL = "https://' + HOST + '/api/oauth"\n'), "allow")
 
     def test_a_link_the_edit_does_not_add_is_allowed(self):
         self.assertAction(edit("docs/guide.md", "Old " + SESSION_LINK, "New " + SESSION_LINK),
@@ -145,7 +148,7 @@ class FileEditTests(unittest.TestCase):
             handle.write("Old text " + SESSION_LINK + "\n")
         self.addCleanup(os.unlink, handle.name)
         self.assertAction(write(handle.name, "New text " + SESSION_LINK + "\n"), "allow")
-        self.assertAction(write(handle.name, "New https://claude.ai/chat/other\n"), "block")
+        self.assertAction(write(handle.name, "New https://" + HOST + "/chat/other\n"), "block")
 
     def test_adding_a_second_occurrence_of_an_existing_link_is_blocked(self):
         """A rewrite that duplicates a link the file already carries adds a promotion."""

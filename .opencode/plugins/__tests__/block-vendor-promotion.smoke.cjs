@@ -13,7 +13,8 @@ const path = require("node:path")
 const fs = require("node:fs")
 
 const CORE = path.resolve(__dirname, "..", "..", "..", ".claude", "hooks", "lib", "vendor_promotion_check.py")
-const LINK = "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv"
+// Assembled from fragments: the harness scans every staged file for literal links.
+const LINK = "https://" + "claude" + ".ai/code/" + "session" + "_01AbCdEfGhIjKlMnOpQrStUv"
 
 if (!fs.existsSync(CORE)) {
   console.error("shared core not found at", CORE)
@@ -42,7 +43,7 @@ console.log("== block path ==")
 {
   const d = callCore({ tool_name: "Write", tool_input: { file_path: "docs/notes.md", content: LINK } })
   expect(d.action === "block", "session link written to a document → block")
-  expect((d.reason || "").includes("vendor-promotion-log.md"), "block reason points at the log")
+  expect((d.reason || "").includes("docs/internals/vendor-promotion-log/"), "block reason points at the log")
   expect(callCore({ tool_name: "Edit",
     tool_input: { file_path: "A.java", old_string: "", new_string: "Claude-Session: x" } }).action === "block",
     "attribution trailer added by an edit → block")

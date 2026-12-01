@@ -27,6 +27,7 @@ if _MANAGER_DIR not in sys.path:
 
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _set_workspaces, _clear_workspaces,
+    NEW_PROJECT_JUSTIFICATION,
 )
 
 
@@ -291,7 +292,7 @@ class TestWorkstreamTrackerCapabilities(_GoalToolTestBase):
     def test_register_forwards_the_roles(self, mock_get, mock_post):
         mock_get.return_value = []
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new"}
-        server.workstream_register(default_branch="feature/x",
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x",
                                    tracker_capabilities="planner, steward")
         payload = mock_post.call_args[0][1]
         # The retired "steward" role is read as "planner", which replaced it.
@@ -301,7 +302,7 @@ class TestWorkstreamTrackerCapabilities(_GoalToolTestBase):
     @patch.object(server, "_controller_get")
     def test_register_rejects_an_unknown_role(self, mock_get, mock_post):
         mock_get.return_value = []
-        result = server.workstream_register(default_branch="feature/x",
+        result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x",
                                             tracker_capabilities="admin")
         self.assertFalse(result["ok"])
         mock_post.assert_not_called()
@@ -311,7 +312,7 @@ class TestWorkstreamTrackerCapabilities(_GoalToolTestBase):
     def test_register_without_roles_sends_none(self, mock_get, mock_post):
         mock_get.return_value = []
         mock_post.return_value = {"ok": True, "workstreamId": "ws-new"}
-        server.workstream_register(default_branch="feature/x")
+        server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x")
         self.assertNotIn("trackerCapabilities", mock_post.call_args[0][1])
 
     @patch.object(server, "_controller_post")
