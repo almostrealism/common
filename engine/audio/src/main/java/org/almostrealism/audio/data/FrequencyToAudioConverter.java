@@ -268,7 +268,8 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	}
 
 	/**
-	 * Normalizes audio to prevent clipping.
+	 * Normalizes audio to prevent clipping, scaling any signal that is not silent
+	 * to a peak of 0.9 with {@link #scaleToPeak(io.almostrealism.relation.Producer, double, double)}.
 	 *
 	 * <p>The scale is evaluated through {@link Process#optimized(java.util.function.Supplier)}
 	 * rather than by calling {@link io.almostrealism.relation.Producer#into(Object)}
@@ -279,11 +280,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * to split belongs to the process tree, not to this method.</p>
 	 */
 	private void normalizeAudio(PackedCollection audio) {
-		CollectionProducer peak = max(cp(audio).abs());
-		CollectionProducer scaled = cp(audio)
-				.multiply(greaterThan(peak, c(1e-6), c(0.9).divide(peak), c(1.0)));
-
-		Evaluable scale = Process.optimized(scaled).get();
+		Evaluable scale = Process.optimized(scaleToPeak(cp(audio), 1e-6, 0.9)).get();
 		scale.into(audio.traverseEach()).evaluate();
 	}
 }

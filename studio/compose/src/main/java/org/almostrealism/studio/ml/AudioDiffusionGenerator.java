@@ -23,9 +23,10 @@ import org.almostrealism.ml.audio.DiffusionSampler;
 import org.almostrealism.ml.audio.AutoEncoder;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionFeatures;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 
@@ -270,18 +271,16 @@ public class AudioDiffusionGenerator implements ConsoleFeatures, CollectionFeatu
 
 	/**
 	 * Normalizes the given audio in-place so that its peak amplitude does not exceed 1.0,
-	 * leaving a small amount of headroom.
+	 * leaving a small amount of headroom: audio whose peak exceeds 1.0 is scaled to a
+	 * peak of 0.95 with {@link #scaleToPeak(Producer, double, double)}, and quieter
+	 * audio is left unchanged. The graph is optimized before it is written back so
+	 * the peak reduction is isolated rather than inlined at every sample.
 	 *
 	 * @param audio the audio to normalize
 	 */
 	private void normalizeAudio(WaveData audio) {
 		PackedCollection data = audio.getData();
-
-		// Compute the headroom-preserving scale as a producer graph so the
-		// peak check stays on the device: scale = (max > 1) ? 0.95/max : 1.
-		CollectionProducer maxAbs = c(p(data)).abs().max();
-		CollectionProducer scale = maxAbs.greaterThan(c(1.0), c(0.95).divide(maxAbs), c(1.0));
-		c(p(data)).multiply(scale).into(data).evaluate();
+		Process.optimized(scaleToPeak(cp(data), 1.0, 0.95)).get().into(data).evaluate();
 
 		if (verbose) log("Normalized audio (applied peak limiting if needed)");
 	}
