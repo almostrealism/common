@@ -1454,5 +1454,75 @@ class GeneralizationTest(unittest.TestCase):
         self.assertNotIn("actions/runs/11/artifacts", client.requested[-1])
 
 
+class DownstreamReviewLoopTest(unittest.TestCase):
+    """A downstream application whose pipeline reviews on the validate run and
+    runs its full suite in a separate deployment test run, with no aggregator
+    gates, no test-run agent dispatch, no staged artifact, no remediation cap
+    and no plan-approval chain. Its pull request must move validating ->
+    auto-review -> full tests -> ready for review, and must never read ready
+    for review while the review is still pending or the test run has not run."""
+
+    APP = labels.Config(
+        validate_submitters=("auto-review-submit",), test_submitters=(),
+        staged_request="", cap_status="", all_checks="", test_checks="",
+        expect_test_run=True, plans_dir="", implement_workflow="",
+        implement_submitters=())
+
+    def derive(self, **facts):
+        facts.setdefault("pr", {"number": 7, "mergeable_state": "clean"})
+        return labels.derive(facts, NOW, self.APP)[0]
+
+    def test_no_run_is_validating(self):
+        self.assertEqual(self.derive(), labels.VALIDATING)
+
+    def test_a_running_validate_run_is_validating(self):
+        self.assertEqual(
+            self.derive(validate_run=run("pull_request", status="in_progress")),
+            labels.VALIDATING)
+
+    def test_a_passing_validate_run_with_a_review_sent_is_auto_review(self):
+        # The crux: a passing validate run is held in review, not reported ready.
+        self.assertEqual(
+            self.derive(validate_run=run("pull_request"),
+                        validate_jobs=[job("auto-review-submit")]),
+            labels.AUTO_REVIEW)
+
+    def test_a_passing_validate_run_is_never_ready_without_the_test_run(self):
+        # No review job and no test run: expect_test_run holds it out of ready.
+        self.assertEqual(
+            self.derive(validate_run=run("pull_request"), validate_jobs=[]),
+            labels.NEEDS_ATTENTION)
+
+    def test_a_running_test_run_is_full_tests(self):
+        self.assertEqual(
+            self.derive(validate_run=run("pull_request"),
+                        validate_jobs=[job("auto-review-submit")],
+                        test_run=run("deployment", status="in_progress")),
+            labels.FULL_TESTS)
+
+    def test_both_runs_passing_is_ready(self):
+        self.assertEqual(
+            self.derive(validate_run=run("pull_request"),
+                        test_run=run("deployment")),
+            labels.READY)
+
+    def test_a_merge_conflict_is_not_ready(self):
+        self.assertEqual(
+            labels.derive(
+                {"pr": {"number": 7, "mergeable_state": "dirty"},
+                 "test_run": run("deployment")},
+                NOW, self.APP)[0],
+            labels.NEEDS_ATTENTION)
+
+    def test_a_failed_test_run_with_no_fixer_needs_attention(self):
+        # No test-run agent dispatch, so a last-attempt failure is needs
+        # attention rather than auto-fix.
+        self.assertEqual(
+            self.derive(test_run=run("deployment", conclusion="failure",
+                                     attempt=labels.MAX_ATTEMPTS, minutes_ago=30),
+                        test_jobs=[]),
+            labels.NEEDS_ATTENTION)
+
+
 if __name__ == "__main__":
     unittest.main()
