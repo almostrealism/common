@@ -17,11 +17,16 @@
 package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveFeatures;
+import org.almostrealism.audio.data.WaveTagProvider;
+import org.almostrealism.audio.data.WaveTags;
+
+import java.util.Map;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -43,6 +48,9 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 	/** Model identifier reported by {@link FixedFeatureProvider}. */
 	private static final String MODEL = "fixed-model";
+
+	/** Tag version written by {@link CountingTagProvider}. */
+	private static final TagModelVersion TAG_VERSION = new TagModelVersion("tag-model", "v1");
 
 	/** Frame count given to stale frequency data stored before reanalysis. */
 	private static final int STALE_FRAMES = 10;
@@ -214,6 +222,48 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A registered tag provider tags each sample on the same pass that computes its
+	 * features, once: the first analysis of a sample with audio writes tags under the
+	 * current version, and a second analysis of the same sample does not score it
+	 * again because it already carries those tags.
+	 */
+	@Test(timeout = 120000)
+	public void tagsRideTheAnalysisPassAndAreWrittenOnceWhenAbsent() {
+		WaveDetails details = stereoDetails();
+		CountingTagProvider tagger = new CountingTagProvider();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		WaveTags tags = details.getTags(TAG_VERSION);
+		Assert.assertNotNull("The sample was not tagged on the analysis pass", tags);
+		Assert.assertEquals(1, tagger.calls);
+
+		// A second pass finds the current-version tags already present and does not score again.
+		factory.forExisting(details);
+		Assert.assertEquals("The sample was scored again despite already being tagged", 1, tagger.calls);
+	}
+
+	/**
+	 * A sample with no audio to score (and no frequency data to synthesize audio from)
+	 * is not tagged: the factory returns before the tag hook, so the tagger is never
+	 * asked for a sample it could not score.
+	 */
+	@Test(timeout = 30000)
+	public void aSampleWithoutAudioIsNotTagged() {
+		WaveDetails details = new WaveDetails("silent", SAMPLE_RATE);
+		CountingTagProvider tagger = new CountingTagProvider();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		Assert.assertNull("A sample with no audio was tagged", details.getTags(TAG_VERSION));
+		Assert.assertEquals(0, tagger.calls);
+	}
+
+	/**
 	 * Creates details for two seconds of stereo audio carrying a 440 Hz tone in
 	 * the left channel and silence in the right, with no frequency analysis.
 	 *
@@ -305,5 +355,25 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		@Override
 		public String getModelIdentifier() { return MODEL; }
+	}
+
+	/**
+	 * A tag provider that records how many times it is asked to score a sample and
+	 * writes a single fixed tag under {@link #TAG_VERSION}, so tests can verify the
+	 * factory tags each sample once without running a real tagging model.
+	 */
+	private static class CountingTagProvider implements WaveTagProvider {
+		/** Number of times {@link #tag(WaveDetails)} has been invoked. */
+		private int calls;
+
+		@Override
+		public TagModelVersion getTagVersion() { return TAG_VERSION; }
+
+		@Override
+		public boolean tag(WaveDetails details) {
+			calls++;
+			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
+			return true;
+		}
 	}
 }
