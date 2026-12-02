@@ -28,13 +28,12 @@ import java.util.Objects;
  * than by the model identifier alone.</p>
  *
  * <p>Both fields are serialized into a line-oriented validation marker, joined by
- * control-character separators (see {@code TagValidationKeys}), so neither may contain
- * a control character. A newline, carriage return or one of the separator characters
- * would break the marker's line structure or its key encoding and provoke perpetual
- * re-analysis or a key collision. Leading or trailing whitespace is also rejected: a
- * surrounding space in a version is almost always accidental and would make two
- * otherwise-identical versions compare unequal, so it is refused here, at the API
- * boundary, rather than persisted.</p>
+ * control-character separators. That serialization is the only path that requires the
+ * fields to be free of control characters, and it is where {@code TagValidationKeys}
+ * rejects a version that carries one. The record itself accepts any non-{@code null}
+ * pair, so a tag set persisted before that constraint existed — and any provenance an
+ * external tagging model recorded — always decodes back into a {@code TagModelVersion}
+ * rather than throwing while a store is reopened.</p>
  *
  * @param modelIdentifier   the identifier of the tagging model
  * @param vocabularyVersion the version of the vocabulary the tags were drawn from
@@ -43,44 +42,16 @@ import java.util.Objects;
 public record TagModelVersion(String modelIdentifier, String vocabularyVersion) {
 
 	/**
-	 * Creates a key, rejecting a missing model identifier or vocabulary version, any
-	 * control character in either, and any leading or trailing whitespace (so the pair
-	 * round-trips through the line-oriented validation marker unambiguously).
+	 * Creates a key, rejecting only a missing model identifier or vocabulary version.
+	 * Marker-safety (no control characters) is enforced where the version is serialized
+	 * into the validation marker, not here, so that any persisted tag set decodes.
 	 *
 	 * @param modelIdentifier   the identifier of the tagging model
 	 * @param vocabularyVersion the version of the vocabulary
-	 * @throws NullPointerException     if either argument is {@code null}
-	 * @throws IllegalArgumentException if either argument contains a control character
-	 *                                  (any character below {@code U+0020}, including a
-	 *                                  newline, carriage return or marker separator) or
-	 *                                  has leading or trailing whitespace
+	 * @throws NullPointerException if either argument is {@code null}
 	 */
 	public TagModelVersion {
-		requireMarkerSafe(modelIdentifier, "modelIdentifier");
-		requireMarkerSafe(vocabularyVersion, "vocabularyVersion");
-	}
-
-	/**
-	 * Rejects a {@code null} value, one containing a control character, or one with
-	 * leading or trailing whitespace (almost always accidental, and refused so two
-	 * otherwise-identical versions never compare unequal).
-	 *
-	 * @param value the field value to validate
-	 * @param field the field name, used in the exception message
-	 * @throws NullPointerException     if {@code value} is {@code null}
-	 * @throws IllegalArgumentException if {@code value} contains a character below
-	 *                                  {@code U+0020} or has leading/trailing whitespace
-	 */
-	private static void requireMarkerSafe(String value, String field) {
-		Objects.requireNonNull(value, field);
-		for (int i = 0; i < value.length(); i++) {
-			if (value.charAt(i) < ' ') {
-				throw new IllegalArgumentException(field + " must not contain control characters"
-						+ " (found U+" + String.format("%04X", (int) value.charAt(i)) + ")");
-			}
-		}
-		if (!value.equals(value.trim())) {
-			throw new IllegalArgumentException(field + " must not have leading or trailing whitespace");
-		}
+		Objects.requireNonNull(modelIdentifier, "modelIdentifier");
+		Objects.requireNonNull(vocabularyVersion, "vocabularyVersion");
 	}
 }
