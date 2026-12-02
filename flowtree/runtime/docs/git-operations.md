@@ -603,6 +603,34 @@ The final preparation step merges the latest base branch into the working
 branch. See [Base Branch Synchronization](#base-branch-synchronization-and-merge-conflict-detection)
 for details.
 
+### Dependent Repositories
+
+Each dependent repository checked out beside the primary one is prepared on the
+same target branch by `GitRepositorySetup.prepareDependentReposBranches()`, with
+two differences from the primary sequence: a stale branch is restarted, and a
+base-branch conflict fails the job instead of being left for the agent.
+
+1. Residual changes are stashed (the working tree is wiped if the stash fails).
+2. When the repository has an `origin` remote (`GitOperations.hasOriginRemote()`),
+   `git fetch origin` is retried like Step 3; if every attempt fails the job fails
+   with a `TransientGitException`, because the decisions below need current refs.
+   A repository with no `origin` remote skips the fetch.
+3. A target branch that exists neither locally nor on `origin` is created from
+   `origin/<baseBranch>` and nothing more is done. An existing one is checked out
+   and, when `origin/<targetBranch>` exists, fast-forwarded to it (hard reset to it
+   when the fast-forward fails; no retries).
+4. The branch is **started fresh** (`git reset --hard origin/<baseBranch>`) when
+   its pull request has merged or closed, or when it has no pull request and is
+   behind `origin/<baseBranch>`. An open pull request, or a state that could not
+   be determined, keeps the branch, so in-flight work is never discarded on a
+   failed lookup.
+5. Otherwise `origin/<baseBranch>` is merged in. A conflict aborts the merge
+   (falling back to `git reset --hard HEAD` if the abort fails) and fails the job
+   with the conflicted files listed, rather than pushing a branch behind its base.
+
+Steps 4 and 5 are skipped when there is no base branch, when it equals the target
+branch, or when `origin/<baseBranch>` does not exist.
+
 ---
 
 ## Branch Management

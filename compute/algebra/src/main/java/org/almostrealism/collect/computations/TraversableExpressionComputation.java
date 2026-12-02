@@ -22,6 +22,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.scope.ExpressionCache;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Producer;
@@ -302,13 +303,19 @@ public abstract class TraversableExpressionComputation
 	 * Gets the value at the specified linear index in the output collection.
 	 * This method creates traversable expressions for the inputs and then uses
 	 * the computation's expression function to determine the value at the given index.
-	 * 
+	 *
+	 * <p>While a kernel is compiled, the value is built once for each index and returned again
+	 * when it is asked for again, by a computation that reads this one several times or by
+	 * several computations that share it (see
+	 * {@link ExpressionCache#getValueAt(TraversableExpression, Expression, java.util.function.Supplier)}).</p>
+	 *
 	 * @param index An {@link Expression} representing the linear index into the output collection
 	 * @return An {@link Expression} representing the value at the specified index
 	 */
 	@Override
 	public Expression getValueAt(Expression index) {
-		return getExpression(getTraversableArguments(index)).getValueAt(index);
+		return ExpressionCache.valueAt(this, index,
+				() -> getExpression(getTraversableArguments(index)).getValueAt(index));
 	}
 
 	/**

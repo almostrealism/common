@@ -22,6 +22,7 @@ import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.ContentIndex;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
+import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
@@ -278,7 +279,9 @@ public class AudioLibrary implements ConsoleFeatures {
 				Comparator.comparing(WaveDetailsJob::getPriority).reversed());
 
 		if (store != null) {
-			completeIdentifiers.restore(store.allIdentifiers(), store.getValidatedModel());
+			String[] validated = store.getValidatedModelAndTagVersion();
+			completeIdentifiers.restore(store.allIdentifiers(),
+					TagValidationKeys.validationKey(validated[0], validated[1]));
 		}
 
 		start();
@@ -578,12 +581,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Resolves a content identifier to the file backing it, searching the file
-	 * tree by identifier rather than assuming any particular filename.
-	 *
-	 * <p>This is what makes library filenames a presentation concern: content
-	 * is addressed by what it is, so a sample can be named for the user without
-	 * anything that references it needing to know the name.</p>
+	 * Resolves a content identifier to the file backing it, searching the file tree by
+	 * identifier rather than by filename, so library filenames stay a presentation
+	 * concern: content is addressed by what it is, not by the name shown to the user.
 	 *
 	 * @param identifier the content identifier to resolve
 	 * @return the existing file backing the identifier, or {@code null} if the
@@ -603,19 +603,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Resolves a content identifier using only the index, never the tree.
-	 *
-	 * <p>{@link #fileFor} searches the tree when the index cannot answer, and
-	 * searching the tree builds it. A caller that is <em>itself</em> being
-	 * asked a question while the tree is being built therefore cannot use
-	 * {@code fileFor}: the search re-enters the build that is waiting on it,
-	 * and the two call each other until the stack is gone. Deciding where a
-	 * group belongs is such a caller — a directory's contents depend on which
-	 * groups belong in it, which depends on where the groups' members are.</p>
-	 *
-	 * <p>So this answers from the index or not at all. Before the tree has been
-	 * indexed it resolves nothing, which is the honest answer: nothing can be
-	 * resolved yet without asking the tree, and the tree is what is asking.</p>
+	 * Resolves a content identifier using only the index, never the tree, so a caller
+	 * invoked <em>while</em> the tree is being built (such as deciding where a group
+	 * belongs) does not re-enter that build through {@link #fileFor}. Before the tree
+	 * has been indexed it resolves nothing.
 	 *
 	 * @param identifier the content identifier to resolve
 	 * @return the file backing it, or {@code null} if the index cannot say
@@ -632,11 +623,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * member of every group pays that search once per member. Indexing first
 	 * turns the same work into a single pass.</p>
 	 *
-	 * <p>The index only ever accelerates a hit: a miss, and an entry naming a
-	 * file that has since gone, both fall through to the search, which remains
-	 * what decides the answer. So an index that has fallen behind the tree
-	 * costs a lookup its shortcut and never its correctness. Build it again
-	 * after the tree changes to get the shortcut back.</p>
+	 * <p>The index only ever accelerates a hit: a miss, or an entry naming a file that
+	 * has since gone, falls through to the search, so a stale index costs a lookup its
+	 * shortcut but never its correctness. Build it again after the tree changes.</p>
 	 *
 	 * @return the number of identifiers indexed
 	 */
@@ -674,18 +663,13 @@ public class AudioLibrary implements ConsoleFeatures {
 	public void clearFileIndex() { fileIndex.clear(); }
 
 	/**
-	 * Returns how many times the index has been replaced.
-	 *
-	 * <p>Anything derived from the index — which files a set of records names,
-	 * what is known about each of them — is only as current as the index it was
-	 * derived from. Comparing this against the value held when the derivation
-	 * was made says whether it still holds, without the deriver having to be
-	 * told that the library changed.</p>
+	 * Returns how many times the index has been replaced, so anything derived from it
+	 * can tell whether it still holds by comparing against the generation it was derived
+	 * from, without being told the library changed.
 	 *
 	 * @return the current generation of the index
 	 */
 	public long getIndexGeneration() { return fileIndex.getGeneration(); }
-
 
 	/**
 	 * Returns how many identifiers are currently indexed, or {@code -1} when
@@ -984,7 +968,10 @@ public class AudioLibrary implements ConsoleFeatures {
 			}
 
 			String modelId = currentModelId();
-			if ((modelId != null && details.getFeatures(modelId) == null) || !details.isFrequencyLayoutCurrent()) {
+			TagModelVersion tagVersion = TagValidationKeys.currentTagVersion(factory);
+			boolean tagsMissing = tagVersion != null && details.getTags(tagVersion) == null;
+			if ((modelId != null && details.getFeatures(modelId) == null)
+					|| !details.isFrequencyLayoutCurrent() || tagsMissing) {
 				details = computeDetails(provider, details, persistent);
 				persist(details);
 			}
@@ -1013,15 +1000,13 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns true if the given WaveDetails has both frequency data and feature
-	 * data for the current model populated.
-	 *
-	 * <p>With a feature provider configured, completeness requires that
-	 * provider's model specifically, so an item whose only features belong to a
-	 * different model is incomplete and recomputed beside them. With no provider,
-	 * this falls back to testing for any feature data at all. Frequency data in an
-	 * older {@link WaveDetails#isFrequencyLayoutCurrent() layout} is incomplete too, so
-	 * it is recomputed (from the file, without re-encoding) rather than trusted.</p>
+	 * Returns true if the given WaveDetails has frequency data (in the current
+	 * {@link WaveDetails#isFrequencyLayoutCurrent() layout}) and feature data for the
+	 * current model. With no feature provider the feature portion is satisfied instead by a
+	 * tag provider's current-version tags (a tag-only library need not carry feature
+	 * vectors), falling back to requiring any feature data only when neither provider is
+	 * configured. With a tag provider configured, completeness also requires current-version
+	 * tags. Anything incomplete is recomputed (from the file, without re-encoding).
 	 *
 	 * @param details the WaveDetails to check
 	 * @return true if complete
@@ -1030,8 +1015,13 @@ public class AudioLibrary implements ConsoleFeatures {
 		if (details == null || details.getFreqData() == null || !details.isFrequencyLayoutCurrent()) return false;
 
 		String modelId = currentModelId();
-		return modelId == null ? details.getFeatureData() != null
-				: details.getFeatures(modelId) != null;
+		TagModelVersion tagVersion = TagValidationKeys.currentTagVersion(factory);
+
+		boolean featuresComplete = modelId != null ? details.getFeatures(modelId) != null
+				: tagVersion != null || details.getFeatureData() != null;
+		if (!featuresComplete) return false;
+
+		return tagVersion == null || details.getTags(tagVersion) != null;
 	}
 
 	/**
@@ -1045,15 +1035,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns whether this library's stored items must be re-analysed for the
-	 * model its feature provider currently produces, as decided by
-	 * {@link WaveDetailsStore#needsReanalysis(String)}. A library without a
-	 * backing store never re-analyses stored items.
-	 *
-	 * @return {@code true} if the stored items are re-analysed for {@link #currentModelId()}
+	 * Returns whether this library's stored items must be re-analysed, for the current feature
+	 * model or, when a tag provider is configured, for the current tag version; a library with
+	 * no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary change,
+	 * and descriptive tagging first enabled over a library that predates it, re-analyses just as
+	 * a feature-model change does. The model and tag version are read from one marker snapshot
+	 * ({@link WaveDetailsStore#getValidatedModelAndTagVersion()}) so a concurrent atomic marker
+	 * replacement is never straddled into a {@code (model, tagVersion)} pair never validated together.
+	 * @return {@code true} if the stored items are re-analysed for the current model or tag version
 	 */
 	public boolean isReanalysisNeeded() {
-		return store != null && store.needsReanalysis(currentModelId());
+		if (store == null || store.size() == 0) return false;
+
+		String[] validated = store.getValidatedModelAndTagVersion();
+		String modelId = currentModelId();
+		if (modelId != null && !modelId.equals(validated[0])) return true;
+		String tagVersion = TagValidationKeys.currentTagVersionString(factory);
+		return tagVersion != null && !tagVersion.equals(validated[1]);
 	}
 
 	/**
@@ -1454,14 +1452,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * to compute their WaveDetails.
 	 *
 	 * <p>A store-backed item with no file in the tree is handled by whether it was
-	 * meant to live without one. A persistent entry — a drawing or generated source
-	 * carrying only frequency data — is recomputed from its stored data when
-	 * revalidation finds it stale, rather than being dropped from {@link #allDetails()}.
-	 * A non-persistent record whose file is gone is an orphaned file sample (deleted,
-	 * moved, or edited since it was analysed, which changes its content identifier);
-	 * it is left out of the recomputation, so it is neither re-encoded from an FFT
-	 * reconstruction of a sample no longer in the library nor added to
-	 * {@link #allDetails()}.</p>
+	 * meant to live without one: a persistent drawing or generated source carrying only
+	 * frequency data is recomputed from its stored data when revalidation finds it stale,
+	 * while an orphaned non-persistent record (its file deleted, moved, or edited since it
+	 * was analysed) is left out of the recomputation rather than re-encoded from an FFT
+	 * reconstruction of a sample no longer in the library.</p>
 	 *
 	 * <p>Returns a CompletableFuture that completes when all queued analysis jobs
 	 * have finished. Callers should use {@link #awaitRefresh()} to wait for the
@@ -1472,9 +1467,12 @@ public class AudioLibrary implements ConsoleFeatures {
 	public CompletableFuture<Void> refresh() {
 		try {
 			String modelId = currentModelId();
+			String tagVersion = TagValidationKeys.currentTagVersionString(factory);
+			String validationKey = TagValidationKeys.validationKey(modelId, tagVersion);
 			if (store != null) store.setEmbeddingModel(modelId);
-			List<String> stale = completeIdentifiers.revalidate(modelId, id -> isComplete(resolveDetails(id)));
-			if (!stale.isEmpty()) log(stale.size() + " item(s) have no " + modelId + " features; recomputing those still backed by a file or marked persistent");
+			List<String> stale = completeIdentifiers.revalidate(validationKey, id -> isComplete(resolveDetails(id)));
+			if (!stale.isEmpty()) log(stale.size() + " stored item(s) are not complete for " + modelId
+					+ (tagVersion == null ? "" : " + tags") + "; recomputing those still available");
 
 			CompletableFuture<Void> future = new CompletableFuture<>();
 
@@ -1515,7 +1513,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			// The validated model is recorded only once these recompute jobs drain,
 			// so an interrupted run rescans on the next launch instead of trusting it.
 			WaveDetailsJob last = new WaveDetailsJob(this::processJob, null, false, -1.0);
-			last.getFuture().thenRun(() -> recordValidatedModel(modelId)).whenComplete((v, e) -> {
+			last.getFuture().thenRun(() -> recordValidatedModel(modelId, tagVersion, validationKey)).whenComplete((v, e) -> {
 				if (e == null) future.complete(null);
 				else future.completeExceptionally(e);
 			});
@@ -1528,23 +1526,25 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Records the model this library's store was validated against, so a same-model
-	 * relaunch can skip re-reading every stored record to reconfirm completeness.
-	 * Invoked once a {@link #refresh()} has fully drained.
+	 * Records the feature model and tag version this library's store was validated
+	 * against, so a same-model, same-vocabulary relaunch can skip re-reading every
+	 * stored record. Invoked once a {@link #refresh()} has fully drained.
 	 *
-	 * <p>The marker is recorded only when {@link #completeIdentifiers} vouches for
-	 * every stored identifier under this model. A stale record that could not be
-	 * recomputed (its provider is unavailable, or its recomputation failed) remains
-	 * in the store but not the complete set, and a refresh that drains after a newer
-	 * one has revalidated the set for another model vouches for nothing; in either
-	 * case the marker is cleared, so the next launch rescans. The store flushes and
-	 * tests this atomically with its writes (see
-	 * {@link WaveDetailsStore#setValidatedModel(String, java.util.function.Predicate)}).</p>
+	 * <p>The marker is recorded only when {@link #completeIdentifiers} vouches for every
+	 * stored identifier under the combined {@code validationKey}. A stale record that
+	 * could not be recomputed, or a refresh that drains after a newer one revalidated the
+	 * set for another key, vouches for nothing; the marker is then cleared so the next
+	 * launch rescans. The store flushes and tests this atomically with its writes (see
+	 * {@link WaveDetailsStore#setValidatedModel(String, String, java.util.function.Predicate)}).</p>
 	 *
-	 * @param modelId the model the store was validated against, or {@code null}
+	 * @param modelId       the feature model validated against, or {@code null}
+	 * @param tagVersion    the tag version validated against, or {@code null}
+	 * @param validationKey the combined key the completeness set was revalidated under
 	 */
-	private void recordValidatedModel(String modelId) {
-		if (store != null) store.setValidatedModel(modelId, ids -> completeIdentifiers.covers(modelId, ids));
+	private void recordValidatedModel(String modelId, String tagVersion, String validationKey) {
+		if (store != null) {
+			store.setValidatedModel(modelId, tagVersion, ids -> completeIdentifiers.covers(validationKey, ids));
+		}
 	}
 
 	/**

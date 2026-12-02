@@ -16,13 +16,17 @@
 
 package io.almostrealism.scope;
 
+import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.util.FrequencyCache;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -72,6 +76,8 @@ import java.util.stream.Collectors;
  *   <li>{@link FrequencyCache} tracks usage frequency for cache eviction</li>
  *   <li>{@link ScopeSettings#isExpressionCacheTarget(Expression)} controls which expressions are cached</li>
  *   <li>{@link #getFrequentExpressions()} returns commonly occurring expressions (useful for optimization analysis)</li>
+ *   <li>{@link #getValueAt(TraversableExpression, Expression, Supplier)} builds the value of a
+ *       computation at an index once, however often the graph reads it</li>
  * </ul>
  *
  * <h2>Thread Safety</h2>
@@ -105,10 +111,131 @@ public class ExpressionCache {
 	private List<Expression<?>> frequentExpressions;
 
 	/**
+	 * The values {@link #getValueAt(TraversableExpression, Expression, Supplier) built} while
+	 * this cache is active, keyed by the identity of the {@link TraversableExpression} that
+	 * provided each and then by the index it was read at.
+	 */
+	private final Map<TraversableExpression<?>, Map<Expression<?>, BuiltValue>> values;
+
+	/**
+	 * The values being built, the innermost first. The {@link #get(Expression) lookups} made
+	 * while a value is built are recorded by the innermost value being built.
+	 */
+	private final Deque<BuiltValue> building;
+
+	/**
+	 * The number of {@link BuiltValue#repeat(ExpressionCache) repetitions} in progress. The
+	 * lookups a repetition makes are not recorded one by one, since the value being repeated is
+	 * recorded instead.
+	 */
+	private int repeating;
+
+	/**
 	 * Creates a new, empty {@link ExpressionCache}.
 	 */
 	public ExpressionCache() {
 		caches = new HashMap<>();
+		values = new IdentityHashMap<>();
+		building = new ArrayDeque<>();
+	}
+
+	/**
+	 * Returns the value of {@code source} at {@code index}, obtaining it from {@code value} only
+	 * the first time this cache is asked for it.
+	 *
+	 * <p>A computation that reads one of its inputs several times at the same index, or a graph
+	 * in which several computations read a shared input, asks that input for the same value
+	 * again and again. Each request rebuilds the whole expression of the value, including
+	 * everything the input reads in turn, so without this the cost of building the expression of
+	 * a kernel grows with the number of paths through the graph rather than with the size of
+	 * the graph, which for deep geometric graphs is many orders of magnitude more. While a
+	 * kernel is compiled its arguments do not change, so the value of an input at an index does
+	 * not change either, and the expression built the first time can be returned again.</p>
+	 *
+	 * <p>Building a value also {@link #get(Expression) looks up} every expression it creates,
+	 * and those lookups are what count how often each expression occurs, which decides the
+	 * candidates for {@link CommonSubexpressions common sub-expression replacement}. The lookups
+	 * made while a value is built are therefore recorded with it, and made again, in the same
+	 * order, each time the value is returned again. The cache then holds exactly what it would
+	 * have held had the value been rebuilt, so the generated code is the same, and repeating a
+	 * lookup costs far less than building the expression that made it.</p>
+	 *
+	 * @param <T>    the type of the value
+	 * @param source the traversable expression whose value is obtained
+	 * @param index  the index of the value
+	 * @param value  builds the value, when it has not been built yet
+	 * @return the value of {@code source} at {@code index}
+	 */
+	public <T> Expression<T> getValueAt(TraversableExpression<T> source, Expression<?> index,
+										Supplier<Expression<T>> value) {
+		Map<Expression<?>, BuiltValue> known = values.computeIfAbsent(source, s -> new HashMap<>());
+
+		BuiltValue built = known.get(index);
+		if (built == null) {
+			built = build(value);
+			if (built.getValue() != null) known.put(index, built);
+		} else {
+			repeat(built);
+		}
+
+		if (repeating == 0 && !building.isEmpty()) {
+			building.peek().add(built);
+		}
+
+		return (Expression<T>) built.getValue();
+	}
+
+	/**
+	 * Builds a value, recording the lookups made while it is built.
+	 *
+	 * @param value builds the value
+	 * @return the value, with the lookups made while building it
+	 */
+	private BuiltValue build(Supplier<? extends Expression<?>> value) {
+		BuiltValue built = new BuiltValue();
+		building.push(built);
+
+		try {
+			built.setValue(value.get());
+		} finally {
+			building.pop();
+		}
+
+		return built;
+	}
+
+	/**
+	 * Makes the lookups recorded while the given value was built again, in the same order.
+	 *
+	 * @param built the value to repeat the lookups of
+	 */
+	private void repeat(BuiltValue built) {
+		repeating++;
+
+		try {
+			built.repeat(this);
+		} finally {
+			repeating--;
+		}
+	}
+
+	/**
+	 * Returns the value of {@code source} at {@code index} through the cache active on the
+	 * current thread, as described for {@link #getValueAt(TraversableExpression, Expression, Supplier)},
+	 * or builds it with {@code value} when no cache is active. This is to
+	 * {@link #getValueAt(TraversableExpression, Expression, Supplier)} what
+	 * {@link #match(Expression)} is to {@link #get(Expression)}.
+	 *
+	 * @param <T>    the type of the value
+	 * @param source the traversable expression whose value is obtained
+	 * @param index  the index of the value
+	 * @param value  builds the value, when it has not been built yet
+	 * @return the value of {@code source} at {@code index}
+	 */
+	public static <T> Expression<T> valueAt(TraversableExpression<T> source, Expression<?> index,
+											Supplier<Expression<T>> value) {
+		ExpressionCache cache = getCurrent();
+		return cache == null ? value.get() : cache.getValueAt(source, index, value);
 	}
 
 	/**
@@ -122,6 +249,10 @@ public class ExpressionCache {
 	public <T> Expression<T> get(Expression<T> expression) {
 		if (!ScopeSettings.isExpressionCacheTarget(expression))
 			return expression;
+
+		if (repeating == 0 && !building.isEmpty()) {
+			building.peek().add(new ExpressionLookup(expression));
+		}
 
 		// Every lookup of a target inserts it or counts another occurrence of it
 		frequentExpressions = null;
@@ -370,5 +501,87 @@ public class ExpressionCache {
 		ExpressionCache cache = getCurrent();
 		if (cache == null || cache.isEmpty()) return Collections.emptyList();
 		return cache.getFrequentExpressions();
+	}
+
+	/**
+	 * A {@link #get(Expression) lookup}, or a sequence of them, that an {@link ExpressionCache}
+	 * made and can make again.
+	 */
+	private interface Lookup {
+		/**
+		 * Makes the lookup again.
+		 *
+		 * @param cache the cache to look up in
+		 */
+		void repeat(ExpressionCache cache);
+	}
+
+	/** A single {@link #get(Expression) lookup} of an expression. */
+	private static final class ExpressionLookup implements Lookup {
+		/** The expression that was looked up. */
+		private final Expression<?> expression;
+
+		/**
+		 * Records a lookup of the given expression.
+		 *
+		 * @param expression the expression that was looked up
+		 */
+		ExpressionLookup(Expression<?> expression) {
+			this.expression = expression;
+		}
+
+		@Override
+		public void repeat(ExpressionCache cache) {
+			cache.get(expression);
+		}
+	}
+
+	/**
+	 * A value built while an {@link ExpressionCache} was active, together with the lookups the
+	 * cache made while building it, in the order they were made. A value that was built, or
+	 * returned again, while this one was built is one of those lookups, standing for all of
+	 * its own.
+	 */
+	private static final class BuiltValue implements Lookup {
+		/** The lookups made while the value was built. */
+		private final List<Lookup> lookups;
+
+		/** The value, or {@code null} if building it produced none. */
+		private Expression<?> value;
+
+		/** Creates a value that is about to be built. */
+		BuiltValue() {
+			this.lookups = new ArrayList<>();
+		}
+
+		/**
+		 * Returns the value that was built.
+		 *
+		 * @return the value, or {@code null} if building it produced none
+		 */
+		Expression<?> getValue() { return value; }
+
+		/**
+		 * Sets the value that was built.
+		 *
+		 * @param value the value, or {@code null} if building it produced none
+		 */
+		void setValue(Expression<?> value) { this.value = value; }
+
+		/**
+		 * Records a lookup made while the value is built.
+		 *
+		 * @param lookup the lookup
+		 */
+		void add(Lookup lookup) {
+			lookups.add(lookup);
+		}
+
+		@Override
+		public void repeat(ExpressionCache cache) {
+			for (Lookup lookup : lookups) {
+				lookup.repeat(cache);
+			}
+		}
 	}
 }
