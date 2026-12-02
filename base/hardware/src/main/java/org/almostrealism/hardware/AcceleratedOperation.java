@@ -931,7 +931,13 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				Semaphore arguments = OperationSemaphore.all(getMetadata(), pending);
 
 				List<Semaphore> prepared = new ArrayList<>(Collections.singletonList(arguments));
-				if (aggregating) prepared.add(Submittable.submit(argumentMap.getPrepareOperations(aggregateCopyOut), arguments));
+				if (aggregating) {
+					// Tracked at once, so a failure submitting the staging copies still waits for this group.
+					Semaphore copyIn = Submittable.submit(argumentMap.getPrepareOperations(aggregateCopyOut), arguments);
+					prepared.add(copyIn);
+					if (copyIn != null) inflight = copyIn;
+				}
+
 				if (processing) prepared.add(Submittable.submit(process.getPrepareOperations(), arguments));
 
 				Semaphore ready = OperationSemaphore.all(getMetadata(), prepared);
@@ -944,7 +950,13 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				if (activeHeapStage != null) activeHeapStage.addPendingKernel(nextSemaphore);
 
 				List<Semaphore> finished = new ArrayList<>(Collections.singletonList(nextSemaphore));
-				if (aggregateCopyOut) finished.add(Submittable.submit(argumentMap.getPostprocessOperations(output), nextSemaphore));
+				if (aggregateCopyOut) {
+					// Follows the kernel, so tracking it alone still covers the kernel if the next submission fails.
+					Semaphore copyOut = Submittable.submit(argumentMap.getPostprocessOperations(output), nextSemaphore);
+					finished.add(copyOut);
+					if (copyOut != null) inflight = copyOut;
+				}
+
 				if (processing) finished.add(Submittable.submit(process.getPostprocessOperations(), nextSemaphore));
 
 				Semaphore completion = OperationSemaphore.all(getMetadata(), finished);
