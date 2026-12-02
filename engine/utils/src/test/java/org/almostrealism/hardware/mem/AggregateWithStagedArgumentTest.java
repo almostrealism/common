@@ -41,7 +41,8 @@ import java.util.stream.IntStream;
  * dispatch is ordered after only the work it depends on: every dispatch must leave the results a
  * kernel with no staging would, and on Metal a dispatch must be submitted in one command buffer,
  * rather than one for each group of copies that the host copies of the staged input would
- * otherwise separate.
+ * otherwise separate. Each test enables argument aggregation itself, restoring the previous setting
+ * afterwards, so the aggregate copies are exercised whatever the environment configures.
  */
 public class AggregateWithStagedArgumentTest extends TestSuiteBase {
 	/** Number of accumulators the kernel updates: enough positions that a Metal kernel folds them. */
@@ -62,6 +63,8 @@ public class AggregateWithStagedArgumentTest extends TestSuiteBase {
 	public void accumulatorsAndStagedInputAgreeAfterEveryDispatch() {
 		List<PackedCollection> accumulators = new ArrayList<>();
 		IntStream.range(0, ACCUMULATORS).forEach(i -> accumulators.add(new PackedCollection(1)));
+		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
+		MemoryDataArgumentMap.enableArgumentAggregation = true;
 
 		try (PackedCollection input = nativeInput()) {
 			Runnable dispatch = accumulate("accumulateStagedInput", accumulators, input, null).get();
@@ -71,6 +74,7 @@ public class AggregateWithStagedArgumentTest extends TestSuiteBase {
 				assertAccumulated(accumulators, input, d);
 			}
 		} finally {
+			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
 			accumulators.forEach(PackedCollection::destroy);
 		}
 	}
@@ -90,6 +94,8 @@ public class AggregateWithStagedArgumentTest extends TestSuiteBase {
 		List<PackedCollection> accumulators = new ArrayList<>();
 		IntStream.range(0, ACCUMULATORS).forEach(i -> accumulators.add(
 				new PackedCollection(shape(1), 0, Bytes.of(provider.allocate(1), 1), 0)));
+		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
+		MemoryDataArgumentMap.enableArgumentAggregation = true;
 
 		try (PackedCollection input = nativeInput()) {
 			Runnable dispatch = accumulate("accumulateStagedInputOnMetal", accumulators, input,
@@ -108,6 +114,7 @@ public class AggregateWithStagedArgumentTest extends TestSuiteBase {
 				assertAccumulated(accumulators, input, d);
 			}
 		} finally {
+			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
 			accumulators.forEach(PackedCollection::destroy);
 		}
 	}
