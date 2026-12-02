@@ -30,8 +30,9 @@ consecutive cycles have walked down this path:
 The three gaps, each verified on `master` while writing this plan:
 
 - **`ProducerWithRankAdapter`** (`compute/algebra`, `org.almostrealism.algebra.computations`) is a
-  `Producer` but not a `Process`. `ComputationBase.getChildren()` therefore wraps it in a
-  `Process.of(...)` shell that is not a `Producer`, and `PackedCollectionSubset.generate` — which
+  `Producer` but not a `Process`. `ComputationBase.getChildren()` maps each input through
+  `Process.asProcess`, which wraps a non-`Process` in a `Process.of(...)` shell that is not a
+  `Producer`, and `PackedCollectionSubset.generate` — which
   casts its children back to `Producer` — throws `ClassCastException`. (Example: the
   `ShadableIntersection` normal.)
 - **`GeneratedColorProducer`** (`domain/color`) presents its wrapped producer's children through
@@ -65,7 +66,12 @@ task closes those holes and removes one such fallback.
    producer, `generate(children)` rebuilds the adapter around the (possibly optimized) child with the
    same rank, and `isolate()` returns an adapter around the isolated producer (never a non-`Producer`
    shell). Honour the interface: no `instanceof` on a particular wrapped implementation beyond
-   `Process`, and every member stays correct for any wrapped `Producer`.
+   `Process`, and every member stays correct for any wrapped `Producer`. The adapter has a
+   protected self-referencing constructor (`p = this`) used by `LightingEngine`
+   (`engine/render`), which overrides `getProducer()`/`getRank()`; the new members must read the
+   wrapped producer through `getProducer()`, never the `p` field (which would make the adapter its
+   own child), and must not silently turn a `LightingEngine` into a plain adapter — see Open
+   questions.
 2. **`GeneratedColorProducer` becomes a transparent `Process`.** `generate(children)` delegates to the
    wrapped producer's `generate` and re-wraps the result with the same generator; `isolate()` re-wraps
    the wrapped producer's isolated form. Its `getChildren()`/`getInputs()` already present the
@@ -103,9 +109,13 @@ task closes those holes and removes one such fallback.
      under `ScopeSettings.maxNodeCount` (mirroring the reset-traversal cycle's once-per-node test).
 7. **Documentation.** Add the "a constant leaf is never bulk-isolated" rule and the "adapters must be
    transparent processes" rule to `docs/internals/isolation-patterns.md` (and the
-   `ProcessOptimizationStrategy.generate` javadoc), and update `engine/render/README.md`'s
-   `LightingEngineAggregator` notes if they describe the unoptimized path. Mark the two tracker tasks
-   done when the known issue clears.
+   `ProcessOptimizationStrategy.generate` javadoc). When the known issue clears, update the
+   "Known limits" and "Tests" sections of `docs/internals/ray-traced-reflection-and-refraction.md`,
+   which still list refraction as not rendering. (`engine/render/README.md` describes only the
+   on-device `getClosestColor()` selection, not the host path, so it needs no change unless the
+   implementation alters that.) Mark the two tracker tasks done, and close
+   `PLAN-20261123-refraction-expression-size-blowup.md` (see Relationship to existing work), when
+   the known issue clears.
 
 ## Approach
 
@@ -164,6 +174,39 @@ Medium. Two small adapter classes, one `base/relation` rule with careful targete
 call-site change, four new tests, and a documentation update. The risk is concentrated in the
 `base/relation` rule, which is why it is a single predicate on the existing permission gate rather
 than a per-strategy special case.
+
+## Relationship to existing work
+
+- [`PLAN-20261123-refraction-expression-size-blowup.md`](PLAN-20261123-refraction-expression-size-blowup.md)
+  is still `status: in-progress` and carries the same symptom tracker task (`80b892da`). Its
+  "Session findings" section is the diagnosis this plan's Motivation summarizes; this plan is the
+  follow-up that section names. Nothing in it is already implemented on `master`: the
+  `best.get().evaluate(args)` call, the non-`Process` adapter, the throwing `generate` and the
+  zeros-isolation crash are all still present. When this plan completes (or ends in the
+  "diagnosed, filed" outcome), the 11-23 plan should be closed with it rather than left open.
+- The argument-reset memoization (PR #1001) is merged; `ProducerWithRankAdapter` already takes
+  part in it through `resetArguments(Set<ScopeLifecycle>)`.
+
+## Open questions
+
+1. **`LightingEngine` and the self-referencing adapter.** `LightingEngine` extends
+   `ProducerWithRankAdapter` through the `p = this` constructor and returns its own `color` and
+   `distance` from `getProducer()`/`getRank()`. Step 1's "`generate` rebuilds the adapter" does not
+   say what a rebuilt `LightingEngine` is. Either the generated form is a plain adapter (losing
+   `getSurface()` and anything else callers read from the engine — check whether any caller does
+   so after optimization), or `generate`/`isolate` become overridable so the subclass rebuilds
+   itself. The implementer should establish whether a `LightingEngine` ever sits *inside* a
+   `Process` tree (as opposed to the aggregator reading its `getProducer()`/`getRank()`) before
+   choosing; if it never does, say so in the javadoc rather than adding an override.
+2. **Is a constant leaf the right predicate?** Step 3 exempts constants from bulk isolation. An
+   alternative is to have strategies skip any child whose `isolate()` would not produce a kernel.
+   The constant-leaf rule is narrower and easier to validate, which is why it is preferred here,
+   but the approver should confirm that a class-agnostic "constant" predicate is expressible on
+   `Process` without `base/relation` knowing the `compute/algebra` constant classes.
+3. **`SingleConstantComputation.isolate()` returning `this`.** Folding it under the shared
+   predicate is optional in step 3 ("if that can be done without behaviour change elsewhere"). If it
+   cannot, two answers to the same question remain; the plan accepts that, but it should be
+   recorded in both classes' javadoc as a known inconsistency rather than left implicit.
 
 ## What this sets up
 

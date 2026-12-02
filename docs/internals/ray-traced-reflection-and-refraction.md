@@ -150,12 +150,16 @@ Metal, most of it compiling. Keep test images small and recursion limits low.
 
 ## Known limits
 
-- Refraction does not yet render within a test timeout: compiling the two-interface graph
-  spends its time in `ScopeLifecycle.resetArguments`, which recurses into every input with no
-  record of the nodes it has already visited, so a graph whose nodes are shared by many paths
-  (the refracted direction reuses the viewer vector and the normal several times, twice over)
-  is traversed once per path. `ReflectionRefractionRenderTest#refractiveSphereShowsFloor`
-  remains a known issue until that traversal visits each node once.
+- Refraction does not yet render. `ScopeLifecycle.resetArguments` now visits each shared node
+  once, so the compile no longer times out, but it fails with "Large expression not improved
+  by simplification": `LightingEngineAggregator.evaluate` compiles the chosen colour through the
+  unoptimized `best.get().evaluate(args)`, so the shared refraction sub-graph is inlined once
+  per reader. Routing it through the optimizing `evaluate(args)` instead crashes inside
+  `Process.optimize`, because `ProducerWithRankAdapter` is not a `Process`,
+  `GeneratedColorProducer` cannot `generate`, and bulk isolation reaches the ranked choice's
+  `zeros` default, whose `isolate()` deliberately throws.
+  `ReflectionRefractionRenderTest#refractiveSphereShowsFloor` remains a known issue until those
+  optimizer gaps are closed.
 - A mirror whose surface has a non-identity transform (for example a sphere of radius 2)
   produces a per-pixel expression too large to simplify ("Large expression not improved by
   simplification"); a unit sphere at the origin and a `Plane` both work.
@@ -175,8 +179,8 @@ Metal, most of it compiling. Keep test images small and recursion limits low.
 ## Tests
 
 - `ReflectionRefractionRenderTest` (`engine/render`): a mirror sphere shows the lit floor.
-  The matching refractive-sphere test is still a known issue (it does not finish within
-  its timeout, as described above), so CI skips it and refraction is not yet covered.
+  The matching refractive-sphere test is still a known issue (its compile fails, as described
+  above), so CI skips it and refraction is not yet covered.
 - `MirrorReflectionTest` (`engine/render`): a mirror sphere reflects a red plane behind the
   camera exactly where an analytic trace of the same pixels predicts.
 - `SimpleRenderTest` (`engine/render`): single-sphere renders through `RayTracedScene`.
