@@ -89,10 +89,12 @@ task closes those holes and removes one such fallback.
    `refractiveSphereShowsFloor` once it passes, and update its javadoc to describe what now makes it
    work. `reflectiveSphereShowsFloor`, which shares the aggregator call site, must stay green.
 6. **Regression tests (new, not edits to existing ones):**
-   <!-- TODO(review): base/relation cannot import CollectionZerosComputation (compute/algebra); the zeros test belongs beside CollectionZerosComputationTest in engine/utils. -->
-   - `base/relation` or `compute/algebra`: optimizing a graph whose isolating strategy reaches a
-     zeros child succeeds, the zeros stays inline, and `CollectionZerosComputation.isolate()` still
-     throws when called directly.
+   - `engine/utils` (beside the existing `CollectionZerosComputationTest`) or `compute/algebra`:
+     optimizing a graph whose isolating strategy reaches a zeros child succeeds, the zeros stays
+     inline, and `CollectionZerosComputation.isolate()` still throws when called directly. (The test
+     references `CollectionZerosComputation` directly, so it cannot live in `base/relation`, which is
+     layer 1 and below `compute/algebra`; the constant-leaf rule itself still lives in `base/relation`
+     as a class-agnostic `Process`-level predicate — see step 3.)
    - `compute/algebra`: `Process.optimize` over a graph containing a `ProducerWithRankAdapter` under a
      `PackedCollectionSubset` produces an evaluable whose result matches the unoptimized one.
    - `domain/color`: the same for `GeneratedColorProducer` (optimize, isolate, generate round-trip;
