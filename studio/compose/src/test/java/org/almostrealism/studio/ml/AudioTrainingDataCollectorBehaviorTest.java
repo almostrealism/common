@@ -123,7 +123,7 @@ public class AudioTrainingDataCollectorBehaviorTest extends TestSuiteBase {
 	public void gaussianNoiseIsClampedToUnitRange() {
 		AudioTrainingDataCollector collector = new AudioTrainingDataCollector();
 		double[] original = { 0.9, -0.9, 0.5, -0.5, 0.0 };
-		PackedCollection segment = pack(original);
+		PackedCollection segment = pack(0.9, -0.9, 0.5, -0.5, 0.0);
 
 		PackedCollection noisy = collector.addGaussianNoise(segment, 0.5);
 
