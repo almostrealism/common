@@ -156,6 +156,16 @@ on:
         required: false
         default: ""
         type: string
+      implement-workflow:
+        description: "Workflow file whose run on a plan branch's head means implementation was launched (ci: implementing); empty disables that state"
+        required: false
+        default: ""
+        type: string
+      implement-submitters:
+        description: "Comma-separated job names of implement-workflow whose success means the implementation agent was submitted; empty disables ci: implementing"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   label:
@@ -191,6 +201,8 @@ jobs:
           PLANS_DIR: ${{ inputs.plans-dir }}
           DOCS_DIR: ${{ inputs.docs-dir }}
           PLAN_EXCLUDE_PATTERN: ${{ inputs.plan-exclude-pattern }}
+          IMPLEMENT_WORKFLOW: ${{ inputs.implement-workflow }}
+          IMPLEMENT_SUBMITTERS: ${{ inputs.implement-submitters }}
           BRANCH: ${{ inputs.branch }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |

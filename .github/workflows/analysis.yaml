@@ -184,6 +184,7 @@ jobs:
       exfil_guard_changed: ${{ steps.filter.outputs.exfil_guard_changed }}
       agent_protection_changed: ${{ steps.filter.outputs.agent_protection_changed }}
       infra_classifier_changed: ${{ steps.filter.outputs.infra_classifier_changed }}
+      host_install_changed: ${{ steps.filter.outputs.host_install_changed }}
       agent_isolation_changed: ${{ steps.filter.outputs.agent_isolation_changed }}
       images_changed: ${{ steps.filter.outputs.images_changed }}
       # The branch this run is for, its base, and the commit under test, for
@@ -247,6 +248,7 @@ jobs:
             echo "exfil_guard_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_protection_changed=true" >> "$GITHUB_OUTPUT"
             echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_isolation_changed=true" >> "$GITHUB_OUTPUT"
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
           }
@@ -456,6 +458,25 @@ jobs:
             echo "::notice::Infrastructure-failure classifier changed — running its regression suite"
           else
             echo "infra_classifier_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Host install script detection. The native host install scripts
+          # under flowtree/runtime/agent/linux and the shared
+          # flowtree/runtime/agent/host/install-lib.sh are run and linted
+          # (shellcheck -x) by tools/tests/test_linux_host_install.py's
+          # ScriptHygieneTests, which python-tests discovers. None of those
+          # scripts (nor the flowtree-agent.service template that suite also
+          # reads) is a .py file, so a change to them would not set
+          # python_changed and the lint would never run on the edit — give them
+          # their own flag, the same reason the guard and classifier flags exist.
+          HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
+            'flowtree/runtime/agent/linux/' \
+            'flowtree/runtime/agent/host/' || true)
+          if [ -n "$HOST_INSTALL_FILES" ]; then
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Host install scripts changed — running their regression suite"
+          else
+            echo "host_install_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
           # Agent volume isolation detection. The agent-volume-isolation job
@@ -2159,6 +2180,45 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  # ─── Vendor-Promotion Log ──────────────────────────────────────────
+  # The log is a directory with one file per entry, so concurrent branches
+  # never edit the same file. This validates every entry and refuses a
+  # recreated single-file log. An entry is a Markdown file under docs/, which
+  # never sets code_changed, so this job depends only on `changes` and is NOT
+  # gated on code_changed: a branch that only adds an entry is still checked.
+  # A head without the script is judged by its merge base with origin/master:
+  # absent there means the branch predates it (skipped with a notice), present
+  # there means the branch removed or renamed it (fails). An unreadable base fails.
+  vendor-promotion-log:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Check vendor-promotion log entries
+        run: |
+          if [ ! -f scripts/vendor-promotion-log.py ]; then
+            if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
+              echo "::error::could not fetch origin/master, so whether this head removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if ! BASE=$(git merge-base origin/master HEAD); then
+              echo "::error::this head has no merge base with origin/master, so whether it removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if git cat-file -e "${BASE}:scripts/vendor-promotion-log.py" 2>/dev/null; then
+              echo "::error::scripts/vendor-promotion-log.py exists at this head's merge base with origin/master but is missing here — the validator was removed or renamed and cannot be disabled this way"
+              exit 1
+            fi
+            echo "::notice::scripts/vendor-promotion-log.py is not at this head's merge base with origin/master; the branch predates it, skipping"
+            exit 0
+          fi
+          python3 scripts/vendor-promotion-log.py check
+
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
   # Currently covers:
@@ -2172,12 +2232,14 @@ jobs:
   # on `changes` and runs in parallel with build/checkstyle. Fails the PR
   # when any test fails, and a failure is submitted straight away by
   # auto-resolve-python, which quotes the output this job uploads. Gated on
-  # python_changed, exfil_guard_changed, agent_protection_changed or
-  # infra_classifier_changed, so the guard suites still run when only its shell
-  # adapter, allowlist, or settings.json registration changed, the branch-check
-  # suites run when an agent-protection script changed, and the infrastructure
-  # classifier's suites run when only its shell scripts or this file's
-  # auto-review wiring changed — none of which set python_changed.
+  # python_changed, exfil_guard_changed, agent_protection_changed,
+  # infra_classifier_changed or host_install_changed, so the guard suites still
+  # run when only its shell adapter, allowlist, or settings.json registration
+  # changed, the branch-check suites run when an agent-protection script
+  # changed, the infrastructure classifier's suites run when only its shell
+  # scripts or this file's auto-review wiring changed, and the host-install
+  # script lint runs when only those shell scripts changed — none of which set
+  # python_changed.
   python-tests:
     needs: changes
     if: >-
@@ -2185,7 +2247,8 @@ jobs:
       (needs.changes.outputs.python_changed == 'true' ||
        needs.changes.outputs.exfil_guard_changed == 'true' ||
        needs.changes.outputs.agent_protection_changed == 'true' ||
-       needs.changes.outputs.infra_classifier_changed == 'true')
+       needs.changes.outputs.infra_classifier_changed == 'true' ||
+       needs.changes.outputs.host_install_changed == 'true')
     runs-on: ubuntu-latest
     # `bash` (rather than the default shell) runs every step with pipefail, so
     # piping a suite through `tee` still fails the step when the suite fails.
@@ -2212,6 +2275,17 @@ jobs:
           # ar-manager server.py imports mcp.server.fastmcp at module load;
           # test_migrate_workstreams.py needs pyyaml.
           python3 -m pip install -r tools/mcp/requirements.txt pyyaml
+
+      # The Linux host install scripts (flowtree/runtime/agent/linux plus the
+      # shared host/install-lib.sh) are linted by
+      # tools/tests/test_linux_host_install.py's ScriptHygieneTests, which skip
+      # themselves when shellcheck is not on PATH. Install it so that lint runs
+      # here rather than silently skipping. tools/tests/test_shellcheck_in_ci.py
+      # pins this step to the job that discovers tools/tests.
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
 
       - name: Run ar-manager MCP tests
         run: python3 -m unittest discover -v -s tools/mcp/manager -p "test_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
@@ -6114,6 +6188,7 @@ jobs:
       - test-timeout-check
       - duplicate-code-check
       - checkstyle
+      - vendor-promotion-log
       - python-tests
       - python-evals
       - agent-volume-isolation
@@ -6151,6 +6226,7 @@ jobs:
           DUPLICATE_CODE_RESULT: ${{ needs.duplicate-code-check.result }}
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
+          VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
@@ -6195,6 +6271,7 @@ jobs:
           check_job "agent-commit-validation" "$AGENT_COMMIT_RESULT"
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
+          check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
@@ -6239,6 +6316,7 @@ jobs:
           echo "| test-timeout-check | ${{ needs.test-timeout-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"

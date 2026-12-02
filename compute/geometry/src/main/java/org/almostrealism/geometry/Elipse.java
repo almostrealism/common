@@ -69,18 +69,20 @@ public class Elipse {
 	}
 	
 	/**
-	 * Returns a uniformly distributed random sample point on the ellipse
-	 * previously computed by {@link #loadConicSection}.
+	 * Returns a uniformly distributed random sample point within the ellipse
+	 * previously computed by {@link #loadConicSection}: a point of the unit disk,
+	 * drawn by rejection from {@code [-1, 1] x [-1, 1]} so that every quadrant is
+	 * covered, mapped onto the major and minor axes.
 	 *
-	 * @return a point on the ellipse as a 3D coordinate array
+	 * @return a point within the ellipse as a 3D coordinate array
 	 */
 	public static double[] getSample() {
 		double x = 1.0;
 		double y = 1.0;
-		
+
 		while (x * x + y * y > 1.0) {
-			x = Math.random();
-			y = Math.random();
+			x = 2.0 * Math.random() - 1.0;
+			y = 2.0 * Math.random() - 1.0;
 		}
 		
 		double[] a = VectorMath.multiply(Elipse.major, x, true);

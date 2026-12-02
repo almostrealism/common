@@ -11,6 +11,9 @@ containers (no GPU), and a native macOS agent running as a launchd service for
 jobs that require `platform=macos` (see
 [Native macOS agent](#native-macos-agent-launchd-with-metal) below). Both are
 deployed by the same workflow and connect outbound to the same controller.
+A Linux machine can also join as a native host Server installed by hand (see
+[Native Linux host Server](#native-linux-host-server-systemd) below), which is
+not part of the deploy workflow.
 
 ```
   External triggers
@@ -118,6 +121,22 @@ This script (run from the repo root):
 ./flowtree/runtime/rebuild.sh flowtree-controller   # just the controller
 ./flowtree/runtime/rebuild.sh ar-manager            # just the manager
 ```
+
+### Rehearse a deploy
+
+```bash
+./flowtree/runtime/rebuild.sh --rehearse --agents
+```
+
+`--rehearse` does everything a deploy does up to and including the preflight of
+the new images — the Maven build, every image build, the isolated preflight —
+then stops: nothing running is stopped, replaced or pruned. Images are built
+under a separate compose project (`REHEARSAL_PROJECT`, default
+`flowtree-rehearsal`) so the live stack's image tags are never touched. Every
+host path the script uses (secrets, data, configuration) derives from
+`FLOWTREE_HOST_DIR` (default `/Users/Shared/flowtree`), so a rehearsal on a
+machine that is not the deploy host points it at a scratch directory. CI runs
+the rehearsal as the `deploy-rehearsal` job; see "What the `deploy-rehearsal` job covers" in [`../../.github/CLAUDE.md`](../../.github/CLAUDE.md).
 
 ### Start the agent pool too
 
@@ -292,6 +311,11 @@ A Node has a **kind** (`NodeKind`) that decides how it runs a job. A *native* No
 runs on. A *Docker* Node (`DockerNode`) runs each job in a fresh container and
 reports the result back, so one host Server can offer isolated container capacity
 alongside native capacity rather than running a whole Server inside each container.
+A *Colima* Node (`ColimaNode`) is a Docker Node whose containers run under Colima:
+it passes `docker --context <name>` on every `run` and `rm`, using
+`nodes.<i>.context` when set and Colima's default `colima` context otherwise, so a
+host that also runs Docker Desktop never sends its containers to the wrong daemon.
+A `docker` Node accepts `nodes.<i>.context` too; without it, it uses the ambient context.
 A Node's kind, labels and resource limits come from an indexed `nodes.<i>.*`
 configuration (`NodeConfig`); the legacy `nodes.initial` count still produces a
 homogeneous group of native Nodes, so existing deployments behave identically.
@@ -313,9 +337,10 @@ Servers discover each other through explicit connection (host + port) or through
 | `Server` | Accepts peer connections, manages a `NodeGroup`, routes jobs |
 | `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds); manages one or more `JobFactory` tasks, polling each for work per cycle |
 | `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
-| `NodeKind` | A Node's kind (`native` or `docker`); constructs the matching `Node` subtype |
-| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits) read from `nodes.<i>.*` |
+| `NodeKind` | A Node's kind (`native`, `docker` or `colima`); constructs the matching `Node` subtype |
+| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context) read from `nodes.<i>.*` |
 | `DockerNode` | A `Node` that runs each job in a fresh Docker container for isolation |
+| `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |
 | `ClaudeCodeJob` | Executes a Claude Code prompt, commits results to git |
 | `GitManagedJob` | Base class; handles branch setup, commit, push, and workspace locking |
@@ -407,7 +432,7 @@ flowtree/
   docs/                     # Architecture and integration guides
   src/main/java/io/flowtree/
     Server.java             # Core server with peer networking
-    node/                   # Node, NodeKind, NodeConfig, DockerNode, NodeGroup, Client, Proxy
+    node/                   # Node, NodeKind, NodeConfig, DockerNode, ColimaNode, NodeGroup, Client, Proxy
     msg/                    # Message, Connection, NodeProxy
     jobs/                   # ClaudeCodeJob, GitManagedJob, ExternalProcessJob
     slack/                  # FlowTreeController, SlackListener, SlackNotifier

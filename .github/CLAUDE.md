@@ -94,7 +94,7 @@ event that started it. The `changes` job publishes the mode as `run_tests`.
 | | Validate run | Test run |
 |-|--------------|----------|
 | Started by | `pull_request` (every push to a PR branch) | `deployment` of the branch to the `test` environment; `push` to master; `workflow_dispatch` |
-| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
+| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `vendor-promotion-log`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
 | Remediation | `auto-review`, `auto-resolve-python` | `auto-resolve-python`, and `auto-resolve` after the flaky-test retries |
 | Gate check | **All Checks** | **Test Checks** |
 | `run_tests` | `false` | `true` |
@@ -273,6 +273,7 @@ The `changes` job detects which top-level directories changed and sets flags:
 | `evals_changed`    | any file under the ar-manager Dockerfile's docs-stage COPY roots (`docs/`, `CLAUDE.md`, `base/`, `compute/`, `domain/`, `engine/`, `extern/`, `studio/`, `flowtree/`, `tools/`, `.github/`, `.claude/`, `scripts/`) | `python-evals` |
 | `agent_protection_changed` | `tools/ci/agent-protection/` | `python-tests` (the branch-check shell suites) |
 | `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/tests/test-infra-classification.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite and the `test_remediation_job_exclusivity.py` wiring tests) |
+| `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of the host install scripts) |
 | `agent_isolation_changed` | agent compose/entrypoint + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
 | `images_changed`   | Dockerfiles, `.dockerignore`, compose, `tools/mcp/`, `tools/tracker/`, `docs/`, `CLAUDE.md` | `docker-build` |
 
@@ -538,6 +539,13 @@ adds nothing over `test-integrity-check`'s Python step; the Python suites under
 `tools/` are not in them. In `master-agent-dispatch.yaml` the
 performance, consolidation, PDSL-migration and flaky-test-hunt rounds keep it
 on, because their premise is that existing tests stay the reference.
+A consumer repository that calls `qa-round.yaml` with `protect-test-files:
+"true"` gets the same lock and the same pre-commit `detect-test-hiding.sh`
+audit even though it carries no `tools/ci/agent-protection/`: the harness
+reads those scripts from the framework checkout the round clones beside the
+consumer's (the workstream's dependent repository), at that checkout's
+merge-base (`AgentProtectionTooling`; see
+`flowtree/runtime/docs/file-staging.md`, "Consumer repositories").
 
 **A required test job's `failure` result must never go unresolved on
 `auto-resolve`'s attempt.** The `Check for incomplete test execution` step
@@ -663,6 +671,19 @@ file list and the diff and hands both to it — so agents can run it locally
 under the exfiltration guard. The `checkstyle` gating above matters more for
 this rule: a docs-only pull request's added lines are never part of a later
 change's diff, so they are not judged at all.
+
+**The vendor-promotion log is checked on every change, docs-only included.**
+`scripts/vendor-promotion-log.py check` validates each entry file under
+`docs/internals/vendor-promotion-log/` and refuses a recreated single-file log.
+An entry is Markdown under `docs/`, which never sets `code_changed`, so the
+check runs in its own `vendor-promotion-log` job that needs only `changes` and
+is not gated on `code_changed`; `all-checks` evaluates its result. A head
+without the script is judged by its merge base with `origin/master`: a branch
+forked before the script existed skips the check with a notice, a branch whose
+merge base has the script removed or renamed it and fails, so the validator
+cannot be disabled by deleting it. A failed fetch or a missing merge base fails
+the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
+pins the script and this wiring.
 
 **A long inline comment is refused whatever wrote it.** Design and rationale
 belong in javadoc; an inline comment is a line or two of nuance. One module,

@@ -434,6 +434,15 @@ document. `createWorkstreamIfMissing` closes that gap: a project's auto-resolve
 job submits with the flag, and the controller creates whatever workstream the
 branch needs on first use.
 
+A workstream is a collection of work that fits together and lives for many days
+while a project completes — not a commit, and not a PR per change. The flag
+exists for a branch that nobody registered in advance but that is still such a
+collection of work, not as a way to spin one up for a one-off: a
+single-sentence or single-file change, a documentation tweak, or recording the
+owner's decisions about work that already has a workstream. Owner input on
+active work is a task on that work's existing workstream, not a reason to
+create a new one.
+
 Two properties make this safe to leave on:
 
 - **Repository identity, not URL equality.** A repository is written several
@@ -807,34 +816,20 @@ Quality gates are checks that run after the agent completes its work but before 
 
 ### ClaudeCodeJob validateChanges()
 
-The `ClaudeCodeJob.validateChanges()` method is called after `doWork()` completes but before git operations begin. When `protectTestFiles` is enabled, it runs the `detect-test-hiding.sh` script:
+The `ClaudeCodeJob.validateChanges()` method is called after `doWork()` completes but before git operations begin. When `protectTestFiles` is enabled (with sensitive-file protection on), it runs the `detect-test-hiding.sh` script through `TestHidingAudit`:
 
 ```java
 protected boolean validateChanges() throws Exception {
-    if (!isProtectTestFiles()) {
-        return true;
-    }
-
-    Path auditScript = resolveWorkingPath("tools/ci/agent-protection/detect-test-hiding.sh");
-    if (auditScript == null || !Files.exists(auditScript)) {
-        return true;  // Skip if script not found
-    }
-
-    // Run: bash detect-test-hiding.sh origin/<baseBranch>
-    ProcessBuilder pb = new ProcessBuilder("bash", auditScript.toString(),
-        "origin/" + baseBranch);
-    // ...
-    int code = p.waitFor();
-
-    if (code == 2) {
-        // Exit code 2 = violations found
-        warn("Test-hiding violations detected - aborting commit");
+    if (isProtectTestFiles() && isSensitiveFileProtectionEnabled()
+            && !new TestHidingAudit(getWorkingDirectory(), getDependentRepoPaths(), getBaseBranch()).passes(this)) {
         return false;
     }
-
+    // ...
     return true;
 }
 ```
+
+The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The copy run is a trusted one, read at a merge-base the job's branch cannot change — see `AgentProtectionTooling` — never a working-tree copy, which is within the agent's control. The working directory's own repository is consulted first, so a framework-repository job is judged by its own merge-base copy rather than by whatever a repository checked out beside it happens to carry; the dependent checkouts are consulted next and are what supply the script to a consumer repository that does not carry it (the framework clone a reusable QA round registers beside the consumer's checkout). The audit is skipped with a warning only when neither the working directory's own repository nor any dependent checkout carries the script at its merge-base. The working-tree copy is run only for a job with no dependent checkouts at all — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI.
 
 ### detect-test-hiding.sh
 

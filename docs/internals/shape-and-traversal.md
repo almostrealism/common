@@ -233,6 +233,7 @@ public interface TraversalOrdering extends IndexSet, Signature {
     default int indexOf(int idx);
     default OptionalInt getLength();                                // physical element count
     default Optional<OrderingSegments> segments(int segmentLength); // empty by default
+    default Optional<TraversalOrdering> transpose(int rows, int cols); // empty by default
     default TraversalOrdering compose(TraversalOrdering other);     // DelegatedTraversalOrdering
 }
 ```
@@ -263,12 +264,20 @@ that remaps indices before they reach the underlying memory. Orderings compose:
   so a reused kernel would read the collection of the computation it was compiled for.
 - **Segment enumeration.** `segments(segmentLength)` optionally returns an `OrderingSegments`
   enumeration of the members of each run of `segmentLength` consecutive logical indices (the
-  rows of a matrix, when the segment length is its number of columns), when the ordering stores
-  each segment's members contiguously: `start(s)` and `length(s)` locate segment `s`'s members
-  in the backing memory and `offset(p)` gives the logical offset within its segment of the
-  member at physical position `p`. A computation that needs only the members (a reduction of
-  each row of a sparse matrix) visits them through it, instead of reading every logical index
-  through `indexOf`. When it is empty (the default), reading through `indexOf` remains correct.
+  rows of a matrix, when the segment length is its number of columns): `start(s)` and
+  `length(s)` locate segment `s`'s members as a contiguous run of the enumeration, `offset(q)`
+  gives the logical offset within its segment of member `q`, and `position(q)` gives the element
+  of the backing memory that holds its value. `position` is the member itself by default, which
+  is correct when the members are stored in enumeration order; an ordering whose members are not
+  (the transpose of a compressed-sparse-row matrix) maps each member to where it is stored. A
+  computation that needs only the members (a reduction of each row of a sparse matrix) visits
+  them through it, instead of reading every logical index through `indexOf`. When it is empty
+  (the default), reading through `indexOf` remains correct.
+- **Structural transpose.** `transpose(rows, cols)` optionally returns an ordering that reads
+  the `(cols, rows)` transpose of the matrix this ordering describes from the same physical
+  positions, so a transpose moves no element. `SlicingFeatures.transpose` uses it for a 2D
+  collection; when it is empty (the default) the transpose reads every element through
+  `indexOf`.
 
 ### Ordered collections as kernel inputs
 
@@ -292,7 +301,7 @@ computation.
 | `ExplicitIndexTraversalOrdering` | `compute/algebra` | A lookup table in a `PackedCollection`; `-1` marks an absent element |
 | `IndexMaskTraversalOrdering` | `compute/algebra` | A mask of the logical indices that are present, searched for each lookup |
 | `SplitIndexTraversalOrdering` | `compute/algebra` | A lookup table split into high and low lanes, exact above 2^24 in FP32 |
-| `CompressedRowTraversalOrdering` | `compute/algebra` | A compressed-sparse-row matrix: each row's entries searched for each lookup, and enumerable by row through `segments(int)` |
+| `CompressedRowTraversalOrdering` | `compute/algebra` | A compressed-sparse-row matrix: each row's entries searched for each lookup, enumerable by row through `segments(int)`, and transposed structurally through `transpose(int, int)` |
 
 `IndexMaskTraversalOrdering`'s search has no closed form: it is a chain of comparisons against
 the mask entries, so each lookup costs one comparison per mask entry. It suits small masks,

@@ -16,7 +16,6 @@
 
 package io.flowtree.node;
 
-import io.flowtree.job.Job;
 import io.flowtree.jobs.CodingAgentJobOutput;
 import io.flowtree.jobs.CodingAgentJobWorker;
 import io.flowtree.jobs.ContainerWorkerResult;
@@ -25,16 +24,12 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -43,7 +38,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Consumer;
 
 /**
  * Exercises {@link DockerNode} with a stub {@link ContainerLauncher}, so the Node's
@@ -60,15 +54,15 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A configuration entry for a Docker Node carrying an image and resource limits. */
 	private static NodeConfig dockerConfig() {
 		return new NodeConfig(0, NodeKind.DOCKER, Map.of("platform", "linux"),
-				"flowtree/agent:test", "4", "4g");
+				"flowtree/agent:test", "4", "4g", null);
 	}
 
 	/** The job encoded for the launcher matches the dequeued job, exactly once. */
 	@Test(timeout = 10000)
 	public void encodesJobOnceIntoTheRequest() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
-		StubJob job = new StubJob("task-encode");
+		StubContainerJob job = new StubContainerJob("task-encode");
 
 		node.launch(job);
 
@@ -88,11 +82,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** Each job gets a distinct container name and a distinct writable transcript dir. */
 	@Test(timeout = 10000)
 	public void eachJobGetsAnIsolatedTranscriptDirectory() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		node.launch(new StubJob("task-a"));
-		node.launch(new StubJob("task-b"));
+		node.launch(new StubContainerJob("task-a"));
+		node.launch(new StubContainerJob("task-b"));
 
 		ContainerRequest a = launcher.requests.get(0);
 		ContainerRequest b = launcher.requests.get(1);
@@ -109,11 +103,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A non-zero container exit is thrown, so the worker loop records the job as failed. */
 	@Test(timeout = 10000)
 	public void nonZeroContainerExitFailsTheJob() {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(3, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(3, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
 		try {
-			node.launch(new StubJob("task-fail"));
+			node.launch(new StubContainerJob("task-fail"));
 			Assert.fail("a non-zero container exit must propagate as a failure");
 		} catch (Exception expected) {
 			Assert.assertTrue("the failure names the exit status",
@@ -125,10 +119,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void forwardsWorkerOutputToTheJobConsumer() throws Exception {
 		ContainerWorkerResult result = new ContainerWorkerResult(0, "session-1", "the agent output");
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, result.encodeLine()));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		StubJob job = new StubJob("task-ok");
+		StubContainerJob job = new StubContainerJob("task-ok");
 		AtomicReference<JobOutput> received = new AtomicReference<>();
 		job.setOutputConsumer(received::set);
 
@@ -144,10 +138,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** Cancelling a task kills the container that is still running it. */
 	@Test(timeout = 10000)
 	public void sendKillKillsTheRunningContainer() throws Exception {
-		StubSession session = StubSession.blockingExit(0, null);
-		StubLauncher launcher = new StubLauncher(session);
+		StubContainerSession session = StubContainerSession.blockingExit(0, null);
+		StubContainerLauncher launcher = new StubContainerLauncher(session);
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
-		StubJob job = new StubJob("task-cancel");
+		StubContainerJob job = new StubContainerJob("task-cancel");
 
 		Thread runner = new Thread(() -> {
 			try {
@@ -173,11 +167,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** Two concurrent jobs sharing one task id get distinct containers and transcripts. */
 	@Test(timeout = 10000)
 	public void jobsSharingATaskIdGetDistinctContainers() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		node.launch(new StubJob("task-shared"));
-		node.launch(new StubJob("task-shared"));
+		node.launch(new StubContainerJob("task-shared"));
+		node.launch(new StubContainerJob("task-shared"));
 
 		ContainerRequest first = launcher.requests.get(0);
 		ContainerRequest second = launcher.requests.get(1);
@@ -190,11 +184,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** Task ids that sanitize to the same text still get distinct containers. */
 	@Test(timeout = 10000)
 	public void sanitizationCollisionsGetDistinctContainers() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		node.launch(new StubJob("a/b"));
-		node.launch(new StubJob("a?b"));
+		node.launch(new StubContainerJob("a/b"));
+		node.launch(new StubContainerJob("a?b"));
 
 		ContainerRequest first = launcher.requests.get(0);
 		ContainerRequest second = launcher.requests.get(1);
@@ -210,11 +204,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void sendKillDuringStartupKillsTheContainer() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 		launcher.onLaunch = () -> node.sendKill("task-starting", 0);
 
-		StubJob job = new StubJob("task-starting");
+		StubContainerJob job = new StubContainerJob("task-starting");
 		node.launch(job);
 
 		Assert.assertTrue("a cancelled launch completes its future rather than hanging",
@@ -228,9 +222,9 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** The container runs the worker in place of the image entrypoint. */
 	@Test(timeout = 10000)
 	public void containerCommandReplacesTheImageEntrypoint() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
-		node.launch(new StubJob("task-entrypoint"));
+		node.launch(new StubContainerJob("task-entrypoint"));
 
 		List<String> run = new DockerCliContainerLauncher().runCommand(launcher.requests.get(0));
 		int entrypoint = run.indexOf("--entrypoint");
@@ -248,12 +242,12 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** The controller's address is forwarded from the host environment into the container. */
 	@Test(timeout = 10000)
 	public void forwardsTheControllerAddress() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		Map<String, String> environment = Map.of("FLOWTREE_ROOT_HOST", "controller.example",
 				"FLOWTREE_ROOT_PORT", "7766", "UNRELATED_SECRET", "do-not-forward");
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, environment);
 
-		node.launch(new StubJob("task-env"));
+		node.launch(new StubContainerJob("task-env"));
 
 		Map<String, String> env = launcher.requests.get(0).env();
 		Assert.assertEquals("controller.example", env.get("FLOWTREE_ROOT_HOST"));
@@ -267,10 +261,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	public void forwardedOutputKeepsCodingAgentMetadata() throws Exception {
 		ContainerWorkerResult result = new ContainerWorkerResult(2, "session-9",
 				"the prompt", "the agent output");
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, result.encodeLine()));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		StubJob job = new StubJob("task-meta");
+		StubContainerJob job = new StubContainerJob("task-meta");
 		AtomicReference<JobOutput> received = new AtomicReference<>();
 		job.setOutputConsumer(received::set);
 		node.launch(job);
@@ -288,10 +282,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A successful container run completes the host-side job's completion future. */
 	@Test(timeout = 10000)
 	public void completesTheJobFutureOnSuccess() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		StubJob job = new StubJob("task-future-ok");
+		StubContainerJob job = new StubContainerJob("task-future-ok");
 		node.launch(job);
 
 		Assert.assertTrue("the host-side job future is completed after a successful run",
@@ -303,10 +297,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A failed container run still completes the host-side job's completion future. */
 	@Test(timeout = 10000)
 	public void completesTheJobFutureOnFailure() {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(5, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(5, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		StubJob job = new StubJob("task-future-fail");
+		StubContainerJob job = new StubContainerJob("task-future-fail");
 		try {
 			node.launch(job);
 			Assert.fail("a non-zero container exit must propagate as a failure");
@@ -321,10 +315,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A job that cannot be encoded still completes its future and never reaches the launcher. */
 	@Test(timeout = 10000)
 	public void completesTheJobFutureWhenEncodingFails() {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		StubJob job = new StubJob("task-encode-fail")
+		StubContainerJob job = new StubContainerJob("task-encode-fail")
 				.failingToEncode(new IllegalStateException("cannot encode"));
 		try {
 			node.launch(job);
@@ -346,12 +340,12 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void aLaunchRegisteredAfterAKillIsCancelled() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
 		node.sendKill("task-late", 0);
 
-		StubJob job = new StubJob("task-late");
+		StubContainerJob job = new StubContainerJob("task-late");
 		node.launch(job);
 
 		Assert.assertTrue("the cancelled launch never starts a container",
@@ -365,11 +359,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** The container's output reader is closed once its output has been consumed. */
 	@Test(timeout = 10000)
 	public void closesTheContainerOutputReader() throws Exception {
-		StubSession session = StubSession.completing(0, null);
-		StubLauncher launcher = new StubLauncher(session);
+		StubContainerSession session = StubContainerSession.completing(0, null);
+		StubContainerLauncher launcher = new StubContainerLauncher(session);
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
-		node.launch(new StubJob("task-reader"));
+		node.launch(new StubContainerJob("task-reader"));
 
 		Assert.assertTrue("the container output reader is closed after it is consumed",
 				session.outputClosed.get());
@@ -378,11 +372,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** The host transcript root is read from the deployment's transcript variable. */
 	@Test(timeout = 10000)
 	public void resolvesTranscriptRootFromDeploymentVariable() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		Map<String, String> environment = Map.of("TRANSCRIPT_DIR_HOST", "/host/transcripts");
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, environment);
 
-		node.launch(new StubJob("task-transcript"));
+		node.launch(new StubContainerJob("task-transcript"));
 
 		Assert.assertTrue("the per-job transcript dir sits under the configured root",
 				launcher.requests.get(0).transcriptHostDir().startsWith("/host/transcripts/"));
@@ -416,11 +410,11 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void cancellationIsTerminalRatherThanAFailure() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(137, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(137, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 		launcher.onLaunch = () -> node.sendKill("task-terminal", 0);
 
-		StubJob job = new StubJob("task-terminal");
+		StubContainerJob job = new StubContainerJob("task-terminal");
 		node.launch(job);
 
 		Assert.assertTrue("a cancelled launch completes its future",
@@ -432,10 +426,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** With no transcript variable set, the per-job dir sits under a user-writable root. */
 	@Test(timeout = 10000)
 	public void defaultsToAUserWritableTranscriptRoot() throws Exception {
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, null));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, Map.of());
 
-		node.launch(new StubJob("task-default-root"));
+		node.launch(new StubContainerJob("task-default-root"));
 
 		String transcriptDir = launcher.requests.get(0).transcriptHostDir();
 		Assert.assertTrue("the default transcript root is under the user's home",
@@ -447,9 +441,9 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A missing image is reported at construction rather than failing opaquely later. */
 	@Test(timeout = 10000)
 	public void requiresAnImage() {
-		NodeConfig noImage = new NodeConfig(0, NodeKind.DOCKER, Map.of(), null, null, null);
+		NodeConfig noImage = new NodeConfig(0, NodeKind.DOCKER, Map.of(), null, null, null, null);
 		try {
-			new DockerNode(null, 4, 4, noImage, new StubLauncher(StubSession.completing(0, null)));
+			new DockerNode(null, 4, 4, noImage, new StubContainerLauncher(StubContainerSession.completing(0, null)));
 			Assert.fail("a docker node without an image must be rejected");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue("the message names the missing image key",
@@ -463,10 +457,10 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void undeliveredJobFailsTheLaunchEvenOnAZeroExit() {
-		StubSession session = StubSession.completing(0, null)
+		StubContainerSession session = StubContainerSession.completing(0, null)
 				.failingDelivery(new IOException("Broken pipe"));
-		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), new StubLauncher(session));
-		StubJob job = new StubJob("task-undelivered");
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), new StubContainerLauncher(session));
+		StubContainerJob job = new StubContainerJob("task-undelivered");
 
 		try {
 			node.launch(job);
@@ -484,12 +478,12 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void undeliveredJobUnderCancellationIsTerminal() throws Exception {
-		StubSession session = StubSession.completing(0, null)
+		StubContainerSession session = StubContainerSession.completing(0, null)
 				.failingDelivery(new IOException("Broken pipe"));
-		StubLauncher launcher = new StubLauncher(session);
+		StubContainerLauncher launcher = new StubContainerLauncher(session);
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 		launcher.onLaunch = () -> node.sendKill("task-undelivered-cancel", 0);
-		StubJob job = new StubJob("task-undelivered-cancel");
+		StubContainerJob job = new StubContainerJob("task-undelivered-cancel");
 
 		node.launch(job);
 
@@ -506,9 +500,9 @@ public class DockerNodeTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void outputConsumerFailureDoesNotFailTheLaunch() throws Exception {
 		ContainerWorkerResult result = new ContainerWorkerResult(0, "session-2", "done");
-		StubLauncher launcher = new StubLauncher(StubSession.completing(0, result.encodeLine()));
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
-		StubJob job = new StubJob("task-sink");
+		StubContainerJob job = new StubContainerJob("task-sink");
 		AtomicReference<JobOutput> received = new AtomicReference<>();
 		job.setOutputConsumer(output -> {
 			received.set(output);
@@ -570,6 +564,50 @@ public class DockerNodeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The public {@link DockerNode#DockerNode(io.flowtree.node.NodeGroup, int, int, NodeConfig)}
+	 * constructor — the path {@link NodeKind#DOCKER} takes — forwards the configured
+	 * {@code nodes.<i>.context} into the launcher it builds, so an ordinary Docker Node on a
+	 * host with more than one daemon still targets the daemon the configuration names. The
+	 * stub-launcher behaviour tests inject their own launcher and the command tests build the
+	 * launcher directly, so without this the production constructor could drop the context to
+	 * {@code null} and route containers to the ambient daemon while the whole suite stayed green.
+	 */
+	@Test(timeout = 10000)
+	public void productionConstructorForwardsTheConfiguredContextToTheLauncher() {
+		NodeConfig config = new NodeConfig(0, NodeKind.DOCKER, Map.of("platform", "linux"),
+				"flowtree/agent:test", "4", "4g", "remote-daemon");
+		DockerNode node = new DockerNode(null, 4, 4, config);
+
+		Assert.assertTrue("the production constructor builds a docker CLI launcher",
+				node.launcher() instanceof DockerCliContainerLauncher);
+
+		List<String> run = ((DockerCliContainerLauncher) node.launcher())
+				.runCommand(feedRequest("payload"));
+		Assert.assertEquals("the context flag precedes the subcommand", "--context", run.get(1));
+		Assert.assertEquals("the configured context reaches the launcher", "remote-daemon",
+				run.get(2));
+	}
+
+	/**
+	 * With no configured context the public constructor leaves the launcher on the ambient
+	 * context, so an ordinary Docker Node behaves exactly as it did before contexts were
+	 * configurable.
+	 */
+	@Test(timeout = 10000)
+	public void productionConstructorLeavesTheLauncherAmbientWhenNoContextIsConfigured() {
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig());
+
+		Assert.assertTrue("the production constructor builds a docker CLI launcher",
+				node.launcher() instanceof DockerCliContainerLauncher);
+
+		List<String> run = ((DockerCliContainerLauncher) node.launcher())
+				.runCommand(feedRequest("payload"));
+		Assert.assertEquals("no context flag is emitted for the ambient context", "run",
+				run.get(1));
+		Assert.assertFalse("the ambient invocation names no context", run.contains("--context"));
+	}
+
+	/**
 	 * @param encodedJob  the payload to feed.
 	 * @return  a request carrying the payload, for exercising the launcher's input feed.
 	 */
@@ -578,231 +616,5 @@ public class DockerNodeTest extends TestSuiteBase {
 				.command(List.of("java", CodingAgentJobWorker.class.getName()))
 				.encodedJob(encodedJob)
 				.build();
-	}
-
-	// ── Stubs ────────────────────────────────────────────────────────────────
-
-	/**
-	 * A {@link ContainerLauncher} that records each request and kill, and returns a
-	 * configured {@link StubSession} without touching any real runtime.
-	 */
-	private static final class StubLauncher implements ContainerLauncher {
-
-		/** The requests passed to {@link #launch(ContainerRequest)}, in order. */
-		private final List<ContainerRequest> requests = new ArrayList<>();
-
-		/** The container names passed to {@link #kill(String)}. */
-		private final List<String> killed = Collections.synchronizedList(new ArrayList<>());
-
-		/** The session returned for every launch. */
-		private final StubSession session;
-
-		/** Run inside {@link #launch(ContainerRequest)}, or {@code null} for nothing. */
-		private Runnable onLaunch;
-
-		/**
-		 * @param session  the session every launch returns.
-		 */
-		private StubLauncher(StubSession session) {
-			this.session = session;
-		}
-
-		@Override
-		public ContainerSession launch(ContainerRequest request) {
-			requests.add(request);
-			if (onLaunch != null) onLaunch.run();
-			return session.named(request.name());
-		}
-
-		@Override
-		public void kill(String containerName) {
-			killed.add(containerName);
-		}
-	}
-
-	/**
-	 * A {@link ContainerSession} over a canned output string and a configured exit code,
-	 * optionally blocking the exit so a cancellation can reach it mid-run.
-	 */
-	private static final class StubSession implements ContainerSession {
-
-		/** The canned combined output the container "emitted". */
-		private final String output;
-
-		/** The exit status returned by {@link #awaitExit()}. */
-		private final int exitCode;
-
-		/** Released to let {@link #awaitExit()} return; pre-released unless blocking. */
-		private final CountDownLatch exitGate;
-
-		/** Counted down when {@link #awaitExit()} is entered, so a test can synchronize. */
-		private final CountDownLatch reachedExit = new CountDownLatch(1);
-
-		/** The container name, assigned when the launcher starts this session. */
-		private String name = "unnamed";
-
-		/** Set once the reader {@link #output()} handed out has been closed. */
-		private final AtomicBoolean outputClosed = new AtomicBoolean(false);
-
-		/** Thrown from {@link #awaitExit()} when set, as an undelivered encoded job. */
-		private IOException deliveryFailure;
-
-		/**
-		 * @param output    the canned output, or {@code null} for none.
-		 * @param exitCode  the exit status to report.
-		 * @param exitGate  the gate controlling when {@link #awaitExit()} returns.
-		 */
-		private StubSession(String output, int exitCode, CountDownLatch exitGate) {
-			this.output = output == null ? "" : output;
-			this.exitCode = exitCode;
-			this.exitGate = exitGate;
-		}
-
-		/**
-		 * @param exitCode  the exit status to report.
-		 * @param output    the canned output line, or {@code null} for none.
-		 * @return  a session whose exit returns immediately.
-		 */
-		private static StubSession completing(int exitCode, String output) {
-			CountDownLatch open = new CountDownLatch(0);
-			return new StubSession(output, exitCode, open);
-		}
-
-		/**
-		 * @param exitCode  the exit status to report once released.
-		 * @param output    the canned output line, or {@code null} for none.
-		 * @return  a session whose exit blocks until its gate is counted down.
-		 */
-		private static StubSession blockingExit(int exitCode, String output) {
-			return new StubSession(output, exitCode, new CountDownLatch(1));
-		}
-
-		/**
-		 * @param name  the container name assigned by the launcher.
-		 * @return  this session.
-		 */
-		private StubSession named(String name) {
-			this.name = name;
-			return this;
-		}
-
-		@Override
-		public BufferedReader output() {
-			return new BufferedReader(new StringReader(output)) {
-				@Override
-				public void close() throws IOException {
-					outputClosed.set(true);
-					super.close();
-				}
-			};
-		}
-
-		/**
-		 * Makes {@link #awaitExit()} report that the encoded job never reached the
-		 * container, as the real launcher does when its input write fails.
-		 *
-		 * @param failure  the delivery failure to throw.
-		 * @return  this session.
-		 */
-		private StubSession failingDelivery(IOException failure) {
-			this.deliveryFailure = failure;
-			return this;
-		}
-
-		@Override
-		public int awaitExit() throws InterruptedException, IOException {
-			reachedExit.countDown();
-			exitGate.await();
-			if (deliveryFailure != null) throw deliveryFailure;
-			return exitCode;
-		}
-
-		@Override
-		public String name() {
-			return name;
-		}
-	}
-
-	/**
-	 * A minimal {@link Job} that records an output consumer, so the Node's forwarding of
-	 * container output can be observed.
-	 */
-	private static final class StubJob implements Job {
-
-		/** The task identifier. */
-		private final String taskId;
-
-		/** Completed by {@link #run()}. */
-		private final CompletableFuture<Void> future = new CompletableFuture<>();
-
-		/** The registered output consumer, or {@code null}. */
-		private Consumer<JobOutput> outputConsumer;
-
-		/** Thrown from {@link #encode()} when set, to simulate an encoding failure. */
-		private RuntimeException encodeFailure;
-
-		/**
-		 * @param taskId  the task identifier.
-		 */
-		private StubJob(String taskId) {
-			this.taskId = taskId;
-		}
-
-		/**
-		 * Makes this job's wire encoding fail, so a launch can be exercised against a job
-		 * that cannot be serialized.
-		 *
-		 * @param failure  the exception {@link #encode()} should throw.
-		 * @return  this job.
-		 */
-		private StubJob failingToEncode(RuntimeException failure) {
-			this.encodeFailure = failure;
-			return this;
-		}
-
-		@Override
-		public void run() {
-			future.complete(null);
-		}
-
-		@Override
-		public void set(String key, String value) {
-		}
-
-		@Override
-		public String encode() {
-			if (encodeFailure != null) throw encodeFailure;
-			return StubJob.class.getName() + "::id:=" + taskId;
-		}
-
-		@Override
-		public String getTaskId() {
-			return taskId;
-		}
-
-		@Override
-		public String getTaskString() {
-			return "StubJob[" + taskId + "]";
-		}
-
-		@Override
-		public Map<String, String> getRequiredLabels() {
-			return Collections.emptyMap();
-		}
-
-		@Override
-		public void setOutputConsumer(Consumer<JobOutput> outputConsumer) {
-			this.outputConsumer = outputConsumer;
-		}
-
-		@Override
-		public Consumer<JobOutput> getOutputConsumer() {
-			return outputConsumer;
-		}
-
-		@Override
-		public CompletableFuture<Void> getCompletableFuture() {
-			return future;
-		}
 	}
 }

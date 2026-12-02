@@ -532,7 +532,10 @@ one-to-one onto these five stages.
   such entries is pure Stage 1. Reverting disables the kind; native Nodes and the
   old compose layout are untouched.
 
-### Stage 3 — Linux host install path (modelled on macOS)
+### Stage 3 — Linux host install path (modelled on macOS) — **IMPLEMENTED**
+
+Landed as `flowtree/runtime/agent/linux/` (`install.sh`, `register-unit.sh`, `run.sh`,
+`smoke.sh`, `flowtree-agent.service`, `agent.env.example`, `nodes.properties.example`).
 
 **Changes**
 - A `flowtree/runtime/agent/linux/` install path mirroring `macos/`: build/stage/
@@ -552,21 +555,51 @@ one-to-one onto these five stages.
 - Additive; the macOS and container deployments are unaffected. A Linux host can run
   the old compose until its host Server is installed and drained onto.
 
-### Stage 4 — Colima (and further runtimes) as Node kinds
+### Stage 4 — Colima (and further runtimes) as Node kinds — **IMPLEMENTED (stub-launcher verified)**
 
-**Changes**
-- `ColimaNode` — a `DockerNode` specialization selecting Colima's `docker` context
-  (or a thin subtype if the CLI differs). This is where **task 609f5405 (the Colima
-  migration) plugs in**: Colima is not a parallel migration but *one more Node kind*.
-  A machine using Colima configures `nodes.<i>.kind=colima`; the launch seam and the
-  worker are shared with the Docker Node, so Colima inherits streaming, cancellation,
-  limits and isolation for free.
-- Any other runtime (e.g. a remote builder) is a further `Node` subtype behind the
-  same seam.
+**Changes (as landed)**
+- `ColimaNode extends DockerNode` — a thin specialization whose only difference from a
+  Docker Node is *which daemon* the `docker` CLI talks to. It overrides nothing: the
+  launch seam, the `CodingAgentJobWorker`, output streaming, the outer silence guard,
+  cancellation (`sendKill`), resource limits and per-job transcript isolation are all
+  inherited from `DockerNode` unchanged, so Colima is one more Node kind behind the
+  Stage 2 seam rather than a parallel implementation. This is where **the Colima migration
+  plugs in**: a machine using Colima configures `nodes.<i>.kind=colima`.
+- `NodeKind.COLIMA` (`describesHost()=false`, like `DOCKER`) builds a `ColimaNode`, so
+  the kind→Node factory wires the new kind with no type switch in `NodeGroup`.
+- Context selection is explicit and deterministic (Decision 5's open question). A new
+  `nodes.<i>.context` field on `NodeConfig` (`context()`) names the `docker` context a
+  container Node drives. `DockerCliContainerLauncher` gained a `context` constructor
+  argument and passes it as a `docker --context <name>` **global flag** (before the
+  subcommand) on every `run` and `rm`; a `null`/empty context leaves the flag off, so an
+  unconfigured Docker Node behaves exactly as before. A `ColimaNode` resolves its context
+  to the configured one or, when none is set, Colima's own default context `colima`
+  (`ColimaNode.DEFAULT_CONTEXT`), and always names it — never relying on the ambient
+  `DOCKER_CONTEXT` or the current-context setting. So a host running Docker Desktop
+  alongside Colima never sends a Colima Node's container to the wrong daemon.
+- Additive: `DockerNode`'s public constructor now builds its launcher from
+  `config.context()` (null for today's configs → no flag). Native and Docker Nodes, the
+  compose deployment and the container deployment are unchanged. Any further runtime
+  (e.g. a remote builder) is a further `Node` subtype behind the same seam.
 
-**Tests that prove it**
-- The `DockerNode` stub-launcher tests parameterized over the Colima context.
-- An ops-gated smoke on a Colima host.
+**Tests that prove it (landed)**
+- `ColimaNodeTest` — the stub-launcher tests parameterized over the Colima context: the
+  Colima kind builds a `ColimaNode` that is a `DockerNode`; the job is encoded once into
+  the request; a mismatched-label job is refused by `satisfies` (so the worker relays it
+  rather than running it); a non-zero container exit is thrown onto the failure path;
+  `sendKill` kills the running container; the context defaults to `colima` and a configured
+  context overrides it; and the launcher's `docker` invocation names the context as a
+  global flag before the subcommand (and omits it entirely for the ambient context).
+- `NodeConfigTest` — the Colima `nodes.<i>.context` parse: the context is read alongside
+  the image, is `null` when unset, is rejected when it has no matching `kind`, and a
+  per-node label named `context` is stored as a label rather than misread as the selector.
+- The Stage 2 stub infrastructure (`StubContainerLauncher`, `StubContainerSession`,
+  `StubContainerJob`) was extracted from `DockerNodeTest` into shared package-private test
+  classes so both `DockerNodeTest` and `ColimaNodeTest` drive the same seam without
+  duplication.
+- The ops-gated Colima-host smoke is **not** in the unit suite (it needs a real Colima
+  host); it is deferred to the ops environment per Stage 5 rather than gated on a property
+  here.
 
 **Rollback / migration**
 - A new kind behind config; reverting removes the kind. Colima and Docker hosts

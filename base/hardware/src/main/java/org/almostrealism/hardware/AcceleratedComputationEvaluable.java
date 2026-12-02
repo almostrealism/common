@@ -363,6 +363,17 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	}
 
 	/**
+	 * Returns the offset of this evaluable's result within its output argument, as recorded on
+	 * the instruction set manager by {@link #postCompile()}.
+	 *
+	 * @return The output offset
+	 */
+	@Override
+	protected int getOutputOffset() {
+		return getInstructionSetManager().getOutputOffset(getExecutionKey());
+	}
+
+	/**
 	 * Ensures the kernel is compiled and ready for execution.
 	 *
 	 * <p>Checks whether the evaluable has been compiled by verifying that argument
@@ -425,14 +436,11 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	public T evaluate(Object... args) {
 		confirmLoad();
 
-		int outputArgIndex = getInstructionSetManager().getOutputArgumentIndex(getExecutionKey());
-		int offset = getInstructionSetManager().getOutputOffset(getExecutionKey());
-
 		try {
 			AcceleratedProcessDetails process = apply(null, args);
 			awaitCompletion(process);
 
-			T result = postProcessOutput((MemoryData) process.getOriginalArguments()[outputArgIndex], offset);
+			T result = postProcessOutput(process.getOutputArgument(), process.getOutputOffset());
 			return validate(result);
 		} catch (HardwareException e) {
 			throw new HardwareException("Failed to evaluate " + getName(), e);
@@ -506,18 +514,15 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	public void request(Object[] args, Semaphore dependsOn, Consumer<T> downstream) {
 		confirmLoad();
 
-		int outputArgIndex = getInstructionSetManager().getOutputArgumentIndex(getExecutionKey());
-		int offset = getInstructionSetManager().getOutputOffset(getExecutionKey());
-
 		AcceleratedProcessDetails process = apply(null, args, dependsOn);
 		process.awaitReady();
 
 		if (downstream instanceof CompletionConsumer && !outputMonitoring) {
-			T result = postProcessOutput((MemoryData) process.getOriginalArguments()[outputArgIndex], offset);
+			T result = postProcessOutput(process.getOutputArgument(), process.getOutputOffset());
 			((CompletionConsumer<T>) downstream).accept(result, process.getSemaphore());
 		} else {
 			process.getSemaphore().onComplete(() -> {
-				T result = postProcessOutput((MemoryData) process.getOriginalArguments()[outputArgIndex], offset);
+				T result = postProcessOutput(process.getOutputArgument(), process.getOutputOffset());
 				downstream.accept(validate(result));
 			});
 		}
