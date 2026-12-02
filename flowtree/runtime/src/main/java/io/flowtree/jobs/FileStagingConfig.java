@@ -16,9 +16,11 @@
 
 package io.flowtree.jobs;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -82,6 +84,13 @@ public final class FileStagingConfig {
     private final Map<String, String> newTypeRefusals;
 
     /**
+     * Repository roots, other than the working directory being staged, that
+     * may supply the framework's agent-protection tooling; see
+     * {@link #getProtectionTooling()}.
+     */
+    private final List<String> toolingRepositories;
+
+    /**
      * Private constructor — use {@link #builder()} to create instances.
      *
      * @param builder the populated builder
@@ -95,6 +104,7 @@ public final class FileStagingConfig {
         this.baseBranch = builder.baseBranch;
         this.mergeParent = builder.mergeParent;
         this.newTypeRefusals = Collections.unmodifiableMap(new LinkedHashMap<>(builder.newTypeRefusals));
+        this.toolingRepositories = List.copyOf(builder.toolingRepositories);
     }
 
     /**
@@ -122,6 +132,10 @@ public final class FileStagingConfig {
      * {@code ci/...} branch, matching the exemptions
      * {@code check-ci-file-lock.sh} applies in CI.</p>
      *
+     * <p>The job's dependent checkouts are the repositories the test lock may
+     * take the framework's agent-protection tooling from when the job's own
+     * repository does not carry it (see {@link #getProtectionTooling()}).</p>
+     *
      * @param job the job whose staging configuration is being built
      * @return the immutable staging configuration for the job
      */
@@ -137,6 +151,7 @@ public final class FileStagingConfig {
                 .maxFileSizeBytes(job.getMaxFileSizeBytes())
                 .mergeParent(job.getHarnessMergeParent())
                 .newTypeRefusals(job.getNewTypeRefusals())
+                .toolingRepositories(job.getDependentRepoPaths())
                 .build();
     }
 
@@ -303,6 +318,25 @@ public final class FileStagingConfig {
     }
 
     /**
+     * Returns the framework's agent-protection tooling as the test lock reaches
+     * it outside the working directory being staged: the configured tooling
+     * repositories, each read at its merge-base with
+     * {@code origin/<baseBranch>}.
+     *
+     * <p>The method-level test lock reads its extractor from the staged
+     * repository's own merge-base; it consults this tooling only when that
+     * merge-base does not carry the extractor, as in a consumer repository
+     * whose job has the framework checked out beside it. With no tooling
+     * repositories configured it supplies nothing, and the lock behaves
+     * exactly as it did before the fallback existed.</p>
+     *
+     * @return the tooling found in this configuration's tooling repositories
+     */
+    public AgentProtectionTooling getProtectionTooling() {
+        return new AgentProtectionTooling(toolingRepositories, baseBranch);
+    }
+
+    /**
      * Returns a concise string representation of this configuration showing
      * pattern counts rather than the full pattern sets.
      *
@@ -318,6 +352,7 @@ public final class FileStagingConfig {
             ", protectCiFiles=" + protectCiFiles +
             ", baseBranch='" + baseBranch + '\'' +
             ", mergeParent=" + mergeParent +
+            ", toolingRepositories=" + toolingRepositories.size() +
             '}';
     }
 
@@ -352,6 +387,9 @@ public final class FileStagingConfig {
 
         /** @see FileStagingConfig#newTypeRefusals */
         private Map<String, String> newTypeRefusals = new LinkedHashMap<>();
+
+        /** @see FileStagingConfig#toolingRepositories */
+        private List<String> toolingRepositories = new ArrayList<>();
 
         /**
          * Private constructor — use {@link FileStagingConfig#builder()} to obtain instances.
@@ -447,6 +485,20 @@ public final class FileStagingConfig {
          */
         public Builder newTypeRefusals(Map<String, String> newTypeRefusals) {
             this.newTypeRefusals = new LinkedHashMap<>(newTypeRefusals);
+            return this;
+        }
+
+        /**
+         * Sets the repository roots, other than the working directory being
+         * staged, that may supply the framework's agent-protection tooling;
+         * see {@link FileStagingConfig#getProtectionTooling()}.
+         *
+         * @param toolingRepositories the repository roots, in the order they
+         *                            are consulted (default: none)
+         * @return this builder
+         */
+        public Builder toolingRepositories(List<String> toolingRepositories) {
+            this.toolingRepositories = new ArrayList<>(toolingRepositories);
             return this;
         }
 

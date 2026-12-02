@@ -29,9 +29,9 @@ is required (see [§6](#6-no-new-maven-module)).
 
 ## 1. Decisions
 
-The task lists nine decisions. Decisions 1–4 are settled concretely below;
-5–9 give a recommendation and the open questions that remain for the stage that
-implements them.
+The task lists nine decisions. Decisions 1–4 and 7 are settled concretely below;
+5, 6, 8 and 9 give a recommendation and the open questions that remain for the stage
+that implements them.
 
 ### Decision 1 — What crosses the container boundary — **the serialized job**
 
@@ -272,48 +272,53 @@ cancellation becomes a container kill.
 window; whether a failed container start requeues to a peer or fails fast; how
 mid-stream kill interacts with the in-container `RestartGovernor` relaunch loop.
 
-### Decision 7 — Secrets and credentials — recommend per-Node injection at launch
+### Decision 7 — Secrets and credentials — **unchanged (owner decision, 2026-11-29)**
 
-**Recommendation:** the host Server holds the credential superset; each container
-Node is injected only the credentials its job needs, at launch, via the container's
-environment and read-only mounts — never a shared writable mount.
+**Owner decision (2026-11-29) — settled.** Credentials are unchanged: they keep
+travelling as they do today, serialized with the job (`arManagerToken`, `agentEnv`),
+and the containerized worker decodes and uses them directly, exactly as a peer Server
+does on the wire now. In the narrow cases where a value is not serialized with the job,
+it is supplied to the container as an environment variable or a read-only mounted file —
+never a shared writable mount. The credential-reference / redaction design is **not**
+wanted and is not to be built; the in-transit exposure that today's wire already carries
+is retained deliberately.
 
 Today each container gets tokens/keys from compose env and `:ro` binds
-(`docker-compose.yml`, `*vol-ssh`). In the new model the Server owns those
-values and passes per-container `-e`/`--mount ...:ro` flags when it `docker run`s a
-job, so a job in one container cannot read another's: distinct env, distinct
-`/agent-transcripts` subdir, no shared writable volume (the `entrypoint.sh` guard
-and `validate_agent_volume_isolation.py` continue to hold for the launched
-containers).
+(`docker-compose.yml`, `*vol-ssh`). In the new model the credentials a job carries
+ride the serialized job payload instead (see below), so the Server does **not** own a
+credential superset that it stamps onto each container. The per-container `-e`/`--mount
+...:ro` flags survive only for the narrow values that are *not* serialized with the job,
+plus the per-job transcript directory; a job in one container still cannot read
+another's: distinct env, distinct `/agent-transcripts` subdir, no shared writable volume
+(the `entrypoint.sh` guard and `validate_agent_volume_isolation.py` continue to hold for
+the launched containers).
 
 **Already-serialized credentials.** This per-Node injection bounds *cross-container*
 exposure (one container cannot read another's env or transcript), but it does not by
 itself make the job wire payload secret-free: `CodingAgentJobCodec` already serializes
 `arManagerToken` and `agentEnv`, and `Node.toWire()` forwards that payload through
 peers, so a relaying Node and the worker that decodes the job already receive those
-secrets before any launch-time `-e`/`:ro` injection. Decide in Stage 2/3 whether that
-in-transit exposure is intentionally retained (the wire is already trusted today) or
-whether a credential-reference / redaction design replaces the inlined secrets with a
-handle the worker resolves locally; the per-Node injection boundary is necessary but
-not, on its own, sufficient.
+secrets before any launch-time `-e`/`:ro` injection. That in-transit exposure is
+intentionally retained — the wire is already trusted today — and per the owner decision
+above no credential-reference / redaction design replaces the inlined secrets; the
+per-Node injection boundary bounds cross-container exposure but is not, on its own, a
+secret-free wire, and by this decision it is not meant to be.
 
-**Stage 2 decision (conservative).** Stage 2 retains today's in-transit exposure: the
-job's credentials (`arManagerToken`, `agentEnv`) continue to travel inside the encoded
-job payload, exactly as they do on the wire between Servers now, and the containerized
-worker decodes and uses them directly. The `DockerNode` therefore injects no separate
-credential env of its own — the only writable, per-job surface it adds is a distinct
-transcript directory, so cross-container isolation holds — and no new secret crosses a
-boundary that today's wire does not already cross. The alternative, a
-credential-reference / redaction design that replaces the inlined secrets with a handle
-the worker resolves locally, is **the open owner question carried out of Stage 2**: it
-changes the wire contract and the controller's credential store, so it needs an owner
-decision before it is built, and it is deferred rather than guessed at here.
-
-**Open questions:** whether to adopt the credential-reference / redaction design above;
-where the Server reads the credential superset from (an operator env file like
-`macos/agent.env`, or the `ar-secrets` path); whether per-workstream env
-(`CodingAgentJob` per-workstream env vars, `CodingAgentJob.java`) is injected by the
-Server or remains inside the job record.
+**Stage 2 behaviour (this is the settled model).** The job's credentials
+(`arManagerToken`, `agentEnv`) continue to travel inside the encoded job payload, exactly
+as they do on the wire between Servers now, and the containerized worker decodes and uses
+them directly. For a credential that already rides the payload, the `DockerNode` makes no
+second copy — it does not re-inject `arManagerToken`/`agentEnv` through a separate `-e`,
+so the only writable, per-job surface it adds is a distinct transcript directory, and
+cross-container isolation holds — and no new secret crosses a boundary that today's wire
+does not already cross. This matches the owner decision above: the credential-reference /
+redaction design that would replace the inlined secrets with a handle the worker resolves
+locally is not wanted, so this is the final behaviour, not an interim step. The one
+launch-time injection that remains is the fallback for values *not* carried in the job
+payload: such a value is supplied to the worker container as an environment variable or a
+read-only mounted file. That fallback is the complement of "no second copy", not a
+contradiction of it — the `DockerNode` injects a credential exactly when the payload does
+not already carry it, and never duplicates one that it does.
 
 ### Decision 8 — Resource limits — recommend runtime-enforced per-Node limits
 
@@ -471,13 +476,22 @@ one-to-one onto these five stages.
 4. *Streaming/heartbeat* — the worker emits a periodic heartbeat line; the `DockerNode`
    outer guard resets on any container output and only kills a container wedged below the
    inner `AgentInactivityMonitor` window.
-5. *Credential exposure* — conservative option taken; see Decision 7 (secrets ride the job
-   payload as today; credential-reference/redaction is the deferred owner question).
-6. *Platform-label enforcement* — the submission-time defaulting that closes the empty-
-   requirements gap belongs on `CodingAgentJobFactory`/the submission tooling (both at the
-   file-length cap and outside this stage's scope); it is **not** implemented here and
-   remains the risk-table item. Until it lands, mixed-kind routing is safe only for jobs
-   that already carry the right required labels — which the controller stamps today.
+5. *Credential exposure* — secrets ride the job payload as today; see Decision 7 (the
+   credential-reference / redaction design is not wanted — settled owner decision,
+   2026-11-29 — and any value not carried in the payload is supplied as an environment
+   variable or a mounted file).
+6. *Platform labels — no default (owner decision, 2026-11-29)* — there is no
+   submission-time platform defaulting and no mandatory platform label. Every Node is
+   *capable* of running any job type (coding-agent jobs certainly); no Node kind is
+   restricted to a job type by default. Routing still respects a job's required labels:
+   a Node runs a job only when its own labels `satisfy` the job's requirements, and a job
+   with **no** required labels matches every non-relay Node and goes wherever routing
+   sends it — which may be an unpredictable environment, accepted peer-to-peer behaviour.
+   No Server-level default, no `CodingAgentJobFactory`/controller
+   stamping of a platform requirement, and no required platform label at submission is
+   added. A job that must run on a particular platform carries that required label itself
+   (as the controller already stamps where a job needs it), and the existing per-Node
+   `satisfies` machinery honours it.
 7. *sendKill* — `DockerNode.sendKill` kills the running task's container via the launcher.
 
 - Not changed here (Stage 5): the agent image's `entrypoint.sh`/`Dockerfile`/compose. That
@@ -495,9 +509,11 @@ one-to-one onto these five stages.
   `0.0.0.0` workstream/tool URLs (the address must be reachable from inside the
   container); and the result frame carries the full `CodingAgentJobOutput` (prompt,
   session id, exit code), which the `DockerNode` reconstructs.
-- Still open for the owner (Decision 7): no agent credential (`CLAUDE_CODE_OAUTH_TOKEN`,
-  `ANTHROPIC_API_KEY`) or git identity is injected into the worker container by this
-  stage; only what already rides the job payload reaches it.
+- Settled by the owner (Decision 7, 2026-11-29): credentials ride the job payload as
+  today. Where an agent credential (`CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`) or git
+  identity is not carried in the payload, it is supplied to the worker container as an
+  environment variable or a mounted file; no credential-reference / redaction design is
+  introduced.
 
 **Tests that prove it**
 - Round-trip: `GitManagedJobSerializationTest.roundTripFactory` already proves a
@@ -516,7 +532,10 @@ one-to-one onto these five stages.
   such entries is pure Stage 1. Reverting disables the kind; native Nodes and the
   old compose layout are untouched.
 
-### Stage 3 — Linux host install path (modelled on macOS)
+### Stage 3 — Linux host install path (modelled on macOS) — **IMPLEMENTED**
+
+Landed as `flowtree/runtime/agent/linux/` (`install.sh`, `register-unit.sh`, `run.sh`,
+`smoke.sh`, `flowtree-agent.service`, `agent.env.example`, `nodes.properties.example`).
 
 **Changes**
 - A `flowtree/runtime/agent/linux/` install path mirroring `macos/`: build/stage/
@@ -536,21 +555,51 @@ one-to-one onto these five stages.
 - Additive; the macOS and container deployments are unaffected. A Linux host can run
   the old compose until its host Server is installed and drained onto.
 
-### Stage 4 — Colima (and further runtimes) as Node kinds
+### Stage 4 — Colima (and further runtimes) as Node kinds — **IMPLEMENTED (stub-launcher verified)**
 
-**Changes**
-- `ColimaNode` — a `DockerNode` specialization selecting Colima's `docker` context
-  (or a thin subtype if the CLI differs). This is where **task 609f5405 (the Colima
-  migration) plugs in**: Colima is not a parallel migration but *one more Node kind*.
-  A machine using Colima configures `nodes.<i>.kind=colima`; the launch seam and the
-  worker are shared with the Docker Node, so Colima inherits streaming, cancellation,
-  limits and isolation for free.
-- Any other runtime (e.g. a remote builder) is a further `Node` subtype behind the
-  same seam.
+**Changes (as landed)**
+- `ColimaNode extends DockerNode` — a thin specialization whose only difference from a
+  Docker Node is *which daemon* the `docker` CLI talks to. It overrides nothing: the
+  launch seam, the `CodingAgentJobWorker`, output streaming, the outer silence guard,
+  cancellation (`sendKill`), resource limits and per-job transcript isolation are all
+  inherited from `DockerNode` unchanged, so Colima is one more Node kind behind the
+  Stage 2 seam rather than a parallel implementation. This is where **the Colima migration
+  plugs in**: a machine using Colima configures `nodes.<i>.kind=colima`.
+- `NodeKind.COLIMA` (`describesHost()=false`, like `DOCKER`) builds a `ColimaNode`, so
+  the kind→Node factory wires the new kind with no type switch in `NodeGroup`.
+- Context selection is explicit and deterministic (Decision 5's open question). A new
+  `nodes.<i>.context` field on `NodeConfig` (`context()`) names the `docker` context a
+  container Node drives. `DockerCliContainerLauncher` gained a `context` constructor
+  argument and passes it as a `docker --context <name>` **global flag** (before the
+  subcommand) on every `run` and `rm`; a `null`/empty context leaves the flag off, so an
+  unconfigured Docker Node behaves exactly as before. A `ColimaNode` resolves its context
+  to the configured one or, when none is set, Colima's own default context `colima`
+  (`ColimaNode.DEFAULT_CONTEXT`), and always names it — never relying on the ambient
+  `DOCKER_CONTEXT` or the current-context setting. So a host running Docker Desktop
+  alongside Colima never sends a Colima Node's container to the wrong daemon.
+- Additive: `DockerNode`'s public constructor now builds its launcher from
+  `config.context()` (null for today's configs → no flag). Native and Docker Nodes, the
+  compose deployment and the container deployment are unchanged. Any further runtime
+  (e.g. a remote builder) is a further `Node` subtype behind the same seam.
 
-**Tests that prove it**
-- The `DockerNode` stub-launcher tests parameterized over the Colima context.
-- An ops-gated smoke on a Colima host.
+**Tests that prove it (landed)**
+- `ColimaNodeTest` — the stub-launcher tests parameterized over the Colima context: the
+  Colima kind builds a `ColimaNode` that is a `DockerNode`; the job is encoded once into
+  the request; a mismatched-label job is refused by `satisfies` (so the worker relays it
+  rather than running it); a non-zero container exit is thrown onto the failure path;
+  `sendKill` kills the running container; the context defaults to `colima` and a configured
+  context overrides it; and the launcher's `docker` invocation names the context as a
+  global flag before the subcommand (and omits it entirely for the ambient context).
+- `NodeConfigTest` — the Colima `nodes.<i>.context` parse: the context is read alongside
+  the image, is `null` when unset, is rejected when it has no matching `kind`, and a
+  per-node label named `context` is stored as a label rather than misread as the selector.
+- The Stage 2 stub infrastructure (`StubContainerLauncher`, `StubContainerSession`,
+  `StubContainerJob`) was extracted from `DockerNodeTest` into shared package-private test
+  classes so both `DockerNodeTest` and `ColimaNodeTest` drive the same seam without
+  duplication.
+- The ops-gated Colima-host smoke is **not** in the unit suite (it needs a real Colima
+  host); it is deferred to the ops environment per Stage 5 rather than gated on a property
+  here.
 
 **Rollback / migration**
 - A new kind behind config; reverting removes the kind. Colima and Docker hosts
@@ -599,7 +648,7 @@ happens to own container Nodes.
 | **Wider blast radius** | One Server per machine means one failure stops every agent on it, where today a container fails alone. | A container Node's failures are contained in its container; the Node maps a container crash to a job failure (`addFailedJob`) and never propagates it into the Server process. A Node kind must not run host code that can wedge the shared JVM: the Docker Node only shells out (CLI) and reads a stream — it never runs the agent in-process. Stage 1 is behaviour-identical, so the shared-process risk is introduced only with Docker Nodes, incrementally. |
 | **Host access** | A Server that can start containers can do anything the runtime can; on shared machines that is real privilege and changes what the isolation/exfil controls protect. | Host install is the **default** (Decision 5), so the Server runs as an ordinary account (as `macos/install.sh` already does — never root, `install.sh`), not as a container with the host Docker socket. The exfil/mount guards (`entrypoint.sh`, `validate_agent_volume_isolation.py`) continue to apply to each launched container. |
 | **Isolation regressions** | Today isolation of filesystem, Maven repo, transcripts, credentials is by construction (separate containers); each becomes something the Docker Node must set up, and a mistake is silent. | One container per job (Decision 2) keeps the by-construction guarantees. The per-job launch reuses the existing in-container guard (`entrypoint.sh`) and the CI isolation validator, extended in Stage 5 to assert the per-job launch (distinct transcript subdir, no shared writable mount). No warm-pool reset logic is introduced in the isolation-critical stages. |
-| **Relay with mixed Node kinds** | Relay/peer selection treats Nodes in a group as interchangeable; mixed kinds make that false, and a job relayed to the wrong kind must be refused, not run in the wrong environment. | Already enforced: `findNodeForJob` only returns a Node whose own labels `satisfy` the job (`NodeGroupMetrics.java`), and a worker that still receives a mismatch relays it rather than running it (`Node.java`). Per-Node labels (Decision 4) make "wrong kind" visible to this existing machinery. Residual gap: a job with **no** required labels can run on any kind, because empty requirements intentionally match every non-relay Node. `CodingAgentJobFactory.configure` copies only the labels already configured on the factory — it does **not** synthesize a `platform` requirement today — so closing this gap is itself a Stage 2 deliverable: either require a `platform` label at submission for platform-specific jobs, or add an explicit defaulting rule (e.g. the factory stamps the submitting controller's platform when none is given). Until one of those lands, mixed-kind routing is safe only for jobs that carry the right required labels. |
+| **Relay with mixed Node kinds** | Relay/peer selection treats Nodes in a group as interchangeable; mixed kinds make that false, and a job relayed to the wrong kind must be refused, not run in the wrong environment. | Already enforced: `findNodeForJob` only returns a Node whose own labels `satisfy` the job (`NodeGroupMetrics.java`), and a worker that still receives a mismatch relays it rather than running it (`Node.java`). Per-Node labels (Decision 4) make "wrong kind" visible to this existing machinery. By owner decision (2026-11-29) there is **no** default platform label and no submission-time defaulting: a job with no required labels intentionally matches every non-relay Node and goes wherever routing sends it, which may be an unpredictable environment — accepted peer-to-peer behaviour, because every Node is meant to run any job type. This is not a gap to close: no Server-level default and no `CodingAgentJobFactory`/controller platform stamping is added. A job that must run on a particular platform carries that required label itself (as the controller already stamps where a job needs it), and the machinery above then keeps it off the wrong kind. |
 | **Operational change** | Deploy/rebuild/drain/fleet scripts are written around "an agent is a container running a Server"; each needs an equivalent, and the controller's deployment must not be disturbed. | Stage 5 ports each script with the old layout still working until then; the host-install scripts are a port of the proven `macos/` scripts; the controller is untouched ([§4](#4-the-controllers-own-deployment-is-not-disturbed)). |
 
 ---
@@ -627,9 +676,10 @@ create Maven modules). Nothing in this plan foresees that need.
 
 ## 7. Open questions carried forward
 
-Settled: Decisions 1–4. Carried into their implementing stages: the runtime-access
-transport (Decision 5, Stage 2+), outer-guard timeout and container-death semantics
-(Decision 6, Stage 2), credential-source and per-workstream env injection
-(Decision 7, Stage 2/3), native-Node resource caps and multi-Node GPU contention
-(Decision 8, Stage 2/4), and the warm-container-pool optimization (explicitly out of
-scope; revisit only after Stage 5).
+Settled: Decisions 1–4 and Decision 7 (credentials — unchanged; owner decision,
+2026-11-29), together with the owner decision (2026-11-29) that there is no default
+platform label and no submission-time platform defaulting. Carried into their
+implementing stages: the runtime-access transport (Decision 5, Stage 2+), outer-guard
+timeout and container-death semantics (Decision 6, Stage 2), native-Node resource caps
+and multi-Node GPU contention (Decision 8, Stage 2/4), and the warm-container-pool
+optimization (explicitly out of scope; revisit only after Stage 5).

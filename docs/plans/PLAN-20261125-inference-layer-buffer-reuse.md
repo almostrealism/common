@@ -723,6 +723,11 @@ Stage 2 is done when all of the following hold:
 
 ### After-measurement
 
+**Historical figures.** Everything in this section was measured with `LayerOutputPool` and its
+`AR_GRAPH_LAYER_BUFFER_REUSE` switch, both since replaced by `MemorySharingRegime` and
+`AR_GRAPH_MEMORY_SHARING` (see the revision below). They have not been re-measured under the
+regime and must not be quoted as its saving.
+
 `StableAudio3MemoryMeasurementTest` (engine/ml) is the rebuilt harness, committed, skipped unless
 the weights are present, at `@TestDepth(10)` and behind `skipLongTests`. Same node and settings as
 the baseline (Metal, `AR_HARDWARE_MEMORY_SCALE=7`, `-Xmx2560m`), run on this branch with reuse on

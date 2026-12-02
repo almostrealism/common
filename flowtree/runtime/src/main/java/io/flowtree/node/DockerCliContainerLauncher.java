@@ -45,13 +45,48 @@ import java.util.concurrent.ExecutionException;
  * in place of the image's own entrypoint — the agent image's entrypoint starts a
  * Server, which a container Node must never run.</p>
  *
+ * <p>When a {@linkplain #DockerCliContainerLauncher(String) context} is configured,
+ * every invocation carries a {@code docker --context <name>} global flag, so the
+ * command targets a specific daemon rather than whichever context happens to be
+ * current. This is how a Colima Node reaches Colima's daemon on a host that also runs
+ * Docker Desktop: the context is named on every {@code run} and {@code rm}, never
+ * inferred from the ambient {@code DOCKER_CONTEXT} or the current-context setting. A
+ * {@code null} or empty context leaves the flag off, so the launcher behaves exactly
+ * as it did before contexts were configurable.</p>
+ *
  * @author  Michael Murray
  * @see DockerNode
+ * @see ColimaNode
  */
 public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFeatures {
 
 	/** The {@code docker} executable name, resolved from the runtime's PATH. */
 	private static final String DOCKER = "docker";
+
+	/**
+	 * The {@code docker} context every invocation targets, or {@code null} to leave it
+	 * to the ambient context. When set it is passed as a {@code --context} global flag.
+	 */
+	private final String context;
+
+	/**
+	 * Constructs a launcher that drives the ambient {@code docker} context, as the
+	 * compose and fleet scripts do today.
+	 */
+	public DockerCliContainerLauncher() {
+		this(null);
+	}
+
+	/**
+	 * Constructs a launcher that targets a specific {@code docker} context, so a host
+	 * with more than one daemon sends this launcher's containers to the named one.
+	 *
+	 * @param context  the {@code docker} context to target, or {@code null}/empty to
+	 *                 leave it to the ambient context.
+	 */
+	public DockerCliContainerLauncher(String context) {
+		this.context = context;
+	}
 
 	@Override
 	public ContainerSession launch(ContainerRequest request) throws IOException {
@@ -117,8 +152,7 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 	 * @return  the full command line, starting with the {@code docker} executable.
 	 */
 	List<String> runCommand(ContainerRequest request) {
-		List<String> command = new ArrayList<>();
-		command.add(DOCKER);
+		List<String> command = dockerCommand();
 		command.add("run");
 		command.add("--rm");
 		command.add("-i");
@@ -161,6 +195,25 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 	}
 
 	/**
+	 * Begins a {@code docker} command line, carrying the configured {@code --context}
+	 * global flag so both {@code run} and {@code rm} target the same daemon. The flag
+	 * precedes the subcommand because {@code docker} parses global options before the
+	 * subcommand name.
+	 *
+	 * @return  a mutable command line holding the {@code docker} executable and, when
+	 *          one is configured, its {@code --context} flag.
+	 */
+	private List<String> dockerCommand() {
+		List<String> command = new ArrayList<>();
+		command.add(DOCKER);
+		if (context != null && !context.isEmpty()) {
+			command.add("--context");
+			command.add(context);
+		}
+		return command;
+	}
+
+	/**
 	 * Creates the per-launch transcript directory on the host before the container is
 	 * started. Docker would otherwise create the missing bind-mount source itself, as
 	 * {@code root}, leaving it unwritable by the image's non-root {@code agent} user and
@@ -176,10 +229,28 @@ public class DockerCliContainerLauncher implements ContainerLauncher, ConsoleFea
 		}
 	}
 
+	/**
+	 * Builds the {@code docker rm -f} command line that removes a container, carrying the
+	 * configured {@code --context} global flag so cancellation targets the same daemon the
+	 * launch did rather than the ambient one. Shares the {@link #dockerCommand()} prefix
+	 * with {@link #runCommand(ContainerRequest)} so {@code run} and {@code rm} can never
+	 * disagree on the context.
+	 *
+	 * @param containerName  the container to remove.
+	 * @return  the full command line, starting with the {@code docker} executable.
+	 */
+	List<String> killCommand(String containerName) {
+		List<String> command = dockerCommand();
+		command.add("rm");
+		command.add("-f");
+		command.add(containerName);
+		return command;
+	}
+
 	@Override
 	public void kill(String containerName) {
 		try {
-			Process process = new ProcessBuilder(DOCKER, "rm", "-f", containerName)
+			Process process = new ProcessBuilder(killCommand(containerName))
 					.redirectErrorStream(true).start();
 			process.waitFor();
 		} catch (IOException e) {

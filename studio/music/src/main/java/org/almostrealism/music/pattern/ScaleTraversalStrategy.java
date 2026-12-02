@@ -196,8 +196,8 @@ public enum ScaleTraversalStrategy implements CodeFeatures, ConsoleFeatures {
 					keys.remove(keyIndex);
 				}
 			} else if (this == SEQUENCE) {
+				if (element.getScalePositions().isEmpty() || keys.isEmpty()) break;
 				double p = element.getScalePositions().get(i % element.getScalePositions().size());
-				if (keys.isEmpty()) break;
 
 				int keyIndex = scaleKeyIndex(p, keys.size());
 				ElementVoicingDetails details =
@@ -264,8 +264,8 @@ public enum ScaleTraversalStrategy implements CodeFeatures, ConsoleFeatures {
 					keys.remove(keyIndex);
 				}
 			} else if (this == SEQUENCE) {
+				if (element.getScalePositions().isEmpty() || keys.isEmpty()) break;
 				double p = element.getScalePositions().get(i % element.getScalePositions().size());
-				if (keys.isEmpty()) break;
 
 				int keyIndex = scaleKeyIndex(p, keys.size());
 				long onsetTicks = framesToTicks(context.frameForPosition(actualPosition), sampleRate);
