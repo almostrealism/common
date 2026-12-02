@@ -209,7 +209,9 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 	/**
 	 * Checks that the constants a reference records are the ones these tests run with, so that a
 	 * reference regenerated with other constants, fewer steps for one, cannot stand in for the
-	 * experiment while agreeing with its own recorded rates.
+	 * experiment while agreeing with its own recorded rates. The step count is compared as a
+	 * number rather than read with {@code getAsInt()}, which would truncate a fractional count
+	 * such as {@code 1000.5} to the {@link #STEPS} these tests run.
 	 *
 	 * @param constants the reference's constants
 	 */
@@ -219,7 +221,7 @@ public abstract class CellTypeRateChecks extends TestSuiteBase {
 		assertEquals(R_MAX, constants.get("r_max").getAsDouble(), 0.0);
 		assertEquals(GAIN, constants.get("gain").getAsDouble(), 0.0);
 		assertEquals(DRIVE, constants.get("drive").getAsDouble(), 0.0);
-		assertEquals(STEPS, constants.get("steps").getAsInt());
+		assertEquals(STEPS, constants.get("steps").getAsDouble(), 0.0);
 	}
 
 	/**

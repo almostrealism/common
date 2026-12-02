@@ -278,8 +278,8 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 
 	/**
 	 * {@link #assertConstants} accepts the constants the fixture records and rejects a change to
-	 * any one of them, a shorter run among them, so the fixture cannot set the experiment's
-	 * workload or dynamics.
+	 * any one of them, a shorter run or a fractional step count among them, so the fixture cannot
+	 * set the experiment's workload or dynamics.
 	 */
 	@Test(timeout = 60000)
 	public void constantsAreTheExperiment() throws IOException {
@@ -288,17 +288,31 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 		assertConstants(constants);
 
 		for (String name : List.of("dt", "tau", "r_max", "gain", "drive", "steps")) {
-			JsonObject altered = constants.deepCopy();
-			altered.addProperty(name, name.equals("steps") ? STEPS / 10 : constants.get(name).getAsDouble() * 2);
-
-			try {
-				assertConstants(altered);
-			} catch (AssertionError expected) {
-				continue;
-			}
-
-			Assert.fail("Changing " + name + " to " + altered.get(name) + " was accepted");
+			assertConstantRejected(constants, name,
+					name.equals("steps") ? STEPS / 10 : constants.get(name).getAsDouble() * 2);
 		}
+
+		assertConstantRejected(constants, "steps", STEPS + 0.5);
+	}
+
+	/**
+	 * Asserts that {@link #assertConstants} rejects the given constants with one of them replaced.
+	 *
+	 * @param constants the constants the fixture records
+	 * @param name      the constant to replace
+	 * @param value     the value to record for it instead
+	 */
+	private void assertConstantRejected(JsonObject constants, String name, Number value) {
+		JsonObject altered = constants.deepCopy();
+		altered.addProperty(name, value);
+
+		try {
+			assertConstants(altered);
+		} catch (AssertionError expected) {
+			return;
+		}
+
+		Assert.fail("Changing " + name + " to " + altered.get(name) + " was accepted");
 	}
 
 	/**
