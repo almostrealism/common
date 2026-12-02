@@ -28,6 +28,85 @@ entries are condensed or pruned to keep it under roughly 50,000 characters.
 
 ## Planning History
 
+### 2026-12-02 — Let the optimizer isolate rendering-graph nodes so a refractive sphere renders the floor
+
+**Category:** Code Quality (correctness), with a general optimizer-robustness payoff
+**Branch:** `project/plan-20261202-183417`
+**Plan:** [`PLAN-20261202-render-graph-optimizer-isolation.md`](PLAN-20261202-render-graph-optimizer-isolation.md)
+**Tracker:** `532b9a28-190d-4c89-9efa-85a219aa36c1` (root cause), `80b892da-f079-456c-b7e3-059bbed7db65` (symptom)
+
+#### What changed since last cycle
+
+The CLAP2 documentation cycle merged (PR #1202) and its plan is `completed`, as is the encoder-only
+`CompiledModelAutoEncoder` task. The rest of the window was incremental platform fixes carried with
+their own docs — the tag-provenance / `TagModelVersion` / `WaveTagProvider` audio-library work (#1214,
+documented in `engine/audio/docs/AUDIO_LIBRARY.md`), element-wise reduced deltas via `deltaElement`
+(documented in `automatic-differentiation.md`), shared peak scaling, `RigidBody` time-step and
+`Elipse` sampling fixes, the Stable Audio 3 conditioner moving into a PDSL asset — plus a docs QA
+round that corrected the week's drift and the usual QA/CI track (coverage, consolidate, defect,
+master-fix, flowtree host nodes).
+
+#### Category assessment (priority order)
+
+- **Documentation — current, checked not assumed.** Each subsystem that merged this window was
+  checked against the corpus: the newest flagship (CLAP2) now has its internals page and `llms.txt`
+  line; the audio-library tag provenance is in `AUDIO_LIBRARY.md`; the autodiff page already
+  describes the new `deltaElement` rules for minus/exp/log/trig/power. No reachable flagship gap; the
+  evolutionary arrangement pipeline is still gated on the curated library. Moved on.
+- **Code quality (correctness) — the open refraction arc, now with a confirmed root cause, decided
+  the cycle.** `refractiveSphereShowsFloor` is still `knownIssue`. The 11-23 cycle's implementation
+  (PR #1036) confirmed root-cause family (c): `LightingEngineAggregator.evaluate` compiles the chosen
+  colour through the unoptimized `best.get().evaluate(args)`. Switching to the optimizing
+  `evaluate(args)` removes the expression-size wall but crashes the optimizer on three node types,
+  all verified on `master` this cycle: `ProducerWithRankAdapter` is not a `Process` (its `Process.of`
+  shell breaks `PackedCollectionSubset.generate`'s `Producer` cast); `GeneratedColorProducer` inherits
+  a throwing `generate` and a shell-returning `isolate`; and bulk isolation
+  (`ProcessOptimizationStrategy.generate(..., true)`) isolates the ranked choice's `zeros` default,
+  whose `isolate()` deliberately throws — while `SingleConstantComputation.isolate()` returns `this`,
+  so the platform answers "bulk-isolate a constant?" two ways. Chosen.
+- **Performance — no PM-level blocker.** The performance QA round has its own PR in flight (#1222,
+  ordering staging and aggregate copies by dependency). Moved on.
+- **Proof of value — the category this serves.** The ferrofluid glossy render needs a CI-guarded
+  refraction path, and every workload relies on `evaluate()` being safe on arbitrary composites.
+
+#### Why this task
+
+It is the explicit next step the previous refraction cycle measured and handed off, and it is the
+first reachable code-quality item. The defect is not render-specific: it is a set of holes in how
+adapter and constant nodes take part in `Process.optimize`, which today pushes code onto the
+unoptimized `get()` — the exact hazard the root `CLAUDE.md` "Optimization before evaluation" rule
+warns about. The fix keeps every discipline: no raised `maxNodeCount`, no re-enabled zeros
+isolation, no manual `isolate()`; kernel boundaries stay the optimizer's decision, and the constant
+rule lands once, at the `base/relation` permission gate, not per strategy. As in the prior two
+cycles, a well-diagnosed "the remaining wall is X" outcome counts as complete if the render still
+cannot un-flag; the test is never weakened. Synthetic host render — runs on any node, no workstream
+settings file.
+
+#### Balance across categories
+
+The last cycle was documentation; the two before it were this same code-quality arc. Returning to
+it is not drift: it is the arc's third and (on current evidence) final wall, now with a confirmed
+mechanism, and it strengthens the optimizer contract every proof-of-value workload depends on. If it
+does not clear the known issue, the next cycle should step away from refraction toward proof of value
+(the CLAP2-consuming demonstration) rather than open a fourth refraction cycle. Medium task.
+
+#### What comes next
+
+1. This plan: transparent-`Process` adapters, the constant-leaf rule in `base/relation`, the
+   optimizing aggregator path, the cleared `knownIssue`, four new tests, `isolation-patterns.md`.
+2. **Code quality / performance, sibling:** re-measure the non-identity-transform reflection blow-up
+   and `renderTwoSpheres` on the optimizing path.
+3. **Proof of value, multimodal audio:** a tested on-platform demonstration that *uses* CLAP2 scoring
+   (tagging generated or latent-blended audio, or retrieval against the vector index).
+4. **Proof of value, rendering:** ferrofluid Phase 0/2 once refraction is CI-guarded and the owner
+   settles the fluid-method choices.
+5. **Render correctness follow-ups (backlog):** `RefractionShader` IOR/TIR, one per-light contract
+   for secondary-ray shaders, multi-light primary aggregation.
+6. **Proof of value, self-hosted LM:** letting a trained model read the platform's own source.
+7. **Code quality (standing, proposed):** `manual-isolation-prevention`, `ordering-bypass-guards`.
+   Still open: reduced `matmul`/convolution-gradient forms; `TransformerResamplingFeatures`' buffered
+   K/V; the `io.almostrealism.collect` split.
+
 ### 2026-11-30 — Document the native CLAP2 audio–text model and zero-shot tagging pipeline
 
 **Category:** Documentation
@@ -218,93 +297,20 @@ regression test.
    `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` split; letting a
    trained model read the platform's own source.
 
-### 2026-11-19 (later) — Render the floor through a refractive sphere by memoizing the argument-reset DAG traversal
+### 2026-11-19 (later) — Render the floor through a refractive sphere by memoizing the argument-reset DAG traversal (condensed)
 
-**Category:** Code Quality (correctness), with a general compilation-performance payoff
-**Branch:** `project/plan-20261119-180104`
-**Plan:** [`PLAN-20261119-refraction-compile-dag-memoization.md`](PLAN-20261119-refraction-compile-dag-memoization.md)
+**Category:** Code Quality (correctness) · **Branch:** `project/plan-20261119-180104` ·
+**Plan:** `PLAN-20261119-refraction-compile-dag-memoization.md`
 
-#### What changed since last cycle
-
-The audio-latent-composition documentation cycle merged (PR #990 into `master`), filling the
-last cleanly-drift-guardable flagship documentation gap. Around it the agent-infrastructure and
-CI track kept moving heavily — `github_update_pr`, the commit-subject-not-prompt work, the
-dependent-repo auto-review, the ready-to-launch label, and the `fix/arrangement-records-rebuilt-
-each-cycle` fix (#999: sync arrangement records once per cycle, not on first unmatched signature).
-None of these touched the platform's render or compilation core.
-
-#### Category assessment (priority order)
-
-- **Documentation — genuinely excellent, and the one remaining platform gap is not reachable.**
-  The corpus is current (60+ internals pages); the prior cycle had to hunt to find the
-  audio-latent-composition gap and filled it. The one platform subsystem still lacking an
-  internals page is the **evolutionary generative arrangement pipeline** (`ProjectedGenome` →
-  `GenomicNetwork` → `AudioScenePopulation` → `ArrangementGenerationProcess`, spanning
-  `domain/heredity`, `studio/spatial`, `studio/compose`). But its only end-to-end test,
-  `ArrangementGenerationProcessTest`, is gated on the curated sample library
-  (`requireCuratedScene` → `AR_RINGS_LIBRARY`/`AR_RINGS_PATTERNS`), so a worked example cannot be
-  drift-guarded on an arbitrary node — exactly the portability the documentation discipline
-  requires. Documenting it as a tested example is premature. No reachable flagship gap this
-  cycle. Moved on.
-- **Code quality (correctness) — a concrete, test-pinned defect, and it decided the cycle.**
-  `ReflectionRefractionRenderTest#refractiveSphereShowsFloor` is still
-  `@TestProperties(knownIssue = true)`, so the engine ships no asserting refraction render test
-  in CI. The cause is identified by code inspection and documented in the test's own Javadoc and
-  the glossy-reflection notes (runtime confirmation was pending at planning time):
-  `RefractionShader.shade` builds a correct, diamond-shaped `Producer` graph, but
-  `ComputationBase.resetArguments()` recurses into `getInputs()` through
-  `ScopeLifecycle.resetArguments(Stream)` with **no visited set**, so every shared node is reset
-  once *per path* that reaches it — exponential compile cost on a heavily-shared graph. The
-  sibling `prepareScope` does not blow up because it carries a guard that stops re-descent into
-  an already-prepared node; `resetArguments` is missing exactly that guard. Chosen.
-- **Performance — this fix *is* the performance lever, surfaced through a correctness test.**
-  Memoizing the reset traversal is a general compile-cost win for every deeply-shared graph (also
-  the likely-related non-identity-transform reflection and `renderTwoSpheres` compile costs),
-  but it enters through a correctness gate (a disabled CI assertion), so it is classified as code
-  quality, matching the reflected-ray precedent.
-- **Proof of value — the category this serves, gated on exactly this fix.** The ferrofluid glossy
-  render track (Phase 2) needs a working, CI-guarded refraction path; the self-hosted-LM and
-  render workloads both depend on fast compilation of shared graphs.
-
-#### Why this task
-
-It is the disciplined pick under the priority order: documentation has no reachable flagship gap,
-and the first reachable code-quality item is a correctness defect pinned by an existing
-known-issue test whose root cause is already diagnosed to a single missing memoization guard. The
-fix is small and surgical — thread an identity visited set through the recursive
-`resetArguments` descent so each node is reset once per pass — and it keeps every project
-discipline: it is a deduplication of a cleanup walk, not a kernel-boundary decision, so it adds no
-manual `isolate()`/`Process.isolated` and leaves the optimizer in charge. Clearing the
-`knownIssue` flag restores a CI render assertion additively. Backend-independent — a synthetic
-32×32 host render, no curated library, no Metal — so it runs on any node with no workstream
-settings file.
-
-#### Balance across categories
-
-The last cycle was documentation; the two before were documentation and code quality (reflected
-ray). Returning to code quality is not drift: it is the named open sibling of the reflected-ray
-cycle, it attacks a foundational compilation-cost defect (not a symptom), and it unblocks the
-proof-of-value render track. Medium task touching `base/code` (two files) plus one test flag and
-one new structural test.
-
-#### What comes next
-
-1. This plan: the visited-set memoization in `ScopeLifecycle`/`ComputationBase`, the cleared
-   `knownIssue` on `refractiveSphereShowsFloor`, and the structural once-per-node test.
-2. **Code quality / performance, sibling:** the non-identity-transform reflection expression
-   blow-up ("Large expression not improved by simplification") and the `renderTwoSpheres` compile
-   timeout — an expression-*size* problem in simplification, distinct from the reset traversal;
-   report whether this fix incidentally helps.
-3. **Proof of value, ferrofluid Phase 0/2:** the end-to-end vertical slice and the glossy look,
-   once the owner settles the fluid-method choices (§6.1/§6.2) and with the refraction path now
-   CI-guarded.
-4. **Documentation, when reachable:** the evolutionary generative arrangement pipeline, once a
-   synthetic (non-curated-library) path through it exists to drift-guard a worked example.
-5. **Code quality (standing, proposed):** `jni-native-precision-symbols`,
-   `manual-isolation-prevention`, `ordering-bypass-guards`.
-6. Still open from prior cycles: the reduced `matmul`/convolution-gradient forms;
-   `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` split; letting a
-   trained model read the platform's own source.
+Documentation was current, and its one remaining platform gap — the evolutionary generative
+arrangement pipeline (`ProjectedGenome` → `GenomicNetwork` → `AudioScenePopulation` →
+`ArrangementGenerationProcess`) — is unreachable because its only end-to-end test is gated on the
+curated sample library. The first reachable item was `refractiveSphereShowsFloor`, pinned
+`knownIssue`: `ComputationBase.resetArguments()` recursed through `ScopeLifecycle.resetArguments`
+with no visited set, resetting each shared node of the diamond-shaped refraction graph once per path.
+The cycle threaded an identity visited set through the descent (PR #1001, merged) — a deduplicated
+cleanup walk, not a kernel-boundary decision. The compile stopped timing out and instead failed fast
+at a second wall ("Large expression not improved by simplification"), which set up the 11-23 cycle.
 
 ### 2026-11-19 — Document composing audio in latent space (the AutoEncoder blend pipeline)
 
@@ -395,82 +401,18 @@ audio proof-of-value track grows from.
    buffered K/V; the `io.almostrealism.collect` split; letting a trained model read the
    platform's own source.
 
-### 2026-11-05 — Fold kernel arguments into the aggregate only when the kernel would exceed its argument limit
+### 2026-11-05 — Fold kernel arguments into the aggregate only when the kernel would exceed its argument limit (condensed)
 
-**Category:** Performance
-**Branch:** `project/plan-20261105-221734`
-**Plan:** [`PLAN-20261105-aggregate-only-over-argument-limit.md`](PLAN-20261105-aggregate-only-over-argument-limit.md)
-**Tracker:** `7bf0af0f-6afc-4ae1-9b61-b49587531d9c`
+**Category:** Performance · **Branch:** `project/plan-20261105-221734` ·
+**Plan:** `PLAN-20261105-aggregate-only-over-argument-limit.md`
 
-#### What changed since last cycle
-
-The skip-unread copy-in work merged (PR #839) after an owner review that reshaped
-`MemoryDataArgumentMap` around one filtered `List<SliceCopy>`, and a review pass added coverage for
-never-copied read-only slices and reused aggregate layouts. Its measured result is the important
-fact: the Metal rolling-cache decode **still reports ~245 dispatches/byte**. About 92% of its
-aggregating dispatches copy back, and the slices left in them are written destinations that must
-keep their copy-in. The follow-up filed there (`a3725998`) would prove full overwrites to drop those
-copy-ins. Alongside, QA rounds landed (`qa/consolidate`, `qa/defect`, `qa/coverage`) and CI work on
-cancel-on-merge and the temporary-identifier detector.
-
-#### Category assessment (priority order)
-
-- **Documentation — current.** The one subsystem that changed (aggregate copies) carries its
-  updated contract in `base/hardware/README.md`'s "Argument Aggregation" section and in the class
-  Javadoc. The last three cycles before PR #839 included two documentation cycles. No fresh flagship
-  gap. Moved on.
-- **Code quality — owned by continuous QA**, which has three rounds in flight. The standing items
-  are unchanged. Moved on.
-- **Performance — decided the cycle again, and this time the lever is different.** Three
-  consecutive cycles reduced *copies per folded slice* (copy-back limited to written slices,
-  read-only slices copied once, unread slices skipped), and each left dispatches/byte where it was.
-  Reading `MemoryDataArgumentMap.get` showed why. The fold itself is unconditional: every root
-  argument of at most 1024 elements is folded, one `get` at a time, whether or not the kernel is
-  anywhere near the only limit aggregation exists to respect (Metal binds at most 29 arguments, as
-  `MetalOperator` documents). No `ComputeContext` exposes that limit. Several hardware tests turn
-  aggregation off to get clean commit counts. The question had been how few copies a folded slice
-  needs; the better question is whether it should be folded at all.
-- **Proof of value — still gated by this same path.** Long-form self-description and the connectome
-  simulation are both capped by aggregate copies.
-
-#### Why this task
-
-Folding only the overflow beyond the context's argument limit removes *all* copies of every slice
-it stops folding, in both directions, without the delicate full-overwrite proof `a3725998`
-requires. That proof would still leave the copy-backs. The change keeps the copy arc's rule:
-decide from the compiled program's structure, since a kernel's argument count is structure. An
-unknown limit keeps today's fold-everything behaviour, so no backend can newly exceed its limit.
-The decision is a deterministic function of the eligible roots, their lengths and order, and the
-limit, so `rebindAggregateForReuse`'s collision check replays it unchanged. The delicate part is
-moving the decision from per-`get` to once-per-preparation, and the plan names that explicitly. A
-backend-independent structural test pins the policy, and the Metal measurement records per-kernel
-fold counts so the result is explained, not just reported.
-
-#### Balance across categories
-
-This is the fourth performance cycle on the copy path in five. That would be drift if it repeated
-the same move, so it does not: it attacks the cause (unconditional folding) instead of the symptom
-(copies per fold). If the measurement still does not move, the next cycle should stop this arc,
-record why, and return to proof of value rather than pull a fifth lever. Medium task. It needs a
-Metal node for the dispatch measurement and the buffer-table evidence (workstream settings file
-present); correctness runs on any backend.
-
-#### What comes next
-
-1. This plan: the `ComputeContext` argument limit, the overflow-only fold in `MemoryDataArgumentMap`,
-   the structural test, the doc updates, and the Metal measurement.
-2. **Performance, conditional:** for kernels that must still fold, re-evaluate `a3725998`
-   (full-overwrite copy-in skip) and a single multi-region Metal copy against this plan's
-   measurement.
-3. **Proof of value, self-hosted LM:** attention sinks if long rolling-cache generations degrade.
-   Long-form self-description at speed should be demonstrable once the decode is no longer
-   copy-bound.
-4. **Proof of value, connectome:** build on the merged MaleCNS work toward the fuller whole-brain
-   reproduction.
-5. **Proof of value:** conditional diffusion training.
-6. Still open: the reduced `matmul`/convolution-gradient forms; `TransformerResamplingFeatures`'
-   buffered K/V; the `io.almostrealism.collect` split; letting a trained model read the platform's
-   own *source*.
+Three cycles had reduced copies per folded aggregate slice without moving the Metal rolling-cache
+decode's ~245 dispatches/byte; reading `MemoryDataArgumentMap.get` showed the fold itself was
+unconditional, regardless of the backend's argument limit (Metal binds at most 29). The cycle exposed
+the limit on `ComputeContext` and folded only the overflow, decided once per preparation and
+deterministic so aggregate reuse replays it (plan now `completed`). The entry noted that if this did
+not move the measurement the copy arc should stop and return to proof of value — which it then did.
+Needed a Metal node for the measurement.
 
 ### 2026-11-10 — Fix the reflected-ray shading path so a mirror surface renders the scene (condensed)
 
