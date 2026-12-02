@@ -30,11 +30,11 @@ import java.util.Objects;
  * <p>Both fields are serialized into a line-oriented validation marker, joined by
  * control-character separators (see {@code TagValidationKeys}), so neither may contain
  * a control character. A newline, carriage return or one of the separator characters
- * would break the marker's round-trip and provoke perpetual re-analysis or a key
- * collision. Leading or trailing whitespace is rejected for the same reason: the marker
- * reader trims each field, so a value such as {@code "v1 "} would be read back as
- * {@code "v1"} and never match, provoking perpetual re-analysis. Such values are
- * rejected here, at the API boundary, rather than being allowed to corrupt the marker.</p>
+ * would break the marker's line structure or its key encoding and provoke perpetual
+ * re-analysis or a key collision. Leading or trailing whitespace is also rejected: a
+ * surrounding space in a version is almost always accidental and would make two
+ * otherwise-identical versions compare unequal, so it is refused here, at the API
+ * boundary, rather than persisted.</p>
  *
  * @param modelIdentifier   the identifier of the tagging model
  * @param vocabularyVersion the version of the vocabulary the tags were drawn from
@@ -45,7 +45,7 @@ public record TagModelVersion(String modelIdentifier, String vocabularyVersion) 
 	/**
 	 * Creates a key, rejecting a missing model identifier or vocabulary version, any
 	 * control character in either, and any leading or trailing whitespace (so the pair
-	 * round-trips through the trimmed, line-oriented validation marker unambiguously).
+	 * round-trips through the line-oriented validation marker unambiguously).
 	 *
 	 * @param modelIdentifier   the identifier of the tagging model
 	 * @param vocabularyVersion the version of the vocabulary
@@ -62,7 +62,8 @@ public record TagModelVersion(String modelIdentifier, String vocabularyVersion) 
 
 	/**
 	 * Rejects a {@code null} value, one containing a control character, or one with
-	 * leading or trailing whitespace the marker reader's trim would not preserve.
+	 * leading or trailing whitespace (almost always accidental, and refused so two
+	 * otherwise-identical versions never compare unequal).
 	 *
 	 * @param value the field value to validate
 	 * @param field the field name, used in the exception message

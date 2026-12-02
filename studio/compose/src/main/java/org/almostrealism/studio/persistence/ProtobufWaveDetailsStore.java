@@ -337,7 +337,10 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 *
 	 * <p>A tag-only validation (no feature model) stores an empty first line, so the
 	 * lines are split without trimming the content as a whole — a leading empty line must
-	 * survive — and each field is trimmed individually.</p>
+	 * survive. The tag payload is preserved exactly (only a trailing carriage return is
+	 * removed, to tolerate a CRLF line ending) rather than trimmed, so every accepted tag
+	 * version round-trips — including one whose serialized form begins or ends with a field
+	 * separator, which a trim would otherwise strip and so provoke perpetual re-analysis.</p>
 	 *
 	 * @return {@code [model, tagVersion]}, or {@code null} if the marker vouches for nothing
 	 */
@@ -352,8 +355,8 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			if (layout != WaveDetails.FREQUENCY_LAYOUT_VERSION) return null;
 
 			String model = lines[0].trim();
-			String tag = lines.length > 2 && lines[2].trim().startsWith(TAG_PREFIX)
-					? lines[2].trim().substring(TAG_PREFIX.length()).trim() : "";
+			String tagLine = lines.length > 2 ? stripTrailingReturn(lines[2]) : "";
+			String tag = tagLine.startsWith(TAG_PREFIX) ? tagLine.substring(TAG_PREFIX.length()) : "";
 			return new String[] { model.isEmpty() ? null : model, tag.isEmpty() ? null : tag };
 		} catch (NumberFormatException e) {
 			warn("Unreadable frequency layout in validated-model marker at " + marker, e);
@@ -363,6 +366,17 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			warn("Unable to read validated-model marker at " + marker, e);
 			return null;
 		}
+	}
+
+	/**
+	 * Removes a single trailing carriage return so a marker written with CRLF line endings
+	 * reads the same as one written with {@code \n}, without otherwise altering the line.
+	 *
+	 * @param line the marker line
+	 * @return the line without a trailing {@code \r}
+	 */
+	private static String stripTrailingReturn(String line) {
+		return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
 	}
 
 	@Override

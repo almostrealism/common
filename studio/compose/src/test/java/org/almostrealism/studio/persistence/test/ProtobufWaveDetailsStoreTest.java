@@ -419,4 +419,53 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 			store.close();
 		}
 	}
+
+	/**
+	 * The recorded tag version round-trips byte for byte, even when its serialized form
+	 * begins or ends with the {@code U+001F} field separator — the forms produced by a
+	 * {@link org.almostrealism.audio.data.TagModelVersion} with an empty tagging-model
+	 * identifier (separator then vocabulary) or an empty vocabulary version (tagging model
+	 * then separator). A reader that trimmed the payload would strip that leading or trailing
+	 * separator, so the marker would never equal the provider's current version and the
+	 * library would re-tag on every launch; the version must therefore be preserved exactly
+	 * on read and across a reopen.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void aTagVersionWithABoundarySeparatorRoundTripsExactly() throws IOException {
+		String field = "\u001f";
+		String emptyModel = field + "v1";
+		String emptyVocabulary = "tagger" + field;
+
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-boundary");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			store.setValidatedModel("sa3", emptyModel, ids -> true);
+			Assert.assertEquals("a leading separator survives the read", emptyModel,
+					store.getValidatedTagVersion());
+			Assert.assertFalse("the recorded version matches itself exactly",
+					store.needsTagReanalysis(emptyModel));
+
+			store.setValidatedModel("sa3", emptyVocabulary, ids -> true);
+			Assert.assertEquals("a trailing separator survives the read", emptyVocabulary,
+					store.getValidatedTagVersion());
+			Assert.assertFalse("the recorded version matches itself exactly",
+					store.needsTagReanalysis(emptyVocabulary));
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			Assert.assertEquals("a trailing separator survives a reopen", emptyVocabulary,
+					reopened.getValidatedTagVersion());
+			Assert.assertFalse(reopened.needsTagReanalysis(emptyVocabulary));
+		} finally {
+			reopened.close();
+		}
+	}
 }
