@@ -1436,7 +1436,7 @@ public class CodingAgentJob extends GitManagedJob {
         // Test-hiding audit gated on BOTH protectTestFiles AND the new
         // sensitiveFileProtectionEnabled flag.
         if (isProtectTestFiles() && isSensitiveFileProtectionEnabled()
-                && !TestHidingAudit.passes(getWorkingDirectory(), getBaseBranch(), this)) {
+                && !new TestHidingAudit(getWorkingDirectory(), getDependentRepoPaths(), getBaseBranch()).passes(this)) {
             return false;
         }
 

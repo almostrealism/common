@@ -2,8 +2,9 @@
 Git context detection for AR MCP servers.
 
 Provides utilities for auto-detecting repository URL and branch name
-from the current working directory. Used by ar-consultant to fill in
-repo_url/branch when not explicitly provided.
+from the current working directory. Written for the retired ar-consultant,
+which used it to fill in repo_url/branch when not explicitly provided; it is
+still exported from this package but no current server calls it.
 """
 
 import logging

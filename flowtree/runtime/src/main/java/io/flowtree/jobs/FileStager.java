@@ -326,7 +326,7 @@ public class FileStager implements ConsoleFeatures {
                                        File workingDirectory, GitOperations gitOps) {
         List<String> stagedFiles = new ArrayList<>();
         List<String> skippedFiles = new ArrayList<>();
-        TestMethodProtection testMethodProtection = new TestMethodProtection();
+        TestMethodProtection testMethodProtection = new TestMethodProtection(config.getProtectionTooling());
         String mergeParent = trustedMergeParent(config, gitOps);
         String mergeBase = mergeParent != null ? mergeParent
                 : config.isProtectTestFiles() || config.isProtectCiFiles()

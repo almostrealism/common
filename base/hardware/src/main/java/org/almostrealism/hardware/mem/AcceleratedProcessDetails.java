@@ -22,6 +22,7 @@ import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
@@ -179,6 +180,12 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	/** Original unprocessed arguments, potentially containing nulls for async results. */
 	private Object[] originalArguments;
 
+	/** Index of the output argument in {@link #originalArguments}; negative if the dispatch has none. */
+	private int outputArgIndex;
+
+	/** Offset of the result within the output argument. */
+	private int outputOffset;
+
 	/**
 	 * Completion {@link Semaphore}s delivered with asynchronously produced arguments, indexed
 	 * like {@link #originalArguments}. An entry is non-null when the producer delivered the
@@ -278,7 +285,31 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	public AcceleratedProcessDetails(Object[] args, int kernelSize,
 									 MemoryReplacementManager replacementManager,
 									 Executor executor) {
+		this(args, kernelSize, -1, 0, replacementManager, executor);
+	}
+
+	/**
+	 * Creates a new process details instance that records where the dispatch's result is found.
+	 *
+	 * <p>The output location is a property of the compiled instructions the dispatch is bound to.
+	 * Recording it here, rather than having the caller look it up separately, means a caller reading
+	 * the result uses the location of the instructions this dispatch actually ran, even when those
+	 * instructions are evicted and replaced on another thread while the dispatch is in flight.</p>
+	 *
+	 * @param args                Original arguments (may contain nulls for async results)
+	 * @param kernelSize          Number of work items for kernel execution
+	 * @param outputArgIndex      Index of the output argument in {@code args}; negative if none
+	 * @param outputOffset        Offset of the result within the output argument
+	 * @param replacementManager  Manages memory substitutions
+	 * @param executor            Executes listeners asynchronously if {@link Hardware#isAsync()}
+	 */
+	public AcceleratedProcessDetails(Object[] args, int kernelSize,
+									 int outputArgIndex, int outputOffset,
+									 MemoryReplacementManager replacementManager,
+									 Executor executor) {
 		this.originalArguments = args;
+		this.outputArgIndex = outputArgIndex;
+		this.outputOffset = outputOffset;
 		this.argumentCompletions = new Semaphore[args.length];
 		this.kernelSize = kernelSize;
 		this.replacementManager = replacementManager;
@@ -518,6 +549,29 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * @return the original arguments array
 	 */
 	public Object[] getOriginalArguments() { return originalArguments; }
+
+	/**
+	 * Returns the original argument that receives this dispatch's result. A kernel's output
+	 * argument is always {@link MemoryData}, so the untyped argument slot is narrowed here,
+	 * once, rather than by every caller that reads the result.
+	 *
+	 * @return the output argument
+	 * @throws IllegalStateException if the dispatch has no output argument
+	 */
+	public MemoryData getOutputArgument() {
+		if (outputArgIndex < 0) {
+			throw new IllegalStateException("The dispatch has no output argument");
+		}
+
+		return (MemoryData) originalArguments[outputArgIndex];
+	}
+
+	/**
+	 * Returns the offset of this dispatch's result within its {@link #getOutputArgument() output argument}.
+	 *
+	 * @return the output offset
+	 */
+	public int getOutputOffset() { return outputOffset; }
 
 	/**
 	 * Returns the number of work items for kernel execution (global work size).

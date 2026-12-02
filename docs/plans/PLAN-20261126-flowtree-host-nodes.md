@@ -532,7 +532,10 @@ one-to-one onto these five stages.
   such entries is pure Stage 1. Reverting disables the kind; native Nodes and the
   old compose layout are untouched.
 
-### Stage 3 — Linux host install path (modelled on macOS)
+### Stage 3 — Linux host install path (modelled on macOS) — **IMPLEMENTED**
+
+Landed as `flowtree/runtime/agent/linux/` (`install.sh`, `register-unit.sh`, `run.sh`,
+`smoke.sh`, `flowtree-agent.service`, `agent.env.example`, `nodes.properties.example`).
 
 **Changes**
 - A `flowtree/runtime/agent/linux/` install path mirroring `macos/`: build/stage/
