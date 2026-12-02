@@ -419,4 +419,97 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 			store.close();
 		}
 	}
+
+	/**
+	 * The recorded tag version round-trips byte for byte, even when its serialized form
+	 * begins or ends with the {@code U+001F} field separator — the forms produced by a
+	 * {@link org.almostrealism.audio.data.TagModelVersion} with an empty tagging-model
+	 * identifier (separator then vocabulary) or an empty vocabulary version (tagging model
+	 * then separator). A reader that trimmed the payload would strip that leading or trailing
+	 * separator, so the marker would never equal the provider's current version and the
+	 * library would re-tag on every launch; the version must therefore be preserved exactly
+	 * on read and across a reopen.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void aTagVersionWithABoundarySeparatorRoundTripsExactly() throws IOException {
+		String field = "\u001f";
+		String emptyModel = field + "v1";
+		String emptyVocabulary = "tagger" + field;
+
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-boundary");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			store.setValidatedModel("sa3", emptyModel, ids -> true);
+			Assert.assertEquals("a leading separator survives the read", emptyModel,
+					store.getValidatedTagVersion());
+			Assert.assertFalse("the recorded version matches itself exactly",
+					store.needsTagReanalysis(emptyModel));
+
+			store.setValidatedModel("sa3", emptyVocabulary, ids -> true);
+			Assert.assertEquals("a trailing separator survives the read", emptyVocabulary,
+					store.getValidatedTagVersion());
+			Assert.assertFalse("the recorded version matches itself exactly",
+					store.needsTagReanalysis(emptyVocabulary));
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			Assert.assertEquals("a trailing separator survives a reopen", emptyVocabulary,
+					reopened.getValidatedTagVersion());
+			Assert.assertFalse(reopened.needsTagReanalysis(emptyVocabulary));
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
+	 * A tag version carrying a line break is rejected at the store's write boundary rather
+	 * than written verbatim into the line-oriented marker. The {@code AudioLibrary} path
+	 * already rejects control characters before a version reaches the store, but the public
+	 * {@link WaveDetailsStore#setValidatedModel(String, String, java.util.function.Predicate)}
+	 * overload is reachable directly; a {@code "\n"} or {@code "\r"} in the payload would split
+	 * or truncate the marker's tag line and make the recorded version never equal the current
+	 * one, re-analysing on every reopen. The field separators the serialized key uses remain
+	 * valid, so only line breaks are refused.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void aTagVersionWithALineBreakIsRejected() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-linebreak");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			try {
+				store.setValidatedModel("sa3", "clap\nv1", ids -> true);
+				Assert.fail("a newline in the tag version must be rejected");
+			} catch (IllegalArgumentException expected) {
+				// expected
+			}
+
+			try {
+				store.setValidatedModel("sa3", "clap\rv1", ids -> true);
+				Assert.fail("a carriage return in the tag version must be rejected");
+			} catch (IllegalArgumentException expected) {
+				// expected
+			}
+
+			Assert.assertNull("a rejected write records no tag version", store.getValidatedTagVersion());
+
+			store.setValidatedModel("sa3", "clapv1", ids -> true);
+			Assert.assertEquals("a field separator in the tag version is written unchanged",
+					"clapv1", store.getValidatedTagVersion());
+		} finally {
+			store.close();
+		}
+	}
 }

@@ -22,10 +22,13 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Verifies that {@link TagModelVersion} rejects at its boundary the values that would
- * corrupt the line-oriented validation marker it is serialized into: a {@code null}
- * field, and any field carrying a newline, carriage return or one of the marker's
- * control-character separators.
+ * Verifies the {@link TagModelVersion} construction contract: a {@code null} field is
+ * rejected, but any non-{@code null} pair is accepted and preserved exactly. The record
+ * stays lenient on purpose — it is constructed both for a live tag provider and when a
+ * persisted tag set is decoded, so applying a stricter marker-safety contract here would
+ * throw while reopening a store that holds historical provenance. Marker-safety is
+ * enforced instead where the version is serialized into the marker, covered by
+ * {@code TagValidationKeysTest}.
  */
 public class TagModelVersionTest extends TestSuiteBase {
 
@@ -37,50 +40,32 @@ public class TagModelVersionTest extends TestSuiteBase {
 		Assert.assertEquals("v1", version.vocabularyVersion());
 	}
 
-	/** A null field is rejected, as before. */
+	/** A null field is rejected. */
 	@Test(timeout = 60000, expected = NullPointerException.class)
 	public void aNullModelIdentifierIsRejected() {
 		new TagModelVersion(null, "v1");
 	}
 
-	/** A null vocabulary version is rejected, as before. */
+	/** A null vocabulary version is rejected. */
 	@Test(timeout = 60000, expected = NullPointerException.class)
 	public void aNullVocabularyVersionIsRejected() {
 		new TagModelVersion("clap", null);
 	}
 
-	/** A newline would break the line-oriented marker and is rejected. */
-	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void aNewlineInTheModelIdentifierIsRejected() {
-		new TagModelVersion("clap\nv2", "v1");
-	}
+	/**
+	 * Values the live provider path never produces — surrounding whitespace, and even a
+	 * control character that would be refused at the serialization boundary — are still
+	 * accepted and preserved verbatim by the record, so a tag set persisted with such a
+	 * version decodes rather than throwing while a store is reopened.
+	 */
+	@Test(timeout = 60000)
+	public void persistedProvenanceIsPreservedExactly() {
+		TagModelVersion whitespace = new TagModelVersion(" clap", "v1 ");
+		Assert.assertEquals(" clap", whitespace.modelIdentifier());
+		Assert.assertEquals("v1 ", whitespace.vocabularyVersion());
 
-	/** A carriage return is rejected. */
-	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void aCarriageReturnInTheVocabularyVersionIsRejected() {
-		new TagModelVersion("clap", "v1\r");
-	}
-
-	/** The field separator the serialization uses (U+001F) is rejected inside a field. */
-	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void theFieldSeparatorIsRejected() {
-		new TagModelVersion("clapv2", "v1");
-	}
-
-	/** The record separator the serialization uses (U+001E) is rejected inside a field. */
-	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void theRecordSeparatorIsRejected() {
-		new TagModelVersion("clap", "v1");
-	}
-	/** A trailing space would be dropped by the marker reader's trim and is rejected. */
-	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void aTrailingSpaceInTheVocabularyVersionIsRejected() {
-		new TagModelVersion("clap", "v1 ");
-	}
-
-	/** A leading space would be dropped by the marker reader's trim and is rejected. */
-	@Test(timeout = 60000, expected = IllegalArgumentException.class)
-	public void aLeadingSpaceInTheModelIdentifierIsRejected() {
-		new TagModelVersion(" clap", "v1");
+		TagModelVersion control = new TagModelVersion("clapv2", "v1\n");
+		Assert.assertEquals("clapv2", control.modelIdentifier());
+		Assert.assertEquals("v1\n", control.vocabularyVersion());
 	}
 }

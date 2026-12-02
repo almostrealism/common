@@ -58,13 +58,43 @@ final class TagValidationKeys {
 
 	/**
 	 * Serializes a tag version into its stable string form, or {@code null} if absent.
+	 * This is the single path that writes a version into the line-oriented marker, so it
+	 * is where the fields are required to be free of control characters: a newline,
+	 * carriage return or one of the {@link #FIELD}/{@link #RECORD} separators would break
+	 * the marker's line structure or make its model/vocabulary boundary ambiguous, and so
+	 * provoke perpetual re-analysis or a key collision. {@link TagModelVersion} itself
+	 * stays lenient so already-persisted provenance decodes; the constraint lives here,
+	 * at the serialization boundary that actually requires it.
 	 *
 	 * @param version the tag version, or {@code null}
 	 * @return the serialized version, or {@code null}
+	 * @throws IllegalArgumentException if either field contains a character below
+	 *                                  {@code U+0020}
 	 */
 	static String tagVersionString(TagModelVersion version) {
-		return version == null ? null
-				: version.modelIdentifier() + FIELD + version.vocabularyVersion();
+		if (version == null) return null;
+		requireMarkerSafe(version.modelIdentifier(), "modelIdentifier");
+		requireMarkerSafe(version.vocabularyVersion(), "vocabularyVersion");
+		return version.modelIdentifier() + FIELD + version.vocabularyVersion();
+	}
+
+	/**
+	 * Rejects a field that carries a control character, so the serialized version
+	 * round-trips through the line-oriented marker unambiguously.
+	 *
+	 * @param value the field value to validate
+	 * @param field the field name, used in the exception message
+	 * @throws IllegalArgumentException if {@code value} contains a character below
+	 *                                  {@code U+0020} (including a newline, carriage
+	 *                                  return or marker separator)
+	 */
+	private static void requireMarkerSafe(String value, String field) {
+		for (int i = 0; i < value.length(); i++) {
+			if (value.charAt(i) < ' ') {
+				throw new IllegalArgumentException(field + " must not contain control characters"
+						+ " (found U+" + String.format("%04X", (int) value.charAt(i)) + ")");
+			}
+		}
 	}
 
 	/**

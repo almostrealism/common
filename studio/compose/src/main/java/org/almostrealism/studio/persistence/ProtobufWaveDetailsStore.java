@@ -337,7 +337,10 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 *
 	 * <p>A tag-only validation (no feature model) stores an empty first line, so the
 	 * lines are split without trimming the content as a whole — a leading empty line must
-	 * survive — and each field is trimmed individually.</p>
+	 * survive. The tag payload is preserved exactly (only a trailing carriage return is
+	 * removed, to tolerate a CRLF line ending) rather than trimmed, so every accepted tag
+	 * version round-trips — including one whose serialized form begins or ends with a field
+	 * separator, which a trim would otherwise strip and so provoke perpetual re-analysis.</p>
 	 *
 	 * @return {@code [model, tagVersion]}, or {@code null} if the marker vouches for nothing
 	 */
@@ -352,8 +355,8 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			if (layout != WaveDetails.FREQUENCY_LAYOUT_VERSION) return null;
 
 			String model = lines[0].trim();
-			String tag = lines.length > 2 && lines[2].trim().startsWith(TAG_PREFIX)
-					? lines[2].trim().substring(TAG_PREFIX.length()).trim() : "";
+			String tagLine = lines.length > 2 ? stripTrailingReturn(lines[2]) : "";
+			String tag = tagLine.startsWith(TAG_PREFIX) ? tagLine.substring(TAG_PREFIX.length()) : "";
 			return new String[] { model.isEmpty() ? null : model, tag.isEmpty() ? null : tag };
 		} catch (NumberFormatException e) {
 			warn("Unreadable frequency layout in validated-model marker at " + marker, e);
@@ -365,13 +368,49 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		}
 	}
 
+	/**
+	 * Removes a single trailing carriage return so a marker written with CRLF line endings
+	 * reads the same as one written with {@code \n}, without otherwise altering the line.
+	 *
+	 * @param line the marker line
+	 * @return the line without a trailing {@code \r}
+	 */
+	private static String stripTrailingReturn(String line) {
+		return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+	}
+
 	@Override
 	public void setValidatedModel(String modelIdentifier, Predicate<Set<String>> complete) {
-		setValidatedModel(modelIdentifier, null, complete);
+		writeValidatedMarker(modelIdentifier, null, complete);
 	}
 
 	/**
 	 * {@inheritDoc}
+	 *
+	 * <p>A {@code null} tag version records exactly what the tag-free
+	 * {@link #setValidatedModel(String, Predicate)} records, so it is routed through that
+	 * method: a subclass that refines the established form keeps governing every library
+	 * without a tag provider, as the interface's default implementation promises.</p>
+	 *
+	 * <p>A non-null tag version is written verbatim into the line-oriented marker, so a tag
+	 * version carrying a line break (one that the {@code AudioLibrary} path rejects before it
+	 * reaches here) is rejected at this boundary rather than silently corrupting the marker.
+	 * The field separators the serialized key uses remain valid.</p>
+	 *
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break
+	 */
+	@Override
+	public void setValidatedModel(String modelIdentifier, String tagVersion,
+								  Predicate<Set<String>> complete) {
+		if (tagVersion == null) {
+			setValidatedModel(modelIdentifier, complete);
+		} else {
+			writeValidatedMarker(modelIdentifier, tagVersion, complete);
+		}
+	}
+
+	/**
+	 * Records the validated feature model and tag version in the marker, or clears it.
 	 *
 	 * <p>A library configured with only a tag provider validates on the tag version alone
 	 * (no feature model), so the marker is cleared only when there is nothing to vouch for
@@ -380,10 +419,21 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 * so {@link #getValidatedModel()} reads no model while the optional tag line still
 	 * vouches for the tag version. The tag line is written only when a tag version was
 	 * validated, so a library with no tag provider writes a byte-identical two-line marker.</p>
+	 *
+	 * @param modelIdentifier the validated feature model, or {@code null}
+	 * @param tagVersion      the validated tag version, or {@code null}
+	 * @param complete        whether the given stored identifiers are all complete
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break, which
+	 *                                  would split or truncate the marker's tag line and so
+	 *                                  provoke perpetual re-analysis on reopen
 	 */
-	@Override
-	public void setValidatedModel(String modelIdentifier, String tagVersion,
-								  Predicate<Set<String>> complete) {
+	private void writeValidatedMarker(String modelIdentifier, String tagVersion,
+									  Predicate<Set<String>> complete) {
+		if (tagVersion != null && (tagVersion.indexOf('\n') >= 0 || tagVersion.indexOf('\r') >= 0)) {
+			throw new IllegalArgumentException("tagVersion must not contain a line break; it would"
+					+ " corrupt the line-oriented validated-model marker");
+		}
+
 		synchronized (writeLock) {
 			if ((modelIdentifier == null && tagVersion == null) || !complete.test(allIdentifiers())) {
 				clearValidatedModel();
