@@ -292,4 +292,131 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 			store.close();
 		}
 	}
+
+	/**
+	 * The validated-model marker records the descriptive-tag version alongside the
+	 * feature model: {@link WaveDetailsStore#needsTagReanalysis(String)} follows it the
+	 * way {@link WaveDetailsStore#needsReanalysis(String)} follows the model, a store
+	 * written with no tag version keeps the model marker and reports no validated tag
+	 * version (so a library first enabling tagging re-tags), and the recorded tag
+	 * version survives a reopen of the store.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void needsTagReanalysisFollowsTheValidatedTagVersion() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-reanalysis");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+			Assert.assertFalse("without a tag version nothing is re-tagged",
+					store.needsTagReanalysis(null));
+			Assert.assertTrue("a store never validated against the tag version is re-tagged",
+					store.needsTagReanalysis("clap2v1"));
+
+			// Validating the feature model alone leaves no tag version, so tagging a
+			// library that predates it is still reported as a re-tag.
+			store.setValidatedModel("sa3", ids -> true);
+			Assert.assertNull("a model-only marker records no tag version", store.getValidatedTagVersion());
+			Assert.assertTrue(store.needsTagReanalysis("clap2v1"));
+
+			store.setValidatedModel("sa3", "clap2v1", ids -> true);
+			Assert.assertEquals("clap2v1", store.getValidatedTagVersion());
+			Assert.assertFalse("a store validated against the tag version is a normal relaunch",
+					store.needsTagReanalysis("clap2v1"));
+			Assert.assertTrue("a changed vocabulary version is re-tagged",
+					store.needsTagReanalysis("clap2v2"));
+			Assert.assertEquals("the feature model marker is unaffected", "sa3", store.getValidatedModel());
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			Assert.assertEquals("the tag version survives a reopen", "clap2v1",
+					reopened.getValidatedTagVersion());
+			Assert.assertFalse(reopened.needsTagReanalysis("clap2v1"));
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
+	 * A library configured with only a tag provider (no feature model) validates on the
+	 * tag version alone: the marker records an empty feature model and the tag version,
+	 * so the tag version is persisted rather than dropped because the model is absent, and
+	 * a same-version relaunch skips re-tagging. This is the tag-only counterpart of
+	 * {@link #needsTagReanalysisFollowsTheValidatedTagVersion()}, where a feature model is
+	 * also present.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void aTagOnlyValidationPersistsTheTagVersion() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-only");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			// No feature model, only a tag version: the marker must still vouch for the
+			// tag version rather than being cleared because the model is null.
+			store.setValidatedModel(null, "clap2v1", ids -> true);
+			Assert.assertEquals("clap2v1", store.getValidatedTagVersion());
+			Assert.assertNull("no feature model is recorded", store.getValidatedModel());
+			Assert.assertFalse("a store validated against the tag version is a normal relaunch",
+					store.needsTagReanalysis("clap2v1"));
+			Assert.assertFalse("a null feature model never needs re-analysis",
+					store.needsReanalysis(null));
+			Assert.assertTrue("a changed tag version is still re-tagged",
+					store.needsTagReanalysis("clap2v2"));
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			Assert.assertEquals("the tag version survives a reopen with no model", "clap2v1",
+					reopened.getValidatedTagVersion());
+			Assert.assertNull("no feature model survives either", reopened.getValidatedModel());
+			Assert.assertFalse(reopened.needsTagReanalysis("clap2v1"));
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
+	 * {@link WaveDetailsStore#getValidatedModelAndTagVersion()} returns the feature model
+	 * and tag version together as one {@code [model, tagVersion]} pair read from a single
+	 * marker snapshot, agreeing with the individual getters for the model-and-tag, tag-only
+	 * and nothing-validated cases.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void getValidatedModelAndTagVersionReadsBothFromOneSnapshot() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-pair");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			String[] none = store.getValidatedModelAndTagVersion();
+			Assert.assertNull("no model before validation", none[0]);
+			Assert.assertNull("no tag version before validation", none[1]);
+
+			store.setValidatedModel("sa3", "clap2v1", ids -> true);
+			String[] both = store.getValidatedModelAndTagVersion();
+			Assert.assertEquals("sa3", both[0]);
+			Assert.assertEquals("clap2v1", both[1]);
+
+			store.setValidatedModel(null, "clap2v2", ids -> true);
+			String[] tagOnly = store.getValidatedModelAndTagVersion();
+			Assert.assertNull("no feature model in the tag-only case", tagOnly[0]);
+			Assert.assertEquals("clap2v2", tagOnly[1]);
+		} finally {
+			store.close();
+		}
+	}
 }
