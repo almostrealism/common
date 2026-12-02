@@ -144,4 +144,28 @@ public class RigidBodyStateTest extends TestSuiteBase {
 
 		assertVectorEquals(new Vector(10.0, 21.0, 36.0), state.getAngularMomentum());
 	}
+
+	/**
+	 * {@link RigidBody.State#update(double)} integrates the orientation vector {@code r} by its
+	 * kinematic rate {@code dr/dt = w x r}, so the increment over one step must scale with the
+	 * length of that step, exactly as the position, momentum and angular-momentum terms do.
+	 *
+	 * <p>With an identity inertia matrix angular velocity equals angular momentum, and with zero
+	 * torque it stays constant. Starting from {@code w = (0, 0, 1)} and {@code r = (1, 0, 0)},
+	 * {@code w x r = (0, 1, 0)}, so after a step of {@code time} the orientation must be
+	 * {@code (1, time, 0)}. A rotation increment that ignores {@code time} would instead advance a
+	 * fixed amount per call regardless of the step, which is not an integration of the rate.</p>
+	 */
+	@Test(timeout = 120000)
+	public void updateScalesRotationByTimeStep() {
+		RigidBody.State state = new RigidBody.State();
+		state.init(new Vector(0.0, 0.0, 0.0), new Vector(1.0, 0.0, 0.0),
+				new Vector(0.0, 0.0, 0.0), new Vector(0.0, 0.0, 1.0),
+				new Vector(0.0, 0.0, 0.0), new Vector(0.0, 0.0, 0.0),
+				1.0, new TransformMatrix(), 1.0);
+
+		state.update(0.5);
+
+		assertVectorEquals(new Vector(1.0, 0.5, 0.0), state.r);
+	}
 }

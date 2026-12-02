@@ -206,10 +206,19 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	private int dispatchesInFlight;
 
 	/**
-	 * Whether a {@link #destroy()} arrived while dispatches were in flight and is waiting for the
-	 * last to complete (see {@link #releaseAfterDispatch()}). Guarded by {@link #dispatchLock}.
+	 * Whether a {@link #destroy()} has been requested (see {@link #releaseAfterDispatch()}). Set
+	 * as soon as a destroy arrives, whether it runs immediately or is deferred because dispatches
+	 * are in flight, so a concurrent access never restores this manager to the instruction cache
+	 * once its destruction has begun. Guarded by {@link #dispatchLock}.
 	 */
 	private boolean destroyRequested;
+
+	/**
+	 * Whether {@link #performDestroy()} has completed. Once set this manager is spent — its
+	 * compiled instructions are released and every operation bound to it has been reset — so it
+	 * must never restore itself to the instruction cache. Guarded by {@link #dispatchLock}.
+	 */
+	private boolean destroyed;
 
 	/** The Process associated with this manager for argument mapping. */
 	private Process<?, ?> process;
@@ -472,9 +481,28 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 			compileIfNecessary();
 			return operators.get(scopeName, arguments.size());
 		} finally {
-			if (accessListener != null) {
+			if (accessListener != null && !isDestroyRequestedOrDone()) {
 				accessListener.accept(this);
 			}
+		}
+	}
+
+	/**
+	 * Whether a {@link #destroy()} has been requested or has already run.
+	 *
+	 * <p>A manager in either state must not restore itself to the instruction cache through its
+	 * {@link #accessListener}: it is about to have (or has already had) its compiled instructions
+	 * released and the operations bound to it reset, so a later lookup that obtained it would
+	 * recompile through an operation whose instruction set manager has been cleared. The destroy
+	 * that removes the manager from the cache may be deferred while a dispatch is retained (see
+	 * {@link #destroy()}), and during that window a concurrent access would otherwise re-insert the
+	 * manager and leave it resident after the deferred destroy completes.</p>
+	 *
+	 * @return {@code true} if destruction has been requested or completed
+	 */
+	private boolean isDestroyRequestedOrDone() {
+		synchronized (dispatchLock) {
+			return destroyRequested || destroyed;
 		}
 	}
 
@@ -519,8 +547,9 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	@Override
 	public void destroy() {
 		synchronized (dispatchLock) {
+			destroyRequested = true;
+
 			if (dispatchesInFlight > 0) {
-				destroyRequested = true;
 				return;
 			}
 
@@ -531,9 +560,14 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	/**
 	 * Releases the compiled instruction set and the kernel structure resources, then notifies every
 	 * destroy listener. Called immediately by {@link #destroy()} when no dispatch is in flight, or
-	 * deferred to the last {@link #releaseAfterDispatch()} when one is.
+	 * deferred to the last {@link #releaseAfterDispatch()} when one is. Idempotent: once it has run,
+	 * the manager is marked {@link #destroyed} and a repeat call returns without releasing or
+	 * notifying again.
 	 */
 	private void performDestroy() {
+		if (destroyed) return;
+		destroyed = true;
+
 		if (operators != null) {
 			operators.destroy();
 			operators = null;
