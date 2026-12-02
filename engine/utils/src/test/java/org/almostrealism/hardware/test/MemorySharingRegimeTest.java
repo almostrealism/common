@@ -435,6 +435,48 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When relocating a buffer fails with an {@link Error} rather than an exception, such as an
+	 * {@link OutOfMemoryError}, the regime is still released before the error reaches the
+	 * caller: the tenant of the same block that was already moved is left without memory, no
+	 * shared memory is held, no pin remains and nothing is reported as shared.
+	 */
+	@Test(timeout = 60000)
+	public void relocationErrorReleasesTheRegime() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = new PackedCollection(SIZE) {
+			@Override
+			public synchronized void relocate(MemoryData target, int offset) {
+				if (target != null) throw new OutOfMemoryError("simulated relocation failure");
+				super.relocate(target, offset);
+			}
+		};
+		c.setTransient(true);
+
+		MemorySharingRegime regime = new MemorySharingRegime(disjointSequence(x, a, b, c));
+		try {
+			regime.establish();
+			Assert.fail("an error while relocating a buffer must fail establishing");
+		} catch (OutOfMemoryError e) {
+			Assert.assertEquals("simulated relocation failure", e.getMessage());
+			Assert.assertEquals(0, regime.getSharedCount());
+			Assert.assertEquals(0, regime.getSharedBytes());
+			Assert.assertEquals(0, regime.getTransientCount());
+			Assert.assertFalse(regime.isShared(a));
+			Assert.assertFalse(regime.isPinning(b));
+			Assert.assertFalse(b.isPinned());
+			Assert.assertFalse(b.isDestroyed());
+			Assert.assertNull(a.getDelegate());
+			Assert.assertTrue(a.isDestroyed());
+			Assert.assertNull(c.getDelegate());
+			Assert.assertFalse(c.isDestroyed());
+		} finally {
+			regime.destroy();
+		}
+	}
+
+	/**
 	 * Retaining is all or nothing: when another regime moves a buffer after it is checked and
 	 * before it is pinned, the pins already placed on earlier buffers are removed before the
 	 * failure is rethrown, so no buffer stays pinned by a regime that failed to retain.

@@ -159,7 +159,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 		try {
 			return share();
-		} catch (RuntimeException e) {
+		} catch (RuntimeException | Error e) {
 			destroy();
 			tenants.clear();
 			tenantsByBuffer.clear();
@@ -265,6 +265,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 				step.getTouched().getTransientBuffers().forEach(this::pin);
 			}
 		} catch (RuntimeException e) {
+			// TODO(review): consider RuntimeException | Error here, matching the rollback in establish()
 			unpinAll();
 			throw e;
 		}
