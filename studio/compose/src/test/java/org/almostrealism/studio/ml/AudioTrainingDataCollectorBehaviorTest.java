@@ -116,20 +116,29 @@ public class AudioTrainingDataCollectorBehaviorTest extends TestSuiteBase {
 
 	/**
 	 * Gaussian-noise augmentation produces a same-length segment whose samples are clamped to
-	 * {@code [-1, 1]}.
+	 * {@code [-1, 1]} and which actually differs from the clean input, so a no-op implementation
+	 * that returned the input unchanged would not pass.
 	 */
 	@Test(timeout = 60000)
 	public void gaussianNoiseIsClampedToUnitRange() {
 		AudioTrainingDataCollector collector = new AudioTrainingDataCollector();
-		PackedCollection segment = pack(0.9, -0.9, 0.5, -0.5, 0.0);
+		double[] original = { 0.9, -0.9, 0.5, -0.5, 0.0 };
+		PackedCollection segment = pack(original);
 
 		PackedCollection noisy = collector.addGaussianNoise(segment, 0.5);
 
 		Assert.assertEquals(segment.getMemLength(), noisy.getMemLength());
-		for (double v : noisy.toArray()) {
+		double[] noisyData = noisy.toArray();
+		boolean anyChanged = false;
+		for (int i = 0; i < noisyData.length; i++) {
+			double v = noisyData[i];
 			Assert.assertTrue("noisy sample " + v + " should be within [-1, 1]",
 					v >= -1.0 && v <= 1.0);
+			if (Math.abs(v - original[i]) > 1e-6) {
+				anyChanged = true;
+			}
 		}
+		Assert.assertTrue("noise augmentation must change at least one sample", anyChanged);
 	}
 
 	/**
