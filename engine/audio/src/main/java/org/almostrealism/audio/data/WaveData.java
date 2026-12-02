@@ -306,7 +306,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		if (fromRate <= 0 || toRate <= 0) {
 			throw new IllegalArgumentException("Sample rates must be positive");
 		}
-		if (fromRate == toRate) return frames;
+		if (fromRate == toRate) return Math.max(1, frames);
 		return Math.max(1, (int) Math.round(frames * (double) toRate / fromRate));
 	}
 
@@ -322,6 +322,15 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * folded band (for example a mel front end with a low upper cutoff) can accept
 	 * that; others should filter first.</p>
 	 *
+	 * <p>The interpolation is expressed as a producer computation so it runs through
+	 * the framework's compiled, device-resident path rather than copying the samples to
+	 * a host {@code double[]} and looping in Java. Output frame {@code i} reads source
+	 * position {@code i*step}; the floor of that position is the left neighbour and
+	 * {@code position-floor} its fraction, each clamped to the last source frame so the
+	 * final frames do not read past the end. {@code frames} is always at least one: a
+	 * {@link WaveData} wraps a {@link PackedCollection}, which rejects a zero-size buffer,
+	 * so an empty channel can neither reach this code nor be returned from it.</p>
+	 *
 	 * @param channel    channel index
 	 * @param sampleRate the desired sample rate in Hz
 	 * @return mono audio for the channel at {@code sampleRate}
@@ -335,18 +344,10 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		PackedCollection source = getChannelData(channel);
 		if (this.sampleRate == sampleRate) return new WaveData(source, sampleRate);
 
-		// frames is always at least one: a WaveData wraps a PackedCollection, which rejects
-		// a zero-size buffer, so an empty channel cannot reach here (and could not be
-		// returned either). The last source frame is therefore always a valid index.
 		int frames = getFrameCount();
 		int length = resampledFrameCount(frames, this.sampleRate, sampleRate);
 		double step = (double) this.sampleRate / sampleRate;
 
-		// Linear interpolation expressed as a producer computation so it runs through the
-		// framework's compiled, device-resident path rather than copying the samples to a
-		// host double[] and looping in Java. Output frame i reads source position i*step;
-		// the floor of that position is the left neighbour and position-floor its fraction,
-		// each clamped to the last source frame so the final frames do not read past the end.
 		Producer<PackedCollection> samples = cp(source);
 		CollectionProducer positions = integers(0, length).multiply(c(step));
 		CollectionProducer floors = floor(positions);

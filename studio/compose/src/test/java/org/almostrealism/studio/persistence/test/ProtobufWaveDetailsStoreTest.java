@@ -385,4 +385,38 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 			reopened.close();
 		}
 	}
+
+	/**
+	 * {@link WaveDetailsStore#getValidatedModelAndTagVersion()} returns the feature model
+	 * and tag version together as one {@code [model, tagVersion]} pair read from a single
+	 * marker snapshot, agreeing with the individual getters for the model-and-tag, tag-only
+	 * and nothing-validated cases.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void getValidatedModelAndTagVersionReadsBothFromOneSnapshot() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-pair");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			String[] none = store.getValidatedModelAndTagVersion();
+			Assert.assertNull("no model before validation", none[0]);
+			Assert.assertNull("no tag version before validation", none[1]);
+
+			store.setValidatedModel("sa3", "clap2v1", ids -> true);
+			String[] both = store.getValidatedModelAndTagVersion();
+			Assert.assertEquals("sa3", both[0]);
+			Assert.assertEquals("clap2v1", both[1]);
+
+			store.setValidatedModel(null, "clap2v2", ids -> true);
+			String[] tagOnly = store.getValidatedModelAndTagVersion();
+			Assert.assertNull("no feature model in the tag-only case", tagOnly[0]);
+			Assert.assertEquals("clap2v2", tagOnly[1]);
+		} finally {
+			store.close();
+		}
+	}
 }

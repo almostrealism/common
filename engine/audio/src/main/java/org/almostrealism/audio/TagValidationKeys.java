@@ -72,12 +72,21 @@ final class TagValidationKeys {
 	 * {@code null} when neither is present (leaving the completeness set unchecked
 	 * exactly as a {@code null} model did before tags participated).
 	 *
+	 * <p>The feature model identifier comes from an external provider and is not
+	 * constrained to exclude the separator characters, so the model is length-prefixed
+	 * rather than merely concatenated: {@code <modelLength><RECORD><model><tagVersion>}.
+	 * The decimal length fixes the model/tag-version boundary exactly, so the encoding is
+	 * injective and a model identifier that happened to contain {@link #RECORD} or
+	 * {@link #FIELD} can never alias a different {@code (model, tagVersion)} pair. The key
+	 * is only ever compared for equality within one run, never persisted or decoded.</p>
+	 *
 	 * @param modelId    the feature model, or {@code null}
 	 * @param tagVersion the serialized tag version, or {@code null}
 	 * @return the combined validation key, or {@code null} if both are absent
 	 */
 	static String validationKey(String modelId, String tagVersion) {
 		if (modelId == null && tagVersion == null) return null;
-		return (modelId == null ? "" : modelId) + (tagVersion == null ? "" : RECORD + tagVersion);
+		String model = modelId == null ? "" : modelId;
+		return model.length() + RECORD + model + (tagVersion == null ? "" : tagVersion);
 	}
 }

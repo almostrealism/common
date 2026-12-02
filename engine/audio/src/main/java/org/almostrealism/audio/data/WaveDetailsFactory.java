@@ -334,10 +334,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 			existing.setActiveModelIdentifier(modelId);
 		}
 
-		// Descriptive tags ride the same pass as features: a sample with audio to
-		// score that does not already carry tags under the current (model, vocabulary
-		// version) is tagged once, so a changed version is recomputed exactly as a
-		// changed feature model is.
+		// Tag in the same pass as features: a sample with audio but no tags under the
+		// current (model, vocabulary version) is tagged once, so a changed version is
+		// recomputed just as a changed feature model is.
 		if (tagProvider != null && existing.getData() != null) {
 			TagModelVersion tagVersion = tagProvider.getTagVersion();
 			if (tagVersion != null && existing.getTags(tagVersion) == null) {

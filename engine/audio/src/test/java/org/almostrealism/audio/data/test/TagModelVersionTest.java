@@ -72,4 +72,15 @@ public class TagModelVersionTest extends TestSuiteBase {
 	public void theRecordSeparatorIsRejected() {
 		new TagModelVersion("clap", "v1");
 	}
+	/** A trailing space would be dropped by the marker reader's trim and is rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void aTrailingSpaceInTheVocabularyVersionIsRejected() {
+		new TagModelVersion("clap", "v1 ");
+	}
+
+	/** A leading space would be dropped by the marker reader's trim and is rejected. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void aLeadingSpaceInTheModelIdentifierIsRejected() {
+		new TagModelVersion(" clap", "v1");
+	}
 }

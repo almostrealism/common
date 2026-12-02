@@ -279,8 +279,9 @@ public class AudioLibrary implements ConsoleFeatures {
 				Comparator.comparing(WaveDetailsJob::getPriority).reversed());
 
 		if (store != null) {
+			String[] validated = store.getValidatedModelAndTagVersion();
 			completeIdentifiers.restore(store.allIdentifiers(),
-					TagValidationKeys.validationKey(store.getValidatedModel(), store.getValidatedTagVersion()));
+					TagValidationKeys.validationKey(validated[0], validated[1]));
 		}
 
 		start();
@@ -1001,11 +1002,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Returns true if the given WaveDetails has frequency data (in the current
 	 * {@link WaveDetails#isFrequencyLayoutCurrent() layout}) and feature data for the
-	 * current model — or any feature data when no feature provider is configured. With a
-	 * tag provider configured, completeness also requires current-version tags, so an
-	 * item that has features but no tags is recomputed and tagged on the next refresh.
-	 * Anything incomplete is recomputed (from the file, without re-encoding) rather than
-	 * trusted.
+	 * current model. With no feature provider the feature portion is satisfied instead by a
+	 * tag provider's current-version tags (a tag-only library need not carry feature
+	 * vectors), falling back to requiring any feature data only when neither provider is
+	 * configured. With a tag provider configured, completeness also requires current-version
+	 * tags. Anything incomplete is recomputed (from the file, without re-encoding).
 	 *
 	 * @param details the WaveDetails to check
 	 * @return true if complete
@@ -1014,11 +1015,12 @@ public class AudioLibrary implements ConsoleFeatures {
 		if (details == null || details.getFreqData() == null || !details.isFrequencyLayoutCurrent()) return false;
 
 		String modelId = currentModelId();
-		boolean featuresComplete = modelId == null ? details.getFeatureData() != null
-				: details.getFeatures(modelId) != null;
+		TagModelVersion tagVersion = TagValidationKeys.currentTagVersion(factory);
+
+		boolean featuresComplete = modelId != null ? details.getFeatures(modelId) != null
+				: tagVersion != null || details.getFeatureData() != null;
 		if (!featuresComplete) return false;
 
-		TagModelVersion tagVersion = TagValidationKeys.currentTagVersion(factory);
 		return tagVersion == null || details.getTags(tagVersion) != null;
 	}
 

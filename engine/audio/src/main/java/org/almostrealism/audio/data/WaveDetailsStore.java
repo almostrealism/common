@@ -207,6 +207,27 @@ public interface WaveDetailsStore extends Closeable {
 	}
 
 	/**
+	 * Return the validated feature model and tag version as a single
+	 * {@code [model, tagVersion]} pair read from one marker snapshot, each entry
+	 * {@code null} when absent (exactly as {@link #getValidatedModel()} and
+	 * {@link #getValidatedTagVersion()} report them individually).
+	 *
+	 * <p>A library seeds its completeness bookkeeping from both values together, so they
+	 * must describe the same marker state: the marker is atomically replaced and shared by
+	 * every store opened on the directory, and reading the two values through separate
+	 * calls could straddle a concurrent writer and return a {@code (model, tagVersion)}
+	 * pair that was never written. This accessor reads both from one snapshot so that
+	 * cannot happen. The default implementation combines the two individual getters, which
+	 * is adequate for implementations that hold no persisted marker; a persisting store
+	 * overrides it to read a single snapshot.</p>
+	 *
+	 * @return {@code [model, tagVersion]}, each entry {@code null} when absent
+	 */
+	default String[] getValidatedModelAndTagVersion() {
+		return new String[] { getValidatedModel(), getValidatedTagVersion() };
+	}
+
+	/**
 	 * Return whether this store's records must be re-tagged for the given tag
 	 * version: it holds records, and it was not last validated against that version
 	 * (see {@link #getValidatedTagVersion()}) — as after upgrading the tagging model

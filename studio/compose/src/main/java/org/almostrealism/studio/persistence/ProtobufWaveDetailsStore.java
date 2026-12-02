@@ -317,6 +317,18 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Reads one marker snapshot so the model and tag version always describe the same
+	 * written state, even if a concurrent writer atomically replaces the marker.</p>
+	 */
+	@Override
+	public String[] getValidatedModelAndTagVersion() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? new String[] { null, null } : new String[] { marker[0], marker[1] };
+	}
+
+	/**
 	 * Reads the validated-model marker, gated on the recorded
 	 * {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency layout}, and returns
 	 * {@code [model, tagVersion]} with an absent entry as {@code null}; returns
@@ -358,13 +370,21 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		setValidatedModel(modelIdentifier, null, complete);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A library configured with only a tag provider validates on the tag version alone
+	 * (no feature model), so the marker is cleared only when there is nothing to vouch for
+	 * — neither a model nor a tag version — or the identifier set is incomplete. An absent
+	 * feature model is then written as an empty first line (not the literal {@code "null"}),
+	 * so {@link #getValidatedModel()} reads no model while the optional tag line still
+	 * vouches for the tag version. The tag line is written only when a tag version was
+	 * validated, so a library with no tag provider writes a byte-identical two-line marker.</p>
+	 */
 	@Override
 	public void setValidatedModel(String modelIdentifier, String tagVersion,
 								  Predicate<Set<String>> complete) {
 		synchronized (writeLock) {
-			// A library configured with only a tag provider validates on the tag version
-			// alone (no feature model), so the marker is cleared only when there is nothing
-			// to vouch for — neither a model nor a tag version — or the set is incomplete.
 			if ((modelIdentifier == null && tagVersion == null) || !complete.test(allIdentifiers())) {
 				clearValidatedModel();
 				return;
@@ -373,11 +393,6 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			// The marker must never vouch for a record that is not yet on disk.
 			diskStore.flush();
 
-			// An absent feature model is written as an empty first line (not the literal
-			// "null"), so getValidatedModel() reads no model while the tag line below still
-			// vouches for the tag version. The tag line is only written when a tag version
-			// was validated, so a library with no tag provider writes a byte-identical
-			// two-line marker.
 			String contents = (modelIdentifier == null ? "" : modelIdentifier)
 					+ "\n" + LAYOUT_PREFIX + WaveDetails.FREQUENCY_LAYOUT_VERSION
 					+ (tagVersion == null ? "" : "\n" + TAG_PREFIX + tagVersion);
