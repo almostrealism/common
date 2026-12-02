@@ -1050,7 +1050,7 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>If the ordering of the new shape {@link TraversalOrdering#readsSameMembers reads the
+	 * <p>If the ordering of the new shape {@link TraversalPolicy#readsSameMembers reads the
 	 * members} this collection's own ordering reads (the same ordering, or another view of the
 	 * same entries, such as the transpose of a sparse matrix), the result views the delegate of
 	 * this collection, or the memory of a collection that owns its memory, directly through it;
@@ -1066,8 +1066,7 @@ public class PackedCollection extends MemoryDataAdapter
 			return this;
 		}
 
-		boolean physical = shape.getOrder() != null && getDelegateOrdering() != null
-				&& getDelegateOrdering().readsSameMembers(shape.getOrder(), getShape());
+		boolean physical = getShape().readsSameMembers(shape);
 		boolean owned = getDelegate() == null;
 		MemoryData target = !physical ? this : owned ? new BytesView(getMem(), getOffset() + getDelegatedLength()) : getDelegate();
 		int offset = !physical ? 0 : owned ? getOffset() : getDelegateOffset();

@@ -380,7 +380,7 @@ public class CompressedRowTraversalOrdering implements TraversalOrdering, Orderi
 	 *
 	 * <p>The derived ordering keeps this ordering as its own transpose, so the transpose of the
 	 * transpose is this ordering itself rather than a second ordering over the same members.
-	 * {@link #readsSameMembers(TraversalOrdering, TraversalPolicy)} therefore recognises the
+	 * {@link TraversalPolicy#readsSameMembers(TraversalPolicy)} therefore recognises the
 	 * relationship from either side: a transposed collection reshaped into this ordering reads the
 	 * same members, as this collection reshaped into its transpose does.</p>
 	 *

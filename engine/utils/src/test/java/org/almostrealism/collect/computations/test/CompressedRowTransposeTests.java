@@ -501,27 +501,28 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
-	 * An ordering reads the members it reads itself and those its transpose reads, for the shape
-	 * of the matrix it describes; an unrelated ordering, or the ordering of the transpose offered
-	 * for a shape of other dimensions, does not.
+	 * A shape reads the members its own ordering reads and those its transpose reads, for the
+	 * shape of the matrix it describes; an unrelated ordering, the ordering of the transpose
+	 * offered for a shape of other dimensions, or a shape without an ordering, does not.
 	 */
 	@Test(timeout = 60000)
 	public void readsSameMembersAcceptsOnlyTheOrderingAndItsTranspose() {
 		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS);
 		TraversalOrdering unrelated = SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0);
-		assertTrue(order.readsSameMembers(order, shape(4, 6)));
-		assertTrue(order.readsSameMembers(order.transpose(), shape(4, 6)));
-		assertFalse(order.readsSameMembers(unrelated, shape(4, 6)));
-		assertFalse(order.readsSameMembers(order.transpose(), shape(6, 4)));
-		assertFalse(order.readsSameMembers(order.transpose(), shape(24)));
-		assertFalse(unrelated.readsSameMembers(order, shape(8)));
+		TraversalPolicy matrix = shape(4, 6).withOrder(order);
+		assertTrue(matrix.readsSameMembers(shape(4, 6).withOrder(order)));
+		assertTrue(matrix.readsSameMembers(shape(6, 4).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(4, 6).withOrder(unrelated)));
+		assertFalse(matrix.readsSameMembers(shape(4, 6)));
+		assertFalse(shape(6, 4).withOrder(order).readsSameMembers(shape(4, 6).withOrder(order.transpose())));
+		assertFalse(shape(24).withOrder(order).readsSameMembers(shape(24).withOrder(order.transpose())));
+		assertFalse(shape(8).withOrder(unrelated).readsSameMembers(shape(8).withOrder(order)));
 	}
 
 	/**
 	 * The transpose of the transpose of an ordering is the ordering itself, so the relationship
-	 * between an ordering and its transpose is recognised from either side: the ordering of the
-	 * transpose, for the {@code (6, 4)} shape of the transpose, reads the members the original
-	 * ordering reads.
+	 * between an ordering and its transpose is recognised from either side: the shape of the
+	 * transpose, {@code (6, 4)}, reads the members the original ordering reads.
 	 */
 	@Test(timeout = 60000)
 	public void readsSameMembersIsSymmetric() {
@@ -529,10 +530,11 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 		CompressedRowTraversalOrdering transposed = order.transpose();
 		assertTrue("the transpose of the transpose should be the ordering", transposed.transpose() == order);
 		assertTrue(transposed.transpose(6, 4).orElse(null) == order);
-		assertTrue(transposed.readsSameMembers(order, shape(6, 4)));
-		assertTrue(transposed.readsSameMembers(transposed, shape(6, 4)));
-		assertFalse(transposed.readsSameMembers(order, shape(4, 6)));
-		assertFalse(transposed.readsSameMembers(SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0), shape(6, 4)));
+		TraversalPolicy transpose = shape(6, 4).withOrder(transposed);
+		assertTrue(transpose.readsSameMembers(shape(4, 6).withOrder(order)));
+		assertTrue(transpose.readsSameMembers(shape(6, 4).withOrder(transposed)));
+		assertFalse(shape(4, 6).withOrder(transposed).readsSameMembers(shape(6, 4).withOrder(order)));
+		assertFalse(transpose.readsSameMembers(shape(6, 4).withOrder(SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0))));
 	}
 
 	/**

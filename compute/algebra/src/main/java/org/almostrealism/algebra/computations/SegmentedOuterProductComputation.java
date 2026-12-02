@@ -85,20 +85,17 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 	/** The number of columns of each operand, summed over for each entry. */
 	private final int width;
 
-	/** The number of columns of the matrix, which is the length of each segment. */
-	private final int segmentLength;
-
 	/**
 	 * The number of stored entries of the matrix. With none, the output is a single unused
 	 * element that the kernel leaves at zero rather than reading an entry that does not exist.
 	 */
 	private final int entries;
 
-	/** The shape of the matrix, carrying its ordering. */
+	/**
+	 * The shape of the matrix, carrying its ordering, which enumerates its rows; its second
+	 * dimension is the number of columns, the length of each segment.
+	 */
 	private final TraversalPolicy matrixShape;
-
-	/** The ordering of the matrix, which enumerates its rows. */
-	private final TraversalOrdering order;
 
 	/** The ordering giving the row of the entry at each physical position. */
 	private final TraversalOrdering rows;
@@ -128,11 +125,9 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 											Producer<PackedCollection> right) {
 		super(name, outputShape(matrixShape, width), 1, left, right);
 		this.width = width;
-		this.segmentLength = matrixShape.length(1);
 		this.matrixShape = matrixShape;
-		this.order = matrixShape.getOrder();
-		this.rows = order.memberSegments(segmentLength).orElseThrow();
-		this.entries = order.getLength().orElseThrow();
+		this.rows = matrixShape.getOrder().memberSegments(matrixShape.length(1)).orElseThrow();
+		this.entries = matrixShape.getOrder().getLength().orElseThrow();
 	}
 
 	/**
@@ -167,7 +162,7 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
-		segments = order.bind(manager).segments(segmentLength).orElseThrow();
+		segments = matrixShape.getOrder().bind(manager).segments(matrixShape.length(1)).orElseThrow();
 		boundRows = rows.bind(manager);
 	}
 
@@ -179,7 +174,7 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 	@Override
 	public int getScopeArgumentCount(int cap) {
 		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap)
-				+ order.getArgumentCount() + rows.getArgumentCount());
+				+ matrixShape.getOrder().getArgumentCount() + rows.getArgumentCount());
 	}
 
 	/**
@@ -210,7 +205,7 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 	@Override
 	public String signature() {
 		String signature = super.signature();
-		String ordering = order.signature();
+		String ordering = matrixShape.getOrder().signature();
 		String rowOrdering = rows.signature();
 		if (signature == null || ordering == null || rowOrdering == null) return null;
 		return signature + "|matrix=" + matrixShape.signature() + "|order=" + ordering + "|rows=" + rowOrdering;

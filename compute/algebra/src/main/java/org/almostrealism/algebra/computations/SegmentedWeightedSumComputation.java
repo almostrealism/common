@@ -99,9 +99,6 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	/** The number of input columns, each reduced independently into an output column. */
 	private final int width;
 
-	/** The number of columns of the matrix, which is the length of each segment. */
-	private final int segmentLength;
-
 	/**
 	 * The shape through which the matrix is read, carrying its ordering. It is the shape of the
 	 * matrix operand, except for the {@link #deltaDependent Jacobian-vector product} with respect
@@ -109,9 +106,6 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 * the shape of the matrix it perturbs.
 	 */
 	private final TraversalPolicy matrixShape;
-
-	/** The ordering of the matrix, which enumerates its rows. */
-	private final TraversalOrdering order;
 
 	/** The enumeration of the rows, bound to the arguments of the kernel being compiled. */
 	private OrderingSegments segments;
@@ -148,9 +142,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 											Producer<PackedCollection> input) {
 		super(name, outputShape(matrixShape, width), 1, matrix, input);
 		this.width = width;
-		this.segmentLength = matrixShape.length(1);
 		this.matrixShape = matrixShape;
-		this.order = matrixShape.getOrder();
 	}
 
 	/**
@@ -187,7 +179,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
-		segments = order.bind(manager).segments(segmentLength).orElseThrow();
+		segments = matrixShape.getOrder().bind(manager).segments(matrixShape.length(1)).orElseThrow();
 	}
 
 	/**
@@ -198,7 +190,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
-		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap) + order.getArgumentCount());
+		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap) + matrixShape.getOrder().getArgumentCount());
 	}
 
 	/**
@@ -230,7 +222,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	@Override
 	public String signature() {
 		String signature = super.signature();
-		String ordering = order.signature();
+		String ordering = matrixShape.getOrder().signature();
 		if (signature == null || ordering == null) return null;
 		return signature + "|matrix=" + matrixShape.signature() + "|order=" + ordering;
 	}
@@ -391,10 +383,11 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 */
 	private CollectionProducer inputGradient(Producer<?> target, Producer<PackedCollection> weight) {
 		int rows = matrixShape.length(0);
-		Optional<TraversalOrdering> transposeOrder = order.transpose(rows, segmentLength);
+		int cols = matrixShape.length(1);
+		Optional<TraversalOrdering> transposeOrder = matrixShape.getOrder().transpose(rows, cols);
 		if (transposeOrder.isEmpty() || transposeOrder.get().segments(rows).isEmpty()) return null;
 
-		TraversalPolicy transposeShape = new TraversalPolicy(transposeOrder.get(), segmentLength, rows);
+		TraversalPolicy transposeShape = new TraversalPolicy(transposeOrder.get(), cols, rows);
 		CollectionProducer gradient = new SegmentedWeightedSumComputation(getName() + "Transpose",
 				transposeShape, width, getInputs().get(MATRIX), upstream(weight));
 		return c(getInputs().get(INPUT)).delta(target, ReduceAxis.OUT,
@@ -425,7 +418,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 *         row of each entry
 	 */
 	private CollectionProducer entryGradient(Producer<PackedCollection> weight) {
-		if (order.memberSegments(segmentLength).isEmpty()) return null;
+		if (matrixShape.getOrder().memberSegments(matrixShape.length(1)).isEmpty()) return null;
 		return new SegmentedOuterProductComputation(getName() + "EntryGradient", matrixShape, width,
 				upstream(weight), getInputs().get(INPUT));
 	}
@@ -442,7 +435,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 *         not have one element per stored entry (one element for a matrix storing none)
 	 */
 	private CollectionProducer entryTangent(Producer<PackedCollection> tangent) {
-		OptionalInt entries = order.getLength();
+		OptionalInt entries = matrixShape.getOrder().getLength();
 		if (entries.isEmpty()) return null;
 
 		int size = Math.max(1, entries.getAsInt());
