@@ -18,6 +18,8 @@ from typing import Optional
 from urllib.parse import quote
 
 import github_api
+import github_check_status
+import private_link_incident
 import server
 from server import mcp
 
@@ -420,6 +422,12 @@ def github_pr_reply(
     if err:
         return err
 
+    blocked = private_link_incident.guard(
+        server, "github_pr_reply", f"{owner}/{repo} PR #{pr_number} review reply",
+        body=body)
+    if blocked:
+        return blocked
+
     server._audit("github_pr_reply", comment_id=comment_id, pr_number=pr_number)
 
     result = server._github_request(
@@ -563,6 +571,12 @@ def github_create_pr(
     if not effective_head:
         return {"ok": False, "error": "head branch is required"}
 
+    blocked = private_link_incident.guard(
+        server, "github_create_pr", f"{owner}/{repo} new PR",
+        title=title, body=body)
+    if blocked:
+        return blocked
+
     server._audit("github_create_pr", title=title, base=effective_base, head=effective_head)
 
     result = server._github_request("POST", f"/repos/{owner}/{repo}/pulls", {
@@ -677,6 +691,12 @@ def github_update_pr(
             "ok": False,
             "error": "nothing to update: pass a title, a body, or both",
         }
+
+    blocked = private_link_incident.guard(
+        server, "github_update_pr", f"{org or ''}/{repo or ''} PR update".strip("/"),
+        title=payload.get("title"), body=payload.get("body"))
+    if blocked:
+        return blocked
 
     # An archived round is read-only, and its pull request's title and
     # description are part of that frozen record, so the same guards as
@@ -971,9 +991,11 @@ def github_pr_check_status(
     and check runs for that exact commit. This answers whether the CI
     pipeline has run for the latest commit and whether it passed.
 
-    The ``pipeline_current`` flag in the response indicates whether at
-    least one workflow run targets the PR's HEAD commit SHA — if False,
-    the run results shown are for an older commit.
+    The ``pipeline_current`` flag in the response indicates whether a
+    readable signal targets the PR's HEAD commit SHA — a workflow run
+    matching that SHA, or, on the degraded path, a combined commit status
+    (which is always queried for the HEAD commit). If False, the run
+    results shown are for an older commit.
 
     Run-level status can lag per-job state while a pipeline is executing;
     for the authoritative per-job breakdown of any run listed here, use
@@ -996,6 +1018,15 @@ def github_pr_check_status(
         Dictionary with pr_number, head_sha, pipeline_current flag,
         overall_status, workflow_runs list, and check_runs list. Failed
         check runs include html_url and details_url for log access.
+
+        A sub-request that fails (for example, a token with Actions:read but
+        not Checks:read on a repository, where the check-runs endpoint 403s)
+        does not fail the whole call: the result still answers ok=True with
+        the signals that were readable, carries ``partial: true`` and an
+        ``errors`` dict naming the failed request(s), and ``overall_status``
+        is derived from the workflow runs and, where available, the combined
+        commit status. ``overall_status`` is ``unknown`` only when no signal
+        at all could be read.
     """
     server._require_scope("github")
     if org and repo:
@@ -1048,6 +1079,11 @@ def github_pr_check_status(
     if not head_sha:
         return {"ok": False, "error": "Could not determine PR head commit SHA"}
 
+    # Sub-request failures are collected here rather than failing the whole
+    # call: a token may be able to read one endpoint but not another on the
+    # same repository, and a partial answer is more useful than none.
+    partial_errors: dict = {}
+
     # Fetch workflow runs for the head SHA
     runs_result = server._github_request(
         "GET",
@@ -1055,7 +1091,8 @@ def github_pr_check_status(
     )
 
     if isinstance(runs_result, dict) and runs_result.get("ok") is False:
-        return runs_result
+        partial_errors["workflow_runs_error"] = runs_result
+        runs_result = {}
 
     workflow_runs = []
     pipeline_current = False
@@ -1082,11 +1119,12 @@ def github_pr_check_status(
     )
 
     if isinstance(check_result, dict) and check_result.get("ok") is False:
-        return {
-            "ok": False,
-            "error": "Failed to fetch check runs",
-            "check_runs_error": check_result,
-        }
+        # A fine-grained PAT may have Actions:read but not Checks:read on a
+        # given repository, so check-runs 403s while workflow runs succeed.
+        # Record the error and fall back to workflow runs / commit status
+        # below rather than discarding the data already fetched.
+        partial_errors["check_runs_error"] = check_result
+        check_result = {}
 
     check_runs = []
     if isinstance(check_result, dict):
@@ -1110,29 +1148,27 @@ def github_pr_check_status(
                 check_info["details_url"] = check.get("details_url", "")
             check_runs.append(check_info)
 
-    # Derive overall status
-    if not workflow_runs and not check_runs:
-        overall = "no_runs"
-    elif workflow_runs and not pipeline_current:
-        overall = "stale"
-    else:
-        # An in-progress check (status != "completed") means CI is still
-        # running even if other checks have already concluded — report
-        # "pending" rather than letting completed conclusions decide.
-        has_incomplete_checks = any(
-            r.get("status") != "completed" for r in check_runs
+    # When the primary signals could not be read, the combined commit status
+    # is a second, independently-permissioned signal (Commit statuses: read),
+    # so try it as a fallback rather than returning a status derived from
+    # nothing. This covers a forbidden check-runs request and equally a
+    # forbidden workflow-runs request that left no check runs to fall back on.
+    commit_status_state = ""
+    if partial_errors and not check_runs:
+        status_result = server._github_request(
+            "GET",
+            f"/repos/{owner}/{repo}/commits/{head_sha}/status",
         )
-        conclusions = [r["conclusion"] for r in check_runs if r.get("conclusion")]
-        if has_incomplete_checks:
-            overall = "pending"
-        elif not conclusions:
-            overall = "pending"
-        elif any(c == "failure" for c in conclusions):
-            overall = "failure"
-        elif all(c in ("success", "skipped", "neutral") for c in conclusions):
-            overall = "success"
-        else:
-            overall = "mixed"
+        if isinstance(status_result, dict) and status_result.get("ok") is False:
+            partial_errors["commit_status_error"] = status_result
+        elif isinstance(status_result, dict) and status_result.get("total_count", 0):
+            commit_status_state = status_result.get("state", "")
+            pipeline_current = True
+
+    overall = github_check_status.overall_status(
+        workflow_runs, check_runs, commit_status_state, pipeline_current,
+        bool(partial_errors),
+    )
 
     next_steps: list = []
     if overall == "no_runs":
@@ -1154,8 +1190,13 @@ def github_pr_check_status(
         next_steps = ["All checks passed; the PR is ready to review or merge"]
     elif overall == "pending":
         next_steps = ["CI is still running; check back later"]
+    elif overall == "unknown":
+        next_steps = [
+            "CI status could not be read; see 'errors' for the failed "
+            "request(s) and confirm the token's permissions on this repository",
+        ]
 
-    return {
+    result = {
         "ok": True,
         "pr_number": effective_pr,
         "repo": f"{owner}/{repo}",
@@ -1167,6 +1208,13 @@ def github_pr_check_status(
         "check_runs": check_runs,
         "next_steps": next_steps,
     }
+    # A partial result still answers ok=True (the workflow runs and/or commit
+    # status were read); the failed sub-requests are surfaced under 'errors'
+    # so the caller sees the status is incomplete and why.
+    if partial_errors:
+        result["partial"] = True
+        result["errors"] = partial_errors
+    return result
 
 @mcp.tool()
 def github_pr_labels(
@@ -1268,210 +1316,3 @@ def github_pr_labels(
         "head_branch": head.get("ref"),
         "head_sha": head.get("sha"),
     }
-
-@mcp.tool()
-def github_list_workflow_runs(
-    workflow: str = "",
-    branch: str = "",
-    event: str = "",
-    status: str = "",
-    actor: str = "",
-    limit: int = 20,
-    workstream_id: str = "",
-    org: str = "",
-    repo: str = "",
-) -> dict:
-    """Search GitHub Actions workflow runs for a repository.
-
-    Unlike ``github_pr_check_status`` (which is scoped to one PR's HEAD
-    commit), this lists arbitrary workflow runs so a failure that only
-    reproduces in CI can be found and inspected — e.g. every ``failure``
-    run of ``analysis.yaml`` on ``master``, or the most recent
-    ``workflow_dispatch`` runs of a given workflow. Pair it with
-    ``github_workflow_run_status`` to drill into a specific run's jobs.
-
-    This is a discovery tool, not a status tool: the run-level ``status``
-    and ``updated_at`` in the listing can lag the run's actual per-job
-    state — a run listed as ``queued`` may already have jobs executing or
-    failed. Never judge a run's outcome or freshness from this listing;
-    follow up with ``github_workflow_run_status`` on the run id. When the
-    user names a specific run or job, query that run id directly instead
-    of selecting a run from this listing.
-
-    Args:
-        workflow: Workflow file name (e.g. ``analysis.yaml``) or numeric
-            workflow id to restrict to a single workflow. Empty (default)
-            lists runs across all workflows.
-        branch: Filter by head branch. Empty (default) means any branch.
-        event: Filter by triggering event (``push``, ``pull_request``,
-            ``workflow_dispatch``, ``schedule``, ...). Empty means any.
-        status: Filter by run status or conclusion (``queued``,
-            ``in_progress``, ``completed``, ``success``, ``failure``,
-            ``cancelled``, ``timed_out``, ...). Empty means any.
-        actor: Filter by the GitHub login that triggered the run. Empty
-            means any.
-        limit: Maximum number of runs to return (1-100). Defaults to 20.
-        workstream_id: Workstream to resolve the repo from. Defaults to
-            the token context.
-        org: GitHub org (owner) to address directly. Must be passed
-            together with ``repo``; bypasses workstream resolution and is
-            checked against the workspace scope gate.
-        repo: GitHub repository name. Must be passed together with ``org``.
-
-    Returns:
-        dict with ok=True, total_count, returned, and a workflow_runs
-        list; or ok=False with error details.
-    """
-    server._require_scope("github")
-    if org and repo:
-        server._require_org_in_scope(org)
-    owner, repo, _, err = server._resolve_github_repo(
-        workstream_id=workstream_id, branch=branch, owner=org, repo=repo,
-    )
-    if err:
-        return err
-
-    server._audit("github_list_workflow_runs", workflow=workflow, branch=branch,
-           event=event, status=status, workstream_id=workstream_id)
-
-    return github_api.list_workflow_runs(
-        owner, repo, workflow=workflow, branch=branch, event=event,
-        status=status, actor=actor, limit=limit,
-    )
-
-@mcp.tool()
-def github_workflow_run_status(
-    run_id: int,
-    workstream_id: str = "",
-    org: str = "",
-    repo: str = "",
-) -> dict:
-    """Get the status, jobs, and failed steps of a single workflow run.
-
-    Given a run id (from ``github_list_workflow_runs`` or a run URL),
-    fetches the run's outcome and the per-job breakdown, including which
-    steps failed and their log URLs — the detail needed to diagnose a CI
-    failure without a PR context. This per-job view is authoritative;
-    prefer it over the run-level status shown by listing tools, which
-    can lag.
-
-    The failed-step names identify the job and step, not the individual
-    failing tests: step logs and per-test output are not returned here.
-    Pass a failing job's id to ``github_job_logs`` for those — it is the
-    only way to see a stack trace from a failure that does not reproduce
-    outside CI. Reproducing the job locally remains the alternative, and
-    for a test-matrix job means mirroring the AR_TEST_GROUP, AR_TEST_GROUPS
-    and hardware flags from the workflow definition.
-
-    Args:
-        run_id: The numeric workflow run id.
-        workstream_id: Workstream to resolve the repo from. Defaults to
-            the token context.
-        org: GitHub org (owner) to address directly. Must be passed
-            together with ``repo``; bypasses workstream resolution and is
-            checked against the workspace scope gate.
-        repo: GitHub repository name. Must be passed together with ``org``.
-
-    Returns:
-        dict with ok=True, a shaped run, a jobs list (each with its
-        failed_steps and html_url), and a summary (total/failed job counts
-        and the run's status/conclusion); or ok=False with error details.
-    """
-    server._require_scope("github")
-    if org and repo:
-        server._require_org_in_scope(org)
-    if not run_id:
-        return {"ok": False, "error": "run_id is required"}
-    owner, repo, _, err = server._resolve_github_repo(
-        workstream_id=workstream_id, owner=org, repo=repo,
-    )
-    if err:
-        return err
-
-    server._audit("github_workflow_run_status", run_id=run_id,
-           workstream_id=workstream_id)
-
-    return github_api.get_workflow_run_status(owner, repo, run_id)
-
-
-@mcp.tool()
-def github_job_logs(
-    job_id: int = 0,
-    tail_lines: int = 200,
-    grep: str = "",
-    workstream_id: str = "",
-    org: str = "",
-    repo: str = "",
-) -> dict:
-    """Read the log of a single workflow job.
-
-    ``github_workflow_run_status`` reports which job and which step failed, and
-    a test job's own summary names the tests that failed — but neither carries
-    the stack trace, the assertion, or the output leading up to it. This does,
-    which is what makes a CI-only failure diagnosable without reproducing it.
-
-    Logs run to megabytes, so this returns the END of one by default: a failure
-    is reported at the end, and the beginning is setup. Use ``grep`` to narrow
-    to the lines that matter first — the filter is applied before the tail, so
-    ``grep`` with a large ``tail_lines`` finds every match rather than only the
-    matches near the end.
-
-    Args:
-        job_id: Numeric job id, from ``github_workflow_run_status``.
-        tail_lines: Lines to return from the end (default 200); 0 returns all,
-            which for a large log may exceed what the caller can accept.
-        grep: Regular expression; only matching lines are considered.
-        workstream_id: Workstream to resolve repo from. Defaults to token context.
-        org: GitHub org (owner) to address directly. Must be passed together
-            with ``repo``; bypasses workstream resolution and is checked
-            against the workspace scope gate.
-        repo: GitHub repository name. Must be passed together with ``org``.
-
-    Returns:
-        dict with ok=True, ``lines``, ``returned``, ``matched_lines``,
-        ``total_lines`` and ``truncated``; or ok=False with error details.
-    """
-    server._require_scope("github")
-    if org and repo:
-        server._require_org_in_scope(org)
-    if not job_id:
-        return {"ok": False, "error": "job_id is required"}
-    owner, repo, _, err = server._resolve_github_repo(
-        workstream_id=workstream_id, owner=org, repo=repo,
-    )
-    if err:
-        return err
-
-    server._audit("github_job_logs", job_id=job_id,
-           workstream_id=workstream_id)
-
-    return github_api.get_job_logs(owner, repo, job_id,
-                                   tail_lines=tail_lines, grep=grep)
-
-
-@mcp.tool()
-def github_list_runners(org: str = "") -> dict:
-    """List the organization's self-hosted GitHub Actions runners (read-only).
-
-    Asks the FlowTree controller's ``GET /api/runners``, which reads the
-    organization's runners through the controller's own GitHub credentials and
-    reports each runner's name, status (online/offline), whether it is busy, and
-    its labels. This is a diagnostic view of what the controller sees when it
-    decides which runner the CI ``build`` job should use (``/api/runners/select``,
-    the ``ar-build`` label) — use it to confirm a fleet is online, idle, and
-    carrying ``ar-build`` after bringing it up.
-
-    Args:
-        org: GitHub organization to list runners for. Defaults to the
-            controller's configured organization when empty.
-
-    Returns:
-        dict from the controller: ok=True with ``listed`` and a ``runners`` list
-        (each with name/status/busy/idle/labels); or ok=False with ``error``
-        (for example, the controller's token lacks the "Self-hosted runners"
-        read permission).
-    """
-    server._require_scope("github")
-    server._audit("github_list_runners", org=org)
-    path = "/api/runners" + (f"?org={quote(org)}" if org else "")
-    return server._controller_get(path)

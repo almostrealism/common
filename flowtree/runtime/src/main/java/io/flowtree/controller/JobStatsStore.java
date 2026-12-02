@@ -16,6 +16,8 @@
 
 package io.flowtree.controller;
 
+import io.flowtree.jobs.BlockReport;
+import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.JobCompletionEvent;
 import org.almostrealism.io.Truncation;
 
@@ -48,97 +50,6 @@ import io.flowtree.api.FlowTreeApiEndpoint;
  */
 public class JobStatsStore extends ControllerDatabase {
 
-    /** DDL statement that creates the {@code job_timing} table if it does not yet exist. */
-    private static final String CREATE_TABLE = ""
-        + "CREATE TABLE IF NOT EXISTS job_timing ("
-        + "    job_id         VARCHAR(255) PRIMARY KEY,"
-        + "    workstream_id  VARCHAR(255) NOT NULL,"
-        + "    status         VARCHAR(32)  NOT NULL,"
-        + "    started_at     TIMESTAMP    NOT NULL,"
-        + "    completed_at   TIMESTAMP,"
-        + "    wall_clock_ms  BIGINT,"
-        + "    duration_ms    BIGINT,"
-        + "    duration_api_ms BIGINT,"
-        + "    cost_usd       DOUBLE,"
-        + "    num_turns      INTEGER,"
-        + "    session_id     VARCHAR(255),"
-        + "    exit_code      INTEGER,"
-        + "    description    VARCHAR(1000),"
-        + "    subtype        VARCHAR(64),"
-        + "    session_error  BOOLEAN,"
-        + "    permission_denials INTEGER,"
-        + "    target_branch  VARCHAR(255),"
-        + "    commit_hash    VARCHAR(64),"
-        + "    pull_request_url VARCHAR(1000),"
-        + "    error_message  VARCHAR(2000),"
-        + "    trigger_reason VARCHAR(64) DEFAULT 'manual',"
-        + "    heartbeat_at   TIMESTAMP,"
-        + "    phase          VARCHAR(64),"
-        + "    submitted_at   TIMESTAMP,"
-        + "    submitted_by   VARCHAR(255),"
-        + "    required_labels VARCHAR(2000),"
-        + "    node           VARCHAR(255)"
-        + ")";
-
-    /** DDL statement that creates an index on {@code (workstream_id, started_at)} for efficient queries. */
-    private static final String CREATE_INDEX =
-        "CREATE INDEX IF NOT EXISTS idx_timing_ws_started ON job_timing (workstream_id, started_at)";
-
-    /**
-     * DDL for the per-runner cost table. One row per (job, runner) pair holds
-     * the cumulative USD cost that runner accrued across all of the job's phase
-     * invocations. Joined back to {@code job_timing} on {@code job_id} for the
-     * time-window and workstream filters used by the aggregation queries.
-     */
-    private static final String CREATE_RUNNER_COST_TABLE = ""
-        + "CREATE TABLE IF NOT EXISTS job_runner_cost ("
-        + "    job_id   VARCHAR(255) NOT NULL,"
-        + "    runner   VARCHAR(64)  NOT NULL,"
-        + "    cost_usd DOUBLE,"
-        + "    PRIMARY KEY (job_id, runner)"
-        + ")";
-
-    /**
-     * Table storing per-model cost breakdowns per job. Mirrors the structure
-     * of {@code job_runner_cost} but keyed by provider/model identifier
-     * (e.g. {@code "openrouter/claude-opus-5-5"}) instead of runner name.
-     */
-    private static final String CREATE_MODEL_COST_TABLE = ""
-        + "CREATE TABLE IF NOT EXISTS job_model_cost ("
-        + "    job_id   VARCHAR(255) NOT NULL,"
-        + "    model    VARCHAR(128)  NOT NULL,"
-        + "    cost_usd DOUBLE,"
-        + "    PRIMARY KEY (job_id, model)"
-        + ")";
-
-    /**
-     * ALTER TABLE statements to add new columns to existing databases.
-     * HSQLDB 2.x does not support {@code IF NOT EXISTS} on {@code ADD COLUMN},
-     * so these statements will throw if the column already exists. The
-     * initialization loop catches and ignores those errors.
-     */
-    private static final String[] SCHEMA_MIGRATIONS = {
-        "ALTER TABLE job_timing ADD COLUMN subtype VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN session_error BOOLEAN",
-        "ALTER TABLE job_timing ADD COLUMN permission_denials INTEGER",
-        "ALTER TABLE job_timing ADD COLUMN target_branch VARCHAR(255)",
-        "ALTER TABLE job_timing ADD COLUMN commit_hash VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN pull_request_url VARCHAR(1000)",
-        "ALTER TABLE job_timing ADD COLUMN error_message VARCHAR(2000)",
-        "ALTER TABLE job_timing ADD COLUMN slack_message_ts VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN trigger_reason VARCHAR(64) DEFAULT 'manual'",
-        "ALTER TABLE job_timing ADD COLUMN heartbeat_at TIMESTAMP",
-        "ALTER TABLE job_timing ADD COLUMN phase VARCHAR(64)",
-        "ALTER TABLE job_timing ADD COLUMN submitted_at TIMESTAMP",
-        "ALTER TABLE job_timing ADD COLUMN submitted_by VARCHAR(255)",
-        "ALTER TABLE job_timing ADD COLUMN required_labels VARCHAR(2000)",
-        "ALTER TABLE job_timing ADD COLUMN node VARCHAR(255)"
-    };
-
-    /** DML statement that removes stale {@code STARTED} rows older than a given cutoff timestamp. */
-    private static final String CLEAN_ORPHANS =
-        "DELETE FROM job_timing WHERE status = 'STARTED' AND started_at < ?";
-
     /**
      * Computes the weekly-statistics rollups. Recreated whenever the
      * connection is opened and discarded when it is closed, so it always
@@ -146,6 +57,19 @@ public class JobStatsStore extends ControllerDatabase {
      * {@link #initialize()} has run.
      */
     private WeeklyStatsAggregator weeklyStatsAggregator;
+    /**
+     * Computes the windowed throughput retrospective. Recreated whenever the
+     * connection is opened and discarded when it is closed, so it always reads
+     * through the live connection. {@code null} until {@link #initialize()} has
+     * run.
+     */
+    private WindowStatsAggregator windowStatsAggregator;
+    /**
+     * Writes the per-job cost and token breakdown side tables. Recreated
+     * whenever the connection is opened and discarded when it is closed.
+     * {@code null} until {@link #initialize()} has run.
+     */
+    private JobBreakdownRecorder breakdownRecorder;
     /**
      * Trigger reasons registered before the job_timing row exists, applied
      * on the next {@link #recordJobStarted} call. The completion-listener
@@ -174,23 +98,17 @@ public class JobStatsStore extends ControllerDatabase {
     @Override
     protected void prepare() throws SQLException {
         try (Statement stmt = connection().createStatement()) {
-            stmt.execute(CREATE_TABLE);
-            stmt.execute(CREATE_INDEX);
-            stmt.execute(CREATE_RUNNER_COST_TABLE);
-            stmt.execute(CREATE_MODEL_COST_TABLE);
-            for (String migration : SCHEMA_MIGRATIONS) {
-                try {
-                    stmt.execute(migration);
-                } catch (SQLException ignored) {
-                    // Column may already exist on databases that were
-                    // created with the updated CREATE TABLE statement
-                }
-            }
+            stmt.execute(JobTimingSchema.CREATE_TABLE);
+            stmt.execute(JobTimingSchema.CREATE_INDEX);
+            stmt.execute(JobTimingSchema.CREATE_RUNNER_COST_TABLE);
+            stmt.execute(JobTimingSchema.CREATE_MODEL_COST_TABLE);
+            stmt.execute(JobTimingSchema.CREATE_TOKEN_TABLE);
         }
+        addColumns(JobTimingSchema.MIGRATIONS);
 
         // Clean orphaned STARTED rows older than 7 days
         Instant cutoff = Instant.now().minusSeconds(7 * 24 * 3600);
-        try (PreparedStatement ps = connection().prepareStatement(CLEAN_ORPHANS)) {
+        try (PreparedStatement ps = connection().prepareStatement(JobTimingSchema.CLEAN_ORPHANS)) {
             ps.setTimestamp(1, Timestamp.from(cutoff));
             int cleaned = ps.executeUpdate();
             if (cleaned > 0) {
@@ -199,6 +117,8 @@ public class JobStatsStore extends ControllerDatabase {
         }
 
         weeklyStatsAggregator = new WeeklyStatsAggregator(connection());
+        windowStatsAggregator = new WindowStatsAggregator(connection());
+        breakdownRecorder = new JobBreakdownRecorder(connection());
     }
 
     /**
@@ -209,6 +129,8 @@ public class JobStatsStore extends ControllerDatabase {
     public synchronized void close() {
         super.close();
         weeklyStatsAggregator = null;
+        windowStatsAggregator = null;
+        breakdownRecorder = null;
     }
 
     /**
@@ -561,8 +483,36 @@ public class JobStatsStore extends ControllerDatabase {
             event.getPermissionDenials(),
             event.getTargetBranch(), event.getCommitHash(),
             event.getPullRequestUrl(), event.getErrorMessage());
+        if (event.getBlockedCategory() != null) {
+            recordBlockedFields(event);
+        }
         recordRunnerCosts(event.getJobId(), event.getCostByRunner());
         recordModelCosts(event.getJobId(), event.getCostByModel());
+        recordTokens(event.getJobId(), event.getInputTokens(), event.getOutputTokens(),
+                event.getCacheReadTokens(), event.getCacheWriteTokens());
+    }
+
+    /**
+     * Persists the structured block fields of a {@link Status#BLOCKED} event so
+     * {@code getJob}/{@code getRecentJobs} can report its category and detail
+     * after the in-memory event has aged out or the controller has restarted.
+     * The base row (status, {@code error_message} carrying the human summary)
+     * is written by {@link #recordJobCompleted}; this refines it.
+     *
+     * @param event the blocked completion event
+     */
+    private void recordBlockedFields(JobCompletionEvent event) {
+        try (PreparedStatement ps = connection().prepareStatement(
+                "UPDATE job_timing SET blocked_category = ?, blocked_detail = ?, "
+                + "blocked_verified = ? WHERE job_id = ?")) {
+            ps.setString(1, truncate(event.getBlockedCategory(), 32));
+            ps.setString(2, truncate(event.getBlockedDetail(), 2000));
+            ps.setBoolean(3, event.isBlockedVerified());
+            ps.setString(4, event.getJobId());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            warn("Failed to record blocked fields: " + e.getMessage());
+        }
     }
 
     /**
@@ -616,7 +566,8 @@ public class JobStatsStore extends ControllerDatabase {
      *                     or empty clears any existing rows for the job
      */
     public synchronized void recordRunnerCosts(String jobId, Map<String, Double> costByRunner) {
-        recordCostsInTable(jobId, "job_runner_cost", "runner", 64, costByRunner);
+        if (!isOpen()) return;
+        breakdownRecorder.recordRunnerCosts(jobId, costByRunner);
     }
 
     /**
@@ -628,42 +579,25 @@ public class JobStatsStore extends ControllerDatabase {
      *                    {@code null} or empty clears any existing rows for the job
      */
     public synchronized void recordModelCosts(String jobId, Map<String, Double> costByModel) {
-        recordCostsInTable(jobId, "job_model_cost", "model", 128, costByModel);
+        if (!isOpen()) return;
+        breakdownRecorder.recordModelCosts(jobId, costByModel);
     }
 
     /**
-     * Shared implementation for {@link #recordRunnerCosts} and {@link #recordModelCosts}.
-     * Deletes existing rows for the job in {@code table}, then inserts one row per entry,
-     * truncating the key to {@code maxKeyLen} characters.
+     * Records the token counts for a job, replacing any existing row so a
+     * re-reported completion event is idempotent. Delegates to
+     * {@link JobBreakdownRecorder}; a no-op when the store is closed.
+     *
+     * @param jobId      the job identifier
+     * @param input      input tokens
+     * @param output     output tokens
+     * @param cacheRead  cache-read tokens
+     * @param cacheWrite cache-write tokens
      */
-    private void recordCostsInTable(String jobId, String table, String keyColumn,
-                                    int maxKeyLen, Map<String, Double> costs) {
-        if (!isOpen() || jobId == null) return;
-
-        try (PreparedStatement del = connection().prepareStatement(
-                "DELETE FROM " + table + " WHERE job_id = ?")) {
-            del.setString(1, jobId);
-            del.executeUpdate();
-        } catch (SQLException e) {
-            warn("Failed to clear costs for job " + jobId + " in " + table + ": " + e.getMessage());
-            return;
-        }
-
-        if (costs == null || costs.isEmpty()) return;
-
-        String sql = "INSERT INTO " + table + " (job_id, " + keyColumn + ", cost_usd) VALUES (?, ?, ?)";
-        try (PreparedStatement ps = connection().prepareStatement(sql)) {
-            for (Map.Entry<String, Double> entry : costs.entrySet()) {
-                if (entry.getKey() == null) continue;
-                ps.setString(1, jobId);
-                ps.setString(2, truncate(entry.getKey(), maxKeyLen));
-                ps.setDouble(3, entry.getValue() != null ? entry.getValue() : 0.0);
-                ps.addBatch();
-            }
-            ps.executeBatch();
-        } catch (SQLException e) {
-            warn("Failed to record costs for job " + jobId + " in " + table + ": " + e.getMessage());
-        }
+    public synchronized void recordTokens(String jobId, long input, long output,
+                                          long cacheRead, long cacheWrite) {
+        if (!isOpen()) return;
+        breakdownRecorder.recordTokens(jobId, input, output, cacheRead, cacheWrite);
     }
 
     /**
@@ -854,21 +788,26 @@ public class JobStatsStore extends ControllerDatabase {
             if (workstreamId != null) ps.setString(1, workstreamId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    Timestamp started = rs.getTimestamp("started_at");
-                    Timestamp beat = rs.getTimestamp("heartbeat_at");
-                    result.add(new ActiveJob(
-                            rs.getString("job_id"),
-                            rs.getString("workstream_id"),
-                            started == null ? null : started.toInstant(),
-                            beat == null ? null : beat.toInstant(),
-                            rs.getString("description"),
-                            rs.getString("node")));
+                    result.add(rowToActiveJob(rs));
                 }
             }
         } catch (SQLException e) {
             warn("Failed to query active jobs: " + e.getMessage());
         }
         return result;
+    }
+
+    /** Constructs an {@link ActiveJob} from the current row of a result set. */
+    private static ActiveJob rowToActiveJob(ResultSet rs) throws SQLException {
+        Timestamp started = rs.getTimestamp("started_at");
+        Timestamp beat = rs.getTimestamp("heartbeat_at");
+        return new ActiveJob(
+                rs.getString("job_id"),
+                rs.getString("workstream_id"),
+                started == null ? null : started.toInstant(),
+                beat == null ? null : beat.toInstant(),
+                rs.getString("description"),
+                rs.getString("node"));
     }
 
     /**
@@ -936,20 +875,25 @@ public class JobStatsStore extends ControllerDatabase {
             if (workstreamId != null) ps.setString(1, workstreamId);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    Timestamp submitted = rs.getTimestamp("submitted_at");
-                    result.add(new PendingJob(
-                            rs.getString("job_id"),
-                            rs.getString("workstream_id"),
-                            submitted == null ? null : submitted.toInstant(),
-                            rs.getString("submitted_by"),
-                            rs.getString("required_labels"),
-                            rs.getString("description")));
+                    result.add(rowToPendingJob(rs));
                 }
             }
         } catch (SQLException e) {
             warn("Failed to query pending jobs: " + e.getMessage());
         }
         return result;
+    }
+
+    /** Constructs a {@link PendingJob} from the current row of a result set. */
+    private static PendingJob rowToPendingJob(ResultSet rs) throws SQLException {
+        Timestamp submitted = rs.getTimestamp("submitted_at");
+        return new PendingJob(
+                rs.getString("job_id"),
+                rs.getString("workstream_id"),
+                submitted == null ? null : submitted.toInstant(),
+                rs.getString("submitted_by"),
+                rs.getString("required_labels"),
+                rs.getString("description"));
     }
 
     /**
@@ -1067,6 +1011,47 @@ public class JobStatsStore extends ControllerDatabase {
     }
 
     /**
+     * Returns one consistent snapshot of a job's record — its event, its pending
+     * or active record, its submission time and its phase — from a single read,
+     * or {@code null} when the job is unknown or the store is unavailable.
+     *
+     * <p>A single-job lookup derives the job's event, its lifecycle state, the
+     * workstream that owns it, its submission time and its phase from this one
+     * row, so a transition between reads cannot make the response combine fields
+     * from different lifecycle states. The {@link JobRecord#pending()} record is
+     * built only for a {@code SUBMITTED} row and {@link JobRecord#active()} only
+     * for a {@code STARTED} one, matching {@link #getPendingJobs} and
+     * {@link #getActiveJobs}.</p>
+     *
+     * @param jobId the job identifier
+     * @return the snapshot, or {@code null} when the job is unknown or the store
+     *         is unavailable
+     */
+    public synchronized JobRecord getJobRecord(String jobId) {
+        if (!isOpen() || jobId == null) return null;
+
+        String sql = "SELECT * FROM job_timing WHERE job_id = ?";
+        try (PreparedStatement ps = connection().prepareStatement(sql)) {
+            ps.setString(1, jobId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (!rs.next()) return null;
+                JobCompletionEvent.Status status = parseStatus(rs.getString("status"));
+                PendingJob pending = status == JobCompletionEvent.Status.SUBMITTED
+                        ? rowToPendingJob(rs) : null;
+                ActiveJob active = status == JobCompletionEvent.Status.STARTED
+                        ? rowToActiveJob(rs) : null;
+                Timestamp submitted = rs.getTimestamp("submitted_at");
+                Instant submittedAt = submitted == null ? null : submitted.toInstant();
+                String phase = rs.getString("phase");
+                return new JobRecord(rowToEvent(rs), pending, active, submittedAt, phase);
+            }
+        } catch (SQLException e) {
+            warn("Failed to query job record: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * Constructs a {@link JobCompletionEvent} from the current row of a ResultSet.
      * Returns a best-effort reconstruction; Claude-specific fields default to zero/null.
      * Cost fields are populated from the per-runner and per-model cost tables so that
@@ -1077,6 +1062,22 @@ public class JobStatsStore extends ControllerDatabase {
      * has not been completed yet, e.g. a {@code STARTED} status). The plain
      * constructor stamps {@code Instant.now()}, which would make every read return the
      * read-time instant rather than when the job actually happened.</p>
+     *
+     * <p>The event's {@code startedAt} is left {@code null} for a job that never
+     * started: that row's {@code started_at} column is only a {@code NOT NULL}
+     * placeholder seeded to the submission time (see {@link #recordJobSubmitted})
+     * until a real start overwrites it, so a {@code started_at} still equal to
+     * {@code submitted_at} — on a {@code SUBMITTED} row, or on one cancelled before
+     * it ever started — is that placeholder, and presenting it as a real start
+     * would make a job that never ran look started.</p>
+     *
+     * <p>The persisted {@code error_message} is applied even to a status whose
+     * reconstruction factory does not take one, such as {@link JobCompletionEvent.Status#SUCCESS}:
+     * that column doubles as a diagnostic summary channel (enforcement-rule
+     * retirement reasons folded in by {@link CodingAgentJobEvent#forJob}, for
+     * one), and dropping it here would lose that summary every time the
+     * controller reloads the job. Statuses whose factory already set the
+     * message keep it.</p>
      */
     private JobCompletionEvent rowToEvent(ResultSet rs) throws SQLException {
         String jobId = rs.getString("job_id");
@@ -1087,12 +1088,7 @@ public class JobStatsStore extends ControllerDatabase {
         String pullRequestUrl = rs.getString("pull_request_url");
         String errorMessage = rs.getString("error_message");
 
-        JobCompletionEvent.Status status;
-        try {
-            status = JobCompletionEvent.Status.valueOf(statusStr);
-        } catch (IllegalArgumentException e) {
-            status = JobCompletionEvent.Status.STARTED;
-        }
+        JobCompletionEvent.Status status = parseStatus(statusStr);
 
         JobCompletionEvent event;
         if (status == JobCompletionEvent.Status.FAILED) {
@@ -1103,22 +1099,35 @@ public class JobStatsStore extends ControllerDatabase {
             event = JobCompletionEvent.degraded(jobId, description, errorMessage);
         } else if (status == JobCompletionEvent.Status.CANCELLED) {
             event = JobCompletionEvent.cancelled(jobId, description, errorMessage);
+        } else if (status == JobCompletionEvent.Status.BLOCKED
+                && rs.getString("blocked_category") != null) {
+            event = CodingAgentJobEvent.blocked(jobId, description, new BlockReport(
+                    rs.getString("blocked_category"), rs.getString("blocked_detail"),
+                    rs.getBoolean("blocked_verified")));
         } else {
             event = new JobCompletionEvent(jobId, status, description);
         }
 
+        // Restore the persisted error_message when the factory above did not
+        // set one (see javadoc); statuses that already carry it are untouched.
+        if (errorMessage != null && event.getErrorMessage() == null) {
+            event.setErrorMessage(errorMessage);
+        }
+
         // Source the event time from the persisted row: completed_at when present,
-        // started_at otherwise. The constructor's Instant.now() stamp is overwritten
-        // so readers see when the job actually happened rather than when this row was
-        // read. setTimestamp updates both timestamp and eventTime.
+        // started_at otherwise.
         Timestamp completedTs = rs.getTimestamp("completed_at");
         Timestamp startedTs = rs.getTimestamp("started_at");
+        Timestamp submittedTs = rs.getTimestamp("submitted_at");
         Instant rowInstant = completedTs != null ? completedTs.toInstant()
                 : (startedTs != null ? startedTs.toInstant() : null);
         if (rowInstant != null) {
             event.setTimestamp(rowInstant);
         }
-        if (startedTs != null) {
+        // started_at is seeded to submitted_at at submission and overwritten only
+        // on a real start, so a started_at still equal to submitted_at is the
+        // placeholder (a SUBMITTED row, or one cancelled before it started).
+        if (startedTs != null && !startedTs.equals(submittedTs)) {
             event.setStartedAt(startedTs.toInstant());
         }
         if (completedTs != null) {
@@ -1138,6 +1147,22 @@ public class JobStatsStore extends ControllerDatabase {
         event.setCostByModel(queryCostForJob(jobId, "job_model_cost", "model"));
 
         return event;
+    }
+
+    /**
+     * Parses a stored status string, defaulting to {@code STARTED} for a value
+     * that does not name a known status (a row left by an older schema or a
+     * partial write).
+     *
+     * @param statusStr the persisted status column value
+     * @return the parsed status, or {@code STARTED} when it is unrecognised
+     */
+    private static JobCompletionEvent.Status parseStatus(String statusStr) {
+        try {
+            return JobCompletionEvent.Status.valueOf(statusStr);
+        } catch (IllegalArgumentException e) {
+            return JobCompletionEvent.Status.STARTED;
+        }
     }
 
     /**
@@ -1185,6 +1210,24 @@ public class JobStatsStore extends ControllerDatabase {
     public synchronized WeeklyStats getWeeklyStats(String workstreamId, LocalDate weekStart) {
         if (!isOpen()) return new WeeklyStats();
         return weeklyStatsAggregator.forWeek(workstreamId, weekStart);
+    }
+
+    /**
+     * Computes the windowed throughput retrospective for {@code query}:
+     * outcomes, spend, tokens, turns and agent time over an arbitrary
+     * window, with per-kind, per-workstream and per-node breakdowns.
+     *
+     * @param query         the window and optional workstream filter
+     * @param now           the reference instant for running-job time and the
+     *                      unresponsive label
+     * @param lostThreshold the wait past which a still-submitted job counts as
+     *                      {@link PendingJob#LOST}
+     * @return the computed stats, empty when the store is closed
+     */
+    public synchronized WindowStats getWindowStats(WindowQuery query, Instant now,
+                                                   Duration lostThreshold) {
+        if (!isOpen()) return new WindowStats();
+        return windowStatsAggregator.forWindow(query, now, lostThreshold);
     }
 
     /**
@@ -1394,7 +1437,7 @@ public class JobStatsStore extends ControllerDatabase {
      *         its first {@code maxLength} characters otherwise, or
      *         {@code null} if {@code s} is {@code null}
      */
-    private static String truncate(String s, int maxLength) {
+    static String truncate(String s, int maxLength) {
         return s == null ? null : Truncation.CUT.apply(s, maxLength);
     }
 

@@ -180,6 +180,46 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	/** List of callbacks to invoke when this manager is destroyed. */
 	private List<Runnable> destroyListeners;
 
+	/**
+	 * Dedicated monitor guarding the dispatch-retention lifecycle &mdash; {@link #retainForDispatch()},
+	 * {@link #releaseAfterDispatch()}, {@link #destroy()} and the {@link #performDestroy()} they run.
+	 *
+	 * <p>It is deliberately <em>not</em> the instance monitor that {@link #getOperator(ExecutionKey)}
+	 * (and {@link #getInstructionSet()}/{@link #getKernelStructureContext(Computation)}) hold. That
+	 * method holds {@code this} while its access listener inserts into the shared instruction cache,
+	 * and a capacity-pressure insertion evicts another manager and calls its {@link #destroy()} from
+	 * within the cache monitor. Synchronizing {@code destroy()} on {@code this} would therefore order
+	 * [manager monitor &rarr; cache monitor] against [cache monitor &rarr; manager monitor] and two
+	 * threads evicting each other's managers would deadlock. This monitor is a leaf &mdash; nothing it
+	 * guards acquires the cache monitor, the instance monitor, or an operation monitor (the destroy
+	 * listeners reset operation-local state without locking) &mdash; so the retain/destroy coordination
+	 * stays atomic without joining that cycle.</p>
+	 */
+	private final Object dispatchLock = new Object();
+
+	/**
+	 * The number of dispatches currently using this manager's compiled instructions (see
+	 * {@link #retainForDispatch()}). While it is positive a {@link #destroy()} is deferred so a
+	 * running dispatch never has its instructions released out from under it. Guarded by
+	 * {@link #dispatchLock}.
+	 */
+	private int dispatchesInFlight;
+
+	/**
+	 * Whether a {@link #destroy()} has been requested (see {@link #releaseAfterDispatch()}). Set
+	 * as soon as a destroy arrives, whether it runs immediately or is deferred because dispatches
+	 * are in flight, so a concurrent access never restores this manager to the instruction cache
+	 * once its destruction has begun. Guarded by {@link #dispatchLock}.
+	 */
+	private boolean destroyRequested;
+
+	/**
+	 * Whether {@link #performDestroy()} has completed. Once set this manager is spent — its
+	 * compiled instructions are released and every operation bound to it has been reset — so it
+	 * must never restore itself to the instruction cache. Guarded by {@link #dispatchLock}.
+	 */
+	private boolean destroyed;
+
 	/** The Process associated with this manager for argument mapping. */
 	private Process<?, ?> process;
 
@@ -441,8 +481,58 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 			compileIfNecessary();
 			return operators.get(scopeName, arguments.size());
 		} finally {
-			if (accessListener != null) {
+			if (accessListener != null && !isDestroyRequestedOrDone()) {
 				accessListener.accept(this);
+			}
+		}
+	}
+
+	/**
+	 * Whether a {@link #destroy()} has been requested or has already run.
+	 *
+	 * <p>A manager in either state must not restore itself to the instruction cache through its
+	 * {@link #accessListener}: it is about to have (or has already had) its compiled instructions
+	 * released and the operations bound to it reset, so a later lookup that obtained it would
+	 * recompile through an operation whose instruction set manager has been cleared. The destroy
+	 * that removes the manager from the cache may be deferred while a dispatch is retained (see
+	 * {@link #destroy()}), and during that window a concurrent access would otherwise re-insert the
+	 * manager and leave it resident after the deferred destroy completes.</p>
+	 *
+	 * @return {@code true} if destruction has been requested or completed
+	 */
+	private boolean isDestroyRequestedOrDone() {
+		synchronized (dispatchLock) {
+			return destroyRequested || destroyed;
+		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Marks a dispatch as reading this manager's compiled instructions. A {@link #destroy()}
+	 * that arrives while any dispatch is retained is deferred until the last completes, so an
+	 * eviction firing mid-dispatch never releases the native instruction set or the kernel
+	 * structure resources the running kernel reads.</p>
+	 */
+	@Override
+	public void retainForDispatch() {
+		synchronized (dispatchLock) {
+			dispatchesInFlight++;
+		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Releases a dispatch's hold on this manager's compiled instructions, performing a
+	 * {@link #destroy()} that was deferred while dispatches were in flight once the last completes.</p>
+	 */
+	@Override
+	public void releaseAfterDispatch() {
+		synchronized (dispatchLock) {
+			if (--dispatchesInFlight == 0 && destroyRequested) {
+				destroyRequested = false;
+				performDestroy();
 			}
 		}
 	}
@@ -450,10 +540,34 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Destroys the compiled instruction set and notifies all destroy listeners.</p>
+	 * <p>Destroys the compiled instruction set and notifies all destroy listeners, unless a dispatch
+	 * is currently using the instructions ({@link #retainForDispatch()}), in which case the destroy
+	 * is deferred until the last such dispatch completes (see {@link #releaseAfterDispatch()}).</p>
 	 */
 	@Override
 	public void destroy() {
+		synchronized (dispatchLock) {
+			destroyRequested = true;
+
+			if (dispatchesInFlight > 0) {
+				return;
+			}
+
+			performDestroy();
+		}
+	}
+
+	/**
+	 * Releases the compiled instruction set and the kernel structure resources, then notifies every
+	 * destroy listener. Called immediately by {@link #destroy()} when no dispatch is in flight, or
+	 * deferred to the last {@link #releaseAfterDispatch()} when one is. Idempotent: once it has run,
+	 * the manager is marked {@link #destroyed} and a repeat call returns without releasing or
+	 * notifying again.
+	 */
+	private void performDestroy() {
+		if (destroyed) return;
+		destroyed = true;
+
 		if (operators != null) {
 			operators.destroy();
 			operators = null;

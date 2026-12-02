@@ -88,6 +88,28 @@ Computations do **not** override `delta` themselves;
 overrides it on their behalf (dispatching the identity cases to the default and everything else to
 the extension points below), so a `CollectionProducerComputation` never touches `delta` directly.
 
+### Holding a value constant: `stopGradient`
+
+The first identity case can be asked for on purpose. `GradientFeatures.stopGradient(producer)`
+returns a
+[`CollectionStopGradientComputation`](../../compute/algebra/src/main/java/org/almostrealism/collect/computations/CollectionStopGradientComputation.java),
+which has the shape of `producer`, evaluates to its values and embeds into a kernel as `producer`
+would, but presents no inputs for matching: `matchableInputs()` is empty, the case that the
+matching contract of `Producer` provides for a producer held constant with respect to
+differentiation. No target is reachable through it,
+so its delta with respect to anything but itself is zero, and every rule that differentiates a
+consumer skips it as an input that `cannotMatch` the target — no zero-valued terms are built.
+
+It is for a value whose dependence on the variables does not contribute to the derivative being
+taken. `ActivationFeatures.logSoftmax` (and with it every softmax layer) holds the row maximum it
+subtracts constant: the result is invariant to that shift, so the derivative through the maximum is
+exactly zero, and taking it anyway selects the largest element and builds terms that cancel (for a
+small classifier, about half of the kernels of each training step). The constancy holds for the
+producer graph; a consumer whose Jacobian falls through to differentiating its own expression as a
+whole (`TraversableDeltaComputation`) reads the stopped input's expression as embedded, and so
+differentiates through it. `stopGradient` is therefore not a strict detach. Use it only where the
+true derivative through the stopped value is zero, so that both paths give the same result.
+
 ---
 
 ## 3. Inside a computation: the extension points
@@ -148,12 +170,34 @@ input), then the chain-rule matrix, then `deltaMatrix` as the last resort.
 | `CollectionSumComputation` | `deltaDependent` | every element of a group gets the group output's weight; a tangent is summed over each group |
 | `PackedCollectionRepeat` | `deltaDependent` | each input element appears in `r` copies with derivative 1, so `OUT` sums the copies' weights and `IN` repeats the input's tangent |
 | `CollectionMaxComputation` | `deltaDependent` | the derivative of the selected (argmax) element; `max` is not linear |
-| `CollectionExponentComputation` | `deltaDependent` | power rule `d/dx[uᵛ] = v·u^(v-1)·du/dx` when the base depends on the target and the exponent is constant |
+| `IndexProjectionProducerComputation` (permute, enumerate, subset, and with them `transpose()`) | `deltaDependent` → `deltaProjected` | each output is one input element, so `IN` applies the same projection to the tangent (`projectionOf`), and `OUT` sends the weight back through `inverseProjection` — the inverse permutation for `CollectionPermute`, and for a `PackedCollectionEnumerate` that is a permutation (how `transpose()` is built); a projection with no inverse (one that repeats or skips elements) contracts the Jacobian |
+| `CollectionExponentComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | power rule: `deltaElement(1)` is `v·u^(v-1)`, the partial for the base; no partial is given for an exponent that depends on the target |
+| `CollectionMinusComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | `-1` at every element, so a reduced delta negates the weight or the tangent; every `subtract` goes through it |
+| `UnaryCollectionComputation` (sine, cosine, hyperbolic tangent), `CollectionExponentialComputation`, `CollectionLogarithmComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | the cofactor `g'(f(x))` — `cos x`, `-sin x`, `1 - tanh² x`, `eˣ`, `1/x` — which the `NONE` rule also multiplies by |
 
 The product computation shows the pattern clearly: `deltaElement(i)` returns the product of every
 *other* operand, which the dispatcher turns into both reduced deltas and the Jacobian. The override
 of `deltaDependent` there handles only the `NONE` Jacobian specially (via `expandAndMultiply`),
 deferring to `super.deltaDependent` for the reduced axes.
+
+An element-wise computation that implements only its `NONE` Jacobian is a defect, not a
+shortcut: its reduced deltas, which every backward pass takes, fall through to the chain rule
+through an `InputStub` or to `jacobianContraction`, and so build the diagonal `n × n` Jacobian
+and contract it. Until they declared `deltaElement`, negation, the exponential, the logarithm,
+the trigonometric functions and powers all did this, so the reverse-mode delta of every
+subtraction (and with it of `x - mean(x)`) grew with the square of its size.
+
+### A derivative belongs to a primitive, never to a composite
+
+The derivative of a composite — a mean, a variance, a normalization, an activation built from
+primitives — is whatever the rules of its primitives make of it. No computation evaluates one
+graph and differentiates by another, and no composite carries a closed-form gradient of its
+own: two producers of the same function must differentiate identically, or the written formula
+and the library method stop being interchangeable. When a written formula differentiates
+slowly, the cause is a primitive whose reduced delta forms a Jacobian, and the fix is that
+primitive's rule. A gradient that genuinely has to be written by hand belongs in a dedicated
+layer whose forward and backward are written separately, not in a producer. The rules are
+stated in [compute/CLAUDE.md](../../compute/CLAUDE.md).
 
 ### Decision guide: adding a computation
 

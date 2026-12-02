@@ -54,6 +54,7 @@ from the schema and invisible to MCP clients.
 @mcp.tool()
 def workstream_register(
     default_branch: str,
+    justification: str,           # <-- required (no default), so it comes before defaulted params
     base_branch: str = "master",
     required_labels: str = "",    # <-- declared here, appears in MCP schema
     dependent_repos: str = "",    # <-- declared here, appears in MCP schema
@@ -345,7 +346,6 @@ on runs that go on to pass.
 | Directory | Server name | Tool registration pattern |
 |-----------|-------------|---------------------------|
 | `manager/` | ar-manager | `@mcp.tool()` decorator on each function |
-| `consultant/` | ~~ar-consultant~~ (retired, not registered) | `@mcp.tool()` decorator on each function |
 | `build-validator/` | ar-build-validator | `@mcp.tool()` decorator on each function |
 | `test-runner/` | ar-test-runner | `@server.list_tools()` handler returning `Tool(name=...)` entries |
 | `jmx/` | ar-jmx | `@server.list_tools()` handler returning `Tool(name=...)` entries |

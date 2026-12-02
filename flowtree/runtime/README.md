@@ -11,6 +11,9 @@ containers (no GPU), and a native macOS agent running as a launchd service for
 jobs that require `platform=macos` (see
 [Native macOS agent](#native-macos-agent-launchd-with-metal) below). Both are
 deployed by the same workflow and connect outbound to the same controller.
+A Linux machine can also join as a native host Server installed by hand (see
+[Native Linux host Server](#native-linux-host-server-systemd) below), which is
+not part of the deploy workflow.
 
 ```
   External triggers
@@ -119,6 +122,22 @@ This script (run from the repo root):
 ./flowtree/runtime/rebuild.sh ar-manager            # just the manager
 ```
 
+### Rehearse a deploy
+
+```bash
+./flowtree/runtime/rebuild.sh --rehearse --agents
+```
+
+`--rehearse` does everything a deploy does up to and including the preflight of
+the new images — the Maven build, every image build, the isolated preflight —
+then stops: nothing running is stopped, replaced or pruned. Images are built
+under a separate compose project (`REHEARSAL_PROJECT`, default
+`flowtree-rehearsal`) so the live stack's image tags are never touched. Every
+host path the script uses (secrets, data, configuration) derives from
+`FLOWTREE_HOST_DIR` (default `/Users/Shared/flowtree`), so a rehearsal on a
+machine that is not the deploy host points it at a scratch directory. CI runs
+the rehearsal as the `deploy-rehearsal` job; see "What the `deploy-rehearsal` job covers" in [`../../.github/CLAUDE.md`](../../.github/CLAUDE.md).
+
 ### Start the agent pool too
 
 ```bash
@@ -143,6 +162,39 @@ FLOWTREE_AGENT_ENV=/Users/Shared/flowtree/secrets/agent.env \
 With no terminal attached, a missing `FLOWTREE_ROOT_HOST` or
 `CLAUDE_CODE_OAUTH_TOKEN` fails with the name of the missing key instead of
 waiting on a prompt.
+
+### Controller operator settings
+
+Operator settings for the controller stack — the consultant backend
+(`AR_CONSULTANT_BACKEND`), its endpoint and model variables, image pins, port
+overrides — reach the services through the compose project's env file
+(`flowtree/runtime/controller/.env`), which compose interpolates on every
+invocation. That file is **gitignored and derived**: a deploy runs from a fresh
+checkout whose `actions/checkout` clean step (`git clean -ffdx`) deletes it, and
+`rebuild.sh` regenerates it each run. A setting left only in it therefore resets
+to its compose default on the next deploy — this is how `AR_CONSULTANT_BACKEND`
+silently fell back to `llamacpp`.
+
+Put operator settings in the **operator settings file** instead, which lives
+outside the working tree so no checkout clean touches it:
+
+```bash
+# /Users/Shared/flowtree/secrets/controller.env
+AR_CONSULTANT_BACKEND=openrouter
+```
+
+`rebuild.sh` reads it on every run and carries every line into the compose
+`.env`. Its location defaults to `${SECRETS_DIR}/controller.env` (beside the
+other deploy secrets) and is overridable with `FLOWTREE_CONTROLLER_ENV` — the
+deploy workflow passes the `FLOWTREE_CONTROLLER_ENV` repository variable, exactly
+as `FLOWTREE_AGENT_ENV` locates the agent pool's env file. One file carries every
+setting, rather than a repository variable per setting.
+
+For a value `rebuild.sh` computes itself (`FLEET_BIND_ADDR`), an operator value
+wins over the computed default: an exported environment variable first, then the
+operator settings file, then detection. After the stack is up the deploy
+workflow prints the effective non-secret settings (the backend name, for
+instance) in its job summary, so a reset is visible on the deploy that causes it.
 
 ### Manual compose commands
 
@@ -212,15 +264,61 @@ not there after a reboot and, on a host where the account is only reached via
 `su`, refuses bootstraps outright. `tools/ci/macos/README.md` ("Deploying the
 native macOS agent") covers the runner and the registration.
 
+### Native Linux host Server (systemd)
+
+On a Linux host, one host Server runs every Node of the machine — native
+Nodes that run jobs in-process and, with the Docker Node kind, Nodes that
+launch a container per job — instead of one Server inside each agent
+container. It is installed the same way as the macOS agent, with a systemd
+system unit in place of the LaunchDaemon:
+
+```bash
+# as the account the Server should run as
+install -D -m 600 agent/linux/agent.env.example ~/flowtree-agent/agent.env   # then fill it in
+install -D -m 644 agent/linux/nodes.properties.example ~/flowtree-agent/nodes.properties   # optional typed node list
+./agent/linux/install.sh
+# first time only: it stops and prints the one `sudo` command (register-unit.sh,
+# run from a checkout the administrator owns) that registers the unit;
+# run it as an administrator, then run install.sh again
+```
+
+`install.sh` refuses to start when the env file, which holds the agent's
+credential, can be read or written by any account but its owner, without
+Maven 3.9 or later (jobs isolate their
+Maven installs with a split local repository) and, when the node list
+configures a Docker Node, without a Docker daemon the account can reach. It
+builds and atomically swaps the JARs under `~/flowtree-agent`, appends the
+node list to the installed `agent.properties`, renders
+`almostrealism-flowtree-agent.service` and fails unless it is byte-for-byte the
+unit systemd loaded, enabled at boot and not awaiting a daemon-reload. It then
+restarts the process (`Restart=always` brings it back) and fails unless the new
+process connects to the controller. `agent/linux/smoke.sh` is the operations
+end-to-end check: it sends one job to the native Node and one to the Docker
+Node through the controller and requires both to succeed.
+
 ---
 
 ## Core Architecture
 
 A FlowTree network consists of **Servers** and **Nodes**:
 
-- A **Server** listens for peer connections and manages a **NodeGroup** — a collection of Nodes that process jobs locally.
+- A **Server** listens for peer connections and manages a **NodeGroup** — a collection of Nodes that take jobs from the network and run them.
 - Each **Node** maintains peer connections to Nodes on other Servers, forming a mesh network. Nodes relay jobs to peers based on activity ratings and queue depth, naturally load-balancing work across the network.
 - Jobs are created by **JobFactory** instances and distributed through the network. When a Node finishes a job, it picks up the next one from its queue or receives relayed work from a peer.
+
+A Node has a **kind** (`NodeKind`) that decides how it runs a job. A *native* Node
+(today's `Node`) runs the job in the Server's own process, on the host the Server
+runs on. A *Docker* Node (`DockerNode`) runs each job in a fresh container and
+reports the result back, so one host Server can offer isolated container capacity
+alongside native capacity rather than running a whole Server inside each container.
+A *Colima* Node (`ColimaNode`) is a Docker Node whose containers run under Colima:
+it passes `docker --context <name>` on every `run` and `rm`, using
+`nodes.<i>.context` when set and Colima's default `colima` context otherwise, so a
+host that also runs Docker Desktop never sends its containers to the wrong daemon.
+A `docker` Node accepts `nodes.<i>.context` too; without it, it uses the ambient context.
+A Node's kind, labels and resource limits come from an indexed `nodes.<i>.*`
+configuration (`NodeConfig`); the legacy `nodes.initial` count still produces a
+homogeneous group of native Nodes, so existing deployments behave identically.
 
 ```
 Server A (port 7766)         Server B (port 7766)
@@ -237,8 +335,12 @@ Servers discover each other through explicit connection (host + port) or through
 | Class | Role |
 |-------|------|
 | `Server` | Accepts peer connections, manages a `NodeGroup`, routes jobs |
-| `NodeGroup` | Collection of `Node` instances sharing a `JobFactory` |
-| `Node` | Processes one job at a time, relays excess work to peers |
+| `NodeGroup` | Collection of `Node` instances (possibly of mixed kinds); manages one or more `JobFactory` tasks, polling each for work per cycle |
+| `Node` | Base class: runs one job at a time (in-process for a native Node), relays excess work to peers |
+| `NodeKind` | A Node's kind (`native`, `docker` or `colima`); constructs the matching `Node` subtype |
+| `NodeConfig` | Typed per-Node configuration (kind, labels, image, resource limits, docker context) read from `nodes.<i>.*` |
+| `DockerNode` | A `Node` that runs each job in a fresh Docker container for isolation |
+| `ColimaNode` | A `DockerNode` that always targets Colima's `docker` context (`colima` by default) |
 | `FlowTreeController` | Entry point for the controller; integrates Slack and the HTTP API |
 | `ClaudeCodeJob` | Executes a Claude Code prompt, commits results to git |
 | `GitManagedJob` | Base class; handles branch setup, commit, push, and workspace locking |
@@ -311,6 +413,16 @@ flowtree/
       register-daemon.sh    # root-only registration of the LaunchDaemon (agent or runner); run from an admin-owned checkout
       com.almostrealism.flowtree-agent.plist
       agent.env.example
+    linux/                  # Native Linux host Server (systemd system unit)
+      install.sh
+      run.sh
+      register-unit.sh      # root-only registration of the unit; run from an admin-owned checkout
+      flowtree-agent.service
+      agent.env.example
+      nodes.properties.example
+      smoke.sh              # ops end-to-end check: one native and one Docker job
+    host/
+      install-lib.sh        # steps shared by the macOS and Linux installers
   bin/                      # Bare-metal startup scripts
     start-agent.sh
     start-controller.sh
@@ -320,7 +432,7 @@ flowtree/
   docs/                     # Architecture and integration guides
   src/main/java/io/flowtree/
     Server.java             # Core server with peer networking
-    node/                   # Node, NodeGroup, Client, Proxy
+    node/                   # Node, NodeKind, NodeConfig, DockerNode, ColimaNode, NodeGroup, Client, Proxy
     msg/                    # Message, Connection, NodeProxy
     jobs/                   # ClaudeCodeJob, GitManagedJob, ExternalProcessJob
     slack/                  # FlowTreeController, SlackListener, SlackNotifier

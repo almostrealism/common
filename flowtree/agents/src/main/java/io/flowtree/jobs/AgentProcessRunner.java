@@ -24,12 +24,14 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /**
@@ -52,13 +54,28 @@ public final class AgentProcessRunner {
      * Result of one attempt: exit code, captured stdout (possibly partial), and
      * the reason a watchdog killed the process, if any.
      *
+     * <p>{@code wallClockMs} is the elapsed real time this runner observed
+     * between launching the process and collecting its exit, measured here
+     * because it is the one place that sees the true lifetime of a process
+     * that was killed by a signal before it could report its own duration. A
+     * runner uses it as the authoritative duration when the subprocess never
+     * emitted a self-reported one (see
+     * {@code ClaudeCodeRunner.parseClaudeNdjson}). It is {@code 0} when the
+     * process never started — the timer is armed only after a successful
+     * launch — so a launch failure (an {@code exitCode} of {@code -1} with no
+     * runtime and no output) stays distinguishable from a session that ran and
+     * was then killed, which {@code AgentRunResult.endState()} relies on.</p>
+     *
      * @param exitCode             process exit code; {@code -1} on I/O failure
      * @param output               captured stdout (possibly partial after a kill)
      * @param killedForInactivity  {@code true} when the inactivity watchdog fired
      * @param killedForLooping      {@code true} when the loop detector fired on repeated actions
+     * @param wallClockMs          elapsed real time from launch to exit, in
+     *                             milliseconds; {@code 0} when the process never started
      */
     public record Result(int exitCode, String output,
-                         boolean killedForInactivity, boolean killedForLooping) {}
+                         boolean killedForInactivity, boolean killedForLooping,
+                         long wallClockMs) {}
 
     /**
      * Starts the configured {@link ProcessBuilder} and reads its merged stdout
@@ -162,12 +179,60 @@ public final class AgentProcessRunner {
                              Function<String, String> loopSignatureExtractor,
                              AgentActivityTracker activityTracker,
                              ConsoleFeatures logger) {
+        return runAttempt(pb, useTmux, inactivityTimeoutMillis, taskId,
+                loopSignatureExtractor, activityTracker, null, logger);
+    }
+
+    /**
+     * Starts the configured subprocess as
+     * {@link #runAttempt(ProcessBuilder, boolean, long, String, Function, AgentActivityTracker, ConsoleFeatures)}
+     * does, additionally handing the process's stdin to {@code stdinConsumer}
+     * once it has started, so a streaming-input runner can feed the session
+     * further user turns while it runs.
+     *
+     * <p>The process must have been configured with a {@link ProcessBuilder.Redirect#PIPE}
+     * stdin (see {@link #applyRequestToProcessBuilder(ProcessBuilder, AgentRunRequest, boolean)});
+     * {@code stdinConsumer} receives {@link Process#getOutputStream()} and owns
+     * writing to it and closing it (closing is what sends EOF and lets the
+     * session end). It is invoked on the calling thread immediately after
+     * launch and before the stdout read loop, so a consumer that does more than
+     * hand the stream to its own writer thread must not block. A {@code null}
+     * consumer leaves stdin untouched, which is correct for the {@code /dev/null}
+     * case.</p>
+     *
+     * <p>Streaming input is unavailable under tmux, whose pane supplies its own
+     * stdin and ignores the builder's redirections; when {@code useTmux} is
+     * {@code true} a non-null {@code stdinConsumer} is declined with a warning
+     * and the session runs without streaming delivery.</p>
+     *
+     * @param pb                       fully configured process builder (command, env, dirs)
+     * @param useTmux                  if true, launch via {@link TmuxSession} for a real tty
+     * @param inactivityTimeoutMillis  stdout silence duration that triggers a kill
+     * @param taskId                   task identifier used in the monitor thread name
+     * @param loopSignatureExtractor   maps an output line to an action signature, or null to disable
+     * @param activityTracker          receives every output line, or null when none are tracked
+     * @param stdinConsumer            receives the process's stdin once started, or null for none
+     * @param logger                   target for {@code log}/{@code warn} messages
+     * @return the captured result; {@link Result#exitCode} is {@code -1} on I/O failure
+     */
+    public static Result runAttempt(ProcessBuilder pb,
+                             boolean useTmux,
+                             long inactivityTimeoutMillis,
+                             String taskId,
+                             Function<String, String> loopSignatureExtractor,
+                             AgentActivityTracker activityTracker,
+                             Consumer<OutputStream> stdinConsumer,
+                             ConsoleFeatures logger) {
         if (useTmux) {
+            if (stdinConsumer != null) {
+                logger.warn("Streaming stdin delivery was requested but is unavailable under"
+                        + " tmux; the session runs without mid-session delivery.");
+            }
             return runInTmux(pb, inactivityTimeoutMillis, taskId,
                     loopSignatureExtractor, activityTracker, logger);
         }
         return runInProcess(pb, inactivityTimeoutMillis, taskId,
-                loopSignatureExtractor, activityTracker, logger);
+                loopSignatureExtractor, activityTracker, stdinConsumer, logger);
     }
 
     /** Runs the command directly as a child {@link Process}. */
@@ -176,14 +241,19 @@ public final class AgentProcessRunner {
                                        String taskId,
                                        Function<String, String> loopSignatureExtractor,
                                        AgentActivityTracker activityTracker,
+                                       Consumer<OutputStream> stdinConsumer,
                                        ConsoleFeatures logger) {
         StringBuilder out = new StringBuilder();
         AtomicBoolean killed = new AtomicBoolean(false);
         AtomicBoolean loopKilled = new AtomicBoolean(false);
         int exitCode = -1;
         Thread monitor = null;
+        long startNanos = 0L;
+        boolean started = false;
         try {
             Process process = pb.start();
+            startNanos = System.nanoTime();
+            started = true;
             long pid = process.pid();
             logger.log("Process started (PID: " + pid + ")");
 
@@ -191,6 +261,18 @@ public final class AgentProcessRunner {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
             };
+
+            if (stdinConsumer != null) {
+                try {
+                    stdinConsumer.accept(process.getOutputStream());
+                } catch (RuntimeException e) {
+                    killAction.run();
+                    logger.warn("Streaming stdin setup failed; destroyed child process (PID "
+                            + pid + "): " + e.getMessage());
+                    return new Result(-1, out.toString(), killed.get(), loopKilled.get(),
+                            (System.nanoTime() - startNanos) / 1_000_000L);
+                }
+            }
 
             AtomicLong lastOutputAt = new AtomicLong(System.currentTimeMillis());
             monitor = new AgentInactivityMonitor(
@@ -222,7 +304,8 @@ public final class AgentProcessRunner {
                 monitor.interrupt();
             }
         }
-        return new Result(exitCode, out.toString(), killed.get(), loopKilled.get());
+        long wallClockMs = started ? (System.nanoTime() - startNanos) / 1_000_000L : 0L;
+        return new Result(exitCode, out.toString(), killed.get(), loopKilled.get(), wallClockMs);
     }
 
     /** Runs the command inside a {@link TmuxSession} so the child has a real tty. */
@@ -238,6 +321,8 @@ public final class AgentProcessRunner {
         int exitCode = -1;
         Thread monitor = null;
         String sessionName = "agent-" + sanitizeSessionName(taskId);
+        long startNanos = 0L;
+        boolean started = false;
         try (TmuxSession session = TmuxSession.create(sessionName)) {
             Map<String, String> env = pb.environment();
             // Defensive defaults: the child sees a real tty under tmux. Many CLIs
@@ -248,6 +333,8 @@ public final class AgentProcessRunner {
             env.putIfAbsent("NO_COLOR", "1");
             session.workingDirectory(pb.directory()).environment(env);
             session.start(pb.command());
+            startNanos = System.nanoTime();
+            started = true;
             long pid = session.getPid();
             logger.log("Process started (PID: " + pid + ") in tmux session " + session.getName());
 
@@ -286,7 +373,8 @@ public final class AgentProcessRunner {
                 monitor.interrupt();
             }
         }
-        return new Result(exitCode, out.toString(), killed.get(), loopKilled.get());
+        long wallClockMs = started ? (System.nanoTime() - startNanos) / 1_000_000L : 0L;
+        return new Result(exitCode, out.toString(), killed.get(), loopKilled.get(), wallClockMs);
     }
 
     /**
@@ -369,10 +457,41 @@ public final class AgentProcessRunner {
      * factoring it here prevents drift between {@code ClaudeCodeRunner} and
      * {@code OpencodeRunner} without inventing a CLI-agent base class.</p>
      *
+     * <p>Stdin is wired to {@code /dev/null}: the agent reads EOF immediately,
+     * which is correct for a session that receives one prompt and never reads
+     * further input. A runner that keeps stdin open as a streaming-input
+     * channel calls {@link #applyRequestToProcessBuilder(ProcessBuilder,
+     * AgentRunRequest, boolean)} with {@code streamingStdin=true} instead.</p>
+     *
      * @param pb      the configured process builder (already has its command)
      * @param request the run request
      */
     public static void applyRequestToProcessBuilder(ProcessBuilder pb, AgentRunRequest request) {
+        applyRequestToProcessBuilder(pb, request, false);
+    }
+
+    /**
+     * Applies the runner-agnostic portions of {@code request} to {@code pb} as
+     * {@link #applyRequestToProcessBuilder(ProcessBuilder, AgentRunRequest)}
+     * does, but choosing how stdin is wired.
+     *
+     * <p>When {@code streamingStdin} is {@code false}, stdin is redirected from
+     * {@code /dev/null}, exactly as the two-argument form. When it is
+     * {@code true}, stdin is left as a {@link ProcessBuilder.Redirect#PIPE} so
+     * the launched process's {@link Process#getOutputStream()} is a writable
+     * channel the runner feeds stream-json user turns onto; closing that end is
+     * what delivers EOF and lets the session finish. The flag is passed by a
+     * runner whose {@link io.flowtree.jobs.agent.AgentCapabilities#supportsStreamingInput()}
+     * is {@code true} and whose request asks for mid-session delivery, so a
+     * runner that cannot stream never opens the pipe.</p>
+     *
+     * @param pb             the configured process builder (already has its command)
+     * @param request        the run request
+     * @param streamingStdin {@code true} to leave stdin as a writable pipe,
+     *                       {@code false} to redirect it from {@code /dev/null}
+     */
+    public static void applyRequestToProcessBuilder(ProcessBuilder pb, AgentRunRequest request,
+                                                    boolean streamingStdin) {
         Path workDir = request.getWorkingDirectory();
         if (workDir != null) {
             pb.directory(workDir.toFile());
@@ -399,7 +518,11 @@ public final class AgentProcessRunner {
         GitOperations.augmentPath(pb);
 
         pb.redirectErrorStream(true);
-        pb.redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")));
+        if (streamingStdin) {
+            pb.redirectInput(ProcessBuilder.Redirect.PIPE);
+        } else {
+            pb.redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")));
+        }
     }
 
     /** Logs the read-loop exception either as a benign post-kill notice or a real error, per {@code killed}. */

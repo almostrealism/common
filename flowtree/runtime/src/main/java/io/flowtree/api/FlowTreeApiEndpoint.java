@@ -19,11 +19,10 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.Server;
+import io.flowtree.jobs.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
-import io.flowtree.jobs.CodingAgentJobEvent;
 import io.flowtree.jobs.CodingAgentJobFactory;
 import io.flowtree.jobs.CompletionListenerFanout;
-import io.flowtree.jobs.DependentRepoPush;
 import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.jobs.McpConfigBuilder;
 import io.flowtree.jobs.PostCompletionCommandValidator;
@@ -57,6 +56,7 @@ import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationEscalation;
 import io.flowtree.controller.RemediationStateStore;
 import io.flowtree.controller.PendingJob;
+import io.flowtree.submission.ResourceLimitOverrides;
 import io.flowtree.submission.SubmissionConfigResolver;
 import io.flowtree.workstream.MailboxRegistry;
 import io.flowtree.workstream.Workstream;
@@ -83,14 +83,16 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><th>Method</th><th>Path</th><th>Body</th><th>Description</th></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/messages</td><td>{@code {"text":"..."}}</td><td>Post a message to the workstream's channel</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/jobs/{jobId}/messages</td><td>{@code {"text":"..."}}</td><td>Post a message to the job's thread</td></tr>
- *   <tr><td>GET</td><td>/api/workstreams/{id}/mailbox?since=&amp;wait=&amp;exclude=</td><td>--</td><td>Read the workstream's conversation, blocking until a peer posts — see {@link MailboxEndpointHandler}</td></tr>
+ *   <tr><td>GET</td><td>/api/workstreams/{id}/mailbox?since=&amp;wait=&amp;exclude=&amp;limit=&amp;tail=</td><td>--</td><td>Read the workstream's conversation, blocking until a peer posts — see {@link MailboxEndpointHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/submit</td><td>{@code {"prompt":"..."}}</td><td>Submit a new job to connected agents</td></tr>
+ *   <tr><td>POST</td><td>/api/workstreams/{id}/phase-config</td><td>{@code {"defaultPhaseConfig":{...}}} (optional)</td><td>Explain per-phase runner/model/effort/provider resolution and sources; dry-run validator — see {@link PhaseConfigQueryHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/submit</td><td>{@code {"prompt":"...","targetBranch":"...","repoUrl":"...","createWorkstreamIfMissing":true}}</td><td>Submit a job, resolving the workstream from the request body and optionally creating it</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams</td><td>{@code {"defaultBranch":"...","baseBranch":"...","planningDocument":"..."}}</td><td>Register a new workstream (auto-creates Slack channel)</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/update</td><td>{@code {"channelId":"...","channelName":"..."}}</td><td>Update an existing workstream</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/archive|/unarchive|/delete</td><td>{@code {"archiveSlackChannel":true}} or {@code {"force":false}}</td><td>Archive, unarchive, or delete a workstream — see {@link WorkstreamLifecycleHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a status event for the workstream</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/jobs/{jobId}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a job status event</td></tr>
+ *   <tr><td>POST|GET</td><td>/api/workstreams/{id}/jobs/{jobId}/blocked</td><td>{@code {"category":"...","detail":"..."}} (POST)</td><td>Record or read an agent's claim that the job is blocked — see {@link BlockedEndpointHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/github/proxy?url=...</td><td>--</td><td>Proxy a GET request to the GitHub API</td></tr>
  *   <tr><td>POST</td><td>/api/github/proxy?url=...</td><td><i>raw JSON payload</i></td><td>Proxy a POST request to the GitHub API</td></tr>
  *   <tr><td>PUT</td><td>/api/github/proxy?url=...</td><td><i>raw JSON payload</i></td><td>Proxy a PUT request to the GitHub API</td></tr>
@@ -126,11 +128,15 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><td>GET</td><td>/api/config/accept-automated-jobs</td><td>--</td><td>Check whether automated job submissions are accepted</td></tr>
  *   <tr><td>POST</td><td>/api/config/accept-automated-jobs</td><td>{@code {"accept":true}}</td><td>Enable or disable automated job submissions</td></tr>
  *   <tr><td>GET</td><td>/api/health</td><td>--</td><td>Health check; response includes {@code server_time} (ISO-8601 UTC)</td></tr>
- *   <tr><td>GET</td><td>/api/agents</td><td>--</td><td>Enumerate available runners, phases, model names, and the built-in default runner</td></tr>
+ *   <tr><td>GET</td><td>/api/agents</td><td>--</td><td>Enumerate available runners, phases, model names, the built-in default runner, and the connected nodes with the labels and busy state each reported</td></tr>
  *   <tr><td>GET</td><td>/api/stats</td><td>--</td><td>Weekly job statistics ({@code thisWeek}/{@code lastWeek}, computed in UTC) from the configured
  *       {@link io.flowtree.controller.JobStatsStore} — see {@link StatsQueryHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/stats/daily</td><td>--</td><td>Agent wall-clock time per day across every workstream, for
  *       {@code from}..{@code to} in time zone {@code tz} — see {@link io.flowtree.controller.DailyAgentTime}</td></tr>
+ *   <tr><td>GET</td><td>/api/throughput/window?preset=&amp;from=&amp;to=&amp;workstream=</td><td>--</td><td>Windowed throughput
+ *       retrospective (jobs by outcome, spend, tokens, per-kind/runner/model breakdowns) from the configured
+ *       {@link io.flowtree.controller.JobStatsStore}. Supply either {@code preset} ({@code 1h}/{@code 3h}/{@code 6h}/{@code 24h}/{@code 7d})
+ *       or both {@code from} and {@code to} as ISO-8601 instants, never both forms; optional {@code workstream} filter — see {@link ThroughputQueryHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/alerts</td><td>{@code {"text":"...","recipients":["..."],"severity":"INFO"}}</td><td>Deliver free-form text to named
  *       recipients, subject to a per-caller rate limit — see {@link AlertRequestHandler}</td></tr>
  * </table>
@@ -147,10 +153,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
     /**
      * Matches {@code /api/workstreams/{wsId}} with optional {@code /jobs/{jobId}}
      * and optional action suffix ({@code /messages}, {@code /submit},
-     * {@code /update}, {@code /archive}, {@code /unarchive}, {@code /delete}).
+     * {@code /update}, {@code /archive}, {@code /unarchive}, {@code /delete},
+     * {@code /blocked}).
      */
     private static final Pattern WORKSTREAM_PATTERN = Pattern.compile(
-        "/api/workstreams/([^/]+)(?:/jobs/([^/]+))?(/messages|/submit|/update|/archive|/unarchive|/delete)?"
+        "/api/workstreams/([^/]+)(?:/jobs/([^/]+))?(/messages|/submit|/update|/archive|/unarchive|/delete|/blocked)?"
     );
 
     /**
@@ -239,25 +246,18 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
     private final AgentsQueryHandler agentsQueryHandler = new AgentsQueryHandler();
 
     /**
-     * Controls whether jobs that self-identify as automated (e.g., from CI
-     * pipelines) are accepted. When {@code false}, submissions with
-     * {@code "automated": true} in the request body are rejected.
-     *
-     * <p>Defaults to {@code true} so a freshly started or redeployed
-     * controller accepts automated jobs (CI auto-resolve retries,
-     * completion-listener wake-ups) without a separate
-     * {@code controller_update_config} call. The kill-switch behavior
-     * is preserved: toggling to {@code false} via
-     * {@code POST /api/config/accept-automated-jobs} or
-     * {@code GET /api/config/accept-automated-jobs} rejects every
-     * {@code automated: true} submission, including the wake-ups
-     * generated by the completion-listener fan-out. The completion-
-     * listener feature remains ship-inert: configuring listeners
-     * stays opt-in per workstream, and a workstream with no
-     * {@code completionListeners} configured spawns no wake-ups
-     * regardless of this flag.</p>
+     * Handles {@code GET /api/throughput/*} retrospective queries. Reads the
+     * stats store through the live {@link #statsQueryHandler} so a store swap is
+     * picked up without reconstructing the handler.
      */
-    private volatile boolean acceptAutomatedJobs = true;
+    private final ThroughputQueryHandler throughputQueryHandler =
+            new ThroughputQueryHandler(() -> statsQueryHandler.store());
+
+    /** The kill switch for automated submissions and its config endpoint. */
+    private final AutomatedJobsSwitch automatedJobs = new AutomatedJobsSwitch();
+
+    /** Receives GitHub webhook deliveries and announces them in workstream channels. */
+    private final GitHubWebhookHandler githubWebhook;
 
     /** Local FlowTree server used to submit jobs received via the HTTP API. */
     private Server server;
@@ -280,6 +280,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
      * directory.
      */
     private MailboxRegistry mailboxes = new MailboxRegistry();
+    /** The controller's record of the blocks agents reported, keyed by job id. */
+    private final BlockReportRegistry blockReports = new BlockReportRegistry();
     /** Base URL of the ar-memory HTTP server (e.g., "http://localhost:8020"). */
     private String memoryServerUrl;
     /** Base URL of the ar-manager HTTP server (e.g., "http://ar-manager:8010"). */
@@ -339,6 +341,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         this.autoPrPublisher = new AutoPullRequestPublisher(githubProxyHandler);
         this.secretsHandler = new SecretsRequestHandler(notifiers);
         this.jobQueryHandler = new JobQueryHandler(this.notifiers, () -> statsQueryHandler);
+        this.githubWebhook = new GitHubWebhookHandler(notifiers, bodyReader);
     }
 
     /** Sets the FlowTree server used for job submission, and the dispatch queue bound to it. */
@@ -643,7 +646,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
      * @return {@code true} if automated jobs are accepted, {@code false} otherwise
      */
     public boolean isAcceptAutomatedJobs() {
-        return acceptAutomatedJobs;
+        return automatedJobs.isAccepting();
     }
 
     /**
@@ -652,8 +655,17 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
      * @param accept {@code true} to accept automated jobs, {@code false} to reject them
      */
     public void setAcceptAutomatedJobs(boolean accept) {
-        this.acceptAutomatedJobs = accept;
-        log("Automated job acceptance " + (accept ? "enabled" : "disabled"));
+        automatedJobs.setAccepting(accept);
+    }
+
+    /**
+     * Sets the secret GitHub signs webhook deliveries with. Until it is set,
+     * {@value GitHubWebhookHandler#PATH} refuses every delivery.
+     *
+     * @param secret the webhook secret, or {@code null} to refuse deliveries
+     */
+    public void setGitHubWebhookSecret(String secret) {
+        githubWebhook.setSecret(secret);
     }
 
     @Override
@@ -669,7 +681,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         }
 
         if (Method.GET.equals(method) && "/api/agents".equals(uri)) {
-            return agentsQueryHandler.handle();
+            return agentsQueryHandler.handle(server);
         }
 
         if (Method.POST.equals(method) && "/api/alerts".equals(uri)) {
@@ -697,10 +709,22 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             return handleStatsQuery(session);
         }
 
+        if (Method.GET.equals(method) && "/api/throughput/window".equals(uri)) {
+            return throughputQueryHandler.handleWindow(session, this::errorResponse);
+        }
+
         if (Method.GET.equals(method) && "/api/workstreams".equals(uri)) {
             return newFixedLengthResponse(Response.Status.OK, "application/json",
                     WorkstreamListing.toJson(session, notifiers.allWorkstreams(),
                             statsQueryHandler.store(), githubProxyHandler));
+        }
+
+        if (Method.GET.equals(method) && uri.startsWith("/api/workstreams/")
+                && uri.endsWith("/blocked")) {
+            int jobsIdx = uri.indexOf("/jobs/");
+            String jobId = jobsIdx < 0 ? null
+                    : uri.substring(jobsIdx + "/jobs/".length(), uri.length() - "/blocked".length());
+            return blockedEndpointHandler().handleGet(jobId);
         }
 
         if (Method.GET.equals(method) && uri.startsWith("/api/workstreams/")
@@ -744,28 +768,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             return jobQueryHandler.getJob(jobId);
         }
 
-        if ("/api/config/accept-automated-jobs".equals(uri)) {
-            if (Method.GET.equals(method)) {
-                log("Config query: acceptAutomatedJobs=" + acceptAutomatedJobs);
-                String json = "{\"acceptAutomatedJobs\":" + acceptAutomatedJobs + "}";
-                return newFixedLengthResponse(Response.Status.OK,
-                        "application/json", json);
-            }
-            if (Method.POST.equals(method)) {
-                String configBody = readBody(session);
-                if (configBody != null && configBody.contains("\"accept\"")) {
-                    boolean accept = JsonFieldExtractor.extractBoolean(configBody, "accept");
-                    log("Config update request: accept-automated-jobs="
-                            + accept + " (was " + acceptAutomatedJobs + ")");
-                    setAcceptAutomatedJobs(accept);
-                } else {
-                    log("Config update request for accept-automated-jobs"
-                            + " missing 'accept' field in body");
-                }
-                String json = "{\"ok\":true,\"acceptAutomatedJobs\":" + acceptAutomatedJobs + "}";
-                return newFixedLengthResponse(Response.Status.OK,
-                        "application/json", json);
-            }
+        if (AutomatedJobsSwitch.PATH.equals(uri)) {
+            Response response = automatedJobs.handle(method,
+                    Method.POST.equals(method) ? readBody(session) : null);
+            if (response != null) return response;
         }
 
         if ("/api/github/proxy".equals(uri)
@@ -778,9 +784,15 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             return runnerQueryHandler.handle(session, method, uri, this::errorResponse);
         }
 
+        Response workspaceConfigResp = workspaceConfigHandler().handleIfMatches(uri, session);
+        if (workspaceConfigResp != null) return workspaceConfigResp;
         if (Method.POST.equals(method)) {
             if ("/api/submit".equals(uri)) {
                 return handleSubmit(session, null);
+            }
+
+            if (GitHubWebhookHandler.PATH.equals(uri)) {
+                return githubWebhook.handle(session);
             }
 
             if ("/api/pr-events".equals(uri)) {
@@ -797,8 +809,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             if ("/api/workstreams".equals(uri)) {
                 return workstreamRegistrationHandler().handleRegister(session);
             }
-            Response workspaceConfigResp = workspaceConfigHandler().handleIfMatches(uri, session);
-            if (workspaceConfigResp != null) return workspaceConfigResp;
+            if (uri.startsWith("/api/workstreams/") && uri.endsWith("/phase-config")) {
+                String workstreamId = uri.substring("/api/workstreams/".length(),
+                        uri.length() - "/phase-config".length());
+                return phaseConfigQueryHandler().handle(workstreamId, readBody(session));
+            }
             Matcher m = WORKSTREAM_PATTERN.matcher(uri);
             if (m.matches()) {
                 String workstreamId = m.group(1);
@@ -807,6 +822,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
 
                 if ("/messages".equals(suffix)) {
                     return messageEndpointHandler().handle(session, workstreamId, jobId);
+                } else if ("/blocked".equals(suffix)) {
+                    return blockedEndpointHandler().handlePost(session, jobId);
                 } else if ("/submit".equals(suffix)) {
                     return handleSubmit(session, workstreamId);
                 } else if ("/update".equals(suffix)) {
@@ -907,9 +924,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             return errorResponse("selfNotify is only supported for shell-command jobs (jobType=shell)");
         }
 
+        // Validate the request's own resource limits before the automated-job
+        // gate, resolution, and the skip/accept paths below, so an invalid limit
+        // is always a 400 rather than masked by an earlier path. See applyTo below.
+        ResourceLimitOverrides limits = new ResourceLimitOverrides(body);
+        String limitsError = limits.validationError();
+        if (limitsError != null) return errorResponse(limitsError);
+
         // Reject automated jobs when the gate is closed
         boolean automated = JsonFieldExtractor.extractBoolean(body, "automated");
-        if (automated && !acceptAutomatedJobs) {
+        if (automated && !automatedJobs.isAccepting()) {
             log("Rejected automated job submission (automated jobs are currently disabled)");
             String json = "{\"ok\":false,\"error\":\"Automated job submissions are currently disabled\","
                 + "\"automated\":true}";
@@ -980,16 +1004,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                 log("Invalid startedAfter value: " + startedAfterStr);
             }
         }
-        // Per-PR remediation cap for remediation passes (auto-review/auto-resolve),
-        // which CI marks explicitly — not every automated job. The triggering
-        // commit lets the cap reset when the branch gains a commit no pass produced.
-        boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
-        String remediationSkip = remediationGuard.skipReason(workstreamId, remediationPass, JsonFieldExtractor.extractString(body, "triggerCommit"));
-        if (remediationSkip != null) {
-            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
-                + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip) + "\"}");
-        }
-
         if (server == null) {
             return errorResponse("No FlowTree server configured");
         }
@@ -1000,11 +1014,21 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                     "application/json", json);
         }
 
+        // Remediation passes are gated per PR, after the no-server/no-agents
+        // rejections above: the gate counts the pass and records it as dispatched,
+        // so a pass recorded but never queued would make a retry look like a repeat.
+        boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
+        String remediationSkip = remediationGuard.skipReason(workstreamId, remediationPass,
+                JsonFieldExtractor.extractString(body, "triggerCommit"),
+                JsonFieldExtractor.extractString(body, "description"));
+        if (remediationSkip != null) {
+            return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
+                + "\"skipped\":true,\"reason\":\"" + JsonFieldExtractor.escapeJson(remediationSkip) + "\"}");
+        }
+
         String repoUrl = bodyRepoUrl;
         String baseBranch = JsonFieldExtractor.extractString(body, "baseBranch");
         String jobDescription = JsonFieldExtractor.extractString(body, "description");
-        int maxTurns = JsonFieldExtractor.extractInt(body, "maxTurns");
-        double maxBudgetUsd = JsonFieldExtractor.extractDouble(body, "maxBudgetUsd");
         boolean protectTestFiles = JsonFieldExtractor.extractBoolean(body, "protectTestFiles");
         boolean enforceChanges = JsonFieldExtractor.extractBoolean(body, "enforceChanges");
         String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
@@ -1043,8 +1067,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         }
         factory.setAgentEnv(workstream.agentEnvWith(
                 JsonFieldExtractor.extractStringObject(body, "agentEnv")));
-        if (maxTurns > 0) factory.setMaxTurns(maxTurns);
-        if (maxBudgetUsd > 0) factory.setMaxBudgetUsd(maxBudgetUsd);
+        limits.applyTo(workstream, factory);
+        limits.getClamped().forEach((field, value) -> log("Clamped " + field + " to the workstream limit "
+                + value + " for workstream " + workstreamId));
         if (baseBranch != null) factory.setBaseBranch(baseBranch);
         if (repoUrl != null) factory.setRepoUrl(repoUrl);
 
@@ -1154,8 +1179,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         WorkspaceEntry wsEntry = (wsId != null && !wsId.isEmpty()) ? workspaceLookup.apply(wsId) : null;
         if (wsId != null && !wsId.isEmpty() && wsEntry == null) log("submitWorkspaceMissing workspaceId=" + wsId);
         PhaseConfigBundle requestBundle = PhaseConfigResolver.bundleFromRequest(body);
+        PhaseConfigBundle fallbackBundle = PhaseConfigResolver.fallbackBundleFromRequest(body);
         SubmissionConfigResolver configResolver = SubmissionConfigResolver.resolve(
-                requestBundle, workstream, wsEntry);
+                requestBundle, fallbackBundle, workstream, wsEntry);
         if (configResolver.error() != null) return errorResponse(configResolver.error());
         configResolver.applyTo(factory);
 
@@ -1222,9 +1248,11 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         // the same field names the config input uses, so the caller sees the
         // config the job will actually run with.
         PhaseConfigResolver.appendBundleJson(json, configResolver.phaseConfigResolver().resolvedBundle());
+        configResolver.phaseConfigResolver().appendFallbackResolutionJson(json);
         // Report which optional phases are active so callers can confirm
         // the effective job configuration without inspecting phase bundles.
         SubmissionConfigResolver.appendResolvedJobConfigJson(json, factory);
+        limits.appendClampedJson(json);
         List<String> accepted = factory.operatorGrants().getAcceptedMergeResolutions();
         if (!accepted.isEmpty()) {
             json.append(",\"acceptedMergeResolutions\":").append(JsonFieldExtractor.toJsonArray(accepted));
@@ -1256,6 +1284,17 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
      * Handles POST to {@code /api/workstreams/{id}} or
      * {@code /api/workstreams/{id}/jobs/{jobId}} -- receives a status event
      * from an agent and delegates to the {@link SlackNotifier}.
+     *
+     * <p>The event is rebuilt from the posted body by
+     * {@link JobCompletionEvent#fromStatusBody}. A {@link JobCompletionEvent.Status#SUCCESS}
+     * completion always attempts the auto-pull-request path; a
+     * {@link JobCompletionEvent.Status#DEGRADED} one attempts it only when
+     * {@link JobCompletionEvent#shouldAutoPublishDegraded()} holds: the grader
+     * marked the outcome auto-publishable (today only a signal-killed but
+     * productive primary) and the job delivered something to open a pull request
+     * for. Every other {@code DEGRADED} reason is discarded. {@code publish} itself no-ops
+     * when no pull request was requested, so the gate only decides whether to
+     * attempt one; every other completion discards the pending context.</p>
      */
     private Response handleStatusEvent(IHTTPSession session, String workstreamId) {
         String body = readBody(session);
@@ -1278,80 +1317,19 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             return errorResponse("Invalid status: " + status);
         }
 
-        // Populate Claude Code info
-        String prompt = JsonFieldExtractor.extractString(body, "prompt");
-        String sessionId = JsonFieldExtractor.extractString(body, "sessionId");
-        int exitCode = JsonFieldExtractor.extractInt(body, "exitCode");
-
-        // Create the appropriate event type based on whether Claude-specific fields are present
-        boolean isClaudeCodeEvent = prompt != null || sessionId != null;
-
-        JobCompletionEvent event;
-        if (isClaudeCodeEvent) {
-            if (eventStatus == JobCompletionEvent.Status.FAILED) {
-                String errorMessage = JsonFieldExtractor.extractString(body, "errorMessage");
-                event = CodingAgentJobEvent.failed(jobId, description, errorMessage, null);
-            } else {
-                event = new CodingAgentJobEvent(jobId, eventStatus, description);
-            }
-        } else {
-            if (eventStatus == JobCompletionEvent.Status.FAILED) {
-                String errorMessage = JsonFieldExtractor.extractString(body, "errorMessage");
-                event = JobCompletionEvent.failed(jobId, description, errorMessage, null);
-            } else {
-                event = new JobCompletionEvent(jobId, eventStatus, description);
-            }
-        }
-
-        // Populate git info
-        String targetBranch = JsonFieldExtractor.extractString(body, "targetBranch");
-        String commitHash = JsonFieldExtractor.extractString(body, "commitHash");
-        boolean pushed = JsonFieldExtractor.extractBoolean(body, "pushed");
-        List<String> stagedFiles = JsonFieldExtractor.extractStringArray(body, "stagedFiles");
-        List<String> skippedFiles = JsonFieldExtractor.extractStringArray(body, "skippedFiles");
-        event.withGitInfo(targetBranch, commitHash, stagedFiles, skippedFiles, pushed);
-
-        // Populate PR URL
-        String pullRequestUrl = JsonFieldExtractor.extractString(body, "pullRequestUrl");
-        if (pullRequestUrl != null) {
-            event.withPullRequestUrl(pullRequestUrl);
-        }
-        // The instructions already travel in errorMessage; only the location is restored.
-        event.withRescue(JsonFieldExtractor.extractString(body, "rescueRef"), null);
-        // Commits the job pushed to dependent repos, for companion-PR handling.
-        event.withDependentRepoPushes(DependentRepoPush.listFromJson(body));
-        // Resolved from the server-side registry populated at submission time,
-        // NOT from the posted body -- see the selfNotifyJobs javadoc.
+        // Rebuild the event from the posted body (inverse of toJson); self-notify
+        // is resolved from the server-side registry, not the body.
+        JobCompletionEvent event = JobCompletionEvent.fromStatusBody(jobId, eventStatus, description, body);
         event.withSelfNotify(jobId != null && selfNotifyJobs.remove(jobId));
-
-        if (event instanceof CodingAgentJobEvent) {
-            CodingAgentJobEvent ccEvent = (CodingAgentJobEvent) event;
-            ccEvent.withClaudeCodeInfo(prompt, sessionId, exitCode);
-            long durationMs = JsonFieldExtractor.extractLong(body, "durationMs");
-            long durationApiMs = JsonFieldExtractor.extractLong(body, "durationApiMs");
-            double costUsd = JsonFieldExtractor.extractDouble(body, "costUsd");
-            int numTurns = JsonFieldExtractor.extractInt(body, "numTurns");
-            ccEvent.withTimingInfo(durationMs, durationApiMs, costUsd, numTurns);
-            String subtype = JsonFieldExtractor.extractString(body, "subtype");
-            boolean sessionIsError = JsonFieldExtractor.extractBoolean(body, "sessionIsError");
-            int permissionDenials = JsonFieldExtractor.extractInt(body, "permissionDenials");
-            List<String> deniedToolNames = JsonFieldExtractor.extractStringArray(body, "deniedToolNames");
-            ccEvent.withSessionDetails(subtype, sessionIsError, permissionDenials, deniedToolNames);
-
-            String commitMessageSource = JsonFieldExtractor.extractString(body, "commitMessageSource");
-            if (commitMessageSource != null) {
-                ccEvent.withCommitMessageSource(commitMessageSource);
-            }
-            ccEvent.withCostByRunner(JsonFieldExtractor.extractDoubleObject(body, "costByRunner"));
-            ccEvent.withCostByModel(JsonFieldExtractor.extractDoubleObject(body, "costByModel"));
-            ccEvent.withCostIncomplete(JsonFieldExtractor.extractBoolean(body, "costIncomplete"));
-        }
 
         log("Status event: " + eventStatus + " for job " + jobId + " in workstream " + workstreamId);
 
-        // Open the primary and any companion pull requests for a job that asked
-        // for them; a non-success completion just discards the pending context.
-        if (eventStatus == JobCompletionEvent.Status.SUCCESS && jobId != null) {
+        // DEGRADED publishes only for the auto-publishable, delivered outcome;
+        // see JobCompletionEvent.shouldAutoPublishDegraded().
+        boolean shouldPublish = eventStatus == JobCompletionEvent.Status.SUCCESS
+                || (eventStatus == JobCompletionEvent.Status.DEGRADED
+                        && event.shouldAutoPublishDegraded());
+        if (jobId != null && shouldPublish) {
             autoPrPublisher.publish(event);
         } else if (jobId != null) {
             autoPrPublisher.discard(jobId);
@@ -1526,6 +1504,15 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                 this::errorResponse, this::log);
     }
 
+    /**
+     * Builds the {@code POST /api/workstreams/{id}/phase-config} diagnostic
+     * handler bound to this endpoint's workstream and workspace lookups.
+     * See {@link PhaseConfigQueryHandler}.
+     */
+    private PhaseConfigQueryHandler phaseConfigQueryHandler() {
+        return new PhaseConfigQueryHandler(notifiers::workstreamFor, workspaceLookup);
+    }
+
     /** Builds the {@code /api/workspaces/{id}/config} handler bound to this endpoint. */
     private WorkspaceConfigHandler workspaceConfigHandler() {
         return new WorkspaceConfigHandler(workspaceLookup, workspaceRenameHook,
@@ -1543,6 +1530,17 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         return new MessageEndpointHandler(notifiers, mailboxes, memoryServerUrl,
                 this::readBody, this::errorResponse, this::log, this::warn,
                 statsQueryHandler::recordPhase);
+    }
+
+    /**
+     * Builds the job "blocked" endpoint handler over the shared block-report
+     * registry. See {@link BlockedEndpointHandler}.
+     *
+     * @return a fresh handler reading and recording through {@link #blockReports}
+     */
+    private BlockedEndpointHandler blockedEndpointHandler() {
+        return new BlockedEndpointHandler(blockReports, this::readBody,
+                this::errorResponse, this::log);
     }
 
     /**

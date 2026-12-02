@@ -15,6 +15,17 @@ import server
 from server import mcp
 
 
+# The shortest justification accepted by ``workstream_register``. A workstream
+# is a long-lived collection of work, so registering one is a deliberate act
+# that the caller must explain: what project it is, why no existing workstream
+# on the repo is its home, and the expected span of the work. A value below
+# this length cannot carry those three things, so it is refused before any
+# controller round-trip. The threshold is deliberately modest — one real
+# sentence clears it — because the check exists to stop a blank or one-word
+# "fix", not to police prose.
+MIN_JUSTIFICATION_LENGTH = 40
+
+
 def _parse_tracker_capabilities(value: str) -> tuple:
     """Split a comma-separated tracker-capability list and check each entry.
 
@@ -39,6 +50,7 @@ def _parse_tracker_capabilities(value: str) -> tuple:
 @mcp.tool()
 def workstream_register(
     default_branch: str,
+    justification: str,
     base_branch: str = "master",
     repo_url: str = "",
     planning_document: str = "",
@@ -70,15 +82,41 @@ def workstream_register(
 ) -> dict:
     """Register a new workstream for a branch/repo combination.
 
-    A workstream represents a body of work (feature, project, bug fix)
-    with its own git branch, configuration, and Slack channel. Agents
-    are assigned to workstreams to receive tasks.
+    A workstream is a collection of work that fits together and lives for
+    many days while a project completes. It is **not** a commit, and **not**
+    a PR per change: one workstream carries a whole feature, redesign, or
+    investigation across all the commits and pull requests that finishing it
+    takes. It has its own long-lived git branch, configuration, and Slack
+    channel, and agents are assigned to it to receive tasks over its lifetime.
+
+    Registering a workstream for a single-sentence or single-file change, a
+    documentation tweak, or to record the owner's decisions about work that
+    already has a workstream is **not permitted**. When the owner weighs in on
+    active work, that input is a task on the existing workstream for that work,
+    not a reason to register a new one. Registration is refused, naming the
+    workstream that already owns the plan, when a non-archived workstream on
+    the same repository already lists the planning document the new branch
+    would target — the obvious case being a ``docs/...`` branch whose only
+    purpose is to edit an existing plan document.
 
     If a workstream already exists for the same branch and repo, the
     existing workstream is returned instead of creating a duplicate.
 
     Args:
         default_branch: The git branch agents will commit to (required).
+        justification: Required — it has no default, so the generated MCP
+            schema marks it required and a client cannot omit it. A short
+            explanation of why this is a long-lived collection of work
+            deserving its own workstream: what project it belongs to, why no
+            existing workstream on the repository is its home, and the
+            expected span of the work. The mechanical check is a minimum
+            length only (see ``MIN_JUSTIFICATION_LENGTH``): it turns away a
+            blank or one-word "fix" but does not parse the text or verify
+            those three things are present, so a caller who pads it can still
+            pass. The length floor is the mechanical half of the rule that a
+            workstream is not a one-off change; the three things above are
+            what a genuine justification contains, enforced by the reviewer,
+            not the gate.
         base_branch: The base branch for new branch creation (default: "master").
         repo_url: Git repository URL for automatic checkout.
         planning_document: Path to a planning document for broader context.
@@ -264,6 +302,29 @@ def workstream_register(
         model=model, effort=effort, default_runner=default_runner, runners=runners)
     if err:
         return err
+    # A workstream is a long-lived collection of work, so registering one is a
+    # deliberate act the caller must justify. Enforced here, before any
+    # controller round-trip, so a one-off change (a doc tweak, a one-file fix,
+    # recording owner decisions about work that already has a workstream) is
+    # turned away rather than minting a workstream. The checked text must name
+    # the project, why no existing workstream is its home, and the work's span.
+    stripped_justification = justification.strip() if justification else ""
+    if len(stripped_justification) < MIN_JUSTIFICATION_LENGTH:
+        return {
+            "ok": False,
+            "error": (
+                "workstream_register requires a justification. A workstream is a "
+                "collection of work that fits together and lives for many days "
+                "while a project completes — not a commit, and not a PR per "
+                "change. Registering one for a single-sentence or single-file "
+                "change, a doc tweak, or to record owner decisions about work "
+                "that already has a workstream is not permitted; owner input on "
+                "active work goes to that work's existing workstream. Pass a "
+                "justification naming the project, why no existing workstream on "
+                "the repo is its home, and the expected span of the work "
+                f"(at least {MIN_JUSTIFICATION_LENGTH} characters)."
+            ),
+        }
     err = server._check_short_strings(
         default_branch=default_branch, base_branch=base_branch,
         repo_url=repo_url, planning_document=planning_document,
@@ -679,6 +740,116 @@ def workstream_update_config(
     else:
         result.setdefault("next_steps", [
             "Use workstream_list to verify the workstream_id is correct",
+        ])
+
+    return result
+
+
+@mcp.tool()
+def phase_config_explain(
+    workstream_id: str,
+    default_phase_config: str = "",
+    phase_configs: str = "",
+    fallback_default_phase_config: str = "",
+    fallback_phase_configs: str = "",
+) -> dict:
+    """Explain how each phase's runner/model/effort/provider resolves for a workstream.
+
+    A read-only diagnostic: for every phase it reports the resolved
+    ``runner`` / ``model`` / ``effort`` / ``provider`` and, for each field,
+    which precedence level supplied the value (``"job per-phase"``,
+    ``"job default"``, ``"workstream per-phase"``, ``"workstream default"``,
+    ``"fallback per-phase"``, ``"fallback default"``, ``"workspace per-phase"``,
+    ``"workspace default"``, ``"controller default"``, or ``"none"``). Use it to
+    understand why a phase runs with a given model, or to confirm a per-phase
+    override took effect, without reading the raw workstream and workspace
+    configuration by hand.
+
+    The optional ``default_phase_config`` / ``phase_configs`` /
+    ``fallback_*`` arguments let you preview a *hypothetical* submission: they
+    are resolved exactly as ``workstream_submit_task`` would resolve them, on
+    top of the workstream and workspace configuration, without submitting a
+    job. Because resolution runs the same validation the submit path does, an
+    unsupported model-for-runner or an incompatible provider is returned here
+    as an ``error`` — so this tool doubles as a dry-run validator before you
+    submit.
+
+    This is a dedicated tool rather than a field on ``workstream_get_status``
+    because that tool reports operational analytics (job counts, cost, turns),
+    whereas this one resolves configuration and accepts hypothetical per-job
+    overrides to preview a submission.
+
+    Args:
+        workstream_id: The workstream identifier (from ``workstream_list``).
+        default_phase_config: Optional JSON object with ``runner`` / ``model`` /
+            ``effort`` / ``provider`` keys, resolved as a hypothetical per-job
+            default across all phases. Empty means "no per-job default".
+        phase_configs: Optional JSON object mapping phase wire names to
+            ``{runner, model, effort, provider}`` objects, resolved as
+            hypothetical per-job per-phase overrides. Empty means "none".
+        fallback_default_phase_config: Optional JSON object resolved as the
+            per-job fallback default (applied only to phases the workstream
+            leaves unset). Empty means "no fallback default".
+        fallback_phase_configs: Optional JSON object mapping phase wire names to
+            config objects, resolved as the per-job fallback per-phase overrides.
+            Empty means "none".
+
+    Returns:
+        dict with ``ok=True``, ``workstreamId``, the resolved
+        ``defaultPhaseConfig`` / ``phaseConfigs``, a ``phaseConfigResolution``
+        map (per phase, each field's ``value`` and ``source``), an optional
+        ``fallbackResolution`` (when a fallback was supplied), and an optional
+        ``warnings`` list (e.g. an effort set for a runner that cannot honour
+        it). On an unknown workstream or an invalid hypothetical configuration,
+        ``ok=False`` with an ``error`` naming the problem.
+    """
+    server._require_scope("read")
+    err = server._check_short_strings(workstream_id=workstream_id)
+    if err:
+        return err
+
+    parsed_default, default_err = server._parse_default_phase_config_json(
+        default_phase_config)
+    if default_err:
+        return default_err
+    parsed_phases, phases_err = server._parse_phase_configs_json(phase_configs)
+    if phases_err:
+        return phases_err
+    parsed_fallback_default, fb_default_err = server._parse_default_phase_config_json(
+        fallback_default_phase_config, param_name="fallback_default_phase_config")
+    if fb_default_err:
+        return fb_default_err
+    parsed_fallback_phases, fb_phases_err = server._parse_phase_configs_json(
+        fallback_phase_configs, param_name="fallback_phase_configs")
+    if fb_phases_err:
+        return fb_phases_err
+
+    server._require_workstream_in_scope(workstream_id)
+    server._audit("phase_config_explain", workstream_id=workstream_id)
+
+    payload: dict = {}
+    if parsed_default:
+        payload["defaultPhaseConfig"] = parsed_default
+    if parsed_phases:
+        payload["phaseConfigs"] = parsed_phases
+    if parsed_fallback_default:
+        payload["fallbackPhaseConfig"] = parsed_fallback_default
+    if parsed_fallback_phases:
+        payload["fallbackPhaseConfigs"] = parsed_fallback_phases
+
+    result = server._controller_post(
+        f"/api/workstreams/{quote(workstream_id, safe='')}/phase-config",
+        payload,
+    )
+    if result.get("ok"):
+        result.setdefault("next_steps", [
+            "Use workstream_submit_task to submit a job with this configuration",
+            "Use agent_options to list runners, phases, and model names",
+        ])
+    else:
+        result.setdefault("next_steps", [
+            "Use workstream_list to verify the workstream_id is correct",
+            "Use agent_options to list valid runners and models",
         ])
 
     return result

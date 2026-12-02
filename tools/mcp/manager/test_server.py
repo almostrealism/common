@@ -19,11 +19,12 @@ _MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
-from inference import Synthesis  # noqa: E402
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
+    NEW_PROJECT_JUSTIFICATION,
 )
+from inference import Synthesis  # noqa: E402
 
 
 class TestControllerHealth(unittest.TestCase):
@@ -129,6 +130,59 @@ class TestAgentOptions(unittest.TestCase):
         _grant_scopes("write")
         with self.assertRaises(PermissionError):
             server.agent_options()
+
+    @patch.object(server, "_controller_get")
+    def test_surfaces_node_labels_and_busy_state(self, mock_get):
+        """agent_options passes through the per-node labels and busy state.
+
+        A node reports ``busy`` as a boolean and ``labels`` as an object; a node
+        running an older build reports neither, which the controller renders as
+        ``null`` (unknown) rather than as an idle, unlabelled node. The tool must
+        surface all three cases unchanged.
+        """
+        _grant_all_scopes()
+        mock_get.return_value = {
+            "ok": True,
+            "runners": [],
+            "phases": [],
+            "models": [],
+            "defaultRunner": "claude",
+            "nodes": [
+                {
+                    "address": "/10.0.0.2",
+                    "busy": False,
+                    "labels": {"platform": "linux", "hostname": "halo"},
+                },
+                {
+                    "address": "/10.0.0.3",
+                    "busy": True,
+                    "labels": {},
+                },
+                {
+                    "address": "/10.0.0.4",
+                    "busy": None,
+                    "labels": None,
+                },
+            ],
+        }
+        result = server.agent_options()
+        mock_get.assert_called_once_with("/api/agents")
+        nodes = result["nodes"]
+        self.assertEqual(len(nodes), 3)
+
+        idle = nodes[0]
+        self.assertEqual(idle["address"], "/10.0.0.2")
+        self.assertFalse(idle["busy"])
+        self.assertEqual(idle["labels"]["platform"], "linux")
+        self.assertEqual(idle["labels"]["hostname"], "halo")
+
+        busy = nodes[1]
+        self.assertTrue(busy["busy"])
+        self.assertEqual(busy["labels"], {})
+
+        unknown = nodes[2]
+        self.assertIsNone(unknown["busy"])
+        self.assertIsNone(unknown["labels"])
 
     @patch.object(server, "_controller_get")
     def test_phase_list_wired_correctly(self, mock_get):
@@ -287,7 +341,7 @@ class TestPhaseConfigParameters(unittest.TestCase):
         if tool == "submit":
             return server.workstream_submit_task(prompt="Task", **kwargs)
         if tool == "register":
-            return server.workstream_register(default_branch="feature/x", **kwargs)
+            return server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION, default_branch="feature/x", **kwargs)
         if tool == "update":
             return server.workstream_update_config(workstream_id="ws-test", **kwargs)
         if tool == "workspace":
@@ -486,6 +540,74 @@ class TestPhaseConfigParameters(unittest.TestCase):
             self.assertFalse(result["ok"], "tool=" + tool)
             self.assertIn("runners", result["error"], "tool=" + tool)
             mock_post.assert_not_called()
+
+class TestFallbackPhaseConfigParameters(unittest.TestCase):
+    """Coverage of the per-job fallback parameters on ``workstream_submit_task``
+    (``fallback_default_phase_config`` / ``fallback_phase_configs``).
+
+    The fallback shares the same parser pair as the override pair, so these
+    tests focus on the submit-tool wiring: the fallback is forwarded under the
+    ``fallbackPhaseConfig`` / ``fallbackPhaseConfigs`` payload keys, unset sends
+    nothing, and the same validation applies with the fallback parameter named
+    in the error.
+    """
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    def _payload(self, mock_post):
+        return mock_post.call_args[0][1]
+
+    @patch.object(server, "_controller_post")
+    def test_fallback_default_forwarded(self, mock_post):
+        mock_post.return_value = {"ok": True, "jobId": "j", "workstreamId": "w"}
+        server.workstream_submit_task(
+            prompt="Task",
+            fallback_default_phase_config='{"runner":"opencode","model":"z-ai/glm-4.6","provider":"openrouter"}')
+        payload = self._payload(mock_post)
+        self.assertEqual(payload["fallbackPhaseConfig"], {
+            "runner": "opencode", "model": "z-ai/glm-4.6", "provider": "openrouter",
+        })
+
+    @patch.object(server, "_controller_post")
+    def test_fallback_phase_configs_forwarded(self, mock_post):
+        mock_post.return_value = {"ok": True, "jobId": "j", "workstreamId": "w"}
+        server.workstream_submit_task(
+            prompt="Task",
+            fallback_phase_configs='{"review":{"runner":"opencode","provider":"openrouter"}}')
+        payload = self._payload(mock_post)
+        self.assertEqual(payload["fallbackPhaseConfigs"], {
+            "review": {"runner": "opencode", "provider": "openrouter"},
+        })
+
+    @patch.object(server, "_controller_post")
+    def test_unset_fallback_sends_nothing(self, mock_post):
+        mock_post.return_value = {"ok": True, "jobId": "j", "workstreamId": "w"}
+        server.workstream_submit_task(prompt="Task")
+        payload = self._payload(mock_post)
+        self.assertNotIn("fallbackPhaseConfig", payload)
+        self.assertNotIn("fallbackPhaseConfigs", payload)
+
+    @patch.object(server, "_controller_post")
+    def test_fallback_rejects_unknown_runner_naming_the_param(self, mock_post):
+        mock_post.return_value = {"ok": True, "jobId": "j", "workstreamId": "w"}
+        result = server.workstream_submit_task(
+            prompt="Task",
+            fallback_default_phase_config='{"runner":"not-a-runner"}')
+        self.assertFalse(result["ok"])
+        self.assertIn("fallback_default_phase_config", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_controller_post")
+    def test_fallback_phase_configs_rejects_unknown_phase_naming_the_param(self, mock_post):
+        mock_post.return_value = {"ok": True, "jobId": "j", "workstreamId": "w"}
+        result = server.workstream_submit_task(
+            prompt="Task",
+            fallback_phase_configs='{"not-a-phase":{"runner":"opencode"}}')
+        self.assertFalse(result["ok"])
+        self.assertIn("fallback_phase_configs", result["error"])
+        mock_post.assert_not_called()
+
 
 class TestDefaultBranch(unittest.TestCase):
     """Resolution of a repository's default branch.
@@ -744,6 +866,48 @@ class TestPerRequestTokenDecoding(unittest.TestCase):
         self.assertIn("/api/workstreams/ws-A/jobs/job-7/messages",
                       called_path)
         self.assertNotIn("ws-STALE", called_path)
+
+@patch.object(server, "SHARED_SECRET", "test-secret")
+@patch.object(server, "_controller_post")
+class TestJobReportBlocked(unittest.TestCase):
+    """Tests for the ``job_report_blocked`` structured-block tool."""
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    def test_posts_block_to_job_endpoint(self, mock_post):
+        """A valid report posts category and detail to the job's /blocked path."""
+        mock_post.return_value = {"ok": True}
+        token = server._mint_temp_token("ws-A", "job-7", ttl_seconds=60)
+        ctx = TestPerRequestTokenDecoding._fake_context_with_bearer(token)
+        with patch.object(server.mcp, "get_context", return_value=ctx):
+            result = server.job_report_blocked(
+                category="guardrail", detail="hook denied the edit")
+        self.assertTrue(result["ok"], msg=result.get("error"))
+        mock_post.assert_called_once()
+        path = mock_post.call_args[0][0]
+        body = mock_post.call_args[0][1]
+        self.assertIn("/api/workstreams/ws-A/jobs/job-7/blocked", path)
+        self.assertEqual(body["category"], "guardrail")
+        self.assertEqual(body["detail"], "hook denied the edit")
+
+    def test_rejects_unknown_category(self, mock_post):
+        """An out-of-set category is rejected without a controller round-trip."""
+        result = server.job_report_blocked(
+            category="bogus", detail="x", workstream_id="ws-A", job_id="job-7")
+        self.assertFalse(result["ok"])
+        self.assertIn("category", result["error"])
+        mock_post.assert_not_called()
+
+    def test_requires_a_resolvable_job(self, mock_post):
+        """With no job in the token context or arguments, the report is refused."""
+        server._set_token_context("", "")
+        with patch.object(server.mcp, "get_context",
+                          side_effect=LookupError("no active request")):
+            result = server.job_report_blocked(category="missing_resource", detail="x")
+        self.assertFalse(result["ok"])
+        mock_post.assert_not_called()
+
 
 class TestFindRecentPrByBranch(unittest.TestCase):
     """Unit tests for _find_recent_pr_by_branch GitHub API integration."""
@@ -1119,7 +1283,9 @@ class TestToolRegistration(unittest.TestCase):
             "workstream_submit_task",
             "workstream_register",
             "workstream_update_config",
+            "phase_config_explain",
             "workspace_update_config",
+            "workspace_get_config",
             "workstream_archive",
             "workstream_archive_many",
             "workstream_introspect",
@@ -1133,10 +1299,14 @@ class TestToolRegistration(unittest.TestCase):
             "memory_recall",
             "memory_namespaces",
             "consult",
+            "inference_health",
             "workstream_context",
+            "throughput_window",
             "memory_store",
             "send_message",
             "await_message",
+            "mailbox_peek",
+            "job_report_blocked",
             "send_alert",
             "github_pr_find",
             "github_pr_review_comments",
@@ -1146,6 +1316,9 @@ class TestToolRegistration(unittest.TestCase):
             "github_list_open_prs",
             "github_create_pr",
             "github_update_pr",
+            "github_set_pr_state",
+            "github_start_test_run",
+            "github_rerun_failed_jobs",
             "github_request_copilot_review",
             "github_read_file",
             "github_pr_check_status",
@@ -1153,6 +1326,7 @@ class TestToolRegistration(unittest.TestCase):
             "github_list_workflow_runs",
             "github_workflow_run_status",
             "github_job_logs",
+            "github_run_artifacts",
             "github_list_runners",
             "tracker_list_projects",
             "tracker_create_project",
@@ -1194,7 +1368,7 @@ class TestToolRegistration(unittest.TestCase):
         _grant_all_scopes()
         with patch.object(server, "_controller_post",
                           return_value={"ok": True, "workstreamId": "ws-x"}) as mock_post:
-            result = server.workstream_register(
+            result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/completion-listeners",
                 completion_listeners="ws-orchestrator,ws-orchestrator-2",
             )
@@ -1217,7 +1391,7 @@ class TestToolRegistration(unittest.TestCase):
         _grant_all_scopes()
         with patch.object(server, "_controller_post",
                           return_value={"ok": True, "workstreamId": "ws-y"}) as mock_post:
-            result = server.workstream_register(
+            result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/no-listeners",
                 completion_listeners="",
             )
@@ -1230,7 +1404,7 @@ class TestToolRegistration(unittest.TestCase):
         _grant_all_scopes()
         with patch.object(server, "_controller_post",
                           return_value={"ok": True, "workstreamId": "ws-z"}) as mock_post:
-            result = server.workstream_register(
+            result = server.workstream_register(justification=NEW_PROJECT_JUSTIFICATION,
                 default_branch="feature/json-listeners",
                 completion_listeners='["ws-a", "ws-b"]',
             )

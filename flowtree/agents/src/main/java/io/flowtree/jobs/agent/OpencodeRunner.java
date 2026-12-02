@@ -202,6 +202,7 @@ public class OpencodeRunner implements AgentRunner {
                 true,   // supportsMcpHttpTransport
                 true,   // supportsMcpStdioTransport
                 false,  // supportsPermissionDenialReporting (until proven)
+                false,
                 Set.of(),
                 Set.copyOf(PROVIDER_MAP.keySet()));
     }
@@ -365,7 +366,6 @@ public class OpencodeRunner implements AgentRunner {
                 OpencodeOutputParser::toActionSignature,
                 logger);
         long endMs = System.currentTimeMillis();
-        long durationMs = endMs - start;
 
         String rawOutput = processResult.output();
         if (request.getOutputCapturePath() != null) {
@@ -390,7 +390,7 @@ public class OpencodeRunner implements AgentRunner {
                 rawOutput,
                 processResult.exitCode(),
                 processResult.killedForInactivity(),
-                durationMs,
+                processResult.wallClockMs(),
                 metadata,
                 logger,
                 providerConfig.reportsCost(),
@@ -434,10 +434,10 @@ public class OpencodeRunner implements AgentRunner {
             return result;
         }
         Map<String, String> meta = result.runnerMetadata();
-        long inputTokens = parseLongOrZero(meta.get("input_tokens"));
-        long outputTokens = parseLongOrZero(meta.get("output_tokens"));
-        long cacheReadTokens = parseLongOrZero(meta.get("cache_read_tokens"));
-        long cacheWriteTokens = parseLongOrZero(meta.get("cache_write_tokens"));
+        long inputTokens = result.inputTokens();
+        long outputTokens = result.outputTokens();
+        long cacheReadTokens = result.cacheReadTokens();
+        long cacheWriteTokens = result.cacheWriteTokens();
         if (inputTokens == 0 && outputTokens == 0
                 && cacheReadTokens == 0 && cacheWriteTokens == 0) {
             return result;
@@ -468,24 +468,6 @@ public class OpencodeRunner implements AgentRunner {
                 result.sessionIsError(),
                 result.deniedToolNames(),
                 newMeta);
-    }
-
-    /**
-     * Parses a non-negative token count, returning {@code 0} for null, blank,
-     * or unparseable values.
-     *
-     * @param value the string value from runner metadata
-     * @return the parsed count, or {@code 0}
-     */
-    private static long parseLongOrZero(String value) {
-        if (value == null || value.isEmpty()) {
-            return 0L;
-        }
-        try {
-            return Long.parseLong(value.trim());
-        } catch (NumberFormatException e) {
-            return 0L;
-        }
     }
 
     /**

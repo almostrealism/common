@@ -42,10 +42,21 @@ import org.junit.Test;
  * above a lit diffuse floor and against a black background. Either shader should show the floor
  * somewhere in the sphere's disc, so the disc must not be entirely black.
  *
- * <p>Known issue: the refraction case does not finish within its timeout. The refracted ray
- * is traced into the sphere, out through its far side and on to the floor, and compiling that
- * graph spends its time in {@code ScopeLifecycle.resetArguments}, which revisits every shared
- * node of the graph once per path that reaches it.</p>
+ * <p>Known issue: the refraction case still does not finish. The refracted ray is traced into
+ * the sphere, out through its far side and on to the floor, and the colour seen along it is the
+ * closest hit among the other surfaces, selected by
+ * {@link org.almostrealism.raytrace.LightingEngineAggregator}. In kernel
+ * mode that aggregator compiles the chosen engine's colour through the unoptimized
+ * {@link io.almostrealism.relation.Producer#get()}, so the heavily-shared refraction sub-graph
+ * (the exit ray feeds the selection's rank twice and its colour once) is inlined rather than
+ * folded behind kernel boundaries, and compiling it throws {@code ExpressionException: Large
+ * expression not improved by simplification}. Routing that colour through the optimizing
+ * {@link io.almostrealism.relation.Producer#evaluate(Object...)} removes the expression-size
+ * throw, but optimizing this particular graph currently exercises isolation paths that several
+ * of its node types do not yet support (a ranked-choice selection whose zero default branch may
+ * not be isolated, and colour/rank wrappers that are not themselves optimization-visible). That
+ * broader optimizer work is tracked separately; until it is addressed the refraction render
+ * cannot be un-flagged.</p>
  */
 public class ReflectionRefractionRenderTest extends TestSuiteBase implements RGBFeatures {
 	/** The width and height of the image, in pixels. */

@@ -59,7 +59,24 @@ message WaveDetailData {
   // Model-keyed feature analyses; additive, ignored by the previous release.
   repeated FeatureSet feature_sets = 21;
 
+  // Tag sets keyed by (tagging model, vocabulary version); additive, ignored
+  // by earlier releases.
+  repeated TagSet tag_sets = 22;
+
+  // The layout freq_data was written in (WaveDetails.FREQUENCY_LAYOUT_VERSION);
+  // 0 when it was written before the layout was recorded, in which case
+  // multi-channel frequency data is recomputed. Additive, ignored by earlier
+  // releases.
+  int32 freq_layout_version = 23;
+
   reserved 1;
+}
+
+// One tagging model's labels for a sample, drawn from one vocabulary version.
+message TagSet {
+  string model_identifier = 1;
+  string vocabulary_version = 2;
+  map<string, double> tags = 3;
 }
 
 // One model's feature analysis tagged with the producing model's identifier.
@@ -329,6 +346,24 @@ message KeySignatureEvent {
 // Pattern model, mapped to and from Java by PatternElementPersistence.
 message PatternData {
   repeated PatternElementData elements = 1;
+}
+
+// One layer of a pattern (the Java PatternLayer): the elements of the layer, the
+// NoteAudioChoice that the selection values of those elements are resolved against
+// when the layer is rendered, and the layer chained beneath it.
+//
+// The choice is referenced, not copied: choice_id is the id of a NoteAudioChoice in
+// the choice list of the scene the layer belongs to, which is where choices are
+// persisted and how they are identified there. A layer is therefore decoded against
+// that list.
+//
+// Each field distinguishes absent from empty. An absent choice_id is a layer with no
+// choice, an absent pattern is a layer whose element list is null (a present pattern
+// with no elements is an empty list), and an absent child ends the chain.
+message PatternLayerData {
+  optional string choice_id = 1;
+  optional PatternData pattern = 2;
+  optional PatternLayerData child = 3;
 }
 
 message PatternElementData {

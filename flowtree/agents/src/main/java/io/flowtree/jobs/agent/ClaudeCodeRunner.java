@@ -29,6 +29,7 @@ import org.almostrealism.io.SystemUtils;
 
 import java.io.FileWriter;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -37,6 +38,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -164,6 +166,7 @@ public class ClaudeCodeRunner implements AgentRunner {
                 true,   // supportsMcpHttpTransport
                 true,   // supportsMcpStdioTransport
                 true,   // supportsPermissionDenialReporting
+                true,   // supportsStreamingInput -- stdin stream-json user turns
                 models,
                 providers);
     }
@@ -226,22 +229,27 @@ public class ClaudeCodeRunner implements AgentRunner {
                     + " of " + (request.getMaxInactivityRestarts() + 1));
         }
 
+        // Streaming stdin is mutually exclusive with tmux; resolved before both.
+        boolean streamingInput = request.isDeliverMailboxToSession();
+
         ProcessBuilder pb = new ProcessBuilder(command);
-        AgentProcessRunner.applyRequestToProcessBuilder(pb, request);
+        AgentProcessRunner.applyRequestToProcessBuilder(pb, request, streamingInput);
 
         Path workDir = request.getWorkingDirectory();
         logger.log("Command: " + String.join(" ", command));
         logger.log("Working directory: "
                 + (workDir != null ? workDir.toString() : System.getProperty("user.dir")));
 
-        // Tmux is opt-in. The per-job request flag (set at submission time) and
-        // the AR_AGENT_USE_TMUX env var are independent enables: either one being
-        // on requests tmux. Default is off so deployments do not flip launch
-        // backends on merge without an explicit operator or submitter decision.
+        // Tmux is opt-in: the per-job request flag and the AR_AGENT_USE_TMUX env
+        // var are independent enables; default off. Streaming input wins over it.
         boolean tmuxRequested = request.isUseTmux()
                 || SystemUtils.isEnabled("AR_AGENT_USE_TMUX").orElse(false);
-        boolean useTmux = tmuxRequested && TmuxSession.isAvailable();
-        if (tmuxRequested && !useTmux) {
+        if (tmuxRequested && streamingInput) {
+            logger.warn("tmux and streaming-input stdin were both requested;"
+                    + " streaming input wins and tmux is declined for this session.");
+        }
+        boolean useTmux = tmuxRequested && !streamingInput && TmuxSession.isAvailable();
+        if (tmuxRequested && !streamingInput && !useTmux) {
             logger.warn("tmux launch was requested but tmux is not on PATH;"
                     + " falling back to direct process launch.");
         }
@@ -252,6 +260,7 @@ public class ClaudeCodeRunner implements AgentRunner {
                 request.getTaskId(),
                 null,
                 new AgentActivityTracker(this::classifyActivity),
+                streamingInput ? streamingStdinConsumer(logger) : null,
                 logger);
 
         String rawOutput = processResult.output();
@@ -265,8 +274,33 @@ public class ClaudeCodeRunner implements AgentRunner {
         }
 
         return parseClaudeNdjson(
-                rawOutput, processResult.exitCode(), processResult.killedForInactivity(), logger,
+                rawOutput, processResult.exitCode(), processResult.killedForInactivity(),
+                processResult.killedForLooping(), processResult.wallClockMs(), logger,
                 request.getRequiredMcpServers());
+    }
+
+    /**
+     * Returns the consumer that owns the streaming-input session's stdin.
+     *
+     * <p>This is the write side of {@code --input-format stream-json}: the
+     * runner hands it {@link Process#getOutputStream()} once the session has
+     * launched. At present it closes the stream immediately, sending EOF so a
+     * flagged session still terminates — the command-line and pipe plumbing is
+     * in place without any mid-session delivery yet. The mailbox-to-stdin pump
+     * replaces this consumer when it lands, writing user turns before closing.</p>
+     *
+     * @param logger target for the diagnostic if the close fails
+     * @return a consumer that closes the session's stdin
+     */
+    private Consumer<OutputStream> streamingStdinConsumer(ConsoleFeatures logger) {
+        return stdin -> {
+            try {
+                stdin.close();
+            } catch (IOException e) {
+                logger.log("Closing streaming stdin failed (session likely already gone): "
+                        + e.getMessage());
+            }
+        };
     }
 
     /**
@@ -315,6 +349,15 @@ public class ClaudeCodeRunner implements AgentRunner {
      * is set by the repository's settings and by this command line, which
      * passes the model, effort and MCP servers explicitly.</p>
      *
+     * <p>{@code --input-format stream-json} is added only when the request
+     * carries {@link AgentRunRequest#isDeliverMailboxToSession()}. It tells the
+     * CLI to read further user turns as newline-delimited JSON objects on
+     * stdin while the session runs (the mechanism mid-session mailbox delivery
+     * uses); the initial prompt is still passed positionally with {@code -p}.
+     * The CLI accepts the flag only in print mode, which this command line
+     * always is. When the flag is absent the command line is byte-identical to
+     * a non-streaming session, so an unflagged job launches exactly as before.</p>
+     *
      * @param request the source of prompt, flags, and MCP config
      * @return the argv list passed to {@link ProcessBuilder}
      */
@@ -327,6 +370,10 @@ public class ClaudeCodeRunner implements AgentRunner {
         command.add("stream-json");
         // The CLI refuses stream-json in print mode without it.
         command.add("--verbose");
+        if (request.isDeliverMailboxToSession()) {
+            command.add("--input-format");
+            command.add("stream-json");
+        }
         command.add("--setting-sources");
         command.add(SETTING_SOURCES);
         command.add("--allowedTools");
@@ -446,6 +493,49 @@ public class ClaudeCodeRunner implements AgentRunner {
                                             boolean killedForInactivity,
                                             ConsoleFeatures logger,
                                             Set<String> requiredMcpServers) {
+        return parseClaudeNdjson(jsonOutput, exitCode, killedForInactivity, false, 0L,
+                logger, requiredMcpServers);
+    }
+
+    /**
+     * Parses Claude Code NDJSON output into an {@link AgentRunResult}, carrying
+     * a loop-detector kill and a measured wall-clock duration through from the
+     * {@link AgentProcessRunner.Result}.
+     *
+     * <p>The Claude CLI writes its {@code duration_ms} only on the <em>final</em>
+     * result line, which a signal-killed subprocess never emits, leaving the
+     * self-reported duration at {@code 0} after a long run. When that happens
+     * {@code measuredWallClockMs} — the real lifetime {@link AgentProcessRunner}
+     * observed — is used instead, so a killed-but-productive session reports an
+     * honest duration rather than {@code 0s}. The fallback applies only to a
+     * {@linkplain AgentRunResult#isSignalLikeExit(int) signal-like} exit: a
+     * clean exit keeps its self-reported duration, which is authoritative, and
+     * an ordinary non-zero exit that never reported one is an instant crash
+     * whose {@code 0} keeps it classified
+     * {@link AgentRunResult.EndState#COULD_NOT_START}.</p>
+     *
+     * <p>A loop kill is recorded as the {@link AgentRunResult#STOP_LOOP_DETECTED}
+     * stop reason with the session flagged as an error, matching how
+     * {@code OpencodeOutputParser} conveys the same kill, so the loop flag the
+     * {@code AgentProcessRunner} reported is not silently dropped.</p>
+     *
+     * @param jsonOutput           the captured stdout (may be NDJSON or a single object)
+     * @param exitCode             the process exit code
+     * @param killedForInactivity  whether the inactivity watchdog fired
+     * @param killedForLooping     whether the loop detector killed the session
+     * @param measuredWallClockMs  the process lifetime measured by the runner,
+     *                             used when the parsed {@code duration_ms} is absent
+     * @param logger               target for diagnostics on parse failure
+     * @param requiredMcpServers   servers the session could not do its job without
+     * @return the parsed result
+     */
+    public AgentRunResult parseClaudeNdjson(String jsonOutput,
+                                            int exitCode,
+                                            boolean killedForInactivity,
+                                            boolean killedForLooping,
+                                            long measuredWallClockMs,
+                                            ConsoleFeatures logger,
+                                            Set<String> requiredMcpServers) {
         List<String> unavailableRequired = new ArrayList<>();
         for (Map.Entry<String, String> failed : failedMcpServersAtInit(jsonOutput).entrySet()) {
             logger.warn("mcpServerFailed=" + failed.getKey() + " status=" + failed.getValue()
@@ -471,6 +561,7 @@ public class ClaudeCodeRunner implements AgentRunner {
         int numTurns = 0;
         double costUsd = 0.0;
         List<String> deniedToolNames = new ArrayList<>();
+        Map<String, String> runnerMetadata = new LinkedHashMap<>();
 
         if (resultJson != null && !resultJson.isEmpty()) {
             try {
@@ -487,6 +578,18 @@ public class ClaudeCodeRunner implements AgentRunner {
                     sessionCost = root.path("cost_usd").asDouble(0.0);
                 }
                 costUsd = sessionCost;
+
+                // Cumulative usage is in the result's `usage` block; cache
+                // tokens use Anthropic cache_creation/cache_read naming.
+                JsonNode usage = root.path("usage");
+                putToken(runnerMetadata, AgentRunResult.META_INPUT_TOKENS,
+                        usage.path("input_tokens").asLong(0L));
+                putToken(runnerMetadata, AgentRunResult.META_OUTPUT_TOKENS,
+                        usage.path("output_tokens").asLong(0L));
+                putToken(runnerMetadata, AgentRunResult.META_CACHE_READ_TOKENS,
+                        usage.path("cache_read_input_tokens").asLong(0L));
+                putToken(runnerMetadata, AgentRunResult.META_CACHE_WRITE_TOKENS,
+                        usage.path("cache_creation_input_tokens").asLong(0L));
 
                 // Each entry of permission_denials is
                 // {tool_name, tool_use_id, tool_input} — the name of the
@@ -505,6 +608,20 @@ public class ClaudeCodeRunner implements AgentRunner {
             }
         }
 
+        // Fall back to the measured lifetime only for a signal-like exit; any other
+        // exit's self-report stands, so an instant crash stays a could-not-start (as
+        // does, for now, a long non-signal crash that never wrote its result line).
+        if (AgentRunResult.isSignalLikeExit(exitCode) && durationMs == 0L && measuredWallClockMs > 0L) {
+            durationMs = measuredWallClockMs;
+        }
+
+        // A loop kill overrides the parsed stop reason so the run is never
+        // reported as a success, matching OpencodeOutputParser.
+        if (killedForLooping) {
+            subtype = AgentRunResult.STOP_LOOP_DETECTED;
+            sessionIsError = true;
+        }
+
         return new AgentRunResult(
                 exitCode,
                 killedForInactivity,
@@ -517,8 +634,23 @@ public class ClaudeCodeRunner implements AgentRunner {
                 subtype,
                 sessionIsError,
                 deniedToolNames,
-                Collections.emptyMap(),
+                runnerMetadata,
                 unavailableRequired);
+    }
+
+    /**
+     * Records a token count in {@code metadata} under {@code key}, omitting it
+     * when the count is not positive so an unreported measure stays absent
+     * rather than being stored as a zero.
+     *
+     * @param metadata the runner-metadata map being built
+     * @param key       the canonical token key (see {@link AgentRunResult})
+     * @param value     the token count
+     */
+    private static void putToken(Map<String, String> metadata, String key, long value) {
+        if (value > 0) {
+            metadata.put(key, Long.toString(value));
+        }
     }
 
     /**

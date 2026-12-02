@@ -94,7 +94,7 @@ event that started it. The `changes` job publishes the mode as `run_tests`.
 | | Validate run | Test run |
 |-|--------------|----------|
 | Started by | `pull_request` (every push to a PR branch) | `deployment` of the branch to the `test` environment; `push` to master; `workflow_dispatch` |
-| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `register-workstream` | all of that, plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
+| Runs | `changes`, `build`, `maven-cache`, every static and integrity check, `checkstyle`, `vendor-promotion-log`, `python-tests`, `python-evals`, `agent-e2e-faults`, `agent-volume-isolation`, `docker-build`, `deploy-rehearsal`, `register-workstream` | all of that (except `deploy-rehearsal` in a `deployment` run, whose head its validate run already rehearsed), plus `test-mac`, `test-media-mac`, `test-flowtree` and `analysis`; and, when `full_matrix` is `true` (master, `workflow_dispatch`), also `test`, `test-media`, `test-cl`, `test-media-cl`, `test-cuda` and `test-media-cuda` (see below) |
 | Remediation | `auto-review`, `auto-resolve-python` | `auto-resolve-python`, and `auto-resolve` after the flaky-test retries |
 | Gate check | **All Checks** | **Test Checks** |
 | `run_tests` | `false` | `true` |
@@ -272,6 +272,8 @@ The `changes` job detects which top-level directories changed and sets flags:
 | `python_changed`   | any `*.py` + `tools/mcp/requirements.txt` | `python-tests`    |
 | `evals_changed`    | any file under the ar-manager Dockerfile's docs-stage COPY roots (`docs/`, `CLAUDE.md`, `base/`, `compute/`, `domain/`, `engine/`, `extern/`, `studio/`, `flowtree/`, `tools/`, `.github/`, `.claude/`, `scripts/`) | `python-evals` |
 | `agent_protection_changed` | `tools/ci/agent-protection/` | `python-tests` (the branch-check shell suites) |
+| `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/tests/test-infra-classification.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite and the `test_remediation_job_exclusivity.py` wiring tests) |
+| `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of the host install scripts) |
 | `agent_isolation_changed` | agent compose/entrypoint + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
 | `images_changed`   | Dockerfiles, `.dockerignore`, compose, `tools/mcp/`, `tools/tracker/`, `docs/`, `CLAUDE.md` | `docker-build` |
 
@@ -344,7 +346,7 @@ conflicting edits and at least one of them fails.
 | Job | When | Prompts | Submission |
 |-----|------|---------|------------|
 | `auto-resolve-python` | `python-tests` or `python-evals` failed | Python test failure | At once, from this run |
-| `auto-review` | validate runs (`pull_request`) only, attempt 1 only, `python-tests` and `python-evals` not failed | build failure → code policy → quality gates → docs-only review → general review (first match; always submits — a gate that failed without a recorded cause gets the general review with a note not to chase it) | As soon as the gates report, from this run |
+| `auto-review` | validate runs (`pull_request`) only, any attempt but at most one handoff across them, `python-tests` and `python-evals` not failed | build failure → code policy → quality gates → docs-only review → general review (first match; always submits — a gate that failed without a recorded cause gets the general review with a note not to chase it) | As soon as the gates report, from this run |
 | `auto-resolve` | test runs only (`run_tests`), any attempt with a failed job and the final attempt, `python-tests` and `python-evals` not failed | long-running test failures (a regression confirmed on two or more backends at once, anything else on the final attempt), test-job crash and incomplete execution (final attempt) | Staged; `auto-resolve-submit.yaml` submits it after the run instead of retrying |
 
 The docs-only review (`docs-review.txt`) reviews and improves documents and
@@ -379,14 +381,48 @@ that staged a request instead of retrying it.
 
 A failed job outside the long-running lanes is deterministic unless its log
 shows an infrastructure failure: a dependency or plugin that could not be
-downloaded, a dropped or timed-out connection, a 5xx from a package host, a
-runner that shut down or lost contact, or a full disk (`INFRA_SIGNATURES` in
-`rerun-flaky-tests.sh`). The retry gate retries such a run up to the same
+downloaded, a dropped or timed-out connection, a 5xx or a 429 rate limit from a
+package host, a runner that shut down or lost contact, or a full disk
+(`INFRA_SIGNATURES` in `tools/ci/infra-failure.sh`). That covers the `analysis`
+job too: its coverage merge downloads jacoco-cli, and a rate-limited download
+there fails `analysis` and then `Test Checks`. Logs are matched with their ANSI
+colour codes stripped, and fetched with `gh api --allow-escape-sequences`: a
+current `gh` refuses to print a response containing escape sequences, and every
+GitHub job log has them, so without the flag no log could be read and nothing
+was retried. The retry gate retries such a run up to the same
 attempt limit. It never reaches an agent, because `auto-resolve` stages nothing
 when no test job failed, so a test run still failing on infrastructure at its
 last attempt is left for a person. One failed download in
 `test-timeout-check` would otherwise skip every test lane and leave the run
-with neither a retry nor a remediation.
+with neither a retry nor a remediation. A log that cannot be read is neither
+infrastructure nor deterministic but unknown: the fetch retries before giving
+up and reports a persistent failure as a `::warning::`, and an unreadable log
+on a `*-check` validator, the `build` job or the `analysis` job is retried while attempts remain
+rather than silently called deterministic (bounded by `MAX_ATTEMPTS`; the final
+attempt proceeds exactly as a deterministic failure would, so nothing is
+masked).
+
+The same classification is what keeps a validate run's infrastructure failure
+away from an agent. `auto-review` runs before the retry gate sees the run, so a
+`test-timeout-check` that failed on a plugin download once routed there as a
+quality-gate finding and dispatched an agent with nothing to fix. `auto-review`
+now classifies its failing gates with the same `tools/ci/infra-failure.sh` (so
+the two paths cannot drift) and, when **every** gate it would report failed on
+infrastructure, suppresses the submission and lets the retry gate re-run the
+pipeline. It is conservative: a readable gate failure that is not
+infrastructure, an unreadable log, or an unreachable jobs API all leave the
+dispatch in place, so a genuine finding is never suppressed.
+
+Because the retry gate re-runs those gates on a later attempt, `auto-review`
+runs again there rather than only on attempt 1: a validate run whose attempt 1
+suppressed its dispatch as infrastructure would otherwise be stranded — no
+review agent sent and no test run started — when a later attempt passes. It
+stages at most once across the run's attempts: a "Detect an earlier attempt's
+review handoff" step checks the artifacts API for an earlier attempt's
+`auto-review-request` (the same artifact the retry gate's auto-resolve-request
+check keys on) and stages nothing when one exists, so a retry never starts a
+second review round. A failed query favours the handoff, since the controller's
+`STARTED_AFTER` guard still refuses a genuine duplicate.
 
 Exclusivity is structural, not a handoff between jobs:
 
@@ -397,11 +433,14 @@ Exclusivity is structural, not a handoff between jobs:
   and an attempt that staged is submitted, not retried. `MAX_ATTEMPTS` on the
   `auto-resolve` job and in `auto-resolve-submit.yaml` must be equal: the
   final attempt is the one whose unconfirmed failures reach an agent. Change
-  one number and you must change the other. `auto-review` runs on attempt 1
-  only, and is not allowed a second attempt because a
-  retry re-runs it whenever one of its inputs failed, and its first agent —
-  submitted minutes into attempt 1 — is very likely still working when a test
-  failure brings attempt 2 around.
+  one number and you must change the other. `auto-review` runs on every attempt
+  but hands off at most once: a retry re-runs it whenever one of its inputs
+  failed, and the agent it submitted on an earlier attempt — submitted minutes
+  into that attempt — is very likely still working when a later attempt comes
+  around, so it stages nothing once an earlier attempt of the run staged a
+  request. That single-handoff rule is also what lets a validate run re-run for
+  an infrastructure failure hand off from its passing attempt instead of
+  stranding the pull request.
 - A `python-tests` or `python-evals` failure skips both `auto-review` and
   `auto-resolve`, a `python-tests` failure also skips `test-flowtree` (which
   gates on python-tests success-or-skipped), and either is never
@@ -409,9 +448,9 @@ Exclusivity is structural, not a handoff between jobs:
   submission.
 - Retries happen when a long-running test job (`test`, `test (N)`,
   `test-*`) failed, i.e. the pipeline got past the gates to the slow stage, or
-  when any other failed job's log matches `INFRA_SIGNATURES` (an infrastructure
-  failure, not a defect in the commit). A gate that fails on the code itself is
-  never retried.
+  when any other failed job's log matches `INFRA_SIGNATURES` in
+  `tools/ci/infra-failure.sh` (an infrastructure failure, not a defect in the
+  commit). A gate that fails on the code itself is never retried.
 
 `tools/tests/test_remediation_job_exclusivity.py` pins all of this.
 
@@ -500,6 +539,13 @@ adds nothing over `test-integrity-check`'s Python step; the Python suites under
 `tools/` are not in them. In `master-agent-dispatch.yaml` the
 performance, consolidation, PDSL-migration and flaky-test-hunt rounds keep it
 on, because their premise is that existing tests stay the reference.
+A consumer repository that calls `qa-round.yaml` with `protect-test-files:
+"true"` gets the same lock and the same pre-commit `detect-test-hiding.sh`
+audit even though it carries no `tools/ci/agent-protection/`: the harness
+reads those scripts from the framework checkout the round clones beside the
+consumer's (the workstream's dependent repository), at that checkout's
+merge-base (`AgentProtectionTooling`; see
+`flowtree/runtime/docs/file-staging.md`, "Consumer repositories").
 
 **A required test job's `failure` result must never go unresolved on
 `auto-resolve`'s attempt.** The `Check for incomplete test execution` step
@@ -625,6 +671,62 @@ file list and the diff and hands both to it — so agents can run it locally
 under the exfiltration guard. The `checkstyle` gating above matters more for
 this rule: a docs-only pull request's added lines are never part of a later
 change's diff, so they are not judged at all.
+
+**The vendor-promotion log is checked on every change, docs-only included.**
+`scripts/vendor-promotion-log.py check` validates each entry file under
+`docs/internals/vendor-promotion-log/` and refuses a recreated single-file log.
+An entry is Markdown under `docs/`, which never sets `code_changed`, so the
+check runs in its own `vendor-promotion-log` job that needs only `changes` and
+is not gated on `code_changed`; `all-checks` evaluates its result. A head
+without the script is judged by its merge base with `origin/master`: a branch
+forked before the script existed skips the check with a notice, a branch whose
+merge base has the script removed or renamed it and fails, so the validator
+cannot be disabled by deleting it. A failed fetch or a missing merge base fails
+the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
+pins the script and this wiring.
+
+**A long inline comment is refused whatever wrote it.** Design and rationale
+belong in javadoc; an inline comment is a line or two of nuance. One module,
+`.claude/hooks/lib/inline_comment_check.py`, decides this, and every gate asks
+it the same question about the same thing — the file as it will exist, and
+which of its lines the change wrote:
+
+| Gate | Where | What it can do |
+|------|-------|----------------|
+| Edit hook (`block-excessive-comments.sh`) | Claude Code `Write`/`Edit`/`MultiEdit` | refuses the edit |
+| opencode plugin (`block-excessive-comments.ts`) | opencode `write`/`edit`/`apply_patch` | refuses the edit |
+| Shell-write check (`check-source-writes.sh`) | after a Claude Code `Bash` call | reports; the file is already written |
+| Commit tool (`ar-commit`) | the staged snapshot | refuses the commit |
+| `Check for long inline comments` | a step of the `checkstyle` job | fails the job |
+
+Only the last one holds for every route — a shell command, another agent
+runtime, a merge, a person — so it is the gate; the others exist to say so
+earlier. The step diffs the head against its merge base (`--unified=0`) and
+runs `--diff`, publishes `inline_comments_passed`, and `check-quality-gates.sh`
+reports a finding to `auto-review` as `inline-comments`. Every extension the
+module governs is in the `changes` job's `CODE_FILES` pathspec, so a change to
+only (say) TypeScript sources still runs `checkstyle`;
+`test_inline_comment_check.py` pins that. Because a pull
+request's checkout is its head, a head that predates the module's diff mode is
+judged with `origin/<base>`'s copy rather than skipped: this is an enforcement
+check, so "the branch predates it" is not a pass.
+
+The module lexes the file rather than matching line starts, so `//` comments,
+`/* */` blocks and a `/** */` block that documents nothing (inside a method
+body, after code, before a closing brace) are all inline commentary, while
+strings and text blocks are not. Four limits apply: comment-only lines in one
+group (3), characters in one comment (180), characters in one group (300), and
+comment lines and characters in any 15 lines of code (7 and 450), which is what
+catches commentary alternated with one-line statements. A finding is charged to
+a change when the change wrote any line of the group, so adding to or rewording
+an old comment answers for the whole of it; a pre-existing comment the change
+left alone is not judged. Javadoc on a declaration and the header before a
+file's first line of code are exempt. PDSL and Protocol Buffers have no
+documentation comment, so there the comment directly above a declaration (a
+top-level PDSL item; any Protocol Buffers line that is not a closing brace) is
+its documentation and may be any length, and every other comment is held to the
+limits. There is no suppression marker. `test_inline_comment_check.py` is the
+list of ways round the policy, each one refused; add the next one found there.
 
 **The `ci/...` carve-out covers `.claude/hooks/` too, and covers comparisons
 only.** Both the enforcement-tampering check and the exfiltration guard's
@@ -1196,10 +1298,10 @@ The job asserts more than "the build exits 0": it counts the markdown/HTML
 files inside the built ar-manager image and fails if the corpus is missing or
 truncated, and fails if any `.java` file survived the pruning stage.
 
-**It does not build `flowtree-controller` or the agent image.** Those need the
-Maven artifacts (`flowtree/runtime/target`) first, which would put a full
-reactor build on this job. The gap is real and has already cost one failed
-deploy: a root `.dockerignore` rule added for ar-manager excluded
+**It does not build `flowtree-controller` or the agent image, and it starts
+nothing.** `deploy-rehearsal` (below) is what proves the stack deploys; this
+job remains as a fast, path-gated check of the corpus and the build context.
+Before the rehearsal existed the gap cost several failed deploys, among them: a root `.dockerignore` rule added for ar-manager excluded
 `**/target/`, which both of those images COPY from, and nothing caught it until
 the deploy ran. `tools/tests/test_dockerignore_consistency.py` now covers that
 specific class of break statically — it cross-references every Dockerfile's
@@ -1209,6 +1311,39 @@ only at deploy. This
 matters because `_get_docs()` in `server.py` degrades **silently** when the
 corpus is absent — a broken image would start cleanly and simply answer without
 documentation grounding, which no startup check would catch.
+
+### What the `deploy-rehearsal` job covers
+
+It performs the deploy on every change, short of replacing the running stack:
+`./flowtree/runtime/rebuild.sh --rehearse --agents`, the same script the
+deploy runs. That is the deploy's own Maven build, every image the deploy
+builds (controller stack and agent pool, `--no-cache --pull`), and the deploy's
+own preflight, which starts `ar-memory`, `ar-tracker`, `flowtree-controller`
+and `ar-manager` from the new images in an isolated project and requires every
+healthcheck to pass and ar-manager's documentation corpus to be present. It
+then exits: nothing is swapped or pruned. The images are built under the
+compose project `flowtree-rehearsal`, so a rehearsal run by hand on the deploy
+host never retags the live stack's images, and every host path the stack uses
+derives from `FLOWTREE_HOST_DIR`, which the job points at a scratch directory.
+
+There is deliberately no second description of the deploy: whatever the deploy
+builds or starts, the rehearsal builds or starts, because it is the deploy.
+And it carries **no path gate** — a path list is a guess at what the images
+depend on, and that guess (plus building without starting) is how
+`ModuleNotFoundError: memory_text` and an agent image that did not build both
+reached the deploy with a green pipeline. It runs in validate runs (`All
+Checks`) and in master's push run (`Test Checks`), on `ubuntu-24.04-arm`
+because the deploy host builds `linux/arm64` images. It is skipped only in a
+`deployment`-started test run. Uploads no coverage, so it is **not** in
+`analysis.needs`; it **is** in `all-checks`.
+`tools/tests/test_deploy_rehearsal.py` and `test-rebuild.sh` pin it.
+
+**What it cannot prove.** It runs against an empty workstream list and empty
+data, so a failure that needs the deploy host's real configuration, data or
+secrets, or the host itself (a full disk, a drain that times out because jobs
+are running, the post-deploy canary waiting on the live fleet), is still found
+only by the deploy. Those failures never reach a running stack that was
+healthy: the deploy's preflight and rollback still apply.
 
 ### What the `Deploy Controller Stack` workflow does
 
@@ -1246,6 +1381,13 @@ step so a failed deploy cannot leave the controller permanently quiesced.
 
 `concurrency` does **not** cancel in progress: interrupting a half-finished
 container rebuild is worse than queueing behind it.
+
+**It deploys only a rehearsed commit.** Its first step after checkout,
+`tools/ci/require_rehearsed_commit.py`, looks up the `Build and Test` push runs
+of the master commit it checked out and fails unless the latest attempt of one
+of them has a successful `Deploy rehearsal` job. It runs before intake is
+closed, has no override, and needs `actions: read`. A commit that has not
+passed the rehearsal — still running, failed, or never run — is not deployed.
 
 **A deploy never takes the stack down on a guess.** `rebuild.sh` builds every
 image — controller stack and agent pool — before it stops any container, so a
@@ -1300,6 +1442,29 @@ works because the address is on disk, not merely exported inside
 `fleet-db` too — the data directory persists, and the collectors on every
 host reconnect on their own — so nothing in the deploy needs to drain for it.
 
+**Operator settings survive a deploy only in a file outside the checkout.**
+The compose `.env` is gitignored, and a deploy's `actions/checkout` clean step
+(`git clean -ffdx`) deletes it, then `rebuild.sh` regenerates it — so any
+operator setting (`AR_CONSULTANT_BACKEND` and the rest of the consultant family,
+image pins, port overrides) kept only there resets to its compose default on
+every deploy. That is the `AR_CONSULTANT_BACKEND` reset this file once caused.
+The durable home is the **operator settings file**, located through
+`FLOWTREE_CONTROLLER_ENV` (the repository variable; default
+`/Users/Shared/flowtree/secrets/controller.env`, beside the deploy secrets,
+exactly as `FLOWTREE_AGENT_ENV` locates the agent env). `rebuild.sh` reads it
+and carries every line into the compose `.env`; one file holds every setting
+rather than a repository variable per setting. For a value `rebuild.sh` computes
+(`FLEET_BIND_ADDR`) an operator value wins: an exported variable, then the file,
+then detection. After the stack is up the workflow's `Report effective operator
+settings` step prints the running services' non-secret settings (the backend
+name, for one) to the job summary — names and non-secret values only,
+credential-named settings redacted — so a reset is visible on the deploy that
+causes it. To switch the consultant to OpenRouter durably, put
+`AR_CONSULTANT_BACKEND=openrouter` in that file, not in the compose `.env`.
+`test-rebuild.sh` (through `tools/tests/test_rebuild_sh.py`) covers the carry
+and the precedence, and `tools/tests/test_deploy_operator_settings.py` pins the
+workflow wiring.
+
 The agent `.env` is gitignored, so it is never present in the runner's checkout.
 `rebuild.sh` reads `FLOWTREE_AGENT_ENV` to find the host's copy; the workflow
 falls back to `/Users/Shared/flowtree/secrets/agent.env`, and the repository
@@ -1348,10 +1513,12 @@ so that check is made from the agent's side with `lsof`.
 ### What the `Master Agent Dispatch` workflow does
 
 Lives in `.github/workflows/master-agent-dispatch.yaml` and holds the agent jobs
-that fire on a merge to master: `plan-next-task` (Project Manager),
+that start work nobody asked for by hand. It runs on every merge to master and
+once an hour (`schedule`), so a round that is due, or a tracker task marked
+ready, does not wait for the next merge. The jobs are `plan-next-task` (Project Manager),
 `plan-release-task` (Task Planning), `doc-qa`
 (Quality Assurance), `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `performance-qa`, `pdsl-qa` and `qa-retrospective`. The `plan-next-task`, `doc-qa` and `defect-hunt`
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa` and `qa-retrospective`. The `plan-next-task`, `doc-qa` and `defect-hunt`
 jobs were separate workflows with byte-identical triggers; merging them keeps the
 Actions sidebar navigable without changing what any of them does, and each job
 added since — `plan-release-task` among them — lands here for the same reason.
@@ -1373,11 +1540,11 @@ the window needs a controller-side reservation that the round takes before it
 creates its branch; until one exists, this check removes the common case (a
 round that starts while intake is already closed).
 
-The nine QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
-`consolidation-qa`, `concept-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`) share a shape:
+The ten QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
+`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`) share a shape:
 `tools/ci/qa-cadence.sh` decides whether to run from the job's own
 `BRANCH_PREFIX` (`qa/docs-`, `qa/defect-`, `qa/flaky-`, `qa/coverage-`, `qa/consolidate-`,
-`qa/concept-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`), `tools/ci/archive-stale-workstreams.sh` retires
+`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`), `tools/ci/archive-stale-workstreams.sh` retires
 the previous rounds, then a branch is created, a prompt built from
 `tools/ci/prompts/`, a workstream registered, and a coding-agent job submitted with
 `AUTO_CREATE_PR`. A new QA job follows that sequence; it does not need new
@@ -1421,8 +1588,10 @@ and it needs `actions: read` to reuse master's coverage artifact — none of whi
 fit the single-job generic shape. The templates of `performance-qa` and
 `pdsl-qa` are about this framework's own concerns (Metal, PDSL), so those rounds
 call `qa-round.yaml` but pass their own local template by path rather than a
-built-in selector; they are not offered to consumers. `concept-qa` does the same with
-`concept-alignment.txt`, whose candidates and examples are this framework's own types. Of the built-in templates
+built-in selector; they are not offered to consumers. `concept-qa` and
+`generalization-qa` do the same with `concept-alignment.txt` and
+`generalization.txt`, whose candidates and examples are this framework's own
+types and development machinery. Of the built-in templates
 the defect hunt is generalised (its tooling guidance is a selectable
 `TEST_RUNNER_FRAGMENT`) and so is the retrospective (its report location,
 visibility and finding-landing travel as template variables and `@include`
@@ -1437,11 +1606,11 @@ coverage-shaped round, a new inline job); either way it still gets its own
 input.
 
 Each QA job's `MIN_INTERVAL_DAYS` is 2 (`defect-hunt`, `coverage-qa`,
-`consolidation-qa`, `performance-qa`), 5 (`doc-qa`, `concept-qa`, `pdsl-qa`) or 7
+`consolidation-qa`, `performance-qa`), 5 (`doc-qa`, `concept-qa`, `generalization-qa`, `pdsl-qa`) or 7
 (`flaky-qa`, `qa-retrospective`). Every one of
 them also has its own boolean `workflow_dispatch` input,
 `ignore_interval_<job>` (`docs`, `defect_hunt`, `flaky`, `coverage`, `consolidation`,
-`concept`, `performance`, `pdsl`, `retrospective`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
+`concept`, `generalization`, `performance`, `pdsl`, `retrospective`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
 only the interval: a round still in progress holds it off either way — a PR from
 the job's previous round is still open, or (via `PR_GRACE_HOURS`, set to 24 on
 every QA gate) its branch is younger than that window and has not opened one yet.
@@ -1454,35 +1623,50 @@ it starts. A new QA job gets its own `ignore_interval_*` input, sets
 `PR_GRACE_HOURS`, and guards its archive step against the forced reason;
 `tools/tests/test_master_agent_dispatch.py` checks all three.
 
-**One open-PR limit for every round.** Each round, QA or planning, ends in a
-pull request for the same reviewer, so none starts while more than
-`MAX_OPEN_PRS` PRs of any kind are open against master. That limit is defined
-once, as the workflow-level `env` of `master-agent-dispatch.yaml` (7: a round
-may start with seven open, so with its own PR the repository holds at most
-eight). The planning jobs check it with `tools/ci/open-pr-backlog.sh`; the QA
-gates turn on `qa-cadence.sh`'s backlog condition with `CHECK_BACKLOG: "true"`,
-which runs the same script after the round and interval checks and reports
-`backlog-full` (or `backlog-query-failed`, read as full). `plan-release-task`
-passes the same number as its `max-open-prs` input, since a called workflow
-cannot read the caller's `env`. No job sets a limit of its own;
-`tools/tests/test_master_agent_dispatch.py` checks that. The count covers open
-PRs only: a round whose agent has not opened its PR yet is not in it.
+**Two admission policies, one per kind of round.** They are deliberately
+different, and both limits are defined once, as the workflow-level `env` of
+`master-agent-dispatch.yaml`.
 
-`MAX_OPEN_PRS` is sized to the **full-cadence** QA rounds — one open PR each,
-seven of them (`doc-qa`, `defect-hunt`, `coverage-qa`, `consolidation-qa`,
-`performance-qa`, `pdsl-qa`, `qa-retrospective`) — so the value tracks that
-count and rose from 6 to 7 when `qa-retrospective` was added. `flaky-qa` and
-`concept-qa` are **pilots**: each still participates in the backlog gate like
-every round (it will not start while the backlog is full, and its own PR counts
-toward the next round's check), but adding them deliberately did **not** raise
-`MAX_OPEN_PRS` — the nine QA jobs share the budget of seven until a pilot
-proves its yield and a person decides to promote it. Promoting a pilot to a
-full round, or adding an eighth full-cadence round, is what raises the limit;
-`test_the_flaky_pilot_does_not_raise_the_open_pr_limit` and
-`test_the_concept_pilot_does_not_raise_the_open_pr_limit` in
-`tools/tests/test_master_agent_dispatch.py` (which reads the pilots from its
-`_PILOTS` list) pin this so the decision is made on purpose rather than by
-surprise.
+- **A QA round is scheduled, and bounded by the open pull requests.** It starts
+  when the time since the last round of its kind says another is due
+  (`MIN_INTERVAL_DAYS`), unless more than `MAX_OPEN_PRS` pull requests of any
+  kind are open against master (14: a round may start with fourteen open). A
+  QA round is work nobody asked for, so it yields to the reviewer's queue. The
+  limit is an admission check, not a hard ceiling. Each QA job has its own
+  concurrency group, so the rounds one run evaluates all read the same count,
+  and a round's pull request opens only when its agent finishes, so several
+  rounds can pass it together and the open count can go past fifteen. They
+  cannot share one group to serialize the count: GitHub keeps only one pending
+  job per concurrency group and would drop every other round of that run. The QA gates turn on
+  `qa-cadence.sh`'s backlog condition with `CHECK_BACKLOG: "true"`, which runs
+  `tools/ci/open-pr-backlog.sh` after the round and interval checks and reports
+  `backlog-full` (or `backlog-query-failed`, read as full). A caller of
+  `qa-round.yaml` passes the same number as `max-open-prs`, since a called
+  workflow cannot read the caller's `env`. The count covers open pull requests
+  only: a round whose agent has not opened its own yet is not in it.
+- **A planning round is always on, and bounded by the `project/` branches in
+  progress.** It starts whenever there is something to plan, and one run starts
+  as many rounds as the limit leaves room for. The limit is
+  `MAX_PROJECT_BRANCHES` (5) branches under `project/` in progress, counted by
+  `qa-cadence.sh` on the family prefix `project/`: a branch counts while it is
+  younger than `PR_GRACE_HOURS` (24), and after that only while its pull
+  request is open, so an older branch with no open pull request is abandoned
+  and frees its place. That one count covers the task rounds (`project/task-`)
+  and the planning round (`project/plan-`), since both are work picked up
+  automatically. The open pull requests of other kinds do not hold a planning
+  round off: a task someone marked ready should not wait behind QA rounds and
+  hand-opened work. `plan-release-task` passes the limit as `max-rounds`.
+
+No job sets a limit of its own; `tools/tests/test_master_agent_dispatch.py`
+checks that, and that neither planning job runs `open-pr-backlog.sh`.
+
+`MAX_OPEN_PRS` is the reviewer's capacity, set by the owner. It is **not** a
+count of QA rounds, so adding a round does not raise it. `flaky-qa`,
+`concept-qa` and `generalization-qa` are **pilots**: each is gated by the shared
+value like every QA round. `test_the_flaky_pilot_does_not_raise_the_open_pr_limit`,
+`test_the_concept_pilot_does_not_raise_the_open_pr_limit` and
+`test_the_generalization_pilot_does_not_raise_the_open_pr_limit` (which read the
+pilots from the test file's `_PILOTS` list) pin the value, so it changes on purpose.
 
 `plan-next-task` keeps **exactly one** planning round open, because every round
 rewrites the single `docs/plans/MANAGER_LOG.md` and two open at once cannot both
@@ -1493,8 +1677,10 @@ younger than 24 hours that has never had a PR, means a round is in progress.
 The grace window is load-bearing: the agent opens its PR only when it finishes,
 so without it a merge landing mid-round started a second round beside the first
 (this is how `project/plan-20260926-172935` and `project/plan-20260926-174202`
-came to coexist). Only when no round is in progress does the job check the
-backlog against the shared `MAX_OPEN_PRS`. `force` bypasses both checks.
+came to coexist). Only when no round is in progress does the job run the gate a
+second time, on the family prefix `project/` with `MAX_PROJECT_BRANCHES`, so a
+planning round takes one of the same places the task rounds do. `force`
+bypasses both checks.
 
 Like the QA rounds, both planning jobs retire earlier rounds with
 `tools/ci/archive-stale-workstreams.sh` (their own prefix only) once the gate
@@ -1509,16 +1695,30 @@ still be being implemented on its workstream.
 building (`Common <root pom.xml version>`), beside the free-form round rather
 than instead of it. It has no steps of its own: it calls the reusable
 `task-planning.yaml` (see below), the same workflow other repositories call for
-their own tracker projects, so what is described here is that workflow's job. It is gated three ways, in order: fewer
-than four `project/task-*` rounds in progress (`qa-cadence.sh`, same settings as
-above plus `MAX_ROUNDS`, the workflow's `max-rounds` input; a round lasts from
-its plan until its PR is merged or closed, so an approved plan being
-implemented holds a slot), room in the backlog (`tools/ci/open-pr-backlog.sh`, which `plan-next-task` uses
-too, with the same `MAX_OPEN_PRS`), and a claimable task
-(`tools/ci/tracker-claimable.sh`, which asks the controller's
-`GET /api/tracker/claimable` and fails closed). With nothing claimable no
-branch, workstream or agent job is created. `force` skips the first two gates,
-never the third. The round's workstream is registered with no tracker role;
+their own tracker projects, so what is described here is that workflow's job. It is gated two ways, in order: fewer
+than `max-rounds` `project/` branches in progress (`qa-cadence.sh` on the family
+prefix, same settings as above plus `MAX_ROUNDS`; a round lasts from its plan
+until its PR is merged or closed, so an approved plan being implemented holds a
+place), and a claimable task (`tools/ci/tracker-claimable.sh`, which asks the
+controller's `GET /api/tracker/claimable` and fails closed). With nothing
+claimable no branch, workstream or agent job is created. `force` skips the first
+gate, for one round, never the second.
+
+The workflow has two jobs. `gate` creates nothing: it counts the free places
+and the claimable tasks and publishes the smaller as the number of rounds to
+start. `plan` then runs once per round, as a matrix with `max-parallel: 1`, and
+each round repeats the checks for itself, so it sees the branch the round
+before it created and the limit holds however many rounds a run starts. `plan`
+carries no concurrency group of its own, because a group on a matrix job would
+cancel its own waiting rounds; the **caller's** job carries it
+(`plan-release-task` uses `project-branches`), and that is what keeps two runs from
+counting the same places. `plan-next-task` counts the same `project/` branches,
+so it carries the same group: with a group each, both jobs of one run could see
+the same free place and both take it. Sharing it costs only ordering — while one
+job runs the other waits, and GitHub drops a waiting job when a later run's job
+queues behind it, which is harmless because that later run evaluates its gates
+afresh. A consuming repository's caller must do the same. The
+round's workstream is registered with no tracker role;
 CI then claims the task for it (`tools/ci/tracker-claim.sh`, the controller's
 `POST /api/tracker/claim`, which links the task to the workstream and fails
 closed). That link is what lets the agent update its own task; anything else
@@ -1588,7 +1788,17 @@ visibility fragment, the consumer finding-landing fragment, and
 can land rather than edits it cannot); the adoption example is in the header of
 `.github/workflows/qa-round.yaml`. The privacy rule is unchanged for every
 caller: a retrospective never reads, quotes or counts another repository, so
-each repository's history stays private to it. Its output is
+each repository's history stays private to it. ar-manager enforces the
+workspace half of that for every job: a job's token is scoped to its
+workstream's workspace, and a read tool given a `repo_url` (`workstream_context`,
+`memory_recall`, `memory_namespaces`, `consult`, and `memory_store` for writes)
+refuses a repository, or a branch of one, that no workstream in that workspace
+owns (`_require_repo_in_scope` in `tools/mcp/manager/workspace_map.py`); a
+scoped `memory_recall` or `memory_namespaces` call that names neither a
+repository nor a workstream and asks for `scope="all"` is refused for the same
+reason, since memories carry no workspace to filter on. Within the workspace
+the repository rule is still the prompt's. Static and interactive tokens are
+unscoped and unaffected. Its output is
 docs-only (a report under `docs/qa/retrospectives/` and a row in that
 directory's ledger), so `PROTECT_TEST_FILES` costs nothing. That scope is the
 prompt's contract, not a harness restriction — no submission setting confines a
@@ -1629,8 +1839,8 @@ production or test-helper code, or — when the cause is out of scope — files 
 follow-up with `tracker_create_task` carrying the evidence, the same routing the
 general review uses. It never ends with a bare "could not reproduce". Several
 things set it apart. Its `MIN_INTERVAL_DAYS` is 7, tied with `qa-retrospective`
-for the longest of any round, because it is a pilot rather than a full cadence job — and for the same
-reason it does **not** raise `MAX_OPEN_PRS` (see "One open-PR limit" above). Its
+for the longest of any round, because it is a pilot rather than a full cadence job. It is gated by the shared
+`MAX_OPEN_PRS` like every QA round (see "Two admission policies" above). Its
 prompt keeps it inside the repository's test-execution limits: named, bounded
 selections through the MCP test runner only, each with an explicit timeout,
 repeating a small selection rather than widening it, never a module or full
@@ -1668,7 +1878,7 @@ orphaned types onto existing contracts: renaming a member of a long-established
 interface is filed as a task for a person to approve. `instanceof` bridges
 between the hierarchies and adapter/converter classes are prohibited, as are
 new modules, `pom.xml` edits and weakened tests. Like `flaky-qa` it is a
-**pilot** and does **not** raise `MAX_OPEN_PRS` (see "One open-PR limit"
+**pilot**, gated by the shared `MAX_OPEN_PRS` (see "Two admission policies"
 above). Its `MIN_INTERVAL_DAYS` is 5, because an alignment is slower to review
 than a defect fix. `PROTECT_TEST_FILES` is `"true"`, since a realignment must not
 change what existing tests assert; it pins the primary phase to `claude/opus`
@@ -1677,15 +1887,47 @@ judgment; and it carries no `ENFORCE_CHANGES` (a round that rejects every
 candidate with reasons is a valid result) and no `REQUIRED_LABELS` (it needs no
 Metal). Its template is this repository's own, passed by path.
 
-Each job carries its **own** `concurrency` group (`project-manager`,
-`task-planning`, `quality-assurance`, `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, none cancelling in progress), so they serialize
+`generalization-qa` is the pilot generalization round
+(`tools/ci/prompts/generalization.txt`). It takes one development capability
+that works today only for `common` — a FlowTree feature, an agent hook, a CI
+gate or labeler, an ar-manager/consult/memory tool, a prompt template, a build
+validator — and makes it usable by another repository that adopts the pipeline
+(the private products that build on the platform, or any registered consumer),
+by lifting what couples it to `common` (a hard-coded path, module name, Maven
+assumption, repository name or branch prefix) to a consumer-supplied input whose
+default is `common`'s current value, with `common`'s behavior preserved exactly.
+The generalizations already done are its model: `goal-decomposition.yaml`,
+`task-planning.yaml` and `qa-round.yaml` as reusable `workflow_call` workflows,
+and the retrospective round parameterised by template variables and `@include`
+fragments. One decisive constraint shapes the round: its branch is a
+`qa/generalize-…` branch, not a `ci/…` one, so the CI-file lock and the harness
+file stager drop any edit it makes under `.github/workflows/`, `.github/actions/`
+or `tools/ci/` (the latter including `tools/ci/prompts/` and
+`tools/ci/agent-protection/`). A capability living under a locked path is
+therefore captured as a `docs/plans/` plan plus a `tracker_create_task` follow-up
+for a person to land on a `ci/…` branch, never edited in place; a capability
+outside the locked paths (under `flowtree/`, `tools/mcp/`, `docs/`) is freed
+directly with a test through the new general path and docs for the seam. Like
+`flaky-qa` and `concept-qa` it is a **pilot**, gated by the shared `MAX_OPEN_PRS`
+(see "Two admission policies" above), so it does not raise the open-PR limit. Its
+`MIN_INTERVAL_DAYS` is 5, as a generalization is slower to review than a defect
+fix. `PROTECT_TEST_FILES` is `"true"`, since a behavior-preserving generalization
+must not change what an existing test asserts; it pins the primary phase to
+`claude/opus` at `effort: max` like the retrospective, because spotting the
+coupling and choosing the smallest freeing change is synthesis a model
+under-thinks; and it carries no `ENFORCE_CHANGES` (an honest account of rejected
+candidates is a valid result) and no `REQUIRED_LABELS` (it needs no Metal).
+
+Each job carries its **own** `concurrency` group — except the two planning
+jobs, which share `project-branches` because they share one limit (see above) —
+(`project-branches`, `quality-assurance`, `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, none cancelling in progress), so they serialize
 independently rather than queueing behind one another. Workflow-level
 concurrency would couple them — do not add one.
 
 A `workflow_dispatch` selects a single job via the `agent` input
 (`all` | `project-manager` | `quality-assurance` | `defect-hunt` | `flaky` | `coverage` |
-`consolidation` | `concept` | `performance` | `pdsl` | `retrospective`); `force` is passed through to
+`consolidation` | `concept` | `generalization` | `performance` | `pdsl` | `retrospective`); `force` is passed through to
 whichever job runs, and each `ignore_interval_*` input reaches only its own job. Each job's
 `if` is written as `github.event_name != 'workflow_dispatch' || ...` so a push
 to master runs all of them. Adding a job means adding its selector to that
@@ -1735,8 +1977,18 @@ off. That is the hard cap: never more than one master-fix branch, however many
 master runs fail meanwhile. It sets no interval and ignores the open-PR backlog,
 because a red master holds up every pull request. The same script is the
 round's leads-script, so the prompt (`tools/ci/prompts/master-fix.txt`) starts
-from the failing tests and their lanes. The round runs on a macOS Node with the
-test lock on.
+from the failing tests and their lanes. The round runs with the test lock on.
+
+Where it runs is decided by the gate too: it prints `required_labels`, which is
+`{"platform":"macos"}` when any failing test failed on a Metal lane
+(`test-mac`, `test-media-mac`) and empty otherwise. The workflow passes that
+value as both `required-labels` (the submission) and `required-labels-json`
+(every later job on the round's workstream), so a pinned round stays on macOS
+throughout and an unpinned one can be taken by any Node, Linux included. A
+failure on a CPU, OpenCL or CUDA lane is no more reproducible on the macOS host,
+and pinning it there only queues the round behind the other macOS-pinned
+rounds. `METAL_LANES` in the script is kept equal to analysis.yaml's macOS jobs
+by `test_collect_master_failures.py`.
 
 ### What the `Goal Decomposition` reusable workflow does
 
@@ -1990,9 +2242,71 @@ event metadata, the controller cancels only a workstream that names the event's
 head repository (`REPO_URL`, the head repo's clone URL). A branch name alone,
 or a workstream that names no repository, is never enough.
 
+### What the `Register Workstream` workflow does
+
+Lives in `.github/workflows/register-workstream.yaml`. It registers a pull
+request's head branch as a FlowTree workstream on `pull_request_target`
+(`opened`, `reopened`, `synchronize`, base `master`), by running
+`tools/ci/register-workstream.sh`.
+
+It exists because `analysis.yaml`'s `register-workstream` job cannot cover every
+pull request. GitHub starts no `pull_request` run for a pull request that
+conflicts with its base, since there is no merge commit to build, so a pull
+request opened in a conflicted state had no validate run, no `register-workstream`
+job and therefore no workstream — and without a workstream nothing can be
+dispatched to resolve the conflict. A pull request opened from a harness
+`rescue/<jobId>` branch has been one such case. `pull_request_target` runs the
+base branch's copy of the workflow and needs no merge commit, so it fires
+whatever the merge state.
+
+**It must stay in its own file**, for the reason `Cancel Merged PR Runs` does.
+It holds `FLOWTREE_CF_ACCESS_CLIENT_SECRET` under a trigger that runs in the
+base repository's context, which is safe only because the file runs nothing
+from the pull request:
+
+- its `actions/checkout` has no `ref`, so it takes the base branch and the
+  script it runs is master's copy. That is why it has no "Verify registration
+  script integrity" step: `analysis.yaml`'s job needs one because a
+  `pull_request` checkout is the pull request's own tree. Never add a `ref:`;
+- it runs only for a head branch in this repository
+  (`github.event.pull_request.head.repo.full_name == github.repository`). A
+  fork's branch could not be cloned from this repository's URL, so a workstream
+  for it would be unusable;
+- the head and base branch names reach the script through `env`, never
+  interpolated into `run:`. A branch name is chosen by the pull request's
+  author and git refs permit shell metacharacters;
+- its only permission is `contents: read`.
+
+Registration is best-effort and does not fail the run: a missing service token
+is a notice, and a failed registration is a warning.
+
+**It overlaps the `analysis.yaml` job on purpose, and neither needs to know
+about the other.** For a mergeable pull request both fire within seconds of each
+other, and for a docs-only one — which `analysis.yaml`'s job skips — this
+workflow registers while `auto-review-submit` creates the workstream on
+submission. What makes that safe is the controller, not the workflows:
+`POST /api/workstreams` returns the workstream that already exists for a branch
+and repository, and it looks for one and creates one as a single step
+(`NotifierRegistry.registerExclusively`), so requests that arrive together
+still produce one workstream. Do not add a workflow-level guard against the
+overlap (a shared concurrency group, a "was it registered already" query). A
+group keeps one pending job and drops the rest, and it would not cover the
+submissions that create a workstream themselves; a query followed by a
+registration is the same race moved into the pipeline.
+`register-workstream.sh` then applies `SETTLED_CI_TRIGGER` to the existing
+workstream with an update, so whichever path loses the race still leaves the
+trigger set.
+
+Like every `pull_request_target` workflow it runs the copy on the base branch,
+so a change to it takes effect only once merged, and cannot be exercised from
+the pull request that makes it. `tools/tests/test_register_workstream_conflict.py`
+pins the trigger, the checkout, the fork guard, the permissions and the `env`
+rule; `WorkstreamRegistrationHandlerTest` pins the controller half.
+
 ### What the `PR Status Labels` workflow does
 
-Lives in `.github/workflows/pr-status-labels.yaml`. A pull request passes
+Lives in `.github/workflows/pr-status-labels.yaml`, a thin caller of the
+reusable `.github/workflows/pr-status-labels-run.yaml`. A pull request passes
 through a validate run, an agent's review loop, the test run with its retries,
 possibly an agent fixing what the test run found, and back again, so a running
 or green check no longer says whether anything is still to come. This workflow
@@ -2005,8 +2319,9 @@ gives every open pull request from this repository one label for its stage:
 | `ci: full tests` | The head commit's test run is running, including a re-run attempt, or failed within the last 15 minutes on an attempt before `MAX_ATTEMPTS`, so the retry gate may still re-run it |
 | `ci: auto-fix` | The test run failed and an agent was sent: `auto-resolve` staged a request in the latest attempt, or `auto-resolve-python-submit` succeeded |
 | `ci: ready for review` | The head commit's newest test run succeeded, the newest `Test Checks` and `All Checks` check runs (by id, so a queued one counts) both passed, and the pull request has no merge conflict |
+| `ci: ready to launch` | A settled draft plan pull request an approver could launch now by marking it ready for review. Replaces `ci: ready for review` on that one settled stage (both would otherwise read "green and done"); sits beside `ci: needs attention` or `ci: review limit` instead. Never both `ci: ready to launch` and an in-progress stage (`ci: validating`/`ci: auto-review`/`ci: full tests`/`ci: auto-fix`) |
 | `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, a test run passed while `All Checks` did not, or a merge conflict |
-| `ci: review limit` | Shown in place of `ci: auto-review` or `ci: auto-fix` when the controller refused the pass because the pull request reached the per-PR remediation cap (`RemediationBudgetGuard`, 8 passes by default). Auto-dispatch is paused until a commit no pass produced lands; a person needs to look. Never stalls |
+| `ci: review limit` | Shown in place of `ci: auto-review` or `ci: auto-fix` when the controller refused the pass because the pull request reached the per-PR remediation cap (`RemediationBudgetGuard`, 10 passes by default). Auto-dispatch is paused until a commit no pass produced lands; a person needs to look. Never stalls |
 | `ci: stalled` | Added beside the stage label when the stage has lasted longer than `LABELS` in the script allows (1 h validating, 4 h auto-review or auto-fix, 10 h full tests) |
 
 `tools/ci/pr-status-labels.py` derives the stage from the API on every run:
@@ -2038,6 +2353,58 @@ and executes no pull request code: it checks out the default branch's
 script's `MAX_ATTEMPTS` must equal `auto-resolve-submit.yaml`'s;
 `tools/tests/test_pr_status_labels.py` pins that, the workflow's permissions
 and checkout, and each state.
+
+**Adopting it in another repository.** Everything about the script that is
+specific to this repository's own pipeline — the CI workflow file name, the
+FlowTree remediation job and artifact names, the aggregator check-run names,
+whether a separate test-run stage exists at all, and the plan-approval
+directory layout — is read through `pr-status-labels.py`'s `Config` class, set
+from environment variables the reusable workflow's inputs populate. A
+consumer's caller needs only this (see `pr-status-labels-run.yaml`'s header
+for the full adoption example and every input):
+
+```yaml
+on:
+  workflow_run:
+    workflows: ["<its CI workflow's name>"]
+    types: [requested, completed]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+concurrency:
+  group: pr-status-labels-${{ github.event.workflow_run.head_branch || 'all' }}
+  cancel-in-progress: false
+jobs:
+  label:
+    uses: almostrealism/common/.github/workflows/pr-status-labels-run.yaml@master
+    # The reusable workflow declares no permissions of its own, so these are the
+    # token the labeller runs with; add `statuses: read` only with `cap-status`.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: write
+      pull-requests: write
+    with:
+      branch: ${{ github.event.workflow_run.head_branch || '' }}
+      workflow-file: ci.yml   # its own CI workflow's file name
+```
+
+The reusable workflow's own input defaults assume **none** of this
+repository's FlowTree machinery (empty submitters, no aggregator checks, no
+plan-approval directory, no separate test-run stage), so a repository with no
+equivalent gets only the labels that apply to it — `ci: validating`,
+`ci: needs attention`, `ci: ready for review`, `ci: stalled` — and never one
+that assumes a job, artifact or check it does not have. This repository's own
+caller (`pr-status-labels.yaml`) passes every FlowTree-specific input
+explicitly, so its behaviour is unchanged by the extraction. It checks out
+`tools/ci` from an explicit `framework-repository`/`framework-ref` (this
+repository's own checkout, by default), never from the consumer's tree, the
+same trust rule the other reusable workflows follow (see "Reusable workflows"
+in `tools/ci/README.md`). `tools/tests/test_pr_status_labels.py`'s `ConfigTest`
+and `GeneralizationTest` cover the environment-variable parsing and each
+generalization switch; `ReusableWorkflowTest` pins the trusted checkout and the
+generic defaults.
 
 ### What the `analysis` job does
 

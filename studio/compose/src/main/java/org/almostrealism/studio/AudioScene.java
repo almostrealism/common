@@ -1270,6 +1270,28 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	}
 
 	/**
+	 * Creates a real-time runner for specific channels together with its live control
+	 * handle: a position window (looping and retargetable render position, with the
+	 * automation clock following it) and an optional per-runner render-ahead depth.
+	 *
+	 * <p>As with every runner on this scene, building one retires any earlier runner's
+	 * render stream and consolidated buffer, so two live runners need two scenes.</p>
+	 *
+	 * @param output     the audio output to write to
+	 * @param channels   channel indices to render, or null for all
+	 * @param bufferSize frames per buffer
+	 * @param options    the window and ring depth, or {@code null} for the defaults
+	 * @return the runner and its control handle
+	 * @see AudioSceneRealtimeRunner#create(MultiChannelAudioOutput, List, int, RealtimeRunnerOptions)
+	 */
+	public RealtimeRunner runnerRealTime(MultiChannelAudioOutput output,
+										 List<Integer> channels,
+										 int bufferSize,
+										 RealtimeRunnerOptions options) {
+		return new AudioSceneRealtimeRunner(this).create(output, channels, bufferSize, options);
+	}
+
+	/**
 	 * Renders the scene's <em>current</em> pattern content for a single channel
 	 * to a wav file, without assigning or deriving a genome.
 	 *
@@ -1281,6 +1303,11 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	 * It builds a real-time runner for the one channel, ticks it for {@code frames}
 	 * frames, and flushes the output file.</p>
 	 *
+	 * <p>The runner and the output are reset and destroyed before returning, whether or not the
+	 * render succeeded, so the output's timeline buffer is released rather than left reachable
+	 * through the compiled-kernel caches. The releases run through {@link Destroyable#releaseAll},
+	 * so one failing reset or destroy does not skip the rest.</p>
+	 *
 	 * @param channel    the channel index to render
 	 * @param frames     the number of audio frames to render
 	 * @param outputPath the wav file path to write
@@ -1289,11 +1316,11 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	public String renderChannel(int channel, int frames, String outputPath) {
 		WaveOutput out = new WaveOutput(() -> new File(outputPath), 24, true);
 		int bufferSize = DEFAULT_REALTIME_BUFFER_SIZE;
-		TemporalCellular cells = runnerRealTime(new MultiChannelAudioOutput(out),
-				List.of(channel), bufferSize);
 		int bufferCount = (frames + bufferSize - 1) / bufferSize;
+		TemporalCellular cells = null;
 
 		try {
+			cells = runnerRealTime(new MultiChannelAudioOutput(out), List.of(channel), bufferSize);
 			Runnable setup = cells.setup().get();
 			Runnable tick = cells.tick().get();
 			setup.run();
@@ -1302,12 +1329,14 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 			}
 			out.write().get().run();
 		} finally {
-			out.reset();
-			try {
-				cells.reset();
-			} finally {
-				cells.destroy();
+			List<Runnable> releases = new ArrayList<>();
+			releases.add(out::reset);
+			if (cells != null) {
+				releases.add(cells::reset);
+				releases.add(cells::destroy);
 			}
+			releases.add(out::destroy);
+			Destroyable.releaseAll(releases);
 		}
 		return outputPath;
 	}
@@ -1388,6 +1417,10 @@ public class AudioScene<T extends ShadableSurface> implements Setup, Destroyable
 	 * <p>Render-ahead streams registered by runners of this scene are stopped first, and
 	 * outside that aggregation: their producer threads read the pattern caches and write
 	 * the render buffers, so if a producer cannot be stopped nothing is released.</p>
+	 *
+	 * <p>Deregistration also releases this scene's entries in the shared note-audio
+	 * cache, except for notes another live scene still reaches; see
+	 * {@link AudioSceneRegistry#deregister(AudioScene)}.</p>
 	 */
 	@Override
 	public void destroy() {

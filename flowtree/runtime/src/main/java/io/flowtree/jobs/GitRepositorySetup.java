@@ -43,6 +43,31 @@ import java.util.Set;
  * conflicted paths.  The merge is intentionally left in progress so that
  * the coding agent can resolve the conflict markers in place and produce a
  * proper two-parent merge commit via {@link GitCommitHandler}.</p>
+ *
+ * <h2>Push-target safety</h2>
+ *
+ * <p>Every checkout this class prepares — the primary working tree and each
+ * dependent repo — is given two pieces of repository-local git configuration
+ * that protect an agent's work from landing on the wrong branch:</p>
+ * <ul>
+ *   <li>{@code push.default=current} — a bare {@code git push} pushes to a
+ *       remote branch of the <em>same name</em> as the current branch, never
+ *       to the current branch's tracking branch.</li>
+ *   <li>{@code branch.autoSetupMerge=false} — a branch created with
+ *       {@code git checkout -b x origin/master} is not configured to track
+ *       {@code origin/master}.</li>
+ * </ul>
+ *
+ * <p>These close a gap the {@code block-branch-track-master} hook cannot see.
+ * That hook refuses a command that <em>creates</em> a branch tracking master,
+ * but it cannot inspect a branch that <em>already</em> tracks master: under
+ * git's default {@code push.default=simple}, a bare {@code git push} on such a
+ * branch pushes to master's upstream. Setting {@code push.default=current}
+ * makes the push target the current branch's name regardless of what it
+ * tracks, and disabling {@code branch.autoSetupMerge} stops the tracking link
+ * from being set up in the first place. The configuration is applied as
+ * repository-local git config (not relied upon from the agent image) so it
+ * holds on every node regardless of the image's global git configuration.</p>
  */
 class GitRepositorySetup implements ConsoleFeatures {
 
@@ -79,6 +104,34 @@ class GitRepositorySetup implements ConsoleFeatures {
      * {@link DependentRepoPush} but would otherwise lose after cloning.
      */
     private final Map<String, String> dependentRepoUrlsByPath = new LinkedHashMap<>();
+
+    /**
+     * Resolves a dependent-repo branch's pull-request state, used to decide
+     * whether the branch may be reused or must be started fresh from the base.
+     * Lazily defaulted to a {@link PullRequestDetector} query through the
+     * controller GitHub proxy by {@link #branchStateResolver()}; a test may
+     * inject a stand-in via {@link #setBranchStateResolver}.
+     */
+    private DependentBranchStateResolver branchStateResolver;
+
+    /**
+     * Reports the pull-request state of a dependent repo's target branch, so the
+     * setup can decide whether to reuse the branch or start it fresh from the
+     * base branch. Production resolves it from GitHub; a test supplies the state
+     * directly without a network call.
+     */
+    @FunctionalInterface
+    interface DependentBranchStateResolver {
+        /**
+         * Returns the pull-request state of {@code branch} in the repository at
+         * {@code dependentRepoUrl}.
+         *
+         * @param dependentRepoUrl the dependent repository's clone URL
+         * @param branch           the branch whose pull-request state is wanted
+         * @return the branch's pull-request state, never {@code null}
+         */
+        PullRequestDetector.BranchPullRequestState resolve(String dependentRepoUrl, String branch);
+    }
 
     /**
      * Creates a new {@code GitRepositorySetup} for the given job.
@@ -144,6 +197,9 @@ class GitRepositorySetup implements ConsoleFeatures {
      * @throws InterruptedException if a command is interrupted
      */
     void prepare() throws IOException, InterruptedException {
+        // 0. Pin the push target so a bare push cannot reach master's upstream.
+        configurePushDefaults(job.gitOperations(job.getWorkingDirectory()));
+
         // 1. Stash any uncommitted changes so they do not block branch switches.
         List<String> allDirtyFiles = getAllDirtyFiles();
         if (!allDirtyFiles.isEmpty()) {
@@ -256,6 +312,29 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     // ==================== Private Helpers ====================
+
+    /**
+     * Applies the repository-local git configuration that keeps an agent's
+     * push from reaching master's upstream. See this class's
+     * {@linkplain GitRepositorySetup header} for why both settings are needed.
+     *
+     * <p>Written as local config in the given repository so it holds on every
+     * node regardless of the agent image's global git configuration.</p>
+     *
+     * <p>Both writes must succeed: this protection is not best effort. If either
+     * {@code git config} command exits non-zero — for example because
+     * {@code .git/config} is not writable — preparation fails here rather than
+     * continuing to a checkout where a later bare push could still reach
+     * master's upstream.</p>
+     *
+     * @param gitOps the {@link GitOperations} bound to the repository to configure
+     * @throws IOException          if a git command fails or exits non-zero
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void configurePushDefaults(GitOperations gitOps) throws IOException, InterruptedException {
+        gitOps.executeForResult("config", "push.default", "current").requireSuccess();
+        gitOps.executeForResult("config", "branch.autoSetupMerge", "false").requireSuccess();
+    }
 
     /**
      * Merges the remote base branch into the current working branch.
@@ -481,72 +560,380 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
-     * Prepares branch state for all dependent repos: stash, fetch, checkout the target
-     * branch (creating it from the base branch if needed), and pull latest changes.
+     * Overrides the resolver that reports a dependent-repo branch's pull-request
+     * state. Package-private; intended for tests that must decide reuse-or-fresh
+     * without reaching GitHub. Production uses {@link #branchStateResolver()},
+     * which queries the controller's GitHub proxy via {@link PullRequestDetector}.
+     *
+     * @param resolver the resolver to use, or {@code null} to restore the default
+     */
+    void setBranchStateResolver(DependentBranchStateResolver resolver) {
+        this.branchStateResolver = resolver;
+    }
+
+    /**
+     * Returns the resolver that reports a dependent-repo branch's pull-request
+     * state, building the default (a {@link PullRequestDetector} query through
+     * the controller GitHub proxy, keyed by the job's workstream URL) on first
+     * use. A test may replace it via {@link #setBranchStateResolver}.
+     *
+     * @return the branch-state resolver, never {@code null}
+     */
+    private DependentBranchStateResolver branchStateResolver() {
+        if (branchStateResolver == null) {
+            PullRequestDetector detector = new PullRequestDetector();
+            String workstreamUrl = job.getWorkstreamUrl();
+            branchStateResolver = (repoUrl, branch) ->
+                    detector.detectBranchState(repoUrl, branch, workstreamUrl);
+        }
+        return branchStateResolver;
+    }
+
+    /**
+     * Prepares branch state for all dependent repos. Each repo is stashed,
+     * fetched, and put on the target branch; then it is either brought up to
+     * date with the base branch or, when its same-named branch is stale, started
+     * fresh from the base. See {@link #prepareDependentRepoBranch(String)}.
      *
      * @throws IOException if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
     void prepareDependentReposBranches() throws IOException, InterruptedException {
+        for (String depPath : dependentRepoUrlsByPath.keySet()) {
+            prepareDependentRepoBranch(depPath);
+        }
+    }
+
+    /**
+     * Prepares the target branch in a single dependent repo so an agent's push
+     * always lands on a branch that is up to date with the base branch and is
+     * not a stale, already-merged head.
+     *
+     * <p>Steps: configure push safety, stash residual changes, fetch, and put
+     * the working tree on the target branch (creating it from the base branch
+     * when it does not exist yet — which is already fresh, so nothing more is
+     * done). For an existing branch the working tree is advanced to the latest
+     * remote head, then one of two things happens:</p>
+     * <ul>
+     *   <li>When {@link #shouldStartFresh} finds the branch stale — its
+     *       pull request has merged or closed, or it is behind the base branch
+     *       with no pull request at all — the branch is reset to
+     *       {@code origin/<base>} so the agent does not build on the stale head.
+     *       The incident this guards against is a dependent change pushed onto a
+     *       branch whose pull request had already merged, leaving the branch
+     *       behind the base and breaking every consumer that builds against
+     *       it.</li>
+     *   <li>Otherwise the base branch is merged in via
+     *       {@link #synchronizeDependent}, which fails loudly on a conflict
+     *       rather than silently leaving the branch behind the base.</li>
+     * </ul>
+     *
+     * @param depPath the dependent repo's working directory
+     * @throws IOException if a git command fails, or the base-branch merge
+     *                     conflicts
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void prepareDependentRepoBranch(String depPath) throws IOException, InterruptedException {
+        log("Preparing dependent repo branch: " + depPath);
         String targetBranch = job.getTargetBranch();
         String baseBranch = job.getBaseBranch();
-        for (String depPath : dependentRepoUrlsByPath.keySet()) {
-            log("Preparing dependent repo branch: " + depPath);
-            GitOperations gitOps = job.gitOperations(depPath);
+        GitOperations gitOps = job.gitOperations(depPath);
+        configurePushDefaults(gitOps);
 
-            String statusOutput = gitOps.executeWithOutput("status", "--porcelain");
-            if (!statusOutput.trim().isEmpty()) {
-                String stashMsg = "flowtree: dependent repo cleanup before " + job.getTaskId();
-                log("Stashing uncommitted changes in dependent repo: " + depPath);
-                int stashExit = gitOps.execute("stash", "push", "--include-untracked", "-m", stashMsg);
-                if (stashExit != 0) {
-                    warn("Failed to stash dependent repo " + depPath
-                            + " (exit " + stashExit + ") -- wiping working tree to allow new job to proceed");
-                    wipeWorkingTree(gitOps);
+        stashDependentChanges(gitOps, depPath);
+
+        if (gitOps.hasOriginRemote()
+                && GitOperations.retryTransient(SYNC_ATTEMPTS, SYNC_BACKOFF_MILLIS,
+                () -> gitOps.execute("fetch", "origin")) != 0) {
+            throw new TransientGitException("Failed to fetch from origin in dependent repo "
+                    + depPath + " after " + SYNC_ATTEMPTS + " attempts -- the freshness and"
+                    + " base-synchronization decisions require up-to-date origin refs");
+        }
+
+        String currentBranch = gitOps.executeWithOutput(
+            "rev-parse", "--abbrev-ref", "HEAD").trim();
+        boolean remoteExists = gitOps.execute("show-ref", "--verify", "--quiet",
+            "refs/remotes/origin/" + targetBranch) == 0;
+
+        if (!targetBranch.equals(currentBranch)) {
+            boolean localExists = gitOps.execute("show-ref", "--verify", "--quiet",
+                "refs/heads/" + targetBranch) == 0;
+            if (localExists || remoteExists) {
+                int checkoutExit = gitOps.execute("checkout", targetBranch);
+                if (checkoutExit != 0) {
+                    throw new IOException("git checkout " + targetBranch
+                        + " failed (exit " + checkoutExit + ") in " + depPath);
                 }
-            }
-
-            if (gitOps.execute("fetch", "origin") != 0) {
-                warn("git fetch origin failed in dependent repo: " + depPath);
-            }
-
-            String currentBranch = gitOps.executeWithOutput(
-                "rev-parse", "--abbrev-ref", "HEAD").trim();
-            boolean remoteExists = gitOps.execute("show-ref", "--verify", "--quiet",
-                "refs/remotes/origin/" + targetBranch) == 0;
-
-            if (!targetBranch.equals(currentBranch)) {
-                boolean localExists = gitOps.execute("show-ref", "--verify", "--quiet",
-                    "refs/heads/" + targetBranch) == 0;
-                if (localExists || remoteExists) {
-                    int checkoutExit = gitOps.execute("checkout", targetBranch);
-                    if (checkoutExit != 0) {
-                        throw new IOException("git checkout " + targetBranch
-                            + " failed (exit " + checkoutExit + ") in " + depPath);
-                    }
-                } else {
-                    String startPoint = "origin/" + baseBranch;
-                    log("Creating branch " + targetBranch + " from " + startPoint + " in " + depPath);
-                    int createExit = gitOps.execute("checkout", "-b", targetBranch, "--no-track", startPoint);
-                    if (createExit != 0) {
-                        throw new IOException("git checkout -b " + targetBranch
-                            + " failed (exit " + createExit + ") in " + depPath);
-                    }
-                    continue;
+            } else {
+                String startPoint = dependentStartPoint(gitOps, baseBranch);
+                log("Creating branch " + targetBranch + " from " + startPoint + " in " + depPath);
+                int createExit = gitOps.execute("checkout", "-b", targetBranch, "--no-track", startPoint);
+                if (createExit != 0) {
+                    throw new IOException("git checkout -b " + targetBranch
+                        + " failed (exit " + createExit + ") in " + depPath);
                 }
-            }
-
-            if (remoteExists) {
-                int pullExit = gitOps.execute("pull", "--ff-only", "origin", targetBranch);
-                if (pullExit != 0) {
-                    log("Fast-forward pull failed; resetting to origin/" + targetBranch + " in " + depPath);
-                    int resetExit = gitOps.execute("reset", "--hard", "origin/" + targetBranch);
-                    if (resetExit != 0) {
-                        throw new IOException("Failed to sync with origin/" + targetBranch + " in " + depPath);
-                    }
-                }
+                return;
             }
         }
+
+        if (remoteExists) {
+            pullOrResetDependent(gitOps, targetBranch, depPath);
+        }
+
+        if (!hasRemoteBase(gitOps, baseBranch, targetBranch)) {
+            return;
+        }
+
+        if (shouldStartFresh(gitOps, depPath, targetBranch, baseBranch)) {
+            log("Dependent repo branch " + targetBranch + " in " + depPath
+                + " is stale (its pull request merged/closed, or it is behind origin/" + baseBranch
+                + " with no pull request); starting fresh from origin/" + baseBranch);
+            if (gitOps.execute("reset", "--hard", "origin/" + baseBranch) != 0) {
+                throw new IOException("Failed to start dependent repo " + depPath
+                    + " fresh from origin/" + baseBranch);
+            }
+            return;
+        }
+
+        synchronizeDependent(gitOps, depPath, targetBranch, baseBranch);
+    }
+
+    /**
+     * Returns the revision a dependent repo's missing target branch is created
+     * from: {@code origin/<baseBranch>} when the dependent repo carries it,
+     * otherwise the dependent repo's own default branch ({@code origin/HEAD}).
+     *
+     * <p>A dependent repo need not share the primary repo's base-branch name —
+     * a framework checkout on {@code master} beside a consumer on {@code main}
+     * — and requiring {@code origin/<baseBranch>} there would fail the job
+     * before it started. When neither ref resolves, {@code origin/<baseBranch>}
+     * is returned so the branch creation fails naming the expected ref.</p>
+     *
+     * @param gitOps     git operations bound to the dependent repo
+     * @param baseBranch the job's base branch, possibly {@code null}
+     * @return the start point to create the target branch from
+     * @throws IOException          if a git process cannot be started
+     * @throws InterruptedException if a command is interrupted
+     */
+    private static String dependentStartPoint(GitOperations gitOps, String baseBranch)
+            throws IOException, InterruptedException {
+        String remoteBase = "origin/" + baseBranch;
+        boolean hasBase = baseBranch != null && !baseBranch.isEmpty()
+                && gitOps.execute("show-ref", "--verify", "--quiet",
+                        "refs/remotes/" + remoteBase) == 0;
+        if (hasBase) {
+            return remoteBase;
+        }
+        if (gitOps.execute("rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD") == 0) {
+            return "origin/HEAD";
+        }
+        return remoteBase;
+    }
+
+    /**
+     * Stashes any uncommitted changes in a dependent repo so a branch switch is
+     * not blocked, wiping the working tree as a fallback when the stash itself
+     * fails — mirroring the primary repo's residue handling in {@link #prepare()}.
+     *
+     * @param gitOps  git operations bound to the dependent repo
+     * @param depPath the dependent repo's working directory
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void stashDependentChanges(GitOperations gitOps, String depPath)
+            throws IOException, InterruptedException {
+        String statusOutput = gitOps.executeWithOutput("status", "--porcelain");
+        if (statusOutput.trim().isEmpty()) {
+            return;
+        }
+        String stashMsg = "flowtree: dependent repo cleanup before " + job.getTaskId();
+        log("Stashing uncommitted changes in dependent repo: " + depPath);
+        int stashExit = gitOps.execute("stash", "push", "--include-untracked", "-m", stashMsg);
+        if (stashExit != 0) {
+            warn("Failed to stash dependent repo " + depPath
+                    + " (exit " + stashExit + ") -- wiping working tree to allow new job to proceed");
+            wipeWorkingTree(gitOps);
+        }
+    }
+
+    /**
+     * Advances the current branch of a dependent repo to the latest
+     * {@code origin/<targetBranch>}, fast-forwarding when possible and otherwise
+     * hard-resetting to the remote head.
+     *
+     * @param gitOps       git operations bound to the dependent repo
+     * @param targetBranch the branch to advance
+     * @param depPath      the dependent repo's working directory
+     * @throws IOException if the remote head cannot be reached
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void pullOrResetDependent(GitOperations gitOps, String targetBranch, String depPath)
+            throws IOException, InterruptedException {
+        int pullExit = gitOps.execute("pull", "--ff-only", "origin", targetBranch);
+        if (pullExit != 0) {
+            log("Fast-forward pull failed; resetting to origin/" + targetBranch + " in " + depPath);
+            int resetExit = gitOps.execute("reset", "--hard", "origin/" + targetBranch);
+            if (resetExit != 0) {
+                throw new IOException("Failed to sync with origin/" + targetBranch + " in " + depPath);
+            }
+        }
+    }
+
+    /**
+     * Returns whether a usable remote base branch exists to synchronize a
+     * dependent repo against — a non-empty base branch, distinct from the target
+     * branch, with an {@code origin/<base>} ref present.
+     *
+     * @param gitOps       git operations bound to the dependent repo
+     * @param baseBranch   the configured base branch, possibly {@code null}
+     * @param targetBranch the target branch
+     * @return {@code true} when {@code origin/<base>} can be merged in
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private boolean hasRemoteBase(GitOperations gitOps, String baseBranch, String targetBranch)
+            throws IOException, InterruptedException {
+        if (baseBranch == null || baseBranch.isEmpty() || baseBranch.equals(targetBranch)) {
+            return false;
+        }
+        return gitOps.execute("show-ref", "--verify", "--quiet",
+                "refs/remotes/origin/" + baseBranch) == 0;
+    }
+
+    /**
+     * Decides whether a dependent repo's existing target branch is too stale to
+     * build on and must be restarted from the base branch.
+     *
+     * <p>A branch whose pull request has {@link PullRequestDetector.BranchPullRequestState#MERGED
+     * merged} or {@link PullRequestDetector.BranchPullRequestState#CLOSED closed} is finished —
+     * its head is stale and reusing it reopens landed work. A branch with
+     * {@link PullRequestDetector.BranchPullRequestState#NONE no pull request} is restarted only
+     * when it is also behind the base branch, since a brand-new branch a prior
+     * job just pushed (whose companion pull request has not opened yet) has no
+     * pull request either but is not behind. An {@link
+     * PullRequestDetector.BranchPullRequestState#OPEN open} branch, or one whose state could not
+     * be determined, is reused so in-flight work is never discarded on a failed
+     * lookup.</p>
+     *
+     * @param gitOps       git operations bound to the dependent repo
+     * @param depPath      the dependent repo's working directory
+     * @param targetBranch the branch being evaluated
+     * @param baseBranch   the base branch
+     * @return {@code true} when the branch should be reset to {@code origin/<base>}
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private boolean shouldStartFresh(GitOperations gitOps, String depPath,
+            String targetBranch, String baseBranch) throws IOException, InterruptedException {
+        PullRequestDetector.BranchPullRequestState state =
+                branchStateResolver().resolve(getDependentRepoUrl(depPath), targetBranch);
+        switch (state) {
+            case MERGED:
+            case CLOSED:
+                return true;
+            case NONE:
+                return isBehindBase(gitOps, baseBranch);
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Returns whether the current branch is missing commits that are on
+     * {@code origin/<base>} — that is, the base branch has advanced past the
+     * branch's merge-base with it.
+     *
+     * @param gitOps     git operations bound to the dependent repo
+     * @param baseBranch the base branch
+     * @return {@code true} when {@code origin/<base>} is not an ancestor of HEAD
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private boolean isBehindBase(GitOperations gitOps, String baseBranch)
+            throws IOException, InterruptedException {
+        return gitOps.execute("merge-base", "--is-ancestor",
+                "origin/" + baseBranch, "HEAD") == 1;
+    }
+
+    /**
+     * Merges {@code origin/<baseBranch>} into a dependent repo's current branch,
+     * bringing it up to date with the base. Unlike the primary repo's
+     * {@link #synchronize()}, a conflict here is not left in progress for an
+     * agent to resolve — {@link GitCommitHandler#handleDependentRepos} has no
+     * merge-commit path — so a conflict aborts the merge and fails loudly rather
+     * than letting the job push a branch still behind the base.
+     *
+     * @param gitOps       git operations bound to the dependent repo
+     * @param depPath      the dependent repo's working directory
+     * @param targetBranch the branch being synchronized
+     * @param baseBranch   the base branch to merge in
+     * @throws IOException if a git command fails, or the merge conflicts
+     * @throws InterruptedException if a command is interrupted
+     */
+    private void synchronizeDependent(GitOperations gitOps, String depPath,
+            String targetBranch, String baseBranch) throws IOException, InterruptedException {
+        String remoteBase = "origin/" + baseBranch;
+        String mergeBase = gitOps.executeWithOutput("merge-base", "HEAD", remoteBase).trim();
+        String baseHead = gitOps.executeWithOutput("rev-parse", remoteBase).trim();
+        if (mergeBase.equals(baseHead)) {
+            log("Dependent repo " + depPath + " branch " + targetBranch
+                    + " already up to date with " + remoteBase);
+            return;
+        }
+
+        log("Synchronizing dependent repo " + depPath + " branch " + targetBranch
+                + " with " + remoteBase + "...");
+        int mergeResult = gitOps.execute("merge", remoteBase, "--no-edit", "-m",
+                "Merge " + remoteBase + " into " + targetBranch);
+        if (mergeResult == 0) {
+            String headHash = gitOps.executeWithOutput("rev-parse", "--short", "HEAD").trim();
+            log("Synchronized dependent repo " + depPath + " (now at " + headHash + ")");
+            return;
+        }
+
+        String conflicted = gitOps.executeWithOutput(
+                "diff", "--name-only", "--diff-filter=U").trim();
+        String cleanupNote = abortDependentMerge(gitOps, depPath);
+        throw new IOException("Merge conflict synchronizing dependent repo " + depPath
+                + " branch " + targetBranch + " with " + remoteBase
+                + " -- the dependent branch cannot be brought up to date automatically and the"
+                + " job is failed rather than pushing a branch behind the base. Conflicted files: "
+                + (conflicted.isEmpty() ? "(none reported)" : conflicted.replace("\n", ", "))
+                + cleanupNote);
+    }
+
+    /**
+     * Aborts the conflicted merge left by {@link #synchronizeDependent} so a
+     * reused dependent clone is not inherited with {@code MERGE_HEAD} and a
+     * conflicted index still in place by the next job.
+     *
+     * <p>A bare {@code git merge --abort} can itself fail, which the caller
+     * previously ignored — leaving the in-progress merge behind while reporting
+     * the conflict as handled. When the abort fails this falls back to
+     * {@code git reset --hard HEAD}, which clears {@code MERGE_HEAD} and the
+     * conflicted index just as {@link #wipeWorkingTree(GitOperations)} does. The
+     * returned note records whether cleanup succeeded so the thrown conflict
+     * error surfaces a cleanup failure rather than hiding it.</p>
+     *
+     * @param gitOps  git operations bound to the dependent repo
+     * @param depPath the dependent repo's working directory
+     * @return a human-readable note describing the cleanup outcome, to be
+     *         appended to the conflict error message
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private String abortDependentMerge(GitOperations gitOps, String depPath)
+            throws IOException, InterruptedException {
+        if (gitOps.execute("merge", "--abort") == 0) {
+            return "";
+        }
+        if (gitOps.execute("reset", "--hard", "HEAD") == 0) {
+            return " (merge --abort failed; reset --hard HEAD cleared the in-progress merge)";
+        }
+        warn("Failed to abort or reset the conflicted merge in dependent repo " + depPath
+                + " -- the reused clone still holds an in-progress merge");
+        return " (WARNING: could not abort the merge; the reused clone in " + depPath
+                + " still holds MERGE_HEAD and a conflicted index)";
     }
 
     @Override

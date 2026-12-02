@@ -22,6 +22,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.nio.file.Path;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -74,6 +75,7 @@ public class ClaudeCodeRunnerTest extends TestSuiteBase {
         assertTrue(cap.supportsMcpHttpTransport());
         assertTrue(cap.supportsMcpStdioTransport());
         assertTrue(cap.supportsPermissionDenialReporting());
+        assertTrue("Claude keeps stdin open for stream-json user turns", cap.supportsStreamingInput());
         assertTrue(cap.supportedModels().contains("claude-opus-4-7"));
     }
 
@@ -247,6 +249,43 @@ public class ClaudeCodeRunnerTest extends TestSuiteBase {
     }
 
     /**
+     * When the request asks for mid-session mailbox delivery, the command line
+     * gains {@code --input-format stream-json} so the CLI reads further user
+     * turns from stdin while the session runs. The initial prompt is still
+     * passed with {@code -p}, and {@code --output-format stream-json} is
+     * unchanged.
+     */
+    @Test(timeout = 5000)
+    public void buildCommandLineAddsInputFormatWhenDeliverMailboxSet() {
+        ClaudeCodeRunner runner = new ClaudeCodeRunner();
+        AgentRunRequest req = AgentRunRequest.builder()
+                .prompt("do the thing")
+                .workingDirectory(Path.of("/tmp"))
+                .allowedTools("Read,Edit")
+                .mcpConfigJson("{\"mcpServers\":{}}")
+                .maxTurns(7)
+                .deliverMailboxToSession(true)
+                .build();
+
+        List<String> cmd = runner.buildCommandLine(req);
+        assertFlagFollows(cmd, "--input-format", "stream-json");
+        assertFlagFollows(cmd, "--output-format", "stream-json");
+        assertFlagFollows(cmd, "-p", "do the thing");
+    }
+
+    /**
+     * Default-off guarantee: a request that does not ask for mailbox delivery
+     * produces a command line with no {@code --input-format} flag, byte-identical
+     * to how every session launches today.
+     */
+    @Test(timeout = 5000)
+    public void buildCommandLineOmitsInputFormatByDefault() {
+        List<String> cmd = new ClaudeCodeRunner().buildCommandLine(minimalRequest());
+        assertFalse("an unflagged session must not request streaming stdin: " + cmd,
+                cmd.contains("--input-format"));
+    }
+
+    /**
      * A granted session runs in {@code bypassPermissions}. Without it the CLI
      * holds back writes to {@code .claude/}, environment and credential files
      * for a human to approve per call, and a headless job has no human: the
@@ -354,6 +393,38 @@ public class ClaudeCodeRunnerTest extends TestSuiteBase {
     }
 
     /**
+     * The parser must surface the token counts from the result's {@code usage}
+     * block under the canonical {@link AgentRunResult} token accessors, mapping
+     * Anthropic's {@code cache_creation}/{@code cache_read} naming to the
+     * cache-write/cache-read measures the throughput retrospective records.
+     */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonExtractsUsageTokens() {
+        String sample = "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,"
+                + "\"total_cost_usd\":0.1,\"usage\":{\"input_tokens\":1200,"
+                + "\"output_tokens\":340,\"cache_read_input_tokens\":5000,"
+                + "\"cache_creation_input_tokens\":80}}";
+
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(sample, 0, false, SILENT);
+
+        assertEquals(1200L, result.inputTokens());
+        assertEquals(340L, result.outputTokens());
+        assertEquals(5000L, result.cacheReadTokens());
+        assertEquals(80L, result.cacheWriteTokens());
+    }
+
+    /** With no {@code usage} block the token accessors all read zero. */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonNoUsageReadsZeroTokens() {
+        String sample = "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1}";
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(sample, 0, false, SILENT);
+        assertEquals(0L, result.inputTokens());
+        assertEquals(0L, result.outputTokens());
+        assertEquals(0L, result.cacheReadTokens());
+        assertEquals(0L, result.cacheWriteTokens());
+    }
+
+    /**
      * A denied MCP tool must reach {@code deniedToolNames} under the field
      * name Claude Code actually emits.
      *
@@ -401,6 +472,108 @@ public class ClaudeCodeRunnerTest extends TestSuiteBase {
         AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(sample, 0, false, SILENT);
         assertEquals(0.10, result.costUsd(), 0.0001);
         assertEquals(1, result.numTurns());
+    }
+
+    /**
+     * A signal-killed session never emits the final result line that carries
+     * {@code duration_ms}, so the parsed self-report is {@code 0}. The measured
+     * wall-clock the runner observed must then stand in, so a session that ran
+     * for 44 minutes and was killed reports that duration rather than {@code 0s}
+     * — the bug this change fixes. The exit code (143) with real runtime also
+     * classifies as a signal kill, not a could-not-start.
+     */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonUsesMeasuredWallClockWhenDurationAbsent() {
+        long measured = 44L * 60L * 1000L;
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(
+                "", 143, false, false, measured, SILENT, Collections.emptySet());
+        assertEquals(measured, result.durationMs());
+        assertTrue("a 143 after real runtime is a signal kill", result.isKilledBySignal());
+        assertEquals(AgentRunResult.EndState.KILLED_SIGNAL, result.endState());
+    }
+
+    /**
+     * On a clean exit the CLI's self-reported {@code duration_ms} is
+     * authoritative and the measured wall-clock is NOT substituted, even when
+     * the two differ.
+     */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonKeepsSelfReportedDurationOverMeasured() {
+        String sample = "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,"
+                + "\"duration_ms\":1234}";
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(
+                sample, 0, false, false, 999_999L, SILENT, Collections.emptySet());
+        assertEquals(1234L, result.durationMs());
+        assertEquals(AgentRunResult.EndState.CLEAN, result.endState());
+    }
+
+    /**
+     * A clean exit (code 0) that genuinely reports {@code duration_ms: 0} keeps
+     * that self-report: the measured wall-clock is NOT substituted for a clean
+     * exit even when it is larger, because a clean exit always wrote its result
+     * line and its self-reported duration is authoritative. The fallback is for
+     * a killed session whose result line never arrived.
+     */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonKeepsZeroDurationForACleanExit() {
+        String sample = "{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":1,"
+                + "\"duration_ms\":0}";
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(
+                sample, 0, false, false, 5_000L, SILENT, Collections.emptySet());
+        assertEquals(0L, result.durationMs());
+        assertEquals(AgentRunResult.EndState.CLEAN, result.endState());
+    }
+
+    /**
+     * An ordinary non-zero exit (not signal-like) that never wrote a result
+     * line is an instant crash: the measured wall-clock is NOT substituted, so
+     * the duration stays {@code 0} and the session classifies as
+     * {@link AgentRunResult.EndState#COULD_NOT_START} even though it printed an
+     * error line and the process lived for a moment.
+     */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonKeepsInstantCrashAsCouldNotStart() {
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(
+                "Error: invalid API key", 1, false, false, 350L, SILENT, Collections.emptySet());
+        assertEquals(0L, result.durationMs());
+        assertFalse(result.isKilledBySignal());
+        assertEquals(AgentRunResult.EndState.COULD_NOT_START, result.endState());
+    }
+
+    /**
+     * A signal-like exit with neither runtime nor output is a launch failure,
+     * not a signal kill; with output but no runtime (a tmux-path kill) it is a
+     * signal kill. Pins both sides of the signal-like branch.
+     */
+    @Test(timeout = 5000)
+    public void signalLikeExitNeedsRuntimeOrOutputToCountAsKill() {
+        assertEquals(AgentRunResult.EndState.COULD_NOT_START,
+                AgentRunResult.launchFailed("no process").endState());
+        AgentRunResult tmuxKill = new ClaudeCodeRunner().parseClaudeNdjson(
+                "{\"type\":\"system\"}", -1, false, false, 0L, SILENT, Collections.emptySet());
+        assertEquals(AgentRunResult.EndState.KILLED_SIGNAL, tmuxKill.endState());
+        assertTrue(AgentRunResult.isSignalLikeExit(143));
+        assertTrue(AgentRunResult.isSignalLikeExit(129));
+        assertTrue(AgentRunResult.isSignalLikeExit(-1));
+        assertFalse(AgentRunResult.isSignalLikeExit(128));
+        assertFalse(AgentRunResult.isSignalLikeExit(1));
+        assertFalse(AgentRunResult.isSignalLikeExit(0));
+    }
+
+    /**
+     * A loop-detector kill is carried on the result as the
+     * {@link AgentRunResult#STOP_LOOP_DETECTED} stop reason with the session
+     * flagged as an error, matching {@code OpencodeOutputParser}, so the loop
+     * flag the process runner reported is not dropped under Claude.
+     */
+    @Test(timeout = 5000)
+    public void parseClaudeNdjsonMarksLoopKill() {
+        AgentRunResult result = new ClaudeCodeRunner().parseClaudeNdjson(
+                "partial output", 137, false, true, 60_000L, SILENT, Collections.emptySet());
+        assertEquals(AgentRunResult.STOP_LOOP_DETECTED, result.stopReason());
+        assertTrue(result.sessionIsError());
+        assertTrue(result.wasKilledForLooping());
+        assertEquals(AgentRunResult.EndState.KILLED_LOOP, result.endState());
     }
 
     /** A pre-built runner returned by the registry must be configured and usable. */

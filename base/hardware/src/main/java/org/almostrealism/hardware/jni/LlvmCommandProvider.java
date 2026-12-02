@@ -17,12 +17,15 @@
 package org.almostrealism.hardware.jni;
 
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.cl.CLDataContext;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 
 import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -41,7 +44,7 @@ import java.util.List;
  * <h2>Generated Command Structure</h2>
  *
  * <pre>
- * [compiler] [linker-flags] [opt-flags] [includes] -shared/-dynamiclib [input] -o [output]
+ * [compiler] [linker-flags] [opt-flags] [frontend-flags] [includes] -shared/-dynamiclib [input] -o [output]
  *
  * Example (macOS):
  * clang -O3 -I/Library/Java/.../include -I/Library/Java/.../include/darwin
@@ -99,9 +102,17 @@ import java.util.List;
  * AR_HARDWARE_NATIVE_LIBS=Contents/Resources/lib
  *
  * // Adds:
- * -IContents/Resources/include
+ * -isystem Contents/Resources/include
  * -LContents/Resources/lib
  * }</pre>
+ *
+ * <p>The bundled include directory holds the SDK's own headers, so it is passed as a system
+ * include directory ({@code -isystem}), which classifies those headers as system headers and
+ * suppresses the diagnostics the compiler would otherwise emit for them. The non-local command
+ * also adds {@code -w} (see {@link #getCommand}), which suppresses every warning, so generated-code
+ * warnings are hidden as well today; the {@code -isystem} classification keeps the bundled headers
+ * quiet independently of {@code -w}, so header noise stays suppressed if {@code -w} is ever
+ * removed.</p>
  *
  * <h2>Platform-Specific Flags</h2>
  *
@@ -118,15 +129,19 @@ import java.util.List;
  * -framework OpenCL
  * }</pre>
  *
+ * <p>Only the local toolchain can find that framework, so a non-local toolchain with
+ * {@code AR_HARDWARE_CL_NATIVE} enabled is rejected with a {@link HardwareException}
+ * naming both settings, rather than failing later at link time.</p>
+ *
  * <h2>Subclass Customization</h2>
  *
- * <p>Subclasses can override {@link #addLinker(List)} to inject linker flags:</p>
+ * <p>Subclasses can override {@link #appendLinkerOptions(List)} to inject linker flags:</p>
  * <pre>{@code
  * public class Clang extends LlvmCommandProvider {
  *     private String linker;
  *
  *     @Override
- *     protected void addLinker(List<String> command) {
+ *     protected void appendLinkerOptions(List<String> command) {
  *         if (linker != null) {
  *             command.add("-fuse-ld=" + linker);
  *         }
@@ -180,7 +195,7 @@ public abstract class LlvmCommandProvider implements CompilerCommandProvider, Co
 	private String path;
 	/** The shared library flag ("shared" for Linux, "dynamiclib" for macOS). */
 	private String cmd;
-	/** List of include path flags (-I...) for JNI headers and custom includes. */
+	/** Include path flags: -isystem for the bundled SDK headers, -I for the JNI headers. */
 	private List<String> includes;
 	/** Whether using a compiler from the system PATH (true) or a custom toolchain path (false). */
 	private boolean localToolchain;
@@ -209,7 +224,8 @@ public abstract class LlvmCommandProvider implements CompilerCommandProvider, Co
 		includes = new ArrayList<>();
 
 		if (!localToolchain) {
-			includes.add("-I" + includePath);
+			includes.add("-isystem");
+			includes.add(includePath);
 		}
 
 		String baseInclude = System.getProperty("java.home") + "/include";
@@ -231,7 +247,37 @@ public abstract class LlvmCommandProvider implements CompilerCommandProvider, Co
 	 *
 	 * @param command The command list to add linker flags to
 	 */
-	protected void addLinker(List<String> command) { }
+	protected void appendLinkerOptions(List<String> command) { }
+
+	/**
+	 * Hook for subclasses to add compiler front-end flags (parsing limits and similar
+	 * options that depend on which compiler the configured path names) to the command.
+	 *
+	 * @param command The command list to add front-end flags to
+	 */
+	protected void appendFrontendOptions(List<String> command) { }
+
+	/**
+	 * Runs the compiler with {@code --version} and returns what it prints, which identifies
+	 * the toolchain the configured compiler path actually resolves to (on macOS, for example,
+	 * {@code gcc} is Apple's clang).
+	 *
+	 * @return the version output, or an empty string if the compiler cannot be run
+	 */
+	public String getVersion() {
+		try {
+			Process process = new ProcessBuilder(path, "--version").redirectErrorStream(true).start();
+			String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+			process.waitFor();
+			return output;
+		} catch (IOException e) {
+			warn("Unable to run " + path + " --version: " + e.getMessage());
+			return "";
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return "";
+		}
+	}
 
 	/**
 	 * Returns the configured math optimization level.
@@ -259,16 +305,24 @@ public abstract class LlvmCommandProvider implements CompilerCommandProvider, Co
 
 		List<String> command = new ArrayList<>();
 		command.add(path);
-		addLinker(command);
+		appendLinkerOptions(command);
 
 		if (!localToolchain) command.add("-w");
 
 		if (CLDataContext.enableClNative) {
+			if (!localToolchain) {
+				throw new HardwareException("AR_HARDWARE_CL_NATIVE is enabled, but native OpenCL code"
+						+ " cannot be built with the non-local toolchain " + path + ": it is linked against"
+						+ " the OpenCL framework, which only the system toolchain can find. Disable"
+						+ " AR_HARDWARE_CL_NATIVE or use the local toolchain.");
+			}
+
 			command.add("-framework");
 			command.add("OpenCL");
 		}
 
 		command.addAll(getMathOptLevel().getFlags());
+		appendFrontendOptions(command);
 		command.addAll(includes);
 
 		command.add("-" + cmd);

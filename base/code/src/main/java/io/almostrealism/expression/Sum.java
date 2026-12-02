@@ -22,11 +22,11 @@ import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexRange;
+import io.almostrealism.sequence.IndexSequence;
 import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.sequence.KernelSeries;
 import io.almostrealism.kernel.KernelStructureContext;
-import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.io.Console;
 
 import java.util.ArrayList;
@@ -38,7 +38,6 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
-import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -144,23 +143,26 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		return result;
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A sum is answered by the largest domain among its terms, provided that domain
+	 * contains the domains of all the other terms; otherwise the domain is not determined.</p>
+	 */
 	@Override
-	public Optional<Set<Integer>> getIndexOptions(Index index) {
-		List<Optional<Set<Integer>>> childOptions = getChildren().stream()
-				.map(child -> child.getIndexOptions(index))
-				.collect(Collectors.toList());
-		if (childOptions.stream().anyMatch(Optional::isEmpty)) return Optional.empty();
+	public Optional<IndexSequence> getIndexOptions(Index index) {
+		List<IndexSequence> optionValues = new ArrayList<>();
 
-		List<Set<Integer>> optionValues = childOptions.stream()
-				.filter(Optional::isPresent)
-				.map(Optional::get)
-				.filter(s -> !s.isEmpty())
-				.collect(Collectors.toList());
+		for (Expression<?> child : getChildren()) {
+			Optional<IndexSequence> o = child.getIndexOptions(index);
+			if (o.isEmpty()) return Optional.empty();
+			if (!o.get().isEmpty()) optionValues.add(o.get());
+		}
 
 		if (optionValues.isEmpty())
-			return Optional.of(Collections.emptySet());
+			return Optional.of(ArithmeticIndexSequence.range(0));
 
-		Set<Integer> largest = Collections.max(optionValues, Comparator.comparingInt(Set::size));
+		IndexSequence largest = Collections.max(optionValues, Comparator.comparingLong(IndexSequence::distinctCount));
 		boolean allContained = optionValues.stream().allMatch(largest::containsAll);
 		return allContained ? Optional.of(largest) : Optional.empty();
 	}
@@ -230,6 +232,17 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		return Sum.of(children.toArray(new Expression[0]));
 	}
 
+	/**
+	 * Addition is associative and commutative, so terms may be grouped whenever they are
+	 * all added in the arithmetic of the sum itself.
+	 *
+	 * @return {@code true} if every term has the type of this sum
+	 */
+	@Override
+	public boolean isOperandGroupable() {
+		return hasUniformOperandType();
+	}
+
 	@Override
 	public CollectionExpression<?> delta(CollectionExpression<?> target) {
 		CollectionExpression delta = sum(target.getShape(),
@@ -267,7 +280,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 
 		if (context.getTraversalProvider() != null &&
 				children.stream().allMatch(Expression::isSingleIndexMasked)) {
-			if (withinReorderingBudget(context, children)) {
+			long nodes = 1L + children.stream().mapToLong(Expression::countNodes).sum();
+
+			if (context.isReorderingWithinBudget(nodes)) {
 				if (enableGenerateReordering) {
 					return context.getTraversalProvider()
 							.generateReordering(generate(children))
@@ -276,39 +291,11 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 					throw new UnsupportedOperationException();
 				}
 			}
-			// Over budget: fall through to the inlined sum below. Reordering would shrink the
-			// emitted kernel body, but its compile-time cost (count * nodeCount per the
-			// per-index simplify in KernelTraversalOperationGenerator) exceeds the configured
-			// budget. See ScopeSettings.maxReorderingBudget.
+			// Over budget: fall through to the inlined sum below, since reordering would
+			// cost more compile time than the smaller kernel body saves
 		}
 
 		return generate(children).populate(this);
-	}
-
-	/**
-	 * Predicts the compile-time cost of invoking
-	 * {@link io.almostrealism.kernel.KernelTraversalProvider#generateReordering(Expression)}
-	 * on a Sum with the given children and compares it to
-	 * {@link ScopeSettings#maxReorderingBudget}. The cost proxy is
-	 * {@code count * (1 + Sigma child.countNodes())}, matching the actual work done by the
-	 * generator (one full per-index simplification pass per kernel index, each visiting every
-	 * node once). If the kernel count is unknown the budget is considered satisfied and the
-	 * generator's own internal gating (fixed-count check, minimumChildren, defaultMaxEntries)
-	 * takes over.
-	 *
-	 * @param context  the simplification context, used for the kernel maximum
-	 * @param children the flattened, sorted children of the Sum being simplified
-	 * @return {@code true} if the predicted product is within budget
-	 */
-	private static boolean withinReorderingBudget(KernelStructureContext context,
-												  List<Expression<?>> children) {
-		OptionalLong maximum = context.getKernelMaximum();
-		if (!maximum.isPresent() || maximum.getAsLong() <= 0) return true;
-		long count = maximum.getAsLong();
-		long nodes = 1L + children.stream().mapToLong(Expression::countNodes).sum();
-		long budget = ScopeSettings.maxReorderingBudget;
-		if (budget > 0 && count > budget / Math.max(1L, nodes)) return false;
-		return count * nodes <= budget;
 	}
 
 	@Override
@@ -361,12 +348,12 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * {@inheritDoc}
 	 *
 	 * <p>An integer sum follows a progression when every term does and the terms
-	 * combine under {@link ArithmeticIndexSequence#plus(ArithmeticIndexSequence)}.</p>
+	 * add up under {@link ArithmeticIndexSequence#sumOf(List)}.</p>
 	 */
 	@Override
 	public ArithmeticIndexSequence arithmeticSequence(Index index, long len) {
 		List<ArithmeticIndexSequence> terms = arithmeticTerms(index, len);
-		return terms == null ? null : combine(terms);
+		return terms == null ? null : ArithmeticIndexSequence.sumOf(terms);
 	}
 
 	/**
@@ -387,23 +374,6 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 		}
 
 		return terms;
-	}
-
-	/**
-	 * Adds the given progressions together under
-	 * {@link ArithmeticIndexSequence#plus(ArithmeticIndexSequence)}.
-	 *
-	 * @param terms the progressions to add; must not be empty
-	 * @return their sum, or {@code null} if it is not a progression
-	 */
-	public static ArithmeticIndexSequence combine(List<ArithmeticIndexSequence> terms) {
-		ArithmeticIndexSequence result = terms.get(0);
-
-		for (int i = 1; result != null && i < terms.size(); i++) {
-			result = result.plus(terms.get(i));
-		}
-
-		return result;
 	}
 
 	/**
@@ -510,6 +480,13 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * Creates a sum expression, applying all active simplification passes including
 	 * zero-pruning, arithmetic-generator combination, opposite-term cancellation,
 	 * constant collection, coefficient extraction, and mod-pattern detection.
+	 *
+	 * <p>A term that is itself a sum is merged into the sum being created (see
+	 * {@link NAryExpression#createMerged(Class, List, java.util.function.Function)}), so a
+	 * sum never has a sum of the same arithmetic and width as a term, and like terms and
+	 * constants are combined across what would otherwise be separate levels. The merge
+	 * follows the rewrites that recognize a two-term form, so those still see the terms as
+	 * they were given.</p>
 	 *
 	 * @param values the operand expressions to add together
 	 * @param <T>    the numeric result type
@@ -621,6 +598,9 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 			}
 		}
 
+		Expression<?> merged = createMerged(Sum.class, operands, Sum::create);
+		if (merged != null) return (Expression) merged;
+
 		if (operands.size() > 1) {
 			// Combine any like terms
 			List<Expression<?>> combinedOperands = new ArrayList<>();
@@ -659,7 +639,7 @@ public class Sum<T extends Number> extends NAryExpression<T> {
 	 * @param targetIndex the index of {@code target} in {@code children}, or {@code -1}
 	 * @param children    all sibling operands in the enclosing sum
 	 * @param prune       when {@code true}, removes processed operands from {@code children}
-	 * @return a {@link Term} with the combined coefficient, or {@code null} if no coefficient
+	 * @return a {@link Term} with the combined coefficient, or empty if no coefficient
 	 *         could be extracted
 	 */
 	private static Optional<Term> extractCoefficients(Expression<?> target, int targetIndex, List<Expression<?>> children, boolean prune) {

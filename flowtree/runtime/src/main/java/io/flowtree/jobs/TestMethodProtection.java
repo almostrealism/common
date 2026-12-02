@@ -22,8 +22,12 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -57,6 +61,16 @@ import java.util.regex.Pattern;
  * fields, constructors and nested classes are never locked — see the awk
  * script's header for why.</p>
  *
+ * <p>The script is the framework's. A consumer repository that builds on the
+ * framework does not carry it at its merge-base, and every edited test file
+ * there would fail closed. When the repository being judged lacks the script,
+ * it is read instead from a repository checked out beside it — a job's
+ * dependent checkout, where a reusable QA round places the framework — at
+ * that repository's own merge-base, so it is equally outside the branch's
+ * control (see {@link AgentProtectionTooling}). The framework's own
+ * repository always carries the script, so that fallback is never consulted
+ * there.</p>
+ *
  * <h2>Merge-base, not base-branch tip</h2>
  * <p>The base-branch revision compared against is the merge-base of
  * {@code origin/<baseBranch>} and {@code HEAD}, not the live tip of the base
@@ -67,18 +81,65 @@ import java.util.regex.Pattern;
  * <h2>Fail-safe behavior</h2>
  * <p>Any failure — the merge-base cannot be resolved, its file listing
  * cannot be read, the base revision or current content cannot be read, the
- * shared awk script is missing at the merge-base, or the awk subprocess
- * itself fails — makes the file fail closed: it is treated as protected in
- * full, exactly as it was before this class existed. The verdict's reason
- * always says which step failed.</p>
+ * shared awk script is missing at the merge-base (and from every repository
+ * the check may fall back to), or the awk subprocess itself fails — makes the
+ * file fail closed: it is treated as protected in full, exactly as it was
+ * before this class existed. The verdict's reason always says which step
+ * failed.</p>
  */
 class TestMethodProtection implements ConsoleFeatures {
 
+    /** File name of the shared method-extraction script within {@link AgentProtectionTooling#DIRECTORY}. */
+    private static final String AWK_SCRIPT_NAME = "test-method-lines.awk";
+
     /** Path of the shared method-extraction script, relative to the repository root. */
-    private static final String AWK_SCRIPT_PATH = "tools/ci/agent-protection/test-method-lines.awk";
+    private static final String AWK_SCRIPT_PATH = AgentProtectionTooling.DIRECTORY + AWK_SCRIPT_NAME;
 
     /** Validates that resolved merge-base output looks like a git object id. */
     private static final Pattern SHA_PATTERN = Pattern.compile("^[0-9a-fA-F]{7,40}$");
+
+    /**
+     * Matches a {@code @Test} annotation marker, mirroring the awk extractor's
+     * {@code @Test([ \t(]|$)} test: the {@code @Test} token must not be followed
+     * by an identifier character, so a longer annotation name that merely begins
+     * with {@code @Test} does not match.
+     */
+    private static final Pattern TEST_ANNOTATION = Pattern.compile("@Test(?![A-Za-z0-9_$])");
+
+    /** Matches an identifier immediately followed by an opening parenthesis — a method or annotation call. */
+    private static final Pattern IDENTIFIER_CALL = Pattern.compile("([A-Za-z_$][A-Za-z0-9_$]*)[ \t]*\\(");
+
+    /**
+     * The repositories beside the judged one that supply the extractor when
+     * the judged repository's merge-base does not carry it.
+     */
+    private final AgentProtectionTooling tooling;
+
+    /** The extractor {@link #tooling} supplied, once it has been consulted; see {@link #toolingExtractor()}. */
+    private String toolingExtractor;
+
+    /** Whether {@link #tooling} has been consulted yet, so it is read at most once per instance. */
+    private boolean toolingConsulted;
+
+    /**
+     * Creates a check that reads the extractor only from the judged
+     * repository's merge-base.
+     */
+    TestMethodProtection() {
+        this(new AgentProtectionTooling(Collections.emptyList(), null));
+    }
+
+    /**
+     * Creates a check that reads the extractor from the judged repository's
+     * merge-base, or from {@code tooling} when that merge-base does not carry
+     * it — a consumer repository whose job has the framework checked out
+     * beside it.
+     *
+     * @param tooling the repositories to fall back to for the extractor
+     */
+    TestMethodProtection(AgentProtectionTooling tooling) {
+        this.tooling = tooling;
+    }
 
     /**
      * The outcome of evaluating one file's change against its merge-base
@@ -216,7 +277,9 @@ class TestMethodProtection implements ConsoleFeatures {
      * working tree: the working tree is the very thing under evaluation, so
      * a branch that edits {@code test-method-lines.awk} alongside a
      * modified test method could otherwise run this comparison against its
-     * own altered extractor and defeat the guardrail.</p>
+     * own altered extractor and defeat the guardrail. When {@code mergeBase}
+     * does not carry the extractor at all, it is read from this check's
+     * {@link AgentProtectionTooling} instead.</p>
      *
      * @param file             the file path to evaluate, relative to
      *                         {@code workingDirectory}
@@ -248,7 +311,7 @@ class TestMethodProtection implements ConsoleFeatures {
         try {
             awkScriptContent = mergeBaseFiles.contains(AWK_SCRIPT_PATH)
                     ? gitOps.executeOrNull("show", mergeBase + ":" + AWK_SCRIPT_PATH)
-                    : null;
+                    : toolingExtractor();
         } catch (Exception e) {
             return Verdict.blocked("exists on base branch; could not read " + AWK_SCRIPT_PATH
                     + " at merge-base: " + e.getMessage());
@@ -285,6 +348,20 @@ class TestMethodProtection implements ConsoleFeatures {
             return Verdict.blocked("exists on base branch; test-method analysis failed: " + e.getMessage());
         }
 
+        Map<String, Integer> scanned = annotatedTestMethodCounts(baseContent);
+        Map<String, Integer> reported = recordNameCounts(baseMethods);
+        Set<String> unaccounted = new LinkedHashSet<>();
+        for (Map.Entry<String, Integer> entry : scanned.entrySet()) {
+            if (entry.getValue() > reported.getOrDefault(entry.getKey(), 0)) {
+                unaccounted.add(entry.getKey());
+            }
+        }
+        if (!unaccounted.isEmpty()) {
+            return Verdict.blocked("exists on base branch; the merge-base file has @Test method(s) the shared"
+                    + " extractor did not report, so an edit to them cannot be verified: "
+                    + String.join(", ", unaccounted));
+        }
+
         Set<String> modifiedOrRemoved = new LinkedHashSet<>(baseMethods);
         modifiedOrRemoved.removeAll(currentMethods);
         if (!modifiedOrRemoved.isEmpty()) {
@@ -298,6 +375,25 @@ class TestMethodProtection implements ConsoleFeatures {
         }
 
         return Verdict.allowed("no test method changes (fixtures/helpers/fields only)");
+    }
+
+    /**
+     * Returns the extractor this check's {@link AgentProtectionTooling}
+     * supplies, consulting it on the first call only: one check evaluates
+     * every candidate file of a staging pass, and the repositories beside the
+     * judged one do not change during it.
+     *
+     * @return the extractor's content, or {@code null} when no repository
+     *         beside the judged one carries it
+     * @throws IOException          if a git process cannot be started
+     * @throws InterruptedException if interrupted while waiting for git
+     */
+    private String toolingExtractor() throws IOException, InterruptedException {
+        if (!toolingConsulted) {
+            toolingExtractor = tooling.read(AWK_SCRIPT_NAME, this);
+            toolingConsulted = true;
+        }
+        return toolingExtractor;
     }
 
     /**
@@ -348,6 +444,52 @@ class TestMethodProtection implements ConsoleFeatures {
     }
 
     /**
+     * Returns the method-name prefix (before the first tab) of one
+     * {@code "name\tbody"} record, or the whole record when it has no tab.
+     *
+     * @param record a {@code "name\tbody"} record
+     * @return the method name
+     */
+    private static String recordName(String record) {
+        int tab = record.indexOf('\t');
+        return tab >= 0 ? record.substring(0, tab) : record;
+    }
+
+    /**
+     * Extracts the method-name prefix (before the first tab) from each
+     * {@code "name\tbody"} record.
+     *
+     * @param records the {@code "name\tbody"} records
+     * @return the method names, in iteration order
+     */
+    private static Set<String> recordNames(Set<String> records) {
+        Set<String> names = new LinkedHashSet<>();
+        for (String record : records) {
+            names.add(recordName(record));
+        }
+        return names;
+    }
+
+    /**
+     * Counts, per method name, how many {@code "name\tbody"} records the
+     * shared extractor reported. The extractor keeps two overloads of the
+     * same name as two records, so a name appears more than once here; the
+     * cross-check in {@link #evaluate} needs that multiplicity to notice when
+     * the extractor dropped one overload but reported another of the same
+     * name.
+     *
+     * @param records the {@code "name\tbody"} records
+     * @return a map from method name to the number of records with that name
+     */
+    private static Map<String, Integer> recordNameCounts(Set<String> records) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (String record : records) {
+            counts.merge(recordName(record), 1, Integer::sum);
+        }
+        return counts;
+    }
+
+    /**
      * Extracts the method-name prefix (before the first tab) from each
      * record for use in a human-readable skip/allow reason.
      *
@@ -355,14 +497,167 @@ class TestMethodProtection implements ConsoleFeatures {
      * @return the method names, comma-separated
      */
     private static String methodNames(Set<String> records) {
-        StringBuilder names = new StringBuilder();
-        for (String record : records) {
-            int tab = record.indexOf('\t');
-            String name = tab >= 0 ? record.substring(0, tab) : record;
-            if (names.length() > 0) names.append(", ");
-            names.append(name);
+        return String.join(", ", recordNames(records));
+    }
+
+    /**
+     * Independently scans {@code content} for the names of its
+     * {@code @Test}-annotated methods, without delegating to the shared awk
+     * extractor.
+     *
+     * <p>This is a defense-in-depth cross-check for {@link #evaluate}: the
+     * shared extractor can silently under-report methods (for example, a
+     * one-line javadoc containing {@code //} eats its own closing
+     * {@code *}{@code /} and swallows the method that follows). When that
+     * happens the extractor's view of a protected file is incomplete, and a
+     * comparison built on it fails <em>open</em> — exactly what this class
+     * promises never to do. Comparing the extractor's reported method names
+     * against this scan lets {@link #evaluate} detect the gap and fail
+     * closed instead.</p>
+     *
+     * <p>Unlike the awk extractor, this scan removes comments and string and
+     * character literals in source order, so a {@code //} inside a block
+     * comment or a string does not terminate anything. It is deliberately
+     * conservative: a name it counts more often than the extractor reported
+     * it is treated as cause to protect the whole file, which is the safe
+     * direction.</p>
+     *
+     * <p>To stay aligned with the extractor, which only recognizes
+     * {@code @Test} at class level (brace depth {@code <= 1}) and ignores
+     * methods of nested classes, this scan tracks brace depth and counts a
+     * {@code @Test} marker only where the extractor would. It also preserves
+     * multiplicity — two overloads of the same name count as two — so that a
+     * name the extractor reported once but that occurs twice here is still
+     * detected as under-reported.</p>
+     *
+     * @param content the Java source to scan
+     * @return a map from {@code @Test}-annotated method name to the number of
+     *         such methods found at class level
+     */
+    private static Map<String, Integer> annotatedTestMethodCounts(String content) {
+        String code = stripCommentsAndLiterals(content);
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        Matcher annotation = TEST_ANNOTATION.matcher(code);
+        int depth = 0;
+        int i = 0;
+        while (i < code.length()) {
+            char c = code.charAt(i);
+            if (c == '{') {
+                depth++;
+                i++;
+            } else if (c == '}') {
+                if (depth > 0) depth--;
+                i++;
+            } else if (c == '@' && depth <= 1 && annotation.region(i, code.length()).lookingAt()) {
+                String name = methodNameAfter(code, annotation.end());
+                if (name != null) counts.merge(name, 1, Integer::sum);
+                i = annotation.end();
+            } else {
+                i++;
+            }
         }
-        return names.toString();
+        return counts;
+    }
+
+    /**
+     * Returns the name of the method whose signature begins after
+     * {@code from} in already-stripped {@code code}: the last identifier that
+     * is immediately followed by {@code (} in the text up to the method
+     * body's opening brace. Parentheses are tracked so a brace inside an
+     * annotation argument (such as {@code @ValueSource(ints = {1, 2})}) is
+     * not mistaken for the body, and a {@code ;} at top level (an abstract
+     * method or a field) yields no name.
+     *
+     * <p>The naming rule is the shared extractor's rule, not the Java
+     * grammar's, and must stay so: the result is compared name-for-name with
+     * what the extractor reported. For a signature such as
+     * {@code void testFoo(@Size(1) String s)} both report {@code Size}, so the
+     * counts agree and the file is not blocked; reporting {@code testFoo} here
+     * alone would make every such method look unaccounted and block every
+     * edit to its file. The extractor still keys that method's record by
+     * {@code Size}, so an edit to its body is still detected.</p>
+     *
+     * @param code the comment- and literal-stripped source
+     * @param from the index just past a {@code @Test} marker
+     * @return the method name, or {@code null} if no method body follows
+     */
+    private static String methodNameAfter(String code, int from) {
+        int depth = 0;
+        int end = -1;
+        for (int i = from; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                if (depth > 0) depth--;
+            } else if (depth == 0 && c == ';') {
+                return null;
+            } else if (depth == 0 && c == '{') {
+                end = i;
+                break;
+            }
+        }
+        if (end < 0) return null;
+
+        Matcher call = IDENTIFIER_CALL.matcher(code.substring(from, end));
+        String last = null;
+        while (call.find()) last = call.group(1);
+        return last;
+    }
+
+    /**
+     * Returns {@code content} with Java comments and string, character and
+     * text-block literals replaced by a single space, processing {@code //},
+     * {@code /*}, {@code """}, {@code "} and {@code '} in the order they appear
+     * so that a delimiter inside a comment or a literal is inert. A backslash
+     * escapes the next character inside a literal.
+     *
+     * <p>Text blocks ({@code """ ... """}) are recognized before ordinary
+     * string literals: an unescaped quote or an opening brace inside a text
+     * block would otherwise be misread as code and let a later {@code @Test}
+     * method go uncounted.</p>
+     *
+     * @param content the Java source
+     * @return the source with comments and literals removed
+     */
+    private static String stripCommentsAndLiterals(String content) {
+        StringBuilder out = new StringBuilder(content.length());
+        int n = content.length();
+        int i = 0;
+        while (i < n) {
+            char c = content.charAt(i);
+            char next = i + 1 < n ? content.charAt(i + 1) : '\0';
+            if (c == '/' && next == '/') {
+                while (i < n && content.charAt(i) != '\n') i++;
+            } else if (c == '/' && next == '*') {
+                i += 2;
+                while (i < n && !(content.charAt(i) == '*' && i + 1 < n && content.charAt(i + 1) == '/')) i++;
+                i = Math.min(i + 2, n);
+                out.append(' ');
+            } else if (c == '"' && next == '"' && i + 2 < n && content.charAt(i + 2) == '"') {
+                i += 3;
+                while (i < n && !(content.charAt(i) == '"' && i + 2 < n
+                        && content.charAt(i + 1) == '"' && content.charAt(i + 2) == '"')) {
+                    if (content.charAt(i) == '\\') i++;
+                    i++;
+                }
+                i = Math.min(i + 3, n);
+                out.append(' ');
+            } else if (c == '"' || c == '\'') {
+                char quote = c;
+                i++;
+                while (i < n && content.charAt(i) != quote) {
+                    if (content.charAt(i) == '\\') i++;
+                    i++;
+                }
+                i++;
+                out.append(' ');
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
     }
 
     /**

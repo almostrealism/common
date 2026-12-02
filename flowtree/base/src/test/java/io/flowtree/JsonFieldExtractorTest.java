@@ -20,6 +20,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -483,6 +484,56 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 				JsonFieldExtractor.getBoolean(json, "flag", false));
 	}
 
+	/**
+	 * {@link JsonFieldExtractor#getNumber(String, String)} reads the top-level
+	 * field's numeric value, accepting a numeric string, and returns {@code null}
+	 * when the field is absent, null, non-numeric, or the body is not an object.
+	 */
+	@Test(timeout = 10000)
+	public void getNumberReadsTopLevelValueOrNull() {
+		Assert.assertEquals(Double.valueOf(5000), JsonFieldExtractor.getNumber("{\"maxTurns\":5000}", "maxTurns"));
+		Assert.assertEquals(Double.valueOf(42), JsonFieldExtractor.getNumber("{\"maxTurns\":\"42\"}", "maxTurns"));
+		Assert.assertEquals(Double.valueOf(75.5), JsonFieldExtractor.getNumber("{\"maxBudgetUsd\":75.5}", "maxBudgetUsd"));
+		Assert.assertEquals(Double.valueOf(1.5), JsonFieldExtractor.getNumber("{\"maxBudgetUsd\":\"1.5\"}", "maxBudgetUsd"));
+		Assert.assertNull(JsonFieldExtractor.getNumber("{\"other\":1}", "maxTurns"));
+		Assert.assertNull(JsonFieldExtractor.getNumber("{\"maxTurns\":null}", "maxTurns"));
+		Assert.assertNull(JsonFieldExtractor.getNumber("{\"maxTurns\":\"many\"}", "maxTurns"));
+		Assert.assertNull(JsonFieldExtractor.getNumber("not json", "maxTurns"));
+		Assert.assertNull(JsonFieldExtractor.getNumber(null, "maxTurns"));
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#getNumber(String, String)} returns the value as
+	 * parsed, without truncating a fraction or hiding a non-finite value, so the
+	 * caller can refuse it rather than receive a silently coerced number.
+	 */
+	@Test(timeout = 10000)
+	public void getNumberDoesNotCoerceFractionalOrNonFiniteValues() {
+		Assert.assertEquals(Double.valueOf(1.5), JsonFieldExtractor.getNumber("{\"seconds\":1.5}", "seconds"));
+		Assert.assertTrue(JsonFieldExtractor.getNumber("{\"usd\":\"Infinity\"}", "usd").isInfinite());
+		Assert.assertTrue(JsonFieldExtractor.getNumber("{\"usd\":1e400}", "usd").isInfinite());
+		Assert.assertTrue(JsonFieldExtractor.getNumber("{\"usd\":\"NaN\"}", "usd").isNaN());
+	}
+
+	/**
+	 * A same-named key nested in an <em>earlier</em> field must not be read as the
+	 * top-level numeric value. The raw-text {@link JsonFieldExtractor#extractInt(String, String)}
+	 * matches that first token and reports the nested number; {@code getNumber} reads
+	 * the genuine top-level value, the same robustness
+	 * {@link #getBooleanReadsTopLevelFieldNotAnEarlierNestedKey()} documents.
+	 */
+	@Test(timeout = 10000)
+	public void getNumberReadsTopLevelFieldNotAnEarlierNestedKey() {
+		String json = "{\"meta\":{\"maxTurns\":5000},\"maxTurns\":75}";
+
+		Assert.assertEquals("raw-text scan matches the earlier nested key",
+				5000, JsonFieldExtractor.extractInt(json, "maxTurns"));
+		Assert.assertEquals("structural read honours the real top-level field",
+				Double.valueOf(75), JsonFieldExtractor.getNumber(json, "maxTurns"));
+		Assert.assertNull("a key that exists only nested is absent at the top level",
+				JsonFieldExtractor.getNumber("{\"meta\":{\"maxTurns\":5000}}", "maxTurns"));
+	}
+
 	/** Asserts that the strict extractor refuses {@code json}'s {@code roles} field. */
 	private static void assertRejected(String json) {
 		try {
@@ -491,5 +542,29 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			Assert.assertNotNull(expected.getMessage());
 		}
+	}
+
+	/**
+	 * {@link JsonFieldExtractor#appendLongMapJson} renders a leading-comma
+	 * member holding the map in insertion order, escapes keys, writes a
+	 * {@code null} value as {@code 0}, and renders a {@code null} or empty map
+	 * as an empty object.
+	 */
+	@Test(timeout = 10000)
+	public void appendLongMapJsonRendersMembers() {
+		Map<String, Long> map = new LinkedHashMap<>();
+		map.put("n1", 3600000L);
+		map.put("a\"b", null);
+		StringBuilder sb = new StringBuilder("{\"x\":1");
+		JsonFieldExtractor.appendLongMapJson(sb, "busy", map);
+		Assert.assertEquals("{\"x\":1,\"busy\":{\"n1\":3600000,\"a\\\"b\":0}", sb.toString());
+
+		StringBuilder empty = new StringBuilder();
+		JsonFieldExtractor.appendLongMapJson(empty, "busy", Map.of());
+		Assert.assertEquals(",\"busy\":{}", empty.toString());
+
+		StringBuilder nul = new StringBuilder();
+		JsonFieldExtractor.appendLongMapJson(nul, "busy", null);
+		Assert.assertEquals(",\"busy\":{}", nul.toString());
 	}
 }

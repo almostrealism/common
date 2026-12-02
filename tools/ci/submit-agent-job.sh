@@ -127,6 +127,21 @@
 #                       config, e.g. '{"primary":{"model":"opus"}}'. Each named
 #                       phase overrides DEFAULT_PHASE_CONFIG field-by-field.
 #                       Use this to pin one phase without disturbing the rest.
+#   FALLBACK_PHASE_CONFIG - JSON object applied ONLY to phases the target
+#                       workstream leaves unset, e.g. '{"runner":"opencode",
+#                       "model":"z-ai/glm-4.6","provider":"openrouter"}'. Unlike
+#                       DEFAULT_PHASE_CONFIG (which overrides the workstream),
+#                       this never overrides a workstream an owner configured on
+#                       purpose: a phase the workstream sets keeps its choice.
+#                       Sent as fallbackPhaseConfig. The CI remediation
+#                       submitters set it from the AR_CI_FALLBACK_PHASE_CONFIG
+#                       repository variable so the owner can switch models while
+#                       experimenting without a code change. Omitted → nothing is
+#                       sent and resolution is byte-for-byte unchanged.
+#   FALLBACK_PHASE_CONFIGS - JSON object mapping phase wire names to per-phase
+#                       fallback config, e.g. '{"review":{"runner":"opencode"}}'.
+#                       Mirrors PHASE_CONFIGS at the fallback level. Sent as
+#                       fallbackPhaseConfigs. Omitted → nothing is sent.
 #   REQUIRED_LABELS   - JSON object of capability labels the executing Node
 #                       must carry, e.g. '{"platform":"macos"}'. Omitted →
 #                       the workstream's own requiredLabels apply, and when
@@ -145,6 +160,22 @@
 #                       is a warning. A commit nobody's pass produced resets the
 #                       controller's count and has no such status, so the label
 #                       clears by itself.
+#   SENSITIVE_FILE_PROTECTION_ENABLED - operator grant, "true"/"false". Sent as
+#                       sensitiveFileProtectionEnabled only when "false", which
+#                       asks the controller to turn off the harness's
+#                       sensitive-file staging locks (CI and test files) for this
+#                       job and sign the Sensitive-File-Bypass commit trailer.
+#                       Omitted → the controller keeps its default (protection
+#                       on). Only a trusted caller sets it (see
+#                       tools/ci/detect-protected-file-changes.sh); a staged
+#                       request cannot, so never forward it from one.
+#   BYPASS_AGENT_PERMISSION_PROMPTS - operator grant, "true"/"false". Sent as
+#                       bypassAgentPermissionPrompts only when "true", which
+#                       launches this job's agent with its runtime permission
+#                       prompts bypassed so it can write under .claude/ (hooks,
+#                       settings.json) that the runtime otherwise refuses.
+#                       Omitted → the controller keeps its default (prompts
+#                       enforced). Trusted callers only, as above.
 #
 # Exit codes:
 #   0 - submission succeeded, OR the controller skipped/rejected it (both leave
@@ -300,6 +331,21 @@ if [ -n "${PHASE_CONFIGS:-}" ]; then
         '. + {phaseConfigs: $c}')
 fi
 
+# Fallback phase config, applied by the controller only to phases the target
+# workstream leaves unset. Parsed as JSON for the same reason as the fields
+# above: a malformed value should fail loudly here, not run on the wrong model.
+# When the variable is unset nothing is added, so the payload is byte-for-byte
+# what it is today.
+if [ -n "${FALLBACK_PHASE_CONFIG:-}" ]; then
+    PAYLOAD=$(echo "$PAYLOAD" | jq --argjson c "$FALLBACK_PHASE_CONFIG" \
+        '. + {fallbackPhaseConfig: $c}')
+fi
+
+if [ -n "${FALLBACK_PHASE_CONFIGS:-}" ]; then
+    PAYLOAD=$(echo "$PAYLOAD" | jq --argjson c "$FALLBACK_PHASE_CONFIGS" \
+        '. + {fallbackPhaseConfigs: $c}')
+fi
+
 # Node routing labels, parsed the same way and for the same reason: a job
 # that was meant for the GPU fleet but ran on whatever Node was free would
 # report measurements from the wrong machine as though they were the ones
@@ -348,6 +394,36 @@ if [ -n "${MAX_ENFORCE_CHANGES_RETRIES:-}" ]; then
     esac
     PAYLOAD=$(echo "$PAYLOAD" | jq --argjson m "$MAX_ENFORCE_CHANGES_RETRIES" \
         '. + {maxEnforceChangesRetries: $m}')
+fi
+
+# Operator grants that let this job edit protected files, sent only in the
+# direction that lifts a protection so the default (fully protected) applies
+# whenever the knob is unset. The controller signs the Sensitive-File-Bypass
+# trailer itself; this script never sends a signature.
+if [ -n "${SENSITIVE_FILE_PROTECTION_ENABLED:-}" ]; then
+    case "$SENSITIVE_FILE_PROTECTION_ENABLED" in
+        true|false) ;;
+        *)
+            echo "ERROR: SENSITIVE_FILE_PROTECTION_ENABLED must be true or false (got: $SENSITIVE_FILE_PROTECTION_ENABLED)" >&2
+            exit 1
+            ;;
+    esac
+    if [ "$SENSITIVE_FILE_PROTECTION_ENABLED" = "false" ]; then
+        PAYLOAD=$(echo "$PAYLOAD" | jq '. + {sensitiveFileProtectionEnabled: false}')
+    fi
+fi
+
+if [ -n "${BYPASS_AGENT_PERMISSION_PROMPTS:-}" ]; then
+    case "$BYPASS_AGENT_PERMISSION_PROMPTS" in
+        true|false) ;;
+        *)
+            echo "ERROR: BYPASS_AGENT_PERMISSION_PROMPTS must be true or false (got: $BYPASS_AGENT_PERMISSION_PROMPTS)" >&2
+            exit 1
+            ;;
+    esac
+    if [ "$BYPASS_AGENT_PERMISSION_PROMPTS" = "true" ]; then
+        PAYLOAD=$(echo "$PAYLOAD" | jq '. + {bypassAgentPermissionPrompts: true}')
+    fi
 fi
 
 if [ -n "${STARTED_AFTER:-}" ]; then

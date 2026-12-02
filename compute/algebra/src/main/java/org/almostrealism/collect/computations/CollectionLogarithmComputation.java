@@ -157,12 +157,8 @@ public class CollectionLogarithmComputation extends TraversableExpressionComputa
 	 */
 	@Override
 	public CollectionProducerParallelProcess generate(List<Process<?, ?>> children) {
-		return new CollectionLogarithmComputation(getName(), getShape(),
-				(Producer<PackedCollection>) children.get(1))
-				.setPostprocessor(getPostprocessor())
-				.setDescription(getDescription())
-				.setShortCircuit(getShortCircuit())
-				.addAllDependentLifecycles(getDependentLifecycles());
+		return copyConfigurationTo(new CollectionLogarithmComputation(getName(), getShape(),
+				(Producer<PackedCollection>) children.get(1)));
 	}
 
 	/**
@@ -183,7 +179,20 @@ public class CollectionLogarithmComputation extends TraversableExpressionComputa
 			return super.deltaDependent(target, axis, weight);
 		}
 
-		CollectionProducer input = (CollectionProducer) getInputs().get(1);
-		return chainRuleDelta(target, input, pow(input, c(-1)));
+		return chainRuleDelta(target, c(getInputs().get(1)), deltaElement(1));
+	}
+
+	/**
+	 * The logarithm is element-wise in its input with the partial {@code 1/x}, so the
+	 * reduced deltas scale the weight (or the tangent) by the reciprocal of the input
+	 * rather than contracting the diagonal Jacobian. With {@link #enableCustomDelta} off,
+	 * no partial is given and the general implementation is used, as it is for the Jacobian.
+	 *
+	 * @param index the position of the input, which for the logarithm is always the one input
+	 * @return the reciprocal of the input, or null when custom deltas are disabled
+	 */
+	@Override
+	protected CollectionProducer deltaElement(int index) {
+		return enableCustomDelta ? pow(getInputs().get(1), c(-1)) : null;
 	}
 }

@@ -290,6 +290,81 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns the number of frames {@link #resample(int, int)} produces for a source of
+	 * {@code frames} frames converted from {@code fromRate} to {@code toRate}: the frame
+	 * count scaled by the rate ratio and rounded, never below one. This lets a caller
+	 * size or reject a resampled clip (for example against a model's minimum analysis
+	 * window) without performing the resample itself.
+	 *
+	 * @param frames   the source frame count
+	 * @param fromRate the source sample rate in Hz
+	 * @param toRate   the target sample rate in Hz
+	 * @return the resampled frame count, at least one
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public static int resampledFrameCount(int frames, int fromRate, int toRate) {
+		if (fromRate <= 0 || toRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+		if (fromRate == toRate) return Math.max(1, frames);
+		return Math.max(1, (int) Math.round(frames * (double) toRate / fromRate));
+	}
+
+	/**
+	 * Returns one channel of this audio at the given sample rate, keeping its duration:
+	 * the channel itself when it is already at that rate, otherwise a copy resampled by
+	 * linear interpolation with {@code round(frames * sampleRate / getSampleRate())}
+	 * frames (at least one), whose frame {@code i} is read at source position
+	 * {@code i * getSampleRate() / sampleRate}.
+	 *
+	 * <p>No anti-aliasing filter is applied when downsampling, so content above the
+	 * target rate's Nyquist frequency folds back. Callers whose consumer ignores the
+	 * folded band (for example a mel front end with a low upper cutoff) can accept
+	 * that; others should filter first.</p>
+	 *
+	 * <p>The interpolation is expressed as a producer computation so it runs through
+	 * the framework's compiled, device-resident path rather than copying the samples to
+	 * a host {@code double[]} and looping in Java. Output frame {@code i} reads source
+	 * position {@code i*step}; the floor of that position is the left neighbour and
+	 * {@code position-floor} its fraction, each clamped to the last source frame so the
+	 * final frames do not read past the end. {@code frames} is always at least one: a
+	 * {@link WaveData} wraps a {@link PackedCollection}, which rejects a zero-size buffer,
+	 * so an empty channel can neither reach this code nor be returned from it.</p>
+	 *
+	 * @param channel    channel index
+	 * @param sampleRate the desired sample rate in Hz
+	 * @return mono audio for the channel at {@code sampleRate}
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public WaveData resample(int channel, int sampleRate) {
+		if (this.sampleRate <= 0 || sampleRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+
+		PackedCollection source = getChannelData(channel);
+		if (this.sampleRate == sampleRate) return new WaveData(source, sampleRate);
+
+		int frames = getFrameCount();
+		int length = resampledFrameCount(frames, this.sampleRate, sampleRate);
+		double step = (double) this.sampleRate / sampleRate;
+
+		Producer<PackedCollection> samples = cp(source);
+		CollectionProducer positions = integers(0, length).multiply(c(step));
+		CollectionProducer floors = floor(positions);
+		CollectionProducer fraction = subtract(positions, floors);
+		Producer<PackedCollection> last = c((double) (frames - 1));
+		Producer<PackedCollection> left = min(floors, last);
+		Producer<PackedCollection> right = min(add(floors, c(1.0)), last);
+
+		Producer<PackedCollection> leftValues = c(shape(length), samples, left);
+		Producer<PackedCollection> rightValues = c(shape(length), samples, right);
+		PackedCollection result = add(leftValues,
+				multiply(fraction, subtract(rightValues, leftValues))).evaluate();
+
+		return new WaveData(result, sampleRate);
+	}
+
+	/**
 	 * Conforms these samples to a fixed {@code [channels, frames]} tensor: a source
 	 * with fewer channels than {@code channels} has its last channel duplicated (so a
 	 * mono source fills every channel), a source with more is truncated to

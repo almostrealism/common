@@ -34,7 +34,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -611,17 +610,14 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * already-finished buffer (after it) run on the executor's thread, so it is never occupied
 	 * while the GPU is still working.</p>
 	 *
-	 * <p>An interrupted caller abandons the wait, as {@link ConfinedExecutor#run} does. The
-	 * waiter registration may still be queued at that point, so its withdrawal is queued behind
-	 * it rather than skipped, and the buffer is released once some later wait drains it. If the
-	 * runner is destroyed before the withdrawal can be queued, the withdrawal runs on the calling
-	 * thread only after the executor has run every queued task, so the registration it withdraws
-	 * has been made by then.</p>
-	 *
-	 * <p>A buffer that is closed but still waits for a host-signaled bridge is not on the GPU yet,
-	 * so the caller first waits, on its own thread, until the bridge has been signaled and the
-	 * buffer committed (see the class documentation); an interrupt during that wait abandons it
-	 * as well.</p>
+	 * <p><b>Interrupts.</b> An interrupted wait never returns as though the work had finished.
+	 * The bounded steps are uninterruptible: the wait for the GPU and every drain and withdrawal
+	 * after it, a drain being what records a failure. When {@code interruptible}, an interrupt
+	 * ends the two unbounded waits, for the executor to register the waiter and for a buffer held
+	 * for a host-signaled bridge to be committed; the waiter is then withdrawn (queued behind a
+	 * registration still pending, or on the calling thread once the executor has terminated), a
+	 * recorded failure is thrown in preference, and otherwise one warning is logged and a
+	 * {@link HardwareException} thrown, with the interrupt status left set.</p>
 	 *
 	 * <p>{@link #destroy()} may run while a caller is still waiting here. Its final task drains
 	 * every committed buffer, including the one being waited for, but leaves it retained for the
@@ -634,33 +630,47 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * otherwise once the buffers have been drained, which is what records one. The caller waits
 	 * for every committed buffer up to its own in queue order and stops at the first that
 	 * failed: a buffer that encoded a GPU wait for a failed buffer's value would otherwise stall
-	 * until the watchdog killed it too, and only then would the earlier failure be seen. An
-	 * interrupted caller returns without throwing; the failure stays recorded for the next
-	 * waiter.</p>
+	 * until the watchdog killed it too, and only then would the earlier failure be seen.</p>
 	 *
-	 * @param dispatch the completion of a dispatch this runner encoded (see {@link #submit})
-	 * @throws HardwareException if the dispatch, or one it may depend on, did not execute
+	 * @param dispatch      the completion of a dispatch this runner encoded (see {@link #submit})
+	 * @param interruptible whether an interrupt ends the unbounded waits by throwing; otherwise
+	 *                      they are waited out and the interrupt status restored afterwards
+	 * @throws HardwareException if the dispatch, or one it may depend on, did not execute, or if
+	 *                           an interrupt ended the wait before the work was known to be done
 	 */
-	public void complete(MetalSemaphore dispatch) {
+	public void complete(MetalSemaphore dispatch, boolean interruptible) {
 		long value = dispatch.getValue();
 		OperationMetadata requester = dispatch.getRequester();
 		getFailures().require(value);
 
-		AtomicReference<Waiter> registered = new AtomicReference<>();
-		executor.run(() -> registered.set(commitForWait(dispatch.getCommandBuffer(), requester)));
+		AtomicReference<CommandBatchWaiter> registered = new AtomicReference<>();
+		Runnable registration = () -> registered.set(commitForWait(dispatch.getCommandBuffer(), requester));
+		boolean finished;
 
-		if (Thread.currentThread().isInterrupted()) {
-			withdrawOnExecutor(registered::get);
-			return;
-		}
+		try {
+			if (interruptible) {
+				executor.runInterruptibly(registration);
+			} else {
+				executor.runUninterruptibly(registration);
+			}
 
-		Waiter pending = registered.get();
-		if (pending == null) drainedWaits.incrementAndGet();
-		if (pending != null && !awaitSignal(pending, value, requester) && !awaitInOrder(pending, requester)) {
-			return;
+			CommandBatchWaiter pending = registered.get();
+			if (pending == null) drainedWaits.incrementAndGet();
+			finished = pending == null || awaitSignal(pending, value, requester, interruptible)
+					|| awaitInOrder(pending, requester, interruptible);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			executor.runLaterOrElse(withdrawal(registered::get), withdrawal(registered::get));
+			finished = false;
 		}
 
 		getFailures().require(value);
+
+		if (!finished) {
+			warn("Interrupted while waiting for Metal dispatch value=" + value
+					+ " before its work was known to be done");
+			throw new HardwareException("Interrupted while waiting for Metal dispatch value=" + value);
+		}
 	}
 
 	/**
@@ -677,26 +687,49 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * inspecting the buffers fails, the waiter is withdrawn before the failure is rethrown, as it
 	 * is when a wait for the buffers' completion ends.</p>
 	 *
-	 * @param waiter    the caller's registration on the oldest committed buffers, up to the
-	 *                  buffer of the dispatch being waited for
-	 * @param value     the timeline value of the dispatch being waited for
-	 * @param requester metadata of the operation waiting for completion, or {@code null}
+	 * <p>The dispatch's buffer is first waited for until it has been committed, without
+	 * occupying a core. A buffer held for a host-signaled bridge is committed only once the
+	 * callback of the bridge's foreign work reaches the executor, which may be before or after
+	 * the wait registers; waiting for the commit settles the wait the same way in both cases. A
+	 * commit wait ended by an interrupt leaves the interrupt for {@link #awaitInOrder} to act
+	 * on. Before a held buffer's commit is waited for, every buffer ahead of it is waited for
+	 * (see {@link CommandBatchWaiter#awaitAheadOfTarget}), so a failure among them is reported without
+	 * waiting for the bridge's foreign work, which may never settle.</p>
+	 *
+	 * @param waiter        the caller's registration on the oldest committed buffers, up to the
+	 *                      buffer of the dispatch being waited for
+	 * @param value         the timeline value of the dispatch being waited for
+	 * @param requester     metadata of the operation waiting for completion, or {@code null}
+	 * @param interruptible whether an interrupt ends the wait for the buffer to be committed
 	 * @return true if the signal ended the wait and the buffers have been drained, false if the
 	 *         caller must wait for the buffers' completion instead
 	 */
-	private boolean awaitSignal(Waiter waiter, long value, OperationMetadata requester) {
+	private boolean awaitSignal(CommandBatchWaiter waiter, long value, OperationMetadata requester,
+								boolean interruptible) {
+		CommandBatch target = waiter.getTarget();
+		if (!target.isCommitted() && !waiter.awaitAheadOfTarget(interruptible, b -> errorOf(b) != null)) {
+			return false;
+		}
+
+		if (interruptible) {
+			if (!target.awaitCommit()) return false;
+		} else {
+			target.awaitCommitUninterruptibly();
+		}
+
 		boolean settled;
 
 		try {
 			settled = isSettledBySignal(waiter, value);
 		} catch (RuntimeException | Error e) {
-			withdrawOnExecutor(() -> waiter);
+			withdrawOnExecutor(waiter);
 			throw e;
 		}
 
 		if (!settled) return false;
 
-		executor.runOrElse(() -> drainThrough(waiter.getTarget(), requester, waiter, true), waiter::withdraw);
+		executor.runOrElseUninterruptibly(() -> drainThrough(waiter.getTarget(), requester, waiter, true),
+				waiter::withdraw);
 		signalCompletions.incrementAndGet();
 		return true;
 	}
@@ -722,9 +755,9 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * </ul>
 	 *
 	 * <p>A buffer that has not been committed yet, because it or a buffer closed before it waits
-	 * for a host-signaled bridge, cannot signal, so it is not polled for: the caller waits for it
-	 * to be committed instead, without occupying its core. The waiter is registered on every one
-	 * of the buffers, so none of them is released while it is inspected here.</p>
+	 * for a host-signaled bridge, cannot signal, so it is not polled for: {@link #awaitSignal}
+	 * waits for it to be committed first, without occupying its core. The waiter is registered on
+	 * every one of the buffers, so none of them is released while it is inspected here.</p>
 	 *
 	 * @param waiter the caller's registration on the oldest committed buffers, up to the buffer of
 	 *               the dispatch being waited for
@@ -732,7 +765,7 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * @return true if the buffers have executed as the signal shows, false if the caller must wait
 	 *         for their completion instead
 	 */
-	private boolean isSettledBySignal(Waiter waiter, long value) {
+	private boolean isSettledBySignal(CommandBatchWaiter waiter, long value) {
 		CommandBatch target = waiter.getTarget();
 		if (!target.isCommitted()) return false;
 
@@ -755,16 +788,19 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 *
 	 * @param waiter    the caller's registration on the oldest committed buffers, up to the
 	 *                  buffer being waited for
-	 * @param requester metadata of the operation waiting for completion, or {@code null}
+	 * @param requester     metadata of the operation waiting for completion, or {@code null}
+	 * @param interruptible whether an interrupt ends the wait for a buffer to be committed
 	 * @return true if the wait ended normally, false if it was abandoned by an interrupt
 	 */
-	private boolean awaitInOrder(Waiter waiter, OperationMetadata requester) {
+	private boolean awaitInOrder(CommandBatchWaiter waiter, OperationMetadata requester, boolean interruptible) {
 		CommandBatch completed = null;
 		boolean interrupted = false;
 
 		try {
 			for (CommandBatch c : waiter.getBatches()) {
-				if (!c.awaitCompletion()) {
+				if (!interruptible) {
+					c.awaitCompletionUninterruptibly();
+				} else if (!c.awaitCompletion()) {
 					interrupted = true;
 					break;
 				}
@@ -775,9 +811,10 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 		} finally {
 			CommandBatch through = completed;
 			if (through == null) {
-				withdrawOnExecutor(() -> waiter);
+				withdrawOnExecutor(waiter);
 			} else {
-				executor.runOrElse(() -> drainThrough(through, requester, waiter, false), waiter::withdraw);
+				executor.runOrElseUninterruptibly(() -> drainThrough(through, requester, waiter, false),
+						waiter::withdraw);
 			}
 		}
 
@@ -834,22 +871,89 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * @param callback the callback to run after the dispatch's buffer completes
 	 */
 	public void whenComplete(MetalSemaphore dispatch, Runnable callback) {
-		MTLCommandBuffer commandBuffer = dispatch.getCommandBuffer();
-		executor.run(() -> {
-			if (isOpen(commandBuffer)) {
-				openBatch.whenComplete(callback);
-				return;
-			}
+		executor.run(() -> addBatchCallback(dispatch.getCommandBuffer(), callback));
+	}
 
-			for (CommandBatch c : committed) {
-				if (c.isFor(commandBuffer)) {
-					c.whenComplete(callback);
-					return;
-				}
+	/**
+	 * Registers a callback to run promptly, on {@link Semaphore#CALLBACK_EXECUTOR}, once the given
+	 * dispatch's command buffer has finished, whether it executed or failed, without any thread
+	 * waiting for it meanwhile. Invoked by {@link MetalSemaphore#onSettled(Runnable)}.
+	 *
+	 * <p>The buffer is committed now if it is still open, exactly as a {@link #complete wait} for
+	 * the dispatch would commit it (and attributed to the dispatch's requester in the same way),
+	 * since a callback registered here must run without anyone waiting. The callback is then
+	 * handed to the callback pool as soon as the buffer's completed handler reports it finished
+	 * (see {@link CommandBatch#whenFinished}), so it holds a thread only while it runs. That is
+	 * before the buffer is drained, which a thread registered to wait for it may be doing only
+	 * once work this callback starts has completed (the native dispatch of an alternating chain,
+	 * waited for once at its end). The callback learns of a failure from {@link Semaphore#waitFor()},
+	 * which drains the finished buffer and so records it. It is never run on the executor's thread,
+	 * because a callback may wait for this runner. A buffer that has already finished or been
+	 * drained, or a runner that has been destroyed (whose final task drained every buffer), hands
+	 * the callback over at once.</p>
+	 *
+	 * <p>Registering is a bounded step on the executor's thread, so an interrupt never abandons
+	 * it (see {@link #complete}): the caller returns only once the callback is registered, and a
+	 * failure to register it is rethrown rather than lost.</p>
+	 *
+	 * <p>This requires a host that can register completed handlers
+	 * ({@link MTLCompletedHandler#isAvailable()}); without one a finished buffer is drained only
+	 * when something waits, so {@link MetalSemaphore#onSettled(Runnable)} does not come here.</p>
+	 *
+	 * @param dispatch the completion of a dispatch this runner encoded (see {@link #submit})
+	 * @param callback the callback to run once the dispatch's buffer has settled
+	 */
+	public void onSettled(MetalSemaphore dispatch, Runnable callback) {
+		Runnable deliver = () -> Semaphore.CALLBACK_EXECUTOR.execute(callback);
+		Runnable register = () -> {
+			commitIfOpen(dispatch.getCommandBuffer(), dispatch.getRequester());
+			CommandBatch batch = batchOf(dispatch.getCommandBuffer());
+			if (batch == null) {
+				deliver.run();
+			} else {
+				batch.whenFinished(deliver);
 			}
+		};
 
+		if (isStreamThread()) {
+			register.run();
+		} else {
+			executor.runOrElseUninterruptibly(register, deliver);
+		}
+	}
+
+	/**
+	 * Adds a callback to the released-memory callbacks of the batch encoded into the given
+	 * command buffer, or runs it at once when that batch has already been drained. Must run on
+	 * the executor thread.
+	 *
+	 * @param commandBuffer the command buffer a dispatch was encoded into
+	 * @param callback      the callback to run when the buffer is drained
+	 */
+	private void addBatchCallback(MTLCommandBuffer commandBuffer, Runnable callback) {
+		CommandBatch batch = batchOf(commandBuffer);
+		if (batch == null) {
 			callback.run();
-		});
+		} else {
+			batch.whenComplete(callback);
+		}
+	}
+
+	/**
+	 * Returns the open or committed batch encoded into the given command buffer, or {@code null}
+	 * once that batch has been drained. Must run on the executor thread.
+	 *
+	 * @param commandBuffer the command buffer a dispatch was encoded into
+	 * @return the batch, or {@code null} if it has been drained
+	 */
+	private CommandBatch batchOf(MTLCommandBuffer commandBuffer) {
+		if (isOpen(commandBuffer)) return openBatch;
+
+		for (CommandBatch c : committed) {
+			if (c.isFor(commandBuffer)) return c;
+		}
+
+		return null;
 	}
 
 	/**
@@ -1133,20 +1237,32 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 *         target, or {@code null} if the target has already completed and been drained by an
 	 *         earlier wait
 	 */
-	private Waiter commitForWait(MTLCommandBuffer target, OperationMetadata requester) {
+	private CommandBatchWaiter commitForWait(MTLCommandBuffer target, OperationMetadata requester) {
+		commitIfOpen(target, requester);
+
+		for (int i = 0; i < committed.size(); i++) {
+			if (committed.get(i).isFor(target)) {
+				return new CommandBatchWaiter(committed.subList(0, i + 1));
+			}
+		}
+
+		return null;
+	}
+
+	/**
+	 * Closes the target buffer if it is still open, so that it is committed as soon as its
+	 * bridges allow, and attributes that host-forced commit to the requester in
+	 * {@link #hostCompleteRequesters}. Must run on the executor thread.
+	 *
+	 * @param target    the buffer whose completion the host requires
+	 * @param requester metadata of the operation requiring it, or {@code null}
+	 */
+	private void commitIfOpen(MTLCommandBuffer target, OperationMetadata requester) {
 		if (isOpen(target) && closeOpenBatch()) {
 			hostCompleteCommits++;
 			hostCompleteRequesters.addEntry(
 					requester == null ? "unknown" : requester.getDisplayName(), 1);
 		}
-
-		for (int i = 0; i < committed.size(); i++) {
-			if (committed.get(i).isFor(target)) {
-				return new Waiter(committed.subList(0, i + 1));
-			}
-		}
-
-		return null;
 	}
 
 	/**
@@ -1170,7 +1286,7 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * @param signaled  whether {@code through} is known to have executed from its timeline signal
 	 *                  rather than from its completion
 	 */
-	private void drainThrough(CommandBatch through, OperationMetadata requester, Waiter waiter,
+	private void drainThrough(CommandBatch through, OperationMetadata requester, CommandBatchWaiter waiter,
 							  boolean signaled) {
 		int count = committed.indexOf(through) + 1;
 		List<Runnable> drains = new ArrayList<>(count);
@@ -1187,32 +1303,36 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	}
 
 	/**
-	 * Withdraws a waiter that ends its wait without draining, on the executor's thread, and then
-	 * drains whatever the withdrawal leaves finished and unwaited (see {@link #drainFinished()}), or
-	 * withdraws it on the calling thread once the executor is gone.
+	 * Withdraws a waiter that ends its wait without draining, waiting (uninterruptibly, see
+	 * {@link #complete}) for {@link #withdrawal} to run on the executor's thread, or on the calling
+	 * thread once the executor is gone.
 	 *
-	 * <p>The waiter is obtained from {@code waiter} only when the withdrawal runs, which is behind
-	 * every task queued before it, so a withdrawal queued while the registration of the waiter is
-	 * still queued (an interrupted {@link #complete}) withdraws the waiter that registration made.
-	 * On the refused path the executor has terminated, so every queued registration has run, before
-	 * the waiter is obtained. A {@code null} waiter means the registration found the buffer already
-	 * drained, and there is nothing to withdraw.</p>
+	 * @param waiter the waiter to withdraw
+	 */
+	private void withdrawOnExecutor(CommandBatchWaiter waiter) {
+		executor.runOrElseUninterruptibly(withdrawal(() -> waiter), waiter::withdraw);
+	}
+
+	/**
+	 * Returns a task that withdraws a waiter and, on the executor's thread, then drains whatever
+	 * the withdrawal leaves finished and unwaited (see {@link #drainFinished()}). The waiter is
+	 * obtained only when the task runs, so a task queued behind a registration that is still
+	 * queued (an interrupted {@link #complete}) withdraws the waiter that registration makes; on
+	 * the refused path the executor has terminated, so every queued registration has run. A
+	 * {@code null} waiter means the registration found the buffer already drained.
 	 *
 	 * @param waiter supplies the waiter to withdraw, or {@code null} when there is none
+	 * @return the withdrawal task
 	 */
-	private void withdrawOnExecutor(Supplier<Waiter> waiter) {
-		Runnable withdrawal = () -> {
-			Waiter w = waiter.get();
-			if (w != null) w.withdraw();
-		};
-
-		executor.runOrElse(() -> {
+	private Runnable withdrawal(Supplier<CommandBatchWaiter> waiter) {
+		return () -> {
 			try {
-				withdrawal.run();
+				CommandBatchWaiter w = waiter.get();
+				if (w != null) w.withdraw();
 			} finally {
-				drainFinished();
+				if (executor.isConfinedThread()) drainFinished();
 			}
-		}, withdrawal);
+		};
 	}
 
 	/**
@@ -1223,11 +1343,21 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * memory is released when the GPU finishes, whether or not anything waits; waits and
 	 * withdrawals run it as well, for buffers finished behind the one they handled. Buffers are
 	 * drained in queue order, so a buffer drained here has been removed from {@link #committed}
-	 * and no later drain sees it again. A failure of a buffer's released-memory callbacks has no
-	 * waiter to reach, so it is logged and the later buffers are still drained. Must run on the
-	 * executor thread.
+	 * and no later drain sees it again. Every finished buffer's {@link CommandBatch#whenFinished
+	 * finish listeners} are notified first, including those of a buffer a waiter keeps from being
+	 * drained here. A failure of a buffer's finish listeners or released-memory callbacks has no
+	 * waiter to reach, so it is logged and the later buffers are still notified and drained. Must
+	 * run on the executor thread.
 	 */
 	private void drainFinished() {
+		for (CommandBatch c : committed) {
+			try {
+				if (!c.notifyIfFinished()) break;
+			} catch (RuntimeException | Error e) {
+				warn("finishNotificationFailed firstValue=" + c.getFirstValue(), e);
+			}
+		}
+
 		while (!committed.isEmpty()) {
 			CommandBatch oldest = committed.get(0);
 			if (!oldest.isCommitted() || !oldest.isFinished() || oldest.hasWaiters()) return;
@@ -1345,15 +1475,15 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 		requireOffStreamThread();
 
 		boolean interrupted = Thread.interrupted();
-		AtomicReference<Waiter> last = new AtomicReference<>();
+		AtomicReference<CommandBatchWaiter> last = new AtomicReference<>();
 		Runnable withdrawal = () -> {
-			Waiter registered = last.get();
+			CommandBatchWaiter registered = last.get();
 			if (registered != null) registered.withdraw();
 		};
 
 		try {
 			while (awaitLastCommittedOrDestroy(last)) {
-				Waiter pending = last.get();
+				CommandBatchWaiter pending = last.get();
 				executor.runOrElseUninterruptibly(() -> drainThrough(pending.getTarget(), null,
 						pending, false), pending::withdraw);
 			}
@@ -1385,13 +1515,13 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	 * @return true if a buffer was waited for and must now be drained, false once the executor
 	 *         has been destroyed
 	 */
-	private boolean awaitLastCommittedOrDestroy(AtomicReference<Waiter> last) {
+	private boolean awaitLastCommittedOrDestroy(AtomicReference<CommandBatchWaiter> last) {
 		boolean closed = closeIf(() -> {
 			last.set(null);
 			executor.runOrElseUninterruptibly(() -> {
 				if (closeOpenBatch()) destroyCommits++;
 				if (!committed.isEmpty()) {
-					last.set(new Waiter(List.of(committed.get(committed.size() - 1))));
+					last.set(new CommandBatchWaiter(List.of(committed.get(committed.size() - 1))));
 				}
 			}, () -> { });
 
@@ -1435,52 +1565,4 @@ public class MetalCommandRunner extends SubmissionStream<MetalSemaphore> impleme
 	/** Returns the console for logging. */
 	@Override
 	public Console console() { return Hardware.console; }
-
-	/**
-	 * One thread's registration as a waiter on the closed {@link CommandBatch}es it waits for off
-	 * the executor thread, in queue order, the last of them its {@link #getTarget() target}: the
-	 * batch of the dispatch being waited for. The command buffer of every one of them stays
-	 * retained until the registration is withdrawn, which happens exactly once and from all of
-	 * them together.
-	 *
-	 * <p>Withdrawal can be requested from more than one path — the drain after the wait, the
-	 * queued withdrawal of an interrupted caller, or the calling thread itself once the executor
-	 * has been destroyed — so it is guarded to take effect only the first time.</p>
-	 */
-	private static final class Waiter {
-		/** The closed batches this waiter is registered on, in queue order. */
-		private final List<CommandBatch> batches;
-		/** Whether this registration has already been withdrawn. */
-		private final AtomicBoolean withdrawn = new AtomicBoolean();
-
-		/**
-		 * Registers a waiter on each of the given closed batches. Executor-thread only, like the
-		 * list of closed batches they are taken from.
-		 *
-		 * @param batches the closed batches to wait on, in queue order, the last the target
-		 */
-		private Waiter(List<CommandBatch> batches) {
-			this.batches = List.copyOf(batches);
-			this.batches.forEach(CommandBatch::addWaiter);
-		}
-
-		/**
-		 * Returns the closed batches this waiter is registered on.
-		 *
-		 * @return the batches being waited on, in queue order
-		 */
-		private List<CommandBatch> getBatches() { return batches; }
-
-		/**
-		 * Returns the batch this waiter waits for: the last it is registered on.
-		 *
-		 * @return the batch being waited for
-		 */
-		private CommandBatch getTarget() { return batches.get(batches.size() - 1); }
-
-		/** Withdraws this registration from every batch, unless it has already been withdrawn. */
-		private void withdraw() {
-			if (withdrawn.compareAndSet(false, true)) batches.forEach(CommandBatch::removeWaiter);
-		}
-	}
 }

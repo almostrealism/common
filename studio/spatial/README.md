@@ -57,7 +57,9 @@ The `TemporalSpatialContext` class handles coordinate transformation:
 
 ```java
 TemporalSpatialContext context = new TemporalSpatialContext();
-context.setDuration(10.0); // 10 seconds of audio
+context.setDurationSeconds(10.0); // view spans 10 seconds of audio
+// setDuration(...) takes the context's own time units, which are seconds only when
+// the temporal scale is 1 (in an arrangement they are measures)
 
 // Convert time/frequency to 3D position
 Vector pos = context.position(time, channel, layer, frequency);
@@ -301,7 +303,9 @@ The `FrequencyTimeseries.loadElements()` method converts frequency data to spati
 2. For each time position, scans all frequency bins
 3. Creates `SpatialValue` for magnitudes above threshold (default: 35)
 4. Applies logarithmic scaling: `Math.log(value + 1)`
-5. Aggregates frequencies into quartiles for summary view
+5. Aggregates frequencies into quartiles for summary view (values marked `isAlt()` along the
+   lower edge); a subclass whose layers are not analysed audio overrides `isSummaryShown()` to
+   return `false` and omit them
 6. Retries with lower threshold if insufficient points
 
 Threshold and scaling can be adjusted via:

@@ -21,6 +21,7 @@ import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexRange;
+import io.almostrealism.sequence.IndexSequence;
 import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.sequence.KernelSeries;
 import io.almostrealism.kernel.KernelStructureContext;
@@ -32,9 +33,6 @@ import java.util.Optional;
 import java.util.OptionalDouble;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
-import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 /**
  * A modulo expression ({@code a % b}) for both integer and floating-point operands.
@@ -215,9 +213,9 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>An integer modulus by a positive constant follows a progression when the
-	 * dividend does and the reduction is exact under
-	 * {@link ArithmeticIndexSequence#modExactly(long)}.</p>
+	 * <p>An integer modulus by a positive constant follows a progression when the terms
+	 * of the dividend do and their sum reduces exactly under
+	 * {@link ArithmeticIndexSequence#remainderOf(List, long)}.</p>
 	 */
 	@Override
 	public ArithmeticIndexSequence arithmeticSequence(Index index, long len) {
@@ -227,23 +225,7 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 		if (m.isEmpty() || m.getAsLong() <= 0) return null;
 
 		List<ArithmeticIndexSequence> terms = getChildren().get(0).arithmeticTerms(index, len);
-		if (terms == null) return null;
-
-		// A term that is a multiple of the modulus at every position cannot affect the
-		// remainder, provided the remaining terms are never negative (so that truncating
-		// and flooring remainders agree), and is dropped before the reduction
-		List<ArithmeticIndexSequence> remaining = terms.stream()
-				.filter(t -> !t.isMultipleOf(m.getAsLong()))
-				.collect(Collectors.toList());
-
-		if (remaining.isEmpty()) {
-			return new ArithmeticIndexSequence(0, 0, 1, len, len);
-		} else if (remaining.size() < terms.size() && remaining.stream().anyMatch(t -> t.min() < 0)) {
-			return null;
-		}
-
-		ArithmeticIndexSequence dividend = Sum.combine(remaining);
-		return dividend == null ? null : dividend.modExactly(m.getAsLong());
+		return terms == null ? null : ArithmeticIndexSequence.remainderOf(terms, m.getAsLong());
 	}
 
 	/**
@@ -288,14 +270,14 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	}
 
 	@Override
-	public Optional<Set<Integer>> getIndexOptions(Index index) {
+	public Optional<IndexSequence> getIndexOptions(Index index) {
 		int m = (int) getRight().longValue().orElse(Integer.MAX_VALUE);
 
 		if (m > ScopeSettings.indexOptionLimit || !getLeft().equals(index)) {
 			return super.getIndexOptions(index);
 		}
 
-		return Optional.of(IntStream.range(0, m).boxed().collect(Collectors.toSet()));
+		return Optional.of(ArithmeticIndexSequence.range(Math.max(m, 0)));
 	}
 
 	/**
@@ -408,11 +390,6 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * semantics: truncation toward zero for the floating-point {@code fmod}, and flooring for
 	 * {@link LanguageOperations#floorMod}. When the modulus does not depend on the target its
 	 * derivative is zero and this reduces to {@code du/dx}.</p>
-	 *
-	 * <p>Like {@link Max#delta(CollectionExpression)}, this differentiates the operands
-	 * directly, so it is only correct when they are raw inputs rather than references to
-	 * composite sub-computations (for example {@code (2x) mod 3}); that limitation is tracked
-	 * as a follow-up for the chain rule across computation references.</p>
 	 */
 	@Override
 	public CollectionExpression<?> delta(CollectionExpression<?> target) {
@@ -480,6 +457,18 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * the floating-point modulo function. The integer dividend keeps the
 	 * framework's integer modulo semantics.</p>
 	 *
+	 * <p>The integer reductions rewrite the dividend using Euclidean periodicity
+	 * ({@code (a + k*m) % m == a % m}), or return the dividend when its range fits
+	 * one modulus block. Those identities only stay consistent with the evaluator
+	 * for a <em>positive</em> modulus: {@code foldIntMod} chooses {@link Math#floorMod}
+	 * versus truncated {@code %} from the dividend's static
+	 * {@link Expression#isPossiblyNegative()} status, and both the residue sign and
+	 * that status depend on the modulus sign. Dropping a negative multiple, for
+	 * instance, can leave a non-negative dividend whose truncated residue has the
+	 * opposite sign from the floored residue the original computes. A negative
+	 * constant modulus therefore keeps its {@link Mod} unreduced; a constant
+	 * dividend is still folded, with its true sign.</p>
+	 *
 	 * @param input the dividend expression
 	 * @param mod   the divisor expression
 	 * @param fp    {@code true} for floating-point modulo, {@code false} for integer modulo
@@ -517,37 +506,39 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 		if (m == 1) return new IntegerConstant(0);
 
 		if (id.isPresent()) {
-			// The dividend is a constant here, so it is possibly-negative exactly when it is
-			// negative — no need for the recursive isPossiblyNegative() bounds walk.
+			// A constant dividend is possibly-negative exactly when it is negative
 			return ExpressionFeatures.getInstance().e(foldIntMod(id.getAsLong(), m, id.getAsLong() < 0));
 		}
 
-		if (enableRemoveMultiples) {
-			int count = input.countNodes();
+		// Reductions below hold only for a positive modulus (see javadoc)
+		if (m > 0) {
+			if (enableRemoveMultiples) {
+				int count = input.countNodes();
 
-			w: while (input instanceof Sum && !input.isFP()) {
-				input = Sum.of(input.getChildren().stream()
-						.filter(e -> !e.isMultiple(mod).orElse(false))
-						.toArray(Expression[]::new));
-				if (input.countNodes() == count) break w;
-				count = input.countNodes();
+				w: while (input instanceof Sum && !input.isFP()) {
+					input = Sum.of(input.getChildren().stream()
+							.filter(e -> !e.isMultiple(mod).orElse(false))
+							.toArray(Expression[]::new));
+					if (input.countNodes() == count) break w;
+					count = input.countNodes();
+				}
 			}
-		}
 
-		// Applied after removing multiples, which can leave a bare inner modulus
-		if (!input.isFP()) {
-			Optional<Expression<?>> reduced = input.reducedModulo(m);
-			if (reduced.isPresent()) return reduced.get();
-		}
+			// Applied after removing multiples, which can leave a bare inner modulus
+			if (!input.isFP()) {
+				Optional<Expression<?>> reduced = input.reducedModulo(m);
+				if (reduced.isPresent()) return reduced.get();
+			}
 
-		OptionalLong u = input.upperBound();
-		if (!input.isPossiblyNegative() && u.isPresent() && u.getAsLong() < m) {
-			return input;
-		}
+			OptionalLong u = input.upperBound();
+			if (!input.isPossiblyNegative() && u.isPresent() && u.getAsLong() < m) {
+				return input;
+			}
 
-		if (!input.isFP()) {
-			if (enableMod2Optimization && m > 0 && Long.bitCount(m) == 1 && m < Integer.MAX_VALUE) {
-				return And.of(input, new IntegerConstant((int) m - 1));
+			if (!input.isFP()) {
+				if (enableMod2Optimization && Long.bitCount(m) == 1 && m < Integer.MAX_VALUE) {
+					return And.of(input, new IntegerConstant((int) m - 1));
+				}
 			}
 		}
 
@@ -568,8 +559,14 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 	 * {@code ((g * 288 + i) % 5308416) % 288}, with {@code i} below {@code 288}, the
 	 * multiple of {@code 288} is dropped and the result is {@code i}.</p>
 	 *
-	 * <p>A zero modulus on either side has no defined result, so no reduction
-	 * is attempted and the divisibility checks never divide by zero.</p>
+	 * <p>These identities hold only for positive moduli. {@link Mod} evaluates a
+	 * possibly-negative dividend with {@link Math#floorMod}, so a negative inner
+	 * modulus {@code n} produces floored residues outside {@code [0, |n|)} that the
+	 * outer modulus would not preserve: for example {@code (i % -4) % 8} with
+	 * {@code i = -5} is {@code floorMod(floorMod(-5, -4), 8) = 7}, whereas returning
+	 * the inner {@code i % -4} alone gives {@code -1}. A non-positive modulus on
+	 * either side therefore admits no reduction, which also keeps the divisibility
+	 * checks from dividing by zero.</p>
 	 */
 	@Override
 	protected Optional<Expression<?>> reducedModulo(long m) {
@@ -577,7 +574,8 @@ public class Mod<T extends Number> extends BinaryExpression<T> {
 		if (fp || inner.isEmpty()) return Optional.empty();
 
 		long n = inner.getAsLong();
-		if (n == 0 || m == 0) return Optional.empty();
+		// Only positive moduli keep these reductions value-preserving (see javadoc)
+		if (n <= 0 || m <= 0) return Optional.empty();
 
 		if (n == m || (enableRedundantModReplacement && m % n == 0)) {
 			return Optional.of(this);

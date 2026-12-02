@@ -16,6 +16,8 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.PrivateLinkDetector;
+import io.flowtree.PrivateLinkIncident;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
@@ -42,6 +44,9 @@ import java.util.regex.Pattern;
  *       are skipped.</li>
  *   <li><b>Test file protection</b> -- if enabled, files matching protected
  *       path patterns that exist on the base branch are blocked.</li>
+ *   <li><b>Unresolved new types</b> -- a file declaring a new type that
+ *       resembles an existing one, and that the job's type audit has not
+ *       settled, is skipped with the reason (see {@link NewTypeAudit}).</li>
  *   <li><b>File size</b> -- files exceeding the maximum size threshold are
  *       skipped (deleted files are exempt).</li>
  *   <li><b>Binary detection</b> -- files with more than 10% null bytes in
@@ -170,6 +175,22 @@ public class FileStager implements ConsoleFeatures {
          */
         default String executeForStdout(String... args) throws IOException, InterruptedException {
             return executeWithOutput(args);
+        }
+
+        /**
+         * Runs a git command and returns its standard output only if the
+         * command succeeded (exit code {@code 0}), or {@code null} otherwise:
+         * {@link #executeOrNull} for a caller that must keep standard error
+         * out of the result, such as one reading a file's content with
+         * {@code git show <rev>:<path>}.
+         *
+         * @param args the git subcommand and its arguments
+         * @return the command's standard output, or {@code null} if it exited non-zero
+         * @throws IOException if either process cannot be started
+         * @throws InterruptedException if the calling thread is interrupted while waiting
+         */
+        default String executeForStdoutOrNull(String... args) throws IOException, InterruptedException {
+            return execute(args) == 0 ? executeForStdout(args) : null;
         }
 
         /**
@@ -305,7 +326,7 @@ public class FileStager implements ConsoleFeatures {
                                        File workingDirectory, GitOperations gitOps) {
         List<String> stagedFiles = new ArrayList<>();
         List<String> skippedFiles = new ArrayList<>();
-        TestMethodProtection testMethodProtection = new TestMethodProtection();
+        TestMethodProtection testMethodProtection = new TestMethodProtection(config.getProtectionTooling());
         String mergeParent = trustedMergeParent(config, gitOps);
         String mergeBase = mergeParent != null ? mergeParent
                 : config.isProtectTestFiles() || config.isProtectCiFiles()
@@ -329,6 +350,12 @@ public class FileStager implements ConsoleFeatures {
             boolean isDeleted = !f.exists();
 
             if (isMergeCarried(file, isDeleted, mergeBaseFiles, parentChanges, differFromParent)) {
+                // The merge-carried exemption skips the agent-edit guardrails,
+                // but a private link reaching the public repository is blocked
+                // whatever brought the file in (see blocksForPrivateLink).
+                if (blocksForPrivateLink(f, file, isDeleted, skippedFiles)) {
+                    continue;
+                }
                 log("Staging (merge-carried from "
                         + TestMethodProtection.shortSha(mergeParent) + "): " + file);
                 stagedFiles.add(file);
@@ -374,6 +401,14 @@ public class FileStager implements ConsoleFeatures {
                 }
             }
 
+            // Guardrail 2b: a new type resembling an existing one, unsettled by the type audit
+            String newTypeRefusal = isDeleted ? null : config.getNewTypeRefusal(file);
+            if (newTypeRefusal != null) {
+                log("Blocked (unresolved new type): " + file);
+                skippedFiles.add(file + " (" + newTypeRefusal + ")");
+                continue;
+            }
+
             // Guardrail 3: File size (skip deleted files)
             if (!isDeleted && f.length() > config.getMaxFileSizeBytes()) {
                 log("Skipping (size " + formatSize(f.length()) + "): " + file);
@@ -385,6 +420,12 @@ public class FileStager implements ConsoleFeatures {
             if (!isDeleted && isBinaryFile(f)) {
                 log("Skipping (binary): " + file);
                 skippedFiles.add(file + " (binary file)");
+                continue;
+            }
+
+            // Guardrail 5: a private Claude session link in the file's content
+            // would reach the public repository on push (see blocksForPrivateLink).
+            if (blocksForPrivateLink(f, file, isDeleted, skippedFiles)) {
                 continue;
             }
 
@@ -529,6 +570,78 @@ public class FileStager implements ConsoleFeatures {
             || Pattern.matches(".*/" + r, path)
             || path.endsWith("/" + pattern)
             || path.equals(pattern);
+    }
+
+    /**
+     * Scans {@code file}'s repository path and {@code f}'s content for a private
+     * link and, when the file must not be staged, records the incident (for an
+     * actual link) and adds a redacted skip entry. Shared by the merge-carried
+     * fast path and guardrail 5 so a link is blocked whatever brought the file
+     * in.
+     *
+     * <p>The path is checked as well as the content because it is published
+     * too: a clean file named after a session id would otherwise carry the id
+     * into the repository. The path is redacted everywhere it is logged or
+     * surfaced, so a path that embeds a session id is never republished.</p>
+     *
+     * @param f           the staged file to scan
+     * @param file        the repository-relative path, for the skip entry and log
+     * @param isDeleted   whether the file is absent from the working tree
+     * @param skippedFiles the skip list a blocked file is added to
+     * @return {@code true} when the file must not be staged
+     */
+    private boolean blocksForPrivateLink(File f, String file, boolean isDeleted,
+                                         List<String> skippedFiles) {
+        if (isDeleted) {
+            return false;
+        }
+        String redactedPath = PrivateLinkDetector.redact(file);
+        List<String> inPath = PrivateLinkDetector.scanFileContent(file);
+        if (!inPath.isEmpty()) {
+            log("Blocked (private link in path): " + redactedPath);
+            new PrivateLinkIncident("harness_staged_path", redactedPath, inPath).record();
+            skippedFiles.add(redactedPath + " (private link in path)");
+            return true;
+        }
+        List<String> matched = scanContentForPrivateLink(f);
+        if (matched == null) {
+            log("Blocked (content unreadable, cannot verify for private link): " + redactedPath);
+            skippedFiles.add(redactedPath + " (unreadable - cannot verify for private link)");
+            return true;
+        }
+        if (!matched.isEmpty()) {
+            log("Blocked (private link in content): " + redactedPath);
+            new PrivateLinkIncident("harness_staged_file", redactedPath, matched).record();
+            skippedFiles.add(redactedPath + " (private link in content)");
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns the private-link content patterns that match {@code f}'s content,
+     * an empty list when it is clean, or {@code null} when the file could not be
+     * read at all. The scan is {@link PrivateLinkDetector#scanFileContent(java.nio.file.Path)},
+     * which reads in bounded windows (a large merge-carried file is never loaded
+     * whole) and does not treat a quoted attribution word as a match. A read
+     * failure returns {@code null} so the caller fails closed: a guard meant to
+     * prevent leaks must not pass a file it could not inspect. The failure is
+     * logged with its detail redacted, since a file-system message usually
+     * carries the full path.
+     *
+     * @param f the staged file to scan
+     * @return the matched content pattern names (empty when clean), or
+     *         {@code null} when the file could not be read
+     */
+    private List<String> scanContentForPrivateLink(File f) {
+        try {
+            return PrivateLinkDetector.scanFileContent(f.toPath());
+        } catch (IOException | RuntimeException e) {
+            warn("Could not read " + PrivateLinkDetector.redact(f.getName())
+                    + " to scan it for a private link: "
+                    + PrivateLinkDetector.redact(String.valueOf(e.getMessage())));
+            return null;
+        }
     }
 
     /**

@@ -1,5 +1,7 @@
 package org.almostrealism.ml.tokenization;
 
+import org.almostrealism.ml.Tokenizer;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -48,12 +50,23 @@ import java.util.function.Consumer;
  * String decoded = tokenizer.decode(tokens);
  * }</pre>
  *
+ * <h2>Relationship to {@link Tokenizer}</h2>
+ * <p>A byte-level BPE tokenizer <em>is a</em> {@link Tokenizer}: converting text to and from a
+ * sequence of integer token ids is exactly the {@code Tokenizer} contract. This class satisfies
+ * that contract once, for every subclass, by adapting its own {@code int[]}-valued pipeline to the
+ * {@code long[]}-valued {@link Tokenizer#encodeAsLong(String)} / {@link Tokenizer#decodeAsLong(long[])}
+ * methods. The richer {@link #encode(String, boolean)} entry point (with its special-token flag)
+ * remains available for callers that need it; {@code encodeAsLong} is the special-token-free view the
+ * {@code Tokenizer} contract defines. Subclasses such as {@link SentencePieceBPETokenizer} and the
+ * Qwen3 tokenizer therefore need not restate the relationship.</p>
+ *
  * @see PreTokenizer
  * @see ByteLevelEncoder
  * @see RegexPreTokenizer
+ * @see Tokenizer
  * @author Michael Murray
  */
-public abstract class ByteLevelBPETokenizer {
+public abstract class ByteLevelBPETokenizer implements Tokenizer {
 
     /** The pre-tokenization strategy used to split input text into segments. */
     protected final PreTokenizer preTokenizer;
@@ -136,6 +149,48 @@ public abstract class ByteLevelBPETokenizer {
         }
 
         return result;
+    }
+
+    /**
+     * Encodes text to token ids as a {@code long} array, without adding special tokens.
+     *
+     * <p>This is the {@link Tokenizer#encodeAsLong(String)} view of {@link #encode(String, boolean)}:
+     * it runs the full BPE pipeline with {@code addSpecialTokens = false} and widens the resulting
+     * {@code int} ids to {@code long}. A caller that wants beginning- or end-of-sequence tokens uses
+     * {@link #encode(String, boolean)} directly.</p>
+     *
+     * @param text the text to encode
+     * @return the token ids
+     */
+    @Override
+    public long[] encodeAsLong(String text) {
+        int[] tokens = encode(text, false);
+
+        long[] result = new long[tokens.length];
+        for (int i = 0; i < tokens.length; i++) {
+            result[i] = tokens[i];
+        }
+
+        return result;
+    }
+
+    /**
+     * Decodes {@code long} token ids. An id outside the {@code int} range cannot name a vocabulary
+     * entry, so it is mapped to {@code -1} and ignored by {@link #decode(int[])} like any other
+     * invalid id, rather than narrowed by a cast that could wrap it onto a real token.
+     *
+     * @param tokens the token ids to decode
+     * @return the decoded text
+     */
+    @Override
+    public String decodeAsLong(long[] tokens) {
+        int[] ids = new int[tokens.length];
+        for (int i = 0; i < tokens.length; i++) {
+            long id = tokens[i];
+            ids[i] = id < Integer.MIN_VALUE || id > Integer.MAX_VALUE ? -1 : (int) id;
+        }
+
+        return decode(ids);
     }
 
     /**
@@ -277,37 +332,29 @@ public abstract class ByteLevelBPETokenizer {
     /**
      * Applies BPE merges to a list of tokens.
      *
-     * <p>This method iteratively merges adjacent token pairs according to the learned
-     * merge rules. At each step, it finds the highest-priority merge (earliest in the
-     * merge file) and applies it. This continues until no more merges are possible.</p>
+     * <p>This method iteratively merges adjacent token pairs. At each step it finds the adjacent
+     * pair with the best (lowest) {@link #getMergePriority(String, String) merge priority},
+     * taking the leftmost on a tie, and replaces it with the concatenation of the two tokens.
+     * This continues until no adjacent pair merges.</p>
      *
      * @param tokens List of single-character or previously-merged tokens
      * @return List of tokens after all applicable merges have been applied
      */
     protected List<String> applyBPEMerges(List<String> tokens) {
-        if (tokens.size() <= 1 || bpeMerges.isEmpty()) {
+        if (tokens.size() <= 1) {
             return tokens;
         }
 
         while (true) {
             // Find the highest priority merge
             int bestIdx = -1;
-            String bestMerge = null;
             int bestPriority = Integer.MAX_VALUE;
 
             for (int i = 0; i < tokens.size() - 1; i++) {
-                String pair = tokens.get(i) + " " + tokens.get(i + 1);
-                String merged = bpeMerges.get(pair);
-
-                if (merged != null) {
-                    // Priority is the order in which merges were learned
-                    // Earlier merges (lower index in merge file) have higher priority
-                    int priority = getMergePriority(pair);
-                    if (priority < bestPriority) {
-                        bestPriority = priority;
-                        bestIdx = i;
-                        bestMerge = merged;
-                    }
+                int priority = getMergePriority(tokens.get(i), tokens.get(i + 1));
+                if (priority < bestPriority) {
+                    bestPriority = priority;
+                    bestIdx = i;
                 }
             }
 
@@ -320,10 +367,8 @@ public abstract class ByteLevelBPETokenizer {
             List<String> newTokens = new ArrayList<>();
             for (int i = 0; i < tokens.size(); i++) {
                 if (i == bestIdx) {
-                    newTokens.add(bestMerge);
-                } else if (i == bestIdx + 1) {
-                    // Skip - already merged
-                } else {
+                    newTokens.add(tokens.get(i) + tokens.get(i + 1));
+                } else if (i != bestIdx + 1) {
                     newTokens.add(tokens.get(i));
                 }
             }
@@ -331,6 +376,25 @@ public abstract class ByteLevelBPETokenizer {
         }
 
         return tokens;
+    }
+
+    /**
+     * The priority of merging two adjacent tokens into their concatenation, lower being merged
+     * first, or {@link Integer#MAX_VALUE} when the pair does not merge.
+     *
+     * <p>The default reads the learned merge list: a pair merges when {@link #bpeMerges} holds it,
+     * with the priority {@link #getMergePriority(String)} gives it. A tokenizer whose vocabulary
+     * ranks are themselves the merge order (a tiktoken encoding, where a pair merges when its
+     * concatenation is a vocabulary token, and the token's rank is the priority) overrides this
+     * instead of materializing a merge list.</p>
+     *
+     * @param left  the left token
+     * @param right the right token
+     * @return the merge priority, or {@link Integer#MAX_VALUE} if the pair does not merge
+     */
+    protected int getMergePriority(String left, String right) {
+        String pair = left + " " + right;
+        return bpeMerges.containsKey(pair) ? getMergePriority(pair) : Integer.MAX_VALUE;
     }
 
     /**
@@ -348,7 +412,7 @@ public abstract class ByteLevelBPETokenizer {
                 continue;
             }
 
-            if (tokenId >= 0 && tokenId < vocab.length) {
+            if (tokenId >= 0 && tokenId < vocab.length && vocab[tokenId] != null) {
                 tokens.add(vocab[tokenId]);
             }
         }

@@ -28,6 +28,284 @@ entries are condensed or pruned to keep it under roughly 50,000 characters.
 
 ## Planning History
 
+### 2026-11-30 — Document the native CLAP2 audio–text model and zero-shot tagging pipeline
+
+**Category:** Documentation
+**Branch:** `project/plan-20261130-183153`
+**Plan:** [`PLAN-20261130-clap-audio-text-tagging-docs.md`](PLAN-20261130-clap-audio-text-tagging-docs.md)
+
+#### What changed since last cycle
+
+The week since the 11-23 refraction-blow-up cycle was heavy on the platform, not just
+infrastructure. The refraction cycle itself landed its diagnosis (commit `7bdcce822`: the
+exit-ray blow-up is an unoptimized-compile path) but deliberately kept
+`refractiveSphereShowsFloor` `@TestProperties(knownIssue = true)` — that correctness arc is
+still open. Alongside it, a run of platform plans completed and merged: the connectome
+throughput benchmark, sparse-matrix transpose / SpMV, the PDSL mixdown true-stereo and
+all-channel render-timeout fixes, the MaleCNS/Shiu gate — and, most significantly, a **two-cycle
+native CLAP2 port**: the audio-tagging feasibility spike
+(`PLAN-20261123-audio-tagging-model-spike`) and then the full port
+(`PLAN-20261125-native-audio-text-tagging`), both `completed`. The QA/CI track stayed busy
+(master-fix known-failure gate, coverage/consolidate/defect rounds, flowtree host-node work),
+and the eighth QA retrospective (`RETRO-20261128`) flagged a red master and an untriaged
+follow-up backlog — both QA-round concerns, not PM-cycle platform work.
+
+#### Category assessment (priority order)
+
+- **Documentation — a reachable flagship gap, and it decided the cycle.** The corpus remains
+  genuinely excellent and current (60+ internals pages). But the PM must verify, not assume, and
+  a check of the subsystems that merged this window surfaced a real, first-order gap: the
+  platform's **first native multimodal model**. `engine/ml`'s `org.almostrealism.ml.clap`
+  (`Clap2`, `Clap2AudioEncoder`, `Clap2TextEncoder`, `Clap2Config`, `Clap2Tokenizer`,
+  `TagVocabulary`, plus the `TiktokenBPETokenizer`/`ByteLevelBPETokenizer` lineage) is a
+  numerically-exact, native (no-ONNX) CLAP2 contrastive audio–text model reproducing LAION
+  CLAP2-S to a cosine of 0.999998, with a zero-shot, retraining-free tagging API
+  (`Clap2.score`). It is named in **no internals page**, is **absent from `llms.txt`**, and has
+  only README section 7 + a temporary feasibility spike doc + Javadoc. It is drift-guardable on
+  **any** backend via `Clap2SyntheticTest` and `Clap2TaggingTest` (random weights, no download,
+  no Metal). Chosen.
+- **Code quality — owned by continuous QA and the still-open refraction arc.** The QA rounds are
+  in flight, and the first reachable code-quality item is the 11-23 refraction follow-up (the
+  `knownIssue` is still set), already diagnosed and handed off. The standing proposed plans
+  (`jni-native-precision-symbols`, `manual-isolation-prevention`, `ordering-bypass-guards`) are
+  unchanged. Proposing more would duplicate. Moved on.
+- **Performance — no PM-level blocker this cycle.** The connectome throughput benchmark and the
+  SpMV work just merged; the aggregate-copy arc is landed or standing. Moved on.
+- **Proof of value — the category this ultimately serves, and this documents its newest asset.**
+  The native CLAP2 tagger *is* a proof-of-value capability (native multimodal zero-shot scoring).
+  Documenting it as a tested, drift-guarded worked example is the disciplined step before building
+  the generative-audio and self-understanding work that will consume it.
+
+#### Why this task
+
+It is the disciplined pick under the priority order: documentation is category 1, and the first
+reachable flagship gap is an actively-developed subsystem whose behaviour lives only in code, a
+README section and a spike doc. The page is a clean, **tested** worked example — waveform + tag
+strings → native tokenizer → fixed-window audio embedding → per-tag cosine — drift-guarded over
+synthetic weights, so it runs on any backend with no download (no workstream settings file). It
+is a crisp non-training exemplar of THE FUNDAMENTAL RULE (every numeric step of the scoring path
+runs as compiled native code — the compiled tower models, device-side window/caption averaging, and
+the returned `similarity` producer — with no element-wise Java math), and exactly what a model
+studying the platform should be able to
+read in one page. It continues the documentation arc (tokenizer → vector index → latent-audio
+composition → native multimodal CLAP2) and plants the anchor page the generative-audio and
+multimodal-grounding proof-of-value work grows from.
+
+#### Balance across categories
+
+The last two cycles were code quality (refraction). Returning to documentation now is not drift
+toward an easier category: it targets a specific, verified gap in the platform's newest and most
+ambitious subsystem, touches no production code, and runs on any node. The honest caveat is that
+the refraction code-quality arc remains open (its `knownIssue` flag is still set); it is named in
+"what comes next" so it is not lost. Low-to-medium task: one internals page whose snippets are
+pinned by the existing synthetic `Clap2TaggingTest`/`Clap2SyntheticTest` (a review found they
+already cover the tagging properties the page teaches), and index/cross-link updates.
+
+#### What comes next
+
+1. This plan: `docs/internals/clap-audio-text-tagging.md` pinned by the existing synthetic
+   `Clap2TaggingTest`/`Clap2SyntheticTest` methods, the `llms.txt` entry, the
+   tiktoken/`Clap2Tokenizer` addition to the `text-tokenization.md` `llms.txt` index line
+   (its body already documents the lineage), and the README cross-link.
+2. **Code quality, still open:** the 11-23 refraction exit-ray blow-up — un-flag
+   `refractiveSphereShowsFloor` once the unoptimized-compile fix lands; and the sibling
+   non-identity-transform reflection blow-up / `renderTwoSpheres` timeout.
+3. **Proof of value, multimodal/generative audio:** build on this anchor toward a tested
+   on-platform demonstration that *uses* CLAP2 scoring (e.g. tagging generated audio, or
+   retrieval against the vector index), once a consumer-side path is reachable.
+4. **Proof of value, self-hosted LM:** letting a trained model read the platform's own source —
+   the deepest self-understanding aim; the vector index and now the multimodal embedding space
+   are natural substrates for it.
+5. **Documentation, when reachable:** the evolutionary generative arrangement pipeline, once a
+   synthetic (non-curated-library) path through it exists to drift-guard a worked example.
+6. **Code quality (standing, proposed):** `jni-native-precision-symbols`,
+   `manual-isolation-prevention`, `ordering-bypass-guards`.
+7. Still open from prior cycles: the reduced `matmul`/convolution-gradient forms;
+   `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` split.
+
+### 2026-11-23 — Fix the exit-ray selection's expression-size blow-up so a refractive sphere renders the floor
+
+**Category:** Code Quality (correctness), with a general compilation-scaling payoff
+**Branch:** `project/plan-20261123-185641`
+**Plan:** [`PLAN-20261123-refraction-expression-size-blowup.md`](PLAN-20261123-refraction-expression-size-blowup.md)
+**Tracker:** the follow-up task filed from the reset-traversal memoization work (PR #1001) for this exact expression-size wall
+
+#### What changed since last cycle
+
+The refraction compile-DAG memoization merged (PR #1001 into `master`): `ScopeLifecycle` gained
+the visited-set reset overloads and the refraction graph no longer burns its compile budget
+revisiting shared nodes once per path. Around it the expression-simplification machinery moved
+heavily — `NAryExpression.mergeOperands`/`createMerged` with the int→long width guard
+(PR #1028), "Refuse nested sum/product merges that widen int arithmetic to long" (#1022), the
+unoptimized-path guard (#935) — plus CI/infra work (Java 25 upgrade, controller-driven build
+runner selection, population-optimizer elitism, Metal interrupted-wait) and the standing QA
+rounds (coverage, master-fix, per-sample FIR / `MultiOrderFilter`). None of these touched the
+render path's remaining known issue.
+
+#### Category assessment (priority order)
+
+- **Documentation — current, checked not assumed.** The last several cycles filled the flagship
+  gaps (tokenization, vector index, connectome, neural-population, latent-audio composition); no
+  newly-merged subsystem this window is a new flagship needing an internals page — the merges
+  were incremental fixes, CI, and the expression-merge machinery, all carried in Javadoc and
+  module READMEs. The one still-unreachable platform gap (the evolutionary arrangement pipeline,
+  gated on the curated sample library) is unchanged. No reachable flagship prose gap. Moved on.
+- **Code quality (correctness) — a test-pinned defect, and it decided the cycle.**
+  `ReflectionRefractionRenderTest#refractiveSphereShowsFloor` is still
+  `@TestProperties(knownIssue = true)`, so the engine ships no asserting refraction render test.
+  PR #1001 removed the first wall (the reset traversal); the prior session measured that the
+  refraction render now **fails fast (~9s)** at a second, independent wall —
+  `ExpressionException: Large expression not improved by simplification` while
+  `ComputationScopeCompiler.compile` builds the `LightingEngineAggregator` exit-ray selection.
+  Verified by inspection: `Expression.process()` throws exactly when `countNodes()` exceeds
+  `ScopeSettings.maxNodeCount` and `simplify()` cannot reduce it. (Corrected in review: the
+  exit-ray selection `RefractionShader` builds has only one candidate in this scene, the floor
+  under the current light. The size therefore comes from the multiply-read
+  refract/intersect stages feeding it, or from compiling through the unoptimized
+  `Producer.get()` calls in `LightingEngineAggregator`'s host path. It does not come from many
+  surface-light pairs.) Chosen.
+- **Performance — this fix is a compilation-scaling lever, surfaced through a correctness test.**
+  An irreducible, over-budget expression for a modestly-sized scene is a latent scaling wall for
+  every heavily-shared graph (render workloads and the self-hosted LM both). As with the
+  reflected-ray and reset-traversal cycles, it enters through a correctness gate, so it is
+  classified code quality.
+- **Proof of value — the category this serves, gated on exactly this fix.** The ferrofluid
+  glossy render (Phase 2) needs a working, CI-guarded refraction path.
+
+#### Why this task
+
+It is the disciplined pick under the priority order and the explicit next step in a live
+sequence: documentation has no reachable flagship gap, and the first reachable code-quality item
+is the follow-up the previous cycle filed, measured, and handed off by name. The throw site and
+the construction site are both already identified; the implementation session's real work is a
+profiled diagnosis (Rule 3b, `ar-profile-analyzer` — the profile now exists because the graph
+compiles far enough to throw) to decide among three root-cause families. They are: the graph is
+compiled through a non-optimizing `get()` and never reaches `Process.optimize`, so the fix is
+the compile entry point; a shared sub-expression is over-expanded per consumer, so the fix is
+at the construction source; or a selection genuinely belongs behind a kernel boundary, declared
+via `isIsolationTarget` and never a manual `isolate()`. Then apply the minimal fix at that
+source. It keeps every project discipline: no raised
+`maxNodeCount`, no renderer change, no hand-split, and — because `Expression.java` is already at
+1597 of its 1600-line limit — the fix deliberately does not land there. Backend-independent
+(synthetic 32×32 host render), so it runs on any node with no workstream settings file.
+
+#### Balance across categories
+
+The last cycle was code quality (reset traversal); this is its named sibling, not drift — it
+attacks the second wall that cycle measured and deferred, on the same proof-of-value critical
+path. The honest risk, carried forward from the prior plan, is that un-flagging cleanly may
+depend on the per-pixel kernelization that is out of scope; the success criteria treat a
+well-diagnosed, well-reported "not yet un-flaggable" outcome as complete rather than as a license
+to weaken the test — the same stance the prior cycle took for its own second wall. Medium–large
+task touching the expression/computation construction layer and one test flag plus one structural
+regression test.
+
+#### What comes next
+
+1. This plan: the profiled diagnosis of the exit-ray selection blow-up, the construction-source
+   (or `isIsolationTarget`) fix, the cleared `knownIssue` on `refractiveSphereShowsFloor`, and
+   the node-count-bounded regression test.
+2. **Code quality / performance, sibling:** the non-identity-transform reflection blow-up and the
+   `renderTwoSpheres` compile timeout — report whether this fix incidentally resolves them.
+3. **Proof of value, ferrofluid Phase 0/2:** the end-to-end vertical slice and the glossy look,
+   once the owner settles the fluid-method choices (§6.1/§6.2) and with the refraction path CI-guarded.
+4. **Performance:** kernelize the per-pixel surface selection and supersampling (ferrofluid Phase 4).
+5. **Documentation, when reachable:** the evolutionary generative arrangement pipeline, once a
+   synthetic (non-curated-library) path through it exists to drift-guard a worked example.
+6. **Code quality (standing, proposed):** `jni-native-precision-symbols`,
+   `manual-isolation-prevention`, `ordering-bypass-guards`.
+7. Still open from prior cycles: the reduced `matmul`/convolution-gradient forms;
+   `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` split; letting a
+   trained model read the platform's own source.
+
+### 2026-11-19 (later) — Render the floor through a refractive sphere by memoizing the argument-reset DAG traversal
+
+**Category:** Code Quality (correctness), with a general compilation-performance payoff
+**Branch:** `project/plan-20261119-180104`
+**Plan:** [`PLAN-20261119-refraction-compile-dag-memoization.md`](PLAN-20261119-refraction-compile-dag-memoization.md)
+
+#### What changed since last cycle
+
+The audio-latent-composition documentation cycle merged (PR #990 into `master`), filling the
+last cleanly-drift-guardable flagship documentation gap. Around it the agent-infrastructure and
+CI track kept moving heavily — `github_update_pr`, the commit-subject-not-prompt work, the
+dependent-repo auto-review, the ready-to-launch label, and the `fix/arrangement-records-rebuilt-
+each-cycle` fix (#999: sync arrangement records once per cycle, not on first unmatched signature).
+None of these touched the platform's render or compilation core.
+
+#### Category assessment (priority order)
+
+- **Documentation — genuinely excellent, and the one remaining platform gap is not reachable.**
+  The corpus is current (60+ internals pages); the prior cycle had to hunt to find the
+  audio-latent-composition gap and filled it. The one platform subsystem still lacking an
+  internals page is the **evolutionary generative arrangement pipeline** (`ProjectedGenome` →
+  `GenomicNetwork` → `AudioScenePopulation` → `ArrangementGenerationProcess`, spanning
+  `domain/heredity`, `studio/spatial`, `studio/compose`). But its only end-to-end test,
+  `ArrangementGenerationProcessTest`, is gated on the curated sample library
+  (`requireCuratedScene` → `AR_RINGS_LIBRARY`/`AR_RINGS_PATTERNS`), so a worked example cannot be
+  drift-guarded on an arbitrary node — exactly the portability the documentation discipline
+  requires. Documenting it as a tested example is premature. No reachable flagship gap this
+  cycle. Moved on.
+- **Code quality (correctness) — a concrete, test-pinned defect, and it decided the cycle.**
+  `ReflectionRefractionRenderTest#refractiveSphereShowsFloor` is still
+  `@TestProperties(knownIssue = true)`, so the engine ships no asserting refraction render test
+  in CI. The cause is identified by code inspection and documented in the test's own Javadoc and
+  the glossy-reflection notes (runtime confirmation was pending at planning time):
+  `RefractionShader.shade` builds a correct, diamond-shaped `Producer` graph, but
+  `ComputationBase.resetArguments()` recurses into `getInputs()` through
+  `ScopeLifecycle.resetArguments(Stream)` with **no visited set**, so every shared node is reset
+  once *per path* that reaches it — exponential compile cost on a heavily-shared graph. The
+  sibling `prepareScope` does not blow up because it carries a guard that stops re-descent into
+  an already-prepared node; `resetArguments` is missing exactly that guard. Chosen.
+- **Performance — this fix *is* the performance lever, surfaced through a correctness test.**
+  Memoizing the reset traversal is a general compile-cost win for every deeply-shared graph (also
+  the likely-related non-identity-transform reflection and `renderTwoSpheres` compile costs),
+  but it enters through a correctness gate (a disabled CI assertion), so it is classified as code
+  quality, matching the reflected-ray precedent.
+- **Proof of value — the category this serves, gated on exactly this fix.** The ferrofluid glossy
+  render track (Phase 2) needs a working, CI-guarded refraction path; the self-hosted-LM and
+  render workloads both depend on fast compilation of shared graphs.
+
+#### Why this task
+
+It is the disciplined pick under the priority order: documentation has no reachable flagship gap,
+and the first reachable code-quality item is a correctness defect pinned by an existing
+known-issue test whose root cause is already diagnosed to a single missing memoization guard. The
+fix is small and surgical — thread an identity visited set through the recursive
+`resetArguments` descent so each node is reset once per pass — and it keeps every project
+discipline: it is a deduplication of a cleanup walk, not a kernel-boundary decision, so it adds no
+manual `isolate()`/`Process.isolated` and leaves the optimizer in charge. Clearing the
+`knownIssue` flag restores a CI render assertion additively. Backend-independent — a synthetic
+32×32 host render, no curated library, no Metal — so it runs on any node with no workstream
+settings file.
+
+#### Balance across categories
+
+The last cycle was documentation; the two before were documentation and code quality (reflected
+ray). Returning to code quality is not drift: it is the named open sibling of the reflected-ray
+cycle, it attacks a foundational compilation-cost defect (not a symptom), and it unblocks the
+proof-of-value render track. Medium task touching `base/code` (two files) plus one test flag and
+one new structural test.
+
+#### What comes next
+
+1. This plan: the visited-set memoization in `ScopeLifecycle`/`ComputationBase`, the cleared
+   `knownIssue` on `refractiveSphereShowsFloor`, and the structural once-per-node test.
+2. **Code quality / performance, sibling:** the non-identity-transform reflection expression
+   blow-up ("Large expression not improved by simplification") and the `renderTwoSpheres` compile
+   timeout — an expression-*size* problem in simplification, distinct from the reset traversal;
+   report whether this fix incidentally helps.
+3. **Proof of value, ferrofluid Phase 0/2:** the end-to-end vertical slice and the glossy look,
+   once the owner settles the fluid-method choices (§6.1/§6.2) and with the refraction path now
+   CI-guarded.
+4. **Documentation, when reachable:** the evolutionary generative arrangement pipeline, once a
+   synthetic (non-curated-library) path through it exists to drift-guard a worked example.
+5. **Code quality (standing, proposed):** `jni-native-precision-symbols`,
+   `manual-isolation-prevention`, `ordering-bypass-guards`.
+6. Still open from prior cycles: the reduced `matmul`/convolution-gradient forms;
+   `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` split; letting a
+   trained model read the platform's own source.
+
 ### 2026-11-19 — Document composing audio in latent space (the AutoEncoder blend pipeline)
 
 **Category:** Documentation
@@ -194,99 +472,24 @@ present); correctness runs on any backend.
    buffered K/V; the `io.almostrealism.collect` split; letting a trained model read the platform's
    own *source*.
 
-### 2026-11-10 — Fix the reflected-ray shading path so a mirror surface renders the scene
+### 2026-11-10 — Fix the reflected-ray shading path so a mirror surface renders the scene (condensed)
 
-**Category:** Code Quality (correctness)
-**Branch:** `project/plan-20261110-032517`
-**Plan:** [`PLAN-20261110-reflected-ray-shape.md`](PLAN-20261110-reflected-ray-shape.md)
-**Tracker:** `ec549648-4d2f-4515-b65e-cbb875098d3f`
+**Category:** Code Quality (correctness) · **Branch:** `project/plan-20261110-032517` ·
+**Plan:** `PLAN-20261110-reflected-ray-shape.md` · **Tracker:** `ec549648-4d2f-4515-b65e-cbb875098d3f`
 
-#### What changed since last cycle
-
-A whole new proof-of-value track opened and a large migration landed. The rings `raytracer`
-(`ar-raytracer`) and `photonfield` (`ar-photonfield`) **libraries** were moved into `common` over
-the past week (PRs #869, #875 and the commits around them: photon-absorber volumes, BRDFs,
-`SpecularAbsorber`, `RayTracedAnimation`/`PhotonFieldAnimation` into `engine/render`; correctness
-fixes for detach-identity, parallel-ray `Plane.MISS`, fps rounding, and a seeded instruction-cache
-benchmark PR #874). Around them a **ferrofluid simulation** roadmap was written
-([`PLAN-20261106-ferrofluid-simulation.md`](PLAN-20261106-ferrofluid-simulation.md), proposed) that
-inventories exactly what an end-to-end ferrofluid (sim → mesh → glossy ray-trace → frame sequence)
-needs and where the gaps are, and a `feature/simulation-frame-driver` branch added
-`SimulationRunner.runFrames`, `RGBFeatures.heatmap`/`saveHeatmap`, and `RayTracedFrameSequence`.
-QA rounds (`qa/pdsl`, `qa/coverage`) kept the foundation current.
-
-#### Category assessment (priority order)
-
-- **Documentation — adequately covered, checked not assumed.** The migration landed *library*
-  code into the already-documented `engine/render` module; `consult` confirms `engine/render/README.md`
-  covers `RayTracedScene`, material shading, `ReflectionShader`/`RefractionShader`, and `llms.txt`
-  lists the render module. No brand-new subsystem arrived needing a flagship internals page, and the
-  reflection render path is *broken* (below), so documenting it as a worked example would be
-  premature. No fresh reachable prose gap. Moved on.
-- **Code quality — a concrete, test-pinned correctness defect, and it decided the cycle.** The
-  migration's only two end-to-end render tests (`ReflectionRefractionRenderTest`, `engine/render`)
-  are both `@TestProperties(knownIssue = true)`, so the engine ships with **no asserting render test
-  in CI**. The reflection case fails in `RayTracedScene.realize` — before any pixel — for two
-  verified reasons: (a) `ReflectedRay` (`compute/geometry`) is a host-Java `ProducerComputation<Ray>`
-  whose output carries no `TraversalPolicy`, so `RayFeatures.origin == subset(shape(3), r, 0)` throws
-  "Subset cannot be performed without a TraversalPolicy"; (b) the `shadeFront` branch of
-  `ReflectionShader` then calls `LightingEngineAggregator.getAccelerated()`, which reaches
-  `RankedChoiceEvaluableForMemoryData.getAccelerated()` and throws `UnsupportedOperationException` —
-  while the `shadeBack` branch and the primary ray already render through the aggregator's working
-  host selection path. A real, measured, reachable defect on the critical path of a proof-of-value
-  track. Chosen.
-- **Performance — no PM-level blocker this cycle.** The copy-in/copy-back aggregate levers from the
-  prior cycles are landed or standing; kernelizing the ray-tracer's per-pixel selection is itself a
-  named follow-up (ferrofluid §5 item 2 / Phase 4), explicitly *after* correctness. Moved on.
-- **Proof of value — the category this serves, but gated on exactly this fix and on owner choices.**
-  The ferrofluid glossy look (Phase 2) is blocked on the reflection path; Phase 0/1 depend on
-  `[OWNER]` fluid-method decisions (§6.1/§6.2) not yet made. Removing a correctness gate that is
-  owner-independent outranks starting a phase that waits on an owner call.
-
-#### Why this task
-
-It is the disciplined pick under the priority order: documentation is covered, and the first
-reachable code-quality item is a correctness defect pinned by an existing test. The fix is clean and
-evidence-based: rebuild `ReflectedRay` as a shape-carrying Producer graph —
-`ray(point, reflect(incident, normal))` = `concat(shape(6), origin, direction)` — which both fixes
-gap (a) and removes a `FUNDAMENTAL RULE` violation (host-Java per-element `evaluate`, throwing
-`getScope`); then route the `shadeFront` reflected-ray aggregation through the same working selection
-path the `shadeBack` branch and the primary ray already use, resolving gap (b) without implementing
-or weakening anything. Clearing the `knownIssue` on `reflectiveSphereShowsFloor` restores a CI render
-assertion — additive, since the assertion already exists. Refraction (a separate `ClassCastException`)
-and kernelizing the selection (performance) are explicitly scoped out. Backend-independent — a
-graph-construction error rendered on the host — so it is verifiable on any node with no workstream
-settings file.
-
-#### Balance across categories
-
-The last several cycles were performance (copy-in/copy-back) and documentation. Returning to code
-quality now is not drift: a large migration landed library code whose flagship render path cannot
-build its graph, and the proof-of-value track that migration was *for* is blocked precisely here. It
-is a medium task touching two files plus one `knownIssue` flag, runs on any node.
-
-#### What comes next
-
-1. This plan: the `ReflectedRay` Producer-graph rewrite, the `shadeFront` selection-path switch, and
-   the cleared `knownIssue` on `reflectiveSphereShowsFloor`. **Shipped via PR #886
-   (`feature/glossy-reflection`), merged into `master` on 2026-11-18, which also landed the
-   `RefractionShader` graph rewrite from item 2 below (but not the `refractiveSphereShowsFloor` render
-   assertion, which stays `knownIssue` — so that part of item 2 remains open)** — so this plan is
-   closed as completed rather than dispatched fresh (see the plan's *Relationship to existing work*
-   section).
-2. **Code quality, sibling:** fix refraction (`RefractionShader` / `GeneratedColorProducer.getShape`
-   `ClassCastException`) and clear `refractiveSphereShowsFloor` (ferrofluid §5 item 3). PR #886
-   rewrote `RefractionShader` as a graph too, but left `refractiveSphereShowsFloor` pinned
-   `knownIssue` (the render assertion is not yet enabled), so clearing it remains open.
-3. **Proof of value, ferrofluid Phase 0:** the end-to-end vertical slice (height field → mesh →
-   static render), once the owner settles the fluid-method / surface-representation choices
-   (§6.1/§6.2). The plan recommends height-field + tessellation.
-4. **Performance:** kernelize the ray-tracer's per-pixel selection and supersampling, and add a
-   triangle acceleration structure (ferrofluid §5 item 2 / Phase 4), plus the standing
-   aggregate-copy follow-ups.
-5. Still open from prior cycles: the reduced `matmul`/convolution-gradient forms;
-   `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` split; letting a
-   trained model read the platform's own source.
+The rings `raytracer`/`photonfield` libraries migrated into `engine/render` (PRs #869, #875) and the
+ferrofluid roadmap (`PLAN-20261106`) opened, but the migration's only two end-to-end render tests were
+both `@TestProperties(knownIssue = true)` — no asserting render test in CI. The reflection case failed
+in `RayTracedScene.realize` for two verified reasons: `ReflectedRay` was a host-Java computation whose
+output carried no `TraversalPolicy` (so `subset` threw), and the `shadeFront` branch called
+`LightingEngineAggregator.getAccelerated()` → `RankedChoiceEvaluableForMemoryData.getAccelerated()`,
+which threw `UnsupportedOperationException`, while `shadeBack` and the primary ray already used the
+working host selection path. The cycle rebuilt `ReflectedRay` as a shape-carrying Producer graph
+(`ray(point, reflect(incident, normal))`, also removing a FUNDAMENTAL RULE violation) and routed
+`shadeFront` through the working selection path, clearing the `knownIssue` on
+`reflectiveSphereShowsFloor`. Shipped via PR #886 (`feature/glossy-reflection`), merged 2026-11-18,
+which also landed the `RefractionShader` graph rewrite but left `refractiveSphereShowsFloor` pinned
+`knownIssue` — setting up the 2026-11-19 reset-traversal cycle and this 2026-11-23 cycle. Ran on any node.
 
 ### 2026-11-04 (later) — Skip the per-dispatch copy-in of an unread folded aggregate slice (condensed)
 
@@ -330,33 +533,6 @@ computation graph — normalize/similarities as compiled Producers — a clean n
 THE FUNDAMENTAL RULE, plus the model-keyed rebuild contract), drift-guarded by
 `VectorIndexExamplesTest` (top-1 recall, save/reload identity, model-change exclusion-then-inclusion;
 no download), with the `llms.txt`/README cross-links. Ran on any node.
-
-### 2026-11-03 — Copy read-only aggregate slices once per argument map instead of before every dispatch (condensed)
-
-The last cycle was performance (copy-once aggregate). Returning to documentation now is not drift
-toward an easier category: a whole subsystem arrived with only README + Javadoc, the index does
-not mention it, and the proof-of-value steps that would build on retrieval are either gated or
-heavier. It is a medium task touching no production code and running on any node, so no workstream
-settings file accompanies it.
-
-#### What comes next
-
-1. This plan: `docs/internals/vector-index.md`, the `VectorIndexExamplesTest` drift-guard, and the
-   `llms.txt` / `engine/ml/README.md` cross-links.
-2. **Performance, complementary:** `38f78778` — cut the *count* of per-dispatch device copies for
-   slices that must still be copied every dispatch, so the rolling KV cache beats the sliding
-   window on dispatches/byte outright.
-3. **Proof of value, self-hosted LM:** attention sinks (pin the first `k` tokens) if the rolling
-   cache's long-generation quality degrades.
-4. **Proof of value, connectome:** the MaleCNS whole-brain ingest and the Shiu et al. reproduction,
-   once the owner provides the ~2 GB tables and a Brian2 reference.
-5. **Proof of value:** conditional diffusion training.
-6. **Performance:** the reduced form for the weighted-sum `matmul` lowering (outputs > 1000) and a
-   reduced form for the convolution input gradient.
-7. Still open: `TransformerResamplingFeatures`' buffered K/V; the `io.almostrealism.collect` package
-   split; the unbuilt PDSL research/education features; letting a trained model read the platform's
-   own *source*, the deepest self-understanding aim — a natural consumer of the vector index this
-   cycle documents.
 
 ### 2026-11-03 — Copy read-only aggregate slices once per argument map instead of before every dispatch (condensed)
 
@@ -513,66 +689,35 @@ per-operand gradient column) with `PdslLanguageReferenceExamplesTest` parsing ev
 completed the package Javadoc (merged 2026-10-24). Its teaching companion, Tutorial 10, followed on
 2026-10-26.
 
-### 2026-10-21 → 10-22 — Make the attention family's backward pass honest (condensed)
+### 2026-10-17 → 10-22 — Autodiff docs, the reference-gradient fix, readable generation, and honest attention gradients (condensed)
 
-Two Code-Quality (correctness) cycles that closed the attention-gradient arc. **10-21** (PR #697):
-`sequenceCrossAttention` (the `DiffusionTransformer` conditioning mechanism) and
-`TransformerResamplingFeatures.resamplingLayerBlock` buffered their K/V operands through fixed tensors
-read back as constants, so their key/value projection weights received zero gradient — a conditional
-model could not learn what in its context is relevant. The plan fed K and V as graph operands and made
-the auxiliary-input path trainable (`BranchBlock implements Learning`; `Model.setParameterUpdate`
-propagates to `Learning` auxiliary inputs), proved by `SequenceCrossAttentionGradientTest`. **10-22**
-(PR #716): the three `differential_attention*` layers applied the learned per-head λ with
-`scale(lambda, 1)`, freezing the `differentialLambda` vectors at initialization — the one parameter
-that makes differential attention *differential* never trained; made trainable on the PR #697 template
-and pinned per-vector by finite difference (`DifferentialAttentionAssetTest`). With both, every
-learnable operand of every attention variant the platform ships now receives its gradient — closing the
-arc, apart from the SAME resampling site deferred to the cycle that first fine-tunes that autoencoder.
-
-### 2026-10-17 → 10-19 — Autodiff docs, the reference-gradient fix, and readable generation (condensed)
-
-Three cycles that made the reference gradient trustworthy and cashed the first readable
-self-description. **10-17 (Documentation,** PR #670**)** wrote `docs/internals/automatic-differentiation.md`
-after the derivative API consolidated onto `CollectionProducer.delta(target, axis, weight)`, naming the
-silent full-Jacobian fallback as a known limit — the explicit prerequisite for the next cycle.
-**10-18 (Code Quality,** PR #675**)** fixed that fallback: `GradientFeatures.jacobianGradient`, the
-reference every reduced-delta test checks against, produced a nondeterministically wrong weight gradient
-for the 256×64 output projection (hoisted kernel-index variables now take a 64-bit type via
-`Expression.getDeclarationType`); `DenseVectorJacobianProductTest.outputProjection` and a new
-`ConvolutionJacobianGradientTest` guard it. **10-19 (Proof of Value,** PR #685**)** then landed the first
-readable artifact of the self-understanding goal: `trainOnDocumentation` had beaten its unigram baseline
-but greedy-decoded 96 spaces, and the investigation established the collapse was the *model*, not the
-decoder, so the only acceptable fix was a better-generalizing model decoded exactly as the generator
-already does — not a weakened assertion. Its "what comes next" set the sampling-quality and KV-cache-decode
-steps the 10-25 → 10-29 cycles cashed.
+Five cycles that made the reference gradient trustworthy, cashed the first readable self-description,
+and closed the attention-gradient arc. **10-17 (Documentation,** PR #670**)** wrote
+`docs/internals/automatic-differentiation.md` and named the silent full-Jacobian fallback as a known
+limit. **10-18 (Code Quality,** PR #675**)** fixed that fallback (`GradientFeatures.jacobianGradient`
+produced a nondeterministically wrong weight gradient for the 256×64 output projection; hoisted
+kernel-index variables now take a 64-bit type). **10-19 (Proof of Value,** PR #685**)** landed the first
+readable self-description, establishing by investigation that an earlier space-collapse was the *model*,
+not the decoder — so the only acceptable fix was a better-generalizing model, not a weakened assertion.
+**10-21/10-22** (PRs #697, #716) made every learnable operand of every attention variant receive its
+gradient: `sequenceCrossAttention` and `TransformerResamplingFeatures.resamplingLayerBlock` had buffered
+K/V through fixed tensors (zero gradient to their projection weights), and the three
+`differential_attention*` layers froze the per-head λ at initialization — both made trainable and pinned
+by finite difference, apart from the SAME resampling site deferred to the cycle that first fine-tunes
+that autoencoder.
 
 ### Earlier (Sep–Oct 2026, condensed) — the self-hosted LM track from feasibility to readable generation
 
 The current self-hosted LM arc was set up by a run of cycles now fully cashed (plans since removed;
-see git history):
-
-- **2026-09-26 (log restart), native-runtime-lifecycle docs** (`project/plan-20260926-172935`, PR #562)
-  closed the back half of the execution story — what happens to a compiled kernel and its memory after
-  compilation — completing the internals corpus from Producer to released memory. It restarted this log
-  (the prior one was deleted 2026-04-06) and named performance then a self-hosted LM run as the next
-  priorities. (Context: March 2026 landed the compilation-pipeline and ML-inference internals docs and
-  deferred the `io.almostrealism.collect` split; April–September 2026 was heavy agent-infrastructure
-  investment — FlowTree, ar-manager, enforcement/test-integrity — plus the SA3 / Qwen tracks.)
-- **2026-09-29, LoRA fine-tune compile re-baseline** (`project/plan-20260929-043714`) overturned
-  `FINE_TUNE_FAIL.md`'s February "infeasible" verdict, which two compile-time fronts had made stale, and
-  measured the transformer backward pass against reality so the next cycle could scope a training run.
-- **2026-09-30, train a tiny byte-level causal transformer from scratch** (`project/plan-20260930-180401`,
-  PR #596) turned "training is feasible" into the first self-understanding artifact. The blocker was
-  missing capability, not performance: it added causal sequence attention, a trainable embedding, a byte
-  tokenizer, a text dataset and the `1/rows` NLL normalization — all general and reused since — and
-  surfaced the K/V-gradient-through-fixed-buffers defect the 10-21/10-22 cycles later finished.
-- **2026-10-05, beat the unigram baseline and generate** (`project/plan-20261005-185050`) built the
-  generation path (`SlidingWindowAutoregressiveModel`, verified against a full forward pass) and
-  established that per-step backward cost — not the model — held the run at the unigram rate, which
-  became the 2026-10-09 performance plan.
-- **2026-10-09, matmul weight-gradient VJP** (`project/plan-20261009-171224`, PR #628) replaced the
-  full-Jacobian weight gradient (~17 billion terms for the 256×64 output projection) with a
-  structure-aware vector-Jacobian product behind a capability check with a byte-identical fallback: a
-  training step went 3.6 s → 0.35 s and `trainOnDocumentation` beat its unigram baseline for the first
-  time (4.194 vs 4.912 bits/byte). It also surfaced the full-Jacobian output-projection defect the
-  2026-10-18 cycle fixed.
+see git history). The **2026-09-26** native-runtime-lifecycle docs (PR #562) completed the internals
+corpus from Producer to released memory and restarted this log (the prior one was deleted 2026-04-06).
+**2026-09-29** overturned the February "fine-tune infeasible" verdict by re-measuring the transformer
+backward pass. **2026-09-30** (PR #596) trained the first tiny byte-level causal transformer from
+scratch — adding causal sequence attention, a trainable embedding, a byte tokenizer and `1/rows` NLL
+normalization, all reused since. **2026-10-05** built the generation path
+(`SlidingWindowAutoregressiveModel`) and found per-step backward cost, not the model, held the run at
+the unigram rate. **2026-10-09** (PR #628) replaced the ~17-billion-term full-Jacobian weight gradient
+with a structure-aware vector-Jacobian product (training step 3.6 s → 0.35 s), beating the unigram
+baseline for the first time and surfacing the output-projection defect the 10-18 cycle fixed.
+(Context: March 2026 landed the compilation-pipeline and ML-inference internals docs; April–September
+2026 was heavy agent-infrastructure investment — FlowTree, ar-manager, enforcement/test-integrity.)

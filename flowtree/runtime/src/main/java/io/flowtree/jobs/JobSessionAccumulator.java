@@ -62,6 +62,15 @@ class JobSessionAccumulator {
     /** Total wall-clock duration accumulated across all phase runs, in milliseconds. */
     private long durationMs;
 
+    /** Wall-clock duration of the most recent session run alone, in milliseconds (latest only). */
+    private long lastDurationMs;
+
+    /** How the most recent session run ended; see {@link AgentRunResult#endState()}. */
+    private AgentRunResult.EndState lastEndState = AgentRunResult.EndState.CLEAN;
+
+    /** Signal-kill cause of the most recent run, or {@code ""} when it was not a signal kill. */
+    private String lastKillCause = "";
+
     /** Total API-call duration accumulated across all phase runs, in milliseconds. */
     private long durationApiMs;
 
@@ -71,11 +80,42 @@ class JobSessionAccumulator {
     /** Total USD cost accumulated across all phase runs. */
     private double costUsd;
 
+    /** Total input tokens accumulated across all phase runs. */
+    private long inputTokens;
+
+    /** Total output tokens accumulated across all phase runs. */
+    private long outputTokens;
+
+    /** Total cache-read tokens accumulated across all phase runs. */
+    private long cacheReadTokens;
+
+    /** Total cache-write tokens accumulated across all phase runs. */
+    private long cacheWriteTokens;
+
     /** Total number of tool-use permission denials accumulated across all phase runs. */
     private int permissionDenials;
 
     /** Names of tools denied across all phase runs; {@code null} until the first denial. */
     private List<String> deniedToolNames;
+
+    /**
+     * The block the agent reported for this job, or {@code null} when it did not
+     * report one. Set by the worker after it reads the controller's record (see
+     * {@link BlockReport#fetch(String, String, boolean)}); read by {@link EnforcementRunner}
+     * to skip retries and by {@link CodingAgentJobEvent} to report the terminal
+     * {@link JobCompletionEvent.Status#BLOCKED} status.
+     */
+    private BlockReport blockReport;
+
+    /**
+     * Human-readable records of enforcement rules retired during this job, each
+     * naming the rule and why it was retired. Appended by {@link EnforcementRunner}
+     * when it stops driving a rule — because the violation was environment-determined
+     * (never retried), because correction attempts stopped making progress, or
+     * because a retry cap was exhausted — and read by {@link CodingAgentJobEvent#forJob}
+     * so the reasons travel on the completion event. Empty when no rule was retired.
+     */
+    private final List<String> enforcementRetirements = new ArrayList<>();
 
     /**
      * Absorbs the result of one agent session run into the accumulated state.
@@ -93,9 +133,16 @@ class JobSessionAccumulator {
         subtype = result.stopReason();
         isError = result.sessionIsError();
         durationMs += result.durationMs();
+        lastDurationMs = result.durationMs();
+        lastEndState = result.endState();
+        lastKillCause = result.killCauseDescription();
         durationApiMs += result.durationApiMs();
         numTurns += result.numTurns();
         costUsd += result.costUsd();
+        inputTokens += result.inputTokens();
+        outputTokens += result.outputTokens();
+        cacheReadTokens += result.cacheReadTokens();
+        cacheWriteTokens += result.cacheWriteTokens();
         if (!result.deniedToolNames().isEmpty()) {
             if (deniedToolNames == null) {
                 deniedToolNames = new ArrayList<>();
@@ -126,6 +173,15 @@ class JobSessionAccumulator {
     /** Returns the cumulative wall-clock duration in milliseconds. */
     long getDurationMs() { return durationMs; }
 
+    /** Returns the wall-clock duration of the most recent session run alone, in milliseconds. */
+    long getLastDurationMs() { return lastDurationMs; }
+
+    /** Returns how the most recent session run ended. */
+    AgentRunResult.EndState getLastEndState() { return lastEndState; }
+
+    /** Returns the signal-kill cause of the most recent run, or {@code ""} when it was not a signal kill. */
+    String getLastKillCause() { return lastKillCause; }
+
     /** Returns the cumulative API-call duration in milliseconds. */
     long getDurationApiMs() { return durationApiMs; }
 
@@ -135,9 +191,54 @@ class JobSessionAccumulator {
     /** Returns the cumulative USD cost. */
     double getCostUsd() { return costUsd; }
 
+    /** Returns the cumulative input tokens. */
+    long getInputTokens() { return inputTokens; }
+
+    /** Returns the cumulative output tokens. */
+    long getOutputTokens() { return outputTokens; }
+
+    /** Returns the cumulative cache-read tokens. */
+    long getCacheReadTokens() { return cacheReadTokens; }
+
+    /** Returns the cumulative cache-write tokens. */
+    long getCacheWriteTokens() { return cacheWriteTokens; }
+
     /** Returns the cumulative number of tool-use permission denials. */
     int getPermissionDenials() { return permissionDenials; }
 
     /** Returns the list of denied tool names, or {@code null} if no denials occurred. */
     List<String> getDeniedToolNames() { return deniedToolNames; }
+
+    /** Returns the block the agent reported, or {@code null} when none was reported. */
+    BlockReport blockReport() { return blockReport; }
+
+    /**
+     * Records the block the agent reported for this job, or clears it when
+     * {@code blockReport} is {@code null} (the job was not reported blocked).
+     *
+     * @param blockReport the reported block, or {@code null}
+     */
+    void setBlockReport(BlockReport blockReport) { this.blockReport = blockReport; }
+
+    /**
+     * Records that an enforcement rule was retired, with a message naming the
+     * rule and why. Called by {@link EnforcementRunner}; the recorded reasons
+     * are folded into the completion event by {@link CodingAgentJobEvent#forJob}.
+     *
+     * @param retirement the retirement message; ignored when {@code null} or blank
+     */
+    void recordEnforcementRetirement(String retirement) {
+        if (retirement != null && !retirement.isBlank()
+                && !enforcementRetirements.contains(retirement)) {
+            enforcementRetirements.add(retirement);
+        }
+    }
+
+    /**
+     * Returns the enforcement-rule retirement records accumulated during this
+     * job, in the order they occurred.
+     *
+     * @return the retirement messages; empty when no rule was retired
+     */
+    List<String> enforcementRetirements() { return enforcementRetirements; }
 }

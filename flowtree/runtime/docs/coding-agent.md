@@ -161,6 +161,29 @@ The prompt is deliberately aggressive. Key points:
 
 `DEDUP_LOCAL` runs exactly one additional session. It does not re-trigger `validateChanges()` (which is called from `GitManagedJob.run()`, not from within `executeSingleRun()`), and `deduplicationMode` is never propagated to spawned sessions, so there is no mechanism for the check to chain.
 
+### The New-Type Audit
+
+The type audit runs for every job, whatever `deduplicationMode` says. `EnforcementRunner`
+always adds `DeduplicationRule`; its method audit is on only for `DEDUP_LOCAL`, its type
+audit always. `NewTypeAudit` runs the repository's type-equivalence search
+(`.claude/hooks/lib/type_equivalence.py`, the base-branch copy) over the Java files the
+working tree changes relative to `HEAD`, and lists every new main-source type that duplicates
+an existing one — the same concept, not merely a shared vocabulary — and does not genuinely
+build on it. The rule's session decides whether each should exist — candidates, documentation
+and memory search, and the session's own justification in `.claude/new-type-ledger.json`,
+which it verifies rather than trusts — and folds the type in unless the justification holds.
+Its outcome is recorded in the branch's `ObjectOrientedReviewLedger` (`*.new-types.tsv`),
+keyed by a digest of the type's source and its ledger entry, so the verdict holds only for
+the form the audit examined. `FileStager` refuses to stage a listed type until an audit has
+kept it, and reports why in the skipped list. Every top-level type of a refused file is
+withheld, and every other changed Java file that refers to a withheld type (by qualified
+name, or by simple name from its own package or a wildcard import) is refused with it,
+transitively, so a commit never holds a caller without the type it calls. The audit fails
+closed: when the search cannot run (the base branch does not resolve while a working-tree
+scanner exists, `python3` is missing, the scan times out or exits non-zero), every changed
+Java file is refused and the job completes `DEGRADED` with the reason. See
+`docs/internals/agent-hooks.md` ("New-type equivalence gate").
+
 ### Via ar-manager MCP
 
 The `workstream_submit_task` tool exposes the `deduplication_mode` parameter.
@@ -230,6 +253,31 @@ All flagged, unsettled classes are reviewed together in one session (up to
 in `.flowtree/oop-review.md` — scratch space that is never committed. The
 primary session's `commit.txt` is preserved across the review, so the commit
 message describes the job's work, not the review verdict.
+
+**One session per job, over a frozen snapshot.** The set of classes to review is
+computed when the rule is first evaluated and is never recomputed in that job.
+A class the review session creates or edits is therefore never gated again in
+the same job, so the review cannot keep re-reviewing its own output. A flagged
+class whose session wrote no verdict is offered again, but the set never grows.
+After the session, each reviewed class's ledger verdict is recorded both for the
+content that was reviewed and for the content the session left, so a later job
+does not review the review's own edit.
+
+**Scope.** The review fixes violations in the code the branch added or changed
+in the listed classes. For a violation in surrounding code the branch did not
+write (a superclass, sibling classes, callers), or one whose fix would need
+such code changed, it files a follow-up task with `tracker_create_task` instead
+of editing it, and it keeps its edits proportionate to the change under review.
+A follow-up filed without a release goes into the release after the one the
+job's work belongs to, when that release exists (see the tracker README).
+
+**Reporting.** Each session announces the classes it covers as a harness status
+notice. After each session the rule posts the review's cumulative wall-clock
+time and USD cost (read from the job's cost tracker, and marked as a lower bound
+when a session was killed before reporting its cost). When a session adds more
+than `ObjectOrientedDesignRule.MAX_GROWTH_RATIO` times the reviewed classes' own
+added lines, it also posts a warning: a signal that the review outgrew the
+change, not a hard stop.
 
 The rule is assembled only when **both** review is enabled (`reviewEnabled`, on by
 default) **and** `objectOrientedReviewEnabled` is `true` (also on by default). It

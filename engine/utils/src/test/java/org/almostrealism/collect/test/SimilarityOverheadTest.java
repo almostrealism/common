@@ -18,6 +18,7 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.Ops;
 import org.almostrealism.hardware.Hardware;
@@ -136,6 +137,81 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 				String.format("%.1f", elapsed / 1_000_000_000.0) + "s (" +
 				String.format("%.3f", elapsed / (double) totalComparisons / 1_000_000.0) +
 				" ms/comparison)");
+	}
+
+	/**
+	 * Minimum acceptable throughput, in comparisons per second, of the per-call
+	 * {@link #productSimilarity(CollectionProducer, CollectionProducer, int)} path
+	 * measured by {@link #pairwiseSimilarityThroughputFloor()}.
+	 *
+	 * <p>Baseline: 852 to 882 comparisons/s (1.13 to 1.17 ms/comparison) over three
+	 * runs of 19,900 comparisons on an Apple silicon macOS host with Metal, measured
+	 * after warmup. The floor is about 5.8x below that rate so that ordinary contention
+	 * on a shared self-hosted runner does not trip it; only a substantial regression in
+	 * the cost of building and evaluating the similarity graph does. At the floor the
+	 * workload takes about 133 s, inside the test timeout, so the assertion reports a
+	 * slowdown before the timeout can.</p>
+	 *
+	 * <p>Because the baseline was measured only with Metal, the floor is enforced only
+	 * where a Metal context is available. An earlier CUDA profile measured about
+	 * 3.1 ms/comparison (about 325 comparisons/s), only about 2x above this floor, so
+	 * applying it to CUDA without a current CUDA baseline would either flake or need a
+	 * floor too low to detect a Metal regression.</p>
+	 */
+	private static final double THROUGHPUT_FLOOR = 150.0;
+
+	/**
+	 * Asserts that the per-call {@code productSimilarity} path sustains at least
+	 * {@link #THROUGHPUT_FLOOR} comparisons per second.
+	 *
+	 * <p>This exercises the same expression-tree-per-comparison pattern as
+	 * {@link #pairwiseSimilarityAtScale()}, on a workload sized to finish in a small
+	 * fraction of its timeout, so that a slowdown fails with the measured throughput
+	 * rather than with an opaque timeout. The first comparisons are run untimed so
+	 * that kernel compilation and first-call warmup do not count against the rate.
+	 * It runs only where a Metal context is available, the one backend on which
+	 * {@link #THROUGHPUT_FLOOR} has a measured baseline; other GPU backends remain
+	 * covered by {@link #pairwiseSimilarityAtScale()}.</p>
+	 */
+	@Test(timeout = 300_000)
+	public void pairwiseSimilarityThroughputFloor() {
+		Assume.assumeTrue("The throughput floor has a measured baseline only on Metal",
+				hasContext(MetalComputeContext.class, ComputeRequirement.MTL));
+
+		int count = 200;
+		int warmup = 200;
+		PackedCollection[] tensors = createRandomTensors(count, FRAMES, BINS);
+
+		for (int w = 0; w < warmup; w++) {
+			productSimilarity(cp(tensors[w % count]), cp(tensors[(w + 1) % count]), FRAMES);
+		}
+
+		long totalComparisons = 0;
+		long startTime = System.nanoTime();
+
+		for (int i = 0; i < count; i++) {
+			for (int j = i + 1; j < count; j++) {
+				productSimilarity(cp(tensors[i]), cp(tensors[j]), FRAMES);
+				totalComparisons++;
+			}
+		}
+
+		long elapsed = System.nanoTime() - startTime;
+		double seconds = elapsed / 1_000_000_000.0;
+		double comparisonsPerSecond = totalComparisons / seconds;
+		log("Throughput: " + totalComparisons + " comparisons in " +
+				String.format("%.1f", seconds) + "s (" +
+				String.format("%.3f", elapsed / (double) totalComparisons / 1_000_000.0) +
+				" ms/comparison, " + String.format("%.0f", comparisonsPerSecond) +
+				" comparisons/s, floor " + String.format("%.0f", THROUGHPUT_FLOOR) + ")");
+
+		Assert.assertTrue("Pairwise similarity throughput " +
+						String.format("%.0f", comparisonsPerSecond) +
+						" comparisons/s is below the floor of " +
+						String.format("%.0f", THROUGHPUT_FLOOR) + " comparisons/s (" +
+						totalComparisons + " comparisons in " +
+						String.format("%.1f", seconds) + "s)",
+				comparisonsPerSecond >= THROUGHPUT_FLOOR);
 	}
 
 	/**
@@ -369,7 +445,7 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 	 */
 	private CollectionProducer buildSimilarityComputation(
 			CollectionProducer a, CollectionProducer b) {
-		return multiply(a, b).sum(1)
+		return multiply(a, b).sum(1).reshape(shape(a).length(0), 1, 1)
 				.divide(multiply(length(1, a), length(1, b)));
 	}
 
@@ -379,7 +455,7 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 	 */
 	private double productSimilarity(
 			CollectionProducer a, CollectionProducer b, int limit) {
-		double[] values = multiply(a, b).sum(1)
+		double[] values = multiply(a, b).sum(1).reshape(shape(a).length(0), 1, 1)
 				.divide(multiply(length(1, a), length(1, b)))
 				.evaluate().doubleStream().limit(limit).toArray();
 		if (values.length == 0) return -1.0;
@@ -667,15 +743,18 @@ public class SimilarityOverheadTest extends TestSuiteBase {
 	 * Returns a cached evaluable that computes per-frame cosine similarity
 	 * between two feature tensors of shape (frames, bins, 1). This same
 	 * evaluable works for batched computation by passing
-	 * {@code (batchSize * frames)} as the frames parameter.
+	 * {@code (batchSize * frames)} as the frames parameter. Like the production
+	 * evaluable it replicates, it is optimized before compilation, matching what
+	 * {@code evaluate()} does for the expression-tree-per-call baseline.
 	 */
 	private static Evaluable<PackedCollection> cosineSimilarityEvaluable(int frames, int bins) {
 		long key = ((long) frames << 32) | bins;
 		TraversalPolicy shape = new TraversalPolicy(frames, bins, 1);
 		return cosineCache.computeIfAbsent(key, k ->
-				Ops.op(o -> o.multiply(o.cv(shape, 0), o.cv(shape, 1)).sum(1)
-						.divide(o.multiply(o.length(1, o.cv(shape, 0)),
-								o.length(1, o.cv(shape, 1))))).get());
+				(Evaluable<PackedCollection>) Process.optimized(
+						Ops.op(o -> o.multiply(o.cv(shape, 0), o.cv(shape, 1)).sum(1).reshape(frames, 1, 1)
+								.divide(o.multiply(o.length(1, o.cv(shape, 0)),
+										o.length(1, o.cv(shape, 1)))))).get());
 	}
 
 	/**

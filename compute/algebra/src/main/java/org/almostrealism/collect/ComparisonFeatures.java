@@ -101,6 +101,46 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	}
 
 	/**
+	 * Scales a collection so that its peak magnitude becomes {@code target}, provided
+	 * that peak exceeds {@code threshold}; otherwise the collection is returned
+	 * unchanged. The peak is the single largest absolute value over the whole
+	 * collection, so the result is
+	 * {@code input * (peak > threshold ? target / peak : 1)}.
+	 *
+	 * <p>The peak is reduced over every element regardless of how {@code input} is
+	 * traversed: the input is flattened to a single traversal item before
+	 * {@link #max(Producer)} is applied. Without this, {@code max} would reduce once
+	 * per traversal item, so an element-traversed input (for example the result of an
+	 * {@code evaluate()} that traverses each element, or an explicit {@code traverse(1)})
+	 * would receive one peak per group and every group would be rescaled
+	 * independently rather than to a single whole-collection peak.</p>
+	 *
+	 * <p>The threshold expresses what the scaling is for. A threshold near zero
+	 * normalizes any signal that is not silent to the target level, while a threshold
+	 * at or above the target only limits a signal that is too loud. The guard selects
+	 * rather than branches, so for a peak at or below the threshold the unused
+	 * quotient is computed and discarded instead of dividing by zero on the host.</p>
+	 *
+	 * <p>The peak is a whole-collection reduction read by every element of the
+	 * result. Evaluate the returned producer through the optimizing path
+	 * ({@link io.almostrealism.relation.Producer#evaluate(Object...)}, or
+	 * {@link io.almostrealism.compute.Process#optimized(java.util.function.Supplier)}
+	 * followed by {@code into(destination)} to write in place) so the optimizer can
+	 * isolate the reduction. Calling {@code into} on the producer itself skips
+	 * optimization, inlines the reduction at every element, and fails to compile once
+	 * the collection is long enough.</p>
+	 *
+	 * @param input     the collection to scale
+	 * @param threshold the peak magnitude that must be exceeded for scaling to apply
+	 * @param target    the peak magnitude of the result when scaling applies
+	 * @return a {@link CollectionProducer} with the shape of {@code input}
+	 */
+	default CollectionProducer scaleToPeak(Producer<PackedCollection> input, double threshold, double target) {
+		CollectionProducer peak = max(abs(reshape(shape(input).flatten(), input)));
+		return multiply(input, greaterThan(peak, c(threshold), c(target).divide(peak), c(1.0)));
+	}
+
+	/**
 	 * Returns the true value where {@code a > b}, the false value elsewhere.
 	 *
 	 * @param a          the left-hand operand collection
@@ -128,19 +168,13 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	default CollectionProducer greaterThanConditional(Producer<PackedCollection> a, Producer<PackedCollection> b,
 													  Producer<PackedCollection> trueValue, Producer<PackedCollection> falseValue,
 													  boolean includeEqual) {
-		TraversalPolicy shape;
-
-		if (shape(a).getSize() == shape(b).getSize()) {
-			shape = shape(a);
-		} else {
-			shape = shape(1);
-		}
-
-		return new DefaultTraversableExpressionComputation("greaterThan", shape,
-				args -> new ComparisonExpression("greaterThan", shape,
-						(l, r) -> greater(l, r, includeEqual),
-						args[1], args[2], args[3], args[4]),
-				a, b, trueValue, falseValue);
+		return compute((shape, args) -> (Producer<PackedCollection>)
+						new DefaultTraversableExpressionComputation("greaterThan", shape,
+								e -> new ComparisonExpression("greaterThan", shape,
+										(l, r) -> greater(l, r, includeEqual),
+										e[1], e[2], e[3], e[4]),
+								args.toArray(Producer[]::new)),
+				null, a, b, trueValue, falseValue);
 	}
 
 	/**

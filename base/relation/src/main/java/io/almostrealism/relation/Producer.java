@@ -111,32 +111,71 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	/**
 	 * Optimizes this {@link Producer} and evaluates the result in a single step.
 	 *
-	 * <p>This method applies optimization transformations to the computation
-	 * graph before evaluation. It is useful for one-shot evaluations where
-	 * the overhead of optimization is acceptable.</p>
+	 * <p>This is the default evaluation path: kernel boundaries are decided only
+	 * during {@link Process#optimize(io.almostrealism.compute.ProcessContext) optimization}, so evaluating
+	 * a composite graph that contains a reduction without optimizing it first
+	 * embeds that reduction in each of its readers and builds an exponentially
+	 * large expression. Routing through {@link Process#optimized(Supplier)} lets
+	 * the optimizer isolate such reductions into their own kernels. When this
+	 * producer is not a {@link Process}, {@link Process#optimized(Supplier)} passes
+	 * it through unchanged and the result matches {@link #evaluateExplicit(Object...)};
+	 * when it is a {@link Process}, optimization may still restructure or regenerate
+	 * the graph even if no isolation target is present, so the result is not
+	 * guaranteed to be identical to the unoptimized path.</p>
+	 *
+	 * <p>For repeated evaluations, consider caching the {@link Evaluable} returned
+	 * by {@code Process.optimized(this).get()} rather than optimizing on each call.</p>
 	 *
 	 * @param args arguments to pass to the evaluation
 	 * @return the computed result
 	 *
 	 * @see Process#optimized(Supplier)
+	 * @see #evaluateExplicit(Object...)
 	 */
-	default T evaluateOptimized(Object... args) {
+	default T evaluate(Object... args) {
 		return Process.optimized(this).get().evaluate(args);
 	}
 
 	/**
-	 * Evaluates this computation with the specified arguments.
+	 * Evaluates this computation without optimizing it first, combining
+	 * {@link #get()} and {@link Evaluable#evaluate(Object...)} into a single call.
 	 *
-	 * <p>This is a convenience method that combines {@link #get()} and
-	 * {@link Evaluable#evaluate(Object...)} into a single call. For repeated
-	 * evaluations, consider caching the {@link Evaluable} returned by
-	 * {@link #get()}.</p>
+	 * <p>This is the deliberate unoptimized path. Because nothing on it calls
+	 * {@link Process#optimize(io.almostrealism.compute.ProcessContext)}, no kernel boundaries are decided:
+	 * use it only when the caller knows the graph needs no isolation (for example
+	 * a single element-wise expression). A composite graph containing a reduction
+	 * read by several consumers must be evaluated through {@link #evaluate(Object...)}
+	 * instead, or it will build an exponentially large expression.</p>
+	 *
+	 * <p>Note that this method does not itself optimize, but it does not force an
+	 * unoptimized compile either: {@link #get()} returns a cached optimized
+	 * {@link Evaluable} when this producer has already been optimized (for example
+	 * by a prior {@link #evaluate(Object...)} call, which populates that cache). A
+	 * guaranteed-unoptimized evaluation therefore requires a producer that has not
+	 * yet been optimized.</p>
 	 *
 	 * @param args arguments to pass to the evaluation
 	 * @return the computed result
+	 *
+	 * @see #evaluate(Object...)
 	 */
-	default T evaluate(Object... args) {
+	default T evaluateExplicit(Object... args) {
 		return get().evaluate(args);
+	}
+
+	/**
+	 * Optimizes this {@link Producer} and evaluates the result in a single step.
+	 *
+	 * @param args arguments to pass to the evaluation
+	 * @return the computed result
+	 *
+	 * @deprecated optimization is now the default behavior of
+	 *             {@link #evaluate(Object...)}; call that instead. Retained as an
+	 *             alias while remaining call sites migrate.
+	 */
+	@Deprecated
+	default T evaluateOptimized(Object... args) {
+		return evaluate(args);
 	}
 
 	/**
@@ -176,8 +215,11 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	}
 
 	/**
-	 * Returns {@code true} if this producer, or any producer among its inputs at any
-	 * depth, {@link #refersTo(Producer) refers to} the target.
+	 * Returns {@code true} if this producer, or any producer reached through
+	 * {@link #matchableInputs() matchable inputs} at any depth,
+	 * {@link #refersTo(Producer) refers to} the target. An input that a producer does not
+	 * present for matching is not searched, so a target reachable only through such an input
+	 * is not found.
 	 *
 	 * @param target the producer to search for
 	 * @return {@code true} if the target is found
@@ -187,14 +229,21 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	}
 
 	/**
-	 * Returns the producers this producer is computed from, which are searched when
-	 * matching a target against its inputs. By default these are the producers among this
-	 * producer's {@link Process#getChildren() process children}. A producer that keeps
-	 * its inputs elsewhere, or whose process children present some inputs wrapped rather
-	 * than as producers, must override this method to expose them, or it will be reported
-	 * as independent of those inputs.
+	 * Returns the inputs of this producer that are searched when matching a target against
+	 * its inputs, which is how automatic differentiation finds the inputs through which this
+	 * producer depends on a variable. These are ordinarily all of the producers this producer
+	 * is computed from: by default, the producers among its
+	 * {@link Process#getChildren() process children} when it is a {@link Process}, and none
+	 * when it is not. A producer that keeps its inputs elsewhere, or whose process children
+	 * present some inputs wrapped rather than as producers, must override this method to
+	 * expose them, or it will be reported as independent of those inputs.
 	 *
-	 * @return the inputs of this producer, empty when it has none
+	 * <p>Being reported as independent is what a producer whose value is held constant with
+	 * respect to differentiation (a stop-gradient) asks for: it presents no inputs here,
+	 * whatever its value is computed from, so it {@link #cannotMatch(Producer) cannot match}
+	 * any target but itself.</p>
+	 *
+	 * @return the inputs through which a target may be matched, empty when there are none
 	 */
 	default Stream<? extends Producer<?>> matchableInputs() {
 		if (!(this instanceof Process)) return Stream.empty();
@@ -208,12 +257,12 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	}
 
 	/**
-	 * Returns every one of this producer's {@link #matchableInputs() inputs} that
+	 * Returns every one of this producer's {@link #matchableInputs() matchable inputs} that
 	 * {@link #containsMatch(Producer) contains} the target. Used in automatic
 	 * differentiation to find the inputs through which this producer depends on a variable.
 	 *
 	 * @param target the producer to search for
-	 * @return the matching inputs, which is empty when this producer has no inputs
+	 * @return the matching inputs, which is empty when this producer has no matchable inputs
 	 */
 	default List<Producer<T>> matchingInputs(Producer<?> target) {
 		return matchableInputs()
@@ -223,8 +272,8 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	}
 
 	/**
-	 * Returns the single input of this producer that {@link #containsMatch(Producer) contains}
-	 * the target.
+	 * Returns the single one of this producer's {@link #matchableInputs() matchable inputs}
+	 * that {@link #containsMatch(Producer) contains} the target.
 	 *
 	 * @param target the producer to search for
 	 * @return the matching input if exactly one exists, an empty {@link Optional} if none
@@ -248,7 +297,8 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	 * the target. A producer that {@link #refersTo(Producer) refers to} the target depends
 	 * on it. Otherwise both are reduced to their {@link #getMatchRoot() match roots}: two
 	 * {@link #isMatchRoot() match roots} are independent, and any other producer is
-	 * independent of the target when none of its inputs contains it. The result is
+	 * independent of the target when none of its {@link #matchableInputs() matchable inputs}
+	 * contains it. The result is
 	 * {@code false} whenever independence cannot be established, including when several
 	 * inputs contain the target.
 	 *

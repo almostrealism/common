@@ -62,13 +62,25 @@ first test invocation. Implementation: `preflight.py`.
 The flow per `start_test_run`:
 
 1. Parse the target module's `pom.xml` for direct `<dependency>`
-   entries with `<groupId>org.almostrealism</groupId>`.
+   entries whose `<groupId>` is the reactor's own group id (the
+   *internal group id*, see below).
 2. Look for each artifact's `.jar` in `~/.m2/repository/...`.
 3. If every direct dep is already present, **skip** the seed (a few
    milliseconds of inspection).
 4. Otherwise, run `mvn -pl <module> -am install -DskipTests -B` from
    the project root. `-am` ensures Maven builds the entire upstream
    reactor chain — so the next test invocation has everything it needs.
+
+**Internal group id.** A dependency counts as an upstream internal module
+when its `<groupId>` matches the reactor's own. That group id is not
+hard-coded: each run reads it from the target reactor's root `pom.xml`
+(`preflight.resolve_internal_group_id`), falling back to `org.almostrealism`
+(this project's group id) only when the root pom declares none. So a run
+against a sibling consumer project (`start_test_run(project="../downstream")`)
+seeds and ages *that* project's own modules under *its* group id, while a
+checkout of this project behaves exactly as before. The `preflight.py`
+helpers accept the group id as an optional `group_id` parameter defaulting to
+`org.almostrealism`.
 
 The seed's stdout/stderr is captured in the run's `output.txt`
 between two `PREFLIGHT:` banners, so an agent inspecting
@@ -118,7 +130,7 @@ Start a new test run asynchronously.
 | `test_classes` | string[] | No* | Exact class names or `Class#method` selectors; a bare class name is accepted |
 | `test_methods` | object[] | No* | Methods: `[{"class": "...", "method": "..."}, ...]` |
 | `timeout_minutes` | int | No | Max run time (default: 15, maximum: 40) |
-| `jvm_args` | string[] | No | Additional JVM arguments |
+| `jvm_args` | string[] | No | Additional JVM arguments; every entry reaches the forked JVM's `argLine`, in order |
 
 \* A bounded selection is required across `test_classes` and `test_methods`
 (see `run_validation.py`): at most 5 classes and at most 40 `Class#method`
@@ -164,9 +176,11 @@ Maven failure.
 
 Everything else is unchanged by the target: `run_id`s, output, and copied
 surefire reports still live under this server's own `runs/` directory, so runs
-against different projects are tracked side by side. One caveat follows from
-targeting a foreign project — the upstream-artifact preflight can only seed
-modules that are part of the target project's own reactor.
+against different projects are tracked side by side. The upstream-artifact
+preflight seeds the target project's own reactor modules — it reads that
+project's group id from its root `pom.xml` (see "Internal group id" under
+[Preflight Seeding](#preflight-seeding)), so a foreign project is seeded under
+its own group id rather than only when it happens to share this one's.
 
 ### get_run_status
 
@@ -229,7 +243,10 @@ Cancel a running test.
 ## Storage
 
 Test run data is stored in `runs/{run_id}/`:
-- `metadata.json` - Run configuration and status
+- `metadata.json` - Run configuration and status. Its `arg_line` field records
+  the effective extra arguments the forked JVM is launched with (the
+  space-joined `jvm_args`, in order), so a caller can confirm every entry
+  reached the fork rather than being silently dropped.
 - `output.txt` - Captured stdout/stderr
 - `reports/` - Copied surefire reports
 

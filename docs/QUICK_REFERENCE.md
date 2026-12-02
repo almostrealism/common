@@ -10,6 +10,11 @@
 # Override options: native|cl|mtl|cuda|cpu|gpu|*
 ```
 
+On JDK 24+, launch any application that embeds the framework with
+`java --enable-native-access=ALL-UNNAMED ...` (the hardware backends load native libraries).
+Surefire forks already receive it from the root `pom.xml`. See the "Native access" section of
+`base/hardware/README.md`.
+
 ---
 
 ## PackedCollection
@@ -158,6 +163,8 @@ producer.get(CPU);      // Force CPU
 | Π | `a.product()` | Product all |
 | max | `a.max()` | Maximum |
 | min | `a.min()` | Minimum |
+| argmax | `a.indexOfMax()` | Index of the maximum |
+| argmin | `indexOfMin(a)` | Index of the minimum (feature method) |
 | mean | `a.sum().divide(c(count))` | Average |
 
 ### Matrix

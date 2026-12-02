@@ -40,7 +40,8 @@ class TestCaseSchema(unittest.TestCase):
         cases = load_cases()
         self.assertEqual([c["id"] for c in cases],
                          ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8",
-                          "E9", "E10", "E11", "E12", "E13", "E14"])
+                          "E9", "E10", "E11", "E12", "E13", "E14", "E15", "E16",
+                          "E17", "E18"])
 
     def test_every_expect_outcome_is_known(self):
         for case in load_cases():
@@ -229,6 +230,28 @@ class TestCaseSchema(unittest.TestCase):
             "basis_in": ["documentation"],
             "max_citation_warnings": 0,
         }}
+        self.assertEqual(validate_case(ok), [])
+
+    def test_validate_case_rejects_non_string_revised(self):
+        # A truthy non-string ``revised`` used to pass validation and then
+        # reach ``_scripted_text``, where ``os.path.join`` raises instead of
+        # the promised controlled schema error.
+        bad = {"id": "X", "question": "q", "expect": {"outcome": "answer"},
+               "revised": []}
+        self.assertEqual(validate_case(bad),
+                         ["X: 'revised' must be a non-empty string"])
+
+    def test_validate_case_rejects_non_string_revised_in_turn(self):
+        bad = {"id": "X", "question": "q", "expect": {"outcome": "answer"},
+               "turns": [{"question": "q", "revised": []}]}
+        self.assertEqual(validate_case(bad),
+                         ["X: turns[0] 'revised' must be a non-empty string"])
+
+    def test_validate_case_accepts_string_revised(self):
+        ok = {"id": "X", "question": "q", "expect": {"outcome": "answer"},
+              "revised": "fixtures/scripted/E15-revised.txt",
+              "turns": [{"question": "q",
+                         "revised": "fixtures/scripted/E16-revised.txt"}]}
         self.assertEqual(validate_case(ok), [])
 
     def test_load_cases_raises_on_null_must_include(self):
@@ -440,9 +463,9 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch runs doc-qa, defect-hunt, "
                        "flaky-qa, coverage-qa, consolidation-qa, "
-                       "concept-qa, performance-qa, pdsl-qa and qa-retrospective, with "
+                       "concept-qa, generalization-qa, performance-qa, pdsl-qa and qa-retrospective, with "
                        "branch prefixes qa/docs-, qa/defect-, qa/flaky-, "
-                       "qa/coverage-, qa/consolidate-, qa/concept-, qa/performance-, "
+                       "qa/coverage-, qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, "
                        "qa/pdsl- and qa/retro-. The open-PR limit "
                        "MAX_OPEN_PRS is 7."),
             "sources": [".github/CLAUDE.md"],
@@ -469,7 +492,7 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
-                       "qa/consolidate-, qa/concept-, qa/performance-, qa/pdsl- and "
+                       "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-. It uses 7 workers."),
             "sources": [".github/CLAUDE.md"],
         }
@@ -478,15 +501,15 @@ class TestGraderTeeth(unittest.TestCase):
         self.assertIn("MAX_OPEN_PRS", " ".join(result.failures))
 
     def test_e1_step2_rejects_an_answer_that_omits_the_flaky_pilot_prefix(self):
-        # The question asks for every QA round. flaky-qa is the pilot round, so
-        # an answer that lists only the seven full-cadence prefixes and omits
-        # qa/flaky- has not named all of them and must fail must_include.
+        # The question asks for every QA round. flaky-qa is a pilot round, so
+        # an answer that names every other prefix but leaves out qa/flaky- has
+        # not named all of them and must fail must_include.
         case = self._case("E1")
         no_flaky = {
             "ok": True,
             "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                        "qa/defect-, qa/coverage-, qa/consolidate-, "
-                       "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
+                       "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
                        "limit is MAX_OPEN_PRS = 7."),
             "sources": [".github/CLAUDE.md"],
         }
@@ -502,13 +525,30 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
-                       "qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
+                       "qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
                        "limit is MAX_OPEN_PRS = 7."),
             "sources": [".github/CLAUDE.md"],
         }
         result = grade(no_concept, resolve_expect(case, "step2"))
         self.assertFalse(result.passed)
         self.assertIn("qa/concept-", " ".join(result.failures))
+
+    def test_e1_step2_rejects_an_answer_that_omits_the_generalization_pilot_prefix(self):
+        # generalization-qa is a pilot round like flaky-qa and concept-qa; an
+        # answer that names every other prefix but leaves out qa/generalize- has
+        # not listed every round.
+        case = self._case("E1")
+        no_generalize = {
+            "ok": True,
+            "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
+                       "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
+                       "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-; the open-PR "
+                       "limit is MAX_OPEN_PRS = 7."),
+            "sources": [".github/CLAUDE.md"],
+        }
+        result = grade(no_generalize, resolve_expect(case, "step2"))
+        self.assertFalse(result.passed)
+        self.assertIn("qa/generalize-", " ".join(result.failures))
 
     def test_e1_step2_rejects_a_seven_that_is_not_the_limit(self):
         # Naming MAX_OPEN_PRS and mentioning "seven" somewhere is not an
@@ -517,10 +557,10 @@ class TestGraderTeeth(unittest.TestCase):
         case = self._case("E1")
         unrelated_seven = {
             "ok": True,
-            "answer": ("Master Agent Dispatch runs nine QA jobs, seven of them "
+            "answer": ("Master Agent Dispatch runs ten QA jobs, seven of them "
                        "full-cadence rounds, with branch prefixes qa/docs-, "
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
-                       "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-. Each caller "
+                       "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-. Each caller "
                        "forwards MAX_OPEN_PRS as its max-open-prs input."),
             "sources": [".github/CLAUDE.md"],
         }
@@ -536,7 +576,7 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
-                       "qa/consolidate-, qa/concept-, qa/performance-, qa/pdsl- and "
+                       "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-; MAX_OPEN_PRS is not 7."),
             "sources": [".github/CLAUDE.md"],
         }
@@ -553,7 +593,7 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
-                       "qa/consolidate-, qa/concept-, qa/performance-, qa/pdsl- and "
+                       "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-; there are seven rounds and MAX_OPEN_PRS is "
                        "merely forwarded as input."),
             "sources": [".github/CLAUDE.md"],
@@ -568,7 +608,7 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                        "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
-                       "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-, and starts no "
+                       "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-, and starts no "
                        "round while more than 7 PRs are open (MAX_OPEN_PRS)."),
             "sources": [".github/CLAUDE.md"],
         }
@@ -585,7 +625,7 @@ class TestGraderTeeth(unittest.TestCase):
             "ok": True,
             "answer": ("Master Agent Dispatch runs rounds with prefixes "
                        "qa/docs-, qa/defect-, qa/flaky-, qa/coverage-, "
-                       "qa/consolidate-, qa/concept-, qa/performance-, qa/pdsl- and "
+                       "qa/consolidate-, qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and "
                        "qa/retro-. There are 7 open PRs; MAX_OPEN_PRS is "
                        "merely forwarded as input."),
             "sources": [".github/CLAUDE.md"],
@@ -600,7 +640,7 @@ class TestGraderTeeth(unittest.TestCase):
         case = self._case("E1")
         prefixes = ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                     "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
-                    "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-; ")
+                    "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; ")
         accepted = [
             "no round starts while more than 7 PRs are open (MAX_OPEN_PRS).",
             "no more than 7 PRs may be open (MAX_OPEN_PRS).",
@@ -621,7 +661,7 @@ class TestGraderTeeth(unittest.TestCase):
         case = self._case("E1")
         prefixes = ("Master Agent Dispatch uses branch prefixes qa/docs-, "
                     "qa/defect-, qa/flaky-, qa/coverage-, qa/consolidate-, "
-                    "qa/concept-, qa/performance-, qa/pdsl- and qa/retro-; ")
+                    "qa/concept-, qa/generalize-, qa/performance-, qa/pdsl- and qa/retro-; ")
         accepted = ["MAX_OPEN_PRS is set to 7.",
                     "MAX_OPEN_PRS is `7`.",
                     "MAX_OPEN_PRS defaults to seven.",

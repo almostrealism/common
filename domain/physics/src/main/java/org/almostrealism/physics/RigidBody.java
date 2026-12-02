@@ -156,7 +156,7 @@ public interface RigidBody {
 		 */
 		public void update(double time) {
 			this.x.addTo(this.v.multiply(time));
-			this.r.addTo(this.in.getInverse().transformAsOffset(this.l).crossProduct(this.r));
+			this.r.addTo(this.in.getInverse().transformAsOffset(this.l).crossProduct(this.r).multiply(time));
 			
 			this.p.addTo(this.f.multiply(time));
 			this.l.addTo(this.t.multiply(time));
@@ -201,15 +201,16 @@ public interface RigidBody {
 		public void addUpdateListener(Temporal l) { this.listeners.add(l); }
 		
 		/**
-		 * Sets the mass of this body and recomputes its linear and angular momentum
-		 * to remain consistent with the current velocities.
+		 * Sets the mass of this body and recomputes its linear momentum ({@code m v}) and
+		 * angular momentum ({@code I w}, from the {@link #getInertia() inertia tensor}, which
+		 * does not depend on this mass) to remain consistent with the current velocities.
 		 *
 		 * @param mass  the new mass value
 		 */
 		public void setMass(double mass) {
 			this.mass = mass;
 			this.p = this.v.multiply(this.mass);
-			this.l = this.w.multiply(this.mass);
+			this.l = this.in.transformAsOffset(this.w);
 		}
 		
 		public double getMass() { return this.mass; }
@@ -230,13 +231,14 @@ public interface RigidBody {
 		}
 		
 		/**
-		 * Sets the angular velocity and updates angular momentum accordingly.
+		 * Sets the angular velocity and updates angular momentum accordingly, as the
+		 * {@link #getInertia() inertia tensor} applied to the angular velocity.
 		 *
 		 * @param w  the new angular velocity vector
 		 */
 		public void setAngularVelocity(Vector w) {
 			this.w = w;
-			this.l = this.w.multiply(this.mass);
+			this.l = this.in.transformAsOffset(this.w);
 		}
 		
 		public void setForce(Vector f) { this.f = f; }

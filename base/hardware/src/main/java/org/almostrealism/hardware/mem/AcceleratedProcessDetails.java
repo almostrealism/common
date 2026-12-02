@@ -22,6 +22,7 @@ import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
 
@@ -178,6 +180,12 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	/** Original unprocessed arguments, potentially containing nulls for async results. */
 	private Object[] originalArguments;
 
+	/** Index of the output argument in {@link #originalArguments}; negative if the dispatch has none. */
+	private int outputArgIndex;
+
+	/** Offset of the result within the output argument. */
+	private int outputOffset;
+
 	/**
 	 * Completion {@link Semaphore}s delivered with asynchronously produced arguments, indexed
 	 * like {@link #originalArguments}. An entry is non-null when the producer delivered the
@@ -235,8 +243,28 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 */
 	private volatile Throwable listenerFailure;
 
+	/**
+	 * The terminal argument-processing failure recorded by {@link #failListeners(Throwable)} when the
+	 * {@link #whenReady(Runnable)} listeners are discarded without running. This is distinct from
+	 * {@link #listenerFailure}, which is <em>also</em> set when a listener runs and then throws: a
+	 * {@link #whenReadyFailed(Consumer)} registration keys on this field alone, so it fires only on the
+	 * discard path its contract promises and never for a listener that actually ran. Guarded by
+	 * {@code this}.
+	 */
+	private Throwable processingFailure;
+
 	/** Listeners to notify when all arguments are ready. */
 	private List<Runnable> listeners;
+
+	/**
+	 * Handlers to run when the arguments can never become ready &mdash; i.e. when
+	 * {@link #failListeners(Throwable)} discards the {@link #whenReady(Runnable)} listeners
+	 * because processing the arguments failed, so the dispatch those listeners would issue
+	 * never runs. They let a caller that holds a resource across the dispatch (a retained
+	 * instruction manager) release it on this terminal-failure path, which neither the
+	 * discarded listener nor its completion can do. Guarded by {@code this}.
+	 */
+	private List<Consumer<Throwable>> readyFailureHandlers;
 
 	/**
 	 * Release callbacks for destination buffers leased to this invocation from a
@@ -257,12 +285,37 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	public AcceleratedProcessDetails(Object[] args, int kernelSize,
 									 MemoryReplacementManager replacementManager,
 									 Executor executor) {
+		this(args, kernelSize, -1, 0, replacementManager, executor);
+	}
+
+	/**
+	 * Creates a new process details instance that records where the dispatch's result is found.
+	 *
+	 * <p>The output location is a property of the compiled instructions the dispatch is bound to.
+	 * Recording it here, rather than having the caller look it up separately, means a caller reading
+	 * the result uses the location of the instructions this dispatch actually ran, even when those
+	 * instructions are evicted and replaced on another thread while the dispatch is in flight.</p>
+	 *
+	 * @param args                Original arguments (may contain nulls for async results)
+	 * @param kernelSize          Number of work items for kernel execution
+	 * @param outputArgIndex      Index of the output argument in {@code args}; negative if none
+	 * @param outputOffset        Offset of the result within the output argument
+	 * @param replacementManager  Manages memory substitutions
+	 * @param executor            Executes listeners asynchronously if {@link Hardware#isAsync()}
+	 */
+	public AcceleratedProcessDetails(Object[] args, int kernelSize,
+									 int outputArgIndex, int outputOffset,
+									 MemoryReplacementManager replacementManager,
+									 Executor executor) {
 		this.originalArguments = args;
+		this.outputArgIndex = outputArgIndex;
+		this.outputOffset = outputOffset;
 		this.argumentCompletions = new Semaphore[args.length];
 		this.kernelSize = kernelSize;
 		this.replacementManager = replacementManager;
 		this.executor = executor;
 		this.listeners = new ArrayList<>();
+		this.readyFailureHandlers = new ArrayList<>();
 	}
 
 	/**
@@ -498,6 +551,29 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	public Object[] getOriginalArguments() { return originalArguments; }
 
 	/**
+	 * Returns the original argument that receives this dispatch's result. A kernel's output
+	 * argument is always {@link MemoryData}, so the untyped argument slot is narrowed here,
+	 * once, rather than by every caller that reads the result.
+	 *
+	 * @return the output argument
+	 * @throws IllegalStateException if the dispatch has no output argument
+	 */
+	public MemoryData getOutputArgument() {
+		if (outputArgIndex < 0) {
+			throw new IllegalStateException("The dispatch has no output argument");
+		}
+
+		return (MemoryData) originalArguments[outputArgIndex];
+	}
+
+	/**
+	 * Returns the offset of this dispatch's result within its {@link #getOutputArgument() output argument}.
+	 *
+	 * @return the output offset
+	 */
+	public int getOutputOffset() { return outputOffset; }
+
+	/**
 	 * Returns the number of work items for kernel execution (global work size).
 	 *
 	 * @return the kernel size
@@ -619,10 +695,46 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	private void failListeners(Throwable failure) {
 		List<Runnable> pending = takeListeners();
 
-		listenerFailure = failure;
-		if (readyLatch == null) return;
+		List<Consumer<Throwable>> handlers;
+		synchronized (this) {
+			listenerFailure = failure;
+			processingFailure = failure;
+			handlers = readyFailureHandlers;
+			readyFailureHandlers = new ArrayList<>();
+		}
 
-		pending.forEach(r -> readyLatch.countDown());
+		if (readyLatch != null) {
+			pending.forEach(r -> readyLatch.countDown());
+		}
+
+		handlers.forEach(h -> h.accept(failure));
+	}
+
+	/**
+	 * Registers a handler to run if the arguments can never become ready and the
+	 * {@link #whenReady(Runnable)} listeners are therefore discarded rather than run (see
+	 * {@link #failListeners(Throwable)}). Unlike a {@code whenReady} listener, which runs only
+	 * on success, this fires only on that terminal-failure path &mdash; so a caller holding a
+	 * resource across the dispatch can release it when the dispatch will never be issued. If the
+	 * failure has already been recorded when this is called, the handler runs immediately.
+	 *
+	 * <p>A successful dispatch never invokes the handler; its caller releases such resources when
+	 * the dispatch's completion settles instead. A {@code whenReady} listener that runs and then
+	 * throws is also not this path &mdash; that failure surfaces to the listener itself.</p>
+	 *
+	 * @param handler the handler to run with the failure that prevented the dispatch
+	 */
+	public void whenReadyFailed(Consumer<Throwable> handler) {
+		Throwable failure;
+		synchronized (this) {
+			if (processingFailure == null) {
+				readyFailureHandlers.add(handler);
+				return;
+			}
+			failure = processingFailure;
+		}
+
+		handler.accept(failure);
 	}
 
 	/**

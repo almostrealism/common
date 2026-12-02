@@ -54,7 +54,13 @@ File file = library.fileFor(identifier);
 **Internal data structures:**
 - `identifiers` map: key (file path) → identifier (MD5 hash)
 - `detailsCache`: a `FrequencyCache<String, WaveDetails>` keyed by identifier (bounded, LFU/LRU eviction)
-- `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data (freqData + featureData) for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it
+- `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data (freqData + featureData) for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it. Multi-channel frequency data stored in an older layout (`WaveDetails.isFrequencyLayoutCurrent()` is false, see `WaveDetails.FREQUENCY_LAYOUT_VERSION`) is treated as incomplete and recomputed from the file.
+
+**Stopping:** `library.stop(timeout)` clears the queue, resumes a paused worker, shuts the
+analysis executor down and waits up to `timeout` seconds; if the job in flight has not
+finished it interrupts the worker and waits that long again. The store is flushed either
+way. It returns `false` when the worker may still be running — a job that ignored the
+interrupt may still write a record, so the store must be kept open in that case.
 
 ### WaveDataProvider
 
@@ -80,6 +86,9 @@ Stores analyzed metadata for an audio sample:
 - Frequency analysis data (FFT results)
 - Feature data (for similarity computation)
 - Pre-computed similarity scores to other samples
+- Tag sets (`WaveTags`) keyed by `TagModelVersion` — the tagging model and the
+  vocabulary version — so tags from a new model or vocabulary revision sit beside
+  older ones until they are deliberately cleaned up
 
 The raw PCM audio is held by `WaveDetails.getData()` only when the sample
 was loaded or computed; for sidecar files written by
@@ -115,8 +124,10 @@ by the persistence layer and the cleanup accounting.
 `AudioLibrary.otherModelFeatures()` reports how much feature data belongs to
 models other than the current one (an item count and byte total, including the
 legacy slot) and offers a `WaveFeatureCleanup.remove()` that deletes exactly
-that data and re-persists the kept model — modelled on
-`LegacyLibraryMigrator.Result`. `WaveFeatures` is `Destroyable`, and the
+that data and re-persists the kept model. Both `WaveFeatureCleanup` and
+`LegacyLibraryMigrator.Result` implement `LibraryCleanup`, so each describes,
+sizes (`isPresent()`, `totalBytes()`) and deletes (`remove()`) its own data and
+an application can offer any mix of them through one prompt. `WaveFeatures` is `Destroyable`, and the
 per-item `WaveDetails.removeOtherModelFeatures` destroys each discarded feature
 set and the legacy slot's tensor, so the bytes the report counts are released
 from native (potentially GPU) memory immediately rather than merely
@@ -226,6 +237,18 @@ Map<String, Double> similarities = library.getSimilarities(details);
 // will contain the relationship
 ```
 
+`SimilaritySearch` (`org.almostrealism.audio.similarity`) is where the scoring
+itself lives. `library.computeSimilarities(details)` scores one item against every
+complete item of the library, which for a store-backed library larger than its
+memory budget decodes the whole store on each call. When only the closest matches
+are needed, `library.getNearestSimilarities(details, candidates, excluded)` instead
+takes the nearest items by mean-pooled embedding from the store's nearest-neighbor
+index and computes the exact similarity for those alone. The narrowing is best
+effort, not a guaranteed bound: without a store, without an embedding for the
+current model, or while the index covers less than `NEIGHBOR_INDEX_COVERAGE` of the
+complete items, it falls back to scoring every non-excluded complete item so no item
+is left out merely because it has not been indexed yet.
+
 ### Building a Similarity Graph
 
 ```java
@@ -263,6 +286,14 @@ message WaveDetailData {
   CollectionData feature_data = 16;      // Legacy unkeyed feature vectors
   map<string, double> similarities = 11; // Legacy unkeyed similarities
   repeated FeatureSet feature_sets = 21; // Model-keyed feature analyses
+  repeated TagSet tag_sets = 22;         // Tags keyed by (model, vocabulary version)
+  int32 freq_layout_version = 23;        // WaveDetails.FREQUENCY_LAYOUT_VERSION; 0 = unrecorded
+}
+
+message TagSet {
+  string model_identifier = 1;
+  string vocabulary_version = 2;
+  map<string, double> tags = 3;          // label -> score
 }
 
 message FeatureSet {
@@ -306,18 +337,20 @@ audio/
 │   │   └── WaveDetailsFactory.java    # Creates WaveDetails
 │   └── similarity/
 │       ├── AudioSimilarityGraph.java  # Graph adapter (IndexedGraph<SimilarityNode>)
-│       └── SimilarityNode.java        # Lightweight node: identifier + similarities only
+│       ├── SimilarityNode.java        # Lightweight node: identifier + similarities only
+│       └── SimilaritySearch.java      # Scores an item against all / the nearest items
 
 compose/
 ├── src/main/proto/
 │   └── audio.proto                    # Protobuf schema
-└── src/main/java/org/almostrealism/audio/persistence/
+└── src/main/java/org/almostrealism/studio/persistence/
     ├── AudioLibraryPersistence.java   # Save/load to protobuf
     └── LibraryDestination.java        # File path management
 ```
 
 ## See Also
 
+- `SimilaritySearch` - Scores one item against all of the library, or against only its nearest items
 - `AudioSimilarityGraph` - Graph adapter for similarity algorithms
 - `CommunityDetection` - Louvain clustering algorithm
 - `GraphCentrality` - PageRank and other centrality measures

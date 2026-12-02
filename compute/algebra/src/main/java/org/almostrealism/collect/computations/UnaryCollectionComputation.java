@@ -153,6 +153,20 @@ public abstract class UnaryCollectionComputation extends TraversableExpressionCo
 	}
 
 	/**
+	 * The function is applied element by element, so its {@link #getCofactor() cofactor} is
+	 * the element-wise partial with respect to the input. The reduced deltas, which reverse
+	 * and forward mode take, scale the weight (or the tangent) by the cofactor and pass it on
+	 * to the input, instead of contracting the diagonal Jacobian of the function.
+	 *
+	 * @param index the position of the input, which for a unary function is always the one input
+	 * @return the cofactor {@code g'(f(x))}
+	 */
+	@Override
+	protected CollectionProducer deltaElement(int index) {
+		return getCofactor();
+	}
+
+	/**
 	 * Regenerates this computation over new children: the same function, {@link #create created}
 	 * over the regenerated input, with this computation's postprocessor, description, short circuit
 	 * and dependent lifecycles.
@@ -162,10 +176,6 @@ public abstract class UnaryCollectionComputation extends TraversableExpressionCo
 	 */
 	@Override
 	public CollectionProducerParallelProcess generate(List<Process<?, ?>> children) {
-		return create(getShape(), (Producer<PackedCollection>) children.get(1))
-				.setPostprocessor(getPostprocessor())
-				.setDescription(getDescription())
-				.setShortCircuit(getShortCircuit())
-				.addAllDependentLifecycles(getDependentLifecycles());
+		return copyConfigurationTo(create(getShape(), (Producer<PackedCollection>) children.get(1)));
 	}
 }

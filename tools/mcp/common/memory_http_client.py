@@ -2,8 +2,8 @@
 HTTP client for the ar-memory server.
 
 Provides a high-level interface for storing, searching, and managing
-memories via the ar-memory REST API. Used by both ar-consultant and
-ar-manager to access the centralized memory service.
+memories via the ar-memory REST API. Used by ar-manager to access the
+centralized memory service.
 """
 
 import json
@@ -23,7 +23,7 @@ except ImportError:
 try:
     from .health import HealthCache
 except ImportError:
-    # Loaded by path rather than as a package (see consultant/inference.py).
+    # Imported as a flat module (tools/mcp/common on sys.path), not as a package.
     from health import HealthCache
 
 log = logging.getLogger(__name__)

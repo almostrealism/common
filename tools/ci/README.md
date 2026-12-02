@@ -214,22 +214,24 @@ it was not adopted.
 |---|---|
 | `archive-stale-workstreams.sh` | Archive the workstreams of a recurring job's previous rounds, keeping the ones still in progress (`KEEP_BRANCHES`) |
 | `parse-surefire-failures.sh` | Extract failing tests from Surefire XML reports |
-| `qa-cadence.sh` | Decide whether a recurring round (`BRANCH_PREFIX`) is due: fewer than `MAX_ROUNDS` in progress (reported as `live`), the interval passed, and with `CHECK_BACKLOG` room in the open-PR backlog |
-| `open-pr-backlog.sh` | Decide whether the open-PR backlog leaves room for a round (`MAX_OPEN_PRS`); run by both planning jobs, and by `qa-cadence.sh` for the QA rounds |
+| `qa-cadence.sh` | Decide whether a recurring round (`BRANCH_PREFIX`) is due: fewer than `MAX_ROUNDS` in progress (reported as `live`), the interval passed, and with `CHECK_BACKLOG` room in the open-PR backlog. `BRANCH_PREFIX` may be a family (`project/`), which bounds every branch under it together: the planning jobs' limit |
+| `open-pr-backlog.sh` | Decide whether the open-PR backlog leaves room for a round (`MAX_OPEN_PRS`); run by `qa-cadence.sh` for the QA rounds. The planning jobs do not use it |
 | `plan_workstream_config.py` | Resolve the `docs/plans/<prefix>-workstream.yaml` settings a `project/` branch declares (longest matching prefix; strict schema) |
 | `tracker-claimable.sh` | Ask the controller whether a tracker release has a claimable task; fails closed |
 | `tracker-claim.sh` | Claim the next task of a tracker release for a workstream through the controller (`POST /api/tracker/claim`); writes the task to a file and emits `claimed`, `task_id` and `task_file`; fails closed |
 | `automated-intake.sh` | Ask the controller whether it accepts automated jobs, before a dispatch round creates anything; fails closed |
-| `register-workstream.sh` | Register a workstream with the FlowTree controller (emits `workstream_id`, also to `$GITHUB_OUTPUT`), optionally granting tracker roles (`TRACKER_CAPABILITIES`) and checking out other repositories beside it (`DEPENDENT_REPOS`) |
+| `register-workstream.sh` | Register a workstream with the FlowTree controller (emits `workstream_id`, also to `$GITHUB_OUTPUT`), optionally granting tracker roles (`TRACKER_CAPABILITIES`) and checking out other repositories beside it (`DEPENDENT_REPOS`). Safe to run more than once for a branch, and from several workflows at the same moment: the controller answers a branch and repository it already has a workstream for with that workstream (`existing: true`) instead of creating another, including when the requests arrive together, and the script then applies its settings to it with an update |
 | `resolve-release-scope.sh` | Goal decomposition: read the next version from a repository (`pom.xml` or a plain version file), the framework version it pins, and whether `<plans dir>/<version>/PLAN.md` exists (`in_scope`) |
 | `remediation-required-labels.sh` | Pin an auto-resolve submission to a macOS Node (`REQUIRED_LABELS`) when a Metal lane (`test-mac`, `test-media-mac`) failed in the attempt |
 | `classify-job-failures.py` | Classify a failed test job by *where* it failed, from the run's jobs-API payload: a job whose failed steps all precede its first Maven/test step is environmental (a setup-step failure — checkout, `setup-java`, cache restore, artifact download), reported but not assigned; a failure at or after the test step is a genuine crash routed to the VM-crash prompt. Used by the `Check for incomplete test execution` step so a setup-java network timeout is no longer sent to the crash agent |
-| `rerun-flaky-tests.sh` | Retry gate in `auto-resolve-submit.yaml`: re-run a failed run's long-running test jobs until attempt `MAX_ATTEMPTS`, and any other failed job whose log shows an infrastructure failure (download, connection, lost runner); never retries a run whose python-tests or python-evals failed |
-| `pr-status-labels.py` | Give every open pull request one `ci: ...` label for its CI stage (validating, auto-review, full tests, auto-fix, ready for review, needs attention, review limit) plus `ci: stalled` when a stage overruns, derived from the head commit's runs, jobs, staged request, check runs and `remediation-cap` commit status. Run by `pr-status-labels.yaml`; see "What the `PR Status Labels` workflow does" in `.github/CLAUDE.md` |
+| `rerun-flaky-tests.sh` | Retry gate in `auto-resolve-submit.yaml`: re-run a failed run's long-running test jobs until attempt `MAX_ATTEMPTS`, and any other failed job whose log shows an infrastructure failure (download, connection, rate limit, lost runner), `analysis` included; never retries a run whose python-tests or python-evals failed. An unreadable log on a `*-check` validator, `build` or `analysis` is retried while attempts remain rather than called deterministic |
+| `infra-failure.sh` | Shared infrastructure-vs-deterministic classification (`INFRA_SIGNATURES`, matched with ANSI colour codes stripped, and a retrying, warning-on-failure job-log fetch that passes `gh api --allow-escape-sequences`, without which a current `gh` refuses every coloured log), sourced by both `rerun-flaky-tests.sh` and `analysis.yaml`'s `auto-review` so the retry gate and the validate-run review classify a failure the same way. Run directly it classifies a log on stdin — `tools/tests/test-infra-classification.sh` drives that against real log samples, and the `python-tests` job runs it (gated on `infra_classifier_changed`) so the `INFRA_SIGNATURES` regex has CI coverage of its own |
+| `pr-status-labels.py` | Give every open pull request one `ci: ...` label for its CI stage (validating, auto-review, full tests, auto-fix, ready for review, ready to launch, needs attention, review limit) plus `ci: stalled` when a stage overruns, derived from the head commit's runs, jobs, staged request, check runs and `remediation-cap` commit status. Every value specific to one repository's pipeline is read through its `Config` class (see the module docstring); run by `pr-status-labels.yaml` through the reusable `pr-status-labels-run.yaml`, see "What the `PR Status Labels` workflow does" in `.github/CLAUDE.md` |
 | `collect-observed-flakes.py` | Collect the flakes CI has already observed, for the flaky round's prompt: walk recent "Build and Test" runs (window configurable via `--window-days`/`FLAKE_WINDOW_DAYS`, `--max-runs`/`FLAKE_MAX_RUNS`), and for each retried run read each attempt's test-lane jobs; a `Class#method` that failed in one attempt (parsed from the attempt's job log) and passed in a later attempt of the same commit is a confirmed flake, ranked by frequency then recency, rendered as the prompt's leads section with each flake's lane, commits and failing-attempt job ids. A test that fails in every attempt is a real failure, not a flake, and is left out. Run before the prompt build via `qa-round.yaml`'s `leads-script` input (needs `actions: read`) |
 | `stage-submit-request.sh` | Write a built prompt and its submission parameters to a request directory for a remediation job to upload |
 | `submit-agent-job.sh` | Submit an agent job to the FlowTree controller, creating the workstream for the repository and branch when none is registered; `REQUIRED_LABELS` routes it to a Node with matching capability labels. `PROTECT_TEST_FILES` defaults to `"false"`: it turns on the harness's per-job test lock (see `flowtree/runtime/docs/file-staging.md`), which only the jobs sent to make failing tests pass, and a few QA rounds, request — everything else is held to `test-integrity-check`. `ENFORCE_CHANGES` (default `"false"`) requires the job to produce a change. A run that leaves none is re-run up to `MAX_ENFORCE_CHANGES_RETRIES` times over the whole job (omitted: the controller default; `"0"`: never re-run), and a job that still commits nothing once that cap is spent is reported DEGRADED rather than SUCCESS |
 | `submit-staged-request.sh` | Submit a staged request directory from a trusted (default-branch) checkout, exporting only the documented `submit.env` keys. When the controller rejects the submission, posts a short alert to the branch's workstream (`POST /api/workstreams/{id}/messages`) and `$GITHUB_STEP_SUMMARY` naming the remediation kind (`REMEDIATION_KIND`), branch, run, HTTP status and the controller's error, then still fails the job |
+| `detect-protected-file-changes.sh` | Run by each `*-submit` job before it submits: read the branch's changed files from the trusted compare API and, when they include a protected file, write the operator grant that lets the agent edit it to `$GITHUB_ENV` — `BYPASS_AGENT_PERMISSION_PROMPTS=true` for a `.claude/` change, `SENSITIVE_FILE_PROTECTION_ENABLED=false` for a CI/workflow change on a non-`ci/` branch (a `ci/` branch is already exempt). `submit-agent-job.sh` forwards both from the environment. A branch that changes no protected file keeps today's protections |
 | `sync-music-samples.sh` | Seed the curated audio sample library onto a runner (any fleet) |
 
 ## Reusable workflows
@@ -245,11 +247,48 @@ declares no secret.
 | Workflow | Purpose |
 |---|---|
 | `goal-decomposition.yaml` | Decomposition round of goal-driven release automation: on the caller's default branch, resolve its next release and release plan (`resolve-release-scope.sh`), register a standing `orchestration/goal-decomposition` workstream with the tracker `planner` role and this repository as a dependent repository, and submit an agent job that creates or updates the release's tracker tasks |
-| `task-planning.yaml` | Task-planning round: on the caller's default branch, gate on intake, a round in progress (`qa-cadence.sh`), the open-PR backlog (`open-pr-backlog.sh`) and a claimable task (`tracker-claimable.sh`) in `<project> <version>`, then create a `project/task-*` branch, register its workstream, claim the task (`tracker-claim.sh`) and submit an agent that plans it and opens the PR. This repository's `plan-release-task` calls it |
+| `task-planning.yaml` | Task-planning rounds: on the caller's default branch, a `gate` job counts the places left among the `project/` branches in progress (`qa-cadence.sh`, `max-rounds`) and the claimable tasks (`tracker-claimable.sh`) in `<project> <version>`, and a `plan` job runs once per round, one at a time. Each round gates on intake, the same branch count and a claimable task, then create a `project/task-*` branch, register its workstream, claim the task (`tracker-claim.sh`) and submit an agent that plans it and opens the PR. This repository's `plan-release-task` calls it |
 | `implement-plan.yaml` | The manual "implement the plan" trigger, dispatched by the caller on a plan branch: detect the plan, resolve its workstream settings (`plan_workstream_config.py`), register the workstream, and submit the implementation through a token-free prompt build and `submit-staged-request.sh`. This repository's `verify-completion.yaml` calls it |
 | `plan-review.yaml` | Docs-only review for a repository without this pipeline: when every change on the branch is under `docs/`, submit the `docs-review.txt` agent, which improves the documents and never implements the plan |
 | `qa-round.yaml` | One recurring QA round: ask the controller about intake, gate on the shared cadence (`qa-cadence.sh`), archive the rounds that are over, create a `<branch-prefix><timestamp>` branch, build a prompt (`build-qa-round-prompt.sh`, from a built-in selector — `defect-hunt`, `doc-qa`, `consolidation`, `flaky-hunt`, `retrospective` — or the caller's own template path), register its workstream directly before submitting a coding-agent job that opens a PR, and archive that workstream again if the submission fails, so no round leaves a jobless workstream. The branch prefix, interval, prompt, template vars and submission settings are inputs. A consuming repository adopts the `retrospective` selector with a caller job of its own (see the header of `.github/workflows/qa-round.yaml`): the survey stays scoped to the caller's `REPO_URL`, its report and ledger live under its `REPORT_DIR`, and the `VISIBILITY_FRAGMENT`/`FINDINGS_FRAGMENT`/`FRAMEWORK_TRACKER_PROJECT` template-vars make a private repository's report describe its own work while harness findings are filed to the framework's tracker project. A round may set the `leads-script` input to a framework script run before the prompt build whose stdout fills the prompt's `${LEADS}` section (the flaky round passes `collect-observed-flakes.py`; its caller grants the `actions: read` the script needs, which flows through because the job declares no narrowing permissions block of its own). This repository's `master-agent-dispatch.yaml` calls it for every QA round except `coverage-qa` (which stays inline) |
 | `plan-ready.yaml` | Plan approval → implementation: on a plan PR being marked **ready for review**, dispatch the implementation workflow (`dispatch-workflow`, default `verify-completion.yaml`) on the PR's head branch, but only for a sender in the `approvers` allowlist and while every changed file is under `docs-directory` (default `docs/`). Inline shell over event metadata and the GitHub API — it checks out nothing, runs no framework script, and holds no controller secret (only `GITHUB_TOKEN`), so it has no framework checkout and no `secrets:` block. This repository's `ready-plan.yaml` is its `pull_request_target` caller |
+| `pr-status-labels-run.yaml` | Give every open pull request of the caller's repository one `ci: ...` stage label, derived fresh from the GitHub API on every run (see `pr-status-labels.py`). Every value specific to one repository's pipeline — CI workflow file name, FlowTree remediation job and artifact names, aggregator check-run names, whether a separate test-run stage exists, the plan-approval directory layout — is an input, defaulting to none of this repository's own FlowTree machinery so a repository with no equivalent gets no label that assumes a job or artifact it does not have. This repository's `pr-status-labels.yaml` is its caller, passing its own pipeline's names explicitly |
+
+## Workstream registration, and the conflicted-PR gap
+
+A branch's workstream is what a coding-agent job is dispatched to. Two paths
+register it with `register-workstream.sh`, and because that script is
+duplicate-safe — the controller finds-or-creates the workstream in one atomic
+step (`NotifierRegistry.registerExclusively`), so concurrent requests still
+produce a single workstream — they are safe to run together:
+
+- **The normal path** is analysis.yaml's `register-workstream` job, on the
+  `pull_request` event. Because it runs the PR-head copy of the script with the
+  controller credential attached, it first verifies that copy against
+  origin/master (the "Verify registration script integrity" step, pinned by
+  `tools/tests/test_register_workstream_wiring.py`).
+- **The conflicted-PR path** is the standalone `register-workstream.yaml`
+  workflow, on `pull_request_target`. GitHub does not fire the `pull_request`
+  event for a PR that conflicts with its base — there is no trial-merge commit
+  to build — so a PR opened in a conflicted state (a harness rescue branch, for
+  one) never reached the normal path and sat without a workstream until someone
+  registered it by hand. `pull_request_target` runs the base branch's copy of
+  the workflow in the base-repository context and needs no mergeable commit, so
+  it fires regardless. It checks out the base branch (no `ref`), so the
+  register-workstream.sh it runs is origin/master's trusted copy, never the
+  PR's — which is why it needs no script-integrity step of its own. It holds the
+  controller credential but runs no PR code, acts only on a same-repo head
+  branch, and passes every PR-derived value through `env:`, the same trust rules
+  `cancel-merged-pr-runs.yaml`'s `cancel-branch-jobs` job follows. On a mergeable
+  PR that changes code both paths fire (the normal path is gated on
+  `code_changed`, so a docs-only PR runs this workflow alone); whichever loses
+  the controller's atomic lookup creates no workstream but still refreshes
+  `SETTLED_CI_TRIGGER` on the existing one with an update, so it is a
+  duplicate-safe refresh rather than a no-op. Pinned by
+  `tools/tests/test_register_workstream_conflict.py`.
+
+Like every `pull_request_target` workflow, `register-workstream.yaml` takes
+effect only once it is merged to master (GitHub runs the base branch's copy).
 
 ## Coverage (`coverage/`)
 
@@ -271,9 +310,11 @@ one of three jobs (see "Remediation Jobs" in `analysis.yaml` and
 `.github/CLAUDE.md`):
 
 - `auto-resolve-python` — python-tests or python-evals failed; submits at once.
-- `auto-review` — attempt 1 only; always submits one of build failure, code
-  policy, quality gates, docs-only review, or the general review, as soon as the
-  gates report. A gate that failed without recording a cause
+- `auto-review` — validate runs only, and hands off at most once across a run's
+  attempts (so an attempt the infra retry gate re-ran still hands off when it
+  passes, without a second review round); always submits one of build failure,
+  code policy, quality gates, docs-only review, or the general review, as soon
+  as the gates report. A gate that failed without recording a cause
   (`check-quality-gates.sh`'s `unattributed`) is never reported as a finding: the
   branch gets the general review, with a note that the gate is not the agent's
   to fix.
@@ -287,6 +328,18 @@ pull request code holds the controller credentials.
 `tools/tests/test_remediation_job_exclusivity.py` pins the conditions that keep
 the three apart, the attempt threshold matching `MAX_ATTEMPTS`, and the
 credential isolation.
+
+Each `*-submit` job (and `auto-resolve-submit.yaml`'s own submit job) runs
+`detect-protected-file-changes.sh` just before it submits: when the branch's
+own diff against its base already changes a protected file, the job is launched
+with the operator grant needed to edit that kind of file, so a remediation that
+finds a real issue in the branch's protected work can fix it rather than only
+report it. A `.claude/` change grants `BYPASS_AGENT_PERMISSION_PROMPTS=true`
+(the agent runtime otherwise refuses those writes); a CI/workflow change on a
+non-`ci/` branch grants `SENSITIVE_FILE_PROTECTION_ENABLED=false` (a `ci/`
+branch is already exempt). Both come from the trusted compare API, never the
+staged request, and both forward to `submit-agent-job.sh` through the
+environment. A branch that changes no protected file keeps today's protections.
 
 ### Auto-resolve's required-test-job coverage
 
@@ -343,7 +396,7 @@ it knowingly does not cover are in
 
 | Script | Purpose |
 |---|---|
-| `check-ci-file-lock.sh` | Fail the `changes` job when `.github/workflows/` or `tools/ci/` change outside a `ci/...` branch (a controller-signed `Sensitive-File-Bypass` trailer lifts it) |
+| `check-ci-file-lock.sh` | Fail the `changes` job when `.github/workflows/`, `.github/actions/` or `tools/ci/` change outside a `ci/...` branch (a controller-signed `Sensitive-File-Bypass` trailer lifts it) |
 | `check-quality-gates.sh` | Evaluate quality gate pass/fail from job outputs |
 | `deception-audit.sh` | Cross-session deception pattern detection |
 | `detect-python-test-hiding.sh` | `test-integrity-check`'s Python step: a base-branch `def test_*` must survive, and a test file's assertion count must not fall |
@@ -381,7 +434,9 @@ it knowingly does not cover are in
 | `consolidation.txt` | Template for the consolidation round: find one duplicated behavior, share it, pin it with tests |
 | `concept-alignment.txt` | Template for the pilot concept-alignment round: find one type that represents an existing abstraction's concept without extending it, make it extend that contract with every caller updated, test it through the new supertype, and record the relationship in `docs/internals/concept-map.md` |
 | `coverage.txt` | Template for the test-coverage round |
+| `earlier-attempts.txt` | Fragment the rounds sent after a failing test include (`master-fix.txt`, `flaky-hunt.txt`). A failure is handed to every round until a fix merges, so the round first reads the open pull requests and their review comments, the tracker and memories for the same failure, treats an approach the owner rejected as unavailable, and fixes what produced the failure rather than the output, limit or timeout that reported it |
 | `defect-hunt.txt` | Template for the defect hunt. Offered to consumers through `qa-round.yaml`'s `defect-hunt` selector; its test-runner / tooling guidance is an `@include ${TEST_RUNNER_FRAGMENT}` so a non-Maven consumer can select a neutral fragment |
+| `generalization.txt` | Template for the pilot generalization round: take one development capability that works today only for `common` (a FlowTree feature, an ar-manager/consult/memory tool, a build validator) and make it usable by another repository by lifting its hard-coded path/name/branch/Maven coupling to a consumer-supplied input whose default is `common`'s value, with `common`'s behavior preserved — or, for a capability under a locked CI path (`.github/workflows/`, `.github/actions/`, `tools/ci/`) that this `qa/generalize-` branch cannot change, write a `docs/plans/` plan and file a tracker task instead |
 | `test-runner-maven.txt` | The default `TEST_RUNNER_FRAGMENT`: this framework's tooling guidance (`ar-profile-analyzer`, the MCP test runner) a built-in template includes |
 | `test-runner-generic.txt` | A neutral `TEST_RUNNER_FRAGMENT` for a non-Maven consumer: run a bounded selection with the repository's own test runner, read its output as evidence |
 | `flaky-hunt.txt` | Template for the pilot flaky-test hunt: one module, a small named slice run repeatedly on one commit, find a test whose outcome varies, fix the production/test-helper cause or file a follow-up, never editing the existing test |
@@ -399,7 +454,7 @@ it knowingly does not cover are in
 | `pr-feedback.txt` | Shared fragment carrying both the pull-request review-comment policy (how to find, read, act on and reply to comments) and the "new TODOs are findings" rule (every TODO the branch adds must be fixed or filed as a tracker task) — patched into every route's prompt by `append_branch_feedback`, which also appends CI's computed list of the branch's new TODOs |
 | `project-planning.txt` | Template for the planning workflow |
 | `task-planning.txt` | Template for the task-planning round |
-| `prompt-render.sh` | Sourced by the builders: expands `@include <fragment>` lines and substitutes `${VAR}` placeholders (`render_prompt`, `append_prompt_fragment`), and provides `append_branch_feedback <output> [<todos-file>]` — the one call every route makes to patch in `pr-feedback.txt` plus CI's computed new-TODO list (the TODO file is optional, so the trusted `plan-review`/`implement-plan` routes, which cannot diff the branch, still carry the fragment without a list). An `@include` line may name its fragment through a `${VAR}` resolved from the environment before expansion (so a template selects a fragment), and a resolved fragment name may not contain `/`, so a caller template can include only the framework's published fragments |
+| `prompt-render.sh` | Sourced by the builders: expands `@include <fragment>` lines and substitutes `${VAR}` placeholders (`render_prompt`, `append_prompt_fragment`), provides `quote_ci_output` and `reduce_quoted_ci_output` for quoted CI output (see "Test execution limits" below), and provides `append_branch_feedback <output> [<todos-file>]` — the one call every route makes to patch in `pr-feedback.txt` plus CI's computed new-TODO list (the TODO file is optional, so the trusted `plan-review`/`implement-plan` routes, which cannot diff the branch, still carry the fragment without a list). An `@include` line may name its fragment through a `${VAR}` resolved from the environment before expansion (so a template selects a fragment), and a resolved fragment name may not contain `/`, so a caller template can include only the framework's published fragments |
 | `verify-completion.txt` | Template for verify-completion prompt |
 
 ### Test execution limits
@@ -419,6 +474,32 @@ do directly — a test-running Maven phase without `-DskipTests`, an `AR_TEST_GR
 assignment, an unbounded pytest run — but they parse command text and are a backstop. A
 prompt written to violate the rule fails loudly at the two mechanically-enforced surfaces
 above regardless of the hooks.
+
+CI output quoted into a prompt is data, not instructions, but a failure log routinely
+contains text shaped like one (an assertion message naming `mvn`, a usage string, a
+printed environment that names the shard variables). So every builder passes each excerpt
+it quotes — a failure log, a failure or crash summary, a round's leads, the branch's new
+TODO lines — through `prompt-render.sh`'s `quote_ci_output`, which redacts the shard
+variable names (`redact_ci_shard_variables`), prefixes every line with `> `, and wraps the
+excerpt in the exact begin and end marker lines defined there. Both lints
+(`tools/mcp/manager/prompt_test_lint.py` and the controller's `PromptTestInstructionLinter`,
+whose marker constants must match) skip a well-formed block and read every other line as
+an instruction. The format cannot be used to smuggle one past them: a line in a block
+without the `> ` prefix, a nested begin marker, an end marker with no open block, a block
+left open, and any line naming a marker phrase without being exactly a marker each reject
+the prompt.
+
+The lints' Maven rule is command-shaped: it flags a launcher (`mvn`, `mvnw`, ...) followed
+by its own arguments — options, lifecycle phases, `plugin:goal` words — that include a
+test-running phase, not prose that merely names `mvn` and a phase word on one line.
+
+A rejection does not stall the branch silently. `submit-staged-request.sh` resubmits a
+prompt the test-limit lint refused once, with each quoted block reduced to the test ids it
+names (`reduce_quoted_ci_output`), and when the submission still fails it posts the reason
+to the workstream and sets a failing `remediation-rejected` commit status on the pull
+request's head commit. `tools/tests/test_quoted_ci_output_blocks.py`,
+`tools/tests/test_quoted_ci_evidence.py`, `tools/tests/test_submit_staged_request_retry.py`,
+`QuotedCiOutputBlockTest` and `QuotedCiEvidenceSubmissionTest` (`flowtree/runtime`) cover it.
 
 Each `build-*-prompt.sh` reads its sibling template, substitutes the environment
 variables named in its header, and writes the result to an output-file argument.

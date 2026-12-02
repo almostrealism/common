@@ -61,8 +61,16 @@ only recognized as subcommands of the `/flowtree` slash command (e.g. `/flowtree
 |---------|-------------|
 | `/status` | Show workstream status |
 | `/task <prompt>`, `/do <prompt>`, `/run <prompt>` | Submit a prompt |
-| `/flowtree stats [global]` | Show weekly job statistics (this week and last week) |
+| `/flowtree stats [global]` | Show weekly job statistics (this week and last week): this channel's workstream if it has one, otherwise across all workstreams; `global` always gives the global view |
 | `/flowtree archive [keep-channel]` | Archive this channel's workstream, and archive the Slack channel itself unless `keep-channel` is passed |
+
+`/flowtree` subcommands come in two groups, and `/flowtree help` lists them that way.
+`info`, `status`, `task`, `cancel`, `config`, `jobs` and `archive` act on the invoking
+channel's workstream; in a channel without one they reply that the command needs one and
+how to set it up. `stats`, `active` (alias `workstreams`) and `default-channel` are
+general and work from any channel. Every reply is ephemeral and goes back through the
+command's response URL rather than being posted into the channel, so the general
+commands also work in a DM with the app and in channels the bot has not joined.
 
 ### SlackNotifier
 
@@ -87,6 +95,7 @@ Lightweight HTTP server (NanoHTTPD, default port 7780) that receives status even
 | GET | `/api/workstreams` | -- | List registered workstreams (see [Workstream listing filters](#workstream-listing-filters) below) |
 | GET | `/api/workstreams/{id}/jobs/active` | -- | List jobs still recorded as running for a workstream; each entry carries `jobId`, `workstreamId`, `startedAt`, `heartbeatAt`, `ageSeconds`, `sinceHeartbeatSeconds`, `node` (when known), `state` (`RUNNING`, or `UNRESPONSIVE` once silent past the configured threshold), and `description` (see Javadoc on `FlowTreeApiEndpoint`) |
 | GET | `/api/workstreams/{id}/jobs/pending` | -- | List jobs the controller accepted but no worker has started; each entry carries `jobId`, `workstreamId`, `submittedAt`, `ageSeconds`, `submittedBy`, `requiredLabels`, `state` (`SUBMITTED`, or `LOST` once the wait passes the configured threshold), and `description`. Pending jobs are never auto-failed |
+| GET | `/api/jobs/{jobId}` | -- | One job's most recent event, read from the job store first so a job is found from the moment it is accepted; carries the event fields plus `state` (`SUBMITTED`, `LOST`, `RUNNING`, `UNRESPONSIVE`, or the terminal status, derived with the same thresholds as the listings above), `submittedAt` when recorded, `phase` when recorded, and `workstreamId` (from the store for a job no notifier has seen yet). `LOST` is a label, not a terminal status: `LostJobRecovery` escalates such a job, and it may still start |
 | POST | `/api/jobs/{jobId}/heartbeat` | `{"node":"...","phase":"..."}` | Liveness heartbeat posted on a timer by the job's own harness (`HarnessHeartbeatSender`); records the heartbeat and worker node, and the phase when given |
 | POST | `/api/workstreams/{id}/messages` | `{"text":"..."}` | Post a message to the workstream's channel |
 | POST | `/api/workstreams/{id}/jobs/{jobId}/messages` | `{"text":"..."}` | Post a message to the job's thread |
@@ -98,11 +107,14 @@ Lightweight HTTP server (NanoHTTPD, default port 7780) that receives status even
 | GET | `/api/health` | -- | Health check |
 | GET | `/api/stats` | -- | Weekly job statistics (query params: `workstream`, `period`) |
 | GET | `/api/stats/daily` | -- | Agent wall-clock time per day across every workstream (query params: `from`, `to`, `tz`; see [CI Integration: Daily Agent Time Endpoint](./ci-integration.md#daily-agent-time-endpoint)) |
+| GET | `/api/throughput/window` | -- | Windowed throughput retrospective (jobs by outcome, spend, tokens, per-kind/runner/model breakdowns). Query params: either `preset` (`1h`, `3h`, `6h`, `24h`, `7d`) or both `from` and `to` as ISO-8601 instants, never both forms; optional `workstream` — see `ThroughputQueryHandler` |
+| POST, GET | `/api/workstreams/{id}/jobs/{jobId}/blocked` | `{"category":"...","detail":"..."}` (POST) | Record (POST, from the `job_report_blocked` tool) or read back (GET, by the job's worker) an agent's claim that its job is blocked; an unknown `category` is rejected with 400 — see `BlockedEndpointHandler` |
 | GET | `/api/tracker/claimable` | -- | How many tasks of a tracker release an agent could claim (query params: `project`, `release` — names). Returns the tracker's own `{"ok", "release_id", "count"}`; used by CI to decide whether to start a task-planning round. 503 when the tracker is unreachable |
 | POST | `/api/tracker/claim` | `{"project", "release", "workstreamId"}` | Claims the next ready task of a tracker release (names) for a registered workstream, linking the task to it. Returns `{"ok": true, "task": {...}}`, or `"task": null` when nothing is claimable. Used by CI after registering the workstream, to hand the claimed task to the agent. 400 when a field is missing or blank, 404 when `workstreamId` is not registered, 503 when no tracker is configured, 502 when the tracker call fails |
 | GET | `/api/tools/{name}` | -- | Download a pushed tool's Python source file |
 | POST | `/api/alerts` | `{"text":"...","recipients":["..."],"severity":"INFO"}` | Deliver free-form text to the named SMS recipients configured via `setSmsCompliance`, subject to a per-caller rate limit and recipient opt-out. The response reports the `delivered`, `unknown`, `optedOut`, and `known` recipient names — see `AlertRequestHandler` |
 | POST | `/api/sms/inbound` | SignalWire form-encoded `From`, `To`, `Body` | Inbound-SMS webhook for carrier compliance keywords (STOP/START/HELP): records or clears the sender's opt-out in the `SmsOptOutRegistry` and replies with cXML — see `InboundSmsHandler` |
+| POST | `/api/github/webhook` | GitHub webhook delivery (`application/json`) | Signed GitHub webhook: posts pull request merges, closes and draft-status changes to the channel of the workstream that owns the head branch — see [GitHub Webhooks](./github-webhooks.md) |
 
 #### Workstream listing filters
 

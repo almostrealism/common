@@ -3,12 +3,32 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-SECRETS_DIR="${SECRETS_DIR:-/Users/Shared/flowtree/secrets}"
+# The host directory every piece of the stack's state lives under: secrets,
+# data, configuration. Every host path below derives from it, so a rehearsal
+# (--rehearse) on a machine that is not the deploy host points it at a scratch
+# directory and touches nothing else.
+FLOWTREE_HOST_DIR="${FLOWTREE_HOST_DIR:-/Users/Shared/flowtree}"
+SECRETS_DIR="${SECRETS_DIR:-${FLOWTREE_HOST_DIR}/secrets}"
 # The agent pool's configuration file. It is gitignored, so a fresh checkout
 # (a CI runner workspace, for instance) never contains it — an unattended
 # caller must point FLOWTREE_AGENT_ENV at a copy that lives outside the
 # working tree, conventionally under ${SECRETS_DIR}.
 AGENT_ENV="${FLOWTREE_AGENT_ENV:-flowtree/runtime/agent/.env}"
+
+# The controller stack's operator settings file. The compose project's own
+# env file (COMPOSE_ENV_FILE below) is gitignored, and a deploy runs from a
+# fresh checkout whose `actions/checkout` clean step (git clean -ffdx) deletes
+# ignored files — so any operator setting left only in that file is erased by
+# every deploy, which is how AR_CONSULTANT_BACKEND silently reset to its
+# compose default. This file lives OUTSIDE the working tree (beside the deploy
+# secrets by default) so a checkout clean never touches it, and the operator
+# edits it without a commit. Every non-FLEET_BIND_ADDR line it holds is carried
+# into COMPOSE_ENV_FILE on each rebuild (see write_compose_env), which is what
+# compose actually interpolates. One file for every operator setting, rather
+# than a repository variable per setting: it mirrors the agent pool's env file,
+# needs no CI change when a new setting is added, and can hold a value a
+# repository variable should not. Overridable like AGENT_ENV.
+CONTROLLER_ENV="${FLOWTREE_CONTROLLER_ENV:-${SECRETS_DIR}/controller.env}"
 
 # ── Usage ──────────────────────────────────────────────────────────
 usage() {
@@ -25,6 +45,15 @@ Usage: flowtree/runtime/rebuild.sh [services...] [--agents] [--with-llm]
                  and pull the default model. Used by the OpencodeRunner.
                  Override the model with LLM_MODEL (default: qwen3-coder:30b).
                  Override the host port with LLM_PORT (default: 11434).
+  --rehearse     Do everything a deploy does up to and including the
+                 preflight - the Maven build, every image build with the same
+                 flags, and the isolated preflight of the new images - then
+                 stop: nothing running is stopped, replaced or pruned. Images
+                 are built under a separate compose project name
+                 (REHEARSAL_PROJECT, default flowtree-rehearsal) so a
+                 rehearsal never retags the images a live stack runs. CI runs
+                 this on every pull request and every push to master, and the
+                 deploy workflow refuses a commit whose rehearsal did not pass.
   service names  Rebuild specific controller-stack services
 
 Examples:
@@ -49,6 +78,21 @@ project, and a replacement that does not become healthy is rolled back to
 the images that were running before.
 
 Environment variables consulted on every run:
+  FLOWTREE_HOST_DIR      the host directory the stack's secrets, data and
+                         configuration live under (default:
+                         /Users/Shared/flowtree); every other host path
+                         defaults beneath it
+  FLOWTREE_CONTROLLER_ENV
+                         path to the controller stack's operator settings file
+                         (default: ${SECRETS_DIR}/controller.env). It lives
+                         outside the working tree so a deploy's checkout clean
+                         never deletes it. Every setting in it (for example
+                         AR_CONSULTANT_BACKEND=openrouter) is carried into the
+                         compose project's env file, which compose interpolates.
+                         Precedence for a value this script also computes
+                         (FLEET_BIND_ADDR): an exported environment variable
+                         wins, then this file, then the computed default — so a
+                         value the operator sets always wins over the default.
   DEPLOY_WAIT_TIMEOUT    seconds the preflight, the swap and a rollback each
                          wait for services to become healthy (default: 6000)
   PREFLIGHT_TMP_ROOT     directory for the preflight's throwaway state
@@ -73,11 +117,13 @@ AGENTS=false
 AGENTS_ONLY=false
 WITH_LLM=false
 USE_CACHE=false
+REHEARSE=false
 SERVICES=()
 
 for arg in "$@"; do
   case "${arg}" in
     --help|-h)      usage ;;
+    --rehearse)     REHEARSE=true ;;
     --agents)       AGENTS=true ;;
     --agents-only)  AGENTS_ONLY=true ;;
     --with-llm|--llm) WITH_LLM=true ;;
@@ -85,6 +131,24 @@ for arg in "$@"; do
     *)              SERVICES+=("${arg}") ;;
   esac
 done
+
+# ── Rehearsal ──────────────────────────────────────────────────────
+#
+# A rehearsal builds and preflights exactly what a deploy would, under its own
+# compose project name: compose names the images it builds after the project,
+# so the live stack's image tags are never touched. Agent images are built but
+# never started, so the values the agent compose file needs to interpolate
+# (the two it requires, and the SSH key directory its volume list names) get
+# placeholders; none is a secret, and none reaches a running container.
+if [ "${REHEARSE}" = true ]; then
+  export COMPOSE_PROJECT_NAME="${REHEARSAL_PROJECT:-flowtree-rehearsal}"
+  export FLOWTREE_ROOT_HOST="${FLOWTREE_ROOT_HOST:-rehearsal.invalid}"
+  export CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN:-rehearsal-placeholder}"
+  export SSH_KEY_DIR="${SSH_KEY_DIR:-${FLOWTREE_HOST_DIR}/rehearsal-ssh}"
+  mkdir -p "${SSH_KEY_DIR}"
+  echo "Rehearsal: building and preflighting under compose project ${COMPOSE_PROJECT_NAME};" \
+    "nothing running will be stopped or replaced."
+fi
 
 # ── Agent configuration ────────────────────────────────────────────
 #
@@ -168,8 +232,8 @@ if [ ${#SERVICES[@]} -eq 0 ] || printf '%s\n' "${SERVICES[@]}" | grep -qwE "flee
   FLEET_SERVICES_SELECTED=true
 fi
 
-FLEET_DB_DATA_DIR="${FLEET_DB_DATA_DIR:-/Users/Shared/flowtree/fleet-db}"
-FLEET_GRAFANA_DATA_DIR="${FLEET_GRAFANA_DATA_DIR:-/Users/Shared/flowtree/grafana}"
+FLEET_DB_DATA_DIR="${FLEET_DB_DATA_DIR:-${FLOWTREE_HOST_DIR}/fleet-db}"
+FLEET_GRAFANA_DATA_DIR="${FLEET_GRAFANA_DATA_DIR:-${FLOWTREE_HOST_DIR}/grafana}"
 
 # docker compose interpolates the whole file on EVERY invocation from the
 # project directory — `exec`, `logs`, `ps`, the deploy workflow's own
@@ -186,16 +250,106 @@ FLEET_GRAFANA_DATA_DIR="${FLEET_GRAFANA_DATA_DIR:-/Users/Shared/flowtree/grafana
 # its value to the next run — and leave it behind for the next deploy.
 COMPOSE_ENV_FILE="${FLEET_COMPOSE_ENV_FILE:-flowtree/runtime/controller/.env}"
 
-persist_fleet_bind_addr() {
-  local tmp="${COMPOSE_ENV_FILE}.tmp"
-  { [ -f "${COMPOSE_ENV_FILE}" ] && grep -v '^FLEET_BIND_ADDR=' "${COMPOSE_ENV_FILE}"; \
-    echo "FLEET_BIND_ADDR=$1"; } > "${tmp}" || true
+# write_compose_env ADDR: rewrite the compose project's env file from the
+# operator settings file (CONTROLLER_ENV) plus the computed FLEET_BIND_ADDR.
+# The compose env file is fully derived — it is NOT where operator settings are
+# kept, because a deploy deletes it; CONTROLLER_ENV is. Every line of
+# CONTROLLER_ENV except its own FLEET_BIND_ADDR is carried through verbatim, and
+# FLEET_BIND_ADDR is appended from ADDR (which already reflects an operator
+# override, see the detection below), so the operator's address wins and is
+# never duplicated.
+#
+# The operator file may hold credentials, so the derived file is created 0600
+# (umask 077 before it exists, then an explicit chmod) and keeps that mode when
+# it is moved into place. A settings file that exists but cannot be read stops
+# the rebuild: carrying only FLEET_BIND_ADDR would silently reset every
+# operator setting to its compose default — the failure this file prevents.
+# grep's status 1 (every line was FLEET_BIND_ADDR) is not an error.
+write_compose_env() {
+  local tmp="${COMPOSE_ENV_FILE}.tmp" status=0
+  rm -f "${tmp}"
+  ( umask 077 && : > "${tmp}" )
+  chmod 600 "${tmp}"
+  if [ -f "${CONTROLLER_ENV}" ]; then
+    grep -v '^FLEET_BIND_ADDR=' "${CONTROLLER_ENV}" >> "${tmp}" || status=$?
+    if [ "${status}" -gt 1 ]; then
+      rm -f "${tmp}"
+      echo "ERROR: could not read the operator settings file ${CONTROLLER_ENV};" \
+        "refusing to deploy with every operator setting reset to its default" >&2
+      exit 1
+    fi
+  fi
+  echo "FLEET_BIND_ADDR=$1" >> "${tmp}"
   mv "${tmp}" "${COMPOSE_ENV_FILE}"
+}
+
+# require_readable_controller_env: validate the operator settings file once,
+# before either operator_setting or write_compose_env reads it. An absent file
+# is the legitimate "operator set nothing" case and is allowed. But a path that
+# exists and is NOT a readable regular file — a directory, a dangling symlink,
+# or a file whose permissions deny reading — must stop the deploy here: reading
+# no further would carry only FLEET_BIND_ADDR into the compose env and reset
+# every operator setting to its compose default, the exact failure this file
+# prevents. Validating up front also means the refusal is reported with this
+# clear message rather than as a raw sed/grep read error from whichever lookup
+# happened to touch the file first (operator_setting runs before
+# write_compose_env on the fleet path and would otherwise abort the script
+# under set -e with an opaque "Permission denied").
+require_readable_controller_env() {
+  # Neither a regular path nor a symlink present. This is either the legitimate
+  # "operator set nothing" case or a path that cannot be stat-ed because its
+  # directory is not searchable. Tell them apart: a directory that exists but
+  # has no execute bit hides whatever is at the path, so treating it as absent
+  # would carry only FLEET_BIND_ADDR and reset every operator setting — the
+  # failure this guard exists to prevent. Fail closed for that. A directory
+  # that is genuinely missing (a fresh host that never created the file) is the
+  # allowed absent case and still proceeds.
+  if [ ! -e "${CONTROLLER_ENV}" ] && [ ! -L "${CONTROLLER_ENV}" ]; then
+    local parent
+    parent="$(dirname "${CONTROLLER_ENV}")"
+    if [ -d "${parent}" ] && [ ! -x "${parent}" ]; then
+      echo "ERROR: the operator settings file ${CONTROLLER_ENV} cannot be reached because its" >&2
+      echo "  directory ${parent} is not searchable; refusing to deploy with every operator" >&2
+      echo "  setting reset to its default." >&2
+      exit 1
+    fi
+    return 0
+  fi
+  if [ ! -f "${CONTROLLER_ENV}" ]; then
+    echo "ERROR: the operator settings file ${CONTROLLER_ENV} exists but is not a regular" >&2
+    echo "  file; refusing to deploy with every operator setting reset to its default." >&2
+    exit 1
+  fi
+  if [ ! -r "${CONTROLLER_ENV}" ]; then
+    echo "ERROR: could not read the operator settings file ${CONTROLLER_ENV};" >&2
+    echo "  refusing to deploy with every operator setting reset to its default." >&2
+    exit 1
+  fi
+}
+
+# operator_setting KEY: the last value KEY is assigned in the operator settings
+# file, or empty when the file has none. Used so an operator-set FLEET_BIND_ADDR
+# in that file wins over detection, matching the env-var override.
+operator_setting() {
+  # Return empty-and-successful when the file is absent, not a non-zero exit:
+  # the caller assigns this in a bare `FLEET_BIND_ADDR="$(operator_setting ...)"`
+  # under `set -e`, where a failing command substitution aborts the script
+  # before detection can run.
+  [ -f "${CONTROLLER_ENV}" ] || return 0
+  sed -n "s/^$1=//p" "${CONTROLLER_ENV}" | tail -1
 }
 
 persisted_fleet_bind_addr() {
   [ -f "${COMPOSE_ENV_FILE}" ] && sed -n 's/^FLEET_BIND_ADDR=//p' "${COMPOSE_ENV_FILE}" | tail -1
 }
+
+# Both branches below read the operator settings file (operator_setting and
+# write_compose_env). Validate it once, before either does, so an unreadable or
+# non-regular file fails closed with a clear message instead of an opaque read
+# error. --agents-only touches neither branch and so never needs the file.
+if [ "${AGENTS_ONLY}" = false ]; then
+  require_readable_controller_env
+fi
 
 if [ "${AGENTS_ONLY}" = false ] && [ "${FLEET_SERVICES_SELECTED}" = true ]; then
   for secret_pair in "fleet-db-password:${FLEET_DB_DATA_DIR}" "grafana-admin-password:${FLEET_GRAFANA_DATA_DIR}"; do
@@ -240,6 +394,12 @@ if [ "${AGENTS_ONLY}" = false ] && [ "${FLEET_SERVICES_SELECTED}" = true ]; then
   # address at all is a hard stop: the compose file refuses to start the
   # stack without one, and silently binding to every interface is exactly
   # what the fleet design forbids.
+  # An operator value set in the settings file wins over detection, just as an
+  # exported FLEET_BIND_ADDR does (the guard above already honours that): the
+  # operator declares the address once, in the file that survives a deploy.
+  if [ -z "${FLEET_BIND_ADDR:-}" ]; then
+    FLEET_BIND_ADDR="$(operator_setting FLEET_BIND_ADDR)"
+  fi
   if [ -z "${FLEET_BIND_ADDR:-}" ]; then
     if command -v tailscale >/dev/null 2>&1; then
       FLEET_BIND_ADDR="$(tailscale ip -4 2>/dev/null | head -1 || true)"
@@ -273,18 +433,21 @@ if [ "${AGENTS_ONLY}" = false ] && [ "${FLEET_SERVICES_SELECTED}" = true ]; then
       ;;
   esac
   export FLEET_BIND_ADDR
-  persist_fleet_bind_addr "${FLEET_BIND_ADDR}"
+  write_compose_env "${FLEET_BIND_ADDR}"
   echo "Fleet services will bind to ${FLEET_BIND_ADDR}"
 elif [ "${AGENTS_ONLY}" = false ]; then
   # docker compose interpolates every service definition in the file before
   # selecting which ones to build/start, even for a single named non-fleet
   # service, so the fleet ports' mandatory ${FLEET_BIND_ADDR:?} still needs a
   # value here even though fleet-db/fleet-grafana are not being touched.
-  # The address a full rebuild persisted is the right one to reuse; only a
+  # An operator value wins, then the address a full rebuild persisted; only a
   # host that never ran a full rebuild falls back to loopback, and that value
-  # is never used to publish anything in this branch.
+  # is never used to publish anything in this branch. The compose env file is
+  # still rewritten from the operator settings so this service sees them too.
+  export FLEET_BIND_ADDR="${FLEET_BIND_ADDR:-$(operator_setting FLEET_BIND_ADDR)}"
   export FLEET_BIND_ADDR="${FLEET_BIND_ADDR:-$(persisted_fleet_bind_addr)}"
   export FLEET_BIND_ADDR="${FLEET_BIND_ADDR:-127.0.0.1}"
+  write_compose_env "${FLEET_BIND_ADDR}"
 fi
 
 # ── Maven build (needed by both controller and agent images) ───────
@@ -345,12 +508,13 @@ DEPLOY_WAIT_TIMEOUT="${DEPLOY_WAIT_TIMEOUT:-6000}"
 PREFLIGHT_SERVICES=(ar-memory ar-tracker flowtree-controller ar-manager)
 # Host paths the preflight shares read-only (or, for the model cache, as a
 # download cache only). They match the mounts in ${CONTROLLER_COMPOSE}.
-HOST_FLOWTREE_DIR="/Users/Shared/flowtree"
+HOST_FLOWTREE_DIR="${FLOWTREE_HOST_DIR}"
 
 # compose_project FILE: the compose project name FILE runs under, which is
 # also the prefix of the image names compose gives the services it builds.
 compose_project() {
-  local name
+  local name="${COMPOSE_PROJECT_NAME:-}"
+  [ -z "${name}" ] || { echo "${name}"; return 0; }
   name="$(docker compose -f "$1" config 2>/dev/null | sed -n 's/^name: *//p' | head -1 || true)"
   echo "${name:-$(basename "$(dirname "$1")")}"
 }
@@ -458,6 +622,17 @@ preflight_controller_stack() {
   # An empty workstream list: the controller starts with no Slack
   # workspaces, no GitHub organisations and nothing to schedule.
   printf 'workstreams: []\n' > "${dir}/controller/workstreams.yaml"
+  # A rehearsal runs on a machine with no stack state; the shared read-only
+  # mounts below must still exist. The deploy host already has them.
+  # ar-manager refuses to start without a token file, so a rehearsal makes a
+  # throwaway one; the preflight publishes no ports, so it reaches nothing.
+  if [ "${REHEARSE}" = true ]; then
+    mkdir -p "${HOST_FLOWTREE_DIR}/manager" "${HOST_FLOWTREE_DIR}/memory-data/model-cache" "${SECRETS_DIR}"
+    if [ ! -s "${HOST_FLOWTREE_DIR}/manager/manager-tokens.json" ]; then
+      AR_MANAGER_TOKEN_FILE="${HOST_FLOWTREE_DIR}/manager/manager-tokens.json" \
+        tools/mcp/manager/generate-token.sh rehearsal read >/dev/null
+    fi
+  fi
 
   # Each service runs the image just built for the real project, never
   # rebuilds or pulls, publishes nothing, and keeps its writable state in
@@ -487,7 +662,7 @@ services:
     ports: !reset []
     volumes: !override
       - ${dir}/controller:/config
-      - ${HOST_FLOWTREE_DIR}/secrets:/secrets:ro
+      - ${SECRETS_DIR}:/secrets:ro
   ar-manager:
     image: ${project}-ar-manager
     pull_policy: never
@@ -495,7 +670,7 @@ services:
     ports: !reset []
     volumes: !override
       - ${HOST_FLOWTREE_DIR}/manager:/config:ro
-      - ${HOST_FLOWTREE_DIR}/secrets:/secrets:ro
+      - ${SECRETS_DIR}:/secrets:ro
       - ${dir}/manager-state:/state
 EOF
 
@@ -503,6 +678,19 @@ EOF
   echo "Preflight: starting the new images in the isolated project ${preflight_project}: ${selected[*]}"
   "${preflight[@]}" up -d --no-build --wait --wait-timeout "${DEPLOY_WAIT_TIMEOUT}" "${selected[@]}" \
     || status=$?
+  # The new ar-manager must carry its documentation corpus: without it the
+  # server starts and passes its healthcheck but answers consult from nothing.
+  # The deploy workflow checks the live stack the same way after the swap.
+  if [ "${status}" -eq 0 ] && printf '%s\n' "${selected[@]}" | grep -qx ar-manager; then
+    local docs
+    docs="$("${preflight[@]}" exec -T ar-manager sh -c \
+      'find "$AR_DOCS_DIR" -name "*.md" -o -name "*.html" | wc -l' 2>/dev/null | tr -d '[:space:]' || true)"
+    echo "Preflight: ${docs:-0} documentation files in the new ar-manager image"
+    if [ "${docs:-0}" -lt 50 ]; then
+      echo "ERROR: the new ar-manager image has no usable documentation corpus (${docs:-0} files)." >&2
+      status=1
+    fi
+  fi
   if [ "${status}" -ne 0 ]; then
     "${preflight[@]}" ps -a >&2 || true
     "${preflight[@]}" logs --no-color --tail 100 >&2 || true
@@ -540,6 +728,13 @@ if [ "${AGENTS_ONLY}" = false ]; then
     CORPUS_COMMIT="$(git rev-parse HEAD 2>/dev/null || true)"
   fi
   export CORPUS_COMMIT
+  # The snapshot index also records when each file last changed, so consult
+  # can treat a note about a since-rewritten file as history. The window must
+  # equal PATH_DATES_WINDOW_DAYS in snapshot_index.py (test_dockerfile_packaging
+  # checks it); outside a checkout the file is empty and no dates are recorded.
+  PATH_DATES_FILE="tools/mcp/manager/snapshot-path-dates.txt"
+  git log --since=90.days.ago --format=@%aI --name-only --no-renames \
+    > "${PATH_DATES_FILE}" 2>/dev/null || : > "${PATH_DATES_FILE}"
   # Build only. Nothing running is stopped until every image of this deploy
   # (the agent pool's too) has been built and the new controller images have
   # passed the preflight — see "Swap" below.
@@ -708,7 +903,7 @@ if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
   # Pre-create the per-agent transcript subdirectories on the host so the
   # bind mounts resolve. Each agent gets a DISTINCT subdir (never shared)
   # — see the volume policy in flowtree/runtime/agent/docker-compose.yml.
-  TRANSCRIPT_DIR_HOST="${TRANSCRIPT_DIR_HOST:-/Users/Shared/flowtree/agent-transcripts}"
+  TRANSCRIPT_DIR_HOST="${TRANSCRIPT_DIR_HOST:-${FLOWTREE_HOST_DIR}/agent-transcripts}"
   for sub in $(grep -oE '/agent-[A-Za-z0-9_-]+:/agent-transcripts:rw' "${AGENT_COMPOSE}" | cut -d: -f1); do
     mkdir -p "${TRANSCRIPT_DIR_HOST}${sub}"
   done
@@ -724,6 +919,13 @@ fi
 
 if [ "${AGENTS_ONLY}" = false ]; then
   preflight_controller_stack
+fi
+
+# A rehearsal ends here: everything a deploy builds was built, and the new
+# controller-stack images passed the same preflight a deploy requires.
+if [ "${REHEARSE}" = true ]; then
+  echo "Rehearsal passed: every image built and the preflight passed; nothing running was touched."
+  exit 0
 fi
 
 # ── Swap ───────────────────────────────────────────────────────────

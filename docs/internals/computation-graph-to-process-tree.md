@@ -237,6 +237,11 @@ The `isolate()` method on `Process` wraps the process via `Process.of(this)`, cr
 an isolation boundary. Isolation decisions are made during the optimization phase — see
 [process-optimization-pipeline.md](process-optimization-pipeline.md).
 
+Because `Process.of` always creates a new wrapper, a parent does not use it to present its
+inputs as children. `ComputationBase` and `OperationList` present each input with
+`Process.asProcess`, which returns an input that is already a process unchanged and wraps
+only a supplier that is not one.
+
 **CRITICAL INSIGHT:** Never return `null` from `getValueAt()` in a process implementation.
 This breaks expression embedding and causes silent failures downstream.
 
@@ -311,14 +316,16 @@ Runnable compiled = optimized.get();
 ### Which entry points optimize
 
 `Process` is not the only way a graph reaches `get()`. The convenience methods on
-`Producer` are the common route, and most of them do **not** optimize:
+`Producer` are the common route. `evaluate(args)` optimizes; the lower-level entry
+points (`get()`, `evaluateExplicit(args)`, `into(...)`) do **not**:
 
 | Call | Optimizes? |
 |---|---|
 | `producer.get()` | No |
-| `producer.evaluate(args)` | No — `get().evaluate(args)` |
+| `producer.evaluate(args)` | **Yes** — `Process.optimized(this).get().evaluate(args)` |
+| `producer.evaluateExplicit(args)` | No — `get().evaluate(args)` |
 | `producer.into(destination)` | No — `get().into(destination)` |
-| `producer.evaluateOptimized(args)` | **Yes** — `Process.optimized(this).get().evaluate(args)` |
+| `producer.evaluateOptimized(args)` | **Yes** — deprecated alias of `evaluate(args)` |
 | `Process.optimized(producer).get()` | **Yes** |
 | `operationList.optimize().get()` | **Yes** |
 

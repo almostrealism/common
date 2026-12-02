@@ -75,6 +75,16 @@ import java.util.stream.Collectors;
  * enabling O(1) lookups thereafter. New children added after cache initialization are
  * automatically inserted into the cache.</p>
  *
+ * <h2>Thread Safety</h2>
+ * <p>The runtime listener is called from whichever thread completes a kernel, and
+ * independent kernels complete concurrently (the native backend records each dispatch on
+ * its coordinating thread), so the tree is mutated by several threads at once. Each node
+ * therefore guards its children, node cache, metadata cache and source map with its own
+ * monitor. A node only ever takes the monitor of a descendant while holding its own,
+ * never that of an ancestor, so the locks cannot deadlock. Without this, two threads
+ * creating nodes at once could each add a child to the unsynchronized list and one child,
+ * with every run later recorded into it, would be lost from {@link #getRunCount()}.</p>
+ *
  * <h2>Compilation Source Tracking</h2>
  * <p>{@link #recordCompilation} captures the generated source code and argument metadata
  * for each compiled operation. Recompilation of the same operation is logged as a warning;
@@ -245,7 +255,7 @@ public class OperationProfileNode extends OperationProfile
 	 * Delegates to {@link #addAllChildren(List)} after removing any existing children.
 	 * This method is necessary for deserialization.
 	 */
-	public void setChildren(List<OperationProfileNode> children) {
+	public synchronized void setChildren(List<OperationProfileNode> children) {
 		this.children = null;
 
 		if (children != null) {
@@ -264,7 +274,7 @@ public class OperationProfileNode extends OperationProfile
 	 * This method does not allow modification of the actual children, despite
 	 * returning a mutable {@link Collection} for compatibility with serialization.
 	 */
-	public Collection<OperationProfileNode> getChildren(Comparator<? super OperationProfileNode> comparator) {
+	public synchronized Collection<OperationProfileNode> getChildren(Comparator<? super OperationProfileNode> comparator) {
 		if (children == null) return Collections.emptyList();
 
 		return comparator == null ? new ArrayList<>(children) : children.stream()
@@ -284,6 +294,18 @@ public class OperationProfileNode extends OperationProfile
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Adds the child node for the operation, as {@link #addChild(OperationMetadata)} does,
+	 * so that the tree holds the operation, and the operations its metadata describes as its
+	 * children, before any of them records a result.</p>
+	 */
+	@Override
+	public void include(OperationMetadata metadata) {
+		addChild(metadata);
+	}
+
+	/**
 	 * Adds all nodes in the list as children by delegating to
 	 * {@link #addChild(OperationProfileNode)} for each.
 	 *
@@ -299,7 +321,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param node the child node to add
 	 */
-	protected void addChild(OperationProfileNode node) {
+	protected synchronized void addChild(OperationProfileNode node) {
 		if (children == null) children = new ArrayList<>();
 		children.add(node);
 
@@ -314,19 +336,25 @@ public class OperationProfileNode extends OperationProfile
 	 * Returns the metadata cache mapping operation keys to their human-readable
 	 * detail strings. Used during serialization and by summary formatters.
 	 *
-	 * @return the metadata cache, or {@code null} if no metadata has been recorded
+	 * <p>The runtime listener may record metadata concurrently, so this returns a copy
+	 * taken under the node's monitor rather than the live cache.</p>
+	 *
+	 * @return a snapshot of the metadata cache, or {@code null} if no metadata has been recorded
 	 */
-	public Map<String, String> getMetadata() {
-		return metadataCache;
+	public synchronized Map<String, String> getMetadata() {
+		return metadataCache == null ? null : new HashMap<>(metadataCache);
 	}
 
 	/**
 	 * Sets the metadata cache. Primarily used during deserialization.
 	 *
-	 * @param metadata the metadata cache to set
+	 * <p>The map is copied, so a caller that keeps and later modifies it cannot change
+	 * the cache without taking the node's monitor.</p>
+	 *
+	 * @param metadata the metadata cache to set, or {@code null} to clear it
 	 */
-	public void setMetadata(Map<String, String> metadata) {
-		this.metadataCache = metadata;
+	public synchronized void setMetadata(Map<String, String> metadata) {
+		this.metadataCache = metadata == null ? null : new HashMap<>(metadata);
 	}
 
 	/**
@@ -336,17 +364,17 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @return the measured time metric, or {@code null} if none recorded
 	 */
-	public TimingMetric getMeasuredTime() { return measuredTime; }
+	public synchronized TimingMetric getMeasuredTime() { return measuredTime; }
 
 	/**
 	 * Sets the measured time metric. Primarily used during deserialization.
 	 *
 	 * @param measuredTime the timing metric to set
 	 */
-	public void setMeasuredTime(TimingMetric measuredTime) { this.measuredTime = measuredTime; }
+	public synchronized void setMeasuredTime(TimingMetric measuredTime) { this.measuredTime = measuredTime; }
 
 	/** Lazily initializes the stage detail timing metric if not already present. */
-	protected void initStageDetailTime() {
+	protected synchronized void initStageDetailTime() {
 		if (stageDetailTime == null) stageDetailTime = new TimingMetric();
 	}
 
@@ -355,16 +383,19 @@ public class OperationProfileNode extends OperationProfile
 	 * durations recorded via {@link #getScopeListener(boolean)} with
 	 * {@code exclusive=false}.
 	 *
+	 * <p>A compilation thread may initialize the metric while a reader inspects it,
+	 * so it is read under the node's monitor.</p>
+	 *
 	 * @return the stage detail time metric, or {@code null} if none recorded
 	 */
-	public TimingMetric getStageDetailTime() { return stageDetailTime; }
+	public synchronized TimingMetric getStageDetailTime() { return stageDetailTime; }
 
 	/**
 	 * Sets the stage detail timing metric. Primarily used during deserialization.
 	 *
 	 * @param stageDetailTime the timing metric to set
 	 */
-	public void setStageDetailTime(TimingMetric stageDetailTime) { this.stageDetailTime = stageDetailTime; }
+	public synchronized void setStageDetailTime(TimingMetric stageDetailTime) { this.stageDetailTime = stageDetailTime; }
 
 	/**
 	 * Returns the human-readable detail string for the given metadata key.
@@ -373,7 +404,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param key the metadata key to look up
 	 * @return the detail string, or the key if not found, or empty string if key is {@code null}
 	 */
-	public String getMetadataDetail(String key) {
+	public synchronized String getMetadataDetail(String key) {
 		if (key == null) return "";
 
 		if (metadataCache != null && metadataCache.containsKey(key)) {
@@ -389,7 +420,10 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @return the measured duration in seconds
 	 */
-	public double getMeasuredDuration() { return measuredTime == null ? 0 : measuredTime.getTotal(); }
+	public double getMeasuredDuration() {
+		TimingMetric measured = getMeasuredTime();
+		return measured == null ? 0 : measured.getTotal();
+	}
 
 	/**
 	 * Returns the duration directly attributed to this node (excluding children).
@@ -451,15 +485,22 @@ public class OperationProfileNode extends OperationProfile
 	 * for this node and its descendants. Prefers the measured time if available,
 	 * then the node's own metric, then recursively merges child metrics.
 	 *
+	 * <p>The children are snapshotted under the node's monitor, so a child added
+	 * concurrently is either fully included or absent, and each child's metric is
+	 * merged outside this node's monitor.</p>
+	 *
 	 * @return the merged metric, or {@code null} if no timing data exists
 	 */
 	public TimingMetric getMergedMetric() {
-		if (measuredTime != null) return measuredTime;
+		TimingMetric measured = getMeasuredTime();
+		if (measured != null) return measured;
 		if (getMetric() != null) return getMetric();
-		if (children == null) return null;
+
+		List<OperationProfileNode> snapshot = childSnapshot();
+		if (snapshot == null) return null;
 
 		TimingMetric metric = new TimingMetric();
-		getChildren().stream()
+		snapshot.stream()
 				.map(OperationProfileNode::getMergedMetric)
 				.filter(Objects::nonNull)
 				.forEach(metric::addAll);
@@ -467,13 +508,42 @@ public class OperationProfileNode extends OperationProfile
 	}
 
 	/**
+	 * Returns a copy of the direct children taken under this node's monitor, or
+	 * {@code null} when no child has ever been added. Unlike {@link #getChildren()},
+	 * this distinguishes a node without children from a node whose child list is empty.
+	 *
+	 * @return a snapshot of the children, or {@code null} if there are none
+	 */
+	protected synchronized List<OperationProfileNode> childSnapshot() {
+		return children == null ? null : new ArrayList<>(children);
+	}
+
+	/**
 	 * Sets the map of compiled operation sources keyed by metadata key.
 	 * Primarily used during deserialization.
 	 *
-	 * @param operationSources the operation sources map to set
+	 * <p>The map and each of its source lists are copied, so a caller that keeps and later
+	 * modifies them cannot change the sources without taking the node's monitor.</p>
+	 *
+	 * @param operationSources the operation sources map to set, or {@code null} to clear it
 	 */
-	public void setOperationSources(Map<String, List<OperationSource>> operationSources) {
-		this.operationSources = operationSources;
+	public synchronized void setOperationSources(Map<String, List<OperationSource>> operationSources) {
+		this.operationSources = copySources(operationSources);
+	}
+
+	/**
+	 * Returns a copy of the given operation sources map in which each source list is also
+	 * copied, so the result shares no mutable structure with the argument.
+	 *
+	 * @param sources the map to copy, which may be {@code null}
+	 * @return the deep copy, or {@code null} if {@code sources} is {@code null}
+	 */
+	private static Map<String, List<OperationSource>> copySources(Map<String, List<OperationSource>> sources) {
+		if (sources == null) return null;
+
+		Map<String, List<OperationSource>> copy = new HashMap<>();
+		sources.forEach((key, list) -> copy.put(key, new ArrayList<>(list)));
+		return copy;
 	}
 
 	/**
@@ -481,10 +551,13 @@ public class OperationProfileNode extends OperationProfile
 	 * key to the list of {@link OperationSource} instances that were compiled
 	 * for that operation.
 	 *
-	 * @return the operation sources map, or {@code null} if no compilations recorded
+	 * <p>{@link #recordCompilation} may add sources concurrently, so this returns a copy of
+	 * the map and of each source list taken under the node's monitor, never the live map.</p>
+	 *
+	 * @return a snapshot of the operation sources, or {@code null} if no compilations recorded
 	 */
-	public Map<String, List<OperationSource>> getOperationSources() {
-		return operationSources;
+	public synchronized Map<String, List<OperationSource>> getOperationSources() {
+		return copySources(operationSources);
 	}
 
 	/**
@@ -493,7 +566,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param node the node to cache (including its entire subtree)
 	 */
-	protected void cache(OperationProfileNode node) {
+	protected synchronized void cache(OperationProfileNode node) {
 		if (nodeCache == null) {
 			nodeCache = new HashMap<>();
 		}
@@ -546,7 +619,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param top      whether this is a top-level lookup (enables cache init and node creation)
 	 * @return the matching node, or {@code null} if not found and {@code top} is {@code false}
 	 */
-	public OperationProfileNode getProfileNode(OperationMetadata metadata, boolean top) {
+	public synchronized OperationProfileNode getProfileNode(OperationMetadata metadata, boolean top) {
 		if (metadata == null) return null;
 
 		String key = metadataKey(metadata);
@@ -575,7 +648,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param key the metadata key to search for
 	 * @return an {@link Optional} containing the matching node, or empty if not found
 	 */
-	public Optional<OperationProfileNode> getProfileNode(String key) {
+	public synchronized Optional<OperationProfileNode> getProfileNode(String key) {
 		return getProfileNode(key, children != null);
 	}
 
@@ -588,7 +661,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param traverse whether to search child nodes if no cache hit
 	 * @return an {@link Optional} containing the matching node, or empty if not found
 	 */
-	public Optional<OperationProfileNode> getProfileNode(String key, boolean traverse) {
+	public synchronized Optional<OperationProfileNode> getProfileNode(String key, boolean traverse) {
 		if (Objects.equals(key, getKey())) {
 			return Optional.of(this);
 		} else if (nodeCache != null) {
@@ -611,7 +684,7 @@ public class OperationProfileNode extends OperationProfile
 	 *
 	 * @param metadata the metadata to record
 	 */
-	protected void recordMetadata(OperationMetadata metadata) {
+	protected synchronized void recordMetadata(OperationMetadata metadata) {
 		if (metadataCache == null) metadataCache = new HashMap<>();
 
 		String key = metadataKey(metadata);
@@ -633,7 +706,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param nanos              the duration in nanoseconds
 	 */
 	@Override
-	public void recordDuration(OperationMetadata requesterMetadata, OperationMetadata operationMetadata, long nanos) {
+	public synchronized void recordDuration(OperationMetadata requesterMetadata, OperationMetadata operationMetadata, long nanos) {
 		if (Objects.equals(getKey(), metadataKey(operationMetadata))) {
 			if (measuredTime == null) measuredTime = new TimingMetric();
 			measuredTime.addEntry(metadataKey(operationMetadata), nanos);
@@ -660,7 +733,7 @@ public class OperationProfileNode extends OperationProfile
 	 * @param code      the generated source code
 	 * @param nanos     the compilation time in nanoseconds
 	 */
-	public <A> void recordCompilation(OperationMetadata metadata,
+	public synchronized <A> void recordCompilation(OperationMetadata metadata,
 									  List<ArrayVariable<? extends A>> arguments,
 									  String code, long nanos) {
 		if (operationSources == null) {
@@ -767,7 +840,7 @@ public class OperationProfileNode extends OperationProfile
 	@Override
 	public String summary() {
 		if (getMetric() != null) return getMetric().summary(getName(), this::getMetadataDetail);
-		if (children != null) return getMergedMetric().summary(getName(), this::getMetadataDetail);
+		if (childSnapshot() != null) return getMergedMetric().summary(getName(), this::getMetadataDetail);
 		return super.summary();
 	}
 

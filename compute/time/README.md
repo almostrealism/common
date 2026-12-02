@@ -212,6 +212,21 @@ backend, Metal and OpenCL included. Bin counts must be powers of 2. A transform 
 along a strided axis of a multidimensional collection (see `FourierTransform`'s five-argument
 constructor).
 
+#### Log-Mel Spectrogram
+`TemporalFeatures` also provides the log-mel front end of audio-language models, matching
+`torchaudio`'s conventions:
+
+```java
+// Centered, reflect-padded STFT with a periodic Hann window (WindowComputation.Type.HANN_PERIODIC),
+// projected onto an HTK mel filterbank, then 10 * log10(max(energy, 1e-10))
+CollectionProducer mel = logMelSpectrogram(fftSize, hopSize, sampleRate, numMelBands,
+        fMin, fMax, signal);                                  // [frames, numMelBands]
+```
+
+`reflectPad` and `htkMelFilterbank` are available on their own, and `logMelFrames` computes the
+frames of a signal the caller has already padded (for example with
+`reflectPad(signal, padding, validLength)`, whose valid length is known only at run time).
+
 #### Multidimensional FFT and Spectral Analysis (`SpectralFeatures`)
 `SpectralFeatures`, which `TemporalFeatures` extends, works on fields sampled on regular periodic
 grids:

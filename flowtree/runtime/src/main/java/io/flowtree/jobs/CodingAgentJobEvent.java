@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.JsonFieldExtractor;
 import io.flowtree.git.TransientGitException;
 
 import java.time.Instant;
@@ -51,6 +52,15 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
     /** Number of agentic turns taken during the Claude Code session. */
     private int numTurns;
 
+    /** Input tokens the session consumed, or {@code 0} when the runner did not report them. */
+    private long inputTokens;
+    /** Output tokens the session produced, or {@code 0} when the runner did not report them. */
+    private long outputTokens;
+    /** Cache-read tokens the session consumed, or {@code 0} when the runner did not report them. */
+    private long cacheReadTokens;
+    /** Cache-write tokens the session produced, or {@code 0} when the runner did not report them. */
+    private long cacheWriteTokens;
+
     /** Session subtype / stop reason reported by Claude Code (e.g. "success", "error_max_turns"). */
     private String subtype;
     /** Whether Claude Code flagged the session as an error. */
@@ -73,6 +83,13 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
      * agent refactor.
      */
     private String runnerName;
+
+    /** Block category for a {@link Status#BLOCKED} event, or {@code null}; see {@link BlockReport}. */
+    private String blockedCategory;
+    /** Agent's free-text block detail for a {@link Status#BLOCKED} event, or {@code null}. */
+    private String blockedDetail;
+    /** Whether a {@link Status#BLOCKED} claim was corroborated by the harness. */
+    private boolean blockedVerified;
 
     /**
      * {@code true} when the post-completion command exhausted its per-job pass
@@ -171,6 +188,28 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         return event;
     }
 
+    /**
+     * Creates a {@link Status#BLOCKED} event for a Claude Code job whose agent
+     * declared, through the {@code job_report_blocked} tool, that it could not
+     * proceed. The block's category, detail, and verification state are carried
+     * on the event and summarised into the error-message slot so a reader sees
+     * the reason without decoding fields.
+     *
+     * @param jobId       the job identifier
+     * @param description human-readable description of the job
+     * @param report      the block the agent reported
+     * @return a new event with {@link Status#BLOCKED} status and the block detail
+     */
+    public static CodingAgentJobEvent blocked(String jobId, String description,
+                                              BlockReport report) {
+        CodingAgentJobEvent event = new CodingAgentJobEvent(jobId, Status.BLOCKED, description);
+        event.blockedCategory = report.getCategory();
+        event.blockedDetail = report.getDetail();
+        event.blockedVerified = report.isVerified();
+        event.setErrorMessage(report.describe());
+        return event;
+    }
+
     // ==================== Builder-pattern setters ====================
 
     /**
@@ -204,6 +243,26 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         this.costUsd = costUsd;
         setTotalCostUsd(costUsd);
         this.numTurns = numTurns;
+        return this;
+    }
+
+    /**
+     * Sets the token counts extracted from the runner's output. A runner that
+     * does not report tokens leaves these at {@code 0}, which the stats store
+     * records as "no token row" so the retrospective's coverage stays honest.
+     *
+     * @param inputTokens      input tokens consumed
+     * @param outputTokens     output tokens produced
+     * @param cacheReadTokens  cache-read tokens consumed
+     * @param cacheWriteTokens cache-write tokens produced
+     * @return this event for chaining
+     */
+    public CodingAgentJobEvent withTokenInfo(long inputTokens, long outputTokens,
+                                             long cacheReadTokens, long cacheWriteTokens) {
+        this.inputTokens = inputTokens;
+        this.outputTokens = outputTokens;
+        this.cacheReadTokens = cacheReadTokens;
+        this.cacheWriteTokens = cacheWriteTokens;
         return this;
     }
 
@@ -298,6 +357,26 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         return numTurns;
     }
 
+    @Override
+    public long getInputTokens() {
+        return inputTokens;
+    }
+
+    @Override
+    public long getOutputTokens() {
+        return outputTokens;
+    }
+
+    @Override
+    public long getCacheReadTokens() {
+        return cacheReadTokens;
+    }
+
+    @Override
+    public long getCacheWriteTokens() {
+        return cacheWriteTokens;
+    }
+
     /**
      * Returns the session subtype (stop reason) from Claude Code output.
      * Common values: "success", "error_max_turns".
@@ -386,6 +465,21 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         return runnerName;
     }
 
+    @Override
+    public String getBlockedCategory() {
+        return blockedCategory;
+    }
+
+    @Override
+    public String getBlockedDetail() {
+        return blockedDetail;
+    }
+
+    @Override
+    public boolean isBlockedVerified() {
+        return blockedVerified;
+    }
+
     /**
      * Sets the per-runner cost breakdown for this job.
      *
@@ -412,7 +506,8 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
 
     /**
      * Marks whether the recorded cost is incomplete (a lower bound) because an
-     * agent session was killed for inactivity before reporting its cost.
+     * agent session was killed — for inactivity, looping, or by a signal —
+     * before reporting its cost.
      *
      * @param costIncomplete {@code true} when the true cost is unknown and
      *                       exceeds the reported total
@@ -585,7 +680,74 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
     static CodingAgentJobEvent forJob(CodingAgentJob job, Exception error) {
         CodingAgentJobEvent event = statusFor(job, error);
         event.populateFrom(job);
+        event.foldEnforcementRetirements(job.sessionAccumulator().enforcementRetirements());
         return event;
+    }
+
+    /**
+     * Folds the enforcement-rule retirement reasons into this event's error
+     * message so they travel to the controller and surface in
+     * {@code workstream_get_job} and {@code workstream_context}.
+     *
+     * <p>The reasons are appended, not substituted: when the event already
+     * carries a terminal reason (a degraded or failed status), the retirements
+     * extend it rather than replace it. When there is nothing to append the
+     * message is left exactly as it was, so a clean success keeps its empty
+     * message.</p>
+     *
+     * @param retirements the retirement records accumulated during the job;
+     *                    {@code null} or empty leaves the message unchanged
+     */
+    private void foldEnforcementRetirements(List<String> retirements) {
+        if (retirements == null || retirements.isEmpty()) return;
+        String summary = String.join("\n", retirements);
+        String existing = getErrorMessage();
+        setErrorMessage(existing == null || existing.isEmpty()
+                ? summary : existing + "\n\n" + summary);
+    }
+
+    /**
+     * Populates the common fields and then the Claude-specific fields from the
+     * JSON {@code body} of a status post, the inverse of what {@link #toJson()}
+     * wrote for them. Overrides {@link JobCompletionEvent#populateFromBody(String)}
+     * so {@link JobCompletionEvent#fromStatusBody(String, Status, String, String)}
+     * reconstructs a coding-agent event polymorphically, without inspecting its
+     * runtime type.
+     *
+     * @param body the raw JSON body of the status post
+     */
+    @Override
+    protected void populateFromBody(String body) {
+        super.populateFromBody(body);
+        withClaudeCodeInfo(
+                JsonFieldExtractor.extractString(body, "prompt"),
+                JsonFieldExtractor.extractString(body, "sessionId"),
+                JsonFieldExtractor.extractInt(body, "exitCode"));
+        withTimingInfo(
+                JsonFieldExtractor.extractLong(body, "durationMs"),
+                JsonFieldExtractor.extractLong(body, "durationApiMs"),
+                JsonFieldExtractor.extractDouble(body, "costUsd"),
+                JsonFieldExtractor.extractInt(body, "numTurns"));
+        withTokenInfo(
+                JsonFieldExtractor.extractLong(body, "inputTokens"),
+                JsonFieldExtractor.extractLong(body, "outputTokens"),
+                JsonFieldExtractor.extractLong(body, "cacheReadTokens"),
+                JsonFieldExtractor.extractLong(body, "cacheWriteTokens"));
+        withSessionDetails(
+                JsonFieldExtractor.extractString(body, "subtype"),
+                JsonFieldExtractor.extractBoolean(body, "sessionIsError"),
+                JsonFieldExtractor.extractInt(body, "permissionDenials"),
+                JsonFieldExtractor.extractStringArray(body, "deniedToolNames"));
+        String commitMessageSource = JsonFieldExtractor.extractString(body, "commitMessageSource");
+        if (commitMessageSource != null) {
+            withCommitMessageSource(commitMessageSource);
+        }
+        withCostByRunner(JsonFieldExtractor.extractDoubleObject(body, "costByRunner"));
+        withCostByModel(JsonFieldExtractor.extractDoubleObject(body, "costByModel"));
+        withCostIncomplete(JsonFieldExtractor.extractBoolean(body, "costIncomplete"));
+        this.blockedCategory = JsonFieldExtractor.extractString(body, "blockedCategory");
+        this.blockedDetail = JsonFieldExtractor.extractString(body, "blockedDetail");
+        this.blockedVerified = JsonFieldExtractor.extractBoolean(body, "blockedVerified");
     }
 
     /**
@@ -599,12 +761,45 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
      * message rather than {@link Status#FAILED}, so a harness git hiccup is not
      * conflated with an agent failure.</p>
      *
+     * <p>A job whose new-type audit could not run ({@link NewTypeAudit#getFailure()})
+     * <em>and therefore withheld changed Java files</em> ({@link CodingAgentJob#getNewTypeRefusals()}
+     * non-empty) is reported {@link Status#DEGRADED} with the reason: a backstop
+     * that did not run must be noticed rather than read as a clean result. A
+     * failure that refused nothing — the working tree held no changed Java file
+     * for the audit to examine — withheld no work and does not degrade the
+     * outcome.</p>
+     *
+     * <p>A job whose primary session ran and was then killed by a signal —
+     * {@link PrimaryPhaseOutcome#killedBySignal()} — but whose work the later
+     * phases verified and committed is reported {@link Status#DEGRADED} rather
+     * than {@link Status#FAILED}. The kill was external (the harness's own kills
+     * are SIGKILL or set a watchdog flag), the tree holds real reviewed work,
+     * and this branch is reached before the blanket non-zero-exit and
+     * hard-failure branches so that outcome is graded by what it delivered. The
+     * reason names the signal cause and the primary's measured duration so the
+     * record states what happened rather than a self-reported {@code 0s}, and
+     * the event is marked {@link #withAutoPublishWhenDegraded(boolean) auto-publishable}
+     * so the controller opens its pull request. When a signal kill committed
+     * nothing the outcome stays {@link Status#FAILED}, but the reason still
+     * names the signal cause and measured duration rather than the generic
+     * {@code exited with code N}, so a killed launch is not mistaken for an
+     * ordinary non-zero exit.</p>
+     *
      * <p>A job with {@link CodingAgentJob#isEnforceChanges()} on that exited
      * cleanly with nothing committed is reported {@link Status#DEGRADED}. It
      * had to produce a change, and {@link EnforceChangesRule} has spent its
      * re-run budget ({@link CodingAgentJob#getMaxEnforceChangesRetries()},
      * possibly 0) without getting one. It delivered nothing a person can review,
      * and that is made visible rather than reported as success.</p>
+     *
+     * <p>A job whose agent reported a {@link BlockReport} is {@link Status#BLOCKED},
+     * and that outcome is authoritative over the process exit code: the block is
+     * a deliberate, controller-recorded declaration that the agent could not
+     * proceed, so a non-zero exit, a hard-failure signature, or a signal kill
+     * that follows it does not downgrade it to {@link Status#FAILED} or
+     * {@link Status#DEGRADED}. Only a genuine worker exception ({@code error}
+     * non-{@code null}) takes precedence, because that is the job machinery
+     * itself failing rather than the agent reporting its own state.</p>
      *
      * @param job   the job being completed
      * @param error the exception that terminated the job, or {@code null} for normal exit
@@ -619,6 +814,20 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
             }
             return failed(job.getTaskId(), job.getTaskString(), error.getMessage(), error);
         }
+        if (acc.blockReport() != null) {
+            return blocked(job.getTaskId(), job.getTaskString(), acc.blockReport());
+        }
+        PrimaryPhaseOutcome primary = job.primaryOutcome();
+        if (primary.killedBySignal()) {
+            if (job.hasPublishedCommit() || job.hasAgentCommitted()) {
+                CodingAgentJobEvent event = degraded(job.getTaskId(), job.getTaskString(),
+                        primary.describeSignalKill());
+                event.withAutoPublishWhenDegraded(true);
+                return event;
+            }
+            return failed(job.getTaskId(), job.getTaskString(),
+                    primary.describeSignalKillWithoutDelivery(), null);
+        }
         if (job.isPrimaryPhaseHardFailed() && acc.getExitCode() == 0) {
             return failed(job.getTaskId(), job.getTaskString(),
                     "Primary phase hard-failed (non-zero exit, 0s duration, no work performed)", null);
@@ -632,6 +841,13 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
                     "Post-completion command did not exit zero within "
                     + job.getMaxPostCompletionPasses()
                     + " pass(es) — gate abandoned, work may be incomplete");
+        }
+        String typeAuditFailure = job.getNewTypeAudit().getFailure();
+        if (typeAuditFailure != null && !job.getNewTypeRefusals().isEmpty()) {
+            return degraded(job.getTaskId(), job.getTaskString(),
+                    "The new-type audit could not run (" + typeAuditFailure
+                    + "), so no changed Java file was staged; skipped: "
+                    + String.join("; ", job.getSkippedFiles()));
         }
         if (job.workOutcome().allChangesDropped()) {
             return degraded(job.getTaskId(), job.getTaskString(),
@@ -671,6 +887,8 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
         JobSessionAccumulator acc = job.sessionAccumulator();
         withClaudeCodeInfo(job.getPrompt(), acc.getSessionId(), acc.getExitCode());
         withTimingInfo(acc.getDurationMs(), acc.getDurationApiMs(), acc.getCostUsd(), acc.getNumTurns());
+        withTokenInfo(acc.getInputTokens(), acc.getOutputTokens(),
+                acc.getCacheReadTokens(), acc.getCacheWriteTokens());
         withSessionDetails(acc.getSubtype(), acc.isError(), acc.getPermissionDenials(), acc.getDeniedToolNames());
         if (job.getCommitMessageSource() != null) {
             withCommitMessageSource(job.getCommitMessageSource());

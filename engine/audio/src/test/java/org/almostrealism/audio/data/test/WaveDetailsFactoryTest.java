@@ -16,15 +16,23 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveFeatures;
+import org.almostrealism.audio.data.WaveTagProvider;
+import org.almostrealism.audio.data.WaveTags;
+
+import java.util.Map;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.io.File;
 
 /**
  * Verifies the frequency analysis {@link WaveDetailsFactory} computes for audio
@@ -40,6 +48,9 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 	/** Model identifier reported by {@link FixedFeatureProvider}. */
 	private static final String MODEL = "fixed-model";
+
+	/** Tag version written by {@link CountingTagProvider}. */
+	private static final TagModelVersion TAG_VERSION = new TagModelVersion("tag-model", "v1");
 
 	/** Frame count given to stale frequency data stored before reanalysis. */
 	private static final int STALE_FRAMES = 10;
@@ -85,13 +96,15 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A record that already has features for the current model was analyzed after
-	 * the channel layout was corrected, so its frequency data is kept as it is.
+	 * A record that already has features for the current model and records that its
+	 * frequency data was analyzed in the current channel layout keeps its frequency
+	 * data as it is.
 	 */
 	@Test(timeout = 120000)
 	public void frequencyDataIsKeptWhenTheCurrentModelHasFeatures() {
 		WaveDetails details = stereoDetails();
 		storeStaleFrequencyData(details);
+		details.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
 		details.putFeatures(new WaveFeatures(MODEL, 1.0, 1, 8, 4, new PackedCollection(4, 8)));
 		PackedCollection stored = details.getFreqData();
 
@@ -101,6 +114,55 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		Assert.assertSame("Frequency data was recomputed", stored, details.getFreqData());
 		Assert.assertEquals(STALE_FRAMES, details.getFreqFrameCount());
+	}
+
+	/**
+	 * A record that has features for the current model but frequency data in the old
+	 * layout (analysed by a build that had the features but not the layout fix) has its
+	 * frequency data recomputed from the audio, without its features being recomputed,
+	 * and is then marked with the current layout.
+	 */
+	@Test(timeout = 120000)
+	public void currentFeaturesWithAnOldLayoutAreRepairedWithoutReencoding() {
+		WaveDetails details = stereoDetails();
+		storeStaleFrequencyData(details);
+		WaveFeatures features = new WaveFeatures(MODEL, 1.0, 1, 8, 4, new PackedCollection(4, 8));
+		details.putFeatures(features);
+		Assert.assertFalse(details.isFrequencyLayoutCurrent());
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(new FixedFeatureProvider());
+		factory.forExisting(details);
+
+		Assert.assertSame("Features were recomputed", features, details.getFeatures(MODEL));
+		Assert.assertNotEquals("Stale frequency data was kept", STALE_FRAMES, details.getFreqFrameCount());
+		assertLeftToneRightSilence(details);
+		Assert.assertEquals(WaveDetails.FREQUENCY_LAYOUT_VERSION, details.getFreqLayoutVersion());
+		Assert.assertTrue(details.isFrequencyLayoutCurrent());
+	}
+
+	/**
+	 * Only multi-channel frequency data has had more than one layout: single-channel
+	 * data is current whatever version it records, and multi-channel data is current
+	 * only when its version equals the {@link WaveDetails#FREQUENCY_LAYOUT_VERSION} this
+	 * build understands. An older version is stale, and an unknown newer one, which this
+	 * build cannot read, is treated as stale too rather than trusted.
+	 */
+	@Test(timeout = 30000)
+	public void onlyMultiChannelDataCanBeInAnOldLayout() {
+		WaveDetails mono = new WaveDetails("mono", SAMPLE_RATE);
+		mono.setFreqChannelCount(1);
+		Assert.assertTrue(mono.isFrequencyLayoutCurrent());
+		mono.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION + 1);
+		Assert.assertTrue("Single-channel data is current at any version", mono.isFrequencyLayoutCurrent());
+
+		WaveDetails stereo = new WaveDetails("stereo", SAMPLE_RATE);
+		stereo.setFreqChannelCount(2);
+		Assert.assertFalse(stereo.isFrequencyLayoutCurrent());
+		stereo.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
+		Assert.assertTrue(stereo.isFrequencyLayoutCurrent());
+		stereo.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION + 1);
+		Assert.assertFalse("An unknown newer layout is not trusted", stereo.isFrequencyLayoutCurrent());
 	}
 
 	/**
@@ -121,6 +183,84 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		Assert.assertNotSame("Stale frequency buffer was kept", stale, details.getFreqData());
 		Assert.assertTrue("Superseded frequency buffer was not released", stale.isDestroyed());
+	}
+
+	/**
+	 * An unreadable provider is never asked for audio. When existing details are
+	 * supplied for a provider that has since been marked corrupt, the factory
+	 * completes them from what they already hold and returns them unchanged,
+	 * rather than calling {@code provider.get(...)} — which, on a corrupt source,
+	 * would divide by its zero sample rate or dereference its absent audio. With
+	 * no existing details and an unreadable (or null) provider it returns null.
+	 */
+	@Test(timeout = 60000)
+	public void unreadableProviderIsNotAskedForAudio() {
+		File missing = new File(System.getProperty("java.io.tmpdir"),
+				"ar-wavedetailsfactory-missing-" + System.nanoTime() + ".wav");
+		FileWaveDataProvider corrupt = new FileWaveDataProvider(missing);
+		try {
+			corrupt.getSampleRate();
+			Assert.fail("Expected a RuntimeException for an unreadable file");
+		} catch (RuntimeException expected) {
+			Assert.assertFalse("the provider is now marked corrupt", corrupt.isReadable());
+		}
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+
+		WaveDetails existing = new WaveDetails("corrupt", SAMPLE_RATE);
+		Assert.assertSame("existing details are returned, the corrupt provider never read",
+				existing, factory.forProvider(corrupt, existing));
+
+		Assert.assertNull("an unreadable provider with no existing details yields null",
+				factory.forProvider(corrupt, null));
+		Assert.assertNull("a null provider with no existing details yields null",
+				factory.forProvider(null, null));
+
+		WaveDetails preserved = new WaveDetails("null-provider", SAMPLE_RATE);
+		Assert.assertSame("a null provider leaves supplied details intact",
+				preserved, factory.forProvider(null, preserved));
+	}
+
+	/**
+	 * A registered tag provider tags each sample on the same pass that computes its
+	 * features, once: the first analysis of a sample with audio writes tags under the
+	 * current version, and a second analysis of the same sample does not score it
+	 * again because it already carries those tags.
+	 */
+	@Test(timeout = 120000)
+	public void tagsRideTheAnalysisPassAndAreWrittenOnceWhenAbsent() {
+		WaveDetails details = stereoDetails();
+		CountingTagProvider tagger = new CountingTagProvider();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		WaveTags tags = details.getTags(TAG_VERSION);
+		Assert.assertNotNull("The sample was not tagged on the analysis pass", tags);
+		Assert.assertEquals(1, tagger.calls);
+
+		// A second pass finds the current-version tags already present and does not score again.
+		factory.forExisting(details);
+		Assert.assertEquals("The sample was scored again despite already being tagged", 1, tagger.calls);
+	}
+
+	/**
+	 * A sample with no audio to score (and no frequency data to synthesize audio from)
+	 * is not tagged: the factory returns before the tag hook, so the tagger is never
+	 * asked for a sample it could not score.
+	 */
+	@Test(timeout = 30000)
+	public void aSampleWithoutAudioIsNotTagged() {
+		WaveDetails details = new WaveDetails("silent", SAMPLE_RATE);
+		CountingTagProvider tagger = new CountingTagProvider();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		Assert.assertNull("A sample with no audio was tagged", details.getTags(TAG_VERSION));
+		Assert.assertEquals(0, tagger.calls);
 	}
 
 	/**
@@ -215,5 +355,25 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		@Override
 		public String getModelIdentifier() { return MODEL; }
+	}
+
+	/**
+	 * A tag provider that records how many times it is asked to score a sample and
+	 * writes a single fixed tag under {@link #TAG_VERSION}, so tests can verify the
+	 * factory tags each sample once without running a real tagging model.
+	 */
+	private static class CountingTagProvider implements WaveTagProvider {
+		/** Number of times {@link #tag(WaveDetails)} has been invoked. */
+		private int calls;
+
+		@Override
+		public TagModelVersion getTagVersion() { return TAG_VERSION; }
+
+		@Override
+		public boolean tag(WaveDetails details) {
+			calls++;
+			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
+			return true;
+		}
 	}
 }

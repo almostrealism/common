@@ -183,6 +183,8 @@ jobs:
       evals_changed: ${{ steps.filter.outputs.evals_changed }}
       exfil_guard_changed: ${{ steps.filter.outputs.exfil_guard_changed }}
       agent_protection_changed: ${{ steps.filter.outputs.agent_protection_changed }}
+      infra_classifier_changed: ${{ steps.filter.outputs.infra_classifier_changed }}
+      host_install_changed: ${{ steps.filter.outputs.host_install_changed }}
       agent_isolation_changed: ${{ steps.filter.outputs.agent_isolation_changed }}
       images_changed: ${{ steps.filter.outputs.images_changed }}
       # The branch this run is for, its base, and the commit under test, for
@@ -245,6 +247,8 @@ jobs:
             echo "evals_changed=true" >> "$GITHUB_OUTPUT"
             echo "exfil_guard_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_protection_changed=true" >> "$GITHUB_OUTPUT"
+            echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_isolation_changed=true" >> "$GITHUB_OUTPUT"
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
           }
@@ -316,8 +320,14 @@ jobs:
           # the wrapper pins. A change there alters how every Maven job resolves
           # and must therefore run build, maven-cache and the Maven validation
           # jobs rather than being classified docs-only.
+          #
+          # Every source extension the inline-comment check governs is listed
+          # too, so a change to only those files still runs that checkstyle step.
           CODE_FILES=$(git diff --name-only "$BASE" HEAD -- \
             '*.java' '*.xml' '*.yaml' '*.yml' '*.sh' '*.py' '*.groovy' '*.properties' \
+            '*.pdsl' '*.proto' '*.kt' '*.kts' '*.c' '*.h' '*.hpp' '*.cpp' '*.cc' '*.cl' \
+            '*.metal' '*.m' '*.mm' '*.glsl' '*.js' '*.cjs' '*.mjs' '*.jsx' '*.ts' '*.cts' \
+            '*.mts' '*.tsx' '*.gradle' '*.scala' '*.swift' '*.go' '*.rs' '*.cs' \
             '*/Dockerfile' 'Dockerfile' '.claude/settings.json' '.claude/hooks/' '.mvn/' \
             | grep -v '^docs/' | grep -v '\.md$' || true)
           if [ -z "$CODE_FILES" ]; then
@@ -424,6 +434,49 @@ jobs:
             echo "::notice::Agent-protection scripts changed — running their regression suites"
           else
             echo "agent_protection_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Infrastructure-failure classifier detection. tools/ci/infra-failure.sh
+          # holds INFRA_SIGNATURES and the shared log-reading helpers that both
+          # the flaky-test retry gate (rerun-flaky-tests.sh) and the auto-review
+          # job use to tell an infrastructure failure from a defect in the commit.
+          # Its standalone regression suite (tools/tests/test-infra-classification.sh)
+          # and the Python wiring tests (test_remediation_job_exclusivity.py, which
+          # read this file's auto-review GATE_JOBS and suppression conditions —
+          # the classifier's other half) both run in python-tests, but none of
+          # these files is a .py, so a change to the regex, the retry gate, or
+          # this file's auto-review wiring would not set python_changed. Give them
+          # their own flag so the classifier's suites run whenever they change —
+          # the same reason the guard and agent-protection flags exist.
+          INFRA_FILES=$(git diff --name-only "$BASE" HEAD -- \
+            'tools/ci/infra-failure.sh' \
+            'tools/ci/rerun-flaky-tests.sh' \
+            'tools/tests/test-infra-classification.sh' \
+            '.github/workflows/analysis.yaml' || true)
+          if [ -n "$INFRA_FILES" ]; then
+            echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Infrastructure-failure classifier changed — running its regression suite"
+          else
+            echo "infra_classifier_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Host install script detection. The native host install scripts
+          # under flowtree/runtime/agent/linux and the shared
+          # flowtree/runtime/agent/host/install-lib.sh are run and linted
+          # (shellcheck -x) by tools/tests/test_linux_host_install.py's
+          # ScriptHygieneTests, which python-tests discovers. None of those
+          # scripts (nor the flowtree-agent.service template that suite also
+          # reads) is a .py file, so a change to them would not set
+          # python_changed and the lint would never run on the edit — give them
+          # their own flag, the same reason the guard and classifier flags exist.
+          HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
+            'flowtree/runtime/agent/linux/' \
+            'flowtree/runtime/agent/host/' || true)
+          if [ -n "$HOST_INSTALL_FILES" ]; then
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Host install scripts changed — running their regression suite"
+          else
+            echo "host_install_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
           # Agent volume isolation detection. The agent-volume-isolation job
@@ -664,22 +717,28 @@ jobs:
       # The target is the repository Maven actually reads: MAVEN_REPO where the
       # self-hosted step set it (a per-runner subdirectory, never the shared
       # root, so another runner's repository is never touched), otherwise
-      # ~/.m2/repository. Resolved by the shell, where both are plain env vars.
+      # ~/.m2/repository. Resolved once, by the shell, where both are plain env
+      # vars, and published as the step's `path` output for the upload below —
+      # the same rule the restore steps follow: an action input never relies on
+      # an expression reading a value an earlier step wrote to GITHUB_ENV.
       - name: Clear previously installed project artifacts
-        run: rm -rf "${MAVEN_REPO:-$HOME/.m2/repository}/org/almostrealism"
+        id: project-artifacts
+        run: |
+          path="${MAVEN_REPO:-$HOME/.m2/repository}/org/almostrealism"
+          rm -rf "${path}"
+          echo "path=${path}" >> "${GITHUB_OUTPUT}"
 
       - name: Build
         run: mvn install -DskipTests -Dcheckstyle.skip=true
 
-      # From the same repository Maven installed into. env.MAVEN_REPO is set only
-      # by the self-hosted Select Maven repository step above; on a hosted runner
-      # that step is skipped, so the ~/.m2/repository fallback applies there.
+      # From the same repository Maven installed into: the path the clear step
+      # resolved, so the upload can never disagree with what Maven read.
       - name: Upload installed artifacts
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
           name: maven-installed-artifacts
-          path: ${{ env.MAVEN_REPO || '~/.m2/repository' }}/org/almostrealism
+          path: ${{ steps.project-artifacts.outputs.path }}
           # Long enough for the flaky-test retries and a manual re-run.
           retention-days: 3
           if-no-files-found: error
@@ -1976,6 +2035,7 @@ jobs:
     outputs:
       passed: ${{ steps.check.outcome == 'success' }}
       identifiers_passed: ${{ steps.identifiers.outcome == 'success' }}
+      inline_comments_passed: ${{ steps.comments.outcome == 'success' }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -2050,6 +2110,43 @@ jobs:
           git ls-files -z | python3 scripts/check-temporary-identifiers.py --diff "${RUNNER_TEMP}/change.diff" 2>&1 | tee "${RUNNER_TEMP}/identifier-output.txt"
           exit ${PIPESTATUS[1]}
 
+      # Design and rationale belong in javadoc; an inline comment is a line or
+      # two of nuance. The hooks that say so run only inside an agent session
+      # and only on the tools they are registered for, so this step is the one
+      # place the rule holds whatever wrote the change: an edit tool, a shell
+      # command, another agent runtime, a merge or a person. The check reads
+      # each changed file as it stands on this head and charges the change for
+      # every comment it wrote a line of, so a comment built up a few lines at
+      # a time is judged whole and a pre-existing one that the change left
+      # alone is not judged at all. It is the same module the hooks and the
+      # commit tool call, and it runs no commands itself.
+      - name: Check for long inline comments
+        id: comments
+        if: ${{ !cancelled() }}
+        env:
+          BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
+        run: |
+          # The checkout is the pull request's head, which may predate the
+          # diff mode of this module. This is an enforcement check, so a head
+          # without it is judged by the base branch's copy instead of being
+          # let through; only when neither has it is there nothing to run.
+          CHECKER=.claude/hooks/lib/inline_comment_check.py
+          if ! grep -q 'def decide_diff' "$CHECKER" 2>/dev/null; then
+            CHECKER="${RUNNER_TEMP}/inline_comment_check.py"
+            if ! git show "origin/${BASE_BRANCH}:.claude/hooks/lib/inline_comment_check.py" > "$CHECKER" \
+                || ! grep -q 'def decide_diff' "$CHECKER"; then
+              echo "::error::Neither this head nor origin/${BASE_BRANCH} carries an inline-comment check with a diff mode; the check could not run."
+              exit 1
+            fi
+            echo "::notice::This head predates the inline-comment diff check; using origin/${BASE_BRANCH}'s copy."
+          fi
+          if ! git diff --merge-base "origin/${BASE_BRANCH}" -M --unified=0 --no-color --no-ext-diff > "${RUNNER_TEMP}/comment-change.diff"; then
+            echo "::error::Could not diff this head against its merge base with origin/${BASE_BRANCH}; the inline-comment check could not run."
+            exit 1
+          fi
+          python3 "$CHECKER" --diff "${RUNNER_TEMP}/comment-change.diff" 2>&1 | tee "${RUNNER_TEMP}/comment-output.txt"
+          exit ${PIPESTATUS[0]}
+
       - name: Summary
         if: ${{ !cancelled() }}
         run: |
@@ -2074,6 +2171,53 @@ jobs:
             cat "${RUNNER_TEMP}/identifier-output.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no output captured)" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ "${{ steps.comments.outcome }}" = "failure" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "**Long inline comments in this change.**" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            cat "${RUNNER_TEMP}/comment-output.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "(no output captured)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # ─── Vendor-Promotion Log ──────────────────────────────────────────
+  # The log is a directory with one file per entry, so concurrent branches
+  # never edit the same file. This validates every entry and refuses a
+  # recreated single-file log. An entry is a Markdown file under docs/, which
+  # never sets code_changed, so this job depends only on `changes` and is NOT
+  # gated on code_changed: a branch that only adds an entry is still checked.
+  # A head without the script is judged by its merge base with origin/master:
+  # absent there means the branch predates it (skipped with a notice), present
+  # there means the branch removed or renamed it (fails). An unreadable base fails.
+  vendor-promotion-log:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Check vendor-promotion log entries
+        run: |
+          if [ ! -f scripts/vendor-promotion-log.py ]; then
+            if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
+              echo "::error::could not fetch origin/master, so whether this head removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if ! BASE=$(git merge-base origin/master HEAD); then
+              echo "::error::this head has no merge base with origin/master, so whether it removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if git cat-file -e "${BASE}:scripts/vendor-promotion-log.py" 2>/dev/null; then
+              echo "::error::scripts/vendor-promotion-log.py exists at this head's merge base with origin/master but is missing here — the validator was removed or renamed and cannot be disabled this way"
+              exit 1
+            fi
+            echo "::notice::scripts/vendor-promotion-log.py is not at this head's merge base with origin/master; the branch predates it, skipping"
+            exit 0
+          fi
+          python3 scripts/vendor-promotion-log.py check
 
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
@@ -2088,17 +2232,23 @@ jobs:
   # on `changes` and runs in parallel with build/checkstyle. Fails the PR
   # when any test fails, and a failure is submitted straight away by
   # auto-resolve-python, which quotes the output this job uploads. Gated on
-  # python_changed, exfil_guard_changed or agent_protection_changed, so the
-  # guard suites still run when only its shell adapter, allowlist, or
-  # settings.json registration changed, and the branch-check suites run when
-  # an agent-protection script changed — none of which set python_changed.
+  # python_changed, exfil_guard_changed, agent_protection_changed,
+  # infra_classifier_changed or host_install_changed, so the guard suites still
+  # run when only its shell adapter, allowlist, or settings.json registration
+  # changed, the branch-check suites run when an agent-protection script
+  # changed, the infrastructure classifier's suites run when only its shell
+  # scripts or this file's auto-review wiring changed, and the host-install
+  # script lint runs when only those shell scripts changed — none of which set
+  # python_changed.
   python-tests:
     needs: changes
     if: >-
       needs.changes.outputs.code_changed == 'true' &&
       (needs.changes.outputs.python_changed == 'true' ||
        needs.changes.outputs.exfil_guard_changed == 'true' ||
-       needs.changes.outputs.agent_protection_changed == 'true')
+       needs.changes.outputs.agent_protection_changed == 'true' ||
+       needs.changes.outputs.infra_classifier_changed == 'true' ||
+       needs.changes.outputs.host_install_changed == 'true')
     runs-on: ubuntu-latest
     # `bash` (rather than the default shell) runs every step with pipefail, so
     # piping a suite through `tee` still fails the step when the suite fails.
@@ -2126,6 +2276,17 @@ jobs:
           # test_migrate_workstreams.py needs pyyaml.
           python3 -m pip install -r tools/mcp/requirements.txt pyyaml
 
+      # The Linux host install scripts (flowtree/runtime/agent/linux plus the
+      # shared host/install-lib.sh) are linted by
+      # tools/tests/test_linux_host_install.py's ScriptHygieneTests, which skip
+      # themselves when shellcheck is not on PATH. Install it so that lint runs
+      # here rather than silently skipping. tools/tests/test_shellcheck_in_ci.py
+      # pins this step to the job that discovers tools/tests.
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
       - name: Run ar-manager MCP tests
         run: python3 -m unittest discover -v -s tools/mcp/manager -p "test_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
@@ -2147,12 +2308,36 @@ jobs:
           python3 -m unittest discover -v -s tools/ci -p "test_collect_master_failures.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_copilot_review_status.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_extract_branch_todos.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/ci -p "test_extract_crash_reports.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The shared infrastructure-failure classifier (tools/ci/infra-failure.sh)
+      # is a shell script, so its INFRA_SIGNATURES regex is exercised against
+      # real log samples by a shell suite rather than a unittest discovery. The
+      # Python wiring tests in test_remediation_job_exclusivity.py stub the log
+      # fetch, so this is the only CI coverage of the operational signatures.
+      - name: Run infrastructure classifier tests
+        run: bash tools/tests/test-infra-classification.sh 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The exfiltration guard's decision logic is Python under
       # .claude/hooks/lib; its tests build scratch git repositories and
       # drive the --stdin adapter contract, so they need git and a HOME.
       - name: Run exfiltration guard hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_exfiltration_guard_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The inline-comment policy is one module asked the same question by the
+      # edit hook, the shell-write check, the commit tool and the checkstyle
+      # job. Its suite is the list of ways round it, each one refused; the
+      # other two cover the routes that call it.
+      - name: Run inline comment policy tests
+        run: |
+          python3 -m unittest discover -v -s .claude/hooks/lib -p "test_inline_comment_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s .claude/hooks/lib -p "test_source_write_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/mcp/commit -p "test_commit_server.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # A file written with the edit tools to the session scratchpad or the
+      # temporary directory is one the person being worked for cannot read.
+      - name: Run scratch write hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_scratch_write_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The interface-bypass hook decides whether an edit is refused outright,
       # so its tests drive the same --stdin contract end to end, and need git to
@@ -2174,6 +2359,12 @@ jobs:
       # pin its registration in .claude/settings.json.
       - name: Run private link hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_private_url_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The vendor-promotion hook refuses an edit that adds vendor attribution or
+      # a claude.ai link to any file, and any write to the claude.ai document
+      # connector; these also pin its registration in .claude/settings.json.
+      - name: Run vendor promotion hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_vendor_promotion_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # A branch that tracks master blocks every tool call until it is fixed;
       # these cover what such a session may still run.
@@ -2339,9 +2530,18 @@ jobs:
             | awk '{print "- repo working tree: " $1}' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build ar-manager image
-        run: docker build -f tools/mcp/manager/Dockerfile -t ar-manager:ci .
+        env:
+          # The commit the checkout above fetched. The build context has no
+          # .git, so the image learns it from this build argument, as in
+          # rebuild.sh; without it consult reports the corpus commit "unknown".
+          CORPUS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          docker build --build-arg "CORPUS_COMMIT=${CORPUS_COMMIT}" \
+            -f tools/mcp/manager/Dockerfile -t ar-manager:ci .
 
       - name: Verify the documentation corpus reached the image
+        env:
+          CORPUS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           # Assert the corpus is present and non-trivial. An empty or missing
           # corpus would leave memory_recall's documentation grounding silently
@@ -2361,6 +2561,14 @@ jobs:
             echo "::error::${LEAKED} Java sources leaked into the image docs corpus."
             exit 1
           fi
+          # The snapshot index must record the commit passed as CORPUS_COMMIT.
+          RECORDED=$(docker run --rm --entrypoint python ar-manager:ci -c \
+            'import json, os; print(json.load(open(os.environ["AR_SNAPSHOT_INDEX"]))["corpus"]["commit"])')
+          echo "- corpus commit: $RECORDED" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RECORDED" != "$CORPUS_COMMIT" ]; then
+            echo "::error::The image's snapshot index records corpus commit '${RECORDED}', expected '${CORPUS_COMMIT}'."
+            exit 1
+          fi
 
       - name: Verify the server starts in the packaged layout
         run: |
@@ -2370,10 +2578,76 @@ jobs:
             'import ast, sys; ast.parse(open("/app/server.py").read()); print("server.py present and parseable")'
 
       - name: Build ar-memory image
-        run: docker build -f tools/mcp/memory/Dockerfile -t ar-memory:ci tools/mcp/memory
+        run: docker build -f tools/mcp/memory/Dockerfile -t ar-memory:ci tools/mcp
+
+      - name: Verify the memory server imports in the packaged layout
+        # Building is not enough: a module the server imports but the image
+        # lacks only fails when the server starts.
+        run: docker run --rm --entrypoint python ar-memory:ci -c "import store, server"
 
       - name: Build ar-tracker image
         run: docker build -f tools/tracker/Dockerfile -t ar-tracker:ci tools/tracker
+
+  # ─── Deploy Rehearsal ──────────────────────────────────────────────
+  # Runs the deploy itself, short of touching a running stack: the exact
+  # `flowtree/runtime/rebuild.sh` the Deploy Controller Stack workflow runs,
+  # with --rehearse. That is the deploy's own Maven build, every image build
+  # with the deploy's flags (--no-cache --pull, controller stack and agent
+  # pool), and the deploy's own preflight, which starts ar-memory, ar-tracker,
+  # flowtree-controller and ar-manager from the new images and requires every
+  # healthcheck to pass. There is no second description of the deploy to
+  # drift from the first: a change to rebuild.sh, a compose file, a
+  # Dockerfile, a build context or anything an image imports is exercised
+  # here because it is exercised by the deploy.
+  #
+  # Unconditional on purpose. It carries no path gate: a path list is a guess
+  # at what the images depend on, and the guess is how a packaging break
+  # reaches the deploy. It runs in validate runs (All Checks) and in master's
+  # push run (Test Checks), and deploy.yaml refuses to deploy a master commit
+  # whose push run has no successful `Deploy rehearsal` job. It is skipped
+  # only in a deployment-started test run, whose head the validate run
+  # already rehearsed.
+  #
+  # ubuntu-24.04-arm: the deploy host builds linux/arm64 images, so the
+  # rehearsal builds for the same architecture. Uploads no coverage, so per
+  # the analysis.needs rule it is NOT in that list; it IS in all-checks.
+  deploy-rehearsal:
+    name: Deploy rehearsal
+    needs: changes
+    if: needs.changes.result == 'success' && github.event_name != 'deployment'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      # The deploy host (the native macOS ar-deploy runner) builds with its own
+      # installed JDK, never actions/setup-java, so the rehearsal does the same:
+      # it selects the JDK of the expected major the hosted image already ships
+      # through the shared select-jdk action. This also keeps the single hosted
+      # setup-java contract (test_self_hosted_jdk.py) intact on this arm runner.
+      - name: Select and verify JDK
+        uses: ./.github/actions/select-jdk
+        with:
+          expected-major: ${{ env.EXPECTED_JDK_MAJOR }}
+
+      - name: Restore Maven dependencies
+        uses: ./.github/actions/restore-maven-cache
+        with:
+          cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
+
+      - name: Rehearse the deploy
+        env:
+          # Every host path the stack uses lives under this scratch directory.
+          FLOWTREE_HOST_DIR: ${{ runner.temp }}/flowtree
+          FLOWTREE_CONTROLLER_ENV: ${{ runner.temp }}/flowtree/secrets/controller.env
+          FLOWTREE_AGENT_ENV: ${{ runner.temp }}/flowtree/secrets/agent.env
+          FLEET_BIND_ADDR: 127.0.0.1
+          DEPLOY_WAIT_TIMEOUT: '900'
+        run: ./flowtree/runtime/rebuild.sh --rehearse --agents
 
   # ─── Flowtree Tests ────────────────────────────────────────────────
   # Runs in parallel with the test matrix after the validation gates.
@@ -4170,12 +4444,15 @@ jobs:
             # retries transient ones with backoff, so a 429 or a rate-limit page
             # can never be mistaken for the zip — the earlier `-sL` without `-f`
             # left the HTTP error body in the file and then tried to unzip it.
+            # No --retry-delay: a fixed delay turns off curl's doubling backoff
+            # (1s, 2s, 4s, ...), and a rate limit outlasts six tries 5s apart.
+            # curl also waits as long as a Retry-After header asks.
             JACOCO_VERSION=$(sed -n 's|.*<jacoco.version>\(.*\)</jacoco.version>.*|\1|p' pom.xml | head -n1)
             JACOCO_ZIP="${HOME}/.m2/repository/org/jacoco/jacoco/${JACOCO_VERSION}/jacoco-${JACOCO_VERSION}.zip"
             if [ ! -f "$JACOCO_ZIP" ]; then
               echo "jacoco-cli ${JACOCO_VERSION} not in the Maven cache; downloading from Maven Central"
               mkdir -p "$(dirname "$JACOCO_ZIP")"
-              curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --retry-max-time 120 \
+              curl -fsSL --retry 8 --retry-all-errors --retry-max-time 300 \
                 -o "$JACOCO_ZIP" \
                 "https://repo1.maven.org/maven2/org/jacoco/jacoco/${JACOCO_VERSION}/jacoco-${JACOCO_VERSION}.zip"
             else
@@ -4260,13 +4537,18 @@ jobs:
   #   auto-resolve-python  python-tests or python-evals failed. Submits at
   #                        once, from inside this run, without waiting for
   #                        anything else.
-  #   auto-review          Every other case, on attempt 1 only: a build
-  #                        failure, code policy violations, other quality gate
-  #                        failures, a docs-only review, or — when every gate
-  #                        passed — the general review. Submits as soon as the
-  #                        gates report, from inside this run, while the
-  #                        long-running test jobs are still going. The gates
-  #                        are deterministic, so there is nothing to retry.
+  #   auto-review          Every other case: a build failure, code policy
+  #                        violations, other quality gate failures, a docs-only
+  #                        review, or — when every gate passed — the general
+  #                        review. Submits as soon as the gates report, from
+  #                        inside this run, while the long-running test jobs are
+  #                        still going. The gates are deterministic, so there is
+  #                        nothing to retry, but the infra retry gate re-runs a
+  #                        gate that failed on infrastructure; auto-review runs
+  #                        on that later attempt too, and stages at most once
+  #                        across the run's attempts (the "earlier attempt"
+  #                        guard), so a validate run that passes on a retry
+  #                        still hands off without a second review round.
   #   auto-resolve         The slow path: failures of the long-running test
   #                        jobs (test, test-flowtree, test-media, the mac, CL
   #                        and CUDA lanes), in a test run. Runs on every
@@ -4290,10 +4572,14 @@ jobs:
   #     auto-resolve-submit.yaml must be equal: the final attempt is the one
   #     whose unconfirmed failures are handed to an agent.
   #     tools/tests/test_remediation_job_exclusivity.py holds these together.
-  #     auto-review is held to attempt 1 because a retry re-runs it whenever
-  #     one of its inputs failed (checkstyle, say) — and its agent, submitted
-  #     minutes into attempt 1, is very likely still working when a test
-  #     failure brings attempt 2 around.
+  #     auto-review runs on every attempt, but hands off at most once: a retry
+  #     re-runs it whenever one of its inputs failed (checkstyle, say), and its
+  #     agent — submitted minutes into the attempt that staged — is very likely
+  #     still working when a later attempt comes around, so auto-review stages
+  #     nothing once an earlier attempt of the same run staged a request. That
+  #     is also what lets a validate run re-run only for an infrastructure
+  #     failure (which attempt 1 suppressed rather than dispatched) hand off
+  #     from the passing attempt instead of stranding the pull request.
   #   - A python-tests or python-evals failure skips both of them (a
   #     python-tests failure also skips test-flowtree, which gates on it), and
   #     rerun-flaky-tests.sh never retries such a run, so auto-resolve-python
@@ -4423,6 +4709,23 @@ jobs:
           name: auto-resolve-python-request
           path: staged-request
 
+      # Grant the agent the right to edit the protected files the branch
+      # already changes (see tools/ci/detect-protected-file-changes.sh). Read
+      # from the trusted compare API, never the staged request. Writes the
+      # grants to $GITHUB_ENV for the submit step below.
+      - name: Grant edits to protected files the branch changes
+        env:
+          BRANCH: ${{ needs.changes.outputs.branch }}
+          BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
+          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f ./tools/ci/detect-protected-file-changes.sh ]; then
+            echo "::warning::The default branch has no tools/ci/detect-protected-file-changes.sh yet — the branch's protected-file changes are not granted"
+            exit 0
+          fi
+          bash ./tools/ci/detect-protected-file-changes.sh
+
       - name: Submit agent job
         env:
           # The target comes from this run's event, never from the staged
@@ -4442,6 +4745,10 @@ jobs:
           # A follow-up job CI runs in a loop; the object-oriented design review
           # belongs to a branch's initial work, not each remediation pass.
           OBJECT_ORIENTED_REVIEW_ENABLED: "false"
+          # A cheaper runner/model for phases a workstream leaves unset; set the
+          # AR_CI_FALLBACK_PHASE_CONFIG repository variable to switch models while
+          # experimenting. Unset → nothing is sent and resolution is unchanged.
+          FALLBACK_PHASE_CONFIG: ${{ vars.AR_CI_FALLBACK_PHASE_CONFIG }}
           # This is a remediation pass: the controller counts it against the
           # per-PR cap and records its commit as the loop's own (the cap resets
           # on a commit no pass produced).
@@ -4470,15 +4777,20 @@ jobs:
 
   auto-review:
     needs: [changes, build, python-tests, python-evals, code-policy-check, test-timeout-check, duplicate-code-check, test-integrity-check, deception-audit, agent-commit-validation, checkstyle]
-    # Attempt 1 only — see "Remediation Jobs" above. A python-tests or
-    # python-evals failure belongs to auto-resolve-python. Validate runs
-    # only: the review loop iterates on validation, and a test run (which
-    # repeats validation for the same commit) must not start another round.
+    # Validate runs only, and at most one handoff across a run's attempts — see
+    # "Remediation Jobs" above. A python-tests or python-evals failure belongs
+    # to auto-resolve-python. A test run (which repeats validation for the same
+    # commit) must not start another review round. It runs on every attempt,
+    # not attempt 1 alone: the infra retry gate (rerun-flaky-tests.sh) re-runs a
+    # validate run's failed gates when one failed on infrastructure, so a run
+    # whose attempt 1 suppressed the dispatch as infrastructure must still hand
+    # off when a later attempt passes. The "earlier attempt" guard below keeps
+    # it to a single handoff: it stages nothing when an earlier attempt already
+    # staged a request, so a retry never starts a second review round.
     if: >-
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.ref != 'refs/heads/master' &&
-      fromJSON(github.run_attempt) == 1 &&
       needs.changes.result == 'success' &&
       needs.python-tests.result != 'failure' &&
       needs.python-evals.result != 'failure'
@@ -4486,6 +4798,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      # Read the run's job list and job logs to tell an infrastructure gate
+      # failure from a deterministic one (tools/ci/infra-failure.sh).
+      actions: read
     outputs:
       staged: ${{ steps.upload.outcome == 'success' }}
       # 'false' when the latest Copilot review on this PR is an out-of-quota
@@ -4513,6 +4828,37 @@ jobs:
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # A validate run reaches attempt 2+ only because the infra retry gate
+      # (rerun-flaky-tests.sh) re-ran a gate that failed on infrastructure, and
+      # auto-review runs again on that attempt so a passing retry still hands
+      # off. But it must stage at most once across the run's attempts: two
+      # review rounds for one commit put two agents on the branch making
+      # conflicting edits. An earlier attempt's handoff is recorded by the
+      # auto-review-request artifact it staged (the same artifact the retry gate
+      # keys its auto-resolve-request check on), so a non-expired one from this
+      # run means an earlier attempt already handed off and this one stages
+      # nothing. The check runs before this attempt's own upload, so the only
+      # artifacts it sees are from earlier attempts. A failed query leaves
+      # earlier=false and the handoff proceeds: the controller's STARTED_AFTER
+      # guard still refuses a genuine duplicate, so favouring the handoff is the
+      # safe direction. Skipped on attempt 1, where no earlier attempt exists.
+      - name: Detect an earlier attempt's review handoff
+        id: earlier
+        if: fromJSON(github.run_attempt) != 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          COUNT=$(gh api "/repos/$REPO/actions/runs/$RUN_ID/artifacts?name=auto-review-request" \
+            --jq '[.artifacts[] | select(.expired | not)] | length' 2>/dev/null || echo "0")
+          if [ -n "$COUNT" ] && [ "$COUNT" != "0" ]; then
+            echo "::notice::An earlier attempt already staged an auto-review request — not starting a second review round"
+            echo "earlier=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "earlier=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Check quality gates
         if: needs.changes.outputs.code_changed == 'true' && needs.build.result == 'success' && needs.code-policy-check.outputs.passed == 'true'
         id: quality
@@ -4528,6 +4874,7 @@ jobs:
           DECEPTION_FINDING_COUNT: ${{ needs.deception-audit.outputs.finding_count }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
           TEMPORARY_IDENTIFIERS_PASSED: ${{ needs.checkstyle.outputs.identifiers_passed }}
+          INLINE_COMMENTS_PASSED: ${{ needs.checkstyle.outputs.inline_comments_passed }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
         run: |
           ./tools/ci/agent-protection/check-quality-gates.sh "${{ runner.temp }}/quality-gate-failures.txt"
@@ -4571,6 +4918,94 @@ jobs:
           fi
           echo "route=${ROUTE}" >> "$GITHUB_OUTPUT"
           echo "::notice::auto-review prompt: ${ROUTE}"
+
+      # A gate can fail on infrastructure — a plugin that would not download, a
+      # lost runner, a 5xx from a package host — rather than on the commit. One
+      # failed os-maven-plugin download in test-timeout-check once routed here
+      # as a quality-gate finding and dispatched an agent that had nothing to
+      # fix. When EVERY gate that would be reported to an agent failed that way,
+      # suppress the submission: "Auto-Resolve Submit"'s retry gate re-runs the
+      # whole pipeline after it completes, and that is what clears a transient
+      # infrastructure failure. The signature check is the retry gate's own
+      # (tools/ci/infra-failure.sh), shared so the two cannot drift. Only a
+      # failure route reaches this step; docs-review and general-review always
+      # submit. It is conservative on every doubt — a readable gate failure that
+      # is not infrastructure, an unreadable log, a script missing from an older
+      # checkout, or an unreachable jobs API all leave infra_only=false — so a
+      # genuine finding is never suppressed, only sent through its normal path.
+      - name: Classify failing gates as infrastructure or deterministic
+        id: infra
+        if: steps.route.outputs.route == 'build-failure' || steps.route.outputs.route == 'code-policy' || steps.route.outputs.route == 'quality-gates'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          # Every job whose failure check-quality-gates.sh can turn into a
+          # finding this run routes to an agent. That is the Maven gates
+          # (build, code-policy-check, test-timeout-check, duplicate-code-check,
+          # checkstyle) and the non-Maven integrity checks test-integrity-check
+          # (test-hiding, enforcement-tampering, exfil-guard, python-test-hiding)
+          # and agent-commit-validation (only_base_test_edits) — each of which
+          # drives the quality-gates route. All must be classified: a real
+          # integrity finding alongside an infrastructure gate failure has to
+          # register as genuine so the agent is still dispatched. (Their logs
+          # carry detector output, not infrastructure signatures, so a readable
+          # genuine failure classifies as deterministic and sets genuine_seen.)
+          # deception-audit is omitted on purpose: it is informational and never
+          # contributes a finding that routes here.
+          GATE_JOBS: "build code-policy-check test-timeout-check duplicate-code-check checkstyle test-integrity-check agent-commit-validation"
+        run: |
+          if [ ! -f ./tools/ci/infra-failure.sh ]; then
+            echo "::notice::infra-failure.sh absent from this checkout — not classifying gate failures as infrastructure"
+            echo "infra_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # shellcheck source=tools/ci/infra-failure.sh
+          . ./tools/ci/infra-failure.sh
+          JOBS=$(gh api --paginate \
+            "/repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | "\(.conclusion)\t\(.name)\t\(.id)"' 2>/dev/null || true)
+          if [ -z "$JOBS" ]; then
+            echo "::warning::Could not list the run's jobs — not classifying gate failures as infrastructure"
+            echo "infra_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          infra_seen=false
+          genuine_seen=false
+          for gate in $GATE_JOBS; do
+            line=$(printf '%s\n' "$JOBS" | awk -F '\t' -v j="$gate" '$2 == j { print; exit }')
+            if [ -z "$line" ]; then
+              continue
+            fi
+            conclusion=${line%%$'\t'*}
+            rest=${line#*$'\t'}
+            id=${rest#*$'\t'}
+            case "$conclusion" in
+              failure|timed_out) ;;
+              *) continue ;;
+            esac
+            rc=0
+            ci_infra_job_matches "$id" || rc=$?
+            if [ "$rc" = "0" ]; then
+              infra_seen=true
+              echo "::notice::Gate '$gate' failed on infrastructure"
+            else
+              # Readable-but-deterministic (rc=1) or unreadable (rc=2): treat as
+              # a genuine failure and let the agent see it. Dispatching is
+              # auto-review's normal action, so an unreadable log never suppresses
+              # it — the opposite-direction fallback from the retry gate's, each
+              # conservative for its own path.
+              genuine_seen=true
+              echo "::notice::Gate '$gate' failed, not classified as infrastructure (rc=$rc)"
+            fi
+          done
+          if [ "$infra_seen" = "true" ] && [ "$genuine_seen" = "false" ]; then
+            echo "::warning::Every failing gate is an infrastructure failure — not dispatching an agent; the Auto-Resolve Submit retry gate will re-run this pipeline"
+            echo "infra_only=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "infra_only=false" >> "$GITHUB_OUTPUT"
+          fi
 
       # GitHub Copilot has been dark for long stretches, posting only an
       # "insufficient remaining quota" notice in place of a review.
@@ -4632,7 +5067,7 @@ jobs:
           ./tools/ci/prompts/build-build-failure-prompt.sh "${{ runner.temp }}/agent-prompt.txt" "${{ runner.temp }}/branch-todos.txt"
 
       - name: Stage submit request (build failure)
-        if: steps.route.outputs.route == 'build-failure'
+        if: steps.route.outputs.route == 'build-failure' && steps.infra.outputs.infra_only != 'true' && steps.earlier.outputs.earlier != 'true'
         env:
           BRANCH: ${{ needs.changes.outputs.branch }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
@@ -4659,7 +5094,7 @@ jobs:
           ./tools/ci/prompts/build-policy-violation-prompt.sh "${{ runner.temp }}/agent-prompt.txt" "${{ runner.temp }}/branch-todos.txt"
 
       - name: Stage submit request (code policy violations)
-        if: steps.route.outputs.route == 'code-policy'
+        if: steps.route.outputs.route == 'code-policy' && steps.infra.outputs.infra_only != 'true' && steps.earlier.outputs.earlier != 'true'
         env:
           BRANCH: ${{ needs.changes.outputs.branch }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
@@ -4692,7 +5127,7 @@ jobs:
           ./tools/ci/prompts/build-quality-gate-prompt.sh "${{ runner.temp }}/quality-gate-failures.txt" "${{ runner.temp }}/agent-prompt.txt" "${{ runner.temp }}/branch-todos.txt"
 
       - name: Stage submit request (quality gates)
-        if: steps.route.outputs.route == 'quality-gates'
+        if: steps.route.outputs.route == 'quality-gates' && steps.infra.outputs.infra_only != 'true' && steps.earlier.outputs.earlier != 'true'
         env:
           BRANCH: ${{ needs.changes.outputs.branch }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
@@ -4723,7 +5158,7 @@ jobs:
           ./tools/ci/prompts/build-docs-review-prompt.sh "${{ runner.temp }}/agent-prompt.txt" "${{ runner.temp }}/branch-todos.txt"
 
       - name: Stage submit request (docs-only review)
-        if: steps.route.outputs.route == 'docs-review'
+        if: steps.route.outputs.route == 'docs-review' && steps.earlier.outputs.earlier != 'true'
         env:
           BRANCH: ${{ needs.changes.outputs.branch }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
@@ -4764,7 +5199,7 @@ jobs:
           fi
 
       - name: Stage submit request (general review)
-        if: steps.route.outputs.route == 'general-review'
+        if: steps.route.outputs.route == 'general-review' && steps.earlier.outputs.earlier != 'true'
         env:
           BRANCH: ${{ needs.changes.outputs.branch }}
           BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
@@ -4796,13 +5231,29 @@ jobs:
           ROUTE: ${{ steps.route.outputs.route }}
           QUALITY_FAILURE_COUNT: ${{ steps.quality.outputs.failure_count }}
           COPILOT_AVAILABLE: ${{ steps.copilot.outputs.copilot_available }}
+          INFRA_ONLY: ${{ steps.infra.outputs.infra_only }}
+          EARLIER: ${{ steps.earlier.outputs.earlier }}
         run: |
           {
             echo "## Auto-Review"
             echo ""
+            if [ "$EARLIER" = "true" ]; then
+              echo "> **Already handed off** — an earlier attempt of this run staged a review request for this commit, so this re-run of the gates (after an infrastructure retry) starts no second review round."
+              echo ""
+              echo "_Nothing was submitted._"
+              exit 0
+            fi
             if [ "$COPILOT_AVAILABLE" = "false" ]; then
               echo "> **Copilot unavailable** — the latest Copilot review on this PR is an \"insufficient remaining quota\" notice, so no Copilot review ran. The review agent is the only automated reviewer, and it will not wait for a Copilot review that is not coming."
               echo ""
+            fi
+            if [ "$INFRA_ONLY" = "true" ]; then
+              echo "> **Infrastructure failure** — the \`${ROUTE}\` gate(s) failed on infrastructure (a download, a lost runner, a server error), not on the commit. No agent was dispatched; the Auto-Resolve Submit retry gate will re-run this pipeline."
+              echo ""
+              echo "_No prompt was submitted._"
+              echo ""
+              echo "_Long-running test failures are not considered here: they are auto-resolve's, once the flaky-test retries are spent._"
+              exit 0
             fi
             case "$ROUTE" in
               docs-review)    echo "**Docs-only change** — submitted a job to review the docs changes (it does not implement a plan)." ;;
@@ -4850,6 +5301,23 @@ jobs:
           name: auto-review-request
           path: staged-request
 
+      # Grant the agent the right to edit the protected files the branch
+      # already changes (see tools/ci/detect-protected-file-changes.sh). Read
+      # from the trusted compare API, never the staged request. Writes the
+      # grants to $GITHUB_ENV for the submit step below.
+      - name: Grant edits to protected files the branch changes
+        env:
+          BRANCH: ${{ needs.changes.outputs.branch }}
+          BASE_BRANCH: ${{ needs.changes.outputs.base_branch }}
+          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ ! -f ./tools/ci/detect-protected-file-changes.sh ]; then
+            echo "::warning::The default branch has no tools/ci/detect-protected-file-changes.sh yet — the branch's protected-file changes are not granted"
+            exit 0
+          fi
+          bash ./tools/ci/detect-protected-file-changes.sh
+
       - name: Submit agent job
         env:
           # The target comes from this run's event, never from the staged
@@ -4875,6 +5343,10 @@ jobs:
           # A follow-up job CI runs in a loop; the object-oriented design review
           # belongs to a branch's initial work, not each remediation pass.
           OBJECT_ORIENTED_REVIEW_ENABLED: "false"
+          # A cheaper runner/model for phases a workstream leaves unset; set the
+          # AR_CI_FALLBACK_PHASE_CONFIG repository variable to switch models while
+          # experimenting. Unset → nothing is sent and resolution is unchanged.
+          FALLBACK_PHASE_CONFIG: ${{ vars.AR_CI_FALLBACK_PHASE_CONFIG }}
           # This is a remediation pass: the controller counts it against the
           # per-PR cap and records its commit as the loop's own (the cap resets
           # on a commit no pass produced).
@@ -4920,7 +5392,7 @@ jobs:
   # hands off" below); "Auto-Resolve Submit" submits the request once the run
   # completes, and rerun-flaky-tests.sh retries a run that staged nothing.
   # Stages nothing when no test failed — the review for this commit was
-  # auto-review's, on attempt 1. Its requests carry no STARTED_AFTER: the
+  # auto-review's, in the validate run. Its requests carry no STARTED_AFTER: the
   # submit workflow sets it to the start of this attempt, since the pipeline
   # start would make auto-review's own submission look like newer work.
   #
@@ -5716,10 +6188,12 @@ jobs:
       - test-timeout-check
       - duplicate-code-check
       - checkstyle
+      - vendor-promotion-log
       - python-tests
       - python-evals
       - agent-volume-isolation
       - docker-build
+      - deploy-rehearsal
       - test-flowtree
       - agent-e2e-faults
       - test
@@ -5752,10 +6226,12 @@ jobs:
           DUPLICATE_CODE_RESULT: ${{ needs.duplicate-code-check.result }}
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
+          VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
           DOCKER_BUILD_RESULT: ${{ needs.docker-build.result }}
+          DEPLOY_REHEARSAL_RESULT: ${{ needs.deploy-rehearsal.result }}
           TEST_FLOWTREE_RESULT: ${{ needs.test-flowtree.result }}
           AGENT_E2E_FAULTS_RESULT: ${{ needs.agent-e2e-faults.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -5795,10 +6271,12 @@ jobs:
           check_job "agent-commit-validation" "$AGENT_COMMIT_RESULT"
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
+          check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
           check_job "docker-build"            "$DOCKER_BUILD_RESULT"
+          check_job "deploy-rehearsal"        "$DEPLOY_REHEARSAL_RESULT"
           check_job "test-flowtree"           "$TEST_FLOWTREE_RESULT"
           check_job "agent-e2e-faults"        "$AGENT_E2E_FAULTS_RESULT"
           check_job "test"                    "$TEST_RESULT"
@@ -5838,10 +6316,12 @@ jobs:
           echo "| test-timeout-check | ${{ needs.test-timeout-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| docker-build | ${{ needs.docker-build.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| deploy-rehearsal | ${{ needs.deploy-rehearsal.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| test-flowtree | ${{ needs.test-flowtree.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-e2e-faults | ${{ needs.agent-e2e-faults.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| test | ${{ needs.test.result }} |" >> "$GITHUB_STEP_SUMMARY"
