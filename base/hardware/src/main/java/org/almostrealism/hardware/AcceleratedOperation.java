@@ -41,6 +41,8 @@ import org.almostrealism.hardware.mem.MemoryReplacementManager;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.TimingMetric;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -775,8 +777,7 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * work producing its inputs the same way.</p>
 	 *
 	 * <p><strong>Execution model.</strong> Two independent memory mechanisms may wrap
-	 * the kernel, and they unwind in reverse order of how they are set up. Every copy on both
-	 * sides is a {@link Submittable} over the operation's
+	 * the kernel. Every copy on both sides is a {@link Submittable} over the operation's
 	 * {@link io.almostrealism.code.ComputeContext#copy(Object, Object, Semaphore) ComputeContext copy},
 	 * chained on the completion it must be ordered after — nothing in this method blocks the
 	 * host; the operation's completion semaphore is the tail of the chain, waited only at a
@@ -814,10 +815,21 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 *   discard the result &mdash; which is why the aliasing slice is skipped, never copied.</li>
 	 * </ul>
 	 *
-	 * <p>When both apply, the unwind order is correctness-critical: the replacement's
-	 * {@code postprocess} (temp&rarr;aggregate) must run BEFORE aggregation's de-aggregation
-	 * (aggregate&rarr;originals), otherwise the de-aggregation reads a stale aggregate and the
-	 * result reads as zero.</p>
+	 * <p>When both apply, they move disjoint memory. The aggregate is allocated on the kernel's
+	 * provider (see {@link #createAggregatedInput}), which is the provider the replacement stages
+	 * onto, so the replacement never stages the aggregate; and an argument folded into the
+	 * aggregate is no longer a kernel argument the replacement could stage. Each group of copies is
+	 * therefore ordered after exactly the work it depends on and nothing else: both groups of
+	 * copy-ins after {@code dependsOn} (and the delivered arguments), both groups of copy-outs after
+	 * the kernel, with the kernel ordered after both copy-ins and the operation's completion
+	 * covering the kernel and both copy-outs. Ordering one group behind the other would add nothing
+	 * to correctness, but on a context that queues its own copies while a copy of memory it does
+	 * not own runs on the host (Metal, for an argument in native memory), a host copy chained on a
+	 * queued copy commits the command buffer to wait for it, and the work queued after the host
+	 * copy then waits for the host copy in turn: a dispatch with both kinds of argument would make
+	 * a round trip to the device for each group instead of one. The aggregate copies are submitted
+	 * before the replacement's on each side, so that they join the command buffer of the kernel
+	 * before a host copy chained on the kernel commits it.</p>
 	 *
 	 * <p><strong>Thread-local propagation.</strong> The dispatch below is registered as a
 	 * {@link AcceleratedProcessDetails#whenReady(Runnable) whenReady} listener. Once every
@@ -913,50 +925,33 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 				if (bindingListener != null) bindingListener.dispatched(getMetadata(), aggregating);
 
-				// The kernel chains on each copy-in group's merged completion (Submittable.submit)
-				// and on any asynchronously-delivered arguments merged in here, so it is ordered
-				// after every one of them with no host wait.
+				// Each copy group follows only what it depends on, merged with no host wait (see javadoc).
 				List<Semaphore> pending = process.getArgumentCompletions();
 				pending.add(dependsOn);
-				Semaphore ready = OperationSemaphore.all(getMetadata(), pending);
+				Semaphore arguments = OperationSemaphore.all(getMetadata(), pending);
 
-				if (aggregating) {
-					Semaphore prepared = Submittable.submit(argumentMap.getPrepareOperations(aggregateCopyOut), ready);
-					if (prepared != null) ready = inflight = prepared;
-				}
+				List<Semaphore> prepared = new ArrayList<>(Collections.singletonList(arguments));
+				if (aggregating) prepared.add(Submittable.submit(argumentMap.getPrepareOperations(aggregateCopyOut), arguments));
+				if (processing) prepared.add(Submittable.submit(process.getPrepareOperations(), arguments));
 
-				if (processing) {
-					Semaphore prepared = Submittable.submit(process.getPrepareOperations(), ready);
-					if (prepared != null) ready = inflight = prepared;
-				}
+				Semaphore ready = OperationSemaphore.all(getMetadata(), prepared);
+				if (ready != arguments) inflight = ready;
 
-				// Run the operator, chaining on the last copy-in (or the caller's prior completion).
 				Semaphore nextSemaphore = operator.accept(input, ready);
 				if (nextSemaphore != null) inflight = nextSemaphore;
 
 				// activeHeapStage avoids Heap.addPendingKernel()'s thread-local lookup; see javadoc above.
 				if (activeHeapStage != null) activeHeapStage.addPendingKernel(nextSemaphore);
 
-				Semaphore completion = nextSemaphore;
+				List<Semaphore> finished = new ArrayList<>(Collections.singletonList(nextSemaphore));
+				if (aggregateCopyOut) finished.add(Submittable.submit(argumentMap.getPostprocessOperations(output), nextSemaphore));
+				if (processing) finished.add(Submittable.submit(process.getPostprocessOperations(), nextSemaphore));
 
-				// Copy-out unwinds in reverse order; see the method javadoc
-				if (processing) {
-					Semaphore copyBack = Submittable.submit(process.getPostprocessOperations(), completion);
-					if (copyBack != null) completion = inflight = copyBack;
-				}
+				Semaphore completion = OperationSemaphore.all(getMetadata(), finished);
+				if (completion != nextSemaphore) inflight = completion;
 
-				if (aggregateCopyOut) {
-					Semaphore copyOut = Submittable.submit(argumentMap.getPostprocessOperations(output), completion);
-					if (copyOut != null) {
-						completion = inflight = copyOut;
-					}
-				}
-
-				// Adopt the final completion (the kernel, or the de-aggregation copy-out when present) as
-				// the process completion so callers wait on (and can chain via dependsOn) the actual end
-				// of the operation rather than the host-readiness latch. When the operator returns null
-				// (fully synchronous providers) the host latch remains the completion — behavior is
-				// unchanged.
+				// Callers wait on (and chain via dependsOn) the kernel and its copy-outs; a fully
+				// synchronous provider returns no completion, leaving the host latch in place.
 				process.setSemaphore(completion);
 
 				if (completion != null && completion != nextSemaphore && activeHeapStage != null) {

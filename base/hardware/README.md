@@ -718,6 +718,17 @@ ordered. Read-only memory is copied in but never back out, and its copy is issue
 so the copy cannot conflict with the work the kernel depends on, while its completion still covers
 that work.
 
+A kernel can both fold small arguments into an aggregate and stage an argument from another
+provider, as a cell graph on Metal does when it reads audio samples decoded into native memory.
+The two move disjoint memory (the aggregate is allocated on the kernel's provider, so it is never
+staged), and `AcceleratedOperation.apply` orders each group of copies after only what it depends
+on: both groups of copy-ins after the work the dispatch depends on, both groups of copy-outs after
+the kernel, with the kernel and the operation's completion covering both. A host copy of native
+memory chained on a queued Metal copy would commit the open command buffer to wait for it, and a
+Metal copy chained on that host copy would then open another, so ordering one group behind the other
+splits every such dispatch into several command buffers; ordered independently, the aggregate
+copies and the kernel share one.
+
 **Root Delegate Grouping:**
 
 ```java
