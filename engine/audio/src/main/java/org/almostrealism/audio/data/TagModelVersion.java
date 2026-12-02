@@ -48,37 +48,10 @@ public record TagModelVersion(String modelIdentifier, String vocabularyVersion) 
 	 *
 	 * @param modelIdentifier   the identifier of the tagging model
 	 * @param vocabularyVersion the version of the vocabulary
-	 * @throws NullPointerException     if either argument is {@code null}
-	 * @throws IllegalArgumentException if either argument contains a control character
-	 *                                  (any character below {@code U+0020}, including a
-	 *                                  newline, carriage return or marker separator) or
-	 *                                  has leading or trailing whitespace
+	 * @throws NullPointerException if either argument is {@code null}
 	 */
 	public TagModelVersion {
-		requireMarkerSafe(modelIdentifier, "modelIdentifier");
-		requireMarkerSafe(vocabularyVersion, "vocabularyVersion");
-	}
-
-	/**
-	 * Rejects a {@code null} value, one containing a control character, or one with
-	 * leading or trailing whitespace the marker reader's trim would not preserve.
-	 *
-	 * @param value the field value to validate
-	 * @param field the field name, used in the exception message
-	 * @throws NullPointerException     if {@code value} is {@code null}
-	 * @throws IllegalArgumentException if {@code value} contains a character below
-	 *                                  {@code U+0020} or has leading/trailing whitespace
-	 */
-	private static void requireMarkerSafe(String value, String field) {
-		Objects.requireNonNull(value, field);
-		for (int i = 0; i < value.length(); i++) {
-			if (value.charAt(i) < ' ') {
-				throw new IllegalArgumentException(field + " must not contain control characters"
-						+ " (found U+" + String.format("%04X", (int) value.charAt(i)) + ")");
-			}
-		}
-		if (!value.equals(value.trim())) {
-			throw new IllegalArgumentException(field + " must not have leading or trailing whitespace");
-		}
+		Objects.requireNonNull(modelIdentifier, "modelIdentifier");
+		Objects.requireNonNull(vocabularyVersion, "vocabularyVersion");
 	}
 }

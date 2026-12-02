@@ -258,20 +258,21 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 	/**
 	 * Returns the peak absolute sample across all channels, in dBFS (decibels
-	 * relative to a full-scale sample of 1.0).
+	 * relative to a full-scale sample of 1.0). The maximum is computed by a
+	 * single reduction over the whole collection, so only the resulting scalar
+	 * is transferred to the host.
 	 *
 	 * @return the peak level in dBFS, or negative infinity for digital silence
 	 *         or audio with no frames
 	 */
 	public double peakDbfs() {
-		int frames = getFrameCount();
-		double peak = 0;
-		for (int channel = 0; channel < getChannelCount(); channel++) {
-			for (double sample : getChannelData(channel).toArray(0, frames)) {
-				peak = Math.max(peak, Math.abs(sample));
-			}
+		int length = getData().getMemLength();
+		if (length == 0) return Double.NEGATIVE_INFINITY;
+
+		try (PackedCollection result = cp(getData().reshape(length)).abs().max().evaluate()) {
+			double peak = result.toDouble(0);
+			return peak > 0 ? 20 * Math.log10(peak) : Double.NEGATIVE_INFINITY;
 		}
-		return peak > 0 ? 20 * Math.log10(peak) : Double.NEGATIVE_INFINITY;
 	}
 
 	/**

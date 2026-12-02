@@ -57,6 +57,26 @@ public class OutputLineLifecycleForwardingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Every wrapper forwards {@link OutputLine#reset()} to the line it wraps,
+	 * so a device-recovery reset routed through it reaches the hardware line.
+	 */
+	@Test(timeout = 30000)
+	public void wrappersForwardReset() {
+		List<Function<OutputLine, OutputLine>> wrappers = List.of(
+				SilenceDetectionOutputLine::new,
+				out -> new DelegatedAudioLine(null, out, 1024),
+				out -> new OutputLineGroup(List.of(out)));
+
+		for (Function<OutputLine, OutputLine> wrap : wrappers) {
+			RecordingOutputLine inner = new RecordingOutputLine();
+			OutputLine wrapper = wrap.apply(inner);
+			wrapper.reset();
+			Assert.assertEquals(wrapper.getClass().getSimpleName() + " must forward reset",
+					List.of("reset"), inner.calls);
+		}
+	}
+
+	/**
 	 * Wraps a recording line with {@code wrap}, drives the wrapper through
 	 * stop, flush and start, and asserts the recording line saw exactly those
 	 * calls in that order.
@@ -90,5 +110,8 @@ public class OutputLineLifecycleForwardingTest extends TestSuiteBase {
 
 		@Override
 		public void flush() { calls.add("flush"); }
+
+		@Override
+		public void reset() { calls.add("reset"); }
 	}
 }

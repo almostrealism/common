@@ -868,16 +868,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Asynchronously computes details for the given file path. The returned copy
-	 * completes exceptionally if the computation fails.
+	 * Asynchronously computes details for the given file path, mapping the job's null failure result to an exception.
 	 *
 	 * @param filePath the filesystem path to the audio file
 	 * @param priority true for high priority, false for background
-	 * @return a future for the completed details
+	 * @return a future for the details, completed exceptionally (never with {@code null}) on failure
 	 */
 	public CompletableFuture<WaveDetails> getDetailsForFile(String filePath, boolean priority) {
-		return getDetails(new FileWaveDataProvider(filePath), false,
-				priority ? HIGH_PRIORITY : DEFAULT_PRIORITY).copy();
+		return getDetails(new FileWaveDataProvider(filePath), false, priority ? HIGH_PRIORITY : DEFAULT_PRIORITY)
+				.thenApply(details -> Optional.ofNullable(details).orElseThrow(() ->
+						new IllegalStateException("No details could be computed for " + filePath)));
 	}
 
 	// ── Internal core ─────────────────────────────────────────────────

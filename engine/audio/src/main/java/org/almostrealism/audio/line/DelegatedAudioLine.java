@@ -202,4 +202,14 @@ public class DelegatedAudioLine implements AudioLine, Delegated<AudioLine> {
 		OutputLine out = outputDelegate;
 		if (out != null) out.flush();
 	}
+
+	/**
+	 * Resets the current output delegate, if any, so that a device-recovery
+	 * reset routed through this line reaches the line behind it.
+	 */
+	@Override
+	public void reset() {
+		OutputLine out = outputDelegate;
+		if (out != null) out.reset();
+	}
 }
