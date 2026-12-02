@@ -391,6 +391,13 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 * {@link #setValidatedModel(String, Predicate)} records, so it is routed through that
 	 * method: a subclass that refines the established form keeps governing every library
 	 * without a tag provider, as the interface's default implementation promises.</p>
+	 *
+	 * <p>A non-null tag version is written verbatim into the line-oriented marker, so a tag
+	 * version carrying a line break (one that the {@code AudioLibrary} path rejects before it
+	 * reaches here) is rejected at this boundary rather than silently corrupting the marker.
+	 * The field separators the serialized key uses remain valid.</p>
+	 *
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break
 	 */
 	@Override
 	public void setValidatedModel(String modelIdentifier, String tagVersion,
@@ -416,9 +423,17 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 * @param modelIdentifier the validated feature model, or {@code null}
 	 * @param tagVersion      the validated tag version, or {@code null}
 	 * @param complete        whether the given stored identifiers are all complete
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break, which
+	 *                                  would split or truncate the marker's tag line and so
+	 *                                  provoke perpetual re-analysis on reopen
 	 */
 	private void writeValidatedMarker(String modelIdentifier, String tagVersion,
 									  Predicate<Set<String>> complete) {
+		if (tagVersion != null && (tagVersion.indexOf('\n') >= 0 || tagVersion.indexOf('\r') >= 0)) {
+			throw new IllegalArgumentException("tagVersion must not contain a line break; it would"
+					+ " corrupt the line-oriented validated-model marker");
+		}
+
 		synchronized (writeLock) {
 			if ((modelIdentifier == null && tagVersion == null) || !complete.test(allIdentifiers())) {
 				clearValidatedModel();

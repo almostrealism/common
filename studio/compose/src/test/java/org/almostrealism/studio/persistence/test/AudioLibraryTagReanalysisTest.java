@@ -236,4 +236,56 @@ public class AudioLibraryTagReanalysisTest extends TestSuiteBase {
 		rel2.stop();
 		upgraded.close();
 	}
+
+	/**
+	 * {@link AudioLibrary#isReanalysisNeeded()} reads the validated feature model and tag
+	 * version from a single marker snapshot, not through the per-value
+	 * {@link org.almostrealism.audio.data.WaveDetailsStore#needsReanalysis(String)} and
+	 * {@link org.almostrealism.audio.data.WaveDetailsStore#needsTagReanalysis(String)}
+	 * queries, so the two can never describe different written states. A store whose
+	 * per-value getters disagree with the atomic pair would, on the separate-read path,
+	 * report re-analysis for a pair the marker never validated together; reading the pair
+	 * once reports no re-analysis. The store here throws from the per-value getters, so a
+	 * regression back to the separate reads fails rather than silently returning a mixed
+	 * answer.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 300000)
+	public void isReanalysisNeededReadsTheModelAndTagVersionFromOneSnapshot() throws Exception {
+		// The serialized tag version joins the tagging model and vocabulary with the U+001F
+		// field separator, the form TagValidationKeys writes and the library compares against.
+		String serialized = "clapv1";
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile()) {
+			@Override
+			public String getValidatedModel() {
+				throw new AssertionError("isReanalysisNeeded must read the atomic model/tag pair");
+			}
+
+			@Override
+			public String getValidatedTagVersion() {
+				throw new AssertionError("isReanalysisNeeded must read the atomic model/tag pair");
+			}
+		};
+
+		try {
+			store.put("item", new WaveDetails("item", SAMPLE_RATE));
+			store.setValidatedModel(MODEL, serialized, ids -> true);
+
+			Assert.assertEquals("the stored pair matches the current model and tag version", serialized,
+					store.getValidatedModelAndTagVersion()[1]);
+
+			AudioLibrary library = openLibrary(store, new CountingTagProvider("clap", "v1"),
+					Collections.synchronizedList(new ArrayList<>()));
+			try {
+				Assert.assertFalse("a matching model and tag pair needs no re-analysis",
+						library.isReanalysisNeeded());
+			} finally {
+				library.stop();
+			}
+		} finally {
+			store.close();
+		}
+	}
 }

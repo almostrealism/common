@@ -1035,22 +1035,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns whether this library's stored items must be re-analysed, for the current
-	 * feature model ({@link WaveDetailsStore#needsReanalysis(String)}) or, when a tag
-	 * provider is configured, for the current tag version
-	 * ({@link WaveDetailsStore#needsTagReanalysis(String)}). A tagging-model or
-	 * vocabulary-version change — and descriptive tagging first being enabled over a
-	 * library that predates it — is reported as a re-analysis just as a feature-model
-	 * change is. A library without a backing store never re-analyses.
-	 *
+	 * Returns whether this library's stored items must be re-analysed, for the current feature
+	 * model or, when a tag provider is configured, for the current tag version; a library with
+	 * no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary change,
+	 * and descriptive tagging first enabled over a library that predates it, re-analyses just as
+	 * a feature-model change does. The model and tag version are read from one marker snapshot
+	 * ({@link WaveDetailsStore#getValidatedModelAndTagVersion()}) so a concurrent atomic marker
+	 * replacement is never straddled into a {@code (model, tagVersion)} pair never validated together.
 	 * @return {@code true} if the stored items are re-analysed for the current model or tag version
 	 */
 	public boolean isReanalysisNeeded() {
-		if (store == null) return false;
-		if (store.needsReanalysis(currentModelId())) return true;
+		if (store == null || store.size() == 0) return false;
 
+		String[] validated = store.getValidatedModelAndTagVersion();
+		String modelId = currentModelId();
+		if (modelId != null && !modelId.equals(validated[0])) return true;
 		String tagVersion = TagValidationKeys.currentTagVersionString(factory);
-		return tagVersion != null && store.needsTagReanalysis(tagVersion);
+		return tagVersion != null && !tagVersion.equals(validated[1]);
 	}
 
 	/**

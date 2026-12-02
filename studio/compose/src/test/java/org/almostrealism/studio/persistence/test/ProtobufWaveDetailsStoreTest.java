@@ -468,4 +468,48 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 			reopened.close();
 		}
 	}
+
+	/**
+	 * A tag version carrying a line break is rejected at the store's write boundary rather
+	 * than written verbatim into the line-oriented marker. The {@code AudioLibrary} path
+	 * already rejects control characters before a version reaches the store, but the public
+	 * {@link WaveDetailsStore#setValidatedModel(String, String, java.util.function.Predicate)}
+	 * overload is reachable directly; a {@code "\n"} or {@code "\r"} in the payload would split
+	 * or truncate the marker's tag line and make the recorded version never equal the current
+	 * one, re-analysing on every reopen. The field separators the serialized key uses remain
+	 * valid, so only line breaks are refused.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void aTagVersionWithALineBreakIsRejected() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-tag-linebreak");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			try {
+				store.setValidatedModel("sa3", "clap\nv1", ids -> true);
+				Assert.fail("a newline in the tag version must be rejected");
+			} catch (IllegalArgumentException expected) {
+				// expected
+			}
+
+			try {
+				store.setValidatedModel("sa3", "clap\rv1", ids -> true);
+				Assert.fail("a carriage return in the tag version must be rejected");
+			} catch (IllegalArgumentException expected) {
+				// expected
+			}
+
+			Assert.assertNull("a rejected write records no tag version", store.getValidatedTagVersion());
+
+			store.setValidatedModel("sa3", "clapv1", ids -> true);
+			Assert.assertEquals("a field separator in the tag version is written unchanged",
+					"clapv1", store.getValidatedTagVersion());
+		} finally {
+			store.close();
+		}
+	}
 }
