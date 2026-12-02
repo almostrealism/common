@@ -736,6 +736,20 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
+     * Returns the dependent repositories whose base-branch synchronization
+     * conflicted and was left in progress for the agent to resolve, each with
+     * its conflicted files; see {@link GitRepositorySetup#getDependentMergeConflicts()}.
+     * A coding agent adds a conflict-resolution section to its prompt naming
+     * each one, the same way it names a primary-repo conflict.
+     *
+     * @return the dependent-repo conflicts, empty when none conflicted
+     */
+    protected List<DependentMergeConflict> getDependentMergeConflicts() {
+        if (repoSetup == null) return new ArrayList<>();
+        return repoSetup.getDependentMergeConflicts();
+    }
+
+    /**
      * Returns the base-branch commit the harness merged into the target branch
      * and left in progress for the agent to resolve, or {@code null} when it
      * left no merge in progress; see {@link GitRepositorySetup#getMergeParent()}.
@@ -1218,6 +1232,19 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     FileStager.GitOperations asGitOperations() {
         return new GitManagedJobOperations(this);
+    }
+
+    /**
+     * Returns a {@link FileStager.GitOperations} adapter bound to a specific
+     * repository directory under this job's identity — the primary working
+     * directory or a dependent checkout — so a dependent repository's base-branch
+     * merge is staged through the same guardrails as the primary repository's.
+     *
+     * @param workingDirectory the repository directory to bind to
+     * @return the adapter
+     */
+    FileStager.GitOperations asGitOperations(String workingDirectory) {
+        return new GitManagedJobOperations(this, workingDirectory);
     }
 
     /**

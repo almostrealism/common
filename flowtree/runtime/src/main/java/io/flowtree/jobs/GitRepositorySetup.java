@@ -97,6 +97,13 @@ class GitRepositorySetup implements ConsoleFeatures {
     private String mergeParent;
 
     /**
+     * Dependent repositories whose base-branch synchronization conflicted and
+     * was left in progress for the agent to resolve; see
+     * {@link #synchronizeDependent} and {@link DependentMergeConflict}.
+     */
+    private final List<DependentMergeConflict> dependentMergeConflicts = new ArrayList<>();
+
+    /**
      * Resolved dependent-repo filesystem path to its clone URL, in clone order.
      * Ordered so {@link #getDependentRepoPaths()} preserves the order the repos
      * were declared, and keyed by path so {@link #getDependentRepoUrl(String)}
@@ -309,6 +316,36 @@ class GitRepositorySetup implements ConsoleFeatures {
      */
     String getMergeParent() {
         return mergeParent;
+    }
+
+    /**
+     * Returns the dependent repositories whose base-branch synchronization
+     * conflicted and was left in progress for the agent to resolve, each with
+     * its conflicted files and the base-branch commit merged in.
+     *
+     * @return the dependent-repo conflicts, empty when none conflicted
+     */
+    List<DependentMergeConflict> getDependentMergeConflicts() {
+        return new ArrayList<>(dependentMergeConflicts);
+    }
+
+    /**
+     * Returns the base-branch commit the setup merged into {@code depPath}'s
+     * target branch and left in progress, or {@code null} when that dependent
+     * repo's synchronization did not conflict. {@link GitCommitHandler} uses it
+     * so the dependent repo's merge is trusted exactly as the primary's is; see
+     * {@link FileStager#trustedMergeParent}.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return the recorded merge parent for {@code depPath}, or {@code null}
+     */
+    String getDependentMergeParent(String depPath) {
+        for (DependentMergeConflict conflict : dependentMergeConflicts) {
+            if (conflict.repoPath().equals(depPath)) {
+                return conflict.mergeParent();
+            }
+        }
+        return null;
     }
 
     // ==================== Private Helpers ====================
@@ -624,13 +661,13 @@ class GitRepositorySetup implements ConsoleFeatures {
      *       behind the base and breaking every consumer that builds against
      *       it.</li>
      *   <li>Otherwise the base branch is merged in via
-     *       {@link #synchronizeDependent}, which fails loudly on a conflict
-     *       rather than silently leaving the branch behind the base.</li>
+     *       {@link #synchronizeDependent}, which leaves a conflict in progress
+     *       for the agent to resolve rather than silently leaving the branch
+     *       behind the base.</li>
      * </ul>
      *
      * @param depPath the dependent repo's working directory
-     * @throws IOException if a git command fails, or the base-branch merge
-     *                     conflicts
+     * @throws IOException if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
     private void prepareDependentRepoBranch(String depPath) throws IOException, InterruptedException {
@@ -857,17 +894,20 @@ class GitRepositorySetup implements ConsoleFeatures {
 
     /**
      * Merges {@code origin/<baseBranch>} into a dependent repo's current branch,
-     * bringing it up to date with the base. Unlike the primary repo's
-     * {@link #synchronize()}, a conflict here is not left in progress for an
-     * agent to resolve — {@link GitCommitHandler#handleDependentRepos} has no
-     * merge-commit path — so a conflict aborts the merge and fails loudly rather
-     * than letting the job push a branch still behind the base.
+     * bringing it up to date with the base. A conflict is left in progress —
+     * exactly as the primary repo's {@link #synchronize()} leaves one — and
+     * recorded as a {@link DependentMergeConflict} so the agent is told which
+     * dependent repo and files conflict and resolves the markers in place, and
+     * {@link GitCommitHandler#handleDependentRepos} produces the merge commit.
+     * The job is failed only if the agent leaves the merge unresolved at commit
+     * time, which is what keeps a dependent branch from being pushed while still
+     * behind its base.
      *
      * @param gitOps       git operations bound to the dependent repo
      * @param depPath      the dependent repo's working directory
      * @param targetBranch the branch being synchronized
      * @param baseBranch   the base branch to merge in
-     * @throws IOException if a git command fails, or the merge conflicts
+     * @throws IOException if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
     private void synchronizeDependent(GitOperations gitOps, String depPath,
@@ -891,49 +931,20 @@ class GitRepositorySetup implements ConsoleFeatures {
             return;
         }
 
-        String conflicted = gitOps.executeWithOutput(
-                "diff", "--name-only", "--diff-filter=U").trim();
-        String cleanupNote = abortDependentMerge(gitOps, depPath);
-        throw new IOException("Merge conflict synchronizing dependent repo " + depPath
-                + " branch " + targetBranch + " with " + remoteBase
-                + " -- the dependent branch cannot be brought up to date automatically and the"
-                + " job is failed rather than pushing a branch behind the base. Conflicted files: "
-                + (conflicted.isEmpty() ? "(none reported)" : conflicted.replace("\n", ", "))
-                + cleanupNote);
-    }
-
-    /**
-     * Aborts the conflicted merge left by {@link #synchronizeDependent} so a
-     * reused dependent clone is not inherited with {@code MERGE_HEAD} and a
-     * conflicted index still in place by the next job.
-     *
-     * <p>A bare {@code git merge --abort} can itself fail, which the caller
-     * previously ignored — leaving the in-progress merge behind while reporting
-     * the conflict as handled. When the abort fails this falls back to
-     * {@code git reset --hard HEAD}, which clears {@code MERGE_HEAD} and the
-     * conflicted index just as {@link #wipeWorkingTree(GitOperations)} does. The
-     * returned note records whether cleanup succeeded so the thrown conflict
-     * error surfaces a cleanup failure rather than hiding it.</p>
-     *
-     * @param gitOps  git operations bound to the dependent repo
-     * @param depPath the dependent repo's working directory
-     * @return a human-readable note describing the cleanup outcome, to be
-     *         appended to the conflict error message
-     * @throws IOException if a git command fails
-     * @throws InterruptedException if a command is interrupted
-     */
-    private String abortDependentMerge(GitOperations gitOps, String depPath)
-            throws IOException, InterruptedException {
-        if (gitOps.execute("merge", "--abort") == 0) {
-            return "";
+        List<String> conflicted = new ArrayList<>();
+        for (StatusEntry entry : GitOperations.requireStatusEntries(depPath)) {
+            if (entry.isUnmerged()) {
+                conflicted.add(entry.path());
+            }
         }
-        if (gitOps.execute("reset", "--hard", "HEAD") == 0) {
-            return " (merge --abort failed; reset --hard HEAD cleared the in-progress merge)";
-        }
-        warn("Failed to abort or reset the conflicted merge in dependent repo " + depPath
-                + " -- the reused clone still holds an in-progress merge");
-        return " (WARNING: could not abort the merge; the reused clone in " + depPath
-                + " still holds MERGE_HEAD and a conflicted index)";
+        dependentMergeConflicts.add(new DependentMergeConflict(depPath, conflicted, baseHead));
+        log("Merge conflict synchronizing dependent repo " + depPath + " branch " + targetBranch
+                + " with " + remoteBase + " (" + conflicted.size() + " file(s): "
+                + (conflicted.size() <= 10
+                        ? String.join(", ", conflicted)
+                        : String.join(", ", conflicted.subList(0, 10))
+                                + " (+" + (conflicted.size() - 10) + " more)")
+                + ") -- left in progress for the agent to resolve");
     }
 
     @Override

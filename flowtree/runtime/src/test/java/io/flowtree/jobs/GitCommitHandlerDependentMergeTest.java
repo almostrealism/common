@@ -1,0 +1,347 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.jobs;
+
+import io.flowtree.git.GitOperations;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.stream.Stream;
+
+/**
+ * Exercises the end-to-end handling of a dependent repository's base-branch
+ * synchronization, from {@link GitRepositorySetup#prepareDependentReposBranches()}
+ * through {@link GitCommitHandler#handleDependentRepos(GitRepositorySetup)},
+ * against real local git repositories.
+ *
+ * <p>Three outcomes are pinned: a dependent base-branch conflict the agent
+ * resolves is committed as a merge commit and pushed; a conflict the agent
+ * leaves unresolved fails the job and pushes nothing (the branch is never left
+ * behind its base); and a clean synchronization the agent does not otherwise
+ * change is still published so the remote is not left behind the base — the gap
+ * that otherwise left a synchronized dependent branch unpushed.</p>
+ */
+public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
+
+    /** Identity the job authors its git work under. */
+    private static final String JOB_NAME = "Job Identity";
+
+    /** Email the job authors its git work under. */
+    private static final String JOB_EMAIL = "job-identity@example.com";
+
+    /** The branch the job targets in the dependent repo. */
+    private static final String TARGET = "feature/dependent-change";
+
+    /** Clone URL whose repo name ("dep") matches the pre-seeded dependent clone. */
+    private static final String DEP_URL = "https://example.com/dep.git";
+
+    /** Temporary parent directory holding every repository for one test. */
+    private Path root;
+
+    /** The primary repo's working clone (the job's working directory). */
+    private Path working;
+
+    /** The bare repository standing in for the dependent repo's {@code origin}. */
+    private Path depBare;
+
+    /** The working clone of the dependent repo, cloned as a sibling of {@link #working}. */
+    private Path depClone;
+
+    /** A second clone of the dependent origin, used to advance {@code master} out of band. */
+    private Path depPublisher;
+
+    /** Builds the primary clone, a dependent origin with a working clone, and a publisher clone. */
+    @Before
+    public void setUp() throws IOException, InterruptedException {
+        root = Files.createTempDirectory("git-dep-merge");
+
+        working = seededOrigin("working")[1];
+
+        Path[] dep = seededOrigin("dep");
+        depBare = dep[0];
+        depClone = dep[1];
+
+        depPublisher = root.resolve("dep-publisher");
+        git(root, "clone", "-q", depBare.toString(), depPublisher.toString());
+        configureIdentity(depPublisher);
+    }
+
+    /** Recursively deletes the temporary repositories. */
+    @After
+    public void tearDown() throws IOException {
+        if (root != null && Files.exists(root)) {
+            try (Stream<Path> walk = Files.walk(root)) {
+                walk.sorted(Comparator.reverseOrder())
+                        .forEach(p -> { try { Files.delete(p); } catch (IOException ignored) { } });
+            }
+        }
+    }
+
+    /**
+     * A dependent repo whose base-branch synchronization conflicts, and which the
+     * agent then resolves in place, is committed as a two-parent merge commit and
+     * pushed to its origin — the whole point of handing the conflict to the agent.
+     */
+    @Test(timeout = 120000)
+    public void conflictResolvedByAgentIsCommittedAndPushed()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        Assert.assertTrue("the setup must leave the merge in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+
+        // The agent resolves the conflict and stages the file, without committing.
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("a resolved merge must not be recorded as a failure: "
+                + handler.getDependentRepoFailures(), handler.getDependentRepoFailures().isEmpty());
+        List<DependentRepoPush> pushes = handler.getDependentRepoPushes();
+        Assert.assertEquals("the resolved merge must be pushed", 1, pushes.size());
+        Assert.assertEquals(DEP_URL, pushes.get(0).repoUrl());
+        Assert.assertEquals(TARGET, pushes.get(0).branch());
+
+        String localHead = git(depClone, "rev-parse", "HEAD").trim();
+        Assert.assertEquals("the pushed hash must be the local HEAD",
+                localHead, pushes.get(0).commitHash());
+        Assert.assertEquals("origin must have advanced to the merge commit",
+                localHead, git(depBare, "rev-parse", TARGET).trim());
+        Assert.assertEquals("the commit must be a two-parent merge commit",
+                2, git(depClone, "rev-list", "--parents", "-n", "1", "HEAD").trim().split("\\s+").length - 1);
+        Assert.assertEquals("the agent's resolution must be committed", "resolved by the agent\n",
+                Files.readString(depClone.resolve("README.md")));
+        Assert.assertFalse("no conflict markers may remain in the commit",
+                git(depClone, "show", "HEAD:README.md").contains("<<<<<<<"));
+    }
+
+    /**
+     * A dependent repo whose conflict the agent leaves unresolved fails the job
+     * and pushes nothing — the branch is never pushed while still behind its base.
+     */
+    @Test(timeout = 120000)
+    public void conflictLeftUnresolvedFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        // The agent does nothing: the index is left with the unresolved conflict.
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("an unresolved dependent conflict must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the unresolved conflict and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("Unresolved merge conflicts")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed for an unresolved conflict",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance while the conflict is unresolved",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * A dependent branch the setup brought up to date with its base through a
+     * clean merge is published even when the agent changes nothing else, so
+     * {@code origin/<target>} is not left behind the base. This is the gap that
+     * otherwise left a synchronized dependent branch's merge unpushed.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncWithNoAgentChangeIsPublished()
+            throws IOException, InterruptedException {
+        // The branch and the base advance different files, so the base merge is clean.
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertFalse("a clean sync leaves no merge in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        String localHead = git(depClone, "rev-parse", "HEAD").trim();
+        Assert.assertNotEquals("the local branch must be ahead of its remote after the sync",
+                localHead, git(depBare, "rev-parse", TARGET).trim());
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        List<DependentRepoPush> pushes = handler.getDependentRepoPushes();
+        Assert.assertEquals("the clean sync must be published", 1, pushes.size());
+        Assert.assertEquals("origin must advance to the sync merge commit",
+                localHead, git(depBare, "rev-parse", TARGET).trim());
+        Assert.assertEquals(localHead, pushes.get(0).commitHash());
+    }
+
+    /**
+     * A dependent branch already up to date with its base, which the agent does
+     * not change, publishes nothing: there is no unpushed commit to carry.
+     */
+    @Test(timeout = 120000)
+    public void upToDateBranchWithNoChangePushesNothing()
+            throws IOException, InterruptedException {
+        // The branch carries origin/master and is not behind it; nothing to merge.
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("an up-to-date, unchanged branch publishes nothing",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance", remoteBefore,
+                git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    // ==================== Fixture helpers ====================
+
+    /**
+     * Sets up a dependent repo whose branch and base change {@code README.md}
+     * incompatibly, runs the setup so the base-branch merge is left in progress,
+     * and returns the setup holding the recorded conflict.
+     */
+    private GitRepositorySetup prepareConflictingDependent()
+            throws IOException, InterruptedException {
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve("README.md"), "branch side\n", StandardCharsets.UTF_8);
+        git(depClone, "commit", "-q", "-am", "branch edits README");
+        git(depClone, "push", "-q", "origin", TARGET);
+
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.writeString(depPublisher.resolve("README.md"), "base side\n", StandardCharsets.UTF_8);
+        git(depPublisher, "commit", "-q", "-am", "base edits README");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        return setup;
+    }
+
+    /** A setup whose dependent-repo map is populated, with the branch state forced to {@code state}. */
+    private GitRepositorySetup preparedSetup(PullRequestDetector.BranchPullRequestState state)
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = new GitRepositorySetup(job());
+        setup.setBranchStateResolver((url, branch) -> state);
+        setup.prepareDependentRepos();
+        Assert.assertEquals(Collections.singletonList(depClone.toString()),
+                setup.getDependentRepoPaths());
+        return setup;
+    }
+
+    /** A job working in the primary dir on {@link #TARGET}, pushing to origin, with the dependent repo. */
+    private CodingAgentJob job() {
+        CodingAgentJob job = new CodingAgentJob("ops", "resolve dependent-repo base-branch conflict");
+        job.setWorkingDirectory(working.toString());
+        job.setTargetBranch(TARGET);
+        job.setBaseBranch("master");
+        job.setGitUserName(JOB_NAME);
+        job.setGitUserEmail(JOB_EMAIL);
+        job.setPushToOrigin(true);
+        job.setDependentRepos(Collections.singletonList(DEP_URL));
+        return job;
+    }
+
+    /**
+     * Creates {@link #TARGET} from the dependent origin's master, adds a commit
+     * carrying {@code file}, and pushes the branch.
+     */
+    private void pushDependentBranchWithOwnCommit(String file, String content)
+            throws IOException, InterruptedException {
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve(file), content, StandardCharsets.UTF_8);
+        git(depClone, "add", file);
+        git(depClone, "commit", "-q", "-m", "dependent branch commit");
+        git(depClone, "push", "-q", "origin", TARGET);
+    }
+
+    /**
+     * Commits {@code file} on the dependent origin's master through the publisher
+     * clone, so {@code origin/master} advances past the target branch's start.
+     */
+    private void advanceDependentMaster(String file, String content)
+            throws IOException, InterruptedException {
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.writeString(depPublisher.resolve(file), content, StandardCharsets.UTF_8);
+        git(depPublisher, "add", file);
+        git(depPublisher, "commit", "-q", "-m", "advance base branch");
+        git(depPublisher, "push", "-q", "origin", "master");
+    }
+
+    /**
+     * Builds a bare origin seeded with one commit on {@code master} and a working
+     * clone of it, both children of {@link #root}.
+     */
+    private Path[] seededOrigin(String name) throws IOException, InterruptedException {
+        Path bareDir = root.resolve(name + ".git");
+        git(root, "init", "-q", "--bare", "--initial-branch=master", bareDir.toString());
+
+        Path seed = Files.createDirectory(root.resolve(name + "-seed"));
+        git(seed, "init", "-q", "--initial-branch=master");
+        configureIdentity(seed);
+        Files.writeString(seed.resolve("README.md"), "seed\n", StandardCharsets.UTF_8);
+        git(seed, "add", "README.md");
+        git(seed, "commit", "-q", "-m", "seed");
+        git(seed, "remote", "add", "origin", bareDir.toString());
+        git(seed, "push", "-q", "origin", "master");
+
+        Path clone = root.resolve(name);
+        git(root, "clone", "-q", bareDir.toString(), clone.toString());
+        configureIdentity(clone);
+        return new Path[] {bareDir, clone};
+    }
+
+    /** Configures a committable identity in {@code dir}'s local git config. */
+    private static void configureIdentity(Path dir) throws IOException, InterruptedException {
+        git(dir, "config", "user.name", JOB_NAME);
+        git(dir, "config", "user.email", JOB_EMAIL);
+        git(dir, "config", "commit.gpgsign", "false");
+    }
+
+    /**
+     * Runs a git sub-command in {@code dir} independently of the code under test,
+     * failing the test when it exits non-zero.
+     */
+    private static String git(Path dir, String... args) throws IOException, InterruptedException {
+        String[] cmd = new String[args.length + 1];
+        cmd[0] = GitOperations.resolveGitCommand();
+        System.arraycopy(args, 0, cmd, 1, args.length);
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.directory(dir.toFile());
+        pb.redirectErrorStream(true);
+        GitOperations.augmentPath(pb);
+        Process process = pb.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        Assert.assertEquals("git " + String.join(" ", args) + ": " + output, 0, process.waitFor());
+        return output;
+    }
+}

@@ -236,6 +236,31 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 			result.contains("README.md"));
 	}
 
+	/**
+	 * InstructionPromptBuilder names a conflicted dependent repository and its
+	 * files in the Merge Conflicts section even when the primary repo did not
+	 * conflict, so a job can be sent to resolve a dependent-only conflict.
+	 */
+	@Test(timeout = 30000)
+	public void includesDependentRepoMergeConflictSection() {
+		String result = new InstructionPromptBuilder()
+			.setPrompt("test")
+			.setHasMergeConflicts(false)
+			.setBaseBranch("master")
+			.setTargetBranch("feature/work")
+			.setDependentMergeConflicts(Arrays.asList(new DependentMergeConflict(
+				"/workspace/project/dep", Arrays.asList("src/Lib.java", "pom.xml"), "abc123")))
+			.build();
+		assertTrue("Expected Merge Conflicts section for a dependent-only conflict",
+			result.contains("## Merge Conflicts"));
+		assertTrue("Expected the dependent repo path in output",
+			result.contains("/workspace/project/dep"));
+		assertTrue("Expected a dependent conflict file in output",
+			result.contains("src/Lib.java"));
+		assertTrue("Expected the other dependent conflict file in output",
+			result.contains("pom.xml"));
+	}
+
 	/** InstructionPromptBuilder includes Branch Awareness section when targetBranch is set. */
 	@Test(timeout = 30000)
 	public void includesBranchCatchupSection() {

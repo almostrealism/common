@@ -230,12 +230,15 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
     }
 
     /**
-     * When the base-branch merge conflicts, the setup fails loudly: it aborts the
-     * merge (leaving no {@code MERGE_HEAD} behind) and throws rather than letting
-     * the job push a branch still behind the base.
+     * When the base-branch merge conflicts, the setup leaves it in progress for
+     * the agent to resolve — exactly as a primary-repo conflict is handed to the
+     * agent — rather than aborting and failing the job before the agent runs. It
+     * records the conflict (the repo, its files, and the merged base commit) so
+     * the agent can be told which repo and files conflict, and
+     * {@link GitCommitHandler} can later produce the merge commit.
      */
     @Test(timeout = 90000)
-    public void conflictingBaseMergeFailsLoudly() throws IOException, InterruptedException {
+    public void conflictingBaseMergeIsLeftInProgressForAgent() throws IOException, InterruptedException {
         // Both the branch and the base change README.md in incompatible ways.
         git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
         Files.writeString(depClone.resolve("README.md"), "branch side\n", StandardCharsets.UTF_8);
@@ -247,16 +250,28 @@ public class GitRepositorySetupDependentSyncTest extends TestSuiteBase {
         git(depPublisher, "commit", "-q", "-am", "base edits README");
         git(depPublisher, "push", "-q", "origin", "master");
 
-        try {
-            prepareDependent(PullRequestDetector.BranchPullRequestState.OPEN);
-            Assert.fail("a conflicting base-branch merge must fail loudly");
-        } catch (IOException e) {
-            Assert.assertTrue("message must name the conflict and the repo: " + e.getMessage(),
-                    e.getMessage().contains("Merge conflict") && e.getMessage().contains("README.md"));
-        }
+        GitRepositorySetup setup = newDependentSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentRepos();
+        setup.prepareDependentReposBranches();
 
-        Assert.assertFalse("the conflicted merge must be aborted, leaving no MERGE_HEAD",
+        Assert.assertTrue("the conflicted merge must be left in progress (MERGE_HEAD present)",
                 Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+
+        List<DependentMergeConflict> conflicts = setup.getDependentMergeConflicts();
+        Assert.assertEquals("one dependent repo must be recorded as conflicted",
+                1, conflicts.size());
+        DependentMergeConflict conflict = conflicts.get(0);
+        Assert.assertEquals(depClone.toString(), conflict.repoPath());
+        Assert.assertTrue("the conflicted file must be recorded: " + conflict.conflictFiles(),
+                conflict.conflictFiles().contains("README.md"));
+        Assert.assertEquals("the recorded merge parent must be the merged base head",
+                git(depPublisher, "rev-parse", "origin/master").trim(),
+                conflict.mergeParent());
+        Assert.assertEquals("the recorded merge parent must equal MERGE_HEAD",
+                git(depClone, "rev-parse", "MERGE_HEAD").trim(),
+                conflict.mergeParent());
+        Assert.assertEquals("the merge parent is recoverable by path",
+                conflict.mergeParent(), setup.getDependentMergeParent(depClone.toString()));
     }
 
     /**

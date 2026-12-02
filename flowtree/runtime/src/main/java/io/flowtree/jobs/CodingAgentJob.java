@@ -935,6 +935,7 @@ public class CodingAgentJob extends GitManagedJob {
                 .setWorkingDirectory(getWorkingDirectory())
                 .setHasMergeConflicts(hasMergeConflicts())
                 .setMergeConflictFiles(getMergeConflictFiles())
+                .setDependentMergeConflicts(getDependentMergeConflicts())
                 .setMaxBudgetUsd(maxBudgetUsd)
                 .setMaxTurns(maxTurns)
                 .setTaskId(getTaskId())
