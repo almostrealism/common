@@ -381,11 +381,29 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 
 	@Override
 	public void setValidatedModel(String modelIdentifier, Predicate<Set<String>> complete) {
-		setValidatedModel(modelIdentifier, null, complete);
+		writeValidatedMarker(modelIdentifier, null, complete);
 	}
 
 	/**
 	 * {@inheritDoc}
+	 *
+	 * <p>A {@code null} tag version records exactly what the tag-free
+	 * {@link #setValidatedModel(String, Predicate)} records, so it is routed through that
+	 * method: a subclass that refines the established form keeps governing every library
+	 * without a tag provider, as the interface's default implementation promises.</p>
+	 */
+	@Override
+	public void setValidatedModel(String modelIdentifier, String tagVersion,
+								  Predicate<Set<String>> complete) {
+		if (tagVersion == null) {
+			setValidatedModel(modelIdentifier, complete);
+		} else {
+			writeValidatedMarker(modelIdentifier, tagVersion, complete);
+		}
+	}
+
+	/**
+	 * Records the validated feature model and tag version in the marker, or clears it.
 	 *
 	 * <p>A library configured with only a tag provider validates on the tag version alone
 	 * (no feature model), so the marker is cleared only when there is nothing to vouch for
@@ -394,10 +412,13 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 * so {@link #getValidatedModel()} reads no model while the optional tag line still
 	 * vouches for the tag version. The tag line is written only when a tag version was
 	 * validated, so a library with no tag provider writes a byte-identical two-line marker.</p>
+	 *
+	 * @param modelIdentifier the validated feature model, or {@code null}
+	 * @param tagVersion      the validated tag version, or {@code null}
+	 * @param complete        whether the given stored identifiers are all complete
 	 */
-	@Override
-	public void setValidatedModel(String modelIdentifier, String tagVersion,
-								  Predicate<Set<String>> complete) {
+	private void writeValidatedMarker(String modelIdentifier, String tagVersion,
+									  Predicate<Set<String>> complete) {
 		synchronized (writeLock) {
 			if ((modelIdentifier == null && tagVersion == null) || !complete.test(allIdentifiers())) {
 				clearValidatedModel();
