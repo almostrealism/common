@@ -226,6 +226,7 @@ it was not adopted.
 | `classify-job-failures.py` | Classify a failed test job by *where* it failed, from the run's jobs-API payload: a job whose failed steps all precede its first Maven/test step is environmental (a setup-step failure — checkout, `setup-java`, cache restore, artifact download), reported but not assigned; a failure at or after the test step is a genuine crash routed to the VM-crash prompt. Used by the `Check for incomplete test execution` step so a setup-java network timeout is no longer sent to the crash agent |
 | `rerun-flaky-tests.sh` | Retry gate in `auto-resolve-submit.yaml`: re-run a failed run's long-running test jobs until attempt `MAX_ATTEMPTS`, and any other failed job whose log shows an infrastructure failure (download, connection, rate limit, lost runner), `analysis` included; never retries a run whose python-tests or python-evals failed. An unreadable log on a `*-check` validator, `build` or `analysis` is retried while attempts remain rather than called deterministic |
 | `infra-failure.sh` | Shared infrastructure-vs-deterministic classification (`INFRA_SIGNATURES`, matched with ANSI colour codes stripped, and a retrying, warning-on-failure job-log fetch that passes `gh api --allow-escape-sequences`, without which a current `gh` refuses every coloured log), sourced by both `rerun-flaky-tests.sh` and `analysis.yaml`'s `auto-review` so the retry gate and the validate-run review classify a failure the same way. Run directly it classifies a log on stdin — `tools/tests/test-infra-classification.sh` drives that against real log samples, and the `python-tests` job runs it (gated on `infra_classifier_changed`) so the `INFRA_SIGNATURES` regex has CI coverage of its own |
+| `ftignore.py` | The one definition, for the CI scripts, of whether a path is marked as not requiring review by a `.ftignore` marker file (see "The `.ftignore` marker" below). `filter` drops ignored paths from a changed-file list read on stdin (the `changes` job pipes its diff through it); `all-ignored` exits 0 when every input path is ignored (the `auto-review` job decides an ignored-only push with it). Shares `testdata/ftignore-cases.json` with the Java matcher's test so the two cannot drift |
 | `pr-status-labels.py` | Give every open pull request one `ci: ...` label for its CI stage (validating, auto-review, full tests, auto-fix, ready for review, ready to launch, needs attention, review limit) plus `ci: stalled` when a stage overruns, derived from the head commit's runs, jobs, staged request, check runs and `remediation-cap` commit status. Every value specific to one repository's pipeline is read through its `Config` class (see the module docstring); run by `pr-status-labels.yaml` through the reusable `pr-status-labels-run.yaml`, see "What the `PR Status Labels` workflow does" in `.github/CLAUDE.md` |
 | `collect-observed-flakes.py` | Collect the flakes CI has already observed, for the flaky round's prompt: walk recent "Build and Test" runs (window configurable via `--window-days`/`FLAKE_WINDOW_DAYS`, `--max-runs`/`FLAKE_MAX_RUNS`), and for each retried run read each attempt's test-lane jobs; a `Class#method` that failed in one attempt (parsed from the attempt's job log) and passed in a later attempt of the same commit is a confirmed flake, ranked by frequency then recency, rendered as the prompt's leads section with each flake's lane, commits and failing-attempt job ids. A test that fails in every attempt is a real failure, not a flake, and is left out. Run before the prompt build via `qa-round.yaml`'s `leads-script` input (needs `actions: read`) |
 | `stage-submit-request.sh` | Write a built prompt and its submission parameters to a request directory for a remediation job to upload |
@@ -233,6 +234,53 @@ it was not adopted.
 | `submit-staged-request.sh` | Submit a staged request directory from a trusted (default-branch) checkout, exporting only the documented `submit.env` keys. When the controller rejects the submission, posts a short alert to the branch's workstream (`POST /api/workstreams/{id}/messages`) and `$GITHUB_STEP_SUMMARY` naming the remediation kind (`REMEDIATION_KIND`), branch, run, HTTP status and the controller's error, then still fails the job |
 | `detect-protected-file-changes.sh` | Run by each `*-submit` job before it submits: read the branch's changed files from the trusted compare API and, when they include a protected file, write the operator grant that lets the agent edit it to `$GITHUB_ENV` — `BYPASS_AGENT_PERMISSION_PROMPTS=true` for a `.claude/` change, `SENSITIVE_FILE_PROTECTION_ENABLED=false` for a CI/workflow change on a non-`ci/` branch (a `ci/` branch is already exempt). `submit-agent-job.sh` forwards both from the environment. A branch that changes no protected file keeps today's protections |
 | `sync-music-samples.sh` | Seed the curated audio sample library onto a runner (any fleet) |
+
+## The `.ftignore` marker
+
+A directory that contains a file named `.ftignore` is marked, recursively, as
+**not requiring review**: that directory and everything beneath it is ignored.
+Presence of the marker is what matters — the file's contents are not
+interpreted (an empty file is the usual form). It exists for purely generated or
+bookkeeping directories whose content never needs review, the vendor-promotion
+inventory (`docs/internals/vendor-promotion-log/`) above all: a review pass that
+logs a vendor-promotion instruction there would otherwise push a commit, which
+dispatches another review, which logs another entry, until the pass limit is
+spent. The marker breaks that loop.
+
+A commit, or a range of commits, whose changed paths all fall under ignored
+directories counts as "no change that requires review or re-testing" everywhere
+FlowTree or CI asks whether something changed. `.ftignore` means exactly that —
+**not** "not checked at all": the `vendor-promotion-log` job (and every other
+gate) still runs and validates the inventory on such a commit.
+
+**One definition per language, shared fixtures.** The matching rule is
+implemented once per language and both are driven by the same table of paths and
+marker directories in [`testdata/ftignore-cases.json`](testdata/ftignore-cases.json),
+so they cannot drift:
+
+- Python — `tools/ci/ftignore.py` (tested by `tools/ci/test_ftignore.py`), which
+  the shell steps call.
+- Java — `io.flowtree.git.FtignoreMatcher` in `flowtree/base` (tested by
+  `FtignoreMatcherTest`), which the FlowTree controller uses.
+
+**Where it is honoured:**
+
+- **`analysis.yaml` `changes`** pipes each changed-file list through
+  `ftignore.py filter`, so an ignored-only change never on its own sets
+  `code_changed` or a layer flag and so never launches the test pipeline.
+- **`analysis.yaml` `auto-review`** skips the review dispatch when the diff since
+  the previous validate run's head touches only ignored paths, uploading a
+  `review-settled` marker artifact instead of staging a review.
+- **`pr-status-labels.py`** reads that marker: a settled validate run that sent
+  no agent is the loop ending, not `ci: needs attention`.
+- **The FlowTree controller** treats a successful job whose only committed change
+  is ignored as settling the review loop
+  (`JobCompletionEvent.isSettledWithoutReview`), starting the settled CI
+  (`deployment:test`) from the job that made the commit instead of looping. The
+  commit is still pushed, because the log entry must be recorded.
+
+Because an ignored-only push never dispatches a review, it never counts toward
+the per-PR remediation cap or the review-pass limits.
 
 ## Reusable workflows
 

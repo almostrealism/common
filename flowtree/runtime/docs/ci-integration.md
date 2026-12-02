@@ -245,6 +245,18 @@ The controller starts the test run when the review loop ends. A workstream's
 successfully with nothing to commit (`JobCompletionEvent.isSuccessWithoutChanges()`).
 That is how the loop ends: the review that finds nothing to fix.
 
+A commit whose changed paths all fall under a directory marked `.ftignore` ends
+the loop the same way, even though it is a pushed commit. The job that made it
+reports `JobCompletionEvent.isSettledWithoutReview()` — which is
+`isSuccessWithoutChanges()` or an ignored-only change — and the controller starts
+the settled CI from it. The job computes whether every committed path is ignored
+with `io.flowtree.git.FtignoreMatcher` (the one Java definition of the marker;
+`tools/ci/ftignore.py` is its CI counterpart) and carries the answer on the event
+as `onlyIgnoredChanges`. A recorded vendor-promotion log entry is the motivating
+case: it must be pushed so the entry is kept, but it requires no review, so it
+settles the loop rather than triggering another review round. See
+"The `.ftignore` marker" in `tools/ci/README.md`.
+
 | Value | Effect |
 |-------|--------|
 | `deployment:<environment>` | Creates a deployment of the branch to that environment. `deployment:test` starts this repository's test run, whose `Test Checks` gate is a required status check. |

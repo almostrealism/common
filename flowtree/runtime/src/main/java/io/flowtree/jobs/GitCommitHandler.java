@@ -16,6 +16,7 @@
 
 package io.flowtree.jobs;
 
+import io.flowtree.git.FtignoreMatcher;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.MergeSides;
 import io.flowtree.git.TransientGitException;
@@ -1021,6 +1022,12 @@ class GitCommitHandler implements ConsoleFeatures {
             event.withPullRequestUrl(pullRequestUrl);
         }
         event.withDependentRepoPushes(getDependentRepoPushes());
+        File workDir = job.getWorkingDirectory() != null
+                ? new File(job.getWorkingDirectory()) : null;
+        event.withOnlyIgnoredChanges(pushed
+                && getSkippedFiles().isEmpty()
+                && getDependentRepoPushes().isEmpty()
+                && FtignoreMatcher.allIgnored(workDir, staged));
     }
 
     /**

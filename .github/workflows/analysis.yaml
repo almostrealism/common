@@ -253,6 +253,20 @@ jobs:
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
           }
 
+          # Drop paths under a directory marked .ftignore from a changed-file
+          # list read on stdin, so a change touching only such bookkeeping
+          # directories (the vendor-promotion inventory, for one) never on its
+          # own sets code_changed or a layer flag and so never launches the test
+          # pipeline. One definition of "ignored" lives in tools/ci/ftignore.py;
+          # a head that predates it passes the list through unchanged.
+          filter_ignored() {
+            if [ -f tools/ci/ftignore.py ]; then
+              python3 tools/ci/ftignore.py filter
+            else
+              cat
+            fi
+          }
+
           # workflow_dispatch always runs the full pipeline
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             set_all_flags_true
@@ -330,6 +344,7 @@ jobs:
             '*.mts' '*.tsx' '*.gradle' '*.scala' '*.swift' '*.go' '*.rs' '*.cs' \
             '*/Dockerfile' 'Dockerfile' '.claude/settings.json' '.claude/hooks/' '.mvn/' \
             | grep -v '^docs/' | grep -v '\.md$' || true)
+          CODE_FILES=$(printf '%s\n' "$CODE_FILES" | filter_ignored)
           if [ -z "$CODE_FILES" ]; then
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Docs-only change detected — skipping test pipeline"
@@ -342,7 +357,7 @@ jobs:
           # modified. Test jobs use these flags to skip when their layer
           # (and all layers below it) are unmodified.
           for layer in base compute domain engine extern studio; do
-            LAYER_FILES=$(git diff --name-only "$BASE" HEAD -- "${layer}/" || true)
+            LAYER_FILES=$(git diff --name-only "$BASE" HEAD -- "${layer}/" | filter_ignored || true)
             if [ -n "$LAYER_FILES" ]; then
               echo "${layer}_changed=true" >> "$GITHUB_OUTPUT"
               echo "::notice::Layer '${layer}' has changes"
@@ -2309,6 +2324,7 @@ jobs:
           python3 -m unittest discover -v -s tools/ci -p "test_copilot_review_status.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_extract_branch_todos.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_extract_crash_reports.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/ci -p "test_ftignore.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The shared infrastructure-failure classifier (tools/ci/infra-failure.sh)
       # is a shell script, so its INFRA_SIGNATURES regex is exercised against
@@ -4859,6 +4875,44 @@ jobs:
             echo "earlier=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # An ignored-only push settles the review loop instead of starting another
+      # round. When the diff since the previous validate run's head touches only
+      # directories marked .ftignore (a recorded vendor-promotion log entry, for
+      # one) there is nothing new to review: all reviewable changes were in an
+      # earlier delta a previous run already saw. The job that made the commit
+      # starts the settled CI from the controller
+      # (JobCompletionEvent.isSettledWithoutReview), so this run stages no review
+      # and uploads a review-settled marker the PR status labeller reads instead
+      # of reporting "no agent was sent". One definition of "ignored" lives in
+      # tools/ci/ftignore.py; a head that predates it, or a branch with no
+      # previous validate run, leaves ignored_only=false and reviews as before.
+      - name: Detect an ignored-only push
+        id: ignored
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          BRANCH: ${{ needs.changes.outputs.branch }}
+          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
+        run: |
+          RESULT=false
+          if [ -f tools/ci/ftignore.py ]; then
+            PREV=$(gh api \
+              "/repos/$REPO/actions/runs?event=pull_request&branch=$BRANCH&per_page=50" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID) | .head_sha] | map(select(. != \"$HEAD_SHA\")) | .[0]" \
+              2>/dev/null || true)
+            if [ -n "$PREV" ] && [ "$PREV" != "null" ] && git cat-file -e "$PREV^{commit}" 2>/dev/null; then
+              if git diff --name-only "$PREV..$HEAD_SHA" | python3 tools/ci/ftignore.py all-ignored; then
+                RESULT=true
+                echo "::notice::Changes since the previous validate run ($PREV) are all under .ftignore-marked directories — settling the review loop instead of starting another round"
+                mkdir -p "${{ runner.temp }}/review-settled"
+                printf 'head=%s\nprevious=%s\n' "$HEAD_SHA" "$PREV" \
+                  > "${{ runner.temp }}/review-settled/review-settled.txt"
+              fi
+            fi
+          fi
+          echo "ignored_only=$RESULT" >> "$GITHUB_OUTPUT"
+
       - name: Check quality gates
         if: needs.changes.outputs.code_changed == 'true' && needs.build.result == 'success' && needs.code-policy-check.outputs.passed == 'true'
         id: quality
@@ -5217,12 +5271,24 @@ jobs:
 
       - name: Upload staged request
         id: upload
-        if: ${{ !cancelled() && inputs.auto_resolve != 'false' && hashFiles('auto-review-request/submit.env') != '' }}
+        if: ${{ !cancelled() && inputs.auto_resolve != 'false' && hashFiles('auto-review-request/submit.env') != '' && steps.ignored.outputs.ignored_only != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
           name: auto-review-request
           path: auto-review-request/
+          retention-days: 1
+
+      # The signal the PR status labeller reads for an ignored-only settle: a
+      # completed validate run with this marker and no review submission is the
+      # loop settling, not a run that finished without sending an agent.
+      - name: Upload review-settled marker
+        if: ${{ !cancelled() && steps.ignored.outputs.ignored_only == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: review-settled
+          path: ${{ runner.temp }}/review-settled/
           retention-days: 1
 
       - name: Summary
@@ -5233,10 +5299,17 @@ jobs:
           COPILOT_AVAILABLE: ${{ steps.copilot.outputs.copilot_available }}
           INFRA_ONLY: ${{ steps.infra.outputs.infra_only }}
           EARLIER: ${{ steps.earlier.outputs.earlier }}
+          IGNORED_ONLY: ${{ steps.ignored.outputs.ignored_only }}
         run: |
           {
             echo "## Auto-Review"
             echo ""
+            if [ "$IGNORED_ONLY" = "true" ]; then
+              echo "> **Settled on ignored-only changes** — the changes since the previous validate run are all under \`.ftignore\`-marked directories, so there is nothing to review. No agent was dispatched; the job that made the commit starts the test run."
+              echo ""
+              echo "_Nothing was submitted._"
+              exit 0
+            fi
             if [ "$EARLIER" = "true" ]; then
               echo "> **Already handed off** — an earlier attempt of this run staged a review request for this commit, so this re-run of the gates (after an infrastructure retry) starts no second review round."
               echo ""

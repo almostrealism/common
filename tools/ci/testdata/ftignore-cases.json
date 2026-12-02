@@ -1,0 +1,95 @@
+{
+  "description": "Shared fixtures for the .ftignore matcher, driven by both the Java (io.flowtree.git.FtignoreMatcher) and Python (tools/ci/ftignore.py) implementations so the two cannot drift. Each case lists the directories that contain a .ftignore marker file ('' is the repository root) and a repository-relative path, with the expected ignored verdict. The matcher is presence-only: a .ftignore in a directory marks that directory and everything beneath it, recursively, as ignored; the contents of the marker file are not interpreted.",
+  "cases": [
+    {
+      "name": "no markers, ordinary path is not ignored",
+      "markers": [],
+      "path": "engine/ml/src/main/java/Foo.java",
+      "ignored": false
+    },
+    {
+      "name": "marked directory ignores a file directly inside it",
+      "markers": ["docs/internals/vendor-promotion-log"],
+      "path": "docs/internals/vendor-promotion-log/2026-11-28-entry.md",
+      "ignored": true
+    },
+    {
+      "name": "marked directory ignores a file nested deeper",
+      "markers": ["docs/internals/vendor-promotion-log"],
+      "path": "docs/internals/vendor-promotion-log/sub/deeper/entry.md",
+      "ignored": true
+    },
+    {
+      "name": "the marker file itself is ignored",
+      "markers": ["docs/internals/vendor-promotion-log"],
+      "path": "docs/internals/vendor-promotion-log/.ftignore",
+      "ignored": true
+    },
+    {
+      "name": "a sibling directory is not ignored",
+      "markers": ["docs/internals/vendor-promotion-log"],
+      "path": "docs/internals/exfiltration-guard.md",
+      "ignored": false
+    },
+    {
+      "name": "a parent directory is not ignored by a child marker",
+      "markers": ["docs/internals/vendor-promotion-log"],
+      "path": "docs/internals/README.md",
+      "ignored": false
+    },
+    {
+      "name": "a root marker ignores everything",
+      "markers": [""],
+      "path": "engine/ml/src/main/java/Foo.java",
+      "ignored": true
+    },
+    {
+      "name": "a root marker ignores a top-level file",
+      "markers": [""],
+      "path": "README.md",
+      "ignored": true
+    },
+    {
+      "name": "a top-level file is not ignored by a nested marker",
+      "markers": ["docs"],
+      "path": "README.md",
+      "ignored": false
+    },
+    {
+      "name": "a top-level marked directory ignores its files",
+      "markers": ["docs"],
+      "path": "docs/plans/PLAN.md",
+      "ignored": true
+    },
+    {
+      "name": "the marked directory name is not a prefix match of a sibling",
+      "markers": ["docs/log"],
+      "path": "docs/logger/entry.md",
+      "ignored": false
+    },
+    {
+      "name": "any of several markers can match",
+      "markers": ["docs/a", "tools/manager-logs"],
+      "path": "tools/manager-logs/run.txt",
+      "ignored": true
+    },
+    {
+      "name": "a path under none of several markers is not ignored",
+      "markers": ["docs/a", "tools/manager-logs"],
+      "path": "tools/other/run.txt",
+      "ignored": false
+    },
+    {
+      "name": "a backslash-separated path is normalized",
+      "markers": ["docs/internals/vendor-promotion-log"],
+      "path": "docs\\internals\\vendor-promotion-log\\entry.md",
+      "ignored": true
+    },
+    {
+      "name": "a leading ./ is normalized away",
+      "markers": ["docs/internals/vendor-promotion-log"],
+      "path": "./docs/internals/vendor-promotion-log/entry.md",
+      "ignored": true
+    }
+  ]
+}

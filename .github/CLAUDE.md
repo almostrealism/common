@@ -685,6 +685,24 @@ cannot be disabled by deleting it. A failed fetch or a missing merge base fails
 the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
 pins the script and this wiring.
 
+**A `.ftignore`-marked directory does not require review or re-testing.** A
+directory holding a file named `.ftignore` is marked, recursively, as ignored
+(presence-only; the file's contents are not interpreted). A change whose paths
+all fall under ignored directories — a recorded vendor-promotion log entry, the
+case this was built for — counts as "no change that requires review" everywhere
+the pipeline asks whether something changed, so a review pass that only logs such
+an entry settles the loop and starts the test run instead of dispatching another
+review that logs another entry. The matching rule is defined once per language —
+`tools/ci/ftignore.py` (CI) and `io.flowtree.git.FtignoreMatcher` (the FlowTree
+controller) — driven by one shared fixture table so the two cannot drift. The
+`changes` job drops ignored paths before setting `code_changed`/layer flags;
+`auto-review` skips the dispatch when the diff since the previous validate run is
+ignored-only and uploads a `review-settled` marker the labeller reads; and the
+controller settles such a job from `JobCompletionEvent.isSettledWithoutReview`.
+`.ftignore` means "not a change that needs review or re-testing", **not** "not
+checked": the `vendor-promotion-log` job and every other gate still run. See
+"The `.ftignore` marker" in `tools/ci/README.md`.
+
 **A long inline comment is refused whatever wrote it.** Design and rationale
 belong in javadoc; an inline comment is a line or two of nuance. One module,
 `.claude/hooks/lib/inline_comment_check.py`, decides this, and every gate asks
