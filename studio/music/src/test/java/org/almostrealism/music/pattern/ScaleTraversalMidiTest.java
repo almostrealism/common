@@ -290,6 +290,42 @@ public class ScaleTraversalMidiTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A melodic {@code SEQUENCE} element with no scale positions must not crash. The
+	 * {@code CHORD} branch iterates its scale positions and so simply produces nothing
+	 * when there are none, but the {@code SEQUENCE} branch indexes
+	 * {@code scalePositions.get(i % scalePositions.size())}, which divides by zero when
+	 * the list is empty. An empty scale-position list is a representable, reachable state:
+	 * {@link PatternText} parses {@code scale SEQUENCE []} without complaint, and the
+	 * generation factory produces one whenever the chord depth is zero. With no scale
+	 * position to place a note at, the element produces no events and no destinations,
+	 * just as the empty-key and {@code CHORD} cases do.
+	 */
+	@Test(timeout = 120000)
+	public void sequenceHandlesEmptyScalePositions() {
+		PatternElement e = element(ScaleTraversalStrategy.SEQUENCE, List.of(), 2);
+
+		Assert.assertTrue("empty scale positions yield no MIDI events",
+				e.toMidiEvents(scene(TRIAD), true, 0.0, 0).isEmpty());
+
+		boolean batched = PatternLayerManager.enableBatched;
+		PatternLayerManager.enableBatched = false;
+
+		List<RenderedNoteAudio> destinations = null;
+		try {
+			PatternNote note = e.getNote(ChannelInfo.Voicing.MAIN);
+			NoteAudioContext audio = new NoteAudioContext(ChannelInfo.Voicing.MAIN,
+					ChannelInfo.StereoChannel.LEFT, d -> note, p -> p + 0.25);
+
+			destinations = e.getNoteDestinations(true, 0.0, scene(TRIAD), audio);
+			Assert.assertTrue("empty scale positions yield no destinations",
+					destinations.isEmpty());
+		} finally {
+			if (destinations != null) destinations.forEach(RenderedNoteAudio::destroy);
+			PatternLayerManager.enableBatched = batched;
+		}
+	}
+
 	/** A chord with more positions than keys stops once every key has been used. */
 	@Test(timeout = 120000)
 	public void chordDestinationsStopWhenKeysAreExhausted() {
