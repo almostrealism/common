@@ -290,23 +290,6 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
-	 * Returns one channel of this audio at the given sample rate, keeping its duration:
-	 * the channel itself when it is already at that rate, otherwise a copy resampled by
-	 * linear interpolation with {@code round(frames * sampleRate / getSampleRate())}
-	 * frames (at least one), whose frame {@code i} is read at source position
-	 * {@code i * getSampleRate() / sampleRate}.
-	 *
-	 * <p>No anti-aliasing filter is applied when downsampling, so content above the
-	 * target rate's Nyquist frequency folds back. Callers whose consumer ignores the
-	 * folded band (for example a mel front end with a low upper cutoff) can accept
-	 * that; others should filter first.</p>
-	 *
-	 * @param channel    channel index
-	 * @param sampleRate the desired sample rate in Hz
-	 * @return mono audio for the channel at {@code sampleRate}
-	 * @throws IllegalArgumentException if either sample rate is not positive
-	 */
-	/**
 	 * Returns the number of frames {@link #resample(int, int)} produces for a source of
 	 * {@code frames} frames converted from {@code fromRate} to {@code toRate}: the frame
 	 * count scaled by the rate ratio and rounded, never below one. This lets a caller
@@ -327,6 +310,23 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		return Math.max(1, (int) Math.round(frames * (double) toRate / fromRate));
 	}
 
+	/**
+	 * Returns one channel of this audio at the given sample rate, keeping its duration:
+	 * the channel itself when it is already at that rate, otherwise a copy resampled by
+	 * linear interpolation with {@code round(frames * sampleRate / getSampleRate())}
+	 * frames (at least one), whose frame {@code i} is read at source position
+	 * {@code i * getSampleRate() / sampleRate}.
+	 *
+	 * <p>No anti-aliasing filter is applied when downsampling, so content above the
+	 * target rate's Nyquist frequency folds back. Callers whose consumer ignores the
+	 * folded band (for example a mel front end with a low upper cutoff) can accept
+	 * that; others should filter first.</p>
+	 *
+	 * @param channel    channel index
+	 * @param sampleRate the desired sample rate in Hz
+	 * @return mono audio for the channel at {@code sampleRate}
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
 	public WaveData resample(int channel, int sampleRate) {
 		if (this.sampleRate <= 0 || sampleRate <= 0) {
 			throw new IllegalArgumentException("Sample rates must be positive");
