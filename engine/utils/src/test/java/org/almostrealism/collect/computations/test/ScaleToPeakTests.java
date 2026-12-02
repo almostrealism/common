@@ -105,6 +105,23 @@ public class ScaleToPeakTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The peak is the single largest magnitude over the whole collection even when the
+	 * input carries a traversal axis that would otherwise split it into groups. The
+	 * input is a ramp reshaped to {@code (2, 4)} and traversed at axis 1, so its two
+	 * rows have different per-row peaks (1.5 and 2.0); every element must be scaled by
+	 * the one whole-collection factor {@code target / 2.0}, not rescaled per row.
+	 */
+	@Test(timeout = 60000)
+	public void traversedInputUsesWholeCollectionPeak() {
+		PackedCollection input = ramp(8, 2.0);
+
+		PackedCollection result = scaleToPeak(
+				traverse(1, reshape(shape(2, 4), cp(input))), 1e-6, 0.9).evaluate();
+
+		assertScaled(input, 0.9 / 2.0, result);
+	}
+
+	/**
 	 * A realistic-length buffer compiles and scales correctly when evaluated to a
 	 * fresh collection through the optimizing path.
 	 */

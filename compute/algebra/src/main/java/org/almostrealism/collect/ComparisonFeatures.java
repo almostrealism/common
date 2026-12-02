@@ -103,9 +103,17 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	/**
 	 * Scales a collection so that its peak magnitude becomes {@code target}, provided
 	 * that peak exceeds {@code threshold}; otherwise the collection is returned
-	 * unchanged. The peak is {@code max(abs(input))}, reduced by {@link #max(Producer)}
-	 * over the collection as it is traversed, so the result is
+	 * unchanged. The peak is the single largest absolute value over the whole
+	 * collection, so the result is
 	 * {@code input * (peak > threshold ? target / peak : 1)}.
+	 *
+	 * <p>The peak is reduced over every element regardless of how {@code input} is
+	 * traversed: the input is flattened to a single traversal item before
+	 * {@link #max(Producer)} is applied. Without this, {@code max} would reduce once
+	 * per traversal item, so an element-traversed input (for example the result of an
+	 * {@code evaluate()} that traverses each element, or an explicit {@code traverse(1)})
+	 * would receive one peak per group and every group would be rescaled
+	 * independently rather than to a single whole-collection peak.</p>
 	 *
 	 * <p>The threshold expresses what the scaling is for. A threshold near zero
 	 * normalizes any signal that is not silent to the target level, while a threshold
@@ -128,8 +136,7 @@ public interface ComparisonFeatures extends AggregationFeatures, ExpressionFeatu
 	 * @return a {@link CollectionProducer} with the shape of {@code input}
 	 */
 	default CollectionProducer scaleToPeak(Producer<PackedCollection> input, double threshold, double target) {
-		// TODO(review): max reduces per traversal item; an element-traversed input yields a per-element peak
-		CollectionProducer peak = max(abs(input));
+		CollectionProducer peak = max(abs(reshape(shape(input).flatten(), input)));
 		return multiply(input, greaterThan(peak, c(threshold), c(target).divide(peak), c(1.0)));
 	}
 
