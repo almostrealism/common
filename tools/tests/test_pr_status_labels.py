@@ -876,6 +876,24 @@ class GatherTest(unittest.TestCase):
         self.assertTrue(facts["settled"])
         self.assertEqual(labels.derive(facts, NOW)[0], labels.AUTO_REVIEW)
 
+    def test_an_expired_review_settled_marker_does_not_settle(self):
+        # GitHub keeps listing a marker artifact after its one-day retention
+        # lapses. An expired marker is from an older run and must not settle this
+        # one, or a successful validate run with no submitter reads as settled
+        # (ci: auto-review) when it did not settle this run.
+        validate = dict(run("pull_request", conclusion="success"), id=15)
+        client = FakeClient([
+            ("pulls/7", {"number": 7}),
+            ("actions/workflows/", {"workflow_runs": [validate]}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+            ("actions/runs/15/jobs", {"jobs": []}),
+            ("actions/runs/15/artifacts?name=review-settled",
+             {"artifacts": [{"name": "review-settled", "expired": True}]}),
+        ])
+        facts = labels.gather(client, PR)
+        self.assertFalse(facts["settled"])
+        self.assertEqual(labels.derive(facts, NOW)[0], labels.NEEDS_ATTENTION)
+
     def test_apply_adds_then_removes(self):
         client = FakeClient([])
         labels.apply(client, PR, [labels.READY], [labels.FULL_TESTS])

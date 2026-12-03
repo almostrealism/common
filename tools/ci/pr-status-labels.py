@@ -754,9 +754,17 @@ def gather(client, pr, config=DEFAULTS):
         # settle this way, so the marker is only looked for then.
         if config.settle_marker and validate.get("conclusion") == "success" \
                 and not submitted(facts["validate_jobs"], config.validate_submitters):
-            facts["settled"] = bool(client.get(
-                "actions/runs/%d/artifacts?name=%s"
-                % (validate["id"], config.settle_marker)).get("artifacts", []))
+            # Count only a live marker. The artifact is retained for a day, but
+            # GitHub keeps listing it after it expires; an expired marker is from
+            # an older run and must not settle this one, or a successful validate
+            # run with no submitter would read as ci: auto-review when it did not
+            # settle. (The earlier-attempt auto-review-request check in
+            # analysis.yaml filters expired artifacts the same way.)
+            facts["settled"] = any(
+                not artifact.get("expired")
+                for artifact in client.get(
+                    "actions/runs/%d/artifacts?name=%s"
+                    % (validate["id"], config.settle_marker)).get("artifacts", []))
     test = facts["test_run"]
     if test and test.get("status") == "completed" \
             and test.get("conclusion") != "success":

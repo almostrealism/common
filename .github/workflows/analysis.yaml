@@ -261,15 +261,37 @@ jobs:
           # filter, so an ignored-only change cannot set any of them. Markers are
           # resolved from the trusted base tree ($BASE), never the PR head, so a
           # change that adds its own .ftignore cannot exempt the code beside it;
-          # a newly added or edited marker is itself a reviewable change. One
-          # definition of "ignored" lives in tools/ci/ftignore.py; a head that
-          # predates it passes the list through unchanged.
+          # a newly added or edited marker is itself a reviewable change.
+          #
+          # The matcher itself is run from the trusted base tree too, never from
+          # the PR checkout: a change could otherwise replace tools/ci/ftignore.py
+          # to drop reviewable paths and skip the review and test pipeline.
+          # $FTIGNORE_TRUSTED is a checkout of the base ref's tools/ci (see
+          # "Extract the matcher from the trusted base tree" below). This filter
+          # fails closed — it treats every path as reviewable, returning the input
+          # unchanged — on two conditions: when no trusted matcher could be
+          # obtained (a head that predates the file, or an unreadable base), and
+          # when the matcher exits non-zero after consuming its input (a bug in
+          # the trusted copy, a missing python3). The second case is why the input
+          # is captured first: a bare pipe would yield an empty list on matcher
+          # failure, silently clearing a change flag and skipping review/testing.
           filter_ignored() {
-            if [ -f tools/ci/ftignore.py ]; then
-              python3 tools/ci/ftignore.py filter --base "$BASE"
-            else
-              cat
+            local input result
+            input=$(cat)
+            if [ -z "$input" ]; then
+              return 0
             fi
+            if [ -z "$FTIGNORE_TRUSTED" ] || [ ! -f "$FTIGNORE_TRUSTED/ftignore.py" ]; then
+              printf '%s\n' "$input"
+              return 0
+            fi
+            if result=$(printf '%s\n' "$input" \
+                | python3 "$FTIGNORE_TRUSTED/ftignore.py" filter --base "$BASE"); then
+              [ -n "$result" ] && printf '%s\n' "$result"
+              return 0
+            fi
+            echo "::warning::ftignore matcher failed — treating every changed path as reviewable" >&2
+            printf '%s\n' "$input"
           }
 
           # workflow_dispatch always runs the full pipeline
@@ -320,6 +342,25 @@ jobs:
             exit 0
           fi
 
+          # Extract the matcher from the trusted base tree. A pull request runs
+          # with its own checkout, so running tools/ci/ftignore.py from it would
+          # let a change rewrite the matcher to exempt its own code. git archive
+          # reads the base ref's tools/ci into a scratch directory — the same way
+          # the enforcement checks run a trusted copy of tools/ci/agent-protection
+          # from origin/master. ftignore.py imports no repository helper today,
+          # but the whole tools/ci subtree is taken so any helper it later gains
+          # travels with it. On any failure (the base predates the file, or git
+          # archive/tar is unavailable) $FTIGNORE_TRUSTED stays empty and
+          # filter_ignored fails closed, treating every changed path as reviewable.
+          FTIGNORE_TRUSTED=""
+          TRUSTED_CI_DIR="$(mktemp -d)"
+          if git archive "$BASE" tools/ci 2>/dev/null | tar -x -C "$TRUSTED_CI_DIR" 2>/dev/null \
+              && [ -f "$TRUSTED_CI_DIR/tools/ci/ftignore.py" ]; then
+            FTIGNORE_TRUSTED="$TRUSTED_CI_DIR/tools/ci"
+          else
+            echo "::warning::Could not extract tools/ci from the base tree ($BASE) — treating every changed path as reviewable"
+          fi
+
           # Look for non-doc code files (java, xml, yaml, yml, sh, py, groovy,
           # properties, Dockerfiles). Dockerfiles have no extension but are
           # build code — a Dockerfile-only change must set code_changed so the
@@ -362,7 +403,7 @@ jobs:
           # modified. Test jobs use these flags to skip when their layer
           # (and all layers below it) are unmodified.
           for layer in base compute domain engine extern studio; do
-            LAYER_FILES=$(git diff --name-only "$BASE" HEAD -- "${layer}/" | filter_ignored || true)
+            LAYER_FILES=$(git diff --name-only "$BASE" HEAD -- "${layer}/" | filter_ignored)
             if [ -n "$LAYER_FILES" ]; then
               echo "${layer}_changed=true" >> "$GITHUB_OUTPUT"
               echo "::notice::Layer '${layer}' has changes"
@@ -383,7 +424,7 @@ jobs:
           # 'config'" and slipped through because no .py file changed with it.
           PY_FILES=$(git diff --name-only "$BASE" HEAD -- \
             '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' \
-            | filter_ignored || true)
+            | filter_ignored)
           if [ -n "$PY_FILES" ]; then
             echo "python_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Python sources changed — running python-tests"
@@ -407,7 +448,7 @@ jobs:
           # pins the agreement.
           EVAL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             docs/ CLAUDE.md base/ compute/ domain/ engine/ extern/ studio/ \
-            flowtree/ tools/ .github/ .claude/ scripts/ | filter_ignored || true)
+            flowtree/ tools/ .github/ .claude/ scripts/ | filter_ignored)
           if [ -n "$EVAL_FILES" ]; then
             echo "evals_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Eval inputs changed — running python-evals"
@@ -436,7 +477,7 @@ jobs:
             'tools/ci/agent-protection/test_exfil_guard_registration.py' \
             'tools/ci/agent-protection/check-quality-gates.sh' \
             'tools/ci/agent-protection/test-check-quality-gates.sh' \
-            | filter_ignored || true)
+            | filter_ignored)
           if [ -n "$GUARD_FILES" ]; then
             echo "exfil_guard_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Exfiltration guard control files changed — running guard regression suites"
@@ -450,7 +491,7 @@ jobs:
           # regression suites that python-tests runs; a change to any of those
           # scripts must run them, and none of them is a .py file.
           AP_FILES=$(git diff --name-only "$BASE" HEAD -- \
-            'tools/ci/agent-protection/' | filter_ignored || true)
+            'tools/ci/agent-protection/' | filter_ignored)
           if [ -n "$AP_FILES" ]; then
             echo "agent_protection_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Agent-protection scripts changed — running their regression suites"
@@ -474,7 +515,7 @@ jobs:
             'tools/ci/infra-failure.sh' \
             'tools/ci/rerun-flaky-tests.sh' \
             'tools/tests/test-infra-classification.sh' \
-            '.github/workflows/analysis.yaml' | filter_ignored || true)
+            '.github/workflows/analysis.yaml' | filter_ignored)
           if [ -n "$INFRA_FILES" ]; then
             echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Infrastructure-failure classifier changed — running its regression suite"
@@ -493,7 +534,7 @@ jobs:
           # their own flag, the same reason the guard and classifier flags exist.
           HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/linux/' \
-            'flowtree/runtime/agent/host/' | filter_ignored || true)
+            'flowtree/runtime/agent/host/' | filter_ignored)
           if [ -n "$HOST_INSTALL_FILES" ]; then
             echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Host install scripts changed — running their regression suite"
@@ -512,7 +553,7 @@ jobs:
             'flowtree/runtime/agent/entrypoint.sh' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
-            '.github/workflows/analysis.yaml' | filter_ignored || true)
+            '.github/workflows/analysis.yaml' | filter_ignored)
           if [ -n "$ISO_FILES" ]; then
             echo "agent_isolation_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Agent volume isolation inputs changed — running validation"
@@ -530,7 +571,7 @@ jobs:
             '*/Dockerfile' 'Dockerfile' '.dockerignore' \
             'flowtree/runtime/controller/docker-compose.yml' \
             'tools/mcp/' 'tools/tracker/' 'docs/' 'CLAUDE.md' \
-            '.github/workflows/analysis.yaml' | filter_ignored || true)
+            '.github/workflows/analysis.yaml' | filter_ignored)
           if [ -n "$IMAGE_FILES" ]; then
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Container image inputs changed — running docker-build"
@@ -4917,13 +4958,25 @@ jobs:
               # Resolve markers from the trusted previous head ($PREV), already
               # reviewed, not the current head: a marker added since then cannot
               # exempt the code beside it, and the marker change is itself
-              # reviewable.
-              if git diff --name-only "$PREV..$HEAD_SHA" | python3 tools/ci/ftignore.py all-ignored --base "$PREV"; then
-                RESULT=true
-                echo "::notice::Changes since the previous validate run ($PREV) are all under .ftignore-marked directories — settling the review loop instead of starting another round"
-                mkdir -p "${{ runner.temp }}/review-settled"
-                printf 'head=%s\nprevious=%s\n' "$HEAD_SHA" "$PREV" \
-                  > "${{ runner.temp }}/review-settled/review-settled.txt"
+              # reviewable. The matcher itself is also run from $PREV's tree, not
+              # the PR checkout, so a change cannot replace tools/ci/ftignore.py to
+              # report its own push as ignored-only and skip review. git archive
+              # extracts the trusted tools/ci, as the enforcement checks do from
+              # origin/master; if it cannot be obtained, ignored_only stays false
+              # and the run reviews as before — the fail-closed direction here.
+              TRUSTED_CI_DIR="$(mktemp -d)"
+              if git archive "$PREV" tools/ci 2>/dev/null | tar -x -C "$TRUSTED_CI_DIR" 2>/dev/null \
+                  && [ -f "$TRUSTED_CI_DIR/tools/ci/ftignore.py" ]; then
+                if git diff --name-only "$PREV..$HEAD_SHA" \
+                    | python3 "$TRUSTED_CI_DIR/tools/ci/ftignore.py" all-ignored --base "$PREV"; then
+                  RESULT=true
+                  echo "::notice::Changes since the previous validate run ($PREV) are all under .ftignore-marked directories — settling the review loop instead of starting another round"
+                  mkdir -p "${{ runner.temp }}/review-settled"
+                  printf 'head=%s\nprevious=%s\n' "$HEAD_SHA" "$PREV" \
+                    > "${{ runner.temp }}/review-settled/review-settled.txt"
+                fi
+              else
+                echo "::warning::Could not extract tools/ci from the previous head ($PREV) — reviewing this push instead of settling"
               fi
             fi
           fi
@@ -4958,8 +5011,16 @@ jobs:
       # it up — auto-resolve only handles long-running test failures. The
       # long-running test jobs play no part here; their failures are
       # auto-resolve's, in the test run.
+      # An ignored-only push settles the loop and must not dispatch a review.
+      # Skipping the route selection leaves steps.route.outputs.route empty, so
+      # every route-specific prompt-build and staging step below (each gated on
+      # that output) is skipped rather than run: a failing prompt or staging step
+      # can no longer fail this job and leave the PR at "ci: needs attention"
+      # instead of settling. The review-settled marker is still uploaded (its
+      # own step runs on !cancelled()), and the Summary step reports the settle.
       - name: Select prompt
         id: route
+        if: steps.ignored.outputs.ignored_only != 'true'
         env:
           CODE_CHANGED: ${{ needs.changes.outputs.code_changed }}
           BUILD_RESULT: ${{ needs.build.result }}
