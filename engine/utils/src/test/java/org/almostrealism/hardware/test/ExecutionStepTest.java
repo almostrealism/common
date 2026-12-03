@@ -37,6 +37,7 @@ import org.almostrealism.hardware.computations.Loop;
 import org.almostrealism.hardware.computations.Periodic;
 import org.almostrealism.hardware.mem.ExecutionStep;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
+import org.almostrealism.hardware.mem.MemoryRegionList;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -76,6 +77,31 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assert.assertFalse(step.getRead().getRegions().contains(c));
 		Assert.assertTrue(step.isOverwrittenBeforeRead(b));
 		Assert.assertFalse(step.isOverwrittenBeforeRead(a));
+	}
+
+	/**
+	 * The regions an operation declares it overwrites are incomplete when the operation's own
+	 * destinations are incomplete, even though every node beneath its destinations is complete,
+	 * and complete when the same operation declares complete destinations; the regions found are
+	 * the same either way. An operation that is not a {@link Process} has incomplete destinations.
+	 */
+	@Test(timeout = 60000)
+	public void destinationsCarryTheOperationsOwnCompleteness() {
+		PackedCollection a = new PackedCollection(8);
+
+		MemoryRegionList complete = MemoryRegionList.destinations(new ChildOperation(p(a), true));
+		Assert.assertTrue(complete.isComplete());
+		Assert.assertEquals(1, complete.getRegions().size());
+		assertContains(complete.getRegions(), a);
+
+		MemoryRegionList incomplete = MemoryRegionList.destinations(new ChildOperation(p(a), false));
+		Assert.assertFalse(incomplete.isComplete());
+		Assert.assertEquals(1, incomplete.getRegions().size());
+		assertContains(incomplete.getRegions(), a);
+
+		MemoryRegionList opaque = MemoryRegionList.destinations(() -> () -> { });
+		Assert.assertFalse(opaque.isComplete());
+		Assert.assertTrue(opaque.getRegions().isEmpty());
 	}
 
 	/**

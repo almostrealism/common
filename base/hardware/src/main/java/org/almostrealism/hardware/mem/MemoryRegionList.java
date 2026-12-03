@@ -221,6 +221,10 @@ public class MemoryRegionList {
 	 * covers every operation that declares its destinations, not only an {@link Assignment}
 	 * of a provider, including one wrapped by isolation or by a list.
 	 *
+	 * <p>The result is {@link #isComplete() incomplete} when the operation is not a
+	 * {@link Process}, when its own destinations are not complete, or when a walk beneath one
+	 * of its destinations meets a node whose destinations are not complete.</p>
+	 *
 	 * @param op the operation to inspect
 	 * @return the regions the operation declares it overwrites, possibly empty
 	 */
@@ -231,8 +235,11 @@ public class MemoryRegionList {
 			return result;
 		}
 
+		ProcessCollection declared = ((Process<?, ?>) op).getDestinations();
+		result.complete = declared.isComplete();
+
 		Set<Process<?, ?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		for (Process<?, ?> destination : ((Process<?, ?>) op).getDestinations()) {
+		for (Process<?, ?> destination : declared) {
 			appendTouches(destination, visited, result);
 		}
 
