@@ -258,11 +258,17 @@ Colima under a service account needs a **LaunchDaemon** (runs at boot as the
 named user), not a LaunchAgent (needs a GUI session — the very thing being
 avoided). Register one for each account's Colima (`UserName` set to that
 account, running `colima start` in the foreground). The agent host Server is
-already a LaunchDaemon (`com.almostrealism.flowtree-agent`), and its
-container Nodes fail each job cleanly while `<agent-user>`'s Colima is still
-starting, so the two need no ordering. Confirm by rebooting the machine and
-checking that the stack returns and the host Server reconnects with no one
-logged in.
+already a LaunchDaemon (`com.almostrealism.flowtree-agent`), but launchd does
+not order the two: the Server advertises its container Nodes as soon as it
+connects, and a job that reaches a Colima Node while `<agent-user>`'s Colima is
+still starting fails its `docker run`. The Node counts that job as an error and
+does not retry it (a Node keeps failed jobs for a retry only when `nodes.mfj` is set),
+so the race loses work. Until the Nodes wait for their runtime themselves, keep
+intake closed after a reboot until `docker --context colima info` succeeds as
+`<agent-user>`, then restart the agent daemon
+(`sudo launchctl kickstart -k system/com.almostrealism.flowtree-agent`) and
+reopen intake. Confirm by rebooting the machine and checking that the stack
+returns and the host Server reconnects with no one logged in.
 
 ### Phase 4 — hand deployment to the runners
 

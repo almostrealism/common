@@ -112,7 +112,7 @@
 
                 <p>This tutorial walks through deploying the complete FlowTree coding
                 agent stack from scratch: the controller, memory server, API bridge,
-                and a pool of Claude Code agents. By the end you will have:</p>
+                and the agent host Servers that run Claude Code. By the end you will have:</p>
 
                 <ul>
                     <li>A <strong>flowtree-controller</strong> accepting agent connections and
@@ -122,8 +122,9 @@
                     <li>An <strong>ar-manager</strong> MCP server reachable from the public
                         internet via Tailscale Funnel, acting as the primary entrypoint for
                         submitting jobs and querying status</li>
-                    <li>A pool of <strong>agent containers</strong> that connect to the
-                        controller, run Claude Code headlessly, and push git changes</li>
+                    <li>An <strong>agent host Server</strong> that connects to the
+                        controller and whose Nodes run Claude Code headlessly — in-process,
+                        or in a fresh container per job — and push git changes</li>
                 </ul>
 
                 <h3>Prerequisites</h3>
@@ -461,11 +462,11 @@ AR_MANAGER_TOKEN_FILE=/Users/Shared/flowtree/manager/manager-tokens.json \
                 </div>
             </section>
 
-            <!-- ── Step 6: Agent pool ────────────────────────────────── -->
+            <!-- ── Step 6: Agent host Server ─────────────────────────── -->
             <section id="step6">
                 <h2>
                     <span class="step-number">6</span>
-                    Start the agent pool
+                    Start the agent host Server
                 </h2>
 
                 <p>Agents can run on the same machine as the controller or on a
@@ -579,8 +580,8 @@ NodeGroup: startPersistentHost connecting to my-studio.taild1234.ts.net:7766</co
 curl -H "Authorization: Bearer armt_your_token" \
   "https://my-studio.taild1234.ts.net/api/workstreams/ws-myproject/status"
 
-# Watch agent logs in real time
-docker compose -f flowtree/runtime/agent/docker-compose.yml logs -f</code></pre>
+# Watch the agent host Server's log in real time
+tail -f ~/flowtree-agent/logs/agent.log</code></pre>
             </section>
 
             <!-- ── Step 8: Surviving reboots ─────────────────────────── -->
@@ -633,7 +634,8 @@ curl https://my-studio.taild1234.ts.net/_health</code></pre>
                             <td>Agents log "connection refused" to controller</td>
                             <td>Controller container is not running or port 7766 is firewalled</td>
                             <td>Run <code>docker compose ... ps</code>; check
-                                <code>FLOWTREE_ROOT_HOST</code> in agent <code>.env</code></td>
+                                <code>FLOWTREE_ROOT_HOST</code> in
+                                <code>~/flowtree-agent/agent.env</code></td>
                         </tr>
                         <tr>
                             <td><code>/_health</code> returns 502 from public URL</td>

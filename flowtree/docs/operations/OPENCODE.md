@@ -30,14 +30,16 @@ This rebuilds the agent image (with the opencode binary baked in) and
 also starts an ollama daemon on the host, pulls the model named by
 `LLM_MODEL` (defaults to a coder-tuned 30B variant — override
 `LLM_MODEL` at invocation to pull something else), and writes
-`OPENCODE_PROVIDER_URL` into the agent `.env` so the agent containers
-talk to it.
+`OPENCODE_PROVIDER_URL` into the host Server's `agent.env` (by default
+`~/flowtree-agent/agent.env`; override with `FLOWTREE_AGENT_ENV`). Restart
+the host Server afterwards (rerun its `install.sh`) so its container Nodes
+forward the new value to each job's container.
 
 `OPENCODE_DEFAULT_MODEL` is **not** written automatically. ollama
 dispatches by model name, so jobs submitted without an explicit model
 field would otherwise be sent to the runner's compiled-in `default`
 alias — which ollama does not recognise. The script prints the exact
-line to add to `.env` after pulling; do so before submitting jobs that
+line to add to `agent.env` after pulling; do so before submitting jobs that
 omit the model field. (llama.cpp users don't need this — see below.)
 
 The `--with-llm` flag is opt-in. Operators on hardware that cannot
@@ -112,7 +114,7 @@ export OPENCODE_DEFAULT_MODEL=<model-tag>      # required for ollama
 
 To swap the pulled model, override `LLM_MODEL` when invoking
 `rebuild.sh --with-llm` (the script `ollama pull`s whatever you set, and
-prints the matching `OPENCODE_DEFAULT_MODEL=…` line to copy into `.env`).
+prints the matching `OPENCODE_DEFAULT_MODEL=…` line to copy into `agent.env`).
 
 ### Cloud providers (OpenRouter, Anthropic)
 

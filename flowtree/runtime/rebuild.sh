@@ -9,10 +9,11 @@ cd "$(dirname "$0")/../.."
 # directory and touches nothing else.
 FLOWTREE_HOST_DIR="${FLOWTREE_HOST_DIR:-/Users/Shared/flowtree}"
 SECRETS_DIR="${SECRETS_DIR:-${FLOWTREE_HOST_DIR}/secrets}"
-# The agent env file --with-llm records its OPENCODE_* settings in, for the
-# host Server's container Nodes. It is gitignored, so a caller that wants the
-# settings kept points FLOWTREE_AGENT_ENV at a copy outside the working tree.
-AGENT_ENV="${FLOWTREE_AGENT_ENV:-flowtree/runtime/agent/.env}"
+# The agent env file --with-llm records its OPENCODE_* settings in. Container
+# Nodes forward settings only from the host Server's own environment, so the
+# default is the file the macOS and Linux installers configure that Server to
+# load (FLOWTREE_AGENT_HOME/agent.env, as in agent/*/install.sh).
+AGENT_ENV="${FLOWTREE_AGENT_ENV:-${FLOWTREE_AGENT_HOME:-${HOME}/flowtree-agent}/agent.env}"
 
 # The controller stack's operator settings file. The compose project's own
 # env file (COMPOSE_ENV_FILE below) is gitignored, and a deploy runs from a
@@ -105,11 +106,13 @@ Environment variables consulted on every run:
 
 Environment variables consulted by --with-llm:
   FLOWTREE_AGENT_ENV     path to the agent env file the OPENCODE_* settings
-                         are written to (default: flowtree/runtime/agent/.env),
-                         e.g. the host Server's agent.env
+                         are written to (default: the installed host Server's
+                         ${FLOWTREE_AGENT_HOME:-~/flowtree-agent}/agent.env).
+                         Restart the host Server afterwards so its container
+                         Nodes forward the new values.
   LLM_MODEL          ollama model identifier (default: qwen3-coder:30b)
   LLM_PORT           host port the ollama server listens on (default: 11434)
-  OLLAMA_HOST_OVERRIDE   override the URL written into the agent .env
+  OLLAMA_HOST_OVERRIDE   override the URL written into the agent env file
                          (default: http://host.docker.internal:${LLM_PORT}/v1)
 EOF
   exit 0
@@ -728,7 +731,7 @@ if [ "${WITH_LLM}" = true ]; then
     echo "  Install from https://ollama.ai or pass --with-llm only on a"
     echo "  machine that already has it. For llama.cpp or other"
     echo "  OpenAI-compatible servers, omit --with-llm and set"
-    echo "  OPENCODE_PROVIDER_URL directly in flowtree/runtime/agent/.env."
+    echo "  OPENCODE_PROVIDER_URL directly in ${AGENT_ENV}."
     exit 1
   fi
 
@@ -782,7 +785,9 @@ if [ "${WITH_LLM}" = true ]; then
   # without --with-llm still point at the same endpoint. Existing keys
   # are replaced in place; other operator-set values are preserved.
   mkdir -p "$(dirname "${AGENT_ENV}")"
-  touch "${AGENT_ENV}"
+  # Owner-only when created here: the host installers refuse an env file
+  # other accounts can read, and the operator adds credentials to it.
+  (umask 077 && touch "${AGENT_ENV}")
   set_env_var() {
     local key="$1" value="$2"
     if grep -q "^${key}=" "${AGENT_ENV}"; then
@@ -814,6 +819,9 @@ if [ "${WITH_LLM}" = true ]; then
   echo "      NOT written automatically. Add the following line to ${AGENT_ENV}"
   echo "      so jobs without an explicit model field reach this ollama pull:"
   echo "          OPENCODE_DEFAULT_MODEL=${LLM_MODEL}"
+  echo "      Then restart the host Server so its container Nodes forward the"
+  echo "      new settings (rerun flowtree/runtime/agent/macos/install.sh or"
+  echo "      flowtree/runtime/agent/linux/install.sh)."
 fi
 
 # ── Agent worker image ─────────────────────────────────────────────

@@ -173,7 +173,7 @@ AR_CONSULTANT_BACKEND=openrouter
 `.env`. Its location defaults to `${SECRETS_DIR}/controller.env` (beside the
 other deploy secrets) and is overridable with `FLOWTREE_CONTROLLER_ENV` — the
 deploy workflow passes the `FLOWTREE_CONTROLLER_ENV` repository variable, exactly
-as `FLOWTREE_AGENT_ENV` locates the agent pool's env file. One file carries every
+as `FLOWTREE_AGENT_ENV` locates the host Server's agent env file. One file carries every
 setting, rather than a repository variable per setting.
 
 For a value `rebuild.sh` computes itself (`FLEET_BIND_ADDR`), an operator value
@@ -454,16 +454,17 @@ flowtree/
   controller/               # Controller stack
     Dockerfile
     docker-compose.yml
-  agent/                    # Agent pool Docker Compose + Dockerfile
-    docker-compose.yml
-    Dockerfile
-    start.sh
-    macos/                  # Native macOS agent (launchd service)
+  agent/                    # Agent worker image + host Server installers
+    Dockerfile              # Worker image: one container per job for docker/colima Nodes
+    docker-compose.yml      # Builds the worker image (defines no long-running agent)
+    entrypoint.sh           # Image entrypoint: runs one CodingAgentJobWorker
+    macos/                  # Native macOS host Server (launchd service)
       install.sh
       run.sh
       register-daemon.sh    # root-only registration of the LaunchDaemon (agent or runner); run from an admin-owned checkout
       com.almostrealism.flowtree-agent.plist
       agent.env.example
+      nodes.properties.example
     linux/                  # Native Linux host Server (systemd system unit)
       install.sh
       run.sh
