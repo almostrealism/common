@@ -711,6 +711,44 @@ public class CompressedRowDeltaTests extends TestSuiteBase implements MatrixFeat
 	}
 
 	/**
+	 * {@link SegmentedOuterProductComputation#isIsolationTarget} and
+	 * {@link SegmentedWeightedSumComputation#isIsolationTarget} are only advisory to the optimizer,
+	 * so the reduced deltas must be exact when nothing isolates them: evaluated without
+	 * optimization, both on their own and read by a consumer, they give the same values as the
+	 * dense reference.
+	 */
+	@Test(timeout = 120000)
+	public void gradientsWithoutOptimization() {
+		Sparse sparse = fixed();
+		int count = COLUMNS.length;
+		PackedCollection values = pattern(count, 3, 7);
+		PackedCollection x = pattern(sparse.cols, 1, 5);
+		PackedCollection g = pattern(sparse.rows, 2, 9);
+		double[] expectedEntries = sparse.entryGradient(host(g), host(x), 1);
+		double[] expectedInput = sparse.transposedProduct(host(values), host(g), 1);
+		double[] doubledEntries = Arrays.stream(expectedEntries).map(v -> 2.0 * v).toArray();
+		double[] shiftedInput = new double[sparse.cols];
+		for (int j = 0; j < sparse.cols; j++) shiftedInput[j] = expectedInput[j] + host(x)[j];
+
+		for (ComputeRequirement backend : backends()) {
+			CollectionProducer entries = cp(sparse.matrix(values));
+			CollectionProducer input = cp(x);
+			CollectionProducer entryGradient = matmul(entries, cp(x)).delta(entries, ReduceAxis.OUT, cp(g));
+			CollectionProducer inputGradient = matmul(cp(sparse.matrix(values)), input)
+					.delta(input, ReduceAxis.OUT, cp(g));
+
+			assertValues("unoptimized entry gradient on " + backend, expectedEntries,
+					evaluateUnoptimized(entryGradient, backend).toArray(0, count));
+			assertValues("unoptimized input gradient on " + backend, expectedInput,
+					evaluateUnoptimized(inputGradient, backend).toArray(0, sparse.cols));
+			assertValues("unoptimized consumer of the entry gradient on " + backend, doubledEntries,
+					evaluateUnoptimized(entryGradient.multiply(2.0), backend).toArray(0, count));
+			assertValues("unoptimized consumer of the input gradient on " + backend, shiftedInput,
+					evaluateUnoptimized(inputGradient.add(cp(x)), backend).toArray(0, sparse.cols));
+		}
+	}
+
+	/**
 	 * Both gradients of the product of a matrix with more than {@code 2^24} rows and entries, whose
 	 * logical size exceeds the range of an {@code int}, with a vector are exact: the gradient of
 	 * the entries near the end reads the upstream gradient at rows above {@code 2^24}, where a

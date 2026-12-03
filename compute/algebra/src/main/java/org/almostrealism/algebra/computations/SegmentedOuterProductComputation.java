@@ -67,9 +67,8 @@ import java.util.Set;
  * </pre>
  * <p>The ordering of the matrix and the ordering of the row of each entry are
  * {@link TraversalOrdering#bind(ArgumentProvider) bound} to the arguments of the kernel when its
- * scope is prepared, so the index collections they read are delivered to the kernel. Because
- * those bindings belong to this kernel, the computation is always compiled into a kernel of its
- * own.</p>
+ * scope is prepared, so the index collections they read are delivered to whichever kernel compiles
+ * the computation. Its result therefore does not depend on whether the optimizer isolates it.</p>
  *
  * @see SegmentedWeightedSumComputation
  *
@@ -256,8 +255,11 @@ public class SegmentedOuterProductComputation extends RepeatedProducerComputatio
 	}
 
 	/**
-	 * Always returns true: the orderings are bound to the arguments of this computation's own
-	 * kernel, so it can only run as a kernel of its own.
+	 * Always returns true, advising the optimizer to compile this computation as a kernel of its
+	 * own: each element is a loop over the columns of the operands, which a consumer cannot unroll
+	 * into its own expression. The advice is not needed for correctness: the orderings are bound in
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)} of whichever scope compiles
+	 * this computation, so it gives the same result when it is not isolated.
 	 *
 	 * @param context the process context
 	 * @return always true

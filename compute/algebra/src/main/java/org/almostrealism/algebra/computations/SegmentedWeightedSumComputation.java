@@ -81,8 +81,8 @@ import java.util.Set;
  *
  * <p>Because the iteration count is not known when the computation is built, the value of an
  * element cannot be unrolled into the expression of a consumer. This computation is therefore
- * not a {@link TraversableExpression}: it is always compiled into a kernel of its own, and its
- * consumers read its output.</p>
+ * not a {@link TraversableExpression}: its consumers read its output rather than its expression,
+ * whether or not the optimizer isolates it.</p>
  *
  * @see LoopedWeightedSumComputation
  * @see org.almostrealism.algebra.MatrixFeatures#matmul(Producer, Producer)
@@ -293,8 +293,11 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	}
 
 	/**
-	 * Always returns true: the iteration count is read from device memory, so the
-	 * computation can only run as a native loop in a kernel of its own.
+	 * Always returns true, advising the optimizer to compile this computation as a kernel of its
+	 * own: the iteration count is read from device memory, so a consumer cannot unroll the loop
+	 * into its own expression. The advice is not needed for correctness: the ordering is bound in
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)} of whichever scope compiles
+	 * this computation, so it gives the same result when it is not isolated.
 	 *
 	 * @param context the process context
 	 * @return always true
