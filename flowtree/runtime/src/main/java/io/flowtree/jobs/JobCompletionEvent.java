@@ -137,6 +137,14 @@ public class JobCompletionEvent {
     private List<String> skippedFiles;
     /** Whether the commit was pushed to the remote origin. */
     private boolean pushed;
+    /**
+     * Whether every change this job committed falls under a directory marked
+     * {@code .ftignore} (see {@link io.flowtree.git.FtignoreMatcher}). Computed
+     * by the job, which has the working tree, and carried so the controller can
+     * treat such a commit as settling the review loop without inspecting it; see
+     * {@link #isSettledWithoutReview()}.
+     */
+    private boolean onlyIgnoredChanges;
 
     /** Human-readable description of the error, if the job failed. */
     private String errorMessage;
@@ -318,6 +326,7 @@ public class JobCompletionEvent {
                 JsonFieldExtractor.extractStringArray(body, "stagedFiles"),
                 JsonFieldExtractor.extractStringArray(body, "skippedFiles"),
                 JsonFieldExtractor.extractBoolean(body, "pushed"));
+        withOnlyIgnoredChanges(JsonFieldExtractor.extractBoolean(body, "onlyIgnoredChanges"));
         String pullRequestUrl = JsonFieldExtractor.extractString(body, "pullRequestUrl");
         if (pullRequestUrl != null) withPullRequestUrl(pullRequestUrl);
         // The instructions already travel in errorMessage; only the location is restored.
@@ -619,6 +628,44 @@ public class JobCompletionEvent {
                 && (stagedFiles == null || stagedFiles.isEmpty())
                 && (skippedFiles == null || skippedFiles.isEmpty())
                 && dependentRepoPushes.isEmpty();
+    }
+
+    /**
+     * Returns whether this successful completion ends the review loop: either it
+     * changed nothing ({@link #isSuccessWithoutChanges()}), or every change it
+     * committed falls under an {@code .ftignore}-marked directory
+     * ({@link #isOnlyIgnoredChanges()}). An ignored-only commit — a recorded
+     * vendor-promotion log entry, for one — is pushed but requires no review, so
+     * it settles the loop and starts the settled CI exactly as a change-free
+     * review does, rather than triggering another review round.
+     *
+     * @return {@code true} when a successful job left no change that requires review
+     */
+    public boolean isSettledWithoutReview() {
+        return isSuccessWithoutChanges()
+                || (status == Status.SUCCESS
+                        && targetBranch != null && !targetBranch.isEmpty()
+                        && onlyIgnoredChanges);
+    }
+
+    /**
+     * Returns whether every change this job committed falls under an
+     * {@code .ftignore}-marked directory.
+     *
+     * @return {@code true} when all committed changes are ignored paths
+     */
+    public boolean isOnlyIgnoredChanges() { return onlyIgnoredChanges; }
+
+    /**
+     * Records whether every change this job committed falls under an
+     * {@code .ftignore}-marked directory.
+     *
+     * @param onlyIgnoredChanges {@code true} when all committed changes are ignored
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withOnlyIgnoredChanges(boolean onlyIgnoredChanges) {
+        this.onlyIgnoredChanges = onlyIgnoredChanges;
+        return this;
     }
 
     /**
@@ -958,6 +1005,7 @@ public class JobCompletionEvent {
         root.put("targetBranch", targetBranch);
         root.put("commitHash", commitHash);
         root.put("pushed", pushed);
+        root.put("onlyIgnoredChanges", onlyIgnoredChanges);
 
         ArrayNode stagedArray = root.putArray("stagedFiles");
         for (String f : stagedFiles) stagedArray.add(f);

@@ -37,6 +37,11 @@ What decides each state (``derive``), for the pull request's head commit:
       run, or finds nothing left to change, which starts the test run. When
       the controller refused it because the pull request reached the per-PR
       remediation cap: ``ci: review limit``.
+    - no agent, but the run succeeded and the ``review-settled`` marker is
+      present: the review loop settled on ignored-only changes (every change
+      since the previous validate run is under a ``.ftignore``-marked
+      directory), so the controller starts the test run — ``ci: auto-review``,
+      not ``ci: needs attention``.
     - no agent, and ``expect_test_run`` is off (a repository with no separate
       test-run stage): a passing validate run is ``ci: ready for review``
       itself, subject to the same merge-conflict check as above.
@@ -220,6 +225,13 @@ TEST_SUBMITTERS = ("auto-resolve-python-submit",)
 IMPLEMENT_SUBMITTERS = ("implement / verify",)
 STAGED_REQUEST = "auto-resolve-request"
 
+# The artifact auto-review uploads when a push settled the review loop because
+# the diff since the previous validate run touched only .ftignore-marked
+# directories. A completed validate run that carries it and sent no review agent
+# is the loop ending — the controller starts the test run — not a run that
+# finished without sending an agent, so it must not read as ci: needs attention.
+SETTLE_MARKER = "review-settled"
+
 # A repository with no plan-approval workflow at all (no draft-plan convention,
 # no "docs/plans" directory) disables the ready-to-launch marker entirely by
 # leaving Config.plans_dir empty; see ready_to_launch.
@@ -267,6 +279,7 @@ class Config:
     validate_submitters: tuple = VALIDATE_SUBMITTERS
     test_submitters: tuple = TEST_SUBMITTERS
     staged_request: str = STAGED_REQUEST
+    settle_marker: str = SETTLE_MARKER
     cap_status: str = CAP_STATUS
     max_attempts: int = MAX_ATTEMPTS
     retry_decision_minutes: int = RETRY_DECISION_MINUTES
@@ -420,6 +433,9 @@ def derive(facts, now, config=DEFAULTS):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
             return AUTO_REVIEW, finished, "review agent sent"
+        if facts.get("settled") and validate.get("conclusion") == "success":
+            return AUTO_REVIEW, finished, \
+                "settled on ignored-only changes; the test run is starting"
         if validate.get("conclusion") == "cancelled":
             return NEEDS_ATTENTION, finished, "validate run cancelled"
         if not config.expect_test_run and validate.get("conclusion") == "success" \
@@ -732,6 +748,23 @@ def gather(client, pr, config=DEFAULTS):
     if validate and validate.get("status") == "completed":
         facts["validate_jobs"] = client.get_all(
             "actions/runs/%d/jobs?filter=all" % validate["id"], "jobs")
+        # An auto-review that settled on ignored-only changes sends no agent, so
+        # confirm the settle from its marker artifact rather than reading the run
+        # as finishing without one. Only a successful run with no submitter can
+        # settle this way, so the marker is only looked for then.
+        if config.settle_marker and validate.get("conclusion") == "success" \
+                and not submitted(facts["validate_jobs"], config.validate_submitters):
+            # Count only a live marker. The artifact is retained for a day, but
+            # GitHub keeps listing it after it expires; an expired marker is from
+            # an older run and must not settle this one, or a successful validate
+            # run with no submitter would read as ci: auto-review when it did not
+            # settle. (The earlier-attempt auto-review-request check in
+            # analysis.yaml filters expired artifacts the same way.)
+            facts["settled"] = any(
+                not artifact.get("expired")
+                for artifact in client.get(
+                    "actions/runs/%d/artifacts?name=%s"
+                    % (validate["id"], config.settle_marker)).get("artifacts", []))
     test = facts["test_run"]
     if test and test.get("status") == "completed" \
             and test.get("conclusion") != "success":

@@ -41,7 +41,8 @@ import java.util.function.DoubleConsumer;
  * </ul>
  * <p>
  * When {@link #stop()} is called, the scheduler is suspended, which stops the output
- * line and prevents continuous writing of silence to hardware. When {@link #play()} is
+ * line, discards the audio still queued in it, and prevents continuous writing of
+ * silence to hardware. When {@link #play()} is
  * called, the scheduler is resumed before audio generation restarts.
  * <p>
  * <b>Single Output Destination:</b> This class is designed for a single output destination.
@@ -185,16 +186,24 @@ public class ScheduledOutputAudioPlayer extends AudioPlayerBase {
 
 	/**
 	 * Stops playback. The underlying player's stop method is called first
-	 * (to zero levels), then all schedulers are suspended to stop the output lines.
+	 * (to zero levels), then all schedulers are suspended with
+	 * {@link BufferedOutputScheduler#suspendAndDiscard()}, which stops the
+	 * output lines and discards the audio already queued in them.
+	 * <p>
+	 * Discarding is correct here because {@link #play()} never resumes where
+	 * playback stopped: {@link BufferedAudioPlayer#play()} restarts every
+	 * channel from frame 0, so audio queued before the stop is stale. Keeping
+	 * it made the sound run on for the depth of the output buffer after stop,
+	 * and delayed the next start by the same amount.
 	 *
 	 * @return true if playback stopped successfully
 	 */
 	@Override
 	public boolean stop() {
 		boolean result = player.stop();
-		scheduler.suspend();
+		scheduler.suspendAndDiscard();
 		for (BufferedOutputScheduler s : additionalSchedulers) {
-			s.suspend();
+			s.suspendAndDiscard();
 		}
 		return result;
 	}
