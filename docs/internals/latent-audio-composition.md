@@ -260,7 +260,10 @@ The decode is **where the graph ends**: neither real decoder is a `CollectionPro
 composition.
 
 - `CompiledModelAutoEncoder.decode` returns a lambda producer that evaluates the latent producer
-  it is given and calls `decoder.forward` on the result.
+  it is given and calls `decoder.forward` on the result. An instance built by
+  `CompiledModelAutoEncoder.encoderOnly(...)` (for encode-only paths such as encoding a library
+  or a seed clip) compiles no decoder: its `getDecoder()` is `null` and `decode` throws
+  `UnsupportedOperationException`, so a composer that decodes needs one built with `of(...)`.
 - `OnnxAutoEncoder.decode` (`extern/ml-onnx`) wraps an ONNX Runtime call in `func(…)`.
 
 So the decoded audio is never compiled into the blend kernel. The pattern to copy is the
