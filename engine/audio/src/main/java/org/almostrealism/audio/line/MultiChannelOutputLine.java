@@ -167,6 +167,11 @@ public class MultiChannelOutputLine implements OutputLine {
 	}
 
 	@Override
+	public void flush() {
+		delegate.flush();
+	}
+
+	@Override
 	public boolean isActive() {
 		return delegate.isActive();
 	}

@@ -191,6 +191,58 @@ public interface WaveDetailsStore extends Closeable {
 	}
 
 	/**
+	 * Return the descriptive-tag version the store's contents were last validated
+	 * against, as persisted beside the feature model by
+	 * {@link #setValidatedModel(String, String, Predicate)}, or {@code null} if none
+	 * was recorded. This is the counterpart of {@link #getValidatedModel()} for tags:
+	 * a store written before any tag version was recorded (every store written by a
+	 * build without descriptive tagging) returns {@code null} here, which a library
+	 * reads as "the stored samples hold no current-version tags" and so re-tags them.
+	 * Implementations that do not persist this marker return {@code null}.
+	 *
+	 * @return the last-validated tag version, or {@code null}
+	 */
+	default String getValidatedTagVersion() {
+		return null;
+	}
+
+	/**
+	 * Return the validated feature model and tag version as a single
+	 * {@code [model, tagVersion]} pair read from one marker snapshot, each entry
+	 * {@code null} when absent (exactly as {@link #getValidatedModel()} and
+	 * {@link #getValidatedTagVersion()} report them individually).
+	 *
+	 * <p>A library seeds its completeness bookkeeping from both values together, so they
+	 * must describe the same marker state: the marker is atomically replaced and shared by
+	 * every store opened on the directory, and reading the two values through separate
+	 * calls could straddle a concurrent writer and return a {@code (model, tagVersion)}
+	 * pair that was never written. This accessor reads both from one snapshot so that
+	 * cannot happen. The default implementation combines the two individual getters, which
+	 * is adequate for implementations that hold no persisted marker; a persisting store
+	 * overrides it to read a single snapshot.</p>
+	 *
+	 * @return {@code [model, tagVersion]}, each entry {@code null} when absent
+	 */
+	default String[] getValidatedModelAndTagVersion() {
+		return new String[] { getValidatedModel(), getValidatedTagVersion() };
+	}
+
+	/**
+	 * Return whether this store's records must be re-tagged for the given tag
+	 * version: it holds records, and it was not last validated against that version
+	 * (see {@link #getValidatedTagVersion()}) — as after upgrading the tagging model
+	 * or vocabulary, or after descriptive tagging was first enabled over a library
+	 * that predates it. An empty store and a {@code null} version never need
+	 * re-tagging.
+	 *
+	 * @param tagVersion the current tag version, or {@code null} if there is none
+	 * @return {@code true} if the stored records are re-tagged for {@code tagVersion}
+	 */
+	default boolean needsTagReanalysis(String tagVersion) {
+		return tagVersion != null && size() > 0 && !tagVersion.equals(getValidatedTagVersion());
+	}
+
+	/**
 	 * Record the feature model the store's contents have been fully validated
 	 * against, so a later reopen can skip the per-record completeness scan when
 	 * the model is unchanged. Callers record this once a refresh has finished
@@ -220,6 +272,31 @@ public interface WaveDetailsStore extends Closeable {
 	 *                        for {@code modelIdentifier}
 	 */
 	default void setValidatedModel(String modelIdentifier, Predicate<Set<String>> complete) {
+	}
+
+	/**
+	 * Record the feature model and descriptive-tag version the store's contents have
+	 * been fully validated against, so a later reopen can skip the per-record scan
+	 * when both are unchanged. This is the tag-aware form of
+	 * {@link #setValidatedModel(String, Predicate)}: callers that drive descriptive
+	 * tagging record the tag version alongside the feature model, so that a tag
+	 * version change (not only a feature model change) is detected on the next launch.
+	 *
+	 * <p>The same fail-closed guarantees as {@link #setValidatedModel(String, Predicate)}
+	 * apply. A {@code null} tag version records no tag marker (and clears any previously
+	 * recorded one), so a library with no tag provider behaves exactly as before. The
+	 * default implementation ignores the tag version and delegates to
+	 * {@link #setValidatedModel(String, Predicate)}, so implementations that do not
+	 * persist a tag marker keep working unchanged.</p>
+	 *
+	 * @param modelIdentifier the validated feature model, or {@code null} to clear
+	 * @param tagVersion      the validated tag version, or {@code null} if none
+	 * @param complete        whether the given stored identifiers are all complete
+	 *                        for {@code modelIdentifier} and {@code tagVersion}
+	 */
+	default void setValidatedModel(String modelIdentifier, String tagVersion,
+								   Predicate<Set<String>> complete) {
+		setValidatedModel(modelIdentifier, complete);
 	}
 
 	/**

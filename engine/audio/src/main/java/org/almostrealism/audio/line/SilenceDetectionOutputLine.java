@@ -33,6 +33,13 @@ import java.util.function.Supplier;
  * over the entire sample buffer, with the result stored in a {@link PackedCollection}
  * for querying via {@link #isSilence()}.
  * </p>
+ * <p>
+ * The lifecycle calls ({@link #start()}, {@link #stop()}, {@link #flush()},
+ * {@link #reset()}) are forwarded to the delegate, so a
+ * scheduler that writes through this wrapper still controls the line behind it
+ * (in particular, {@link BufferedOutputScheduler#suspendAndDiscard()} reaches the
+ * delegate's queue).
+ * </p>
  *
  * @see OutputLine
  */
@@ -89,4 +96,24 @@ public class SilenceDetectionOutputLine implements OutputLine, CellFeatures {
 		write.add(out.write(frames));
 		return write;
 	}
+
+	/** Starts the delegate line. */
+	@Override
+	public void start() { out.start(); }
+
+	/** Stops the delegate line. */
+	@Override
+	public void stop() { out.stop(); }
+
+	/**
+	 * Discards the audio queued in the delegate line.
+	 *
+	 * @see OutputLine#flush()
+	 */
+	@Override
+	public void flush() { out.flush(); }
+
+	/** Resets the delegate line. */
+	@Override
+	public void reset() { out.reset(); }
 }
