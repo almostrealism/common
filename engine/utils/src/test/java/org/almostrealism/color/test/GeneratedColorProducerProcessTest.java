@@ -17,8 +17,10 @@
 package org.almostrealism.color.test;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.algebra.computations.ProducerWithRankAdapter;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.computations.GeneratedColorProducer;
@@ -109,5 +111,28 @@ public class GeneratedColorProducerProcessTest extends TestSuiteBase {
 
 		CollectionProducer consumer = cp(left).multiply(0.0).add(color());
 		assertColor(consumer.evaluate());
+	}
+
+	/**
+	 * Optimizing a color producer whose wrapped producer is a leaf {@link Process} (a ranked
+	 * producer, which reports no children but optimizes its own wrapped producer) descends into
+	 * that leaf: it carries the ranked producer through, keeps the generator, and evaluates to the
+	 * same value. The inherited optimizer short-circuits on the empty child list and would leave the
+	 * leaf's wrapped producer unoptimized, so this exercises the wrapper's own optimization.
+	 */
+	@Test(timeout = 60000)
+	public void optimizeDescendsIntoLeafProcessProducer() {
+		CollectionProducer sum = cp(left).add(cp(right));
+		ProducerWithRankAdapter<PackedCollection> ranked =
+				new ProducerWithRankAdapter<>(sum.multiply(cp(right)), c(1.0));
+		GeneratedColorProducer<String> color = GeneratedColorProducer.fromProducer(GENERATOR, ranked);
+		Assert.assertTrue(color.getChildren().isEmpty());
+
+		Process<?, ?> optimized = color.optimize(ProcessContext.base());
+		Assert.assertNotSame(color, optimized);
+		Assert.assertTrue(optimized instanceof GeneratedColorProducer);
+		Assert.assertEquals(GENERATOR, ((GeneratedColorProducer<?>) optimized).getGenerator());
+		Assert.assertTrue(((GeneratedColorProducer<?>) optimized).getProducer() instanceof ProducerWithRankAdapter);
+		assertColor(((Producer<PackedCollection>) optimized).evaluateExplicit());
 	}
 }

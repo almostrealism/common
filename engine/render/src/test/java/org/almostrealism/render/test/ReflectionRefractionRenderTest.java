@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.relation.ProducerWithRank;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.DiffuseShader;
@@ -197,11 +198,14 @@ public class ReflectionRefractionRenderTest extends TestSuiteBase implements RGB
 	 * Returns the largest number of graph positions any single kernel of the graph inlines,
 	 * counting a node shared by several readers once per reader, as inlining does. A position
 	 * stops inlining (and starts a kernel of its own) where its node is {@link Isolated}, or is
-	 * not a {@link TraversableExpression} and is therefore read as an argument. A leaf process
-	 * that evaluates a wrapped producer of its own (a ranked producer) counts as one position;
-	 * the kernel of that wrapped producer is not reached by this walk. Counts are
-	 * memoized by node identity, so the walk is linear in the number of distinct nodes even
-	 * when the inlined count is exponential, and saturate rather than overflow.
+	 * not a {@link TraversableExpression} and is therefore read as an argument. A ranked producer
+	 * ({@link ProducerWithRank}) supplies its value from a wrapped producer evaluated in a kernel
+	 * of its own, so that wrapped producer is queued as a kernel root and the walk reaches it. Its
+	 * rank is not: the rank drives selection, not the value's kernel, and the optimizer leaves it
+	 * inline (optimizing the rank is a separate, deferred concern that currently yields wrong
+	 * ranks), so the walk does not descend into it. Counts are memoized by node identity, so the
+	 * walk is linear in the number of distinct nodes even when the inlined count is exponential,
+	 * and saturate rather than overflow.
 	 *
 	 * @param root the root of the graph
 	 * @return the largest inlined position count of any kernel
@@ -237,8 +241,13 @@ public class ReflectionRefractionRenderTest extends TestSuiteBase implements RGB
 		if (known != null) return known;
 
 		long count = 1;
-		// TODO(review): kernels inside a ranked adapter's wrapped producer are never walked, so the bound does not cover them.
-		if (node instanceof Process<?, ?> process) {
+		if (node instanceof ProducerWithRank<?, ?> ranked) {
+			Object producer = ranked.getProducer();
+			if (producer != null && producer != node) {
+				boundaries.add(producer);
+				count += 1;
+			}
+		} else if (node instanceof Process<?, ?> process) {
 			for (Object child : process.getChildren()) {
 				if (child instanceof Isolated || !(child instanceof TraversableExpression)) {
 					boundaries.add(child);
@@ -259,10 +268,13 @@ public class ReflectionRefractionRenderTest extends TestSuiteBase implements RGB
 	 * The refraction colour the aggregator selects can be optimized, and the optimizer folds it
 	 * into kernels that each inline at most {@link #REFRACTION_KERNEL_BOUND} graph positions,
 	 * while the same graph without optimization inlines more than that into one kernel (tens of
-	 * millions of positions, past the expression size limit). Optimizing this graph used to
-	 * crash: bulk isolation reached the ranked choice's zero default, whose isolation throws,
-	 * and the ranked producer was presented to its parent through a wrapper that is not a
-	 * producer.
+	 * millions of positions, past the expression size limit). The bound covers the kernels inside
+	 * a ranked producer's wrapped colour producer, which the walk descends into, not only the top
+	 * of the graph. It does not cover the ranked producer's rank, which the optimizer deliberately
+	 * leaves inline because optimizing it currently yields wrong ranks; that is tracked separately.
+	 * Optimizing this graph used to crash: bulk isolation reached the ranked choice's zero default,
+	 * whose isolation throws, and the ranked producer was presented to its parent through a wrapper
+	 * that is not a producer.
 	 */
 	@Test(timeout = 120000)
 	public void refractionSelectionKernelsAreBounded() {

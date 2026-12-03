@@ -20,7 +20,9 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.Computation;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -169,6 +171,28 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	@Override
 	public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> isolate() {
 		return this;
+	}
+
+	/**
+	 * Optimizes the wrapped producer and wraps the result with the same generator. The inherited
+	 * optimizer reaches the wrapped producer's kernel boundaries through {@link #getChildren()}
+	 * and {@link #generate(List)}, but it returns immediately when there are no children; a wrapped
+	 * producer that is a leaf {@link Process} with its own {@link Process#optimize(ProcessContext)}
+	 * (such as a {@link io.almostrealism.relation.ProducerWithRank ranked} producer) would then
+	 * never be optimized. Optimizing the wrapped producer directly covers both cases: a computation
+	 * with children optimizes them as before, and a leaf process runs its own optimization.
+	 *
+	 * @param context the process context
+	 * @return a color producer around the optimized producer, or this instance if nothing changed
+	 */
+	@Override
+	public ParallelProcess<Process<?, ?>, Evaluable<? extends PackedCollection>> optimize(ProcessContext context) {
+		if (!(p instanceof Process<?, ?> process)) return this;
+
+		Process<?, ?> optimized = process.optimize(context);
+		if (optimized == p || !(optimized instanceof Producer)) return this;
+
+		return (CollectionProducerParallelProcess) fromProducer(generator, (Producer<PackedCollection>) optimized);
 	}
 
 	@Override
