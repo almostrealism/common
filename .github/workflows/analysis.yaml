@@ -257,11 +257,16 @@ jobs:
           # list read on stdin, so a change touching only such bookkeeping
           # directories (the vendor-promotion inventory, for one) never on its
           # own sets code_changed or a layer flag and so never launches the test
-          # pipeline. One definition of "ignored" lives in tools/ci/ftignore.py;
-          # a head that predates it passes the list through unchanged.
+          # pipeline. Every path-based flag below pipes its diff through this one
+          # filter, so an ignored-only change cannot set any of them. Markers are
+          # resolved from the trusted base tree ($BASE), never the PR head, so a
+          # change that adds its own .ftignore cannot exempt the code beside it;
+          # a newly added or edited marker is itself a reviewable change. One
+          # definition of "ignored" lives in tools/ci/ftignore.py; a head that
+          # predates it passes the list through unchanged.
           filter_ignored() {
             if [ -f tools/ci/ftignore.py ]; then
-              python3 tools/ci/ftignore.py filter
+              python3 tools/ci/ftignore.py filter --base "$BASE"
             else
               cat
             fi
@@ -377,7 +382,8 @@ jobs:
           # packaging drift broke ar-manager startup with "No module named
           # 'config'" and slipped through because no .py file changed with it.
           PY_FILES=$(git diff --name-only "$BASE" HEAD -- \
-            '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' || true)
+            '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' \
+            | filter_ignored || true)
           if [ -n "$PY_FILES" ]; then
             echo "python_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Python sources changed — running python-tests"
@@ -401,7 +407,7 @@ jobs:
           # pins the agreement.
           EVAL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             docs/ CLAUDE.md base/ compute/ domain/ engine/ extern/ studio/ \
-            flowtree/ tools/ .github/ .claude/ scripts/ || true)
+            flowtree/ tools/ .github/ .claude/ scripts/ | filter_ignored || true)
           if [ -n "$EVAL_FILES" ]; then
             echo "evals_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Eval inputs changed — running python-evals"
@@ -429,7 +435,8 @@ jobs:
             'tools/ci/agent-protection/exfil_guard_registration.py' \
             'tools/ci/agent-protection/test_exfil_guard_registration.py' \
             'tools/ci/agent-protection/check-quality-gates.sh' \
-            'tools/ci/agent-protection/test-check-quality-gates.sh' || true)
+            'tools/ci/agent-protection/test-check-quality-gates.sh' \
+            | filter_ignored || true)
           if [ -n "$GUARD_FILES" ]; then
             echo "exfil_guard_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Exfiltration guard control files changed — running guard regression suites"
@@ -443,7 +450,7 @@ jobs:
           # regression suites that python-tests runs; a change to any of those
           # scripts must run them, and none of them is a .py file.
           AP_FILES=$(git diff --name-only "$BASE" HEAD -- \
-            'tools/ci/agent-protection/' || true)
+            'tools/ci/agent-protection/' | filter_ignored || true)
           if [ -n "$AP_FILES" ]; then
             echo "agent_protection_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Agent-protection scripts changed — running their regression suites"
@@ -467,7 +474,7 @@ jobs:
             'tools/ci/infra-failure.sh' \
             'tools/ci/rerun-flaky-tests.sh' \
             'tools/tests/test-infra-classification.sh' \
-            '.github/workflows/analysis.yaml' || true)
+            '.github/workflows/analysis.yaml' | filter_ignored || true)
           if [ -n "$INFRA_FILES" ]; then
             echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Infrastructure-failure classifier changed — running its regression suite"
@@ -486,7 +493,7 @@ jobs:
           # their own flag, the same reason the guard and classifier flags exist.
           HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/linux/' \
-            'flowtree/runtime/agent/host/' || true)
+            'flowtree/runtime/agent/host/' | filter_ignored || true)
           if [ -n "$HOST_INSTALL_FILES" ]; then
             echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Host install scripts changed — running their regression suite"
@@ -505,7 +512,7 @@ jobs:
             'flowtree/runtime/agent/entrypoint.sh' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
-            '.github/workflows/analysis.yaml' || true)
+            '.github/workflows/analysis.yaml' | filter_ignored || true)
           if [ -n "$ISO_FILES" ]; then
             echo "agent_isolation_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Agent volume isolation inputs changed — running validation"
@@ -523,7 +530,7 @@ jobs:
             '*/Dockerfile' 'Dockerfile' '.dockerignore' \
             'flowtree/runtime/controller/docker-compose.yml' \
             'tools/mcp/' 'tools/tracker/' 'docs/' 'CLAUDE.md' \
-            '.github/workflows/analysis.yaml' || true)
+            '.github/workflows/analysis.yaml' | filter_ignored || true)
           if [ -n "$IMAGE_FILES" ]; then
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Container image inputs changed — running docker-build"
@@ -4897,12 +4904,21 @@ jobs:
         run: |
           RESULT=false
           if [ -f tools/ci/ftignore.py ]; then
+            # Only this workflow's own validate runs count as a previous head:
+            # the branch may have runs of other pull_request workflows, and the
+            # newest of those for an older head would make PREV an unrelated
+            # commit and the diff miss reviewable changes. Scope the query to
+            # analysis.yaml's completed pull_request runs.
             PREV=$(gh api \
-              "/repos/$REPO/actions/runs?event=pull_request&branch=$BRANCH&per_page=50" \
+              "/repos/$REPO/actions/workflows/analysis.yaml/runs?event=pull_request&branch=$BRANCH&status=completed&per_page=50" \
               --jq "[.workflow_runs[] | select(.id != $RUN_ID) | .head_sha] | map(select(. != \"$HEAD_SHA\")) | .[0]" \
               2>/dev/null || true)
             if [ -n "$PREV" ] && [ "$PREV" != "null" ] && git cat-file -e "$PREV^{commit}" 2>/dev/null; then
-              if git diff --name-only "$PREV..$HEAD_SHA" | python3 tools/ci/ftignore.py all-ignored; then
+              # Resolve markers from the trusted previous head ($PREV), already
+              # reviewed, not the current head: a marker added since then cannot
+              # exempt the code beside it, and the marker change is itself
+              # reviewable.
+              if git diff --name-only "$PREV..$HEAD_SHA" | python3 tools/ci/ftignore.py all-ignored --base "$PREV"; then
                 RESULT=true
                 echo "::notice::Changes since the previous validate run ($PREV) are all under .ftignore-marked directories — settling the review loop instead of starting another round"
                 mkdir -p "${{ runner.temp }}/review-settled"

@@ -694,11 +694,21 @@ the pipeline asks whether something changed, so a review pass that only logs suc
 an entry settles the loop and starts the test run instead of dispatching another
 review that logs another entry. The matching rule is defined once per language —
 `tools/ci/ftignore.py` (CI) and `io.flowtree.git.FtignoreMatcher` (the FlowTree
-controller) — driven by one shared fixture table so the two cannot drift. The
-`changes` job drops ignored paths before setting `code_changed`/layer flags;
-`auto-review` skips the dispatch when the diff since the previous validate run is
+controller) — driven by one shared fixture table so the two cannot drift.
+Markers are resolved from the **trusted base/parent tree** the change is
+measured against — the PR base in `changes`, the previous validate run's head in
+`auto-review`, the commit's parent in the controller — never from the changed
+tree, so a change cannot add its own `.ftignore` beside new code and exempt that
+code from review and testing; and a `.ftignore` file is itself a reviewable
+change, which is what makes base-tree resolution safe. The
+`changes` job drops ignored paths before setting *every* path-based flag
+(`code_changed`, the layer flags, `evals_changed`, `images_changed` and the
+rest), so an ignored-only commit launches neither the test pipeline nor
+`python-evals`/`docker-build`; `auto-review` skips the dispatch when the diff
+since the previous validate run (its own workflow's run, not another's) is
 ignored-only and uploads a `review-settled` marker the labeller reads; and the
-controller settles such a job from `JobCompletionEvent.isSettledWithoutReview`.
+controller settles such a non-dry-run job from
+`JobCompletionEvent.isSettledWithoutReview`.
 `.ftignore` means "not a change that needs review or re-testing", **not** "not
 checked": the `vendor-promotion-log` job and every other gate still run. See
 "The `.ftignore` marker" in `tools/ci/README.md`.

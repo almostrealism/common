@@ -151,6 +151,52 @@ public class FtignoreMatcherTest extends TestSuiteBase {
     }
 
     /**
+     * Verifies that {@link FtignoreMatcher#markerDirectories(java.util.Collection)}
+     * extracts the parent directory of every {@value FtignoreMatcher#MARKER_FILE_NAME}
+     * marker (and the root for a top-level one) and ignores non-marker files.
+     */
+    @Test(timeout = 10000)
+    public void markerDirectoriesExtractsParentDirectories() {
+        Set<String> markers = FtignoreMatcher.markerDirectories(Arrays.asList(
+                ".ftignore", "docs/log/.ftignore", "src/.ftignore",
+                "src/Main.java", "docs/log/entry.md", "weird.ftignore"));
+        Assert.assertEquals(new HashSet<>(Arrays.asList("", "docs/log", "src")), markers);
+    }
+
+    /**
+     * Verifies that {@link FtignoreMatcher#isMarkerFile(String)} matches by
+     * basename alone, so a marker change is always a reviewable change.
+     */
+    @Test(timeout = 10000)
+    public void isMarkerFileMatchesBasenameOnly() {
+        Assert.assertTrue(FtignoreMatcher.isMarkerFile(".ftignore"));
+        Assert.assertTrue(FtignoreMatcher.isMarkerFile("a/b/.ftignore"));
+        Assert.assertTrue(FtignoreMatcher.isMarkerFile("a\\b\\.ftignore"));
+        Assert.assertFalse(FtignoreMatcher.isMarkerFile("a/b/foo.ftignore"));
+        Assert.assertFalse(FtignoreMatcher.isMarkerFile("a/b/c.md"));
+        Assert.assertFalse(FtignoreMatcher.isMarkerFile(null));
+    }
+
+    /**
+     * Verifies the trust-aware {@link FtignoreMatcher#allIgnored(Set, java.util.Collection)}:
+     * a marker present only in the change set (not in the trusted marker
+     * directories) does not exempt files changed in the same diff, and a marker
+     * file is itself never exempt.
+     */
+    @Test(timeout = 10000)
+    public void trustAwareAllIgnoredRejectsNewlyAddedMarkers() {
+        Set<String> trusted = new HashSet<>(Arrays.asList("docs/log"));
+
+        Assert.assertFalse(FtignoreMatcher.allIgnored(trusted,
+                Arrays.asList("src/.ftignore", "src/Changed.java")));
+        Assert.assertFalse(FtignoreMatcher.allIgnored(trusted,
+                Arrays.asList("docs/log/.ftignore")));
+        Assert.assertTrue(FtignoreMatcher.allIgnored(trusted,
+                Arrays.asList("docs/log/entry.md", "docs/log/sub/deeper.md")));
+        Assert.assertFalse(FtignoreMatcher.allIgnored(trusted, new ArrayList<>()));
+    }
+
+    /**
      * Recursively deletes a temporary directory tree, deepest paths first.
      *
      * @param root the directory to remove

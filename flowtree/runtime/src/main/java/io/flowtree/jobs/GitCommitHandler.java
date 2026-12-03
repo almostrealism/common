@@ -1016,18 +1016,39 @@ class GitCommitHandler implements ConsoleFeatures {
      */
     void describe(JobCompletionEvent event, String targetBranch, boolean pushToOrigin) {
         List<String> staged = getStagedFiles();
-        boolean pushed = successful && pushToOrigin && !staged.isEmpty();
+        boolean pushed = successful && pushToOrigin && !job.isDryRun() && !staged.isEmpty();
         event.withGitInfo(targetBranch, commitHash, staged, getSkippedFiles(), pushed);
         if (pullRequestUrl != null) {
             event.withPullRequestUrl(pullRequestUrl);
         }
         event.withDependentRepoPushes(getDependentRepoPushes());
-        File workDir = job.getWorkingDirectory() != null
-                ? new File(job.getWorkingDirectory()) : null;
         event.withOnlyIgnoredChanges(pushed
                 && getSkippedFiles().isEmpty()
                 && getDependentRepoPushes().isEmpty()
-                && FtignoreMatcher.allIgnored(workDir, staged));
+                && FtignoreMatcher.allIgnored(trustedMarkerDirectories(), staged));
+    }
+
+    /**
+     * Returns the directories marked {@code .ftignore} in the trusted parent
+     * tree of the commit this job made, used to decide whether the push changed
+     * only ignored paths. Resolving from the commit's parent — not the working
+     * tree the commit produced — is what stops a change adding its own marker
+     * beside new code and exempting that code from review (see
+     * {@link FtignoreMatcher} on trust). The working directory defaults to the
+     * current directory when the job set none, so a job run in place is still
+     * matched against real markers rather than a null tree. Returns an empty set
+     * when there is no commit yet or the parent cannot be read, which leaves
+     * nothing exempt — the safe direction.
+     *
+     * @return the marker directories in the commit's parent tree
+     */
+    private Set<String> trustedMarkerDirectories() {
+        if (commitHash == null) {
+            return Collections.emptySet();
+        }
+        String workDir = job.getWorkingDirectory() != null ? job.getWorkingDirectory() : ".";
+        return FtignoreMatcher.markerDirectories(GitOperations.listFilesOnRef(
+                workDir, commitHash + "^", FtignoreMatcher.MARKER_FILE_NAME, job::warn));
     }
 
     /**

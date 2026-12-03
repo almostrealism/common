@@ -252,10 +252,14 @@ reports `JobCompletionEvent.isSettledWithoutReview()` — which is
 the settled CI from it. The job computes whether every committed path is ignored
 with `io.flowtree.git.FtignoreMatcher` (the one Java definition of the marker;
 `tools/ci/ftignore.py` is its CI counterpart) and carries the answer on the event
-as `onlyIgnoredChanges`. A recorded vendor-promotion log entry is the motivating
-case: it must be pushed so the entry is kept, but it requires no review, so it
-settles the loop rather than triggering another review round. See
-"The `.ftignore` marker" in `tools/ci/README.md`.
+as `onlyIgnoredChanges`. The markers are resolved from the commit's **parent**
+tree, never the tree the commit produced, so a commit cannot add its own
+`.ftignore` beside new code and exempt that code; a `.ftignore` change is itself
+reviewable. A dry-run job settles nothing: it makes no commit, so its pushed
+state is false and `onlyIgnoredChanges` stays false. A recorded vendor-promotion
+log entry is the motivating case: it must be pushed so the entry is kept, but it
+requires no review, so it settles the loop rather than triggering another review
+round. See "The `.ftignore` marker" in `tools/ci/README.md`.
 
 | Value | Effect |
 |-------|--------|

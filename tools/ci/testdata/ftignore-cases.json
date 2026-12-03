@@ -90,6 +90,18 @@
       "markers": ["docs/internals/vendor-promotion-log"],
       "path": "./docs/internals/vendor-promotion-log/entry.md",
       "ignored": true
+    },
+    {
+      "name": "a trailing slash on a marker directory is tolerated",
+      "markers": ["docs/internals/vendor-promotion-log/"],
+      "path": "docs/internals/vendor-promotion-log/entry.md",
+      "ignored": true
+    },
+    {
+      "name": "a trailing slash on a nested marker still matches deeper paths",
+      "markers": ["docs/"],
+      "path": "docs/plans/PLAN.md",
+      "ignored": true
     }
   ]
 }
