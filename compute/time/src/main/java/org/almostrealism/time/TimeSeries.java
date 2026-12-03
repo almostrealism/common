@@ -238,7 +238,10 @@ public class TimeSeries {
 		TemporalScalar left = null, right = null;
 
 		i: for (int i = 0; i < list.size(); i++) {
-			if (list.get(i).getTime() >= time) {
+			double entryTime = list.get(i).getTime();
+			if (entryTime == time) {
+				return list.get(i);
+			} else if (entryTime > time) {
 				left = i > 0 ? list.get(i - 1) : null;
 				right = list.get(i);
 				break;
