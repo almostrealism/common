@@ -1335,8 +1335,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             autoPrPublisher.discard(jobId);
         }
 
-        // A job that changed nothing ends the review loop: start the workstream's settled CI.
-        Workstream settled = event.isSuccessWithoutChanges() ? notifiers.workstreamFor(workstreamId) : null;
+        // A job that changed nothing — or only .ftignore-marked paths — ends the
+        // review loop: start the workstream's settled CI.
+        Workstream settled = event.isSettledWithoutReview() ? notifiers.workstreamFor(workstreamId) : null;
         if (settled != null) settled.startSettledCi(githubProxyHandler, event.getTargetBranch());
 
         // Every status event is also a liveness signal, so the stuck-job
