@@ -398,4 +398,41 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		fftResult.destroy();
 		data.destroy();
 	}
+
+	/**
+	 * Tests that {@link WaveData#peakDbfs()} reports the largest absolute
+	 * sample of mono audio in dBFS, counting a negative excursion by its
+	 * magnitude.
+	 */
+	@Test(timeout = 30000)
+	public void peakDbfsMono() {
+		WaveData data = waveData(1, 4, 0.1, -0.5, 0.25, 0.0);
+		Assert.assertEquals(20 * Math.log10(0.5), data.peakDbfs(), 1e-6);
+
+		WaveData fullScale = waveData(1, 2, 0.0, 1.0);
+		Assert.assertEquals(0.0, fullScale.peakDbfs(), 1e-6);
+	}
+
+	/**
+	 * Tests that digital silence reports negative infinity rather than a
+	 * finite level.
+	 */
+	@Test(timeout = 30000)
+	public void peakDbfsSilence() {
+		WaveData data = waveData(2, 3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+		Assert.assertEquals(Double.NEGATIVE_INFINITY, data.peakDbfs(), 0.0);
+	}
+
+	/**
+	 * Tests that the peak of multichannel audio is taken across every channel,
+	 * so a peak that is only in the last channel is found.
+	 */
+	@Test(timeout = 30000)
+	public void peakDbfsMultichannel() {
+		WaveData data = waveData(3, 2,
+				0.01, 0.02,
+				-0.03, 0.04,
+				0.0, -0.8);
+		Assert.assertEquals(20 * Math.log10(0.8), data.peakDbfs(), 1e-6);
+	}
 }
