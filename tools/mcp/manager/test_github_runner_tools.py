@@ -21,7 +21,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import (  # noqa: E402
-    server, _grant_all_scopes, _grant_scopes, _clear_scopes,
+    server, _grant_all_scopes, _grant_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
 )
 
