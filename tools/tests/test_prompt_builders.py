@@ -732,19 +732,30 @@ class PromptBuilderTests(unittest.TestCase):
     def test_master_fix_escalates_a_tracked_backlog_failure(self):
         """A failure that blocks master and is already covered by a `backlog`
         tracker task must be escalated, not merely appended to: the round raises
-        the task (priority and the `ready` stage) and alerts a person naming the
-        task and how long master has been red, so a human sees the stall. It also
-        states the planner-role limit a master-fix round meets when it tries to
-        raise a task it does not own, so the round does what it is permitted and
-        says what it could not.
+        the task and alerts a person naming the task and how long master has been
+        red, so a human sees the stall. The raise is not a bare priority bump —
+        it lifts the priority, moves the task to the `ready` stage AND assigns
+        the active release (found with `tracker_list_releases`), since a task
+        with no release stays unclaimable; that mechanic lives in the shared
+        raise-master-blocking.txt fragment the prompt includes. The round is
+        granted the `planner` role for exactly this edit, and still says so if
+        the call is refused, doing what it is permitted (the alert and the
+        artifact).
         """
-        text = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        include = "@include raise-master-blocking.txt"
+        self.assertIn(include, template)
+        text = template.replace(
+            include, _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")))
         for phrase in ("escalate it", "backlog", "tracker_update_task", "`ready` stage",
                        "send_alert", "master has been red", "planner",
-                       "github_list_workflow_runs", "tracker_add_artifact"):
+                       "github_list_workflow_runs", "tracker_add_artifact",
+                       # the raise now also assigns the active release
+                       "release_id", "tracker_list_releases", "active release"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertLess(text.index("send_alert"), text.index("tracker_add_artifact"))
+        self.assertIn("`planner` role for exactly this", text)
 
     def test_master_fix_names_each_failing_test_in_its_pull_request(self):
         """The known-failure gate recognises a tracking pull request only by the
@@ -824,6 +835,36 @@ class PromptBuilderTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertLess(text.index("`attempt` parameter"), text.index("## How to work"))
+
+    def test_backlog_triage_renders_through_the_qa_round_builder(self):
+        """The backlog-triage round passes its template by path, so this renders
+        it exactly as qa-round.yaml does and proves it builds clean: no leftover
+        placeholder, the round's repository substituted for ${REPO_URL}, and the
+        shared raise-master-blocking.txt fragment expanded in place so the round
+        has the active-release mechanic the master blocker raise needs."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/backlog-triage-20261203-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/backlog-triage.txt",
+        })
+        env.pop("TEMPLATE_VARS", None)
+        env.pop("LEADS_FILE", None)
+        result = subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertIn("git@github.com:example/common.git", text)
+        # The shared fragment was expanded, not left as an @include line.
+        self.assertNotIn("@include", text)
+        for phrase in ("tracker_add_artifact", "origin/master", "send_message",
+                       "What stays with a person", "tracker_list_releases",
+                       "active release", "`ready` stage"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
 
     def test_concept_alignment_renders_through_the_qa_round_builder(self):
         """The concept-alignment round passes its template by path to the

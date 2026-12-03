@@ -71,12 +71,14 @@ job with `github_job_logs`, before you diagnose anything.
    moves nothing a person sees, and the next round is handed the same failure.
    So, for each such task:
 
-   - **Raise it.** Call `tracker_update_task` to lift its priority and move it
-     to the `ready` stage, so it can be planned and turned into a pull request
-     instead of waiting. Raising a task you do not own needs the `planner` role,
-     which a master-fix round is not granted, so this call may be refused; if it
-     is, say so in your round summary (and the pull request description, if you
-     open one) and do what you are permitted — the alert and the artifact below.
+   - **Raise it** so a planning round can claim it and turn it into a pull
+     request instead of leaving it to wait. A master-fix round is granted the
+     `planner` role for exactly this, so `tracker_update_task` may edit a task it
+     does not own. Raise it as described under "Raising a master-blocking task"
+     below. If the call is refused anyway (the role was not applied to this
+     round's workstream), say so in your round summary — and the pull request
+     description, if you open one — and do what you are permitted: the alert and
+     the artifact below.
    - **Alert a person.** Call `send_alert` to `michael` naming the task and how
      long master has been red — the time since the last successful master
      "Build and Test" push run, which `github_list_workflow_runs` gives you.
@@ -84,6 +86,8 @@ job with `github_job_logs`, before you diagnose anything.
    - **Then append your evidence** to the task with `tracker_add_artifact`, as a
      record of this run's occurrence, after you have escalated — not instead of
      escalating.
+
+@include raise-master-blocking.txt
 
 @include ${TEST_RUNNER_FRAGMENT}
 

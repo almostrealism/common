@@ -1,0 +1,20 @@
+### Raising a master-blocking task so it can actually be claimed
+
+Lifting the priority and moving a task to `ready` is not enough on its own. A
+task is claimed by a planning round only when it is open, in the `ready` stage,
+unlinked to a workstream, unblocked **and in the release being planned** — so a
+task with no release stays unclaimable however high its priority, and the raise
+accomplishes nothing a person sees. When you raise such a task, in one
+`tracker_update_task` call:
+
+- lift its `priority`;
+- move it to the `ready` stage;
+- set its `release_id` to the **active release** — the one this repository's
+  default branch is building, which is the release a planning round plans from.
+  Find it with `tracker_list_releases` for the task's project and pick the
+  release being planned: its name is the project name followed by the version in
+  the repository's root `pom.xml` (for example, `Common` followed by that
+  version), the same rule the task-planning round uses. Use that release's id.
+
+State in your summary which release you assigned, so a person can see the task
+is now claimable rather than merely high-priority.
