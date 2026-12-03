@@ -298,8 +298,11 @@ def github_list_runners(org: str = "") -> dict:
     carrying ``ar-build`` after bringing it up.
 
     Args:
-        org: GitHub organization to list runners for. Defaults to the
-            controller's configured organization when empty.
+        org: GitHub organization to list runners for. An unscoped caller may
+            leave this empty to use the controller's configured organization;
+            a workspace-scoped caller must name an org within its scope, as an
+            empty org is rejected rather than falling through to the
+            controller's default (matching the neighboring GitHub tools).
 
     Returns:
         dict from the controller: ok=True with ``listed`` and a ``runners`` list
@@ -308,6 +311,7 @@ def github_list_runners(org: str = "") -> dict:
         read permission).
     """
     server._require_scope("github")
+    server._require_org_in_scope(org)
     server._audit("github_list_runners", org=org)
     path = "/api/runners" + (f"?org={quote(org)}" if org else "")
     return server._controller_get(path)
