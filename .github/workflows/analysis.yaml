@@ -448,7 +448,8 @@ jobs:
           # pins the agreement.
           EVAL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             docs/ CLAUDE.md base/ compute/ domain/ engine/ extern/ studio/ \
-            flowtree/ tools/ .github/ .claude/ scripts/ | filter_ignored)
+            flowtree/ tools/ .github/ .claude/ scripts/ || true)
+          EVAL_FILES=$(printf '%s\n' "$EVAL_FILES" | filter_ignored)
           if [ -n "$EVAL_FILES" ]; then
             echo "evals_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Eval inputs changed — running python-evals"
