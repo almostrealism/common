@@ -525,8 +525,9 @@ jobs:
           fi
 
           # Host install script detection. The native host install scripts
-          # under flowtree/runtime/agent/linux and the shared
-          # flowtree/runtime/agent/host/install-lib.sh are run and linted
+          # under flowtree/runtime/agent/linux, the shared
+          # flowtree/runtime/agent/host/install-lib.sh, the macOS installer,
+          # the worker image's entrypoint.sh and rebuild.sh are run and linted
           # (shellcheck -x) by tools/tests/test_linux_host_install.py's
           # ScriptHygieneTests, which python-tests discovers. None of those
           # scripts (nor the flowtree-agent.service template that suite also
@@ -535,7 +536,10 @@ jobs:
           # their own flag, the same reason the guard and classifier flags exist.
           HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/linux/' \
-            'flowtree/runtime/agent/host/' | filter_ignored)
+            'flowtree/runtime/agent/host/' \
+            'flowtree/runtime/agent/macos/install.sh' \
+            'flowtree/runtime/agent/entrypoint.sh' \
+            'flowtree/runtime/rebuild.sh' | filter_ignored)
           if [ -n "$HOST_INSTALL_FILES" ]; then
             echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Host install scripts changed — running their regression suite"
@@ -546,12 +550,16 @@ jobs:
           # Agent volume isolation detection. The agent-volume-isolation job
           # validates the FlowTree agent docker-compose configuration and its
           # validator. Gate it on the specific inputs it checks so it is
-          # skipped (treated as passing) when none of them change. This is a
-          # path-based flag, not a layer flag — it does not participate in the
-          # Maven layer graph.
+          # skipped (treated as passing) when none of them change. DockerNode
+          # and DockerCliContainerLauncher own the per-job launch isolation the
+          # compose file used to express, so a change to them runs it too. This
+          # is a path-based flag, not a layer flag — it does not participate in
+          # the Maven layer graph.
           ISO_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'flowtree/runtime/agent/docker-compose.yml' \
             'flowtree/runtime/agent/entrypoint.sh' \
+            'flowtree/runtime/src/main/java/io/flowtree/node/DockerNode.java' \
+            'flowtree/runtime/src/main/java/io/flowtree/node/DockerCliContainerLauncher.java' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
             '.github/workflows/analysis.yaml' | filter_ignored)
@@ -2340,8 +2348,9 @@ jobs:
           # test_migrate_workstreams.py needs pyyaml.
           python3 -m pip install -r tools/mcp/requirements.txt pyyaml
 
-      # The Linux host install scripts (flowtree/runtime/agent/linux plus the
-      # shared host/install-lib.sh) are linted by
+      # The host install scripts (flowtree/runtime/agent/linux, the shared
+      # host/install-lib.sh, macos/install.sh), the worker image's
+      # entrypoint.sh and rebuild.sh are linted by
       # tools/tests/test_linux_host_install.py's ScriptHygieneTests, which skip
       # themselves when shellcheck is not on PATH. Install it so that lint runs
       # here rather than silently skipping. tools/tests/test_shellcheck_in_ci.py
@@ -2525,8 +2534,12 @@ jobs:
   # share data through a mounted volume (a shared writable directory is both
   # a cross-workstream git-collision hazard and a data-exfiltration channel
   # between unrelated workstreams). Parses the agent docker-compose.yml and
-  # fails if any two agents could share a writable source, or if any writable
-  # mount targets something other than the sanctioned /agent-transcripts sink.
+  # fails if an agent service is anything but a build of the worker image
+  # (volumes, restart, command or entrypoint mark a Server-in-a-container
+  # service), if any two agents could share a writable source, or if any
+  # writable mount targets something other than the sanctioned
+  # /agent-transcripts sink. Per-job launch isolation is asserted in Java by
+  # DockerNodeTest.
   #
   # Validates compose/CI configuration, not the Maven module graph, so it does
   # not participate in layer-gating. Gated on the specific files it checks

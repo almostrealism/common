@@ -12,33 +12,52 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Validate that FlowTree agent containers cannot share data via a volume.
+"""Validate that FlowTree agent jobs cannot share data via a volume.
 
-The single hard invariant for the agent pool is that **no two agent
-containers may exchange data through a mounted volume**. A shared writable
-directory is both a source of cross-workstream git collisions (see
-``FLOWTREE_COLLISIONS.md``) and a covert data-exfiltration channel between
-unrelated workstreams.
+The single hard invariant for agents is that **no two agent jobs may
+exchange data through a mounted volume**. A shared writable directory is both
+a source of cross-workstream git collisions (see ``FLOWTREE_COLLISIONS.md``)
+and a covert data-exfiltration channel between unrelated workstreams.
 
-This script parses the agent ``docker-compose.yml`` and fails (exit 1) when
-either of the following is true:
+Each machine runs one FlowTree host Server. Its container Nodes start one
+container per job from the agent worker image, and that launch is where
+isolation is now expressed: every job gets a distinct host subdirectory bound
+to ``/agent-transcripts`` and no other writable mount, and SSH keys are mounted
+read-only. Those properties are asserted in Java, by
+``DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`` and
+``DockerNodeTest.sshKeysAreMountedReadOnly``, against ``DockerNode`` and
+``DockerCliContainerLauncher``.
 
-1. **Cross-agent sharing.** Some host path / named volume is mounted
+The agent ``docker-compose.yml`` therefore only builds that image. This script
+parses it and fails (exit 1) when any of the following is true:
+
+1. **A Server-in-a-container service.** An agent service declares
+   ``volumes``, a ``restart`` policy, a ``command`` or an ``entrypoint``. An
+   image-build service needs none of them; a long-running agent service is
+   the retired layout, in which a container ran a Server and isolation
+   depended on per-service compose mounts.
+
+2. **No agent services.** The file defines no agent service at all, so it
+   cannot silently vanish or be emptied.
+
+For any compose file (including one passed explicitly), the per-service
+checks of the retired layout still apply as well:
+
+3. **Cross-agent sharing.** Some host path / named volume is mounted
    *writable* by one agent and is *also reachable* (writable or read-only,
    via the same path or an ancestor/descendant path) by a different agent.
    Read-only mounts shared across agents are fine — a read-only mount cannot
    carry data *from* one agent *to* another — so only writable sources open a
    channel.
 
-2. **Guard drift.** Some agent has a writable mount whose target is not the
+4. **Guard drift.** Some agent has a writable mount whose target is not the
    single sanctioned sink ``/agent-transcripts``. The in-container guard in
    ``entrypoint.sh`` refuses to start such a container; this check fails CI
    for the same condition so the misconfiguration is caught before deploy.
 
 The companion in-container guard (``entrypoint.sh``) enforces the *local*
-half of the invariant (an agent permits only ``/agent-transcripts`` writable);
-it cannot see other containers' mounts. This script enforces the *cross-agent*
-half that only the compose file can express.
+half of the invariant (a container permits only ``/agent-transcripts``
+writable) for every job the image runs.
 
 Usage::
 
@@ -64,6 +83,10 @@ SANCTIONED_WRITABLE_TARGET = "/agent-transcripts"
 # Path to the agent Dockerfile, used to recognise agent services regardless
 # of how they are named.
 AGENT_DOCKERFILE_SUFFIX = "flowtree/runtime/agent/Dockerfile"
+
+# Service keys only a long-running (Server-in-a-container) agent service
+# needs. An agent service that only builds the worker image declares none.
+SERVER_IN_A_CONTAINER_KEYS = ("volumes", "restart", "command", "entrypoint")
 
 # Matches ${VAR} and ${VAR:-default} / ${VAR:default} interpolation.
 _ENV_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}")
@@ -207,8 +230,38 @@ def _sources_overlap(va: Volume, vb: Volume) -> bool:
     return va.source == vb.source
 
 
+def find_server_in_container_services(compose: dict) -> List[str]:
+    """Return a violation for every agent service that is not a build only.
+
+    An agent service that declares any of ``SERVER_IN_A_CONTAINER_KEYS`` is
+    a long-running agent, the layout that ran a Server in a container. Agents
+    now run as one host Server per machine whose container Nodes launch one
+    container per job, so the compose file may only build the worker image.
+    """
+    violations: List[str] = []
+    services = compose.get("services") or {}
+    for name in sorted(services):
+        spec = services[name]
+        if not isinstance(spec, dict) or not _is_agent_service(name, spec):
+            continue
+        declared = [key for key in SERVER_IN_A_CONTAINER_KEYS if key in spec]
+        if declared:
+            violations.append(
+                "%s declares %s: it is a Server-in-a-container service. The "
+                "agent compose file may only build the worker image; a host "
+                "Server's container Nodes start one isolated container per job."
+                % (name, ", ".join(declared))
+            )
+    return violations
+
+
 def find_violations(compose: dict) -> List[str]:
-    """Return a list of human-readable violation messages (empty when clean)."""
+    """Return the cross-agent sharing and guard-drift violations.
+
+    These are the per-service checks of the retired layout, kept so that any
+    compose file that does mount volumes into agent services is still held to
+    them. Returns a list of human-readable messages (empty when clean).
+    """
     agents = agent_services(compose)
     violations: List[str] = []
 
@@ -263,7 +316,7 @@ def validate_file(path: str) -> List[str]:
     agents = agent_services(compose)
     if not agents:
         return ["%s: no agent services found to validate" % path]
-    return find_violations(compose)
+    return find_server_in_container_services(compose) + find_violations(compose)
 
 
 def _default_compose_path() -> str:
@@ -287,11 +340,12 @@ def main(argv: List[str]) -> int:
             for message in violations:
                 print("  - %s" % message, file=sys.stderr)
         else:
-            print("OK: %s — no cross-agent volume sharing detected" % path)
+            print("OK: %s — agent services only build the worker image" % path)
     if failed:
         print(
-            "\nAgent volume isolation check FAILED. Two agents must never be "
-            "able to share data through a volume. See the volume policy in "
+            "\nAgent volume isolation check FAILED. Two agent jobs must never "
+            "be able to share data through a volume, and the agent compose "
+            "file may only build the worker image. See the volume policy in "
             "flowtree/runtime/agent/docker-compose.yml.",
             file=sys.stderr,
         )
