@@ -25,6 +25,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionZerosComputation;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.IsolateEveryChildStrategy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -137,6 +138,26 @@ public class ConstantLeafIsolationTest extends TestSuiteBase {
 		assertEquals(6.0, expected.toDouble(2));
 		for (int i = 0; i < 3; i++) {
 			assertEquals(expected.toDouble(i), actual.toDouble(i));
+		}
+	}
+
+	/**
+	 * A {@link ReshapeProducer} that wraps a zeros delegates its isolation to that producer. Because
+	 * the delegation is gated by {@link Process#isolationPermitted(java.util.function.Supplier)}, the
+	 * zeros stays inline instead of being asked to isolate itself (which throws), so isolating the
+	 * reshape succeeds and the reshaped result is still all zeros.
+	 */
+	@Test(timeout = 30000)
+	public void reshapedZerosIsolationDoesNotThrow() {
+		CollectionZerosComputation zeros = new CollectionZerosComputation(shape(3));
+		ReshapeProducer reshaped = new ReshapeProducer(shape(1, 3), (Producer) zeros);
+
+		Process<Process<?, ?>, Evaluable<? extends PackedCollection>> isolated = reshaped.isolate();
+		Assert.assertNotNull(isolated);
+
+		PackedCollection actual = ((Producer<PackedCollection>) reshaped).evaluate();
+		for (int i = 0; i < 3; i++) {
+			assertEquals(0.0, actual.toDouble(i));
 		}
 	}
 
