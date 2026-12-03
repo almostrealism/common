@@ -18,6 +18,7 @@ package org.almostrealism.bioscience.connectome.test;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import org.almostrealism.bioscience.connectome.CellTypeConnectome;
 import org.almostrealism.graph.RatePopulation;
 import org.almostrealism.time.SimulationRunner;
@@ -55,16 +56,14 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	private static final double MARGIN_FRACTION = 0.9;
 
 	/**
-	 * The control types the full-matrix deterministic draw (the seeded
-	 * {@code CellTypeRateModelTest.matchedControl}) chose for this committed circuit, one per
-	 * {@link #SUGAR_GRNS} type in GRN order. The draw cannot be reproduced on the 250-type cut
-	 * because its candidate sets differ from the full matrix's, so the exact control is pinned
-	 * here: without it a fixture regenerated with a different but still valid control set (one that
-	 * satisfies {@link #assertDrivenSets}) would pass every CI lane and quietly test a different
-	 * sugar/control experiment than the one the full-matrix {@code matchesRateReference} secures.
+	 * The fraction of the full matrix's GRN-over-control MN9 margin the cut must retain, so a
+	 * regenerated circuit that loses the experiment's selectivity is refused rather than tested
+	 * against its own smaller margin.
 	 */
-	private static final List<String> EXPECTED_CONTROL =
-			List.of("GNG642", "JO-B1_a", "SAxx01", "BM_Vt_PoOc");
+	private static final double MIN_RETAINED_FRACTION = 0.5;
+
+	/** The largest disagreement accepted between two FP64 values the script records for one quantity. */
+	private static final double RECORD_TOLERANCE = 1e-9;
 
 	/**
 	 * The circuit loads through {@link CellTypeConnectome#load} and every entry the script
@@ -79,11 +78,13 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 	 * With no drive every rate stays exactly zero; driving the sugar GRNs, and then the matched
 	 * control, for 1,000 steps from zero rates reaches the recorded rate of every kept type,
 	 * MN9's included, within {@link #RATE_ALLOWANCE}; and MN9's GRN rise exceeds its control rise
-	 * by at least {@value #MARGIN_FRACTION} of the recorded margin.
+	 * by at least {@value #MARGIN_FRACTION} of the recorded margin, which {@link #recordedMargin}
+	 * derives from the recorded MN9 rates rather than trusting the fixture's summary of them.
 	 *
-	 * <p>The driven sets are read from the fixture but must be the experiment the tests define
-	 * (see {@link #assertDrivenSets}), so a regenerated fixture cannot drive other types and
-	 * still agree with its own recorded rates.</p>
+	 * <p>The run length is {@link #STEPS}, not the fixture's. The driven sets and constants are
+	 * read from the fixture but must be the experiment the tests define (see
+	 * {@link #assertDrivenSets} and {@link #assertConstants}), so a regenerated fixture cannot
+	 * drive other types or run other dynamics and still agree with its own recorded rates.</p>
 	 */
 	@Test(timeout = 300000)
 	public void sugarDrivesMn9() throws IOException {
@@ -91,12 +92,12 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 		JsonObject reference = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE).getAsJsonObject();
 		JsonObject driven = reference.getAsJsonObject("driven");
 		JsonObject expectedFinal = reference.getAsJsonObject("final");
-		int steps = reference.getAsJsonObject("constants").get("steps").getAsInt();
-		assertEquals("the fixture's step count is not the experiment's", STEPS, steps);
+		int steps = STEPS;
 
 		try (CellTypeConnectome connectome = CellTypeConnectome.load(directory);
 			 RatePopulation population = population(connectome)) {
 			int mn9 = connectome.indexOf(MN9);
+			assertConstants(reference.getAsJsonObject("constants"));
 			assertDrivenSets(connectome, driven);
 			SimulationRunner runner = new SimulationRunner(population, DT);
 
@@ -119,21 +120,109 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 
 			runner.destroy();
 
-			double margin = reference.getAsJsonObject("cut").get("margin").getAsDouble();
-			assertTrue("recorded margin is not positive", margin > 0.0);
+			double margin = recordedMargin(reference, mn9);
 			assertTrue("GRN drive raises MN9 by " + mn9Final[0] + " against " + mn9Final[1] + " for control",
 					mn9Final[0] - mn9Final[1] >= MARGIN_FRACTION * margin);
 		}
 	}
 
 	/**
+	 * {@link #recordedMargin} accepts the fixture's reference and rejects one in which the recorded
+	 * margin disagrees with the recorded MN9 rates, the MN9 summary disagrees with the per-type
+	 * rates, the full-matrix margin is misstated, or the cut keeps less than
+	 * {@value #MIN_RETAINED_FRACTION} of the full matrix's margin.
+	 */
+	@Test(timeout = 60000)
+	public void recordedMarginIsConsistent() throws IOException {
+		File directory = sugarCircuit();
+		JsonObject reference = NeuronConnectomeChecks.json(directory, SUGAR_CIRCUIT_REFERENCE_FILE).getAsJsonObject();
+
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(directory)) {
+			int mn9 = connectome.indexOf(MN9);
+			double margin = recordedMargin(reference, mn9);
+			JsonObject mn9Final = reference.getAsJsonObject("mn9_final");
+			assertEquals(mn9Final.get("grn").getAsDouble() - mn9Final.get("control").getAsDouble(),
+					margin, RECORD_TOLERANCE);
+
+			JsonObject understated = reference.deepCopy();
+			understated.getAsJsonObject("cut").addProperty("margin", margin * 0.01);
+			assertMarginRejected(understated, mn9);
+
+			JsonObject summary = reference.deepCopy();
+			summary.getAsJsonObject("mn9_final").addProperty("grn", mn9Final.get("grn").getAsDouble() + 1.0);
+			assertMarginRejected(summary, mn9);
+
+			JsonObject full = reference.deepCopy();
+			full.getAsJsonObject("cut").addProperty("full_margin", margin);
+			assertMarginRejected(full, mn9);
+
+			JsonObject weak = reference.deepCopy();
+			double control = mn9Final.get("control").getAsDouble();
+			double weakGrn = control + 0.1 * margin;
+			weak.getAsJsonObject("final").getAsJsonArray("grn").set(mn9, new JsonPrimitive(weakGrn));
+			weak.getAsJsonObject("mn9_final").addProperty("grn", weakGrn);
+			weak.getAsJsonObject("cut").addProperty("margin", weakGrn - control);
+			assertMarginRejected(weak, mn9);
+		}
+	}
+
+	/**
+	 * Returns MN9's GRN-over-control margin on the cut, computed from the per-type FP64 rates the
+	 * reference records (the values {@link #sugarDrivesMn9} holds the platform to), after
+	 * checking that the reference's own summaries ({@code cut.margin}, {@code mn9_final} and
+	 * {@code cut.full_margin}) agree with those rates and with {@code full_matrix.mn9_final}, and
+	 * that the cut keeps at least {@value #MIN_RETAINED_FRACTION} of the full matrix's margin.
+	 *
+	 * @param reference the circuit's {@value #SUGAR_CIRCUIT_REFERENCE_FILE}
+	 * @param mn9       MN9's index in the circuit
+	 * @return the margin the per-type rates give
+	 * @throws AssertionError when any recorded value disagrees or the margin is not retained
+	 */
+	private static double recordedMargin(JsonObject reference, int mn9) {
+		JsonObject finalRates = reference.getAsJsonObject("final");
+		JsonObject mn9Final = reference.getAsJsonObject("mn9_final");
+		JsonObject cut = reference.getAsJsonObject("cut");
+		JsonObject fullMn9 = reference.getAsJsonObject("full_matrix").getAsJsonObject("mn9_final");
+
+		for (String run : List.of("grn", "control")) {
+			Assert.assertEquals("mn9_final." + run, finalRates.getAsJsonArray(run).get(mn9).getAsDouble(),
+					mn9Final.get(run).getAsDouble(), RECORD_TOLERANCE);
+		}
+
+		double margin = finalRates.getAsJsonArray("grn").get(mn9).getAsDouble()
+				- finalRates.getAsJsonArray("control").get(mn9).getAsDouble();
+		double fullMargin = fullMn9.get("grn").getAsDouble() - fullMn9.get("control").getAsDouble();
+		Assert.assertEquals("cut.margin", margin, cut.get("margin").getAsDouble(), RECORD_TOLERANCE);
+		Assert.assertEquals("cut.full_margin", fullMargin, cut.get("full_margin").getAsDouble(), RECORD_TOLERANCE);
+		Assert.assertTrue("full-matrix margin " + fullMargin + " is not positive", fullMargin > 0.0);
+		Assert.assertTrue("the cut keeps a margin of " + margin + " against " + fullMargin + " on the full matrix",
+				margin >= MIN_RETAINED_FRACTION * fullMargin);
+		return margin;
+	}
+
+	/**
+	 * Asserts that {@link #recordedMargin} rejects a reference.
+	 *
+	 * @param reference the altered reference
+	 * @param mn9       MN9's index in the circuit
+	 */
+	private static void assertMarginRejected(JsonObject reference, int mn9) {
+		try {
+			recordedMargin(reference, mn9);
+		} catch (AssertionError expected) {
+			return;
+		}
+
+		Assert.fail("The margin of an inconsistent reference was accepted");
+	}
+
+	/**
 	 * {@link #assertDrivenSets} accepts the driven sets the fixture records and rejects every
 	 * departure from the experiment: a driven baseline, a GRN run without all of
-	 * {@link #SUGAR_GRNS}, and a control that is short, gustatory, not sensory, repeated, or
-	 * outside 20% of its GRN type's outgoing synapse count. Each rejected control breaks one part
-	 * of the rule and satisfies the others, so every part is shown to be checked. The fixture's
-	 * recorded control must also be {@link #EXPECTED_CONTROL}, the full-matrix deterministic draw,
-	 * so CI holds the circuit to the exact sugar/control experiment and not merely a valid one.
+	 * {@link #SUGAR_GRNS}, and a control that is short, gustatory, not sensory, repeated,
+	 * outside 20% of its GRN type's outgoing synapse count, or valid under that rule but not the
+	 * seeded draw {@link #MATCHED_CONTROL}. Each rejected control breaks one part
+	 * of the rule and satisfies the others, so every part is shown to be checked.
 	 */
 	@Test(timeout = 300000)
 	public void drivenSetsAreTheExperiment() throws IOException {
@@ -145,8 +234,6 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 			assertDrivenSets(connectome, driven);
 
 			List<String> control = names(driven.getAsJsonArray("control"));
-			Assert.assertEquals("the fixture's control is not the deterministic full-matrix draw",
-					EXPECTED_CONTROL, control);
 			assertDrivenSetsRejected(connectome, driven, "baseline", List.of(MN9));
 			assertDrivenSetsRejected(connectome, driven, "grn", SUGAR_GRNS.subList(0, 3));
 			assertDrivenSetsRejected(connectome, driven, "control", control.subList(0, 3));
@@ -174,7 +261,58 @@ public class CellTypeSugarCircuitTest extends CellTypeRateChecks {
 			// Sensory, non-gustatory and distinct, but matched to the wrong GRN types' counts.
 			assertDrivenSetsRejected(connectome, driven, "control",
 					List.of(control.get(2), control.get(1), control.get(0), control.get(3)));
+
+			// The first two control types swapped: each is a candidate for its new GRN type, none is
+			// repeated, but the set is not the seeded draw.
+			List<String> swapped = List.of(control.get(1), control.get(0), control.get(2), control.get(3));
+			for (int i = 0; i < swapped.size(); i++) {
+				int type = connectome.indexOf(swapped.get(i));
+				assertTrue(swapped.get(i) + " is not a candidate for " + SUGAR_GRNS.get(i),
+						IntStream.of(controlCandidates(connectome, connectome.indexOf(SUGAR_GRNS.get(i))))
+								.anyMatch(candidate -> candidate == type));
+			}
+
+			assertDrivenSetsRejected(connectome, driven, "control", swapped);
 		}
+	}
+
+	/**
+	 * {@link #assertConstants} accepts the constants the fixture records and rejects a change to
+	 * any one of them, a shorter run or a fractional step count among them, so the fixture cannot
+	 * set the experiment's workload or dynamics.
+	 */
+	@Test(timeout = 60000)
+	public void constantsAreTheExperiment() throws IOException {
+		JsonObject constants = NeuronConnectomeChecks.json(sugarCircuit(), SUGAR_CIRCUIT_REFERENCE_FILE)
+				.getAsJsonObject().getAsJsonObject("constants");
+		assertConstants(constants);
+
+		for (String name : List.of("dt", "tau", "r_max", "gain", "drive", "steps")) {
+			assertConstantRejected(constants, name,
+					name.equals("steps") ? STEPS / 10 : constants.get(name).getAsDouble() * 2);
+		}
+
+		assertConstantRejected(constants, "steps", STEPS + 0.5);
+	}
+
+	/**
+	 * Asserts that {@link #assertConstants} rejects the given constants with one of them replaced.
+	 *
+	 * @param constants the constants the fixture records
+	 * @param name      the constant to replace
+	 * @param value     the value to record for it instead
+	 */
+	private void assertConstantRejected(JsonObject constants, String name, Number value) {
+		JsonObject altered = constants.deepCopy();
+		altered.addProperty(name, value);
+
+		try {
+			assertConstants(altered);
+		} catch (AssertionError expected) {
+			return;
+		}
+
+		Assert.fail("Changing " + name + " to " + altered.get(name) + " was accepted");
 	}
 
 	/**

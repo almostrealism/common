@@ -136,10 +136,11 @@ def build_consult_prompt(
     """Assemble the prompt for an evidence-grounded question.
 
     Module-level rather than a backend method because callers differ in how
-    they invoke the model — ar-consultant routes synthesis through its
-    request-history recorder, ``memory_recall`` asks for a summary rather
-    than an answer — while the evidence contract must not differ at all. Two
-    tools answering from one corpus have to present evidence the same way.
+    they invoke the model — ``consult`` drafts and then revises through the
+    backend, the consult evaluation harness records each prompt it would
+    send, ``memory_recall`` asks for a summary rather than an answer — while
+    the evidence contract must not differ at all. Tools answering from one
+    corpus have to present evidence the same way.
 
     The evidence is a single list of items, each with an ID, a tier label and
     its provenance (see ``consult_evidence.EvidenceList``). The model cites the

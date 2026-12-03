@@ -56,6 +56,9 @@ ANNOTATIONS_OUTPUT = "cell-type-annotations.tsv"
 SPOT_CHECKS_OUTPUT = "spot-checks.json"
 WEIGHTS_TEXT_OUTPUT = "cell-type-weights.tsv"
 COUNTS_OUTPUT = "cell-type-counts.tsv"
+ANNOTATIONS_HEADER = "type\tsuperclass\tclass"
+COUNTS_HEADER = "type\tsize\tout_synapses"
+WEIGHTS_TEXT_HEADER = "post\tpre\tweight"
 
 LARGEST_CHECKS = 100
 SAMPLED_CHECKS = 80
@@ -76,6 +79,10 @@ INFLUENCE_HOPS = 2
 CIRCUIT_LARGEST_CHECKS = 50
 CIRCUIT_SAMPLED_CHECKS = 40
 CIRCUIT_ZERO_CHECKS = 10
+CIRCUIT_COMMAND = ("python male_cns_cell_types.py circuit --source <male-cns release>"
+                   " --matrix <models-derived>/male-cns/cell-type-matrix"
+                   " --rates <models-derived>/male-cns/cell-type-rate-reference"
+                   " --output src/test/resources/connectome/cell-type-sugar-circuit")
 
 
 def aggregate(body_ids, body_types, transmitters, weights):
@@ -353,6 +360,26 @@ def experiment_driven(names, superclasses, classes, out_synapses):
     return {"baseline": [], "grn": list(SUGAR_GRNS), "control": control}
 
 
+def require_rate_constants(manifest):
+    """Rejects a rate reference that was not run with ``RATE_CONSTANTS``.
+
+    The circuit cut selects its types from the reference's peak and final rates
+    and labels the fixture with ``RATE_CONSTANTS``, so a reference run with any
+    other dt, tau, r_max, gain, drive or step count would yield a fixture that
+    is not the current experiment.
+
+    Args:
+        manifest: the manifest the rates mode wrote.
+
+    Raises:
+        SystemExit: if the manifest's constants differ from ``RATE_CONSTANTS``.
+    """
+    constants = manifest.get("constants")
+    if constants != RATE_CONSTANTS:
+        raise SystemExit("the rate reference was run with constants %s, not %s"
+                         % (json.dumps(constants), json.dumps(RATE_CONSTANTS)))
+
+
 def rate_step(weights, scale, rates, drive, constants):
     """Returns the rates after one step of the ``RatePopulation`` update.
 
@@ -444,7 +471,8 @@ def select_types(peaks, scores, required, limit):
     type's input, so when at most ``limit`` types (counting the required ones)
     are active, all of them are kept and the cut is exact. Otherwise the
     required types are kept and the remaining places go to the active types of
-    largest score, never to a silent type that adds nothing to the circuit.
+    largest score. An inactive type is never kept in place of an active one,
+    even when the scores of both are zero.
 
     Args:
         peaks: a list of per-type peak-rate arrays, one per run.
@@ -465,8 +493,8 @@ def select_types(peaks, scores, required, limit):
         return sorted(active), True
     if len(required) > limit:
         raise SystemExit("the required types exceed the limit")
-    ranked = [int(i) for i in np.argsort(-np.asarray(scores), kind="stable")
-              if int(i) in active and int(i) not in required]
+    candidates = active - required
+    ranked = [int(i) for i in np.argsort(-np.asarray(scores), kind="stable") if int(i) in candidates]
     return sorted(required | set(ranked[:limit - len(required)])), False
 
 
@@ -481,6 +509,88 @@ def restrict_bodies(body_ids, body_types, superclasses, classes, kept_names):
             [superclasses[i] for i in keep], [classes[i] for i in keep])
 
 
+def read_table_rows(directory, filename, header):
+    """Reads the non-blank data lines of a tab-separated table that must open with ``header``.
+
+    Blank lines are skipped, so a blank line before the header is accepted, but the
+    first non-blank line must equal ``header`` exactly, as the Java
+    ``CellTypeConnectome`` reader requires; otherwise a wrong header would be
+    accepted, and a file with no header would silently lose its first row.
+
+    Returns:
+        the lines after the header, without line terminators.
+
+    Raises:
+        SystemExit: if the file is empty or does not start with ``header``.
+    """
+    with open(os.path.join(directory, filename)) as source:
+        lines = [line.rstrip("\r\n") for line in source if line.strip()]
+    if not lines or lines[0] != header:
+        raise SystemExit("%s does not start with the header %r" % (filename, header))
+    return lines[1:]
+
+
+def read_table_fields(directory, filename, header):
+    """Reads the data rows of a three-column table that must open with ``header``.
+
+    Every row must split into exactly three tab-separated fields, as the Java
+    ``CellTypeConnectome`` reader requires; a row with fewer or more fields would
+    otherwise be misread or have its extra fields silently dropped.
+
+    Returns:
+        the fields of each data row, in file order.
+
+    Raises:
+        SystemExit: if the header is missing or wrong, or a row does not hold
+            three fields.
+    """
+    result = []
+    for line, row in enumerate(read_table_rows(directory, filename, header), start=2):
+        fields = row.split("\t")
+        if len(fields) != 3:
+            raise SystemExit("%s line %d has %d fields, not 3" % (filename, line, len(fields)))
+        result.append(fields)
+    return result
+
+
+def read_type_metadata(directory):
+    """Reads the type names and annotations of a cell-type matrix directory.
+
+    ``cell-type-annotations.tsv`` must hold exactly one ``type``, ``superclass``,
+    ``class`` row per line of ``cell-types.txt``, in the same order, after the
+    ``ANNOTATIONS_HEADER`` line: the control
+    draw and the row scale index these lists by type, so a short or malformed
+    file would silently change the experiment. Type names must be unique, as the
+    Java ``CellTypeConnectome`` loader requires: the name-to-index mappings built
+    from this list would otherwise collapse a duplicate onto one index.
+
+    Returns:
+        ``(names, superclasses, classes)``.
+
+    Raises:
+        SystemExit: if a type name is repeated, the header is missing or wrong,
+            or the annotations do not give one three-field row per type.
+    """
+    with open(os.path.join(directory, TYPES_OUTPUT)) as source:
+        names = [line.rstrip("\n") for line in source if line.strip()]
+    seen = set()
+    for name in names:
+        if name in seen:
+            raise SystemExit("%s lists the type %r more than once" % (TYPES_OUTPUT, name))
+        seen.add(name)
+    rows = read_table_fields(directory, ANNOTATIONS_OUTPUT, ANNOTATIONS_HEADER)
+    if len(rows) != len(names):
+        raise SystemExit("%s has %d rows for the %d types of %s"
+                         % (ANNOTATIONS_OUTPUT, len(rows), len(names), TYPES_OUTPUT))
+    superclasses, classes = [], []
+    for name, fields in zip(names, rows):
+        if fields[0] != name:
+            raise SystemExit("annotations do not follow " + TYPES_OUTPUT)
+        superclasses.append(fields[1])
+        classes.append(fields[2])
+    return names, superclasses, classes
+
+
 def read_matrix(directory):
     """Reads a cell-type matrix directory written by this script.
 
@@ -488,18 +598,79 @@ def read_matrix(directory):
         ``(names, superclasses, classes, tensors)`` with ``tensors`` the dict of
         ``weights``, ``type_sizes`` and ``type_out_synapses``.
     """
-    with open(os.path.join(directory, TYPES_OUTPUT)) as source:
-        names = [line.rstrip("\n") for line in source if line.strip()]
-    superclasses, classes = [], []
-    with open(os.path.join(directory, ANNOTATIONS_OUTPUT)) as source:
-        rows = [line.rstrip("\n") for line in source if line.strip()][1:]
-    for name, row in zip(names, rows):
-        fields = row.split("\t")
-        if fields[0] != name:
-            raise SystemExit("annotations do not follow " + TYPES_OUTPUT)
-        superclasses.append(fields[1])
-        classes.append(fields[2])
+    names, superclasses, classes = read_type_metadata(directory)
     return names, superclasses, classes, male_cns.read_safetensors(os.path.join(directory, WEIGHTS_OUTPUT))
+
+
+MATRIX_INPUTS = (WEIGHTS_OUTPUT, TYPES_OUTPUT, ANNOTATIONS_OUTPUT)
+
+
+def matrix_input_digests(directory):
+    """Returns the SHA-256 of every file of a matrix directory the rate experiment reads.
+
+    The weights, type sizes and outgoing synapse counts are in ``WEIGHTS_OUTPUT``;
+    the type order and the annotations the control draw uses are in the other two.
+    """
+    return {name: male_cns.sha256(os.path.join(directory, name)) for name in MATRIX_INPUTS}
+
+
+def require_matrix_inputs(manifest, directory):
+    """Rejects a rate reference that was not computed from this matrix directory.
+
+    Args:
+        manifest: the manifest the rates mode wrote.
+        directory: the matrix directory the circuit is cut from.
+
+    Raises:
+        SystemExit: if any file in ``MATRIX_INPUTS`` differs from the one the reference read.
+    """
+    recorded = manifest.get("matrix_inputs")
+    actual = matrix_input_digests(directory)
+    if recorded != actual:
+        raise SystemExit("the rate reference was not computed from this matrix: it records %s, the matrix has %s"
+                         % (json.dumps(recorded), json.dumps(actual)))
+
+
+def require_rate_tensors(manifest, reference, names):
+    """Rejects a ``RATES_OUTPUT`` that is not the one the manifest beside it describes.
+
+    The manifest's checksums and constants say nothing about the tensor file, so a
+    ``RATES_OUTPUT`` left by another run would otherwise be cut from without notice.
+    Every run's tensors must cover the matrix's types, its final MN9 rate must be the
+    manifest's ``mn9_final`` and its count of types with a positive peak must be the
+    manifest's ``active_types``. Every rate must be finite: a NaN or an infinity would
+    otherwise pass both comparisons and reach the influence ranking and the deviation.
+
+    Args:
+        manifest: the manifest the rates mode wrote.
+        reference: the tensors read from ``RATES_OUTPUT``.
+        names: the matrix's type names, in index order.
+
+    Raises:
+        SystemExit: if a tensor is missing, has the wrong length, holds a non-finite
+            rate, or disagrees with the manifest.
+    """
+    import numpy as np
+
+    target = names.index(MN9)
+    for run in RATE_RUNS:
+        final = reference.get(run + "_final")
+        peak = reference.get(run + "_peak")
+        if final is None or peak is None or len(final) != len(names) or len(peak) != len(names):
+            raise SystemExit("the rate tensors lack %d-type final and peak rates for the %s run" % (len(names), run))
+        for kind, rates in (("final", final), ("peak", peak)):
+            bad = np.flatnonzero(~np.isfinite(rates))
+            if bad.size > 0:
+                raise SystemExit("the %s run's %s rate of %s is %r, which is not finite"
+                                 % (run, kind, names[bad[0]], float(rates[bad[0]])))
+        recorded = manifest.get("mn9_final", {}).get(run)
+        if recorded != float(final[target]):
+            raise SystemExit("the %s run's final MN9 rate is %r in the tensors but %r in the manifest"
+                             % (run, float(final[target]), recorded))
+        active = int((peak > 0.0).sum())
+        if manifest.get("active_types", {}).get(run) != active:
+            raise SystemExit("the %s run has %d active types in the tensors but %r in the manifest"
+                             % (run, active, manifest.get("active_types", {}).get(run)))
 
 
 def experiment(weights, sizes, names, driven_sets, constants):
@@ -558,6 +729,7 @@ def rates_main(argv):
         "mn9_final": {run: float(results[run][0][index[MN9]]) for run in RATE_RUNS},
         "active_types": {run: int((results[run][1] > 0.0).sum()) for run in RATE_RUNS},
         "matrix_sha256": male_cns.sha256(os.path.join(args.matrix, WEIGHTS_OUTPUT)),
+        "matrix_inputs": matrix_input_digests(args.matrix),
         "command": "python " + " ".join([os.path.basename(__file__), "rates"] + argv),
     }
     with open(os.path.join(args.output, MANIFEST_OUTPUT), "w") as out:
@@ -594,6 +766,11 @@ def circuit_experiment(matrix, sizes, names, driven, reference, kept):
 def write_text_tensors(directory, names, matrix, sizes, out_synapses):
     """Writes a matrix in the text layout: the per-type counts and the non-zero entries.
 
+    ``CellTypeConnectome`` reads ``WEIGHTS_OUTPUT`` in preference to the text layout
+    whenever that file exists, so a ``WEIGHTS_OUTPUT`` left in ``directory`` by an
+    earlier run is removed; otherwise it would be loaded in place of the matrix
+    written here.
+
     Args:
         directory: the output directory.
         names: the type names, in index order.
@@ -603,12 +780,15 @@ def write_text_tensors(directory, names, matrix, sizes, out_synapses):
     """
     import numpy as np
 
+    stale = os.path.join(directory, WEIGHTS_OUTPUT)
+    if os.path.exists(stale):
+        os.remove(stale)
     with open(os.path.join(directory, COUNTS_OUTPUT), "w") as out:
-        out.write("type\tsize\tout_synapses\n")
+        out.write(COUNTS_HEADER + "\n")
         out.write("".join("%s\t%d\t%d\n" % (n, s, o) for n, s, o in zip(names, sizes, out_synapses)))
     values = np.asarray(matrix, dtype=np.float32)
     with open(os.path.join(directory, WEIGHTS_TEXT_OUTPUT), "w") as out:
-        out.write("post\tpre\tweight\n")
+        out.write(WEIGHTS_TEXT_HEADER + "\n")
         out.write("".join("%d\t%d\t%.9g\n" % (post, pre, values[post, pre])
                           for post, pre in zip(*np.nonzero(values))))
 
@@ -619,23 +799,29 @@ def read_text_tensors(directory):
     Returns:
         a dictionary of ``weights`` (float32, [T, T]), ``type_sizes`` and
         ``type_out_synapses`` (int32, [T]).
+
+    Raises:
+        SystemExit: if either table lacks its header or has a row that does not
+            hold three fields.
     """
     import numpy as np
 
-    with open(os.path.join(directory, COUNTS_OUTPUT)) as source:
-        rows = [line.rstrip("\n").split("\t") for line in source][1:]
+    rows = read_table_fields(directory, COUNTS_OUTPUT, COUNTS_HEADER)
     weights = np.zeros((len(rows), len(rows)), dtype=np.float32)
-    with open(os.path.join(directory, WEIGHTS_TEXT_OUTPUT)) as source:
-        for line in list(source)[1:]:
-            post, pre, value = line.split("\t")
-            weights[int(post), int(pre)] = float(value)
+    for post, pre, value in read_table_fields(directory, WEIGHTS_TEXT_OUTPUT, WEIGHTS_TEXT_HEADER):
+        weights[int(post), int(pre)] = float(value)
     return {"weights": weights,
             "type_sizes": np.array([int(r[1]) for r in rows], dtype=np.int32),
             "type_out_synapses": np.array([int(r[2]) for r in rows], dtype=np.int32)}
 
 
 def write_circuit_readme(path, source, names, reference, cut, command):
-    """Writes the README of the committed rate circuit."""
+    """Writes the README of the committed rate circuit.
+
+    The README is committed, so ``command`` is the regeneration command written with the
+    ``<male-cns release>``/``<models-derived>`` placeholders of the module README rather than the paths
+    of the host that ran it; the source directory actually read is recorded separately.
+    """
     full = reference["full_matrix"]["mn9_final"]
     lines = [
         "# MaleCNS v1.0 cell-type sugar rate circuit",
@@ -708,9 +894,10 @@ def circuit_main(argv):
     names, superclasses, classes, tensors = read_matrix(args.matrix)
     with open(os.path.join(args.rates, MANIFEST_OUTPUT)) as source:
         manifest = json.load(source)
-    if manifest["matrix_sha256"] != male_cns.sha256(os.path.join(args.matrix, WEIGHTS_OUTPUT)):
-        raise SystemExit("the rate reference was not computed from this matrix")
+    require_matrix_inputs(manifest, args.matrix)
+    require_rate_constants(manifest)
     reference = male_cns.read_safetensors(os.path.join(args.rates, RATES_OUTPUT))
+    require_rate_tensors(manifest, reference, names)
 
     index = {name: i for i, name in enumerate(names)}
     driven = manifest["driven"]
@@ -778,15 +965,15 @@ def circuit_main(argv):
     with open(os.path.join(args.output, TYPES_OUTPUT), "w") as out:
         out.write("".join(name + "\n" for name in cut_names))
     with open(os.path.join(args.output, ANNOTATIONS_OUTPUT), "w") as out:
-        out.write("type\tsuperclass\tclass\n")
+        out.write(ANNOTATIONS_HEADER + "\n")
         out.write("".join("%s\t%s\t%s\n" % (names[i], superclasses[i], classes[i]) for i in kept))
     with open(os.path.join(args.output, SPOT_CHECKS_OUTPUT), "w") as out:
         json.dump(checks, out, indent=1)
     with open(os.path.join(args.output, RATE_REFERENCE_OUTPUT), "w") as out:
         json.dump(rate_reference, out, indent=1)
 
-    command = "python " + " ".join([os.path.basename(__file__), "circuit"] + argv)
-    write_circuit_readme(os.path.join(args.output, "README.md"), args.source, cut_names, rate_reference, cut, command)
+    write_circuit_readme(os.path.join(args.output, "README.md"), args.source, cut_names, rate_reference, cut,
+                         CIRCUIT_COMMAND)
 
     outputs = [WEIGHTS_TEXT_OUTPUT, COUNTS_OUTPUT, TYPES_OUTPUT, ANNOTATIONS_OUTPUT, SPOT_CHECKS_OUTPUT,
                RATE_REFERENCE_OUTPUT, "README.md"]
@@ -838,7 +1025,7 @@ def main(argv=None):
         out.write("".join(name + "\n" for name in names))
     annotations = male_cns.majority_annotations(body_types, superclasses, classes)
     with open(os.path.join(args.output, ANNOTATIONS_OUTPUT), "w") as out:
-        out.write("type\tsuperclass\tclass\n")
+        out.write(ANNOTATIONS_HEADER + "\n")
         out.write("".join("%s\t%s\t%s\n" % ((name,) + annotations[name]) for name in names))
     with open(os.path.join(args.output, SPOT_CHECKS_OUTPUT), "w") as out:
         json.dump(checks, out, indent=1)

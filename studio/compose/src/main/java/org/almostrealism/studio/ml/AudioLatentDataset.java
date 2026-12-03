@@ -23,7 +23,6 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.CollectionFeatures;
-import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.model.CompiledModel;
@@ -287,16 +286,12 @@ public class AudioLatentDataset implements Dataset<PackedCollection>, Collection
 	 *
 	 * <p>Always returns a freshly allocated {@link PackedCollection}. The caller is
 	 * responsible for destroying the original {@code data}. Callers should not rely
-	 * on reference identity with the input.</p>
+	 * on reference identity with the input. Any audio that is not silent is scaled to
+	 * a peak of 1 with {@link CollectionFeatures#scaleToPeak}.</p>
 	 */
 	private static PackedCollection normalizeAmplitude(PackedCollection data) {
 		CollectionFeatures cf = CollectionFeatures.getInstance();
-
-		// Compute the normalization scale as a single producer graph so the scalar
-		// decision stays on the device: scale = (max > 0) ? 1/max : 1.
-		CollectionProducer maxAbs = cf.c(cf.p(data)).abs().max();
-		CollectionProducer scale = maxAbs.greaterThan(cf.c(0.0), cf.c(1.0).divide(maxAbs), cf.c(1.0));
-		return cf.c(cf.p(data)).multiply(scale).evaluate();
+		return cf.scaleToPeak(cf.cp(data), 0.0, 1.0).evaluate();
 	}
 
 	/**

@@ -331,6 +331,48 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An entry of the text layout whose weight is not a finite single-precision value, whether
+	 * written as {@code NaN}, as an infinity or as a number beyond the single-precision range, is
+	 * rejected, since it would make every rate it reaches non-finite; the largest finite
+	 * single-precision weight loads as given.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsNonFiniteTextEntry() throws IOException {
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\tNaN\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\tInfinity\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\t-Infinity\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\t1e39\n"));
+
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(writeTextDirectory(TEXT_COUNTS,
+				TEXT_WEIGHTS_HEADER + "0\t1\t" + Float.MAX_VALUE + "\n"))) {
+			double[] weights = connectome.getWeights().toArray();
+			Assert.assertEquals(Float.MAX_VALUE, weights[1], 0.0);
+			Assert.assertEquals(0.0, weights[0], 0.0);
+		}
+	}
+
+	/**
+	 * An entry of the text layout that repeats a {@code (post, pre)} pair an earlier row already
+	 * gave is rejected, whether it restates the same weight or a different one, rather than
+	 * overwriting the earlier value; a transposed pair is a different entry and loads.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsDuplicateTextEntry() throws IOException {
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\t4\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "0\t1\t-3\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS + "2\t1\t0\n"));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, TEXT_WEIGHTS_HEADER + "2\t2\t1\n2\t2\t1\n"));
+
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(writeTextDirectory(TEXT_COUNTS,
+				TEXT_WEIGHTS_HEADER + "0\t1\t4\n1\t0\t-6\n"))) {
+			double[] weights = connectome.getWeights().toArray();
+			Assert.assertEquals(4.0, weights[1], 0.0);
+			Assert.assertEquals(-6.0, weights[3], 0.0);
+			Assert.assertEquals(0.0, weights[0], 0.0);
+		}
+	}
+
+	/**
 	 * A counts table of the text layout that does not list every type, in index order, with an
 	 * integer size and outgoing synapse count is rejected.
 	 */
@@ -345,49 +387,49 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A counts table that gives a type a non-positive size or a negative outgoing synapse count is
-	 * rejected, rather than loaded into tensors where a zero or negative size makes
-	 * {@link CellTypeConnectome#inverseTypeSizes()} infinite or negative.
+	 * A counts table of the text layout giving a type no neurons, a negative size or a negative
+	 * outgoing synapse count is rejected, since {@link CellTypeConnectome#inverseTypeSizes()}
+	 * would scale that type's row by an invalid factor; a size of one and no outgoing synapses,
+	 * the smallest valid counts, load as given.
 	 */
 	@Test(timeout = 60000)
-	public void rejectsNonPositiveCounts() throws IOException {
+	public void rejectsInvalidTextCounts() throws IOException {
 		String header = "type\tsize\tout_synapses\n";
-		assertThrowsLoad(writeTextDirectory(header + "LB3a\t0\t17\nMN9\t2\t1\nKenyon\t5\t6\n", TEXT_WEIGHTS));
-		assertThrowsLoad(writeTextDirectory(header + "LB3a\t-4\t17\nMN9\t2\t1\nKenyon\t5\t6\n", TEXT_WEIGHTS));
-		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t-1\nMN9\t2\t1\nKenyon\t5\t6\n", TEXT_WEIGHTS));
+		String rest = "MN9\t2\t1\nKenyon\t5\t6\n";
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t0\t17\n" + rest, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t-4\t17\n" + rest, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t-1\n" + rest, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t17\nMN9\t2\t1\nKenyon\t0\t6\n", TEXT_WEIGHTS));
+
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(
+				writeTextDirectory(header + "LB3a\t1\t0\n" + rest, TEXT_WEIGHTS))) {
+			Assert.assertArrayEquals(new double[] { 1, 2, 5 }, connectome.getTypeSizes().toArray(), 0.0);
+			Assert.assertArrayEquals(new double[] { 0, 1, 6 }, connectome.getOutSynapses().toArray(), 0.0);
+		}
 	}
 
 	/**
-	 * A text entry list whose first line is not {@link CellTypeConnectome#WEIGHTS_TEXT_HEADER}, and
-	 * a counts table whose first line is not {@link CellTypeConnectome#COUNTS_HEADER}, are rejected
-	 * rather than skipped as a header. A wrong header that still leaves a complete set of rows below
-	 * it would otherwise silently drop no data and load a plausible but unverified matrix, and a
-	 * file of only a wrong header would load an all-zero matrix.
+	 * A text-layout count above {@link CellTypeConnectome#MAX_TEXT_COUNT}, which single precision
+	 * cannot hold exactly ({@code 2^24 + 1} would load as {@code 2^24}), is rejected in either
+	 * column; a count of exactly {@link CellTypeConnectome#MAX_TEXT_COUNT} loads as given.
 	 */
 	@Test(timeout = 60000)
-	public void rejectsMissingTextHeader() throws IOException {
-		String entriesNoHeader = "0\t1\t-3\n0\t2\t7\n1\t0\t12\n1\t2\t-1\n2\t0\t5\n2\t1\t2\n";
-		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, entriesNoHeader));
-		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, "post\tpre\n" + entriesNoHeader));
-		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, "notaheader\n"));
+	public void rejectsInexactTextCounts() throws IOException {
+		int max = CellTypeConnectome.MAX_TEXT_COUNT;
+		Assert.assertEquals(16777216, max);
 
-		String countsRows = "LB3a\t4\t17\nMN9\t2\t1\nKenyon\t5\t6\n";
-		assertThrowsLoad(writeTextDirectory(countsRows, TEXT_WEIGHTS));
-		assertThrowsLoad(writeTextDirectory("typ\tsize\tout_synapses\n" + countsRows, TEXT_WEIGHTS));
-	}
+		String header = "type\tsize\tout_synapses\n";
+		String rest = "MN9\t2\t1\nKenyon\t5\t6\n";
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t" + (max + 1) + "\t17\n" + rest, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t" + (max + 1) + "\n" + rest, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory(header + "LB3a\t4\t17\nMN9\t2\t1\nKenyon\t5\t"
+				+ Integer.MAX_VALUE + "\n", TEXT_WEIGHTS));
 
-	/**
-	 * An annotation table whose first line is not {@link CellTypeConnectome#ANNOTATIONS_HEADER} is
-	 * rejected rather than skipped as a header, which would otherwise silently drop the first data
-	 * row or, with a wrong header above a full set of rows, load unverified annotations.
-	 */
-	@Test(timeout = 60000)
-	public void rejectsMissingAnnotationHeader() throws IOException {
-		String wrongHeader = "name\tsuperclass\tclass\n"
-				+ "LB3a\tcb_sensory\tgustatory\n"
-				+ "MN9\tcb_motor\tmotor\n"
-				+ "Kenyon\t\t\n";
-		assertThrowsLoad(writeDirectory(3, String.join("\n", NAMES), wrongHeader));
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(
+				writeTextDirectory(header + "LB3a\t" + max + "\t" + max + "\n" + rest, TEXT_WEIGHTS))) {
+			Assert.assertArrayEquals(new double[] { max, 2, 5 }, connectome.getTypeSizes().toArray(), 0.0);
+			Assert.assertArrayEquals(new double[] { max, 1, 6 }, connectome.getOutSynapses().toArray(), 0.0);
+		}
 	}
 
 	/** A type name listed twice is rejected. */
@@ -395,6 +437,32 @@ public class CellTypeConnectomeLoadTest extends TestSuiteBase {
 	public void rejectsDuplicateTypeName() throws IOException {
 		String annotations = "type\tsuperclass\tclass\nLB3a\t\t\nMN9\t\t\nLB3a\t\t\n";
 		assertThrowsLoad(writeDirectory(3, "LB3a\nMN9\nLB3a\n", annotations));
+	}
+
+	/**
+	 * A table that does not begin with its exact header line is rejected rather than read with
+	 * its first row taken for the header: an entry list without the header would otherwise load
+	 * with its first entry silently dropped.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsMissingOrWrongHeader() throws IOException {
+		String entries = TEXT_WEIGHTS.substring(TEXT_WEIGHTS_HEADER.length());
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, entries));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, "pre\tpost\tweight\n" + entries));
+		assertThrowsLoad(writeTextDirectory(TEXT_COUNTS, ""));
+
+		String rows = TEXT_COUNTS.substring(CellTypeConnectome.COUNTS_HEADER.length() + 1);
+		assertThrowsLoad(writeTextDirectory("Name\t4\t17\n" + rows, TEXT_WEIGHTS));
+		assertThrowsLoad(writeTextDirectory("type\tout_synapses\tsize\n" + rows, TEXT_WEIGHTS));
+
+		String annotated = ANNOTATIONS.substring(CellTypeConnectome.ANNOTATIONS_HEADER.length() + 1);
+		assertThrowsLoad(writeDirectory(3, String.join("\n", NAMES), "type\tclass\tsuperclass\n" + annotated));
+		assertThrowsLoad(writeDirectory(3, String.join("\n", NAMES), ""));
+
+		String blankFirst = "\n" + CellTypeConnectome.WEIGHTS_TEXT_HEADER + "\n" + entries;
+		try (CellTypeConnectome connectome = CellTypeConnectome.load(writeTextDirectory(TEXT_COUNTS, blankFirst))) {
+			assertExpectedTensors(connectome);
+		}
 	}
 
 	/**

@@ -273,6 +273,7 @@ The `changes` job detects which top-level directories changed and sets flags:
 | `evals_changed`    | any file under the ar-manager Dockerfile's docs-stage COPY roots (`docs/`, `CLAUDE.md`, `base/`, `compute/`, `domain/`, `engine/`, `extern/`, `studio/`, `flowtree/`, `tools/`, `.github/`, `.claude/`, `scripts/`) | `python-evals` |
 | `agent_protection_changed` | `tools/ci/agent-protection/` | `python-tests` (the branch-check shell suites) |
 | `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/tests/test-infra-classification.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite and the `test_remediation_job_exclusivity.py` wiring tests) |
+| `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of the host install scripts) |
 | `agent_isolation_changed` | agent compose/entrypoint + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
 | `images_changed`   | Dockerfiles, `.dockerignore`, compose, `tools/mcp/`, `tools/tracker/`, `docs/`, `CLAUDE.md` | `docker-build` |
 
@@ -538,6 +539,13 @@ adds nothing over `test-integrity-check`'s Python step; the Python suites under
 `tools/` are not in them. In `master-agent-dispatch.yaml` the
 performance, consolidation, PDSL-migration and flaky-test-hunt rounds keep it
 on, because their premise is that existing tests stay the reference.
+A consumer repository that calls `qa-round.yaml` with `protect-test-files:
+"true"` gets the same lock and the same pre-commit `detect-test-hiding.sh`
+audit even though it carries no `tools/ci/agent-protection/`: the harness
+reads those scripts from the framework checkout the round clones beside the
+consumer's (the workstream's dependent repository), at that checkout's
+merge-base (`AgentProtectionTooling`; see
+`flowtree/runtime/docs/file-staging.md`, "Consumer repositories").
 
 **A required test job's `failure` result must never go unresolved on
 `auto-resolve`'s attempt.** The `Check for incomplete test execution` step
@@ -676,6 +684,34 @@ merge base has the script removed or renamed it and fails, so the validator
 cannot be disabled by deleting it. A failed fetch or a missing merge base fails
 the job rather than skipping it. `tools/tests/test_vendor_promotion_log.py`
 pins the script and this wiring.
+
+**A `.ftignore`-marked directory does not require review or re-testing.** A
+directory holding a file named `.ftignore` is marked, recursively, as ignored
+(presence-only; the file's contents are not interpreted). A change whose paths
+all fall under ignored directories — a recorded vendor-promotion log entry, the
+case this was built for — counts as "no change that requires review" everywhere
+the pipeline asks whether something changed, so a review pass that only logs such
+an entry settles the loop and starts the test run instead of dispatching another
+review that logs another entry. The matching rule is defined once per language —
+`tools/ci/ftignore.py` (CI) and `io.flowtree.git.FtignoreMatcher` (the FlowTree
+controller) — driven by one shared fixture table so the two cannot drift.
+Markers are resolved from the **trusted base/parent tree** the change is
+measured against — the PR base in `changes`, the previous validate run's head in
+`auto-review`, the commit's parent in the controller — never from the changed
+tree, so a change cannot add its own `.ftignore` beside new code and exempt that
+code from review and testing; and a `.ftignore` file is itself a reviewable
+change, which is what makes base-tree resolution safe. The
+`changes` job drops ignored paths before setting *every* path-based flag
+(`code_changed`, the layer flags, `evals_changed`, `images_changed` and the
+rest), so an ignored-only commit launches neither the test pipeline nor
+`python-evals`/`docker-build`; `auto-review` skips the dispatch when the diff
+since the previous validate run (its own workflow's run, not another's) is
+ignored-only and uploads a `review-settled` marker the labeller reads; and the
+controller settles such a non-dry-run job from
+`JobCompletionEvent.isSettledWithoutReview`.
+`.ftignore` means "not a change that needs review or re-testing", **not** "not
+checked": the `vendor-promotion-log` job and every other gate still run. See
+"The `.ftignore` marker" in `tools/ci/README.md`.
 
 **A long inline comment is refused whatever wrote it.** Design and rationale
 belong in javadoc; an inline comment is a line or two of nuance. One module,

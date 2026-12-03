@@ -92,6 +92,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><td>POST</td><td>/api/workstreams/{id}/archive|/unarchive|/delete</td><td>{@code {"archiveSlackChannel":true}} or {@code {"force":false}}</td><td>Archive, unarchive, or delete a workstream — see {@link WorkstreamLifecycleHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a status event for the workstream</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/jobs/{jobId}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a job status event</td></tr>
+ *   <tr><td>POST|GET</td><td>/api/workstreams/{id}/jobs/{jobId}/blocked</td><td>{@code {"category":"...","detail":"..."}} (POST)</td><td>Record or read an agent's claim that the job is blocked — see {@link BlockedEndpointHandler}</td></tr>
  *   <tr><td>GET</td><td>/api/github/proxy?url=...</td><td>--</td><td>Proxy a GET request to the GitHub API</td></tr>
  *   <tr><td>POST</td><td>/api/github/proxy?url=...</td><td><i>raw JSON payload</i></td><td>Proxy a POST request to the GitHub API</td></tr>
  *   <tr><td>PUT</td><td>/api/github/proxy?url=...</td><td><i>raw JSON payload</i></td><td>Proxy a PUT request to the GitHub API</td></tr>
@@ -152,7 +153,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
     /**
      * Matches {@code /api/workstreams/{wsId}} with optional {@code /jobs/{jobId}}
      * and optional action suffix ({@code /messages}, {@code /submit},
-     * {@code /update}, {@code /archive}, {@code /unarchive}, {@code /delete}).
+     * {@code /update}, {@code /archive}, {@code /unarchive}, {@code /delete},
+     * {@code /blocked}).
      */
     private static final Pattern WORKSTREAM_PATTERN = Pattern.compile(
         "/api/workstreams/([^/]+)(?:/jobs/([^/]+))?(/messages|/submit|/update|/archive|/unarchive|/delete|/blocked)?"
@@ -1333,8 +1335,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             autoPrPublisher.discard(jobId);
         }
 
-        // A job that changed nothing ends the review loop: start the workstream's settled CI.
-        Workstream settled = event.isSuccessWithoutChanges() ? notifiers.workstreamFor(workstreamId) : null;
+        // A job that changed nothing — or only .ftignore-marked paths — ends the
+        // review loop: start the workstream's settled CI.
+        Workstream settled = event.isSettledWithoutReview() ? notifiers.workstreamFor(workstreamId) : null;
         if (settled != null) settled.startSettledCi(githubProxyHandler, event.getTargetBranch());
 
         // Every status event is also a liveness signal, so the stuck-job

@@ -151,6 +151,7 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 			int[] grns = SUGAR_GRNS.stream().mapToInt(connectome::indexOf).toArray();
 			int[] control = matchedControl(connectome, grns);
 			log("control=" + Arrays.toString(IntStream.of(control).mapToObj(connectome.getTypeNames()::get).toArray()));
+			assertEquals(MATCHED_CONTROL, names(connectome, control));
 
 			SimulationRunner runner = new SimulationRunner(population, DT);
 			double baseline = response(runner, population, mn9, new int[0], steps);
@@ -226,6 +227,7 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 			 RatePopulation population = population(connectome);
 			 StateDictionary reference = new StateDictionary(directory.getPath())) {
 			int mn9 = connectome.indexOf(MN9);
+			assertConstants(manifest.getAsJsonObject("constants"));
 			assertDrivenSets(connectome, driven);
 			assertEquals(names(connectome, matchedControl(connectome, indices(connectome, SUGAR_GRNS))),
 					names(driven.getAsJsonArray("control")));

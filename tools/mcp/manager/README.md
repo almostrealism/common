@@ -55,6 +55,7 @@ is a thin orchestration facade that:
 | `workspace_get_config` | read | Read a workspace's non-credential config (name, slackTeamId, default channel, defaultPhaseConfig, phaseConfigs); never returns credentials |
 | `send_message` | write | Send a Slack message |
 | `mailbox_peek` | read | Show a workstream's conversation without waiting or consuming it |
+| `throughput_window` | read | Retrospective over a time window (`preset` of `1h`/`3h`/`6h`/`24h`/`7d`, or an ISO-8601 `start`/`end` pair): jobs by outcome, spend by runner/model/kind, agentic turns, agent wall-clock and per-node busy time, and token totals with a `coverage` label; a workspace-scoped token must name a `workstream_id` |
 | `job_report_blocked` | write | Report that the current job cannot proceed; ends it `BLOCKED` |
 
 ### Reporting a block
@@ -147,6 +148,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
 | `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
+| `github_list_runners` | github | List the organization's self-hosted Actions runners (name, status, busy, labels) as the controller sees them; an unscoped caller may omit `org` to use the controller's configured organization, while a workspace-scoped caller must name an in-scope `org` (an empty `org` is rejected rather than falling through to the default) |
 | `github_run_artifacts` | github | List a workflow run's artifacts, or read files inside one (e.g. the `crash-reports-*` dumpstreams and `hs_err_pid*.log`); read-only, archives over 1 MB are refused and at most `max_bytes` (capped at 1 MB) of member content is decompressed |
 | `github_list_open_prs` | github | List open PRs for a repo |
 | `github_create_pr` | github | Create a pull request |
@@ -169,6 +171,18 @@ once a review thread is marked resolved its comment vanishes from the
 `github_pr_review_comments` default view (`include_resolved=true` brings it
 back) — but a review body has no resolved state, so `github_pr_reviews`
 always has the full history.
+
+The write tools that carry prose — `github_create_pr`, `github_update_pr` and
+`github_pr_reply` — refuse a title, body or comment that carries a private link
+(a claude.ai page link, a bare session id, or an attribution trailer) before the
+controller proxy is called. Detection (`private_link_detector.py`) normalises
+the text first (Unicode NFKC, zero-width removal, URL and HTML-entity decoding,
+a whitespace-collapsed variant) and reads the same pattern list as the
+controller's `PrivateLinkDetector` (`private-link-patterns.json` in
+`flowtree/base`), whose GitHub proxy refuses the same writes independently. Each
+refusal is recorded, redacted, to the incident log
+(`AR_PRIVATE_LINK_INCIDENT_LOG`) and raises a rate-limited owner alert
+(`private_link_incident.py`).
 
 ### Tier 4: Memory
 
@@ -398,7 +412,13 @@ before the submission ever reaches the controller:
 - **`post_completion_timeout_seconds`** — rejected above 2400 (40 minutes).
 - **`prompt`** — rejected when it instructs the agent, in English, to run a
   full/whole/entire suite, a module's tests, a shard, `mvn test` without a
-  bounded `-Dtest` selection, or `AR_TEST_GROUP`.
+  bounded `-Dtest` selection, or `AR_TEST_GROUP`. The Maven rule is
+  command-shaped (a launcher followed by its own options, phases and goals),
+  not prose that merely names `mvn` beside a phase word. CI output a prompt
+  builder quotes through `quote_ci_output` is read as data and skipped, but
+  only inside a well-formed quoted block; a malformed block (an unprefixed
+  line, a nested or stray marker, an unterminated block) rejects the prompt.
+  See "Test execution limits" in [`tools/ci/README.md`](../../ci/README.md).
 
 The command validator is implemented in [`execution_limits.py`](execution_limits.py)
 (see its module docstring for the incident that made this a hard requirement) and
@@ -664,6 +684,7 @@ backend that is unreachable degrades rather than falling back to another one.
 | `AR_CONSULTANT_OPENROUTER_REASONING` | `none` | `none` disables reasoning (`reasoning.enabled=false`); `high`/`medium`/`low` set `reasoning.effort`; empty string sends no reasoning field |
 | `AR_CONSULTANT_OPENROUTER_DATA_COLLECTION` | `deny` | `provider.data_collection`: `deny` or `allow`; a blank or unrecognised value falls back to `deny` so the privacy restriction is never silently dropped |
 | `AR_CONSULTANT_OPENROUTER_URL` | `https://openrouter.ai/api/v1` | OpenRouter API base URL |
+| `AR_PRIVATE_LINK_INCIDENT_LOG` | `~/.flowtree/incidents/private-link-incidents.jsonl` | Append-only, redacted log of GitHub writes refused for carrying a private link (see [Tier 3: GitHub](#tier-3-github)) |
 | `AR_INFERENCE_HEALTH_TTL` | `30` | Seconds a backend health probe is trusted before re-probing; `0` probes every time |
 | `AR_SNAPSHOT_INDEX` | `/app/snapshot/snapshot-index.json` (image) | The snapshot index consult checks names and extracts facts from; unset in a checkout, which disables both |
 | `MCP_TRANSPORT` | `http` | Transport: `http` or `sse`. `stdio` is rejected (auth-only HTTP server) |

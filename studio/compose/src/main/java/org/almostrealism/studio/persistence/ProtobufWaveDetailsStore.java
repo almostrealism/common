@@ -82,6 +82,9 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	/** Prefix of the marker's second line, which records the frequency layout it was validated under. */
 	private static final String LAYOUT_PREFIX = "frequency-layout=";
 
+	/** Prefix of the marker's optional third line, which records the descriptive-tag version it was validated under. */
+	private static final String TAG_PREFIX = "tag-version=";
+
 	/** The underlying disk store that handles batched serialization and index management. */
 	private final ProtobufDiskStore<Audio.WaveDetailData> diskStore;
 
@@ -293,15 +296,68 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 */
 	@Override
 	public String getValidatedModel() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? null : marker[0];
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The tag version is read from the marker's optional third line, gated on the
+	 * recorded {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency layout} exactly as
+	 * {@link #getValidatedModel()} gates the model: a marker written under a layout this
+	 * build does not understand, or before the layout was recorded, vouches for no tag
+	 * version. A marker with no third line (written by a build without descriptive
+	 * tagging, or validated with no tag provider) returns {@code null}.</p>
+	 */
+	@Override
+	public String getValidatedTagVersion() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? null : marker[1];
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Reads one marker snapshot so the model and tag version always describe the same
+	 * written state, even if a concurrent writer atomically replaces the marker.</p>
+	 */
+	@Override
+	public String[] getValidatedModelAndTagVersion() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? new String[] { null, null } : new String[] { marker[0], marker[1] };
+	}
+
+	/**
+	 * Reads the validated-model marker, gated on the recorded
+	 * {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency layout}, and returns
+	 * {@code [model, tagVersion]} with an absent entry as {@code null}; returns
+	 * {@code null} when there is no marker, it cannot be read, or it was written under a
+	 * layout this build does not understand.
+	 *
+	 * <p>A tag-only validation (no feature model) stores an empty first line, so the
+	 * lines are split without trimming the content as a whole — a leading empty line must
+	 * survive. The tag payload is preserved exactly (only a trailing carriage return is
+	 * removed, to tolerate a CRLF line ending) rather than trimmed, so every accepted tag
+	 * version round-trips — including one whose serialized form begins or ends with a field
+	 * separator, which a trim would otherwise strip and so provoke perpetual re-analysis.</p>
+	 *
+	 * @return {@code [model, tagVersion]}, or {@code null} if the marker vouches for nothing
+	 */
+	private String[] readValidatedMarker() {
 		Path marker = markerPath();
 		if (!Files.exists(marker)) return null;
 
 		try {
-			String[] lines = Files.readString(marker).trim().split("\n");
+			String[] lines = Files.readString(marker).split("\n", -1);
+			int layout = lines.length > 1 && lines[1].trim().startsWith(LAYOUT_PREFIX)
+					? Integer.parseInt(lines[1].trim().substring(LAYOUT_PREFIX.length()).trim()) : 0;
+			if (layout != WaveDetails.FREQUENCY_LAYOUT_VERSION) return null;
+
 			String model = lines[0].trim();
-			int layout = lines.length > 1 && lines[1].startsWith(LAYOUT_PREFIX)
-					? Integer.parseInt(lines[1].substring(LAYOUT_PREFIX.length()).trim()) : 0;
-			return model.isEmpty() || layout != WaveDetails.FREQUENCY_LAYOUT_VERSION ? null : model;
+			String tagLine = lines.length > 2 ? stripTrailingReturn(lines[2]) : "";
+			String tag = tagLine.startsWith(TAG_PREFIX) ? tagLine.substring(TAG_PREFIX.length()) : "";
+			return new String[] { model.isEmpty() ? null : model, tag.isEmpty() ? null : tag };
 		} catch (NumberFormatException e) {
 			warn("Unreadable frequency layout in validated-model marker at " + marker, e);
 			return null;
@@ -312,10 +368,74 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		}
 	}
 
+	/**
+	 * Removes a single trailing carriage return so a marker written with CRLF line endings
+	 * reads the same as one written with {@code \n}, without otherwise altering the line.
+	 *
+	 * @param line the marker line
+	 * @return the line without a trailing {@code \r}
+	 */
+	private static String stripTrailingReturn(String line) {
+		return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+	}
+
 	@Override
 	public void setValidatedModel(String modelIdentifier, Predicate<Set<String>> complete) {
+		writeValidatedMarker(modelIdentifier, null, complete);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A {@code null} tag version records exactly what the tag-free
+	 * {@link #setValidatedModel(String, Predicate)} records, so it is routed through that
+	 * method: a subclass that refines the established form keeps governing every library
+	 * without a tag provider, as the interface's default implementation promises.</p>
+	 *
+	 * <p>A non-null tag version is written verbatim into the line-oriented marker, so a tag
+	 * version carrying a line break (one that the {@code AudioLibrary} path rejects before it
+	 * reaches here) is rejected at this boundary rather than silently corrupting the marker.
+	 * The field separators the serialized key uses remain valid.</p>
+	 *
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break
+	 */
+	@Override
+	public void setValidatedModel(String modelIdentifier, String tagVersion,
+								  Predicate<Set<String>> complete) {
+		if (tagVersion == null) {
+			setValidatedModel(modelIdentifier, complete);
+		} else {
+			writeValidatedMarker(modelIdentifier, tagVersion, complete);
+		}
+	}
+
+	/**
+	 * Records the validated feature model and tag version in the marker, or clears it.
+	 *
+	 * <p>A library configured with only a tag provider validates on the tag version alone
+	 * (no feature model), so the marker is cleared only when there is nothing to vouch for
+	 * — neither a model nor a tag version — or the identifier set is incomplete. An absent
+	 * feature model is then written as an empty first line (not the literal {@code "null"}),
+	 * so {@link #getValidatedModel()} reads no model while the optional tag line still
+	 * vouches for the tag version. The tag line is written only when a tag version was
+	 * validated, so a library with no tag provider writes a byte-identical two-line marker.</p>
+	 *
+	 * @param modelIdentifier the validated feature model, or {@code null}
+	 * @param tagVersion      the validated tag version, or {@code null}
+	 * @param complete        whether the given stored identifiers are all complete
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break, which
+	 *                                  would split or truncate the marker's tag line and so
+	 *                                  provoke perpetual re-analysis on reopen
+	 */
+	private void writeValidatedMarker(String modelIdentifier, String tagVersion,
+									  Predicate<Set<String>> complete) {
+		if (tagVersion != null && (tagVersion.indexOf('\n') >= 0 || tagVersion.indexOf('\r') >= 0)) {
+			throw new IllegalArgumentException("tagVersion must not contain a line break; it would"
+					+ " corrupt the line-oriented validated-model marker");
+		}
+
 		synchronized (writeLock) {
-			if (modelIdentifier == null || !complete.test(allIdentifiers())) {
+			if ((modelIdentifier == null && tagVersion == null) || !complete.test(allIdentifiers())) {
 				clearValidatedModel();
 				return;
 			}
@@ -323,11 +443,14 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			// The marker must never vouch for a record that is not yet on disk.
 			diskStore.flush();
 
+			String contents = (modelIdentifier == null ? "" : modelIdentifier)
+					+ "\n" + LAYOUT_PREFIX + WaveDetails.FREQUENCY_LAYOUT_VERSION
+					+ (tagVersion == null ? "" : "\n" + TAG_PREFIX + tagVersion);
+
 			Path marker = markerPath();
 			Path pending = marker.resolveSibling(VALIDATED_MODEL_FILE_NAME + ".tmp");
 			try {
-				Files.writeString(pending, modelIdentifier + "\n" + LAYOUT_PREFIX
-						+ WaveDetails.FREQUENCY_LAYOUT_VERSION);
+				Files.writeString(pending, contents);
 				Files.move(pending, marker, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			} catch (IOException e) {
 				// A marker that is not written only costs a rescan next launch.

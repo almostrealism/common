@@ -422,9 +422,9 @@ class InferenceBackend(ABC):
         """Answer a question from an evidence list.
 
         Lives on the backend for the same reason :meth:`reformulate` does:
-        both MCP servers answer questions over one documentation corpus, and a
-        second copy of this prompt would let the two give different answers to
-        the same question.
+        every caller answers questions over one documentation corpus, and a
+        second copy of this prompt would let two callers give different answers
+        to the same question.
 
         Args:
             question: What the caller asked.
@@ -483,10 +483,10 @@ class InferenceBackend(ABC):
     ) -> Synthesis:
         """Rewrite an agent-authored note to match project terminology.
 
-        Lives on the backend rather than in either MCP server because both
-        the Consultant's ``remember`` and ar-manager's ``memory_store`` write
-        to the same corpus and must produce the same rewrite for the same
-        note; a second copy of the prompt would let the two drift apart.
+        Lives on the backend rather than in an MCP server because every
+        writer to the corpus (today ar-manager's ``memory_store``) must produce
+        the same rewrite for the same note; a second copy of the prompt would
+        let two writers drift apart.
 
         Degradation is reported, never substituted: a caller must not write
         a backend-down passthrough dump into the corpus as if it were the
