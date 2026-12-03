@@ -166,11 +166,29 @@ public class SourceDataOutputLine implements OutputLine {
 	/**
 	 * Stops the audio line, pausing playback.
 	 * The line can be restarted with {@link #start()}.
+	 * <p>
+	 * The guard is {@link SourceDataLine#isRunning()}, not
+	 * {@link SourceDataLine#isActive()}: a line that has been started but is
+	 * momentarily not performing I/O (for example just after
+	 * {@link #start()}, before the next write) reports inactive, and skipping
+	 * the stop in that state left the line running and its queue playing.
 	 */
 	@Override
 	public void stop() {
-		if (line != null && line.isActive()) {
+		if (line != null && (line.isRunning() || line.isActive())) {
 			line.stop();
+		}
+	}
+
+	/**
+	 * Discards the audio queued in the underlying {@link SourceDataLine}
+	 * via {@link SourceDataLine#flush()}. This also releases a writer that is
+	 * blocked in {@link #write(PackedCollection)} waiting for queue space.
+	 */
+	@Override
+	public void flush() {
+		if (line != null && line.isOpen()) {
+			line.flush();
 		}
 	}
 

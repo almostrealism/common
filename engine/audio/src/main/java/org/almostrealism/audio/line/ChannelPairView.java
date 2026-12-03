@@ -85,6 +85,11 @@ public class ChannelPairView implements OutputLine {
 	}
 
 	@Override
+	public void flush() {
+		parent.flush();
+	}
+
+	@Override
 	public boolean isActive() {
 		return parent.isActive();
 	}
