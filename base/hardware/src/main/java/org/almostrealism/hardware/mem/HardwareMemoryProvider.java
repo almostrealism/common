@@ -198,6 +198,17 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	/** If true, deallocation is deferred to a background queue rather than happening synchronously. */
 	public static boolean queueDeallocation = false;
 
+	/**
+	 * Whether an allocation larger than a provider's large-allocation threshold is logged,
+	 * controlled by the {@code AR_HARDWARE_ALLOCATION_LOGGING} system property.
+	 *
+	 * <p>Shared by every {@link HardwareMemoryProvider}; each passes its own byte threshold to
+	 * {@link #logLargeAllocation(int, long)} rather than keeping its own copy of this flag and
+	 * of the log it gates.</p>
+	 */
+	public static boolean enableLargeAllocationLogging =
+			SystemUtils.isEnabled("AR_HARDWARE_ALLOCATION_LOGGING").orElse(false);
+
 	/** Thread-local factory for generating human-readable names for allocated memory regions. */
 	protected static ThreadLocal<IntFunction<String>> memoryName;
 
@@ -502,6 +513,32 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 		warn("Allocation of " + requested + " bytes rejected with " + used + " of " + max +
 				" bytes in use\n" + describeAllocations(reportedAllocationSites));
 		return new HardwareException(message);
+	}
+
+	/**
+	 * Logs an allocation of {@code size} elements when {@link #enableLargeAllocationLogging} is
+	 * set and its size in bytes is larger than {@code thresholdBytes}, as a whole number of
+	 * megabytes.
+	 *
+	 * <p>The element count is converted to bytes here, with this provider's
+	 * {@link #getNumberSize()}, so every caller passes the same element count its backend
+	 * allocates and the byte comparison is made in one place. A threshold of
+	 * {@code n * 1024 * 1024} therefore means "larger than n MB" whatever the size of one
+	 * element. Comparing the element count directly against a byte threshold instead would make
+	 * the effective size at which an allocation is logged depend on the precision in use, which
+	 * is the defect this shared method removes from the providers that each used to gate this
+	 * log themselves.</p>
+	 *
+	 * @param size           the size of the allocation in elements
+	 * @param thresholdBytes the byte threshold above which an allocation is logged
+	 * @return whether the allocation was logged
+	 */
+	protected boolean logLargeAllocation(int size, long thresholdBytes) {
+		long bytes = (long) getNumberSize() * size;
+		if (!enableLargeAllocationLogging || bytes <= thresholdBytes) return false;
+
+		log("Allocating " + bytes / 1024 / 1024 + "mb");
+		return true;
 	}
 
 	/**
