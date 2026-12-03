@@ -191,7 +191,7 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 */
 	@Override
 	public MetalMemory allocate(int size) {
-		logLargeAllocation((long) numberSize * size, largeAllocationSize);
+		logLargeAllocation(size, largeAllocationSize);
 
 		beginAllocation();
 

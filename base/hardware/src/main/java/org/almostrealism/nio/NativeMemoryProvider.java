@@ -387,7 +387,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 			throw memoryMaxReached("Memory max reached", (long) getNumberSize() * size, memoryUsed, memoryMax);
 		}
 
-		logLargeAllocation((long) getNumberSize() * size, largeAllocationSize);
+		logLargeAllocation(size, largeAllocationSize);
 
 		// Accounted for before registration, so allocated()'s rejection path can unwind it.
 		long added = (long) getNumberSize() * size;

@@ -206,7 +206,7 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	 */
 	@Override
 	public CLMemory allocate(int size) {
-		logLargeAllocation((long) numberSize * size, largeAllocationSize);
+		logLargeAllocation(size, largeAllocationSize);
 
 		beginAllocation();
 

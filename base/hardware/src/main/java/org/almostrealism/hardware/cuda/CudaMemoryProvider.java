@@ -171,7 +171,7 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	public CudaMemory allocate(int size) {
 		long bytes = numberSize * (long) size;
 
-		logLargeAllocation(bytes, largeAllocationSize);
+		logLargeAllocation(size, largeAllocationSize);
 
 		beginAllocation();
 
