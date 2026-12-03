@@ -368,10 +368,14 @@ default Block llamaAttention(...) { /* copy-paste */ }
 ### Positional Embeddings
 
 ```java
-// Generalize RoPE with configurable theta
-default PackedCollection<?> computeRopeFreqs(int seqLen, int headSize, double theta) {
-    // Works for Llama (theta=10000), Qwen3 (theta=1000000), etc.
-}
+// RotationFeatures generalizes RoPE with a configurable theta
+// Works for Llama (theta=10000), Qwen3 (theta=1000000), etc.
+CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(theta, headSize, seqLen);
+
+// Full-sequence RoPE rotates by an angle table; rotaryAngles builds the index-position one,
+// and a model with another position scheme (e.g. axial) passes its own [seqLen, pairs] table
+CollectionProducer rotated = applyRotaryPositionEmbedding(input,
+        rotaryAngles(seqLen, computeInvFreq(headSize, theta)));
 ```
 
 ### Normalization Layers

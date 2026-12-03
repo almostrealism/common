@@ -1,8 +1,8 @@
 """
 Shared libraries for AR MCP servers.
 
-Provides common clients and utilities used by ar-consultant, ar-manager,
-and other MCP servers that interact with the ar-memory HTTP service.
+Provides common clients and utilities used by ar-manager and the other
+MCP servers that interact with the ar-memory HTTP service.
 """
 
 from .memory_http_client import MemoryHTTPClient

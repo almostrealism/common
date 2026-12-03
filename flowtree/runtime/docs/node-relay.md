@@ -224,6 +224,18 @@ Each Node has a `Map<String, String>` of labels set via
 - Environment variable: `FLOWTREE_NODE_LABELS=key1:value1,key2:value2`
 - Auto-detection: `platform` label is set to `macos` or `linux`
 - Auto-detection: `hostname` label identifies the machine (see below)
+- Per-Node properties: `nodes.<i>.labels.<key>=<value>` (typed configuration only)
+
+With the legacy `nodes.initial` count, the group-level labels and the
+automatic labels are broadcast to every child Node. With a typed
+`nodes.<i>.kind` configuration (`NodeConfig`), each Node's labels are
+applied to that Node alone, and `nodes.<i>.labels.*` overrides a
+group-level value for the same key. The group-level and automatic labels
+reach only Nodes whose kind describes the host (`native`); a container
+Node (`docker`, `colima`) takes neither, because its platform is a
+property of its image and the host's `hostname` would misroute jobs meant
+for the host onto the container. Set such a Node's `platform` with
+`nodes.<i>.labels.platform`.
 
 With a typed node list, the group-wide labels and the automatic labels
 apply only to Nodes that run on the host itself (`native`). A container
@@ -359,7 +371,7 @@ server connection. If jobs appear stuck on the controller:
    logs).
 2. Check that the relay Node established peers (look for "Selected"
    or connection messages).
-3. Verify `nodes.peers.max` is at least 1 (default: 2).
+3. Verify `nodes.peers.max` is at least 1 (default: 10).
 
 ### Relay Depends on Queue Exceeding minJobs
 
@@ -385,9 +397,15 @@ handle.
 
 | Property | Default | Description |
 |----------|---------|-------------|
-| `nodes.initial` | `1` | Number of child Nodes in the NodeGroup |
+| `nodes.initial` | `1` | Number of child native Nodes in the NodeGroup; ignored when any `nodes.<i>.kind` is set |
+| `nodes.<i>.kind` | -- | Kind of Node `<i>` (`native`, `docker`, `colima`); indices must be contiguous from 0 |
+| `nodes.<i>.labels.<key>` | -- | Label key-value pairs for Node `<i>` only |
+| `nodes.<i>.image` | -- | Worker image for a container Node |
+| `nodes.<i>.cpus` / `nodes.<i>.memory` | unbounded | Resource limits passed to `docker run` for a container Node |
+| `nodes.<i>.context` | ambient (`docker`), `colima` (`colima`) | `docker --context` a container Node targets |
 | `nodes.jobs.max` | `4` | Maximum job queue depth per Node |
-| `nodes.peers.max` | `2` | Maximum peer connections per Node |
-| `nodes.labels.<key>` | -- | Label key-value pairs for all Nodes |
+| `nodes.peers.max` | `10` | Maximum peer connections per Node |
+| `nodes.relay.peers.max` | `10` | Maximum peer connections for the relay Node |
+| `nodes.labels.<key>` | -- | Group-level label key-value pairs (every Node in the legacy path; host-resident Nodes only in the typed path) |
 | `nodes.relay` | `1.0` | Base relay probability (0.0 to 1.0) |
 | `group.thread.sleep` | `10000` | NodeGroup run loop sleep (ms) |

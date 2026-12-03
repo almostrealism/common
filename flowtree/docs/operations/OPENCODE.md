@@ -289,6 +289,8 @@ logs and the FlowTree memory store.
 - `supportsMcpHttpTransport = true`
 - `supportsMcpStdioTransport = true`
 - `supportsPermissionDenialReporting = false`
+- `supportsStreamingInput = false` — the session is launched with a single
+  prompt and no stdin protocol, so mid-session mailbox delivery is not offered.
 - `supportedModels = {}` — empty; the runner trusts the provider to
   validate model names.
 - `supportedProviders = {local, openrouter, anthropic}` — sourced

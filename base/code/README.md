@@ -178,12 +178,19 @@ The computation framework provides the structure for building hardware-accelerat
 public class MyComputation extends ComputationBase<Double> {
     @Override
     public Scope<Double> getScope(KernelStructureContext context) {
-        Scope<Double> scope = new Scope<>("compute", getMetadata());
+        // createScope names the scope and applies the compute requirements and
+        // intermediate variables; pass Repeated::new for a loop kernel
+        Scope<Double> scope = createScope(Scope::new);
         // Build scope...
         return scope;
     }
 }
 ```
+
+A kernel scope is always created through `ComputationBase.createScope` (or
+`super.getScope`), never by calling a `Scope` constructor directly: a scope built by hand
+loses the computation's compute requirements, which `Scope.convertArgumentsToRequiredScopes`
+consults when deciding whether one kernel may absorb another.
 
 **Key Computation Classes:**
 - `Computation<T>` - Interface for computations that produce scopes
@@ -347,6 +354,30 @@ statements, which then obtain its value from that variable. The statements answe
 themselves through `Statement.computes(e)`, `Statement.isDeclarationOf(e)` and
 `Statement.replaceComputed(target, replacement)`: an `ExpressionAssignment` computes its
 expression and keeps its destination, and a statement of any other kind is left as it is.
+
+### Values Built Once per Compilation
+
+A computation reads each of its inputs through `getValueAt(index)`, which builds the whole
+expression of the input's value, including everything that input reads in turn. A graph often
+reads a shared input many times (a dot product, a length, a normalized vector or a ray read by
+every term that uses it). If each read rebuilt that input, the cost of building a kernel's
+expression would grow with the number of paths through the graph rather than with its size,
+which for deep geometric graphs, such as the closest-hit shading of a ray tracer, is many
+orders of magnitude more.
+
+`ExpressionCache.getValueAt(source, index, value)` builds the value of a `TraversableExpression`
+at an index once while the cache is active and returns the same expression for every later read;
+`ExpressionCache.valueAt(...)` does the same through the cache of the current thread, building
+the value directly when no cache is active. `TraversableExpressionComputation` and
+`AggregatedProducerComputation` obtain their values this way. The arguments of a computation do
+not change while its kernel is compiled, so neither does its value at an index.
+
+Building a value also looks up every expression it creates, and those lookups are what the
+frequencies of common sub-expression replacement count. The cache therefore records the lookups
+made while each value is built, a nested value counting as one record that stands for all of its
+own, and makes them again in the same order whenever the value is returned again. The cache ends
+up holding what it would have held had every read rebuilt the value, so the generated code does
+not change; only the time spent building it does.
 
 ## See Also
 

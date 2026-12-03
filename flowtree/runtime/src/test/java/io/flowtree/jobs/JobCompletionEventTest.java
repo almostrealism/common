@@ -185,6 +185,32 @@ public class JobCompletionEventTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A successful job whose only committed change is an {@code .ftignore}-marked
+	 * path settles the review loop ({@code isSettledWithoutReview()}) even though
+	 * it is a pushed commit, so the controller starts the settled CI instead of
+	 * looping; an ordinary commit does not, and the flag survives the JSON
+	 * round-trip the controller rebuilds the event from.
+	 */
+	@Test(timeout = 30000)
+	public void onlyIgnoredChangesSettlesTheLoopAndSurvivesSerialization() {
+		JobCompletionEvent ignored = JobCompletionEvent.success("j", "review")
+				.withGitInfo("feature/x", "abc", Arrays.asList("docs/internals/vendor-promotion-log/e.md"), null, true)
+				.withOnlyIgnoredChanges(true);
+		assertTrue("an ignored-only commit settles the loop", ignored.isSettledWithoutReview());
+		assertFalse("but it is not change-free", ignored.isSuccessWithoutChanges());
+
+		assertFalse("an ordinary commit does not settle the loop",
+				JobCompletionEvent.success("j", "review")
+						.withGitInfo("feature/x", "abc", Arrays.asList("A.java"), null, true)
+						.isSettledWithoutReview());
+
+		JobCompletionEvent restored = JobCompletionEvent.fromStatusBody(
+				"j", JobCompletionEvent.Status.SUCCESS, "review", ignored.toJson());
+		assertTrue("onlyIgnoredChanges survives the JSON round-trip", restored.isOnlyIgnoredChanges());
+		assertTrue(restored.isSettledWithoutReview());
+	}
+
+	/**
 	 * {@code isPrimaryPushed()} requires both staged primary files and a push;
 	 * {@code hasPushedWork()} is also true when only a dependent repository was
 	 * pushed, so a dependent-only job still counts as having pushed work.

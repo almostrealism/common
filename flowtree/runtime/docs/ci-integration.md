@@ -245,6 +245,22 @@ The controller starts the test run when the review loop ends. A workstream's
 successfully with nothing to commit (`JobCompletionEvent.isSuccessWithoutChanges()`).
 That is how the loop ends: the review that finds nothing to fix.
 
+A commit whose changed paths all fall under a directory marked `.ftignore` ends
+the loop the same way, even though it is a pushed commit. The job that made it
+reports `JobCompletionEvent.isSettledWithoutReview()` — which is
+`isSuccessWithoutChanges()` or an ignored-only change — and the controller starts
+the settled CI from it. The job computes whether every committed path is ignored
+with `io.flowtree.git.FtignoreMatcher` (the one Java definition of the marker;
+`tools/ci/ftignore.py` is its CI counterpart) and carries the answer on the event
+as `onlyIgnoredChanges`. The markers are resolved from the commit's **parent**
+tree, never the tree the commit produced, so a commit cannot add its own
+`.ftignore` beside new code and exempt that code; a `.ftignore` change is itself
+reviewable. A dry-run job settles nothing: it makes no commit, so its pushed
+state is false and `onlyIgnoredChanges` stays false. A recorded vendor-promotion
+log entry is the motivating case: it must be pushed so the entry is kept, but it
+requires no review, so it settles the loop rather than triggering another review
+round. See "The `.ftignore` marker" in `tools/ci/README.md`.
+
 | Value | Effect |
 |-------|--------|
 | `deployment:<environment>` | Creates a deployment of the branch to that environment. `deployment:test` starts this repository's test run, whose `Test Checks` gate is a required status check. |
@@ -816,34 +832,20 @@ Quality gates are checks that run after the agent completes its work but before 
 
 ### ClaudeCodeJob validateChanges()
 
-The `ClaudeCodeJob.validateChanges()` method is called after `doWork()` completes but before git operations begin. When `protectTestFiles` is enabled, it runs the `detect-test-hiding.sh` script:
+The `ClaudeCodeJob.validateChanges()` method is called after `doWork()` completes but before git operations begin. When `protectTestFiles` is enabled (with sensitive-file protection on), it runs the `detect-test-hiding.sh` script through `TestHidingAudit`:
 
 ```java
 protected boolean validateChanges() throws Exception {
-    if (!isProtectTestFiles()) {
-        return true;
-    }
-
-    Path auditScript = resolveWorkingPath("tools/ci/agent-protection/detect-test-hiding.sh");
-    if (auditScript == null || !Files.exists(auditScript)) {
-        return true;  // Skip if script not found
-    }
-
-    // Run: bash detect-test-hiding.sh origin/<baseBranch>
-    ProcessBuilder pb = new ProcessBuilder("bash", auditScript.toString(),
-        "origin/" + baseBranch);
-    // ...
-    int code = p.waitFor();
-
-    if (code == 2) {
-        // Exit code 2 = violations found
-        warn("Test-hiding violations detected - aborting commit");
+    if (isProtectTestFiles() && isSensitiveFileProtectionEnabled()
+            && !new TestHidingAudit(getWorkingDirectory(), getDependentRepoPaths(), getBaseBranch()).passes(this)) {
         return false;
     }
-
+    // ...
     return true;
 }
 ```
+
+The job builds the audit from its own working directory, dependent checkouts and base branch, and the audit runs `bash detect-test-hiding.sh origin/<baseBranch>` in that working directory. Exit code 2 is a violation and any other non-zero exit code an infrastructure failure; both abort the commit. The copy run is a trusted one, read at a merge-base the job's branch cannot change — see `AgentProtectionTooling` — never a working-tree copy, which is within the agent's control. The working directory's own repository is consulted first, so a framework-repository job is judged by its own merge-base copy rather than by whatever a repository checked out beside it happens to carry; the dependent checkouts are consulted next and are what supply the script to a consumer repository that does not carry it (the framework clone a reusable QA round registers beside the consumer's checkout). The audit is skipped with a warning only when neither the working directory's own repository nor any dependent checkout carries the script at its merge-base. The working-tree copy is run only for a job with no dependent checkouts at all — the framework's own repository, which carries the script in its tree under the CI-file lock and re-verifies it in CI.
 
 ### detect-test-hiding.sh
 

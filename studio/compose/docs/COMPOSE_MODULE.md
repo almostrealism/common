@@ -20,7 +20,7 @@ A headless console application and reusable API for discovering prototypical aud
 ### CLI Usage
 
 ```bash
-java -cp ... org.almostrealism.audio.discovery.PrototypeDiscovery \
+java --enable-native-access=ALL-UNNAMED -cp ... org.almostrealism.studio.discovery.PrototypeDiscovery \
   --data ~/.almostrealism/library --clusters 5
 ```
 

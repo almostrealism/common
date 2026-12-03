@@ -221,6 +221,47 @@ public class TagProvenanceTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A tag set persisted with provenance the live tagging path would never emit —
+	 * surrounding whitespace, or a control character such as a tab — still decodes.
+	 * The {@link TagModelVersion} construction contract stays lenient so reopening a
+	 * store that holds such a record (for example one written before marker-safety was
+	 * enforced) restores its tags through {@code decodeTagSet} rather than throwing
+	 * while the record is read back. Marker-safety is a serialization concern, enforced
+	 * where the current version is written into the validation marker, not here.
+	 */
+	@Test(timeout = 120000)
+	public void aTagVersionWithWhitespaceSurvivesPersistence() {
+		TagModelVersion legacy = new TagModelVersion(" tagger ", "v1\t");
+
+		WaveDetails details = new WaveDetails("legacy-0", SAMPLE_RATE);
+		details.setFrameCount(SAMPLE_RATE);
+		details.setFreqData(new PackedCollection(1));
+		details.putTags(new WaveTags(legacy, Map.of("kick", 0.5)));
+
+		WaveDetails decoded =
+				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, false));
+		Assert.assertEquals("the exact provenance survives decode",
+				Set.of(legacy), decoded.getTagModelVersions());
+		Assert.assertEquals(Map.of("kick", 0.5), decoded.getTags(legacy).getTags());
+
+		File storeDir = tempDir.resolve("store-legacy").toFile();
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir);
+		store.put(details.getIdentifier(), details);
+		store.close();
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(storeDir);
+		try {
+			WaveDetails reloaded = reopened.get(details.getIdentifier());
+			Assert.assertNotNull("the record reopens", reloaded);
+			Assert.assertEquals("the exact provenance survives a store reopen",
+					Set.of(legacy), reloaded.getTagModelVersions());
+			Assert.assertEquals(Map.of("kick", 0.5), reloaded.getTags(legacy).getTags());
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
 	 * Enumerate-stale and delete: the cleanup counts exactly the items and tag
 	 * sets whose key differs from the kept one (by vocabulary version only, by
 	 * model only), ignores items carrying only the kept key, and after removal
