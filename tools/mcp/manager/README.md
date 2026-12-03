@@ -148,7 +148,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
 | `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
-| `github_list_runners` | github | List the organization's self-hosted Actions runners (name, status, busy, labels) as the controller sees them; optional `org` defaults to the controller's configured organization |
+| `github_list_runners` | github | List the organization's self-hosted Actions runners (name, status, busy, labels) as the controller sees them; an unscoped caller may omit `org` to use the controller's configured organization, while a workspace-scoped caller must name an in-scope `org` (an empty `org` is rejected rather than falling through to the default) |
 | `github_run_artifacts` | github | List a workflow run's artifacts, or read files inside one (e.g. the `crash-reports-*` dumpstreams and `hs_err_pid*.log`); read-only, archives over 1 MB are refused and at most `max_bytes` (capped at 1 MB) of member content is decompressed |
 | `github_list_open_prs` | github | List open PRs for a repo |
 | `github_create_pr` | github | Create a pull request |
