@@ -216,7 +216,9 @@ public abstract class TraversableExpressionComputation
 	 * <p>Subclasses whose expression is already trivial to inline everywhere (a uniform fill such as
 	 * zeros or a single repeated value) override this to return {@code false}, because a buffer of
 	 * that value is never cheaper to read than the value itself. A bare arithmetic sequence opts
-	 * out as well, so that its integer values are never rounded by a buffer's precision.</p>
+	 * out as well, so that its integer values are never rounded by a buffer's precision. A
+	 * computation that is {@link #isZero() zero} (for example a repeat of a zeros) is never
+	 * materializable, because isolating it would isolate the zeros it is built on.</p>
 	 *
 	 * <p>Known limitation: a large composite built on an arithmetic sequence (for example
 	 * {@code integers(0, n).multiply(2)}) is still materializable, so when its buffer is single
@@ -228,7 +230,7 @@ public abstract class TraversableExpressionComputation
 	 *         {@link #isIsolationTarget(ProcessContext)}
 	 */
 	protected boolean isMaterializableConstant() {
-		return isConstant();
+		return isConstant() && !isZero();
 	}
 
 	/**

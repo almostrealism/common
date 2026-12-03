@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
@@ -26,6 +27,7 @@ import org.almostrealism.collect.CollectionProducerComputation;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionConstantComputation;
 import org.almostrealism.collect.computations.CollectionZerosComputation;
+import org.almostrealism.collect.computations.PackedCollectionRepeat;
 import org.almostrealism.collect.computations.SingleConstantComputation;
 import org.almostrealism.collect.computations.TraversableExpressionComputation;
 import org.almostrealism.util.TestSuiteBase;
@@ -364,6 +366,27 @@ public class CollectionZerosComputationTest extends TestSuiteBase implements Col
 		try (PackedCollection result = zeros.evaluate()) {
 			Assert.assertEquals(size, result.getMemLength());
 			Assert.assertEquals(0.0, result.toDouble((int) size - 1), 0.0);
+		}
+	}
+
+	/**
+	 * A repeat of a zeros, nested through a reshape and a second repeat, collapses to a zeros,
+	 * and a repeat built directly over a zeros is zero and never isolated for its size, so
+	 * optimizing either never asks the zeros to isolate.
+	 */
+	@Test(timeout = 30000)
+	public void largeRepeatOfZerosIsNotIsolated() {
+		int rows = Math.toIntExact(TraversableExpressionComputation.isolationConstantSizeThreshold / 4);
+		CollectionProducer repeated = repeat(2, repeat(4, zeros(shape(rows))).reshape(shape(4 * rows)));
+		Assert.assertTrue(Algebraic.isZero(repeated));
+
+		PackedCollectionRepeat direct = new PackedCollectionRepeat(8, zeros(shape(rows)));
+		Assert.assertTrue(direct.isZero());
+		Assert.assertFalse(direct.isIsolationTarget(ProcessContext.base()));
+
+		try (PackedCollection result = repeated.evaluate()) {
+			Assert.assertEquals(8L * rows, result.getMemLength());
+			Assert.assertEquals(0.0, result.toDouble(8 * rows - 1), 0.0);
 		}
 	}
 
