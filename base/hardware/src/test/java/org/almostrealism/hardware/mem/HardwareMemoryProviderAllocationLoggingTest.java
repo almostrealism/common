@@ -16,6 +16,10 @@
 
 package org.almostrealism.hardware.mem;
 
+import org.almostrealism.hardware.cl.CLMemoryProvider;
+import org.almostrealism.hardware.cuda.CudaMemoryProvider;
+import org.almostrealism.hardware.metal.MetalMemoryProvider;
+import org.almostrealism.nio.NativeMemoryProvider;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -153,5 +157,20 @@ public class HardwareMemoryProviderAllocationLoggingTest {
 			Assert.assertFalse("A 30M-element single-byte allocation (30M bytes) is below 40 MB",
 					new TestProvider(1).logLargeAllocation(elements, 40 * MB));
 		});
+	}
+
+	/**
+	 * Pins the byte threshold each provider passes to {@link HardwareMemoryProvider#logLargeAllocation(int, long)}
+	 * to the value its documentation promises: 10 MB for OpenCL, 20 MB for native, 40 MB for
+	 * Metal and CUDA. The shared decision converts and compares bytes correctly regardless of
+	 * the threshold, so the remaining way the log could fire at the wrong size is a provider
+	 * wiring the wrong threshold constant; this guards that each still passes its documented one.
+	 */
+	@Test(timeout = 30000)
+	public void providersWireTheirDocumentedThresholds() {
+		Assert.assertEquals("OpenCL allocations are logged above 10 MB", 10 * MB, CLMemoryProvider.largeAllocationSize);
+		Assert.assertEquals("Native allocations are logged above 20 MB", 20 * MB, NativeMemoryProvider.largeAllocationSize);
+		Assert.assertEquals("Metal allocations are logged above 40 MB", 40 * MB, MetalMemoryProvider.largeAllocationSize);
+		Assert.assertEquals("CUDA allocations are logged above 40 MB", 40 * MB, CudaMemoryProvider.largeAllocationSize);
 	}
 }
