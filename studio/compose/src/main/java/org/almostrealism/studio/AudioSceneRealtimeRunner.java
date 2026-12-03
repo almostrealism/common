@@ -878,7 +878,15 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 			adapter.resetState(args);
 		}
 
-		/** Releases the compiled model this side owns. */
+		/**
+		 * Releases the compiled model this side owns. The adapter holds no native storage of its
+		 * own: its filter response tables are isolated constant producers gathered within the
+		 * {@link MixdownManagerPdslAdapter#automationRefresh(java.util.Map) automation-refresh}
+		 * operations, not buffers the adapter allocates, so this side has nothing to free beyond
+		 * the compiled model. The refresh operations themselves are materialized and owned by their
+		 * callers (the build-time init runs and the per-buffer tick consumer), per the
+		 * {@link org.almostrealism.heredity.TemporalCellular} tick contract.
+		 */
 		private void destroy() {
 			compiled.destroy();
 		}
@@ -963,7 +971,8 @@ public class AudioSceneRealtimeRunner implements CellFeatures {
 	 * argument map, the compiled model, the automation refresh, and the stable output
 	 * handle captured by a throwaway build-time forward over {@code sideInput}. The
 	 * compiled model is registered in {@code rollback} so a later construction failure
-	 * releases it.
+	 * releases it; the adapter holds no native storage of its own and needs no rollback
+	 * entry.
 	 *
 	 * @param side       the stereo side this mixdown renders
 	 * @param mixdown    the scene mixdown manager
