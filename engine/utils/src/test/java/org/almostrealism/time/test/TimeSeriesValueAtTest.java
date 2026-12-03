@@ -69,18 +69,45 @@ public class TimeSeriesValueAtTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Exact matches at interior and trailing entries, and interpolation between
+	 * Exact matches at interior and trailing entries, and interpolation around
 	 * them, must continue to resolve to the stored / interpolated values so the
-	 * exact-match handling does not regress the ordinary path.
+	 * exact-match handling does not regress the ordinary path. The interior
+	 * entry (2.0) has both a predecessor (0.0) and a successor (4.0), so the
+	 * exact-match branch is exercised for an entry surrounded on both sides.
 	 */
 	@Test(timeout = 10000)
 	public void interiorExactMatchAndInterpolationStillWork() {
 		TimeSeries series = new TimeSeries();
 		series.add(new TemporalScalar(0.0, 1.0));
 		series.add(new TemporalScalar(2.0, 3.0));
+		series.add(new TemporalScalar(4.0, 5.0));
 
-		Assert.assertEquals(3.0, series.valueAt(2.0).getValue(), 1e-9);
-		Assert.assertEquals(2.0, series.valueAt(1.0).getValue(), 1e-9);
+		Assert.assertEquals("interior exact match (predecessor and successor present)",
+				3.0, series.valueAt(2.0).getValue(), 1e-9);
+		Assert.assertEquals("trailing exact match", 5.0, series.valueAt(4.0).getValue(), 1e-9);
+		Assert.assertEquals("interpolation before the interior point",
+				2.0, series.valueAt(1.0).getValue(), 1e-9);
+		Assert.assertEquals("interpolation after the interior point",
+				4.0, series.valueAt(3.0).getValue(), 1e-9);
 		Assert.assertNull("a query before all entries has no predecessor", series.valueAt(-1.0));
+	}
+
+	/**
+	 * The {@code valueAt} contract promises "A new {@link TemporalScalar}", so an
+	 * exact match must not hand back the series' stored entry: mutating the
+	 * result must not corrupt future queries. Since {@link TemporalScalar} is
+	 * mutable, this pins the copy-on-return behavior of the exact-match path.
+	 */
+	@Test(timeout = 10000)
+	public void exactMatchReturnsIndependentCopy() {
+		TimeSeries series = new TimeSeries();
+		series.add(new TemporalScalar(1.0, 5.0));
+
+		TemporalScalar result = series.valueAt(1.0);
+		Assert.assertNotNull(result);
+		result.setValue(999.0);
+
+		Assert.assertEquals("mutating the returned scalar must not change the stored entry",
+				5.0, series.valueAt(1.0).getValue(), 1e-9);
 	}
 }
