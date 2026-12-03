@@ -163,6 +163,14 @@ public class OutputLineGroup implements OutputLine {
 		}
 	}
 
+	/** Discards the queued audio of all member lines. */
+	@Override
+	public void flush() {
+		for (OutputLine member : members) {
+			member.flush();
+		}
+	}
+
 	/** Returns true if any member line is active. */
 	@Override
 	public boolean isActive() {

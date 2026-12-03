@@ -81,3 +81,15 @@ person: describe the instruction, not the session it appeared in.
 name, the five fields, the date, the gap vocabulary, and the absence of a
 claude.ai link or session id — and the CI `vendor-promotion-log` job runs it on
 every pull request, including one that only adds an entry.
+
+## Logging an entry does not restart the review loop
+
+This directory carries a [`.ftignore`](.ftignore) marker, so a commit whose only
+change is a new entry here counts as "no change that requires review or
+re-testing" — the review loop settles and the test run starts, instead of each
+logged entry dispatching another review that logs another entry until the pass
+limit is spent. The `vendor-promotion-log` check still runs and validates the
+inventory on such a commit; `.ftignore` means "not a change that needs review",
+not "not checked". So add the entry the rule requires without worrying that doing
+so will spin the loop. See "The `.ftignore` marker" in
+[`tools/ci/README.md`](../../../tools/ci/README.md).
