@@ -26,7 +26,6 @@ import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.io.DistributionMetric;
-import org.almostrealism.io.SystemUtils;
 import org.almostrealism.io.TimingMetric;
 
 import java.nio.Buffer;
@@ -124,12 +123,8 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	/** Registered custom writers for adapting foreign memory types. */
 	private static final Map<Class, NativeBufferWriter> writeAdapters = new HashMap<>();
 
-	/**
-	 * Enables logging of large memory allocations (greater than 20MB).
-	 * Controlled by {@code AR_HARDWARE_ALLOCATION_LOGGING}.
-	 */
-	public static boolean enableLargeAllocationLogging =
-			SystemUtils.isEnabled("AR_HARDWARE_ALLOCATION_LOGGING").orElse(false);
+	/** Allocations larger than this many bytes are logged when enabled; see {@link #allocate(int)}. */
+	public static long largeAllocationSize = 20L * 1024 * 1024;
 
 	/** Timing metric tracking native memory I/O operations. */
 	public static TimingMetric ioTime = Hardware.console.timing("nativeIO");
@@ -392,9 +387,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 			throw memoryMaxReached("Memory max reached", (long) getNumberSize() * size, memoryUsed, memoryMax);
 		}
 
-		if (enableLargeAllocationLogging && size > (20 * 1024 * 1024)) {
-			log("Allocating " + (getNumberSize() * (long) size) / 1024 / 1024 + "mb");
-		}
+		logLargeAllocation((long) getNumberSize() * size, largeAllocationSize);
 
 		// Accounted for before registration, so allocated()'s rejection path can unwind it.
 		long added = (long) getNumberSize() * size;

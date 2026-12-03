@@ -25,7 +25,6 @@ import org.almostrealism.hardware.mem.DirectMemory;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.io.DistributionMetric;
-import org.almostrealism.io.SystemUtils;
 import org.almostrealism.io.TimingMetric;
 import org.almostrealism.nio.NativeMemoryProvider;
 import org.jocl.CL;
@@ -79,12 +78,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * @see HardwareMemoryProvider
  */
 public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
-	/**
-	 * Enables logging of large memory allocations (greater than 10MB).
-	 * Controlled by the {@code AR_HARDWARE_ALLOCATION_LOGGING} system property.
-	 */
-	public static boolean enableLargeAllocationLogging =
-			SystemUtils.isEnabled("AR_HARDWARE_ALLOCATION_LOGGING").orElse(false);
+	/** Allocations larger than this many bytes are logged when enabled; see {@link #allocate(int)}. */
+	public static long largeAllocationSize = 10L * 1024 * 1024;
 
 	/** Distribution metric tracking OpenCL memory allocation sizes in bytes. */
 	public static DistributionMetric allocationSizes = Hardware.console.distribution("clAllocationSizes", 1024 * 1024);
@@ -211,9 +206,7 @@ public class CLMemoryProvider extends HardwareMemoryProvider<CLMemory> {
 	 */
 	@Override
 	public CLMemory allocate(int size) {
-		if (enableLargeAllocationLogging && size > (10 * 1024 * 1024)) {
-			log("Allocating " + (numberSize * (long) size) / 1024 / 1024 + "mb");
-		}
+		logLargeAllocation((long) numberSize * size, largeAllocationSize);
 
 		beginAllocation();
 

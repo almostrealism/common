@@ -53,10 +53,6 @@ import java.lang.ref.Reference;
  * hardware memory providers do.</p>
  */
 public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
-	/** Whether to log allocations larger than {@link #largeAllocationSize}. */
-	public static boolean enableLargeAllocationLogging =
-			SystemUtils.isEnabled("AR_HARDWARE_ALLOCATION_LOGGING").orElse(false);
-
 	/**
 	 * Whether released buffers no larger than {@link #maxCachedAllocation} are kept for reuse
 	 * rather than freed. On by default; set {@code AR_HARDWARE_ALLOCATION_CACHE} to
@@ -175,9 +171,7 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	public CudaMemory allocate(int size) {
 		long bytes = numberSize * (long) size;
 
-		if (enableLargeAllocationLogging && bytes > largeAllocationSize) {
-			log("Allocating " + bytes / 1024 / 1024 + "mb");
-		}
+		logLargeAllocation(bytes, largeAllocationSize);
 
 		beginAllocation();
 
