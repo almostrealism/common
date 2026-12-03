@@ -8,6 +8,7 @@ document and the check run over the repository stays clean.
 import contextlib
 import importlib.util
 import io
+import os
 import subprocess
 import tempfile
 import unittest
@@ -481,6 +482,79 @@ class GenericMainTests(GitCheckoutTestBase):
         code, _, err = self.run_main(self.root / "no-such.diff")
         self.assertEqual(2, code)
         self.assertIn("could not run", err)
+
+
+class PlanDirectoryResolverTests(unittest.TestCase):
+    """The plan directories the check recognises are configuration, not hard-coded.
+
+    A consumer whose plans live elsewhere names its own, so the check enforces
+    and exempts its layout; a caller that configures neither sees this
+    repository's behaviour unchanged.
+    """
+
+    def test_the_default_is_this_repositorys_layout(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(CHECK.PLAN_DIRECTORIES_VARIABLE, None)
+            self.assertEqual(("docs/plans/", "docs/qa/retrospectives/"), CHECK.plan_directories())
+        self.assertEqual(("docs/plans/", "docs/qa/retrospectives/"), CHECK.DEFAULT_PLAN_DIRECTORIES)
+
+    def test_a_configured_value_overrides_the_default_and_is_normalised(self):
+        self.assertEqual(("docs/planning/", "specs/plans/"),
+                         CHECK.plan_directories("docs/planning, specs/plans/"))
+
+    def test_the_environment_names_the_directories(self):
+        with mock.patch.dict(os.environ, {CHECK.PLAN_DIRECTORIES_VARIABLE: "docs/planning"}):
+            self.assertEqual(("docs/planning/",), CHECK.plan_directories())
+
+    def test_a_blank_or_unset_configuration_falls_back_to_the_default(self):
+        self.assertEqual(CHECK.DEFAULT_PLAN_DIRECTORIES, CHECK.plan_directories(""))
+        self.assertEqual(CHECK.DEFAULT_PLAN_DIRECTORIES, CHECK.plan_directories("  , "))
+
+    def test_is_plan_path_respects_the_given_directories(self):
+        self.assertTrue(CHECK.is_plan_path("docs/planning/PLAN.md", ("docs/planning/",)))
+        self.assertFalse(CHECK.is_plan_path("docs/plans/PLAN.md", ("docs/planning/",)))
+        self.assertTrue(CHECK.is_plan_path("docs/plans/PLAN.md"))
+
+
+class ConfiguredPlanDirectoryTests(unittest.TestCase):
+    """End to end, the configured directory defines identifiers and is exempt."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write(self, path, text):
+        """Writes a tracked file into the scratch checkout."""
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    def test_a_configured_directory_defines_identifiers_and_the_default_does_not(self):
+        self.write("docs/planning/SURVEY-20990202-widget.md", "# Plan\n")
+        self.write("src/A.java", "// see SURVEY-20990202-widget for details\n")
+        files = ["docs/planning/SURVEY-20990202-widget.md", "src/A.java"]
+        # Configured to docs/planning/: the plan is discovered, so a reference to
+        # its dated name elsewhere is flagged; the plan file itself is exempt.
+        configured = [(v.path, v.text)
+                      for v in CHECK.check(self.root, files, plan_directories=("docs/planning/",))]
+        self.assertEqual([("src/A.java", "SURVEY-20990202-widget")], configured)
+        # Under the default directories docs/planning/ is an ordinary file, so its
+        # name is never registered and nothing is flagged: behaviour unchanged.
+        self.assertEqual([], CHECK.check(self.root, files))
+
+    def test_the_plan_dir_option_configures_the_command_line(self):
+        self.write("docs/planning/SURVEY-20990202-widget.md", "# Plan\n")
+        self.write("src/A.java", "// see SURVEY-20990202-widget for details\n")
+        stdin = io.TextIOWrapper(io.BytesIO(
+            b"docs/planning/SURVEY-20990202-widget.md\0src/A.java\0"))
+        out = io.StringIO()
+        with mock.patch("sys.stdin", stdin), contextlib.redirect_stdout(out):
+            code = CHECK.main(["--root", str(self.root), "--plan-dir", "docs/planning"])
+        self.assertEqual(1, code)
+        self.assertIn("src/A.java:1: 'SURVEY-20990202-widget'", out.getvalue())
 
 
 if __name__ == "__main__":
