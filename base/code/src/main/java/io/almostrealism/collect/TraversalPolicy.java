@@ -17,14 +17,12 @@
 package io.almostrealism.collect;
 
 import io.almostrealism.code.ExpressionFeatures;
-import io.almostrealism.code.Precision;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.Minus;
 import io.almostrealism.expression.Product;
 import io.almostrealism.expression.Quotient;
 import io.almostrealism.expression.Sum;
-import io.almostrealism.relation.Countable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.Describable;
@@ -45,6 +43,10 @@ import java.util.stream.Stream;
  * a position in the output space (the space of the collection) into an
  * index in the input space (the natural order of elements) and vice versa.
  *
+ * <p>The output space alone, its dimensions and the traversal axis that divides them into a
+ * count and a size, is described by the superclass {@link CollectionExtent}; this class adds
+ * the mapping from that space onto the input space.</p>
+ *
  * <p><b>Fixed vs Variable Count:</b></p>
  * <p>A {@link TraversalPolicy} can be either <i>fixed-count</i> or <i>variable-count</i>:</p>
  * <ul>
@@ -57,36 +59,29 @@ import java.util.stream.Stream;
  * </ul>
  *
  * @author  Michael Murray
- * @see Countable#isFixedCount()
+ * @see io.almostrealism.relation.Countable#isFixedCount()
  */
-public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable, Describable, Signature, ExpressionFeatures, ConsoleFeatures {
-	/** Maximum allowed total element count, bounded by FP64 byte capacity. */
-	public static long MAX_SIZE = Long.MAX_VALUE / Precision.FP64.bytes();
-
+public class TraversalPolicy extends CollectionExtent implements Traversable<TraversalPolicy>, Describable, Signature, ExpressionFeatures, ConsoleFeatures {
 	/** The traversal ordering applied to indices, or {@code null} for the identity ordering. */
 	private TraversalOrdering order;
 
-	/** Dimensions of the output space. */
-	private long dims[];
-
-	/** Order of the output space dimensions with respect to the input space. */
+	/**
+	 * Order of the output space dimensions with respect
+	 * to the input space.
+	 */
 	private int dimsOrder[];
 
-	/** Numerator for the rate of traversal through the input space across each output dimension. */
+	/**
+	 * Numerator for the rate of traversal through the input space
+	 * across each dimension of the output space.
+	 */
 	private long rateNumerator[];
 
-	/** Denominator for the rate of traversal through the input space across each output dimension. */
-	private long rateDenominator[];
-
 	/**
-	 * Axis used to determine the {@link #getCountLong() count} and
-	 * {@link #getSizeLong() size} of the collection when perform
-	 * traversal operations in parallel.
+	 * Denominator for the rate of traversal through the input space
+	 * across each dimension of the output space.
 	 */
-	private int traversalAxis;
-
-	/** @see #isFixedCount() */
-	private boolean fixed;
+	private long rateDenominator[];
 
 	/**
 	 * Creates a fixed-count policy with the given integer dimensions and identity ordering.
@@ -203,32 +198,15 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	public TraversalPolicy(TraversalOrdering order, boolean tolerateZero, boolean tolerateLarge,
 						   long[] dims, int[] dimsOrder, long[] rateNumerator, long[] rateDenominator,
 						   boolean fixed) {
+		super(tolerateZero, tolerateLarge, fixed, dims);
 		this.order = order;
-		this.dims = dims;
 		this.dimsOrder = dimsOrder == null ? IntStream.range(0, dims.length).toArray() : dimsOrder;
 		this.rateNumerator = rateNumerator;
 		this.rateDenominator = rateDenominator;
-		this.fixed = fixed;
 
 		if (rateNumerator != null && rateNumerator.length != dims.length) {
 			throw new IllegalArgumentException();
 		} else if (rateDenominator != null && rateDenominator.length != dims.length) {
-			throw new IllegalArgumentException();
-		}
-
-		if (dims.length > 0) {
-			long total = dims[0];
-
-			for (int i = 1; i < dims.length; i++) {
-				total *= dims[i];
-
-				if (total < 0 ||
-						(!tolerateLarge && total > MAX_SIZE) ||
-						(!tolerateZero && total == 0)) {
-					throw new IllegalArgumentException();
-				}
-			}
-		} else if (!tolerateZero) {
 			throw new IllegalArgumentException();
 		}
 	}
@@ -246,22 +224,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	}
 
 	/**
-	 * The length of the collection along the specified axis
-	 * of the output space.
-	 */
-	public int length(int axis) {
-		return Math.toIntExact(lengthLong(axis));
-	}
-
-	/**
-	 * The length of the collection along the specified axis
-	 * of the output space.
-	 */
-	public long lengthLong(int axis) {
-		return lengthLong(axis, false);
-	}
-
-	/**
 	 * The length along the specified axis of the input space being
 	 * traversed to form the collection.
 	 */
@@ -274,20 +236,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	 * traversed to form the collection.
 	 */
 	public long inputLengthLong(int axis) {
-		return lengthLong(axis, true);
-	}
-
-	/**
-	 * Returns the length of the given axis in either the output or input space.
-	 *
-	 * @param axis  the zero-based dimension axis
-	 * @param input {@code true} to return the length of input axis {@code axis} (applying the
-	 *              inverse of the dimension order and the rate)
-	 * @return the axis length
-	 */
-	private long lengthLong(int axis, boolean input) {
-		if (!input) return dims[axis];
-
 		// dimsOrder maps output axes to input axes, so the input axis takes the
 		// length of the output axis that maps onto it (the inverse permutation)
 		int outputAxis = IntStream.range(0, dimsOrder.length)
@@ -327,16 +275,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	}
 
 	/**
-	 * Returns the total number of elements from the given depth to the end of the output space.
-	 *
-	 * @param depth the starting dimension depth (0 = from the beginning)
-	 * @return the element count from that depth
-	 */
-	public int size(int depth) {
-		return Math.toIntExact(sizeLong(depth));
-	}
-
-	/**
 	 * Returns the total number of input elements from the given depth to the end of the input space.
 	 *
 	 * @param depth the starting dimension depth
@@ -347,76 +285,13 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	}
 
 	/**
-	 * Returns the total number of output elements from the given depth as a {@code long}.
-	 *
-	 * @param depth the starting dimension depth
-	 * @return the output element count from that depth
-	 */
-	public long sizeLong(int depth) {
-		return sizeLong(depth, false);
-	}
-
-	/**
 	 * Returns the total number of input elements from the given depth as a {@code long}.
 	 *
 	 * @param depth the starting dimension depth
 	 * @return the input element count from that depth
 	 */
 	public long inputSizeLong(int depth) {
-		return sizeLong(depth, true);
-	}
-
-	/**
-	 * Recursively computes the total element count from the given depth.
-	 *
-	 * @param depth the starting dimension depth
-	 * @param input {@code true} to use input lengths when computing the size
-	 * @return the element count from that depth
-	 */
-	private long sizeLong(int depth, boolean input) {
-		if (dims.length == 0) {
-			return 0;
-		} else if (depth == dims.length) {
-			return 1;
-		} else if (depth > dims.length) {
-			throw new IllegalArgumentException("Depth is greater than the number of dimensions");
-		} else if (dims[depth] == 0) {
-			return 0;
-		} else {
-			long s = sizeLong(depth + 1, input);
-			if (s < 0) {
-				throw new UnsupportedOperationException();
-			}
-
-			long d = input ? inputLengthLong(depth) : lengthLong(depth);
-			if (d <= 0) {
-				throw new UnsupportedOperationException();
-			}
-
-			return s * d;
-		}
-	}
-
-	/**
-	 * Return the raw dimensions of the output space.
-	 */
-	public int[] extent() {
-		int[] ext = new int[dims.length];
-		for (int i = 0; i < dims.length; i++) {
-			ext[i] = length(i);
-		}
-		return ext;
-	}
-
-	/**
-	 * Return the raw dimensions of the output space.
-	 */
-	public long[] extentLong() {
-		long[] ext = new long[dims.length];
-		for (int i = 0; i < dims.length; i++) {
-			ext[i] = lengthLong(i);
-		}
-		return ext;
+		return sizeLong(depth, this::inputLengthLong);
 	}
 
 	/**
@@ -1145,61 +1020,13 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	}
 
 	/**
-	 * Returns {@code true} if this {@link TraversalPolicy} has a fixed count,
-	 * {@code false} if it has a variable count that may not be known until
-	 * it is used in computation.
-	 */
-	@Override
-	public boolean isFixedCount() { return fixed; }
-
-	/**
-	 * Returns the traversal axis index, which determines the boundary between the count
-	 * and size dimensions.
-	 *
-	 * @return the traversal axis
-	 */
-	public int getTraversalAxis() { return traversalAxis; }
-
-	/**
-	 * Returns the size (number of elements per collection item) as an {@code int}.
-	 *
-	 * @return the size from the traversal axis onward
-	 * @throws IllegalArgumentException if the traversal axis exceeds the number of dimensions
-	 */
-	public int getSize() {
-		if (traversalAxis > dims.length) {
-			throw new IllegalArgumentException("Traversal axis is greater than the number of dimensions");
-		}
-
-		return size(traversalAxis);
-	}
-
-	/**
-	 * Returns the size (number of elements per collection item) as a {@code long}.
-	 *
-	 * @return the size from the traversal axis onward
-	 * @throws IllegalArgumentException if the traversal axis exceeds the number of dimensions
-	 */
-	public long getSizeLong() {
-		if (traversalAxis > dims.length) {
-			throw new IllegalArgumentException("Traversal axis is greater than the number of dimensions");
-		}
-
-		return sizeLong(traversalAxis);
-	}
-
-	/**
 	 * Returns the input size (number of input elements per collection item) as an {@code int}.
 	 *
 	 * @return the input size from the traversal axis onward
 	 * @throws IllegalArgumentException if the traversal axis exceeds the number of dimensions
 	 */
 	public int getInputSize() {
-		if (traversalAxis > dims.length) {
-			throw new IllegalArgumentException("Traversal axis is greater than the number of dimensions");
-		}
-
-		return inputSize(traversalAxis);
+		return Math.toIntExact(getInputSizeLong());
 	}
 
 	/**
@@ -1209,18 +1036,9 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	 * @throws IllegalArgumentException if the traversal axis exceeds the number of dimensions
 	 */
 	public long getInputSizeLong() {
-		if (traversalAxis > dims.length) {
-			throw new IllegalArgumentException("Traversal axis is greater than the number of dimensions");
-		}
-
+		requireTraversalAxis();
 		return inputSizeLong(traversalAxis);
 	}
-
-	/** Returns the total number of output elements across all dimensions. */
-	public int getTotalSize() { return size(0); }
-
-	/** Returns the total number of output elements across all dimensions as a {@code long}. */
-	public long getTotalSizeLong() { return sizeLong(0); }
 
 	/** Returns the total number of input elements across all dimensions. */
 	public int getTotalInputSize() { return inputSize(0); }
@@ -1240,18 +1058,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 		OptionalInt physical = order == null ? OptionalInt.empty() : order.getLength();
 		return physical.isPresent() ? Math.max(1, physical.getAsInt()) : getTotalInputSizeLong();
 	}
-
-	@Override
-	public long getCountLong() {
-		if (getSizeLong() == 0) {
-			throw new UnsupportedOperationException();
-		}
-
-		return getTotalSizeLong() / getSizeLong();
-	}
-
-	/** Returns the number of dimensions in this policy. */
-	public int getDimensions() { return dims.length; }
 
 	/**
 	 * Returns {@code true} if this policy has no traversal ordering and its input shape
@@ -1327,23 +1133,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 		dos.flush();
 	}
 
-	/**
-	 * Returns the axes at which this policy and the given policy have different lengths.
-	 *
-	 * @param p the policy to compare against
-	 * @return an array of axis indices where the lengths differ
-	 * @throws IllegalArgumentException if the number of dimensions differs
-	 */
-	public int[] differingAxes(TraversalPolicy p) {
-		if (p.getDimensions() != getDimensions()) {
-			throw new IllegalArgumentException();
-		}
-
-		return IntStream.range(0, getDimensions())
-				.filter(i -> lengthLong(i) != p.lengthLong(i))
-				.toArray();
-	}
-
 	@Override
 	public int hashCode() {
 		return Arrays.hashCode(dims);
@@ -1413,18 +1202,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 		return signature.toString();
 	}
 
-	@Override
-	public String toString() {
-		StringBuilder sb = new StringBuilder();
-		sb.append("(");
-		for (int i = 0; i < dims.length; i++) {
-			sb.append(lengthLong(i));
-			if (i < dims.length - 1) sb.append(", ");
-		}
-		sb.append(")");
-		return sb.toString();
-	}
-
 	/**
 	 * Creates a policy with the given number of dimensions, each of the specified length.
 	 *
@@ -1459,89 +1236,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 		}
 
 		return new TraversalPolicy(null, dims).traverse(traversalAxis);
-	}
-
-	/**
-	 * Returns the axis of this shape at which its size matches the size of {@code target},
-	 * optionally requiring the total sizes to match as well.
-	 *
-	 * @param target                    the target shape whose size to match
-	 * @param requireIdenticalTotalSize {@code true} to also require equal total sizes
-	 * @return the compatible axis index, or {@code -1} if none is found
-	 * @see TraversalAxisAlignment
-	 */
-	public int compatibleAxis(TraversalPolicy target, boolean requireIdenticalTotalSize) {
-		for (int i = 0; i < getDimensions() + 1; i++) {
-			if (sizeLong(i) == target.getSizeLong() &&
-					(!requireIdenticalTotalSize ||
-							getTotalSizeLong() == target.getTotalSizeLong())) {
-				return i;
-			}
-		}
-
-		return -1;
-	}
-
-	/**
-	 * Returns whether a collection of this shape can be combined element-wise with one of the
-	 * given shape under trailing-axis broadcasting. Comparing the two shapes axis by axis from
-	 * the trailing end, every pair of lengths must be equal or one of them must be 1: a length-1
-	 * axis broadcasts along that axis, and a missing leading axis counts as length 1. A total
-	 * size of 1 (a scalar) is therefore compatible with any shape.
-	 *
-	 * <p>There is no tiling of an operand along an axis that is not length 1, and no reading of a
-	 * shorter operand modulo its own length; a pair that is not compatible by this rule is
-	 * rejected when the computation is created.</p>
-	 *
-	 * @param other the shape to combine this one with
-	 * @return {@code true} if the two shapes are trailing-axis broadcast compatible
-	 */
-	public boolean isBroadcastCompatible(TraversalPolicy other) {
-		int axes = Math.max(getDimensions(), other.getDimensions());
-		for (int i = 1; i <= axes; i++) {
-			long a = i <= getDimensions() ? lengthLong(getDimensions() - i) : 1;
-			long b = i <= other.getDimensions() ? other.lengthLong(other.getDimensions() - i) : 1;
-			if (a != b && a != 1 && b != 1) {
-				return false;
-			}
-		}
-
-		return true;
-	}
-
-	/**
-	 * Returns whether a collection of this shape broadcasts <em>into</em> {@code target}: it has
-	 * no more dimensions than {@code target}, and comparing from the trailing end every axis of
-	 * this shape either equals the corresponding axis of {@code target} or has length 1. This is
-	 * the directional form of {@link #isBroadcastCompatible} used when {@code target} is already
-	 * known to be the broadcast result shape.
-	 *
-	 * @param target the broadcast result shape this shape is combined into
-	 * @return {@code true} if this shape broadcasts into {@code target}
-	 */
-	public boolean broadcastsInto(TraversalPolicy target) {
-		return broadcastsInto(target, target.getDimensions() - getDimensions());
-	}
-
-	/**
-	 * Returns whether a collection of this shape broadcasts into {@code target} with its first
-	 * axis placed at axis {@code offset} of {@code target}: the shape fits within {@code target}
-	 * from that axis, and each of its axes equals the corresponding axis of {@code target} or has
-	 * length 1. The axes of {@code target} outside the placement are broadcast.
-	 *
-	 * @param target the broadcast result shape this shape is combined into
-	 * @param offset the axis of {@code target} aligned with the first axis of this shape
-	 * @return {@code true} if this shape broadcasts into {@code target} at {@code offset}
-	 */
-	public boolean broadcastsInto(TraversalPolicy target, int offset) {
-		if (offset < 0 || offset + getDimensions() > target.getDimensions()) return false;
-
-		for (int i = 0; i < getDimensions(); i++) {
-			long a = lengthLong(i);
-			if (a != 1 && a != target.lengthLong(i + offset)) return false;
-		}
-
-		return true;
 	}
 
 	/**

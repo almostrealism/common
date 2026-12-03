@@ -26,6 +26,7 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.expression.Expression;
@@ -53,7 +54,6 @@ import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.mem.MemoryRegionList;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -474,12 +474,13 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * assignment {@link #overwrites(Process) overwrites all of it}.</p>
 	 */
 	@Override
-	public Collection<Process<?, ?>> getDestinations() {
+	public ProcessCollection getDestinations() {
 		Collection<Process<?, ?>> children = getChildren();
-		if (children == null || children.isEmpty()) return Collections.emptyList();
+		if (children == null || children.isEmpty()) return ProcessCollection.empty(true);
 
 		Process<?, ?> destination = children.iterator().next();
-		return overwrites(destination) ? List.of(destination) : Collections.emptyList();
+		return overwrites(destination) ?
+				ProcessCollection.complete(List.of(destination)) : ProcessCollection.empty(true);
 	}
 
 	/**

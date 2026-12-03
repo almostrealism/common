@@ -21,6 +21,7 @@ import io.almostrealism.code.Computation;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Countable;
@@ -174,14 +175,14 @@ public class Periodic extends OperationComputationAdapter<MemoryData>
 	}
 
 	/**
-	 * Returns true: the generated scope reads and writes the counter, which is an argument of
-	 * this computation but not one of its {@link #getChildren() children}, so no walk of the
-	 * process tree finds it.
+	 * Returns no destinations, incomplete: the generated scope reads and writes the counter,
+	 * which is an argument of this computation but not one of its
+	 * {@link #getChildren() children}, so no walk of the process tree finds it.
 	 *
-	 * @return true
+	 * @return an empty, incomplete collection
 	 */
 	@Override
-	public boolean hasHiddenMemory() { return true; }
+	public ProcessCollection getDestinations() { return ProcessCollection.empty(false); }
 
 	/**
 	 * Generates a replacement for this periodic from optimized children.

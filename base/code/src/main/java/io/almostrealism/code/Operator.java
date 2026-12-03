@@ -18,6 +18,7 @@ package io.almostrealism.code;
 
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -91,8 +92,9 @@ public interface Operator<T> extends Process<Process<?, ?>, Evaluable<? extends 
 			}
 
 			@Override
-			public boolean hasHiddenMemory() {
-				return !(producer instanceof Process) || ((Process<?, ?>) producer).hasHiddenMemory();
+			public ProcessCollection getDestinations() {
+				return producer instanceof Process ?
+						((Process<?, ?>) producer).getDestinations() : ProcessCollection.empty(false);
 			}
 		};
 	}
@@ -124,7 +126,7 @@ public interface Operator<T> extends Process<Process<?, ?>, Evaluable<? extends 
 		}
 
 		@Override
-		public boolean hasHiddenMemory() { return op.hasHiddenMemory(); }
+		public ProcessCollection getDestinations() { return op.getDestinations(); }
 
 		@Override
 		public Evaluable<T> get() {

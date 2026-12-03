@@ -138,35 +138,29 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	 * the destinations of the process it wraps. A write to part of some memory, or to a part
 	 * that depends on a value known only when the process runs, is not reported.
 	 *
-	 * <p>The default reports none, which is correct for a computation whose result is
-	 * memory it allocates itself. Reporting fewer destinations than a process overwrites is
-	 * always safe; reporting more is not: an analysis of which values cross from one pass of an
-	 * operation to the next treats a reported destination as holding nothing of the last pass.</p>
+	 * <p>Reporting fewer destinations than a process overwrites is always safe; reporting more
+	 * is not: an analysis of which values cross from one pass of an operation to the next
+	 * treats a reported destination as holding nothing of the last pass.</p>
 	 *
-	 * @return the processes whose memory this process overwrites, possibly empty
+	 * <p>The collection is {@link ProcessCollection#isComplete() complete} when running this
+	 * process touches no memory, beyond that of its {@link #getChildren() children} and the
+	 * result it allocates itself, which a walk of the process tree cannot find. An analysis
+	 * that must find every region an operation touches, such as the analysis behind sharing
+	 * the memory of transient buffers, treats a process whose destinations are incomplete as
+	 * opaque.</p>
+	 *
+	 * <p>The default reports no destinations. They are complete for a process with children,
+	 * which is trusted to touch only what they produce, and incomplete for a process without
+	 * children, whose work nothing is known about (a producer created from a closure over a
+	 * collection, for example). A leaf that is known to touch nothing the tree cannot find,
+	 * such as a computation or a producer that only allocates its result, overrides it.</p>
+	 *
+	 * @return the processes whose memory this process overwrites, possibly empty, and whether
+	 *         the walk of this process's tree finds all the memory it touches
 	 */
-	default Collection<Process<?, ?>> getDestinations() {
-		return Collections.emptyList();
-	}
-
-	/**
-	 * Returns whether running this process may touch memory, beyond that of its
-	 * {@link #getChildren() children} and the result it allocates itself, which no walk of the
-	 * process tree can find. An analysis that must find every region an operation touches,
-	 * such as the analysis behind sharing the memory of transient buffers, treats such a
-	 * process as opaque.
-	 *
-	 * <p>The default reports hidden memory for a process without children, whose work nothing
-	 * is known about (a producer created from a closure over a collection, for example), and
-	 * none for a process with children, which is trusted to touch only what they produce.
-	 * A leaf that is known to touch nothing hidden, such as a computation or a producer that
-	 * only allocates its result, overrides it.</p>
-	 *
-	 * @return true when this process may touch memory its tree does not expose
-	 */
-	default boolean hasHiddenMemory() {
+	default ProcessCollection getDestinations() {
 		Collection<P> children = getChildren();
-		return children == null || children.isEmpty();
+		return ProcessCollection.empty(children != null && !children.isEmpty());
 	}
 
 	/**
@@ -393,14 +387,9 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 			}
 
 			@Override
-			public Collection<Process<?, ?>> getDestinations() {
+			public ProcessCollection getDestinations() {
 				return supplier instanceof Process ?
-						((Process<P, T>) supplier).getDestinations() : Collections.emptyList();
-			}
-
-			@Override
-			public boolean hasHiddenMemory() {
-				return !(supplier instanceof Process) || ((Process<P, T>) supplier).hasHiddenMemory();
+						((Process<P, T>) supplier).getDestinations() : ProcessCollection.empty(false);
 			}
 
 			@Override

@@ -370,6 +370,16 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	default boolean isPinned() { return false; }
 
 	/**
+	 * Returns a short description of this data, its type and the length of its memory, for
+	 * messages about the memory it holds.
+	 *
+	 * @return the type and memory length of this data
+	 */
+	default String describeMemory() {
+		return getClass().getSimpleName() + "[" + getMemLength() + "]";
+	}
+
+	/**
 	 * Moves this {@link #isTransient() transient}, unpinned data, which holds memory of its own,
 	 * onto the given region of other memory:
 	 * the memory this data holds is released, and this data becomes a view of {@code target} at

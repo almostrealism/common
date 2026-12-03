@@ -19,6 +19,7 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.code.Computation;
 import io.almostrealism.code.Operator;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.profile.OperationWithInfo;
 import io.almostrealism.relation.Evaluable;
@@ -255,11 +256,11 @@ public class ExecutionStepTest extends TestSuiteBase {
 
 	/**
 	 * A wrapper that isolates an operation, or attaches profiling metadata to it, reports the
-	 * hidden memory of the operation it wraps, so a step over the wrapper is not resolvable
+	 * completeness of the destinations of the operation it wraps, so a step over the wrapper is not resolvable
 	 * when the wrapped operation is not, even though the wrapper exposes the wrapped children.
 	 */
 	@Test(timeout = 60000)
-	public void wrappersReportHiddenMemoryOfWrappedOperation() {
+	public void wrappersReportCompletenessOfWrappedOperation() {
 		PackedCollection a = new PackedCollection(8);
 		PackedCollection b = new PackedCollection(8);
 
@@ -267,7 +268,9 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assignment<PackedCollection> hidden =
 				new Assignment<>(8, p(b), cp(a).multiply(2.0)) {
 					@Override
-					public boolean hasHiddenMemory() { return true; }
+					public ProcessCollection getDestinations() {
+						return new ProcessCollection(super.getDestinations(), false);
+					}
 				};
 		Assert.assertFalse(hidden.getChildren().isEmpty());
 
@@ -278,49 +281,49 @@ public class ExecutionStepTest extends TestSuiteBase {
 				List.of(hidden.isolate(), OperationWithInfo.of(metadata, hidden));
 
 		for (Process<Process<?, ?>, Runnable> wrapper : visibleWrappers) {
-			Assert.assertFalse(wrapper.hasHiddenMemory());
+			Assert.assertTrue(wrapper.getDestinations().isComplete());
 			Assert.assertTrue(new ExecutionStep(wrapper).isResolvable());
 		}
 
 		for (Process<Process<?, ?>, Runnable> wrapper : hiddenWrappers) {
-			Assert.assertTrue(wrapper.hasHiddenMemory());
+			Assert.assertFalse(wrapper.getDestinations().isComplete());
 			Assert.assertFalse(new ExecutionStep(wrapper).isResolvable());
 		}
 	}
 
 	/**
-	 * The isolation wrapper of a plain {@link Operation} reports the hidden memory and the
-	 * destinations of the operation it wraps, since it exposes the wrapped operation's children
+	 * The isolation wrapper of a plain {@link Operation} reports the destinations, and
+	 * whether they are complete, of the operation it wraps, since it exposes the wrapped operation's children
 	 * in place of the operation itself.
 	 */
 	@Test(timeout = 60000)
-	public void isolatedOperationReportsWrappedHiddenMemory() {
+	public void isolatedOperationReportsWrappedDestinations() {
 		PackedCollection a = new PackedCollection(8);
 
-		Process<Process<?, ?>, Runnable> visible = new ChildOperation(p(a), false).isolate();
-		Process<Process<?, ?>, Runnable> hidden = new ChildOperation(p(a), true).isolate();
+		Process<Process<?, ?>, Runnable> visible = new ChildOperation(p(a), true).isolate();
+		Process<Process<?, ?>, Runnable> hidden = new ChildOperation(p(a), false).isolate();
 		Assert.assertFalse(hidden.getChildren().isEmpty());
 
-		Assert.assertFalse(visible.hasHiddenMemory());
+		Assert.assertTrue(visible.getDestinations().isComplete());
 		Assert.assertEquals(1, visible.getDestinations().size());
 		Assert.assertTrue(new ExecutionStep(visible).isResolvable());
 
-		Assert.assertTrue(hidden.hasHiddenMemory());
+		Assert.assertFalse(hidden.getDestinations().isComplete());
 		Assert.assertFalse(new ExecutionStep(hidden).isResolvable());
 	}
 
 	/**
 	 * The wrappers that present a producer as an {@link Operator}, isolate an operator, or pair a
 	 * color producer with its generator expose the wrapped producer's children in place of the
-	 * producer, so each reports the wrapped producer's hidden memory: a producer with children
-	 * that touches memory they do not expose makes the wrapper hidden too.
+	 * producer, so each reports the wrapped producer's destinations: a producer with children that
+	 * touches memory they do not expose makes the wrapper's destinations incomplete too.
 	 */
 	@Test(timeout = 60000)
-	public void producerWrappersReportHiddenMemoryOfWrappedProducer() {
+	public void producerWrappersReportCompletenessOfWrappedProducer() {
 		PackedCollection a = new PackedCollection(8);
 
-		ChildProducer visible = new ChildProducer(p(a), false);
-		ChildProducer hidden = new ChildProducer(p(a), true);
+		ChildProducer visible = new ChildProducer(p(a), true);
+		ChildProducer hidden = new ChildProducer(p(a), false);
 
 		List<Process<?, ?>> visibleWrappers = List.of(Operator.of(visible),
 				Operator.of(visible).isolate(), GeneratedColorProducer.fromProducer(this, visible));
@@ -329,94 +332,94 @@ public class ExecutionStepTest extends TestSuiteBase {
 
 		for (Process<?, ?> wrapper : visibleWrappers) {
 			Assert.assertFalse(wrapper.getChildren().isEmpty());
-			Assert.assertFalse(wrapper.hasHiddenMemory());
+			Assert.assertTrue(wrapper.getDestinations().isComplete());
 		}
 
 		for (Process<?, ?> wrapper : hiddenWrappers) {
 			Assert.assertFalse(wrapper.getChildren().isEmpty());
-			Assert.assertTrue(wrapper.hasHiddenMemory());
+			Assert.assertFalse(wrapper.getDestinations().isComplete());
 		}
 	}
 
 	/**
 	 * A copy reads its source and writes its target, so it exposes what it touches only when both
 	 * are processes. A source produced by a producer that is not a process is absent from the
-	 * copy's children; the copy then reports hidden memory, and a step over it is not resolvable,
+	 * copy's children; the copy then reports incomplete destinations, and a step over it is not resolvable,
 	 * even though its target is visible.
 	 */
 	@Test(timeout = 60000)
-	public void copyWithOpaqueOperandHasHiddenMemory() {
+	public void copyWithOpaqueOperandIsIncomplete() {
 		PackedCollection src = new PackedCollection(8);
 		PackedCollection dst = new PackedCollection(8);
 
 		MemoryDataCopy visible = new MemoryDataCopy("visible", p(src), p(dst), 8);
-		Assert.assertFalse(visible.hasHiddenMemory());
+		Assert.assertTrue(visible.getDestinations().isComplete());
 		Assert.assertTrue(new ExecutionStep(visible).isResolvable());
 
 		Producer<PackedCollection> closure = () -> args -> src;
 		MemoryDataCopy opaqueSource = new MemoryDataCopy("opaqueSource", closure, p(dst), 8);
 		Assert.assertEquals(1, opaqueSource.getChildren().size());
-		Assert.assertTrue(opaqueSource.hasHiddenMemory());
+		Assert.assertFalse(opaqueSource.getDestinations().isComplete());
 		Assert.assertFalse(new ExecutionStep(opaqueSource).isResolvable());
 
 		MemoryDataCopy opaqueTarget = new MemoryDataCopy("opaqueTarget", p(src), closure, 8);
-		Assert.assertTrue(opaqueTarget.hasHiddenMemory());
+		Assert.assertFalse(opaqueTarget.getDestinations().isComplete());
 		Assert.assertFalse(new ExecutionStep(opaqueTarget).isResolvable());
 
-		Assert.assertTrue(new MemoryDataCopy("fixed", src, dst).hasHiddenMemory());
+		Assert.assertFalse(new MemoryDataCopy("fixed", src, dst).getDestinations().isComplete());
 	}
 
 	/**
-	 * A loop over a {@link Process} atom exposes that atom as its child and hides nothing, while a
-	 * loop over an atom that is not a process has no children, so it reports hidden memory and a
+	 * A loop over a {@link Process} atom exposes that atom as its child and is complete, while a
+	 * loop over an atom that is not a process has no children, so it reports incomplete destinations and a
 	 * step over it is not resolvable.
 	 */
 	@Test(timeout = 60000)
-	public void loopReportsNonProcessAtomAsHidden() {
+	public void loopReportsNonProcessAtomAsIncomplete() {
 		PackedCollection a = new PackedCollection(8);
 		PackedCollection b = new PackedCollection(8);
 
 		Assignment<PackedCollection> atom = a(p(b), cp(a).multiply(2.0));
 		Loop visible = new Loop(atom, 3);
 		Assert.assertEquals(List.of(atom), List.copyOf(visible.getChildren()));
-		Assert.assertFalse(visible.hasHiddenMemory());
+		Assert.assertTrue(visible.getDestinations().isComplete());
 		Assert.assertTrue(new ExecutionStep(visible).isResolvable());
 
 		Computation<Void> opaqueAtom = atom::getScope;
 		Assert.assertFalse(opaqueAtom instanceof Process);
 		Loop hidden = new Loop(opaqueAtom, 3);
 		Assert.assertTrue(hidden.getChildren().isEmpty());
-		Assert.assertTrue(hidden.hasHiddenMemory());
+		Assert.assertFalse(hidden.getDestinations().isComplete());
 		Assert.assertFalse(new ExecutionStep(hidden).isResolvable());
 	}
 
 	/**
 	 * A periodic operation reads and writes its counter, which is not among its children, so it
-	 * reports hidden memory and a step over it is not resolvable, while a step over the operation
+	 * reports incomplete destinations and a step over it is not resolvable, while a step over the operation
 	 * it repeats is.
 	 */
 	@Test(timeout = 60000)
-	public void periodicReportsItsCounterAsHidden() {
+	public void periodicReportsItsCounterAsIncomplete() {
 		PackedCollection a = new PackedCollection(8);
 		PackedCollection b = new PackedCollection(8);
 
 		Assignment<PackedCollection> atom = a(p(b), cp(a).multiply(2.0));
 		Periodic periodic = new Periodic(atom, 4);
 
-		Assert.assertFalse(atom.hasHiddenMemory());
+		Assert.assertTrue(atom.getDestinations().isComplete());
 		Assert.assertTrue(new ExecutionStep(atom).isResolvable());
 		Assert.assertEquals(List.of(atom), List.copyOf(periodic.getChildren()));
-		Assert.assertTrue(periodic.hasHiddenMemory());
+		Assert.assertFalse(periodic.getDestinations().isComplete());
 		Assert.assertFalse(new ExecutionStep(periodic).isResolvable());
 	}
 
 	/**
 	 * A list deeper than the abortable depth reads the abort flag in its kernel, which is not a
-	 * position of its tree, so it reports hidden memory; the same list at the default depth limit
+	 * position of its tree, so it reports incomplete destinations; the same list at the default depth limit
 	 * does not, and nor does its shallower nested list.
 	 */
 	@Test(timeout = 60000)
-	public void listBeyondAbortableDepthHasHiddenMemory() {
+	public void listBeyondAbortableDepthIsIncomplete() {
 		PackedCollection a = new PackedCollection(8);
 		PackedCollection b = new PackedCollection(8);
 
@@ -426,14 +429,14 @@ public class ExecutionStepTest extends TestSuiteBase {
 		outer.add(inner);
 		Assert.assertEquals(2, outer.getDepth());
 
-		Assert.assertFalse(outer.hasHiddenMemory());
+		Assert.assertTrue(outer.getDestinations().isComplete());
 		Assert.assertTrue(new ExecutionStep(outer).isResolvable());
 
 		int previous = AbortableDepth.current();
 		AbortableDepth.set(1);
 		try {
-			Assert.assertTrue(outer.hasHiddenMemory());
-			Assert.assertFalse(inner.hasHiddenMemory());
+			Assert.assertFalse(outer.getDestinations().isComplete());
+			Assert.assertTrue(inner.getDestinations().isComplete());
 			Assert.assertFalse(new ExecutionStep(outer).isResolvable());
 			Assert.assertTrue(new ExecutionStep(inner).isResolvable());
 		} finally {
@@ -441,22 +444,22 @@ public class ExecutionStepTest extends TestSuiteBase {
 		}
 		Assert.assertEquals(previous, AbortableDepth.current());
 
-		Assert.assertFalse(outer.hasHiddenMemory());
+		Assert.assertTrue(outer.getDestinations().isComplete());
 	}
 
 	/**
 	 * A delegated producer exposes the producer it wraps as its only child, rather than that
-	 * producer's children, so a step over it sees the wrapped producer's hidden memory through
+	 * producer's children, so a step over it sees the wrapped producer's incomplete destinations through
 	 * the walk of its tree; a delegate of a producer that is not a process has no children and
-	 * reports hidden memory itself.
+	 * reports incomplete destinations itself.
 	 */
 	@Test(timeout = 60000)
-	public void delegatedProducerExposesHiddenMemoryOfWrappedProducer() {
+	public void delegatedProducerExposesCompletenessOfWrappedProducer() {
 		PackedCollection a = new PackedCollection(8);
 		PackedCollection b = new PackedCollection(8);
 
-		ChildProducer visible = new ChildProducer(p(a), false);
-		ChildProducer hidden = new ChildProducer(p(a), true);
+		ChildProducer visible = new ChildProducer(p(a), true);
+		ChildProducer hidden = new ChildProducer(p(a), false);
 
 		DelegatedProducer<PackedCollection> visibleDelegate = new DelegatedProducer<>(visible);
 		DelegatedProducer<PackedCollection> hiddenDelegate = new DelegatedProducer<>(hidden);
@@ -468,7 +471,7 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Producer<PackedCollection> closure = () -> args -> a;
 		DelegatedProducer<PackedCollection> opaque = new DelegatedProducer<>(closure);
 		Assert.assertTrue(opaque.getChildren().isEmpty());
-		Assert.assertTrue(opaque.hasHiddenMemory());
+		Assert.assertFalse(opaque.getDestinations().isComplete());
 	}
 
 	/** Gives the tests access to the abortable depth of {@link OperationList}. */
@@ -495,28 +498,25 @@ public class ExecutionStepTest extends TestSuiteBase {
 	private static class ChildOperation implements Operation {
 		/** The only child of this operation. */
 		private final Process<?, ?> child;
-		/** Whether this operation touches memory its child does not expose. */
-		private final boolean hidden;
+		/** Whether this operation touches no memory beyond what its child exposes. */
+		private final boolean complete;
 
 		/**
 		 * Creates an operation over the given child.
 		 *
 		 * @param child  the child, which must be a {@link Process}
-		 * @param hidden whether the operation touches memory the child does not expose
+		 * @param complete whether the operation touches no memory beyond what the child exposes
 		 */
-		ChildOperation(Producer<?> child, boolean hidden) {
+		ChildOperation(Producer<?> child, boolean complete) {
 			this.child = (Process<?, ?>) child;
-			this.hidden = hidden;
+			this.complete = complete;
 		}
 
 		@Override
 		public Collection<Process<?, ?>> getChildren() { return List.of(child); }
 
 		@Override
-		public Collection<Process<?, ?>> getDestinations() { return List.of(child); }
-
-		@Override
-		public boolean hasHiddenMemory() { return hidden; }
+		public ProcessCollection getDestinations() { return new ProcessCollection(List.of(child), complete); }
 
 		@Override
 		public Runnable get() { return () -> { }; }
@@ -529,25 +529,25 @@ public class ExecutionStepTest extends TestSuiteBase {
 			Process<Process<?, ?>, Evaluable<? extends PackedCollection>> {
 		/** The only child of this producer. */
 		private final Process<?, ?> child;
-		/** Whether this producer touches memory its child does not expose. */
-		private final boolean hidden;
+		/** Whether this producer touches no memory beyond what its child exposes. */
+		private final boolean complete;
 
 		/**
 		 * Creates a producer over the given child.
 		 *
 		 * @param child  the child, which must be a {@link Process}
-		 * @param hidden whether the producer touches memory the child does not expose
+		 * @param complete whether the producer touches no memory beyond what the child exposes
 		 */
-		ChildProducer(Producer<?> child, boolean hidden) {
+		ChildProducer(Producer<?> child, boolean complete) {
 			this.child = (Process<?, ?>) child;
-			this.hidden = hidden;
+			this.complete = complete;
 		}
 
 		@Override
 		public Collection<Process<?, ?>> getChildren() { return List.of(child); }
 
 		@Override
-		public boolean hasHiddenMemory() { return hidden; }
+		public ProcessCollection getDestinations() { return ProcessCollection.empty(complete); }
 
 		@Override
 		public Evaluable<PackedCollection> get() { return args -> new PackedCollection(8); }

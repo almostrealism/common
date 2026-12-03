@@ -183,24 +183,21 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 				if (t == null) {
 					requireOwnMemory(buffer);
-					t = new Tenant(buffer);
+					t = new Tenant(buffer, i, !step.isOverwrittenBeforeRead(buffer));
 					tenants.add(t);
 					tenantsByBuffer.put(buffer, t);
-					t.start = i;
-					t.crossPass = !step.isOverwrittenBeforeRead(buffer);
-					t.held = buffer.isPinned();
+				} else {
+					t.extendTo(i);
 				}
-
-				t.end = i;
 			}
 		}
 
 		List<Tenant> candidates = new ArrayList<>();
 		for (Tenant t : tenants) {
-			if (!t.crossPass && !t.held) candidates.add(t);
+			if (t.isMovable()) candidates.add(t);
 		}
 
-		candidates.sort(Comparator.comparingInt(t -> t.start));
+		candidates.sort(Comparator.comparingInt(Tenant::getStart));
 
 		List<Block> assignment = new ArrayList<>();
 		for (Tenant t : candidates) {
@@ -208,32 +205,15 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		}
 
 		for (Block b : assignment) {
-			if (b.tenants.size() < 2) {
-				b.tenants.forEach(t -> pin(t.buffer));
-				continue;
-			}
-
-			Bytes shared = new Bytes(b.length);
-			blocks.add(shared);
-			int moved = 0;
-
-			for (Tenant t : b.tenants) {
-				if (t.relocate(shared)) moved++;
-			}
-
-			sharedCount += moved;
-			if (moved == 0) {
-				blocks.remove(blocks.size() - 1);
-				shared.destroy();
-			}
+			if (b.isShared()) sharedCount += b.allocate(blocks);
 		}
 
 		for (Tenant t : tenants) {
-			if (t.crossPass || t.held) pin(t.buffer);
+			if (!t.isMoved()) pin(t.getBuffer());
 		}
 
-		long crossPass = tenants.stream().filter(t -> t.crossPass).count();
-		long held = tenants.stream().filter(t -> t.held).count();
+		long crossPass = tenants.stream().filter(Tenant::isCrossPass).count();
+		long held = tenants.stream().filter(Tenant::isHeld).count();
 		log("steps=" + steps.size() + " transientBuffers=" + tenants.size() +
 				" sharedBuffers=" + sharedCount + " crossPassBuffers=" + crossPass +
 				" heldBuffers=" + held +
@@ -264,8 +244,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			for (ExecutionStep step : steps) {
 				step.getTouched().getTransientBuffers().forEach(this::pin);
 			}
-		} catch (RuntimeException e) {
-			// TODO(review): consider RuntimeException | Error here, matching the rollback in establish()
+		} catch (RuntimeException | Error e) {
 			unpinAll();
 			throw e;
 		}
@@ -299,9 +278,9 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 			for (MemoryData buffer : step.getTouched().getTransientBuffers()) {
 				Tenant t = tenantsByBuffer.get(buffer);
-				if (t == null || t.block == null) continue;
+				if (t == null || !t.isMoved()) continue;
 
-				Tenant other = seen.put(t.block, t);
+				Tenant other = seen.put(t.getBlock(), t);
 				if (other != null && other != t) {
 					throw new IllegalStateException("Step " + step.describe() + " touches " +
 							other.describe() + " and " + t.describe() + ", which share memory");
@@ -344,7 +323,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 */
 	public boolean isShared(MemoryData memory) {
 		Tenant t = tenantsByBuffer.get(memory.getTransientBuffer());
-		return t != null && t.block != null;
+		return t != null && t.isMoved();
 	}
 
 	/**
@@ -354,7 +333,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 */
 	public long getTransientBytes() {
 		long total = 0;
-		for (Tenant t : tenants) total += t.buffer.getDelegatedLength();
+		for (Tenant t : tenants) total += t.getLength();
 		return total * elementBytes();
 	}
 
@@ -367,7 +346,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	public long getOccupiedBytes() {
 		long total = getSharedBytes() / elementBytes();
 		for (Tenant t : tenants) {
-			if (t.block == null && !t.buffer.isDestroyed()) total += t.buffer.getDelegatedLength();
+			if (!t.isMoved() && !t.getBuffer().isDestroyed()) total += t.getLength();
 		}
 
 		return total * elementBytes();
@@ -432,7 +411,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 *                               memory because the regime it was shared under was released
 	 */
 	private void requireOwnMemory(MemoryData buffer) {
-		String description = describe(buffer);
+		String description = "Transient " + buffer.describeMemory();
 
 		if (buffer.getDelegate() != null) {
 			throw new IllegalStateException(description + " already shares memory under " +
@@ -441,16 +420,6 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			throw new IllegalStateException(description + " has no memory; the memory " +
 					"sharing regime it was shared under has been released");
 		}
-	}
-
-	/**
-	 * Returns a description of a transient buffer, for messages.
-	 *
-	 * @param buffer the buffer
-	 * @return the type and length of the buffer
-	 */
-	private static String describe(MemoryData buffer) {
-		return "Transient " + buffer.getClass().getSimpleName() + "[" + buffer.getMemLength() + "]";
 	}
 
 	/**
@@ -473,13 +442,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	public void destroy() {
 		unpinAll();
 
-		for (Tenant t : tenants) {
-			if (t.block != null && t.buffer.getDelegate() == t.block) {
-				t.buffer.relocate(null, 0);
-			}
-
-			t.block = null;
-		}
+		tenants.forEach(Tenant::release);
 
 		blocks.forEach(Bytes::destroy);
 		blocks.clear();
@@ -489,27 +452,102 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	private static final class Tenant {
 		/** The buffer. */
 		private final MemoryData buffer;
-		/** The shared block the buffer was moved onto, or {@code null}. */
-		private Bytes block;
 		/** The first step that touches the buffer. */
-		private int start;
+		private final int start;
+		/** Whether the value of the buffer may cross from one pass to the next. */
+		private final boolean crossPass;
 		/** The last step that touches the buffer. */
 		private int end;
-		/** Whether the value of the buffer may cross from one pass to the next. */
-		private boolean crossPass;
 		/** Whether another live operation pinned the buffer before it could be moved, so it stays in place. */
 		private boolean held;
+		/** The shared block the buffer was moved onto, or {@code null}. */
+		private Bytes block;
 
 		/**
-		 * Creates a tenant with no interval yet.
+		 * Creates a tenant whose interval is, so far, the single step that first touches it.
 		 *
-		 * @param buffer the buffer
+		 * @param buffer    the buffer
+		 * @param start     the first step that touches the buffer
+		 * @param crossPass whether the value of the buffer may cross from one pass to the next,
+		 *                  because the first step that touches it does not overwrite it first
 		 */
-		private Tenant(MemoryData buffer) {
+		private Tenant(MemoryData buffer, int start, boolean crossPass) {
 			this.buffer = buffer;
-			this.start = -1;
-			this.end = -1;
+			this.start = start;
+			this.end = start;
+			this.crossPass = crossPass;
+			this.held = buffer.isPinned();
 		}
+
+		/**
+		 * Returns the buffer this tenant describes.
+		 *
+		 * @return the buffer
+		 */
+		private MemoryData getBuffer() { return buffer; }
+
+		/**
+		 * Returns the length of the buffer.
+		 *
+		 * @return the number of elements of the buffer
+		 */
+		private int getLength() { return buffer.getDelegatedLength(); }
+
+		/**
+		 * Returns the first step that touches the buffer.
+		 *
+		 * @return the index of the step
+		 */
+		private int getStart() { return start; }
+
+		/**
+		 * Returns the last step that touches the buffer, so far.
+		 *
+		 * @return the index of the step
+		 */
+		private int getEnd() { return end; }
+
+		/**
+		 * Extends the interval of this tenant to the given step, a later step that touches it.
+		 *
+		 * @param step the index of the step
+		 */
+		private void extendTo(int step) { end = step; }
+
+		/**
+		 * Returns whether the value of the buffer may cross from one pass to the next.
+		 *
+		 * @return true when the first step that touches the buffer may read it first
+		 */
+		private boolean isCrossPass() { return crossPass; }
+
+		/**
+		 * Returns whether another live operation pinned the buffer, so it stays in place.
+		 *
+		 * @return true when the buffer is held in place
+		 */
+		private boolean isHeld() { return held; }
+
+		/**
+		 * Returns whether the buffer may be moved onto shared memory.
+		 *
+		 * @return true when its value does not cross passes and it is not held
+		 */
+		private boolean isMovable() { return !crossPass && !held; }
+
+		/**
+		 * Returns whether the buffer was moved onto a shared block.
+		 *
+		 * @return true when the buffer is on a block of this regime
+		 */
+		private boolean isMoved() { return block != null; }
+
+		/**
+		 * Returns the shared block the buffer was moved onto.
+		 *
+		 * @return the block, or {@code null}
+		 */
+		private Bytes getBlock() { return block; }
 
 		/**
 		 * Returns a description of the buffer, for messages.
@@ -517,7 +555,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		 * @return the type and length of the buffer
 		 */
 		private String describe() {
-			return MemorySharingRegime.describe(buffer);
+			return "Transient " + buffer.describeMemory();
 		}
 
 		/**
@@ -549,45 +587,54 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		}
 
 		/**
+		 * Leaves the buffer without memory if it is still on the block it was moved onto, so
+		 * that it does not refer to that block once the block is released; a buffer moved again
+		 * since, or destroyed, is left as it is. Afterwards this tenant is on no block.
+		 */
+		private void release() {
+			if (block != null && buffer.getDelegate() == block) {
+				buffer.relocate(null, 0);
+			}
+
+			block = null;
+		}
+
+		/**
 		 * Places this tenant on a block that is free from its first step, growing or creating a
 		 * block as required; see the class documentation for the rules.
 		 *
 		 * @param blocks the blocks placed so far, to which a new block is added
 		 */
 		private void place(List<Block> blocks) {
-			int length = buffer.getDelegatedLength();
+			int length = getLength();
 			boolean small = length <= MemoryDataArgumentMap.maxAggregateLength;
 
 			Block fit = null;
 			Block largest = null;
 
 			for (Block b : blocks) {
-				if (b.end >= start || b.small != small) continue;
+				if (!b.isFreeFor(start, small)) continue;
 
 				if (small) {
-					if (b.length == length) {
+					if (b.getLength() == length) {
 						fit = b;
 						break;
 					}
-				} else if (b.length >= length) {
-					if (fit == null || b.length < fit.length) fit = b;
-				} else if (largest == null || b.length > largest.length) {
+				} else if (b.getLength() >= length) {
+					if (fit == null || b.getLength() < fit.getLength()) fit = b;
+				} else if (largest == null || b.getLength() > largest.getLength()) {
 					largest = b;
 				}
 			}
 
-			if (fit == null && largest != null) {
-				largest.length = length;
-				fit = largest;
-			}
+			if (fit == null) fit = largest;
 
 			if (fit == null) {
-				fit = new Block(length, small);
+				fit = new Block(small);
 				blocks.add(fit);
 			}
 
-			fit.tenants.add(this);
-			fit.end = end;
+			fit.add(this);
 		}
 	}
 
@@ -603,16 +650,80 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		private int end;
 
 		/**
-		 * Creates an empty block.
+		 * Creates an empty block, which takes the length of the tenants added to it.
 		 *
-		 * @param length the length of the block
-		 * @param small  whether the block holds buffers small enough to be aggregated
+		 * @param small whether the block holds buffers small enough to be aggregated
 		 */
-		private Block(int length, boolean small) {
+		private Block(boolean small) {
 			this.tenants = new ArrayList<>();
-			this.length = length;
 			this.small = small;
 			this.end = -1;
+		}
+
+		/**
+		 * Returns the length of the block.
+		 *
+		 * @return the length, at least that of every tenant placed on the block
+		 */
+		private int getLength() { return length; }
+
+		/**
+		 * Returns whether a tenant whose interval begins at the given step, of the given size
+		 * class, may be placed on this block: the interval of every tenant on it ends earlier,
+		 * and it holds buffers of the same size class.
+		 *
+		 * @param start the first step of the tenant's interval
+		 * @param small whether the tenant is small enough to be aggregated
+		 * @return true when the tenant may be placed here
+		 */
+		private boolean isFreeFor(int start, boolean small) {
+			return end < start && this.small == small;
+		}
+
+		/**
+		 * Places the given tenant on this block, growing the block to its length if needed.
+		 *
+		 * @param tenant a tenant for which this block {@link #isFreeFor(int, boolean) is free}
+		 */
+		private void add(Tenant tenant) {
+			tenants.add(tenant);
+			length = Math.max(length, tenant.getLength());
+			end = tenant.getEnd();
+		}
+
+		/**
+		 * Returns whether two or more tenants were placed on this block, so that allocating
+		 * shared memory for it saves memory.
+		 *
+		 * @return true when the block has more than one tenant
+		 */
+		private boolean isShared() { return tenants.size() > 1; }
+
+		/**
+		 * Allocates the shared memory of this block and moves its tenants onto it. A tenant
+		 * that is held in place is not moved; when none moves, the memory is released at once.
+		 *
+		 * @param allocated the shared memory the regime owns, to which the memory of this block
+		 *                  is added before any tenant moves, so that a failure part way leaves
+		 *                  it for the regime to release, and from which it is removed again
+		 *                  when no tenant moved onto it
+		 * @return the number of tenants moved
+		 */
+		private int allocate(List<Bytes> allocated) {
+			Bytes shared = new Bytes(length);
+			allocated.add(shared);
+			int moved = 0;
+
+			for (Tenant t : tenants) {
+				if (t.relocate(shared)) moved++;
+			}
+
+			if (moved == 0) {
+				allocated.remove(allocated.size() - 1);
+				shared.destroy();
+			}
+
+			return moved;
 		}
 	}
 }

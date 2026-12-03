@@ -21,6 +21,7 @@ import io.almostrealism.code.Computation;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -119,15 +120,15 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	}
 
 	/**
-	 * Reports the hidden memory of the wrapped producer, since {@link #getChildren()} presents
+	 * Reports the destinations of the wrapped producer, since {@link #getChildren()} presents
 	 * its children in place of the producer itself. A wrapped producer that is not a
-	 * {@link Process} exposes nothing, and is hidden.
+	 * {@link Process} exposes nothing, so its destinations are incomplete.
 	 *
-	 * @return true when the wrapped producer may touch memory its tree does not expose
+	 * @return the destinations of the wrapped producer
 	 */
 	@Override
-	public boolean hasHiddenMemory() {
-		return !(p instanceof Process) || ((Process<?, ?>) p).hasHiddenMemory();
+	public ProcessCollection getDestinations() {
+		return p instanceof Process ? ((Process<?, ?>) p).getDestinations() : ProcessCollection.empty(false);
 	}
 
 	/**

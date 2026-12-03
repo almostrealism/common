@@ -19,6 +19,7 @@ package org.almostrealism.hardware.mem;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Provider;
 import org.almostrealism.hardware.MemoryData;
@@ -65,14 +66,15 @@ public class MemoryRegionList {
 	/** The memory regions in this list. */
 	private final List<MemoryData> regions;
 
-	/** Whether a node walked to build this list may touch memory the walk could not find. */
-	private boolean incomplete;
+	/** Whether no node walked to build this list may touch memory the walk could not find. */
+	private boolean complete;
 
 	/**
 	 * Creates an empty region list.
 	 */
 	public MemoryRegionList() {
 		this.regions = new ArrayList<>();
+		this.complete = true;
 	}
 
 	/**
@@ -83,7 +85,7 @@ public class MemoryRegionList {
 	 */
 	public void include(MemoryRegionList other) {
 		regions.addAll(other.regions);
-		incomplete |= other.incomplete;
+		complete &= other.complete;
 	}
 
 	/**
@@ -91,15 +93,17 @@ public class MemoryRegionList {
 	 */
 	public void clear() {
 		regions.clear();
-		incomplete = false;
+		complete = true;
 	}
 
 	/**
 	 * Returns whether the walk of the process tree that built this list exposed all the memory
 	 * the tree touches. It did not when the operation walked is not a {@link Process}, or a node
-	 * of its tree reports {@link Process#hasHiddenMemory() hidden memory} (a {@link MemoryDataCopy}
-	 * of raw suppliers, for example, or a producer that closes over a collection) or has a missing
-	 * child: such a node may read or write memory that is not in this list. A provider of
+	 * of its tree reports {@link Process#getDestinations() destinations} that are not
+	 * {@link ProcessCollection#isComplete() complete} (a
+	 * {@link MemoryDataCopy} of raw suppliers, for example, or a producer that closes over a
+	 * collection) or has a missing child: such a node may read or write memory that is not in
+	 * this list. A provider of
 	 * {@link MemoryData} is not descended into, so it is exposed by its own region.
 	 *
 	 * <p>Only the walks of {@link #touches(Supplier)}, {@link #reads(Supplier)},
@@ -109,7 +113,7 @@ public class MemoryRegionList {
 	 * @return true when no node walked may touch memory missing from this list
 	 */
 	public boolean isComplete() {
-		return !incomplete;
+		return complete;
 	}
 
 	/**
@@ -203,7 +207,7 @@ public class MemoryRegionList {
 		if (op instanceof Process) {
 			appendTouches((Process<?, ?>) op, Collections.newSetFromMap(new IdentityHashMap<>()), result);
 		} else {
-			result.incomplete = true;
+			result.complete = false;
 		}
 
 		return result;
@@ -223,11 +227,11 @@ public class MemoryRegionList {
 	public static MemoryRegionList destinations(Supplier<Runnable> op) {
 		MemoryRegionList result = new MemoryRegionList();
 		if (!(op instanceof Process)) {
-			result.incomplete = true;
+			result.complete = false;
 			return result;
 		}
 
-		Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Set<Process<?, ?>> visited = Collections.newSetFromMap(new IdentityHashMap<>());
 		for (Process<?, ?> destination : ((Process<?, ?>) op).getDestinations()) {
 			appendTouches(destination, visited, result);
 		}
@@ -251,7 +255,7 @@ public class MemoryRegionList {
 		if (op instanceof Process) {
 			appendReads((Process<?, ?>) op, Collections.newSetFromMap(new IdentityHashMap<>()), result);
 		} else {
-			result.incomplete = true;
+			result.complete = false;
 		}
 
 		return result;
@@ -300,7 +304,7 @@ public class MemoryRegionList {
 	 * @param visited the nodes already inspected, so that shared subtrees are visited once
 	 * @param result  receives the provider regions
 	 */
-	private static void appendTouches(Process<?, ?> node, Set<Object> visited, MemoryRegionList result) {
+	private static void appendTouches(Process<?, ?> node, Set<Process<?, ?>> visited, MemoryRegionList result) {
 		appendProviders(node, visited, false, result);
 	}
 
@@ -313,15 +317,15 @@ public class MemoryRegionList {
 	 * @param visited the nodes already inspected, so that shared subtrees are visited once
 	 * @param result  receives the provider regions
 	 */
-	private static void appendReads(Process<?, ?> node, Set<Object> visited, MemoryRegionList result) {
+	private static void appendReads(Process<?, ?> node, Set<Process<?, ?>> visited, MemoryRegionList result) {
 		appendProviders(node, visited, true, result);
 	}
 
 	/**
 	 * Appends every provider region beneath the given process node to the provided list: a
 	 * node whose value is a provider's {@link MemoryData} contributes that region and is not
-	 * descended into. A node that reports {@link Process#hasHiddenMemory() hidden memory}, or
-	 * holds a missing child, leaves the list {@link #isComplete() incomplete}.
+	 * descended into. A node whose {@link Process#getDestinations() destinations} are not
+	 * complete, or that holds a missing child, leaves the list {@link #isComplete() incomplete}.
 	 *
 	 * <p>Each destination a node declares stands for one of its children: a child the node
 	 * holds more often than it declares it a destination, such as the value of an assignment
@@ -333,7 +337,7 @@ public class MemoryRegionList {
 	 *                            {@link Process#getDestinations() destinations}
 	 * @param result              receives the provider regions
 	 */
-	private static void appendProviders(Process<?, ?> node, Set<Object> visited,
+	private static void appendProviders(Process<?, ?> node, Set<Process<?, ?>> visited,
 										boolean excludeDestinations, MemoryRegionList result) {
 		if (!visited.add(node)) return;
 
@@ -343,19 +347,20 @@ public class MemoryRegionList {
 			return;
 		}
 
-		if (node.hasHiddenMemory()) result.incomplete = true;
+		ProcessCollection destinations = node.getDestinations();
+		if (!destinations.isComplete()) result.complete = false;
 
 		Collection<? extends Process<?, ?>> children = node.getChildren();
 		if (children == null) return;
 
 		Map<Process<?, ?>, Integer> unmatched = new IdentityHashMap<>();
 		if (excludeDestinations) {
-			for (Process<?, ?> d : node.getDestinations()) unmatched.merge(d, 1, Integer::sum);
+			for (Process<?, ?> d : destinations) unmatched.merge(d, 1, Integer::sum);
 		}
 
 		for (Process<?, ?> child : children) {
 			if (child == null) {
-				result.incomplete = true;
+				result.complete = false;
 				continue;
 			}
 

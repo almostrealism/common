@@ -3,6 +3,7 @@ package org.almostrealism.hardware.mem;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.relation.Evaluable;
@@ -293,15 +294,23 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	 * whose elements are chosen by an index, is not reported, since the copy does not replace
 	 * the memory beneath it. A copy created from raw suppliers or fixed {@link MemoryData}
 	 * exposes no target, and reports none.</p>
+	 *
+	 * <p>A copy touches both its source and its target, so its destinations are complete only
+	 * when both were given as producers that are {@link Process}es, the children of this copy.
+	 * A copy of raw suppliers or fixed {@link MemoryData}, or one whose source or target is a
+	 * producer that is not a process, reads or writes memory no walk of its tree can find.</p>
 	 */
 	@Override
-	public Collection<Process<?, ?>> getDestinations() {
+	public ProcessCollection getDestinations() {
+		boolean complete = sourceProducer instanceof Process && targetProducer instanceof Process;
 		if (!(targetProducer instanceof Process) || targetPosition != 0) {
-			return Collections.emptyList();
+			return ProcessCollection.empty(complete);
 		}
 
 		Process<?, ?> target = (Process<?, ?>) targetProducer;
-		return MemoryRegionList.coversProvider(target, length) ? List.of(target) : Collections.emptyList();
+		List<Process<?, ?>> destinations = MemoryRegionList.coversProvider(target, length) ?
+				List.of(target) : Collections.emptyList();
+		return new ProcessCollection(destinations, complete);
 	}
 
 	/**
@@ -327,19 +336,6 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			children.add((Process<?, Runnable>) (Process) targetProducer);
 		}
 		return children;
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>A copy touches both its source and its target, so it exposes what it touches only
-	 * when both were given as producers that are {@link Process}es, the children of this copy.
-	 * A copy of raw suppliers or fixed {@link MemoryData}, or one whose source or target is a
-	 * producer that is not a process, reads or writes memory no walk of its tree can find.</p>
-	 */
-	@Override
-	public boolean hasHiddenMemory() {
-		return !(sourceProducer instanceof Process) || !(targetProducer instanceof Process);
 	}
 
 	/**

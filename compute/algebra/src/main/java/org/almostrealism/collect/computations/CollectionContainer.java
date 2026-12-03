@@ -17,6 +17,7 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.uml.Multiple;
@@ -92,15 +93,15 @@ public class CollectionContainer extends DynamicCollectionProducer {
 	}
 
 	/**
-	 * Returns false: the memory a container reads is the collection its caller sets between
-	 * passes, which the caller owns. It is not memory that the graph the container is part of
-	 * allocates, so an analysis that assigns memory to the graph's own buffers has nothing to
-	 * find here.
+	 * Returns no destinations, complete: the memory a container reads is the collection its
+	 * caller sets between passes, which the caller owns. It is not memory that the graph the
+	 * container is part of allocates, so an analysis that assigns memory to the graph's own
+	 * buffers has nothing to find here.
 	 *
-	 * @return false
+	 * @return an empty, complete collection
 	 */
 	@Override
-	public boolean hasHiddenMemory() { return false; }
+	public ProcessCollection getDestinations() { return ProcessCollection.empty(true); }
 
 	/**
 	 * Returns a function of the collection that is set, ignoring the evaluation's arguments.

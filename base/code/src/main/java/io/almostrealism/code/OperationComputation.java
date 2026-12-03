@@ -18,6 +18,7 @@ package io.almostrealism.code;
 
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Operation;
@@ -80,10 +81,7 @@ public interface OperationComputation<T> extends Computation<T>, Operation {
 		public Runnable get() { return op.get(); }
 
 		@Override
-		public Collection<Process<?, ?>> getDestinations() { return op.getDestinations(); }
-
-		@Override
-		public boolean hasHiddenMemory() { return op.hasHiddenMemory(); }
+		public ProcessCollection getDestinations() { return op.getDestinations(); }
 
 		@Override
 		public OperationMetadata getMetadata() {

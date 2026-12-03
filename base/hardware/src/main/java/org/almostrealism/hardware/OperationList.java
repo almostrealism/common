@@ -26,6 +26,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lifecycle.Destroyable;
@@ -1073,30 +1074,25 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * {@inheritDoc}
 	 *
 	 * <p>A list writes what each of its members writes.</p>
-	 */
-	@Override
-	public Collection<Process<?, ?>> getDestinations() {
-		List<Process<?, ?>> destinations = new ArrayList<>();
-		for (Process<?, ?> member : getChildren()) {
-			destinations.addAll(member.getDestinations());
-		}
-		return destinations;
-	}
-
-	/**
-	 * {@inheritDoc}
 	 *
 	 * <p>A list does nothing but run its members, so it touches no memory of its own beyond
-	 * what its {@link #getChildren() children} expose, even when it has no members at all.
-	 * A member that hides memory is reported by that member, including a member that is not a
-	 * {@link Process}, whose wrapper reports hidden memory.</p>
+	 * what its {@link #getChildren() children} expose, even when it has no members at all, and
+	 * its destinations are complete. A member whose memory is incomplete reports that through
+	 * its own destinations, including a member that is not a {@link Process}, whose wrapper
+	 * reports incomplete destinations.</p>
 	 *
 	 * <p>The exception is a list deeper than the abortable depth: its {@link #getScope kernel}
 	 * places the abort operation after each member, and that operation reads the thread-local
 	 * abort flag, which is not a position of this list's process tree.</p>
 	 */
 	@Override
-	public boolean hasHiddenMemory() { return getDepth() > abortableDepth; }
+	public ProcessCollection getDestinations() {
+		List<Process<?, ?>> destinations = new ArrayList<>();
+		for (Process<?, ?> member : getChildren()) {
+			destinations.addAll(member.getDestinations());
+		}
+		return new ProcessCollection(destinations, getDepth() <= abortableDepth);
+	}
 
 	/**
 	 * Returns true if this operation list contains no operations, or contains only empty nested lists.

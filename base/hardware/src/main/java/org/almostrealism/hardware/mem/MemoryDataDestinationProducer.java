@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.mem;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Delegated;
 import io.almostrealism.relation.Evaluable;
@@ -106,13 +107,13 @@ public class MemoryDataDestinationProducer<T extends MemoryData> extends Dynamic
 	}
 
 	/**
-	 * Returns false: a destination producer touches only the memory it allocates for the
-	 * result of the process it serves.
+	 * Returns no destinations, complete: a destination producer touches only the memory it
+	 * allocates for the result of the process it serves.
 	 *
-	 * @return false
+	 * @return an empty, complete collection
 	 */
 	@Override
-	public boolean hasHiddenMemory() { return false; }
+	public ProcessCollection getDestinations() { return ProcessCollection.empty(true); }
 
 	@Override
 	public void destroy() {
