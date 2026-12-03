@@ -391,6 +391,24 @@ public class CollectionZerosComputationTest extends TestSuiteBase implements Col
 	}
 
 	/**
+	 * A repeat of a single zero-valued constant such as {@code c(0.0)} keeps the constant's
+	 * reshape path rather than collapsing to a zeros, so it remains a floating-point constant
+	 * when it is an operand of a typed function such as {@code min}.
+	 */
+	@Test(timeout = 30000)
+	public void repeatOfZeroConstantStaysConstant() {
+		CollectionProducer zero = c(0.0);
+		CollectionProducer repeated = repeat(4, zero);
+		Assert.assertTrue(repeated instanceof SingleConstantComputation);
+		Assert.assertFalse(repeated instanceof CollectionZerosComputation);
+		Assert.assertEquals(4, shape(repeated).getTotalSize());
+
+		try (PackedCollection result = repeated.evaluate()) {
+			Assert.assertEquals(0.0, result.toDouble(3), 0.0);
+		}
+	}
+
+	/**
 	 * Asserts that two objects are the same instance.
 	 *
 	 * @param msg Error message
