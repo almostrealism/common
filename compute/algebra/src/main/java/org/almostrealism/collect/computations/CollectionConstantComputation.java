@@ -118,6 +118,16 @@ public abstract class CollectionConstantComputation extends TraversableExpressio
 	protected boolean isOutputRelative() { return false; }
 
 	/**
+	 * Identifies every constant computation as a constant leaf, so that
+	 * {@link io.almostrealism.compute.Process#isolationPermitted(java.util.function.Supplier)}
+	 * refuses to isolate it and bulk isolation leaves it inline in its parent.
+	 *
+	 * @return always {@code true}
+	 */
+	@Override
+	public boolean isConstantLeaf() { return true; }
+
+	/**
 	 * Creates the expression that represents this constant computation.
 	 *
 	 * <p>Subclasses must implement this method to return a {@link ConstantCollectionExpression}

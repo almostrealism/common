@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-02
 closed:
 tracker: [532b9a28-190d-4c89-9efa-85a219aa36c1, 80b892da-f079-456c-b7e3-059bbed7db65]
@@ -207,6 +207,59 @@ than a per-strategy special case.
    predicate is optional in step 3 ("if that can be done without behaviour change elsewhere"). If it
    cannot, two answers to the same question remain; the plan accepts that, but it should be
    recorded in both classes' javadoc as a known inconsistency rather than left implicit.
+
+## Implementation outcome
+
+Implemented on this branch (the plan's "diagnosed, filed" outcome, not the full one):
+
+- **Constant-leaf rule (step 3):** `Process.isConstantLeaf()` (default `false`, `true` for
+  every `CollectionConstantComputation`) is refused first by `Process.isolationPermitted`, so
+  every optimizer isolation path leaves a constant inline. `CollectionZerosComputation.isolate()`
+  still throws; `SingleConstantComputation.isolate()` still returns itself; both javadocs record
+  the shared rule and the remaining difference. The stale test javadoc is corrected. Tests:
+  `ConstantLeafIsolationTest`.
+- **`ProducerWithRankAdapter` (step 1), deviation:** it is a `Process`, but a *leaf* one
+  (`getChildren()` is empty, `generate`/`isolate()` return it, `optimize` optimizes the wrapped
+  producer and rebuilds with the same rank). Presenting the producer as a child, as step 1
+  proposed, exposed the shared ray-traced sub-graph to path-enumerating walks of the parent's
+  tree, and the optimized colour compile hung or ran out of memory. The adapter is never inlined
+  (not a `TraversableExpression`), so it is an argument position, which a leaf describes
+  correctly. `LightingEngine` is never inside a process tree (the aggregator reads its producer
+  and rank), recorded in the adapter javadoc. Tests: `ProducerWithRankAdapterProcessTest`.
+- **`GeneratedColorProducer` (step 2):** `generate` regenerates the wrapped computation and
+  keeps the generator. `isolate()` returns itself: the `block-manual-isolation` hook forbids
+  both delegating `isolate()` to the wrapped producer and constructing an `IsolatedProcess`, and
+  the producer is never inlined, so it already is a kernel argument. Tests:
+  `GeneratedColorProducerProcessTest`.
+- **Exponential signature walk (found during step 1):** `ComputationScopeCompiler.signature`
+  counted distinct descendants with `children().collect(toSet())`, enumerating every path;
+  replaced with the linear `Tree.countDistinctNodes()`. Tests: `TreeDistinctNodesTest`.
+- **Structural test (step 6):** `refractionSelectionKernelsAreBounded` asserts a concrete bound
+  (at most 1,000 inlined positions per kernel; measured about 123 optimized, about 51 million
+  unoptimized) and fails if optimizing the colour crashes.
+- **Docs (step 7):** `isolation-patterns.md` documents both rules;
+  `ray-traced-reflection-and-refraction.md` describes the remaining limit.
+
+Not achieved:
+
+- **Step 4:** the aggregator still evaluates through `get()`.
+- **Step 5:** `refractiveSphereShowsFloor` stays `knownIssue`.
+
+Profile evidence: evaluating the optimized colour per pixel splits it into thousands of tiny
+kernels, about 38 s per pixel for the mirror sphere (11,684 compiled operations for 4 pixels).
+Refraction did not finish one pixel in 9 minutes. Switching would have broken
+`reflectiveSphereShowsFloor` and `MirrorReflectionTest`. Compiling the rank cache through the
+optimizer also gives wrong ranks.
+
+Filed follow-ups:
+
+- `c1efc7cb` — kernelize per-pixel selection, or stop the optimizer over-isolating
+  count-1 graphs.
+- `18e12b79` — the optimized rank path gives wrong ranks.
+- `c521f6a3` — `ProcessArgumentMap.addProducers` walks positions exponentially.
+
+The sibling blow-ups ("What this sets up") were not re-measured, because the aggregator did not
+switch paths.
 
 ## What this sets up
 

@@ -150,16 +150,17 @@ Metal, most of it compiling. Keep test images small and recursion limits low.
 
 ## Known limits
 
-- Refraction does not yet render. `ScopeLifecycle.resetArguments` now visits each shared node
-  once, so the compile no longer times out, but it fails with "Large expression not improved
-  by simplification": `LightingEngineAggregator.evaluate` compiles the chosen colour through the
-  unoptimized `best.get().evaluate(args)`, so the shared refraction sub-graph is inlined once
-  per reader. Routing it through the optimizing `evaluate(args)` instead crashes inside
-  `Process.optimize`, because `ProducerWithRankAdapter` is not a `Process`,
-  `GeneratedColorProducer` cannot `generate`, and bulk isolation reaches the ranked choice's
-  `zeros` default, whose `isolate()` deliberately throws.
-  `ReflectionRefractionRenderTest#refractiveSphereShowsFloor` remains a known issue until those
-  optimizer gaps are closed.
+- Refraction does not yet render. The kernel-mode `LightingEngineAggregator` compiles the
+  chosen colour per pixel through the unoptimized `best.get().evaluate(args)`, so the shared
+  refraction sub-graph (the exit ray feeds the selection's rank twice and its colour once) is
+  inlined once per reader and exceeds the expression size limit. The optimizer can now process
+  this graph: the ranked choice's `zeros` default is a constant leaf that bulk isolation leaves
+  inline, `ProducerWithRankAdapter` and `GeneratedColorProducer` are well-behaved processes, and
+  optimized, no kernel of the colour inlines more than a few hundred graph positions. But
+  evaluating the optimized colour one pixel at a time is far too slow: it runs as thousands of
+  tiny kernels, tens of seconds per pixel for a mirror sphere. Per-pixel surface selection has
+  to be kernelized before the aggregator can switch, and
+  `ReflectionRefractionRenderTest#refractiveSphereShowsFloor` remains a known issue until then.
 - A mirror whose surface has a non-identity transform (for example a sphere of radius 2)
   produces a per-pixel expression too large to simplify ("Large expression not improved by
   simplification"); a unit sphere at the origin and a `Plane` both work.
@@ -178,9 +179,11 @@ Metal, most of it compiling. Keep test images small and recursion limits low.
 
 ## Tests
 
-- `ReflectionRefractionRenderTest` (`engine/render`): a mirror sphere shows the lit floor.
-  The matching refractive-sphere test is still a known issue (its compile fails, as described
-  above), so CI skips it and refraction is not yet covered.
+- `ReflectionRefractionRenderTest` (`engine/render`): a mirror sphere shows the lit floor. The
+  matching refractive-sphere test is still a known issue (see above), so CI skips it.
+  `refractionSelectionKernelsAreBounded` checks that the selected refraction colour can be
+  optimized and that, optimized, no kernel inlines more than a fixed, small number of graph
+  positions, while the unoptimized graph inlines tens of millions into one kernel.
 - `MirrorReflectionTest` (`engine/render`): a mirror sphere reflects a red plane behind the
   camera exactly where an analytic trace of the same pixels predicts.
 - `SimpleRenderTest` (`engine/render`): single-sphere renders through `RayTracedScene`.

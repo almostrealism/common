@@ -258,6 +258,49 @@ Process.explicitIsolationTargets.add(p -> {
 
 **Benefit:** Each isolated operation appears separately in profiles.
 
+## Rules Every Process Tree Node Follows
+
+Any graph may be evaluated through the optimizer, so every node type that can sit in a
+`Process` tree must take part in `Process.optimize` correctly. Two rules make that hold.
+
+### A constant leaf is never bulk-isolated
+
+A strategy that decides to isolate a parent's children does so in bulk, through
+`ProcessOptimizationStrategy.generate(parent, children, true)`, which passes each child to
+`Process.isolate(Process)`. That method consults `Process.isolationPermitted`, and the gate
+refuses any process whose `Process.isConstantLeaf()` is `true`: a value fully known when the
+graph is built, with no children, which can never usefully be a kernel of its own. Every
+`CollectionConstantComputation` (a zeros, a single value) is a constant leaf, so it stays
+inline while its siblings are isolated, whichever strategy asked and even when explicit
+isolation targets match it.
+
+This is what lets a selection such as the ranked choice's
+`greaterThan(key, bestKey, candidate, zeros(...))` be optimized: the `zeros` default stays
+inline. A direct call to `CollectionZerosComputation.isolate()` still throws, because reaching
+it means some operation failed to collapse a zero; `SingleConstantComputation.isolate()`
+returns itself, a harmless no-op. Neither is reached by the optimizer.
+
+### An adapter is a transparent process
+
+A type that wraps a producer and sits in a process tree must be a well-behaved `Process`, never
+something its parent sees through the child-less `Process.of(...)` wrapper (which is not a
+`Producer`, so a parent that reads its children back as producers fails). `generate` and
+`isolate()` return a `Producer` with the same wrapper semantics, and the wrapped producer is
+never hidden from `optimize`.
+
+- `GeneratedColorProducer` presents its wrapped computation's children through
+  `getChildren()` and rebuilds the computation around replacements in `generate(children)`,
+  keeping its generator.
+- `ProducerWithRankAdapter` is a leaf: a parent never inlines it (it is not a
+  `TraversableExpression`), so it is the argument whose value it supplies, and its wrapped
+  producer runs in a kernel of its own. It has no children; its `optimize(context)` optimizes
+  the wrapped producer directly and rebuilds the adapter with the same rank. Presenting such a
+  producer as a positional child would expose its whole graph to every walk of the parent's
+  tree (argument positions, kernel signatures), which enumerates a heavily shared graph path by
+  path.
+
+Neither wrapper is inlined by its parent, so `isolate()` returns the wrapper itself.
+
 ## Anti-Patterns
 
 ### Anti-Pattern 1: Over-Isolation
