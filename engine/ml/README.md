@@ -765,6 +765,14 @@ StableAudio3Conditioner conditioner = new StableAudio3Conditioner(
 ConditionerOutput conditioning = conditioner.runConditioners(tokenIds, durationSeconds);
 ```
 
+The conditioner is one compiled model whose structure is the `stable_audio3_conditioner` layer of
+`engine/ml/src/main/resources/pdsl/stable_audio3_conditioner.pdsl`: the prompt encoder's block,
+then `blend(valid, padding)` to substitute the padding embedding at padded positions, then
+`concat_input(duration_token, 1)` to append the duration token as the last context position.
+`StableAudio3Conditioner` binds those operands; the duration is normalized inside the graph, and the
+global conditioning is a view of that last token, so nothing is evaluated on the host. The returned
+tensors are the model's output buffers and are overwritten by the next call.
+
 The prompt itself is encoded by `T5GemmaEncoder` (package `org.almostrealism.ml.t5gemma`), a
 T5Gemma text encoder configured by `T5GemmaConfig` and loaded from a `StateDictionary` the same
 way as the other model weights in this module. The structure of each of its layers is the

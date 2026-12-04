@@ -399,7 +399,7 @@ audio proof-of-value track grows from.
 
 **Category:** Performance
 **Branch:** `project/plan-20261105-221734`
-**Plan:** [`PLAN-20261105-aggregate-only-over-argument-limit.md`](PLAN-20261105-aggregate-only-over-argument-limit.md)
+**Plan:** `PLAN-20261105-aggregate-only-over-argument-limit.md` (completed; removed by the plans sweep)
 **Tracker:** `7bf0af0f-6afc-4ae1-9b61-b49587531d9c`
 
 #### What changed since last cycle
