@@ -672,6 +672,58 @@ Notes on the declarations:
 
 ---
 
+## 12. Asynchronous evaluation
+
+How a result is produced on demand. The synchronous contract is `Evaluable<T>` — call `evaluate(args)`
+and block for the value. The asynchronous counterpart is `StreamingEvaluable<T>` — `request(args)`
+returns immediately and the value is pushed to a downstream `Consumer<T>` when it is ready, so a
+dispatch can be ordered after a prior one (`request(args, dependsOn)`) without blocking the requester.
+Both root in `base/relation`'s `Computable`. `Evaluable` already names the bridge between them:
+`Evaluable.async()` wraps any evaluable as a `StreamingEvaluable` (via `EvaluableStreamingAdapter`),
+so *every* evaluable is convertible to the streaming form — the type question below is whether a given
+evaluable is *intrinsically* a `StreamingEvaluable`, dispatching its own asynchronous work, rather than
+merely convertible to one.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Evaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.relation`) | `evaluate(Object...) : T`, `into(Object) : Evaluable<T>`, `createDestination(int)`, default `async() : StreamingEvaluable<T>` |
+| `StreamingEvaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.streams`) | `request(Object[], Semaphore)`, `setDownstream(Consumer<T>)`; defaulted `request()`, `request(Object[])`, `request(Object[], Semaphore, Consumer<T>)`, `isDispatchBacked() : boolean` |
+| `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
+| `DestinationEvaluable<T extends MemoryBank>` | `implements Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, ConsoleFeatures` | `base/hardware` (`org.almostrealism.hardware`) | evaluates into a destination `MemoryBank` and streams the result |
+| `AcceleratedComputationEvaluable<T extends MemoryData>` | `extends AcceleratedComputationOperation<T> implements StreamingEvaluable<T>, Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware`) | the compiled-computation evaluable |
+| `MemoryDataDestination<T extends MemoryData>` | `implements Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware.mem`) | `evaluate(Object...)`, `into(Object)`, `createDestination(int)` — a synchronous factory that hands back freshly allocated (or redirected) destination memory |
+
+Notes on the declarations:
+
+- The three hardware evaluables (`HardwareEvaluable`, `DestinationEvaluable`,
+  `AcceleratedComputationEvaluable`) are all both an `Evaluable` and a `StreamingEvaluable`: they
+  dispatch real asynchronous work and deliver it downstream. `base/hardware` reaches `base/relation`
+  transitively (`ar-hardware` → `ar-collect` → `ar-code` → `ar-relation`) and already compiles against
+  `StreamingEvaluable`/`Evaluable`, so no new dependency is involved in this family.
+- `ProcessDetailsFactory` (base/hardware) is the consumer that motivates the asynchronous contract: it
+  threads a `dependsOn` completion through a kernel's `StreamingEvaluable` arguments and uses
+  `isDispatchBacked()` to decide which arguments can honour that ordering.
+
+### Gaps
+
+- **`MemoryDataDestination` is the one member of this family that is an `Evaluable` only, and carries
+  `// TODO  Should implement StreamingEvaluable`.** It is a synchronous handle producer — `evaluate()`
+  allocates (or `into(...)` redirects to) a destination and returns it with no dispatch. Its three
+  siblings are `StreamingEvaluable`s, and `StreamingEvaluable`'s own javadoc describes exactly this
+  case ("a handle-producing host evaluable… may disregard `dependsOn`, and reports so through
+  `isDispatchBacked()`"), so a reader expects it to be one too. It is **not** aligned in this round
+  because doing so is feature work, not a behavior-preserving rename: `MemoryDataDestination` has no
+  member to *move* onto `StreamingEvaluable`'s `request(Object[], Semaphore)` / `setDownstream` — it
+  would have to *add* push-delivery behaviour. And it is already *convertible* to the streaming form
+  through `Evaluable.async()`, so the relationship as it stands is "can be converted to", not an
+  intrinsic "is-a". Making it a direct implementor (a synchronous `request` that delivers
+  `evaluate(args)` to the downstream, `isDispatchBacked()` = false) is an architecture refinement so
+  `ProcessDetailsFactory` can treat it natively; it belongs to a human-approved change, not the
+  alignment round. Filed as a tracker task (Common project). No new dependency is needed — only the
+  capability-add distinction keeps it out of scope.
+
+---
+
 ## How to use this map
 
 To find where a concept lives and what it builds on, start from Part I and follow the link to the
