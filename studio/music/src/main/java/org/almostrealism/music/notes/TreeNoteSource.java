@@ -64,11 +64,19 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 	/** The source file tree from which providers are built. */
 	private FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> tree;
 
-	/** The built list of providers from the tree. */
-	private List<Provider> providers;
+	/**
+	 * The built list of providers from the tree. Published as a complete,
+	 * already-sorted list in a single assignment so a concurrent rebuild or
+	 * reader never sees a half-built list or sorts one another thread is still
+	 * filling. Volatile so that single publication is visible across threads.
+	 */
+	private volatile List<Provider> providers;
 
-	/** The final list of notes, potentially split from providers. */
-	private List<Provider> notes;
+	/**
+	 * The final list of notes, potentially split from providers. Published in a
+	 * single assignment for the same reason as {@link #providers}.
+	 */
+	private volatile List<Provider> notes;
 
 	/** The tree signature from the last successful provider computation. */
 	private String latestSignature;
@@ -359,14 +367,22 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		previous.stream().filter(n -> !current.contains(n)).forEach(NoteAudio::releaseCachedAudio);
 	}
 
-	/** Builds the provider list from the current tree using the active filters. */
+	/**
+	 * Builds the provider list from the current tree using the active filters.
+	 *
+	 * <p>The list is built and sorted entirely in a local variable and only then
+	 * assigned to {@link #providers} in one step. A rebuild running on another
+	 * thread (the pattern system reacting to a library change while background
+	 * analysis is underway) therefore never mutates or sorts a list this call is
+	 * still filling, and no reader sees a half-built list.</p>
+	 */
 	private void buildProviders() {
 		if (filters == null) {
 			providers = null;
 			return;
 		}
 
-		providers = new ArrayList<>();
+		List<Provider> built = new ArrayList<>();
 
 		if (tree != null) {
 			tree.children().forEach(f -> {
@@ -383,18 +399,20 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 							.orElse(true);
 
 					if (match) {
-						providers.add(new Provider(new NoteAudioProvider(p, rootFor(p), getBpm()),
-													((FileWaveDataProviderTree) f).active()));
+						built.add(new Provider(new NoteAudioProvider(p, rootFor(p), getBpm()),
+												((FileWaveDataProviderTree) f).active()));
 					}
 				} catch (Exception e) {
 					warn(e.getMessage() + "(" + p.getResourcePath() + ")");
 				}
 			});
 
-			Provider.sortByStableIdentifier(providers);
+			Provider.sortByStableIdentifier(built);
 
 			latestSignature = tree.signature();
 		}
+
+		providers = built;
 
 		buildNotes();
 	}
@@ -409,18 +427,25 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		releaseDiscarded(previous);
 	}
 
-	/** Builds the notes list from the current providers, applying split/tuning if configured. */
+	/**
+	 * Builds the notes list from the current providers, applying split/tuning if
+	 * configured. The current providers are read once into a local, and the result
+	 * is published to {@link #notes} in a single assignment, so a concurrent rebuild
+	 * cannot swap the providers out mid-build and no reader sees a half-built list.
+	 */
 	private void buildNotes() {
-		if (providers == null) {
+		List<Provider> current = providers;
+
+		if (current == null) {
 			notes = null;
 			return;
 		}
 
 		if (getSplitDurationBeats() == null || getBpm() == null) {
-			providers.forEach(n -> n.getProvider().setTuning(tuning));
-			notes = providers;
+			current.forEach(n -> n.getProvider().setTuning(tuning));
+			notes = current;
 		} else {
-			notes = providers.stream().flatMap(n -> {
+			notes = current.stream().flatMap(n -> {
 				n.getProvider().setTuning(tuning);
 				return n.getProvider().split(getSplitDurationBeats()).stream()
 						.map(m -> new Provider(m, n.getActive()));

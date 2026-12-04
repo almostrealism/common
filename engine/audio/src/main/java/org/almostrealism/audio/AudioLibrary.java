@@ -635,25 +635,25 @@ public class AudioLibrary implements ConsoleFeatures {
 		root.children()
 				.map(Supplier::get)
 				.filter(Objects::nonNull)
-				.forEach(provider -> record(index, provider.getIdentifier(), provider));
+				.forEach(provider -> ContentIndex.record(index, provider.getIdentifier(), provider));
 
 		fileIndex.replace(index);
 		return index.size();
 	}
 
 	/**
-	 * Records where a provider's content is, if it is anywhere.
+	 * Indexes a file the library has just been given under its content identifier,
+	 * so a content lookup finds it before the next full {@link #refresh()}, which
+	 * for a large library is many minutes away. An unreadable file indexes nothing.
 	 *
-	 * @param index      the index being built
-	 * @param identifier the provider's content identifier
-	 * @param provider   the provider
+	 * @param file the file just added to the library
+	 * @return the content identifier it was indexed under, or {@code null} if none
 	 */
-	private void record(Map<String, File> index, String identifier,
-						FileWaveDataProvider provider) {
-		if (identifier == null || identifier.isBlank()) return;
-
-		File file = new File(provider.getKey());
-		if (file.isFile()) index.putIfAbsent(identifier, file);
+	public String indexFile(File file) {
+		if (file == null) return null;
+		String identifier = new FileWaveDataProvider(file).getIdentifier();
+		fileIndex.put(identifier, file);
+		return identifier;
 	}
 
 	/**
@@ -1488,7 +1488,7 @@ public class AudioLibrary implements ConsoleFeatures {
 				if (provider == null) return;
 
 				String identifier = provider.getIdentifier();
-				record(index, identifier, provider);
+				ContentIndex.record(index, identifier, provider);
 				if (!completeIdentifiers.contains(identifier) && (identifier == null || queued.add(identifier))) recompute.add(provider);
 			});
 

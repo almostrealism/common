@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -212,5 +213,60 @@ public class TreeNoteSourceSortContractTest extends TestSuiteBase {
 				.collect(Collectors.toList());
 
 		assertOrderedByLocation(sortedLocations(leaves));
+	}
+
+	/**
+	 * Rebuilding the provider list from several threads at once completes without
+	 * raising. Each rebuild builds and sorts its providers in a local list and
+	 * publishes it in a single assignment, so concurrent rebuilds never mutate or
+	 * sort the same list, and a concurrent reader never observes a half-built one.
+	 *
+	 * <p>This reproduces the field being handed a single new file while background
+	 * analysis is running: the pattern system reacts by rebuilding the source on
+	 * one thread while others read its notes. A rebuild that filled and sorted the
+	 * shared field in place let two rebuilds mutate the same list at once, raising
+	 * {@link java.util.ConcurrentModificationException} from the sort or the add.</p>
+	 */
+	@Test(timeout = 60000)
+	public void concurrentRebuildsDoNotCorruptTheProviderList() throws InterruptedException {
+		List<TestNode> leaves = IntStream.range(0, PROVIDER_COUNT)
+				.mapToObj(i -> String.format("/library/concurrent_%03d.wav", i))
+				.map(path -> new TestNode(new FileWaveDataProvider(path)))
+				.collect(Collectors.toList());
+
+		TreeNoteSource source = new TreeNoteSource(new TestNode(leaves), WesternChromatic.C1);
+
+		int threads = 8;
+		int iterationsPerThread = 300;
+		CountDownLatch start = new CountDownLatch(1);
+		List<Throwable> failures = Collections.synchronizedList(new ArrayList<>());
+		List<Thread> workers = new ArrayList<>();
+
+		for (int t = 0; t < threads; t++) {
+			boolean reader = (t % 4 == 0);
+			Thread worker = new Thread(() -> {
+				try {
+					start.await();
+					for (int i = 0; i < iterationsPerThread; i++) {
+						if (reader) {
+							source.getNotes().forEach(note -> { });
+						} else {
+							source.refresh();
+						}
+					}
+				} catch (Throwable e) {
+					failures.add(e);
+				}
+			});
+			workers.add(worker);
+			worker.start();
+		}
+
+		start.countDown();
+		for (Thread worker : workers) {
+			worker.join();
+		}
+
+		Assert.assertTrue("concurrent rebuilds raised " + failures, failures.isEmpty());
 	}
 }
