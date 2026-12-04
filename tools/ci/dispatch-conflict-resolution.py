@@ -436,6 +436,7 @@ def _dispatch_one(github, controller, repo, pr, branch, poll_attempts, sleep,
         skip(branch, "submit-failed")
         return
 
+    # TODO(review): pending status never resolves if the job blocks/fails; a set_status error here loses the dedupe mark.
     github.set_status(
         sha, CONFLICT_STATUS_CONTEXT, "pending",
         "Resolving merge conflict with %s" % controller.base_branch,
