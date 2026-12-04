@@ -95,7 +95,8 @@ public class ProducerWithRankAdapter<T> implements ProducerWithRank<T, PackedCol
 
 	/**
 	 * Protected constructor for subclasses that implement their own producer logic.
-	 * When using this constructor, the subclass must override {@link #get()}.
+	 * When using this constructor, the subclass must override {@link #getProducer()} or
+	 * {@link #get()}.
 	 *
 	 * @param rank  the rank producer
 	 */
@@ -242,18 +243,23 @@ public class ProducerWithRankAdapter<T> implements ProducerWithRank<T, PackedCol
 	}
 
 	/**
-	 * Returns the evaluable from the wrapped producer.
+	 * Returns the evaluable of the producer reported by {@link #getProducer()}. Delegating
+	 * through {@link #getProducer()} rather than the wrapped field lets a subclass built with
+	 * the self-referencing constructor supply its producer by overriding that method alone;
+	 * reading the field, which refers to this adapter, would recurse without end.
 	 *
-	 * @return the evaluable
-	 * @throws UnsupportedOperationException if using the protected constructor and get() is not overridden
+	 * @return the evaluable, or {@code null} if there is no producer
+	 * @throws UnsupportedOperationException if using the protected constructor and neither
+	 *         get() nor getProducer() is overridden
 	 */
 	@Override
 	public Evaluable<T> get() {
-		if (getProducer() == this) {
+		Producer<T> producer = getProducer();
+		if (producer == this) {
 			throw new UnsupportedOperationException();
-		} else {
-			return getProducer() == null ? null : p.get();
 		}
+
+		return producer == null ? null : producer.get();
 	}
 
 	/**

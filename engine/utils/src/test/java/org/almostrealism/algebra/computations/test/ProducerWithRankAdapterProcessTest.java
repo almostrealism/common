@@ -108,6 +108,36 @@ public class ProducerWithRankAdapterProcessTest extends TestSuiteBase {
 		Assert.assertSame(engine, engine.optimize(ProcessContext.base()));
 	}
 
+	/**
+	 * A self-referencing subclass that overrides only {@link ProducerWithRankAdapter#getProducer()}
+	 * evaluates through that producer, both directly and after optimization, instead of recursing
+	 * into itself; one that overrides neither method reports that it cannot be evaluated.
+	 */
+	@Test(timeout = 30000)
+	public void selfReferencingSubclassEvaluatesThroughItsProducer() {
+		CollectionProducer color = cp(values).multiply(2.0);
+		ProducerWithRankAdapter<PackedCollection> engine = new ProducerWithRankAdapter<>(c(1.0)) {
+			@Override
+			public Producer<PackedCollection> getProducer() { return color; }
+		};
+
+		PackedCollection direct = engine.get().evaluate();
+		assertEquals(2.0, direct.toDouble(0));
+		assertEquals(8.0, direct.toDouble(3));
+
+		Producer<PackedCollection> optimized =
+				(Producer<PackedCollection>) engine.optimize(ProcessContext.base());
+		assertEquals(6.0, optimized.get().evaluate().toDouble(2));
+
+		ProducerWithRankAdapter<PackedCollection> bare = new ProducerWithRankAdapter<>(c(1.0)) { };
+		try {
+			bare.get();
+			Assert.fail("A self-referencing adapter with no producer must not be evaluable");
+		} catch (UnsupportedOperationException expected) {
+			Assert.assertNotNull(expected);
+		}
+	}
+
 	/** Optimizing a subset of a ranked producer succeeds and leaves the value unchanged. */
 	@Test(timeout = 60000)
 	public void optimizedSubsetMatchesUnoptimized() {
