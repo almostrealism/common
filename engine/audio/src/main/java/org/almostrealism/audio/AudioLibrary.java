@@ -48,7 +48,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -230,7 +229,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	private volatile CompletableFuture<Void> latestRefresh =
 			CompletableFuture.completedFuture(null);
 
-	/** Persisted prototype index loaded from protobuf at startup. */
+	/** Prototype index when there is no backing store; the store holds it otherwise. */
 	private volatile PrototypeIndexData prototypeIndex;
 
 	/**
@@ -341,22 +340,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the persisted prototype index, or null if none has been loaded.
+	 * Returns the prototype index, from the backing {@link WaveDetailsStore} when configured, or null.
 	 *
 	 * @see #setPrototypeIndex(PrototypeIndexData)
 	 */
 	public PrototypeIndexData getPrototypeIndex() {
-		return prototypeIndex;
+		return store != null ? store.getPrototypeIndex() : prototypeIndex;
 	}
 
 	/**
-	 * Sets the prototype index, typically after loading from protobuf or
-	 * after background recomputation.
+	 * Sets the prototype index. When a {@link WaveDetailsStore} backs this
+	 * library the index is handed to it, so it is persisted on the next flush.
 	 *
 	 * @param prototypeIndex the index to store, or null to clear
 	 */
 	public void setPrototypeIndex(PrototypeIndexData prototypeIndex) {
-		this.prototypeIndex = prototypeIndex;
+		if (store != null) store.setPrototypeIndex(prototypeIndex);
+		else this.prototypeIndex = prototypeIndex;
 	}
 
 	/**
@@ -1594,7 +1594,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return true if the index should be recomputed
 	 */
 	public boolean isPrototypeIndexStale() {
-		return prototypeIndex == null
-				|| prototypeIndex.isStale(completeIdentifiers, currentModelId());
+		PrototypeIndexData index = getPrototypeIndex();
+		return index == null || index.isStale(completeIdentifiers, currentModelId());
 	}
 }

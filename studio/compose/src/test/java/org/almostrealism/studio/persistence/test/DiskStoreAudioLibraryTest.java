@@ -23,6 +23,7 @@ import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.persist.index.ProtobufDiskStore;
 import org.almostrealism.studio.discovery.PrototypeDiscovery;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
@@ -118,6 +119,74 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 						.forEach(File::delete);
 			}
 		}
+	}
+
+	/**
+	 * Verifies that a prototype index set on a store-backed library survives a
+	 * flush and reopen from the same directory: a client that saves through the
+	 * store keeps the index across a relaunch rather than recomputing it. All of
+	 * the index's content — communities, members, model identifier, sampled count
+	 * and timestamp — round-trips.
+	 */
+	@Test(timeout = 30000)
+	public void prototypeIndexSurvivesStoreReopen() {
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
+
+		long computedAt = 1_234_567L;
+		PrototypeIndexData index = new PrototypeIndexData(computedAt, "model-a", 500,
+				List.of(new PrototypeIndexData.Community("p-1", 0.9, List.of("p-1", "m-1", "m-2")),
+						new PrototypeIndexData.Community("p-2", 0.4, List.of("p-2", "m-3"))));
+		library.setPrototypeIndex(index);
+
+		library.stop();
+		store.flush();
+		store.close();
+
+		ProtobufWaveDetailsStore store2 = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library2 = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store2);
+
+		PrototypeIndexData restored = library2.getPrototypeIndex();
+		Assert.assertNotNull("the prototype index should survive a store reopen", restored);
+		Assert.assertEquals("computedAt round-trips", computedAt, restored.computedAt());
+		Assert.assertEquals("model identifier round-trips", "model-a", restored.modelIdentifier());
+		Assert.assertEquals("sampled identifier count round-trips", 500, restored.sampledIdentifierCount());
+		Assert.assertEquals("community count round-trips", 2, restored.communities().size());
+
+		PrototypeIndexData.Community first = restored.communities().get(0);
+		Assert.assertEquals("p-1", first.prototypeIdentifier());
+		Assert.assertEquals(0.9, first.centrality(), 1e-9);
+		Assert.assertEquals(List.of("p-1", "m-1", "m-2"), first.memberIdentifiers());
+
+		library2.stop();
+		store2.close();
+	}
+
+	/**
+	 * Verifies that a store-backed library saved without a prototype index reopens
+	 * with none, so the absent-index case is reported as such rather than failing.
+	 */
+	@Test(timeout = 30000)
+	public void libraryWithNoPrototypeIndexReopensWithNone() {
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
+		Assert.assertNull("a fresh store has no prototype index", library.getPrototypeIndex());
+
+		library.stop();
+		store.flush();
+		store.close();
+
+		ProtobufWaveDetailsStore store2 = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library2 = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store2);
+		Assert.assertNull("a library saved without an index reopens with none",
+				library2.getPrototypeIndex());
+
+		library2.stop();
+		store2.close();
 	}
 
 	/**
