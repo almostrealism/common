@@ -77,6 +77,28 @@ CONFLICT_STATUS_CONTEXT = "conflict-resolution"
 # RemediationBudgetGuard). A head carrying it has spent its budget.
 CAP_STATUS_CONTEXT = "remediation-cap"
 
+# An explicit User-Agent for every controller request. The controller sits
+# behind Cloudflare Access, whose bot check rejects urllib's default
+# ``Python-urllib/<version>`` agent (typically a 403) where curl — the agent the
+# shell scripts automated-intake.sh and register-workstream.sh use — passes.
+# Without this the accept-automated-jobs check and the registration both failed
+# the moment they reached the tunnel, and a controller that was in fact
+# accepting jobs read as closed. Any non-default agent clears the check; this
+# names the caller so the controller's access log attributes the request.
+CONTROLLER_USER_AGENT = "ar-conflict-resolution-dispatcher"
+
+
+def controller_error_detail(error):
+    """A short, credential-free description of a failed controller request, for
+    a log line: the HTTP status of an :class:`urllib.error.HTTPError`, otherwise
+    the connection reason (or the exception text when it carries none). The
+    Cloudflare Access service-token headers are never part of it, so the detail
+    is safe to print."""
+    if isinstance(error, urllib.error.HTTPError):
+        return "HTTP %s" % error.code
+    reason = getattr(error, "reason", None)
+    return str(reason) if reason is not None else str(error)
+
 
 class GitHub:
     """The GitHub REST calls the dispatcher makes, through the shared transient
@@ -144,16 +166,21 @@ class GitHub:
 
 
 class Controller:
-    """The controller operations the dispatcher performs, each through the
-    existing CI script, so the registration, the in-flight check and the
-    submission behave exactly as every other dispatch path does. Isolated behind
-    this class so ``dispatch`` can run against a fake."""
+    """The controller operations the dispatcher performs. The in-flight check
+    and the submission run the existing CI scripts (``workstream-idle.sh``,
+    ``submit-agent-job.sh``), so they behave exactly as every other dispatch path
+    does; the accept-automated-jobs check and the registration call the
+    controller directly over HTTP, through :meth:`_controller_json`, which sends
+    the explicit User-Agent and the transient retry those two need to clear the
+    Cloudflare Access tunnel and match the shell scripts' behaviour. Isolated
+    behind this class so ``dispatch`` can run against a fake."""
 
-    def __init__(self, repo_url, base_branch, run_url="", env=None):
+    def __init__(self, repo_url, base_branch, run_url="", env=None, log=print):
         self.repo_url = repo_url
         self.base_branch = base_branch
         self.run_url = run_url
         self.env = dict(os.environ if env is None else env)
+        self.log = log
 
     def _controller_base(self):
         url = self.env.get("CONTROLLER_URL", "").rstrip("/")
@@ -170,23 +197,75 @@ class Controller:
             return {"CF-Access-Client-Id": cid, "CF-Access-Client-Secret": secret}
         return {}
 
-    def accepts_automated(self):
-        """Whether the controller is accepting automated jobs. Fails closed: an
-        unreachable controller or a non-boolean answer reads as closed, so no
-        job is dispatched — the same contract as automated-intake.sh."""
-        base = self._controller_base()
+    def _controller_json(self, path, method="GET", body=None):
+        """Send one request to the controller and return its parsed JSON body.
+
+        Sends the explicit :data:`CONTROLLER_USER_AGENT` so the Cloudflare
+        Access bot check in front of the controller does not reject the request
+        the way it rejects urllib's default agent, attaches the Cloudflare Access
+        service-token headers, and retries a transient failure through the shared
+        :func:`collect_observed_flakes.read_with_retry` — the same transient-retry
+        contract the other controller-facing scripts carry. Raises
+        :class:`urllib.error.HTTPError` for a non-2xx answer, a connection error
+        (``URLError``/``OSError``/timeout) when the controller is unreachable, and
+        :class:`ValueError` when the body is not JSON, so the caller can tell the
+        three outcomes apart."""
         request = urllib.request.Request(
-            "%s/api/config/accept-automated-jobs" % base)
+            "%s%s" % (self._controller_base(), path),
+            data=json.dumps(body).encode("utf-8") if body is not None else None,
+            method=method)
         request.add_header("Accept", "application/json")
+        request.add_header("User-Agent", CONTROLLER_USER_AGENT)
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
         for key, value in self._cf_headers().items():
             request.add_header(key, value)
+        attempts = int(self.env.get("GITHUB_API_RETRY_ATTEMPTS",
+                                    flakes.REQUEST_RETRY_ATTEMPTS))
+        delay = float(self.env.get("GITHUB_API_RETRY_DELAY",
+                                   flakes.REQUEST_RETRY_DELAY_SECONDS))
+        raw = flakes.read_with_retry(request, attempts=attempts, delay=delay)
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
+
+    def accepts_automated(self):
+        """Whether the controller is accepting automated jobs. Fails closed — no
+        job is dispatched unless the controller answers an explicit ``true`` —
+        the same contract as automated-intake.sh, but it tells the three failing
+        outcomes apart instead of reporting every one as a closed intake: a
+        genuine ``false`` is a notice, while an unreachable or rejecting
+        controller and a malformed answer are warnings that name the HTTP status
+        or the exception (never the service-token credential)."""
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except Exception:
+            payload = self._controller_json(
+                "/api/config/accept-automated-jobs")
+        except urllib.error.HTTPError as error:
+            self.log("::warning::The controller rejected the "
+                     "accept-automated-jobs check (%s) — dispatching no "
+                     "conflict-resolution job." % controller_error_detail(error))
+            return False
+        except (urllib.error.URLError, OSError) as error:
+            self.log("::warning::Could not reach the controller for the "
+                     "accept-automated-jobs check (%s) — dispatching no "
+                     "conflict-resolution job." % controller_error_detail(error))
+            return False
+        except ValueError as error:
+            self.log("::warning::The controller's accept-automated-jobs answer "
+                     "was not valid JSON (%s) — dispatching no "
+                     "conflict-resolution job." % error)
             return False
         accept = payload.get("acceptAutomatedJobs")
-        return accept is True
+        if accept is True:
+            return True
+        if accept is False:
+            self.log("::notice::The controller is not accepting automated jobs "
+                     "— dispatching no conflict-resolution job.")
+            return False
+        self.log("::warning::The controller's accept-automated-jobs answer was "
+                 "malformed (acceptAutomatedJobs=%r) — dispatching no "
+                 "conflict-resolution job." % accept)
+        return False
 
     def register(self, branch):
         """Find-or-create the branch's workstream, returning
@@ -194,25 +273,34 @@ class Controller:
         true when the branch's workstream is owned by another repository and
         this one only lists it as a dependent — the case the owning repository's
         job resolves. Returns ``(None, False)`` when the controller could not be
-        reached or answered an error."""
-        base = self._controller_base()
+        reached or answered an error, and reports why with a warning (the HTTP
+        status or the exception, never the service-token credential) rather than
+        skipping the pull request silently."""
         body = {"defaultBranch": branch, "baseBranch": self.base_branch,
                 "repoUrl": self.repo_url,
                 "settledCiTrigger": self.env.get("SETTLED_CI_TRIGGER",
                                                   "deployment:test")}
-        request = urllib.request.Request(
-            "%s/api/workstreams" % base,
-            data=json.dumps(body).encode("utf-8"), method="POST")
-        request.add_header("Content-Type", "application/json")
-        request.add_header("Accept", "application/json")
-        for key, value in self._cf_headers().items():
-            request.add_header(key, value)
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                payload = json.loads(response.read().decode("utf-8"))
-        except Exception:
+            payload = self._controller_json(
+                "/api/workstreams", method="POST", body=body)
+        except urllib.error.HTTPError as error:
+            self.log("::warning::The controller rejected registration of %s (%s) "
+                     "— skipping it this round." % (branch,
+                                                    controller_error_detail(error)))
+            return (None, False)
+        except (urllib.error.URLError, OSError) as error:
+            self.log("::warning::Could not reach the controller to register %s "
+                     "(%s) — skipping it this round." % (branch,
+                                                    controller_error_detail(error)))
+            return (None, False)
+        except ValueError as error:
+            self.log("::warning::The controller's registration answer for %s was "
+                     "not valid JSON (%s) — skipping it this round."
+                     % (branch, error))
             return (None, False)
         if not payload.get("ok"):
+            self.log("::warning::The controller did not register %s (no ok in its "
+                     "answer) — skipping it this round." % branch)
             return (None, False)
         return (payload.get("workstreamId") or None,
                 bool(payload.get("matchedAsDependentRepo")))
@@ -350,9 +438,10 @@ def dispatch(github, controller, repo, poll_attempts=3, sleep=None,
     ``skipped`` (a list of ``{branch, reason}``)."""
     summary = {"dispatched": [], "skipped": [], "intake_open": True}
 
+    # accepts_automated() has already logged why intake is not open — a notice
+    # for a genuine ``false``, a warning for an unreachable or malformed answer —
+    # so the gate only records the decision here and dispatches nothing.
     if not controller.accepts_automated():
-        log("::notice::The controller is not accepting automated jobs — "
-            "no conflict-resolution job is dispatched")
         summary["intake_open"] = False
         return summary
 
@@ -477,6 +566,17 @@ def main(argv=None):
     summary = dispatch(github, controller, repo,
                        poll_attempts=args.poll_attempts, dry_run=args.dry_run)
 
+    if not summary["intake_open"]:
+        # accepts_automated() already said, accurately, why intake is not open.
+        print("Intake is not open; no pull requests were considered.")
+        return 0
+
+    considered = len(summary["dispatched"]) + len(summary["skipped"])
+    print("Considered %d open pull request(s):" % considered)
+    for branch in summary["dispatched"]:
+        print("  - %s: dispatched" % branch)
+    for entry in summary["skipped"]:
+        print("  - %s: skipped (%s)" % (entry["branch"], entry["reason"]))
     print("Dispatched %d conflict-resolution job(s); skipped %d pull request(s)."
           % (len(summary["dispatched"]), len(summary["skipped"])))
     return 0

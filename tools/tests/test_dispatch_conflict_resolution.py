@@ -7,8 +7,11 @@ in-flight, submit failure — and the one happy path are driven with
 recorded-shaped payloads and fakes, with no network.
 """
 import importlib.util
+import json
 import os
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _CI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ci")
 _SCRIPT = os.path.join(_CI_DIR, "dispatch-conflict-resolution.py")
@@ -218,6 +221,17 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual("in-flight", reasons(summary)["busy"])
         self.assertEqual([], controller.submitted)
 
+    def test_a_registration_failure_is_skipped_and_dispatches_nothing(self):
+        # register() returns (None, False) on a controller error; the pull
+        # request is skipped with reason register-failed and nothing is marked.
+        github = FakeGitHub([pr(branch="unregistered", sha="s")],
+                            details={1: detail(sha="s")})
+        controller = FakeController(workstream_id=None)
+        summary = run(github, controller)
+        self.assertEqual([], summary["dispatched"])
+        self.assertEqual("register-failed", reasons(summary)["unregistered"])
+        self.assertEqual([], github.set_statuses)
+
     def test_a_failed_submission_marks_no_status(self):
         github = FakeGitHub([pr(branch="fails", sha="s")],
                             details={1: detail(sha="s")})
@@ -259,6 +273,208 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(dispatch_mod.has_status(statuses, "ctx",
                                                  states=("failure",)))
         self.assertFalse(dispatch_mod.has_status(statuses, "missing"))
+
+
+class _ControllerStub:
+    """A localhost stand-in for the FlowTree controller, for the real
+    ``Controller`` class. ``get`` and ``post`` are each a ``(status, body)`` the
+    matching endpoint answers with (a ``bytes`` body is sent verbatim, so a
+    non-JSON answer can be simulated). Every request is recorded as
+    ``(method, path, headers)`` so a test can assert the User-Agent and the
+    Cloudflare Access headers were sent. Pure Python over http.server — no jq,
+    no curl — so it runs anywhere."""
+
+    def __init__(self, get=(200, {"acceptAutomatedJobs": True}),
+                 post=(200, {"ok": True, "workstreamId": "ws-1"})):
+        self.get = get
+        self.post = post
+        self.seen = []
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _reply(self, status, payload):
+                data = payload if isinstance(payload, bytes) \
+                    else json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                stub.seen.append(("GET", self.path, dict(self.headers)))
+                self._reply(*stub.get)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(length)
+                stub.seen.append(("POST", self.path, dict(self.headers)))
+                self._reply(*stub.post)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class ControllerIntakeTests(unittest.TestCase):
+    """The real ``Controller.accepts_automated`` against a controller stub:
+    every request carries the explicit User-Agent (so Cloudflare Access does not
+    reject it the way it rejects urllib's default) and the Cloudflare Access
+    headers, the three failing outcomes are told apart, and every one fails
+    closed."""
+
+    def _controller(self, stub):
+        self.addCleanup(stub.close)
+        self.messages = []
+        return dispatch_mod.Controller(
+            "git@github.com:almostrealism/common.git", "master",
+            env={"CONTROLLER_URL": stub.url, "CF_ACCESS_CLIENT_ID": "cid",
+                 "CF_ACCESS_CLIENT_SECRET": "sekret",
+                 "GITHUB_API_RETRY_ATTEMPTS": "1", "GITHUB_API_RETRY_DELAY": "0"},
+            log=lambda message: self.messages.append(message))
+
+    def test_an_accepting_controller_opens_the_gate(self):
+        stub = _ControllerStub(get=(200, {"acceptAutomatedJobs": True}))
+        controller = self._controller(stub)
+        self.assertTrue(controller.accepts_automated())
+        method, path, headers = stub.seen[0]
+        self.assertEqual(("GET", "/api/config/accept-automated-jobs"),
+                         (method, path))
+        lowered = {k.lower(): v for k, v in headers.items()}
+        self.assertEqual(dispatch_mod.CONTROLLER_USER_AGENT,
+                         lowered["user-agent"])
+        self.assertEqual(("cid", "sekret"),
+                         (lowered["cf-access-client-id"],
+                          lowered["cf-access-client-secret"]))
+
+    def test_a_closed_intake_is_a_notice(self):
+        controller = self._controller(
+            _ControllerStub(get=(200, {"acceptAutomatedJobs": False})))
+        self.assertFalse(controller.accepts_automated())
+        self.assertTrue(any(m.startswith("::notice::") and
+                            "not accepting automated jobs" in m
+                            for m in self.messages),
+                        self.messages)
+
+    def test_a_rejecting_controller_is_a_warning_with_the_status(self):
+        # A non-2xx answer (Cloudflare's 403, say) must not read as a closed
+        # intake: it is a warning that names the HTTP status, never the secret.
+        controller = self._controller(
+            _ControllerStub(get=(403, {"error": "forbidden"})))
+        self.assertFalse(controller.accepts_automated())
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertIn("HTTP 403", warning)
+        self.assertNotIn("sekret", warning)
+        self.assertFalse(any(m.startswith("::notice::") for m in self.messages))
+
+    def test_an_unreachable_controller_is_a_warning(self):
+        stub = _ControllerStub()
+        url = stub.url
+        stub.close()
+        self.messages = []
+        controller = dispatch_mod.Controller(
+            "git@github.com:almostrealism/common.git", "master",
+            env={"CONTROLLER_URL": url, "GITHUB_API_RETRY_ATTEMPTS": "1",
+                 "GITHUB_API_RETRY_DELAY": "0"},
+            log=lambda message: self.messages.append(message))
+        self.assertFalse(controller.accepts_automated())
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
+    def test_a_malformed_body_is_a_warning(self):
+        controller = self._controller(_ControllerStub(get=(200, b"not json")))
+        self.assertFalse(controller.accepts_automated())
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
+    def test_a_non_boolean_answer_is_a_warning(self):
+        controller = self._controller(
+            _ControllerStub(get=(200, {"acceptAutomatedJobs": "true"})))
+        self.assertFalse(controller.accepts_automated())
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
+    def test_an_error_dispatches_nothing(self):
+        # The gate failing closed on an error means dispatch submits nothing and
+        # records the intake as not open, so a controller blip never dispatches.
+        stub = _ControllerStub(get=(503, {"ok": False}))
+        controller = self._controller(stub)
+        github = FakeGitHub([pr(branch="feature", sha="s")],
+                            details={1: detail(sha="s")})
+        summary = dispatch_mod.dispatch(
+            github, controller, REPO, sleep=lambda: None,
+            log=lambda *a, **k: None)
+        self.assertFalse(summary["intake_open"])
+        self.assertEqual([], summary["dispatched"])
+
+
+class ControllerRegisterTests(unittest.TestCase):
+    """The real ``Controller.register`` against a controller stub: it reads the
+    workstream id and the dependent-repo match from the controller's answer, and
+    reports a failure with a warning rather than skipping it silently."""
+
+    def _controller(self, stub):
+        self.addCleanup(stub.close)
+        self.messages = []
+        return dispatch_mod.Controller(
+            "git@github.com:almostrealism/common.git", "master",
+            env={"CONTROLLER_URL": stub.url, "CF_ACCESS_CLIENT_ID": "cid",
+                 "CF_ACCESS_CLIENT_SECRET": "sekret",
+                 "GITHUB_API_RETRY_ATTEMPTS": "1", "GITHUB_API_RETRY_DELAY": "0"},
+            log=lambda message: self.messages.append(message))
+
+    def test_a_registration_returns_the_workstream_id(self):
+        stub = _ControllerStub(post=(200, {"ok": True, "workstreamId": "ws-7"}))
+        controller = self._controller(stub)
+        self.assertEqual(("ws-7", False), controller.register("feature"))
+        method, path, headers = stub.seen[0]
+        self.assertEqual(("POST", "/api/workstreams"), (method, path))
+        lowered = {k.lower(): v for k, v in headers.items()}
+        self.assertEqual(dispatch_mod.CONTROLLER_USER_AGENT,
+                         lowered["user-agent"])
+        self.assertEqual("sekret", lowered["cf-access-client-secret"])
+
+    def test_a_dependent_repo_match_is_reported(self):
+        controller = self._controller(_ControllerStub(
+            post=(200, {"ok": True, "existing": True, "workstreamId": "ws-7",
+                        "matchedAsDependentRepo": True})))
+        self.assertEqual(("ws-7", True), controller.register("feature"))
+
+    def test_a_rejected_registration_is_a_warning(self):
+        controller = self._controller(
+            _ControllerStub(post=(500, {"ok": False})))
+        self.assertEqual((None, False), controller.register("feature"))
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertIn("HTTP 500", warning)
+        self.assertNotIn("sekret", warning)
+
+    def test_a_not_ok_answer_is_a_warning(self):
+        controller = self._controller(
+            _ControllerStub(post=(200, {"ok": False})))
+        self.assertEqual((None, False), controller.register("feature"))
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
+
+class ControllerErrorDetailTests(unittest.TestCase):
+    def test_an_http_error_detail_names_the_status(self):
+        import urllib.error
+        error = urllib.error.HTTPError("u", 403, "Forbidden", {}, None)
+        self.assertEqual("HTTP 403",
+                         dispatch_mod.controller_error_detail(error))
+
+    def test_a_connection_error_detail_names_the_reason(self):
+        import urllib.error
+        error = urllib.error.URLError("connection refused")
+        self.assertIn("connection refused",
+                      dispatch_mod.controller_error_detail(error))
 
 
 if __name__ == "__main__":
