@@ -16,6 +16,7 @@
 
 package org.almostrealism.bioscience.connectome;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -24,9 +25,12 @@ import org.almostrealism.ml.StateDictionary;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -51,6 +55,13 @@ import java.util.stream.IntStream;
  *       order.</li>
  * </ul>
  *
+ * <p>A small matrix, such as a committed test fixture, may instead hold its tensors as text, read
+ * when there is no {@value #WEIGHTS_FILE}: {@value #COUNTS_FILE}, a header line followed by the
+ * name, size and outgoing synapse count of each type, tab-separated, in index order; and
+ * {@value #WEIGHTS_TEXT_FILE}, a header line followed by the postsynaptic index, presynaptic
+ * index and value of every non-zero entry, tab-separated. Both layouts load to the same
+ * tensors.</p>
+ *
  * <p>Because rows are postsynaptic, the matrix is used as is for the input {@code W r} of a
  * population whose unit {@code i} is type {@code i}. The counts are not normalized; a model that
  * wants the mean input per neuron of a type scales the rows by {@link #inverseTypeSizes()}.</p>
@@ -70,6 +81,28 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 
 	/** The file listing each type's superclass and class in index order. */
 	public static final String ANNOTATIONS_FILE = "cell-type-annotations.tsv";
+
+	/** The text layout's file of the non-zero matrix entries, read when {@value #WEIGHTS_FILE} is absent. */
+	public static final String WEIGHTS_TEXT_FILE = "cell-type-weights.tsv";
+
+	/** The text layout's file of each type's size and outgoing synapse count in index order. */
+	public static final String COUNTS_FILE = "cell-type-counts.tsv";
+
+	/**
+	 * The largest count {@value #COUNTS_FILE} may give, {@code 2^24}: the text layout stages its
+	 * counts in single precision, which holds every integer up to this exactly and rounds some above
+	 * it. A matrix with larger counts belongs in {@value #WEIGHTS_FILE}, which stores them as integers.
+	 */
+	public static final int MAX_TEXT_COUNT = 1 << 24;
+
+	/** The header line of {@value #ANNOTATIONS_FILE}. */
+	public static final String ANNOTATIONS_HEADER = "type\tsuperclass\tclass";
+
+	/** The header line of {@value #COUNTS_FILE}. */
+	public static final String COUNTS_HEADER = "type\tsize\tout_synapses";
+
+	/** The header line of {@value #WEIGHTS_TEXT_FILE}. */
+	public static final String WEIGHTS_TEXT_HEADER = "post\tpre\tweight";
 
 	/** The loaded tensors. */
 	private final StateDictionary tensors;
@@ -140,8 +173,9 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	/**
 	 * Loads a connectome from the output directory of the conversion script.
 	 *
-	 * @param directory the directory holding {@value #WEIGHTS_FILE}, {@value #TYPES_FILE} and
-	 *                  {@value #ANNOTATIONS_FILE}
+	 * @param directory the directory holding {@value #WEIGHTS_FILE} (or the text layout's
+	 *                  {@value #COUNTS_FILE} and {@value #WEIGHTS_TEXT_FILE}), {@value #TYPES_FILE}
+	 *                  and {@value #ANNOTATIONS_FILE}
 	 * @return the loaded connectome
 	 * @throws IOException              if a file cannot be read
 	 * @throws IllegalArgumentException if a tensor is missing, the shapes disagree with the
@@ -149,31 +183,180 @@ public class CellTypeConnectome implements CollectionFeatures, Destroyable {
 	 *                                  same types in the same order
 	 */
 	public static CellTypeConnectome load(File directory) throws IOException {
-		List<String> names = Files.readAllLines(new File(directory, TYPES_FILE).toPath(), StandardCharsets.UTF_8);
-		names.removeIf(String::isEmpty);
+		List<String> names = lines(directory, TYPES_FILE);
 
-		List<String> rows = Files.readAllLines(new File(directory, ANNOTATIONS_FILE).toPath(), StandardCharsets.UTF_8);
-		rows.removeIf(String::isEmpty);
 		List<String> superclasses = new ArrayList<>();
 		List<String> classes = new ArrayList<>();
-		for (int i = 1; i < rows.size(); i++) {
-			String[] fields = rows.get(i).split("\t", -1);
-			if (fields.length != 3 || i > names.size() || !fields[0].equals(names.get(i - 1))) {
-				throw new IllegalArgumentException("Line " + (i + 1) + " of " + ANNOTATIONS_FILE
-						+ " does not annotate type " + (i - 1) + " of " + TYPES_FILE);
-			}
-
+		for (String[] fields : typeRows(directory, ANNOTATIONS_FILE, ANNOTATIONS_HEADER, names)) {
 			superclasses.add(fields[1]);
 			classes.add(fields[2]);
 		}
 
-		StateDictionary tensors = new StateDictionary(directory.getPath());
+		StateDictionary tensors = new File(directory, WEIGHTS_FILE).exists()
+				? new StateDictionary(directory.getPath()) : readTextTensors(directory, names);
 		try {
 			return new CellTypeConnectome(tensors, names, superclasses, classes);
 		} catch (RuntimeException e) {
 			tensors.destroy();
 			throw e;
 		}
+	}
+
+	/**
+	 * Reads the non-empty lines of a file of a connectome directory.
+	 *
+	 * @param directory the connectome directory
+	 * @param file      the file name
+	 * @return the non-empty lines, in order
+	 * @throws IOException if the file cannot be read
+	 */
+	private static List<String> lines(File directory, String file) throws IOException {
+		List<String> lines = Files.readAllLines(new File(directory, file).toPath(), StandardCharsets.UTF_8);
+		lines.removeIf(String::isEmpty);
+		return lines;
+	}
+
+	/**
+	 * Reads the non-empty lines of a tab-separated file of a connectome directory whose first
+	 * line is a header, checking that the header is the expected one so that a file without it,
+	 * or with its columns in another order, is refused rather than read with a row dropped.
+	 *
+	 * @param directory the connectome directory
+	 * @param file      the file name
+	 * @param header    the header line the file must begin with
+	 * @return the non-empty lines, in order, the header first
+	 * @throws IOException              if the file cannot be read
+	 * @throws IllegalArgumentException if the first non-empty line is not {@code header}
+	 */
+	private static List<String> headedLines(File directory, String file, String header) throws IOException {
+		List<String> lines = lines(directory, file);
+		if (lines.isEmpty() || !lines.get(0).equals(header)) {
+			throw new IllegalArgumentException(file + " does not begin with the header line \""
+					+ header.replace("\t", "\\t") + "\"");
+		}
+
+		return lines;
+	}
+
+	/**
+	 * Reads a tab-separated file that has a header line followed by one row of three fields per
+	 * type, in index order, the first field being the type name.
+	 *
+	 * @param directory the connectome directory
+	 * @param file      the file name
+	 * @param header    the header line the file must begin with
+	 * @param names     the type names in index order
+	 * @return the fields of each type's row, in index order
+	 * @throws IOException              if the file cannot be read
+	 * @throws IllegalArgumentException if the header is not {@code header}, a row does not hold
+	 *                                  three fields for the type of its index, or the file does
+	 *                                  not have one row per type
+	 */
+	private static List<String[]> typeRows(File directory, String file, String header,
+										   List<String> names) throws IOException {
+		List<String> rows = headedLines(directory, file, header);
+		List<String[]> result = new ArrayList<>();
+		for (int i = 1; i < rows.size(); i++) {
+			String[] fields = rows.get(i).split("\t", -1);
+			if (fields.length != 3 || i > names.size() || !fields[0].equals(names.get(i - 1))) {
+				throw new IllegalArgumentException("Line " + (i + 1) + " of " + file
+						+ " does not describe type " + (i - 1) + " of " + TYPES_FILE);
+			}
+
+			result.add(fields);
+		}
+
+		if (result.size() != names.size()) {
+			throw new IllegalArgumentException(file + " describes " + result.size() + " of the "
+					+ names.size() + " types of " + TYPES_FILE);
+		}
+
+		return result;
+	}
+
+	/**
+	 * Reads the tensors of the text layout, {@value #COUNTS_FILE} and {@value #WEIGHTS_TEXT_FILE},
+	 * into a dictionary holding the same {@code weights}, {@code type_sizes} and
+	 * {@code type_out_synapses} entries as {@value #WEIGHTS_FILE}.
+	 *
+	 * @param directory the connectome directory
+	 * @param names     the type names in index order
+	 * @return the tensors, owned by the caller
+	 * @throws IOException              if a file cannot be read
+	 * @throws IllegalArgumentException if a file lacks its header, a row is malformed, names an
+	 *                                  index out of range, holds a weight that is not finite in
+	 *                                  single precision, repeats an entry an earlier row already
+	 *                                  gave, or gives a type a size below one, a negative outgoing
+	 *                                  synapse count, or a count above {@link #MAX_TEXT_COUNT}
+	 */
+	private static StateDictionary readTextTensors(File directory, List<String> names) throws IOException {
+		int t = names.size();
+		ByteBuffer sizes = values(t);
+		ByteBuffer outSynapses = values(t);
+		List<String[]> counts = typeRows(directory, COUNTS_FILE, COUNTS_HEADER, names);
+		for (int i = 0; i < t; i++) {
+			int size = Integer.parseInt(counts.get(i)[1]);
+			int out = Integer.parseInt(counts.get(i)[2]);
+			if (size <= 0 || out < 0) {
+				throw new IllegalArgumentException("Line " + (i + 2) + " of " + COUNTS_FILE + " gives type "
+						+ names.get(i) + " size " + size + " and " + out + " outgoing synapses; a type has"
+						+ " at least one neuron and no negative synapse count");
+			} else if (size > MAX_TEXT_COUNT || out > MAX_TEXT_COUNT) {
+				throw new IllegalArgumentException("Line " + (i + 2) + " of " + COUNTS_FILE + " gives type "
+						+ names.get(i) + " size " + size + " and " + out + " outgoing synapses, but the"
+						+ " text layout holds counts exactly only up to " + MAX_TEXT_COUNT);
+			}
+
+			sizes.putFloat(i * Float.BYTES, size);
+			outSynapses.putFloat(i * Float.BYTES, out);
+		}
+
+		ByteBuffer weights = values(t * t);
+		BitSet given = new BitSet(t * t);
+		List<String> entries = headedLines(directory, WEIGHTS_TEXT_FILE, WEIGHTS_TEXT_HEADER);
+		for (int i = 1; i < entries.size(); i++) {
+			String[] fields = entries.get(i).split("\t", -1);
+			int post = fields.length == 3 ? Integer.parseInt(fields[0]) : -1;
+			int pre = fields.length == 3 ? Integer.parseInt(fields[1]) : -1;
+			if (post < 0 || post >= t || pre < 0 || pre >= t) {
+				throw new IllegalArgumentException("Line " + (i + 1) + " of " + WEIGHTS_TEXT_FILE
+						+ " is not an entry of the " + t + " x " + t + " matrix");
+			}
+
+			float value = Float.parseFloat(fields[2]);
+			if (!Float.isFinite(value)) {
+				throw new IllegalArgumentException("Line " + (i + 1) + " of " + WEIGHTS_TEXT_FILE
+						+ " holds the non-finite weight " + fields[2]);
+			}
+
+			int entry = post * t + pre;
+			if (given.get(entry)) {
+				throw new IllegalArgumentException("Line " + (i + 1) + " of " + WEIGHTS_TEXT_FILE
+						+ " repeats the entry for post " + post + ", pre " + pre);
+			}
+
+			given.set(entry);
+			weights.putFloat(entry * Float.BYTES, value);
+		}
+
+		Map<String, PackedCollection> tensors = new HashMap<>();
+		tensors.put("weights", PackedCollection.load(new TraversalPolicy(t, t), weights));
+		tensors.put("type_sizes", PackedCollection.load(new TraversalPolicy(t), sizes));
+		tensors.put("type_out_synapses", PackedCollection.load(new TraversalPolicy(t), outSynapses));
+		return new StateDictionary(tensors);
+	}
+
+	/**
+	 * Allocates a zeroed buffer of single-precision values in native order, the form
+	 * {@link PackedCollection#load(TraversalPolicy, ByteBuffer...)} stages values from. The
+	 * safetensors layout stores the matrix in single precision too, and counts up to
+	 * {@link #MAX_TEXT_COUNT} are exact in it.
+	 *
+	 * @param count the number of values
+	 * @return the buffer, positioned at its first value
+	 */
+	private static ByteBuffer values(int count) {
+		return ByteBuffer.allocateDirect(count * Float.BYTES).order(ByteOrder.nativeOrder());
 	}
 
 	/** Returns the number of types. */

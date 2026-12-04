@@ -118,6 +118,17 @@ public abstract class CollectionConstantComputation extends TraversableExpressio
 	protected boolean isOutputRelative() { return false; }
 
 	/**
+	 * A constant fill is inlined as its value at every element, which is never more expensive
+	 * than reading a materialized buffer, so a large instance is not isolated for its size.
+	 * This also keeps a large {@link CollectionZerosComputation}, which must never be isolated,
+	 * out of the size-based isolation rule.
+	 *
+	 * @return Always {@code false}
+	 */
+	@Override
+	protected boolean isMaterializableConstant() { return false; }
+
+	/**
 	 * Creates the expression that represents this constant computation.
 	 *
 	 * <p>Subclasses must implement this method to return a {@link ConstantCollectionExpression}
