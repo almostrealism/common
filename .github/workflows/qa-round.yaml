@@ -343,7 +343,7 @@ jobs:
       # branch qa-cadence.sh reads the interval from survives; a branch with a
       # commit of its own is kept. Skipped on a forced run, as archiving is.
       - name: Delete previous rounds' empty branches
-        if: steps.qa_branch.outcome == 'success' && steps.decide.outputs.reason != 'forced'
+        if: steps.decide.outputs.run == 'true' && steps.qa_branch.outcome == 'success' && steps.decide.outputs.reason != 'forced'
         env:
           BRANCH_PREFIX: ${{ inputs.branch-prefix }}
           KEEP_BRANCH: ${{ steps.qa_branch.outputs.branch }}
