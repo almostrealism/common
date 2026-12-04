@@ -4,8 +4,14 @@ Lifting the priority and moving a task to `ready` is not enough on its own. A
 task is claimed by a planning round only when it is open, in the `ready` stage,
 unlinked to a workstream, unblocked **and in the release being planned** — so a
 task with no release stays unclaimable however high its priority, and the raise
-accomplishes nothing a person sees. When you raise such a task, in one
-`tracker_update_task` call:
+accomplishes nothing a person sees.
+
+Raise only a task in **this** repository's tracker project — the one whose
+`project_id` you resolved with `tracker_list_projects` and passed on your list
+and search calls. A task of any other project is never raised, re-staged or
+given a release, however closely it matches the failure.
+
+When you raise such a task, in one `tracker_update_task` call:
 
 - lift its `priority`;
 - move it to the `ready` stage;

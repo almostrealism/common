@@ -71,6 +71,16 @@ job with `github_job_logs`, before you diagnose anything.
    moves nothing a person sees, and the next round is handed the same failure.
    So, for each such task:
 
+   - **Confirm it is this repository's task first.** The `planner` role lets
+     you edit any task in the workspace, and the tracker's list and search tools
+     span every repository's project unless given a `project_id`. Before you
+     escalate anything, resolve this repository's project id with
+     `tracker_list_projects` — the project whose releases are named for this
+     repository (for example, `Common` followed by a version) — and pass that
+     `project_id` on every `tracker_search_tasks` and `tracker_list_tasks` call
+     you make to find the tracked failure. Escalate a task only when
+     `tracker_get_task` shows it belongs to that project; a matching task in
+     another repository's project is not yours to raise or reassign.
    - **Raise it** so a planning round can claim it and turn it into a pull
      request instead of leaving it to wait. A master-fix round is granted the
      `planner` role for exactly this, so `tracker_update_task` may edit a task it

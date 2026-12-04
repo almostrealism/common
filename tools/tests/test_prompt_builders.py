@@ -757,6 +757,31 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertLess(text.index("send_alert"), text.index("tracker_add_artifact"))
         self.assertIn("`planner` role for exactly this", text)
 
+    def test_master_fix_escalation_is_scoped_to_this_repositorys_project(self):
+        """The `planner` role lets a master-fix round edit any task in its
+        workspace, and the tracker's list and search tools span every project
+        unless given a `project_id`. Before escalating, the round must resolve
+        this repository's project with `tracker_list_projects`, pass that
+        `project_id` on its search and list calls, and raise only a task of that
+        project — so a matching task from another repository is never raised or
+        reassigned. The confirmation must come before the raise, and the shared
+        raise fragment must refuse another project's task on its own as well.
+        """
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        fragment = _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt"))
+        text = template.replace("@include raise-master-blocking.txt", fragment)
+        for phrase in ("tracker_list_projects", "project_id", "tracker_search_tasks",
+                       "tracker_list_tasks", "tracker_get_task",
+                       "another repository's project"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertLess(text.index("Confirm it is this repository's task first"),
+                        text.index("**Raise it**"))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_update_task` may edit"))
+        self.assertIn("Raise only a task in **this** repository's tracker project",
+                      fragment)
+
     def test_master_fix_names_each_failing_test_in_its_pull_request(self):
         """The known-failure gate recognises a tracking pull request only by the
         fully-qualified `pkg.Class#method` token of each failing test, so the
