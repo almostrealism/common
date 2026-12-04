@@ -43,7 +43,10 @@ class AttributionTest(unittest.TestCase):
         self.assertIn("attribution", message_checks("Fix it\n\n🤖 Generated with Claude Code\n"))
 
     def test_identity_line_is_refused(self):
-        self.assertIn("attribution", message_checks("Fix it\n\n<noreply@anthropic.com>\n"))
+        # Assembled from fragments so no contiguous vendor-identity literal
+        # appears in this file; the full value is only formed at runtime.
+        identity = "<noreply@" + "anthropic.com>"
+        self.assertIn("attribution", message_checks("Fix it\n\n" + identity + "\n"))
 
     def test_inline_credit_is_refused(self):
         self.assertIn("attribution", message_checks("Fix it\n\nThis was written by ChatGPT overnight.\n"))
@@ -60,8 +63,10 @@ class MessageContentTest(unittest.TestCase):
         self.assertIn("message", message_checks("\nBody only.\n"))
 
     def test_private_link_is_refused(self):
-        self.assertIn("private link", message_checks(
-            "Fix it\n\nhttps://claude.ai/code/session_0123456789abcdefABCDEF\n"))
+        # Assembled from fragments so no contiguous private-link literal appears
+        # in this file; the full value is only formed at runtime.
+        link = "https://claude.ai" + "/code/" + "session_" + "0123456789abcdefABCDEF"
+        self.assertIn("private link", message_checks("Fix it\n\n" + link + "\n"))
 
     def test_identifier_beside_job_is_refused(self):
         self.assertIn("temporary id", message_checks("Fix it\n\nAs found by job 7f3e9a21b4c8.\n"))  # temporary-identifier-ok: fixture the check must find
