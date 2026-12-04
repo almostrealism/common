@@ -94,24 +94,36 @@ Add the following:
     lookbehind alternative is a single fixed-width term, which Python's `re`
     requires.
   - the tool name: `\bgithub_create_pr\b`.
-- `_PR_INSTRUCTION_NEGATION`, a narrow exemption for a line that tells the agent *not*
+- `_PR_INSTRUCTION_NEGATION`, a narrow exemption for a clause that tells the agent *not*
   to open one: `\b(?:do\s+not|don't|never|no\s+need\s+to|must\s+not|should\s+not)\b`
-  placed before the verb on the same line. "Do not open a PR; the harness does" is the
-  correct instruction and must pass.
+  placed before the verb **within the same clause** as the match. The exemption is
+  scoped to the clause, not the whole line: `_scan_lines` splits each line on clause
+  boundaries (`;` and `.`) and applies the negation only to the clause that contains the
+  matched verb. So "Do not open a PR; the harness does" passes (the negation and the verb
+  share a clause), while "Do not push to master; open a PR instead" is still flagged —
+  its second clause instructs the agent to open one and carries no negation. A
+  whole-line exemption would wrongly accept the second phrasing; see Open question 5.
 - `_lint_prompt_for_pr_instructions(prompt) -> list` returns
   `(line_number, snippet, reason)` tuples. It has the same shape and the same
   first-match-per-line rule as `_lint_prompt_for_commit_sequencing`. To avoid
   duplicating the line loop, both functions will share one private
-  `_scan_lines(prompt, patterns)` helper inside the module. Two differences
+  `_scan_lines(prompt, patterns, clause_scoped)` helper inside the module. Two differences
   between the two linters have to survive that sharing:
-  - **Per-pattern exemption.** The commit patterns are `(pattern, reason,
-    exemption)` triples, where a third-element regex (`_COMMIT_READ_CONTEXT`)
-    cancels a match on the same line. The PR patterns carry their exemption the
-    same way — `(pattern, reason, _PR_INSTRUCTION_NEGATION)` — so both lists are
-    the same triple shape and `_scan_lines` applies the third element uniformly
-    (a `None` third element means "no exemption"). The regex guards above are
-    *inside* the pattern; `_PR_INSTRUCTION_NEGATION` is the line-level "do not
-    open one" exemption applied on top.
+  - **Per-pattern exemption, and its scope.** The commit patterns are
+    `(pattern, reason, exemption)` triples, where a third-element regex
+    (`_COMMIT_READ_CONTEXT`) cancels a match. The PR patterns carry their
+    exemption the same way — `(pattern, reason, _PR_INSTRUCTION_NEGATION)` — so
+    both lists are the same triple shape and `_scan_lines` applies the third
+    element uniformly (a `None` third element means "no exemption"). The regex
+    guards above are *inside* the pattern; the exemption is applied on top. The
+    two linters differ only in the **span** the exemption is tested against, and
+    that span is a parameter of `_scan_lines` (`clause_scoped: bool`): the commit
+    linter leaves it off, so `_COMMIT_READ_CONTEXT` cancels a match anywhere on
+    the same line, exactly as today — the shared helper must not change
+    `TestSubmitCommitLanguageLinter`/`TestCommitLanguageReadContext` behaviour;
+    the PR linter turns it on, so `_PR_INSTRUCTION_NEGATION` cancels a match only
+    when the negation sits in the same `;`/`.`-delimited clause as the matched
+    verb. The line number reported is the original line's, not the clause's.
   - **Minimum length.** `_COMMIT_LINTER_MIN_LEN = 50` is a property of the
     commit linter, not of the scan. It stays in `_lint_prompt_for_commit_sequencing`,
     which returns early before calling `_scan_lines`; `_scan_lines` itself does
@@ -200,6 +212,11 @@ Matcher unit tests:
   "the branch already has an open PR", "if there is no open PR, stop",
   "push to the existing open PR branch", "check any open PR for conflicts"
   (adjectival "open"), and "submit the PR review" (an existing PR's artifact).
+- Clause-scoped negation: "Do not open a PR; the harness does" is not flagged
+  (the negation and the verb share a clause), but "Do not push to master; open a
+  PR instead" **is** flagged — the negation sits in the first clause and the
+  open-a-PR instruction in the second, so the clause-scoped exemption does not
+  reach it. This pins down the choice behind Open question 5.
 
 Submission tests (with the controller post mocked):
 
@@ -265,11 +282,15 @@ runs anywhere, so no workstream settings file is needed.
    telling the two meanings apart from the text alone is unreliable. If such prompts
    turn out to be common, excluding a noun followed by a number or `'s` is the narrow
    fix.
-5. **Negation scope.** `_PR_INSTRUCTION_NEGATION` exempts the whole line when a negation
-   appears anywhere before the verb. "Do not push to master; open a PR instead" is
-   therefore exempted although it does instruct the agent to open one. The
-   implementation should either limit the negation to a few words before the verb or
-   apply it per clause (split on `;` and `.`), and a test should pin the choice down.
+5. **Negation scope (resolved).** An earlier draft exempted the whole line when a
+   negation appeared anywhere before the verb, which would wrongly accept "Do not push
+   to master; open a PR instead" even though its second clause does instruct the agent
+   to open one. The plan now scopes the negation to the matched verb's `;`/`.`-delimited
+   clause (see "Per-pattern exemption, and its scope" under Approach), and the Tests
+   section pins both phrasings down. The remaining judgement for the approver is only
+   whether clause splitting on `;` and `.` is the right granularity, or whether a
+   bounded word window before the verb would be clearer; the behaviour on the two test
+   phrasings is the same either way.
 6. **Adjectival "open" after unlisted words.** The lookbehind list is finite. "Rebase
    the still-open PR" or "the currently open PR" still matches. The override covers
    these; the list should not grow without a real prompt that needed it.
