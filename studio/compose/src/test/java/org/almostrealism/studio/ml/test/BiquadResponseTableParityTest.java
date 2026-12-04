@@ -61,7 +61,7 @@ public class BiquadResponseTableParityTest extends TestSuiteBase {
 
 		PackedCollection table = new MixdownManagerPdslAdapter(
 				new MixdownManagerPdslAdapter.Config(1, 1024, SAMPLE_RATE, FILTER_ORDER, 0.5, 100))
-				.biquadResponseTable(high);
+				.biquadResponseTable(high).evaluate();
 
 		double[] reference = referenceTable(high, taps);
 		double maxDiff = 0.0;
