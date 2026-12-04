@@ -555,18 +555,25 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		 * any comparison, keeps the ordering consistent for the whole sort and
 		 * makes the result deterministic.</p>
 		 *
+		 * <p>The {@linkplain #locationKey() location} tie-break is snapshotted for
+		 * the same reason: it reads {@link FileWaveDataProvider#getKey()}, whose
+		 * backing resource path is mutable, so retargeting a provider mid-sort
+		 * would otherwise change a comparison key after the sort had begun.</p>
+		 *
 		 * @param providers the providers to sort in place
 		 */
 		static void sortByStableIdentifier(List<Provider> providers) {
 			Map<Provider, String> identifiers = new IdentityHashMap<>();
+			Map<Provider, String> locations = new IdentityHashMap<>();
 			for (Provider p : providers) {
 				identifiers.put(p, p.waveValue(WaveDataProvider::getIdentifier));
+				locations.put(p, p.locationKey());
 			}
 
 			providers.sort(Comparator
 					.comparing((Provider p) -> p.getProvider() == null)
 					.thenComparing(identifiers::get)
-					.thenComparing(Provider::locationKey));
+					.thenComparing(locations::get));
 		}
 
 		@Override

@@ -80,10 +80,13 @@ public class ContentIndex {
 	 * Indexes a single file as the content of {@code identifier}, so a reader
 	 * finds it from now on rather than only once the whole index is rebuilt —
 	 * which, for a large library, is many minutes away. A blank identifier or a
-	 * file that is not there indexes nothing, and an identifier already indexed
-	 * keeps the file it already names. The generation advances only when an entry
-	 * is actually added, so a derivation comparing generations is not told the
-	 * index moved on when it did not.
+	 * file that is not there indexes nothing. An identifier already indexed keeps
+	 * the file it already names <em>while that file still exists</em>; once the
+	 * indexed file is gone (deleted, or the same content moved to a new path) the
+	 * stale mapping is replaced with the given one, so the promised lookup keeps
+	 * working. The generation advances only when an entry is actually added or
+	 * replaced, so a derivation comparing generations is not told the index moved
+	 * on when it did not.
 	 *
 	 * <p>Like {@link #replace}, a fresh map is published in one assignment, so a
 	 * reader sees the index either without this entry or with it, never mid-change.</p>
@@ -95,7 +98,10 @@ public class ContentIndex {
 		if (!indexable(identifier, file)) return;
 
 		Map<String, File> current = entries;
-		if (current != null && current.containsKey(identifier)) return;
+		if (current != null) {
+			File existing = current.get(identifier);
+			if (existing != null && existing.isFile()) return;
+		}
 
 		Map<String, File> updated = current == null ? new HashMap<>() : new HashMap<>(current);
 		updated.put(identifier, file);

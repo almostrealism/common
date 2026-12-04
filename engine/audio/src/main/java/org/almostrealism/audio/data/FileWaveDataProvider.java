@@ -70,7 +70,7 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	 * whose identifier cannot be computed yet (it is still being written)
 	 * caches nothing, so a later call recomputes it.
 	 */
-	private static final Map<String, String> identifiers = new ConcurrentHashMap<>(); // TODO  Use FrequencyCache
+	private static final Map<String, String> identifiers = new ConcurrentHashMap<>();
 
 	/** Cached sample rate in Hz; lazily loaded from the WAV file header. */
 	private Integer sampleRate;

@@ -92,6 +92,30 @@ public class ContentIndexTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When the file an identifier already names has gone — deleted, or the same
+	 * content moved to a new path — a later {@link ContentIndex#put} replaces the
+	 * stale mapping with the current file and advances the generation, so the
+	 * promised immediate lookup keeps working instead of resolving to nothing.
+	 */
+	@Test(timeout = 60000)
+	public void putReplacesAStaleEntryWhoseFileIsGone() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		index.put("id-a", first);
+		long after = index.getGeneration();
+
+		Assert.assertTrue(first.delete());
+		Assert.assertNull(index.fileFor("id-a"));
+
+		File second = newFile();
+		index.put("id-a", second);
+
+		Assert.assertEquals(second, index.fileFor("id-a"));
+		Assert.assertEquals(after + 1, index.getGeneration());
+		Assert.assertEquals(1, index.size());
+	}
+
+	/**
 	 * A file added after a wholesale {@link ContentIndex#replace} joins the
 	 * existing entries rather than discarding them.
 	 */

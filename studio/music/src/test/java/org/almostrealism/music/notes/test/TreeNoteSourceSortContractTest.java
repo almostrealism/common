@@ -32,6 +32,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -91,6 +92,37 @@ public class TreeNoteSourceSortContractTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A file provider whose content identifier is settled and shared with every
+	 * other such provider — forcing the sort onto the location tie-break — and
+	 * which counts, across all instances, how many times its
+	 * {@linkplain #getKey() location} is read. A sort that snapshots the location
+	 * reads each provider's value once; a sort that reads it live during every
+	 * comparison reads it {@code O(n log n)} times, which the test detects.
+	 */
+	private static class CountingLocationProvider extends FileWaveDataProvider {
+		/** How many times any instance's location has been read. */
+		private static final AtomicInteger reads = new AtomicInteger();
+
+		/**
+		 * Creates a provider for the given (fictional) file path.
+		 *
+		 * @param path the file path
+		 */
+		CountingLocationProvider(String path) {
+			super(path);
+		}
+
+		@Override
+		public String getIdentifier() { return "shared-identifier"; }
+
+		@Override
+		public String getKey() {
+			reads.incrementAndGet();
+			return super.getKey();
+		}
+	}
+
+	/**
 	 * A tree node that is either a root holding the given leaf nodes or a leaf
 	 * supplying a single provider, standing in for a directory of wave files
 	 * without touching the filesystem.
@@ -134,6 +166,22 @@ public class TreeNoteSourceSortContractTest extends TestSuiteBase {
 
 		@Override
 		public String signature() { return "test-tree"; }
+	}
+
+	/**
+	 * Reverses the low seven bits of {@code i}, giving a deterministic
+	 * permutation of {@code 0..127} with no long ascending or descending runs,
+	 * so a sort over it cannot be reduced to a near-linear pass by run detection.
+	 *
+	 * @param i the index in {@code [0, PROVIDER_COUNT)}
+	 * @return the scrambled index
+	 */
+	private static int scramble(int i) {
+		int reversed = 0;
+		for (int bit = 0; bit < 7; bit++) {
+			reversed |= ((i >> bit) & 1) << (6 - bit);
+		}
+		return reversed;
 	}
 
 	/** The location key of the provider backing the given note. */
@@ -213,6 +261,38 @@ public class TreeNoteSourceSortContractTest extends TestSuiteBase {
 				.collect(Collectors.toList());
 
 		assertOrderedByLocation(sortedLocations(leaves));
+	}
+
+	/**
+	 * The location tie-break is read once per provider, snapshotted before the
+	 * sort — not live on every comparison. The location delegates to a mutable
+	 * resource path ({@code setResourcePath} is public), so a provider retargeted
+	 * during the sort would otherwise change a comparison key after the sort had
+	 * begun and reintroduce the ordering-contract failure the identifier snapshot
+	 * already guards against. With every provider sharing one identifier, the
+	 * sort falls entirely to the location tie-break; a snapshot reads each
+	 * provider's location a single time, whereas a live read during an
+	 * {@code O(n log n)} sort reads it far more than a small multiple of the
+	 * provider count.
+	 */
+	@Test(timeout = 60000)
+	public void locationTieBreakIsSnapshottedBeforeSorting() {
+		List<TestNode> leaves = IntStream.range(0, PROVIDER_COUNT)
+				.map(TreeNoteSourceSortContractTest::scramble)
+				.mapToObj(i -> String.format("/library/moving_%03d.wav", i))
+				.map(path -> new TestNode(new CountingLocationProvider(path)))
+				.collect(Collectors.toList());
+
+		CountingLocationProvider.reads.set(0);
+		TreeNoteSource source = new TreeNoteSource(new TestNode(leaves), WesternChromatic.C1);
+		Assert.assertEquals("every provider is retained through the sort",
+				PROVIDER_COUNT, source.getNotes().size());
+
+		int locationReads = CountingLocationProvider.reads.get();
+		Assert.assertTrue("location read " + locationReads + " times building "
+						+ PROVIDER_COUNT + " providers; a per-provider snapshot reads it "
+						+ "a bounded multiple of the count, a live read O(n log n) times",
+				locationReads <= 4 * PROVIDER_COUNT);
 	}
 
 	/**
