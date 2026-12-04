@@ -67,15 +67,25 @@ Add the following:
   - verb + optional article + PR noun, guarded on both sides so the match is an
     instruction to *create* a pull request and not a reference to an existing
     one:
-    `(?<!\bthe\s)(?<!\ban\s)(?<!\ba\s)(?<!\bon\s)(?<!\bits\s)(?<!\bthis\s)(?<!\byour\s)(?<!\bhas\s)(?<!\bhad\s)\b(?:open|opens|opening|create|creates|creating|raise|raises|raising|file|submit)\s+(?:a|an|the|your|this|its)?\s*(?:new\s+|draft\s+)?(?:pull\s+request|PR)\b(?!\s+(?:review|reviews|comment|comments|description|descriptions|thread|threads|page|link|url|number|#))`.
+    `(?<!\bthe\s)(?<!\ban\s)(?<!\ba\s)(?<!\bon\s)(?<!\bits\s)(?<!\bthis\s)(?<!\byour\s)(?<!\bhas\s)(?<!\bhad\s)(?<!\bno\s)(?<!\bany\s)(?<!\bexisting\s)(?<!\balready\s)\b(?:open|opens|opening|create|creates|creating|raise|raises|raising|file|files|filing|submit|submits|submitting)\s+(?:a|an|the|your|this|its)?\s*(?:new\s+|draft\s+)?(?:pull\s+request|PR)\b(?!\s+(?:review|reviews|comment|comments|description|descriptions|thread|threads|page|link|url|number|#))`.
     This covers "open the PR", "open a pull request", "create a PR", "raise a PR",
-    "opens the PR against master" and "open a draft PR".
+    "opens the PR against master", "open a draft PR", "open PR against master"
+    (no article), "filing a PR" and "submitting a PR". Every verb is listed in
+    all of its forms; an earlier draft listed only bare `file`/`submit`, so
+    "filing a PR" and "submitting a PR" slipped through.
 
     The leading negative lookbehinds stop *adjectival* "open"/"opening" from
     matching: in "update the open PR description", "reply on the open pull
-    request" and "the branch already has an open PR", "open" is an adjective on
-    the noun, preceded by an article/preposition (`the`/`an`/`a`/`on`/`its`/
-    `this`/`your`/`has`/`had`), and the lookbehind suppresses it. The trailing
+    request", "the branch already has an open PR", "if there is no open PR",
+    "push to the existing open PR branch" and "check any open PR", "open" is an
+    adjective on the noun, preceded by a determiner or similar word (`the`/`an`/
+    `a`/`on`/`its`/`this`/`your`/`has`/`had`/`no`/`any`/`existing`/`already`),
+    and the lookbehind suppresses it. Without the last four, the first draft of
+    this pattern flagged "if there is no open PR", "the existing open PR" and
+    "any open PR". The list is a heuristic: an adjectival "open" after a word
+    not on it still matches (see Open questions), and the override covers it.
+    A plural noun ("open PRs", "open pull requests") never matches, because `\b`
+    after the noun fails before the `s`. The trailing
     negative lookahead excludes a PR noun followed by a word that makes the
     phrase a reference to an existing pull request's artifact — "submit the PR
     **review**", "update the PR **description**", "reply on the PR **thread**" —
@@ -180,14 +190,15 @@ Matcher unit tests:
 
 - Each example phrase is detected: "open the PR", "open a pull request",
   "create a PR", "raise a PR", "github_create_pr", "opens the PR against master",
-  "Open a draft PR".
+  "Open a draft PR", "open PR against master", "filing a PR", "submitting a PR".
 - These are not flagged: "update the PR description", "reply on the PR",
   "read the PR review comments", "do not open a PR, the harness does",
   "PR #1230 fixed this", and an empty or short prompt.
 - These share a verb with the matcher but are still not flagged (the guard
   cases): "update the open PR description", "reply on the open pull request",
-  "the branch already has an open PR" (adjectival "open"), and
-  "submit the PR review" (an existing PR's artifact).
+  "the branch already has an open PR", "if there is no open PR, stop",
+  "push to the existing open PR branch", "check any open PR for conflicts"
+  (adjectival "open"), and "submit the PR review" (an existing PR's artifact).
 
 Submission tests (with the controller post mocked):
 
@@ -242,6 +253,22 @@ runs anywhere, so no workstream settings file is needed.
    agent then.
 3. **Direct `/api/submit` callers** are not covered, as stated under Scope. Mirroring
    the check in the controller would be a separate task if the owner wants it.
+4. **"Open" meaning "view".** "Open PR 1239 and read its comments" or "open the PR's
+   description" use "open" to mean *look at*, not *create*, and the pattern still
+   matches them (a bare number after the noun is not excluded; only `#` is). With
+   `auto_create_pr=false` such a prompt is refused and needs `allow_pr_instruction=true`
+   or a reword ("read PR #1239"). The plan accepts this false positive, because
+   telling the two meanings apart from the text alone is unreliable. If such prompts
+   turn out to be common, excluding a noun followed by a number or `'s` is the narrow
+   fix.
+5. **Negation scope.** `_PR_INSTRUCTION_NEGATION` exempts the whole line when a negation
+   appears anywhere before the verb. "Do not push to master; open a PR instead" is
+   therefore exempted although it does instruct the agent to open one. The
+   implementation should either limit the negation to a few words before the verb or
+   apply it per clause (split on `;` and `.`), and a test should pin the choice down.
+6. **Adjectival "open" after unlisted words.** The lookbehind list is finite. "Rebase
+   the still-open PR" or "the currently open PR" still matches. The override covers
+   these; the list should not grow without a real prompt that needed it.
 
 ## Estimated complexity
 
