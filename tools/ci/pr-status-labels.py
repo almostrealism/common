@@ -475,7 +475,12 @@ def derive(facts, now, config=DEFAULTS):
             return READY, finished, "validate run passed"
         return NEEDS_ATTENTION, finished, \
             "validate run finished without sending an agent"
-    # TODO(review): a dirty head with no run and no conflict job in flight falls here as ci: validating; docs say ci: needs attention for that case.
+    # A dirty head gets no run at all — GitHub builds no trial-merge commit for
+    # it — so a conflict that no agent is resolving (the in-flight case returned
+    # AUTO_FIX at the top) reaches here, not ci: validating, which would wait on
+    # a run that can never start.
+    if pr.get("mergeable_state") == "dirty":
+        return NEEDS_ATTENTION, pr.get("updated_at"), "merge conflict with the base"
     return VALIDATING, pr.get("updated_at"), "no run for the head commit yet"
 
 

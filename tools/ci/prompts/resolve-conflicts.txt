@@ -13,9 +13,9 @@ reviewer — make the changes and push them.
 2. For every conflicted file, keep what **both** sides intended. A conflict is
    two changes to the same lines; the resolution is the behaviour each side was
    reaching for, combined — not one side chosen and the other discarded. If the
-   two intents genuinely cannot coexist, keep the branch's own change (that is
-   the work under review) and note the base change you could not carry in your
-   summary.
+   two intents genuinely cannot coexist, do not pick one side and push a
+   one-sided merge: stop, push nothing, and report the incompatibility as
+   described at the end of this prompt, so a person can decide.
 3. Never resolve a conflict by weakening a test — do not delete a test, drop an
    assertion, loosen a tolerance, raise `@TestDepth`, inflate a timeout or shrink
    a dimension to make the merge compile. If the base branch changed a test this
