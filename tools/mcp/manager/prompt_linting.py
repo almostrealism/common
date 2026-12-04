@@ -1,13 +1,18 @@
 """
 Prompt linting for the AR Manager MCP server.
 
-Scans a submitted prompt for instructions that would have an agent split its
-work across several commits. The project's agents commit once; a prompt that
-tells one to do otherwise produces a branch nobody asked for.
+Scans a submitted prompt for instructions that describe work the harness, not
+the agent, carries out. Two such instructions live here:
 
-Kept apart from ``server`` so the pattern set and its exemptions can be read
-as one piece, and re-exported there because callers and tests reach it by that
-name.
+- commit sequencing — the project's agents commit once; a prompt that tells one
+  to split its work across several commits produces a branch nobody asked for.
+- pull-request creation — the controller opens a job's pull request on success
+  (and only when ``auto_create_pr`` is set); a prompt that tells the agent to
+  open one instead produces a pushed branch with no pull request.
+
+Kept apart from ``server`` so the pattern sets and their exemptions can be read
+as one piece, and re-exported there because callers and tests reach them by
+that name.
 """
 
 import re
@@ -58,10 +63,117 @@ _COMMIT_SEQUENCING_PATTERNS = [
      '"commit between/after/before each/every" phrase', None),
 ]
 
-# Minimum prompt length below which the linter is skipped (false-positive
+# Minimum prompt length below which the commit linter is skipped (false-positive
 # ratio is too high on very short strings and they almost never contain the
 # multi-word phrases we are looking for).
 _COMMIT_LINTER_MIN_LEN = 50
+
+# A clause that tells the agent NOT to open a pull request. Scoped to the
+# clause that contains the matched verb (see _scan_lines), so "Do not open a
+# PR; the harness does" passes while "Do not push to master; open a PR
+# instead" is still flagged — the second clause instructs the agent to open
+# one and carries no negation of its own.
+_PR_INSTRUCTION_NEGATION = re.compile(
+    r"\b(?:do\s+not|don't|never|no\s+need\s+to|must\s+not|should\s+not)\b",
+    re.IGNORECASE)
+
+# Each entry is (pattern, reason, exemption), the same triple shape as the
+# commit patterns. A line (clause, for the PR linter) matching `pattern` is a
+# violation unless `exemption` also matches it.
+#
+# The verb pattern is an instruction to CREATE a pull request, guarded on both
+# sides so it does not match a reference to an existing one:
+#   - the leading negative lookbehinds suppress an adjectival "open"/"opening"
+#     preceded by a determiner or similar word ("update the open PR
+#     description", "the branch already has an open PR", "if there is no open
+#     PR"); the list is a heuristic, and an adjectival "open" after a word not
+#     on it still matches — the allow_pr_instruction override covers that.
+#   - a plural noun ("open PRs", "open pull requests") never matches, because
+#     the \b after the noun fails before the trailing "s".
+#   - the trailing negative lookahead excludes a PR noun followed by a word
+#     that makes the phrase a reference to an existing pull request's artifact
+#     ("submit the PR review", "update the PR description", "reply on the PR
+#     thread"), so only an instruction to open the pull request itself matches.
+# Each lookbehind alternative is a single fixed-width term, which Python's re
+# requires.
+_PR_INSTRUCTION_PATTERNS = [
+    (re.compile(
+        r"(?<!\bthe\s)(?<!\ban\s)(?<!\ba\s)(?<!\bon\s)(?<!\bits\s)"
+        r"(?<!\bthis\s)(?<!\byour\s)(?<!\bhas\s)(?<!\bhad\s)(?<!\bno\s)"
+        r"(?<!\bany\s)(?<!\bexisting\s)(?<!\balready\s)"
+        r"\b(?:open|opens|opening|create|creates|creating|raise|raises|"
+        r"raising|file|files|filing|submit|submits|submitting)\s+"
+        r"(?:a|an|the|your|this|its)?\s*(?:new\s+|draft\s+)?"
+        r"(?:pull\s+request|PR)\b"
+        r"(?!\s+(?:review|reviews|comment|comments|description|descriptions|"
+        r"thread|threads|page|link|url|number|#))",
+        re.IGNORECASE),
+     "pull-request creation instruction (e.g. \"open a PR\", "
+     "\"create a pull request\")",
+     _PR_INSTRUCTION_NEGATION),
+    (re.compile(r"\bgithub_create_pr\b", re.IGNORECASE),
+     "github_create_pr tool invocation",
+     _PR_INSTRUCTION_NEGATION),
+]
+
+# Clause boundaries for the clause-scoped exemption (see _scan_lines). A
+# negation only exempts the clause it sits in, so a line that negates one
+# instruction but gives another in a later clause is still flagged.
+_CLAUSE_SPLIT = re.compile(r"[;.]")
+
+
+def _clause_scoped_hit(line: str, pattern, exemption) -> bool:
+    """Report whether any ``;``/``.``-delimited clause of ``line`` matches
+    ``pattern`` without being cancelled by ``exemption``.
+
+    Each clause is judged on its own: a negation in one clause cancels only
+    that clause's match, so a line that negates one instruction but gives
+    another in a later clause ("Do not open a PR; open a PR anyway") is still
+    a hit. Scanning every clause rather than only the first match is what
+    keeps a negated opening clause from masking a real instruction behind it.
+    """
+    for clause in _CLAUSE_SPLIT.split(line):
+        if not pattern.search(clause):
+            continue
+        if exemption is not None and exemption.search(clause):
+            continue
+        return True
+    return False
+
+
+def _scan_lines(prompt: str, patterns: list, clause_scoped: bool = False) -> list:
+    """Scan ``prompt`` line by line against ``patterns``.
+
+    ``patterns`` is a list of ``(pattern, reason, exemption)`` triples. A line
+    is a violation when a ``pattern`` matches and its ``exemption`` (when not
+    ``None``) does not. The first non-exempt pattern wins per line; a pattern
+    whose exemption cancels it is skipped so a later pattern can still match.
+
+    When ``clause_scoped`` is ``False`` (the commit linter), both the pattern
+    and its exemption are tested against the whole line. When ``True`` (the PR
+    linter), the pattern is located in a single ``;``/``.``-delimited clause
+    and the exemption is tested against that clause alone, so a negation in a
+    different clause of the same line does not cancel the match. The reported
+    line number is always the original line's.
+
+    Returns a list of ``(line_number, snippet, reason)`` tuples — one per
+    matched line. This function is pure (no I/O) and best-effort.
+    """
+    violations = []
+    for lineno, line in enumerate(prompt.splitlines(), 1):
+        for pattern, reason, exemption in patterns:
+            if clause_scoped:
+                if not _clause_scoped_hit(line, pattern, exemption):
+                    continue
+            else:
+                if not pattern.search(line):
+                    continue
+                if exemption is not None and exemption.search(line):
+                    continue
+            snippet = line.strip()[:120]
+            violations.append((lineno, snippet, reason))
+            break  # one violation entry per line, first pattern wins
+    return violations
 
 
 def _lint_prompt_for_commit_sequencing(prompt: str) -> list:
@@ -79,13 +191,23 @@ def _lint_prompt_for_commit_sequencing(prompt: str) -> list:
     """
     if len(prompt) < _COMMIT_LINTER_MIN_LEN:
         return []
-    violations = []
-    for lineno, line in enumerate(prompt.splitlines(), 1):
-        for pattern, reason, exemption in _COMMIT_SEQUENCING_PATTERNS:
-            if pattern.search(line):
-                if exemption is not None and exemption.search(line):
-                    continue
-                snippet = line.strip()[:120]
-                violations.append((lineno, snippet, reason))
-                break  # one violation entry per line, first pattern wins
-    return violations
+    return _scan_lines(prompt, _COMMIT_SEQUENCING_PATTERNS, clause_scoped=False)
+
+
+def _lint_prompt_for_pr_instructions(prompt: str) -> list:
+    """Scan ``prompt`` for instructions to open, create or raise a pull request.
+
+    Returns a list of ``(line_number, snippet, reason)`` tuples — one per
+    matched line (first matching pattern wins per line). Returns an empty list
+    when the prompt contains no matches.
+
+    Unlike the commit linter there is no minimum-length gate: "open a PR" is a
+    short, unambiguous instruction and a short prompt must not slip past the
+    check. The negation exemption is clause-scoped (see ``_scan_lines``).
+
+    This function is pure (no I/O) and intentionally best-effort: "open" in the
+    sense of *view* ("open PR 1239 and read its comments") is still matched.
+    Callers that need to bypass the check should pass
+    ``allow_pr_instruction=True`` to ``workstream_submit_task``.
+    """
+    return _scan_lines(prompt, _PR_INSTRUCTION_PATTERNS, clause_scoped=True)
