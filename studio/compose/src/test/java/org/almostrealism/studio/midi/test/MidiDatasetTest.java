@@ -40,19 +40,51 @@ import java.util.List;
 public class MidiDatasetTest extends TestSuiteBase {
 
     /**
-     * Builds a list of {@code count} identical non-special compound tokens.
-     * The attribute values are small and well within every decode-vocabulary
-     * range, so each token one-hot encodes to exactly six distinct positions.
+     * Builds a list of {@code count} distinct non-special compound tokens. Each
+     * token differs only in its velocity attribute ({@code 64 + i}), so the
+     * tokens are individually identifiable (their {@link MidiCompoundToken#equals}
+     * values differ) while every attribute stays well within its
+     * decode-vocabulary range. Distinct tokens let packing tests assert that
+     * token identity and order survive at sequence joins, not merely the packed
+     * length.
      *
      * @param count number of tokens to produce
-     * @return a mutable list of {@code count} normal tokens
+     * @return a mutable list of {@code count} distinct normal tokens
      */
     private static List<MidiCompoundToken> normalTokens(int count) {
         List<MidiCompoundToken> tokens = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            tokens.add(new MidiCompoundToken(10, 20, 5, 0, 0, 64));
+            tokens.add(new MidiCompoundToken(10, 20, 5, 0, 0, 64 + i));
         }
         return tokens;
+    }
+
+    /**
+     * Asserts that {@code vector} is a strict one-hot (really multi-hot) encoding
+     * that lights exactly the given positions with {@code 1.0} and holds
+     * {@code 0.0} everywhere else. Because the encoding produces only
+     * {@code 0.0}/{@code 1.0} entries, pinning each expected position to
+     * {@code 1.0} together with a total sum equal to the expected count proves
+     * every other entry is zero.
+     *
+     * @param message           assertion message prefix
+     * @param vector            the encoded vector to inspect
+     * @param expectedPositions the indices that must equal {@code 1.0}
+     */
+    private static void assertOneHot(String message, PackedCollection vector,
+                                     int... expectedPositions) {
+        double[] values = vector.doubleStream().toArray();
+        double sum = 0;
+        for (double v : values) {
+            sum += v;
+        }
+
+        Assert.assertEquals(message + " lights exactly " + expectedPositions.length + " positions",
+                (double) expectedPositions.length, sum, 1e-6);
+        for (int pos : expectedPositions) {
+            Assert.assertEquals(message + " sets position " + pos,
+                    1.0, values[pos], 1e-6);
+        }
     }
 
     /**
@@ -68,6 +100,24 @@ public class MidiDatasetTest extends TestSuiteBase {
         assertEquals("sequence count", 3, dataset.getSequenceCount());
         assertEquals("total token count (3 * (4 notes + SOS + EOS))",
                 3 * (4 + 2), dataset.getTotalTokenCount());
+
+        List<List<MidiCompoundToken>> packed = dataset.packSequences();
+        assertEquals("18 tokens fit under maxSeqLen, packing into one group",
+                1, packed.size());
+        List<MidiCompoundToken> combined = packed.get(0);
+        assertEquals("packed token count", 18, combined.size());
+
+        for (int s = 0; s < 3; s++) {
+            int base = s * 6;
+            Assert.assertTrue("sequence " + s + " is framed with a leading SOS",
+                    combined.get(base).isSOS());
+            Assert.assertTrue("sequence " + s + " is framed with a trailing EOS",
+                    combined.get(base + 5).isEOS());
+            for (int n = 1; n <= 4; n++) {
+                Assert.assertFalse("sequence " + s + " note " + n + " is a normal token",
+                        combined.get(base + n).isSpecial());
+            }
+        }
     }
 
     /**
@@ -76,15 +126,22 @@ public class MidiDatasetTest extends TestSuiteBase {
      */
     @Test(timeout = 60000)
     public void packSequencesCombinesShortSequences() {
+        List<MidiCompoundToken> first = normalTokens(3);
+        List<MidiCompoundToken> second = normalTokens(3);
         List<List<MidiCompoundToken>> sequences = new ArrayList<>();
-        sequences.add(normalTokens(3));
-        sequences.add(normalTokens(3));
+        sequences.add(first);
+        sequences.add(second);
 
         MidiDataset dataset = new MidiDataset(sequences, MoonbeamConfig.testConfig(), 10);
         List<List<MidiCompoundToken>> packed = dataset.packSequences();
 
         assertEquals("packed group count", 1, packed.size());
         assertEquals("combined token count", 6, packed.get(0).size());
+
+        List<MidiCompoundToken> expected = new ArrayList<>(first);
+        expected.addAll(second);
+        Assert.assertEquals("combined tokens preserve identity and order at the join",
+                expected, packed.get(0));
     }
 
     /**
@@ -93,9 +150,11 @@ public class MidiDatasetTest extends TestSuiteBase {
      */
     @Test(timeout = 60000)
     public void packSequencesFlushesWhenExceedingMax() {
+        List<MidiCompoundToken> first = normalTokens(6);
+        List<MidiCompoundToken> second = normalTokens(6);
         List<List<MidiCompoundToken>> sequences = new ArrayList<>();
-        sequences.add(normalTokens(6));
-        sequences.add(normalTokens(6));
+        sequences.add(first);
+        sequences.add(second);
 
         MidiDataset dataset = new MidiDataset(sequences, MoonbeamConfig.testConfig(), 10);
         List<List<MidiCompoundToken>> packed = dataset.packSequences();
@@ -103,6 +162,10 @@ public class MidiDatasetTest extends TestSuiteBase {
         assertEquals("packed group count", 2, packed.size());
         assertEquals("first group size", 6, packed.get(0).size());
         assertEquals("second group size", 6, packed.get(1).size());
+        Assert.assertEquals("first group holds the first sequence unchanged",
+                first, packed.get(0));
+        Assert.assertEquals("second group holds the second sequence unchanged",
+                second, packed.get(1));
     }
 
     /**
@@ -111,14 +174,17 @@ public class MidiDatasetTest extends TestSuiteBase {
      */
     @Test(timeout = 60000)
     public void packSequencesTruncatesOversizeSequence() {
+        List<MidiCompoundToken> oversize = normalTokens(15);
         List<List<MidiCompoundToken>> sequences = new ArrayList<>();
-        sequences.add(normalTokens(15));
+        sequences.add(oversize);
 
         MidiDataset dataset = new MidiDataset(sequences, MoonbeamConfig.testConfig(), 10);
         List<List<MidiCompoundToken>> packed = dataset.packSequences();
 
         assertEquals("packed group count", 1, packed.size());
         assertEquals("truncated to maxSeqLen", 10, packed.get(0).size());
+        Assert.assertEquals("truncation keeps the leading maxSeqLen tokens in order",
+                oversize.subList(0, 10), packed.get(0));
     }
 
     /**
@@ -128,9 +194,11 @@ public class MidiDatasetTest extends TestSuiteBase {
      */
     @Test(timeout = 60000)
     public void packSequencesFlushesBufferBeforeOversize() {
+        List<MidiCompoundToken> buffered = normalTokens(5);
+        List<MidiCompoundToken> oversize = normalTokens(15);
         List<List<MidiCompoundToken>> sequences = new ArrayList<>();
-        sequences.add(normalTokens(5));
-        sequences.add(normalTokens(15));
+        sequences.add(buffered);
+        sequences.add(oversize);
 
         MidiDataset dataset = new MidiDataset(sequences, MoonbeamConfig.testConfig(), 10);
         List<List<MidiCompoundToken>> packed = dataset.packSequences();
@@ -138,13 +206,26 @@ public class MidiDatasetTest extends TestSuiteBase {
         assertEquals("packed group count", 2, packed.size());
         assertEquals("flushed buffer size", 5, packed.get(0).size());
         assertEquals("truncated oversize size", 10, packed.get(1).size());
+        Assert.assertEquals("flushed buffer holds the first sequence unchanged",
+                buffered, packed.get(0));
+        Assert.assertEquals("oversize sequence truncated to its leading maxSeqLen tokens",
+                oversize.subList(0, 10), packed.get(1));
     }
 
     /**
      * Verify the iterator emits one training pair per adjacent token transition
      * within each packed sequence, that inputs/targets are shaped over the
-     * decode vocabulary, and that the one-hot encoding lights one position for a
-     * special token and six positions for a normal token.
+     * decode vocabulary, and that the one-hot encoding lights the exact
+     * vocabulary positions expected for each token with zeros everywhere else.
+     *
+     * <p>A special token (SOS/EOS) lights only position {@code 0} (the
+     * {@code sos_out} step of the flat decode vocabulary). The normal token
+     * {@code (onset=10, duration=20, octave=5, pitchClass=0, instrument=0,
+     * velocity=64)} lights {@code offset[attr] + value} for each attribute,
+     * which with the documented layout
+     * {@code [sos_out(1), onset@1, duration@4100, octave@8199, pitchClass@8212,
+     * instrument@8226, velocity@8357]} gives positions
+     * {@code {11, 4120, 8204, 8212, 8226, 8421}}.</p>
      */
     @Test(timeout = 120000)
     public void iteratorEncodesOneHotTrainingPairs() {
@@ -177,14 +258,12 @@ public class MidiDatasetTest extends TestSuiteBase {
         assertEquals("target vocab size", config.decodeVocabSize,
                 normalTarget.getShape().getTotalSize());
 
-        Assert.assertEquals("SOS lights exactly one position",
-                1.0, sosInput.doubleStream().sum(), 1e-6);
-        Assert.assertEquals("EOS lights exactly one position",
-                1.0, eosTarget.doubleStream().sum(), 1e-6);
-        Assert.assertEquals("normal token (target) lights six attribute positions",
-                6.0, normalTarget.doubleStream().sum(), 1e-6);
-        Assert.assertEquals("normal token (input) lights six attribute positions",
-                6.0, normalInput.doubleStream().sum(), 1e-6);
+        assertOneHot("SOS input", sosInput, 0);
+        assertOneHot("EOS target", eosTarget, 0);
+
+        int[] normalPositions = {11, 4120, 8204, 8212, 8226, 8421};
+        assertOneHot("normal token (target)", normalTarget, normalPositions);
+        assertOneHot("normal token (input)", normalInput, normalPositions);
     }
 
     /**
