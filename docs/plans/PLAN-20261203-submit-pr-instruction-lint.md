@@ -9,7 +9,7 @@ tracker: [c70dcf14-3da5-4a7f-b4c9-595ff9297f37]
 
 **Tracker task:** c70dcf14-3da5-4a7f-b4c9-595ff9297f37 — "workstream_submit_task: when a
 prompt tells the agent to open a PR, remind the caller to use auto_create_pr instead"
-(release Common 0.78).
+(targeted at the release under development; see the root `pom.xml` version).
 
 ## Motivation
 
@@ -269,6 +269,12 @@ runs anywhere, so no workstream settings file is needed.
 6. **Adjectival "open" after unlisted words.** The lookbehind list is finite. "Rebase
    the still-open PR" or "the currently open PR" still matches. The override covers
    these; the list should not grow without a real prompt that needed it.
+7. **Stacked refusals.** The commit-language block returns as soon as it fires, so a
+   prompt that trips both linters is refused for commit language first and, once
+   fixed, refused again for the pull-request instruction. That is acceptable for a
+   rare case, but the implementation could instead collect both linters' hits and
+   return one combined error. The plan's default is the simpler sequential order;
+   the approver may prefer the combined error.
 
 ## Estimated complexity
 
