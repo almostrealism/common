@@ -78,8 +78,8 @@ _PR_INSTRUCTION_NEGATION = re.compile(
     re.IGNORECASE)
 
 # Each entry is (pattern, reason, exemption), the same triple shape as the
-# commit patterns. A line (clause, for the PR linter) matching `pattern` is a
-# violation unless `exemption` also matches it.
+# commit patterns. A match of `pattern` is a violation unless `exemption` also
+# matches; for the PR linter only the text before the match in its clause counts.
 #
 # The verb pattern is an instruction to CREATE a pull request, guarded on both
 # sides so it does not match a reference to an existing one:
@@ -162,8 +162,9 @@ def _scan_lines(prompt: str, patterns: list, clause_scoped: bool = False) -> lis
     When ``clause_scoped`` is ``False`` (the commit linter), both the pattern
     and its exemption are tested against the whole line. When ``True`` (the PR
     linter), the pattern is located in a single ``;``/``.``-delimited clause
-    and the exemption is tested against that clause alone, so a negation in a
-    different clause of the same line does not cancel the match. The reported
+    and the exemption is tested only against the text that precedes each match
+    within that clause (see ``_clause_scoped_hit``), so a negation in a
+    different clause, or after the match, does not cancel it. The reported
     line number is always the original line's.
 
     Returns a list of ``(line_number, snippet, reason)`` tuples — one per
