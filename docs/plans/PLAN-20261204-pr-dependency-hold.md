@@ -74,7 +74,7 @@ and dependencies on pull requests in *another* repository.
   (`workstream-idle.sh`), the remediation cap, and a per-head-SHA dedupe status. It is the natural
   home for "resume on merge".
 - **Prompts.** Every remediation prompt builder under `tools/ci/prompts/` calls
-  `append_branch_feedback` (in `prompt-render.sh`), which appends a block shared by all
+  `append_branch_feedback` (in `tools/ci/prompts/prompt-render.sh`), which appends a block shared by all
   remediation routes. Agents already have `github_update_pr` (ar-manager) to edit a pull request's
   title and description. That is the "existing mechanism" the task refers to.
 
@@ -234,12 +234,15 @@ line with `github_update_pr` only when every declared dependency has merged. The
 starts the ordinary validate → review → test flow.
 
 The labeller's `conflict_resolving` reading is generalised to an "agent in flight on this head"
-reading over both `conflict-resolution` and `dependency-resume`. That makes a pull request with a
-resume job in flight read `ci: auto-fix` ("dependency merged; an agent is updating the branch")
-and not `ci: needs attention`. The `Config` field becomes a tuple of contexts. The reusable input
-keeps its name and accepts a comma-separated list.
-
-<!-- TODO(review): A tuple-typed conflict_status field breaks existing string assertions in test_pr_status_labels_conflict.py, contradicting "existing tests pass unchanged"; add a separate field instead. -->
+reading over both the `conflict-resolution` status and the new `dependency-resume` status. That
+makes a pull request with a resume job in flight read `ci: auto-fix` ("dependency merged; an agent
+is updating the branch") and not `ci: needs attention`. The existing `conflict_status: str` field
+keeps its name, type and default (`conflict-resolution`) so that every existing assertion on it in
+`test_pr_status_labels_conflict.py` and `test_pr_status_labels.py` still holds; a separate
+`resume_status: str = "dependency-resume"` field is added for the resume context, read from a new
+`resume-status` input on the reusable workflow. `conflict_resolving` checks both `conflict_status`
+and `resume_status` (each still a single context, each independently disablable by emptying it),
+so no field changes type and no base-branch test needs editing.
 
 The known pending-status lifecycle gap of the conflict dispatcher (a pending status is never moved
 to a terminal state when the job blocks or fails) applies to `dependency-resume` in the same way.
@@ -247,7 +250,8 @@ It is not widened here (see open questions).
 
 ### 6. Prompts
 
-Add one paragraph to the shared block `append_branch_feedback` appends (`prompt-render.sh`), so
+Add one paragraph to the shared block `append_branch_feedback` appends
+(`tools/ci/prompts/prompt-render.sh`), so
 every remediation route (general review, build failure, policy, quality gate, docs review, Python
 failure, resolve, VM crash, resolve-conflicts, verify) gets it once. It says: when you deliberately
 leave a check failing because it can only pass after another open pull request in this repository
@@ -260,7 +264,8 @@ failure explained by an open `Depends-on:` is expected and not something to chas
 
 ### 7. Reuse and documentation
 
-- `pr-status-labels-run.yaml`: a new `dependency-hold` input (default `true`). The header
+- `pr-status-labels-run.yaml`: a new `dependency-hold` input (default `true`) and a new
+  `resume-status` input (default `dependency-resume`) feeding the `resume_status` field. The header
   adoption example notes `statuses: write` for the `pr-dependency` status.
   `pr-status-labels.yaml` gains `statuses: write`.
 - `conflict-resolution-run.yaml`: a new `resume-dependents` input (default `true`). Its caller
@@ -294,7 +299,9 @@ Tests (all new; no existing test weakened):
 - `tools/tests/test_pr_status_labels_dependency.py`: an open dependency over `NEEDS_ATTENTION`
   and over `READY` gives `WAITING`; an in-progress stage is untouched; all merged gives the
   normal flow; closed unmerged gives `NEEDS_ATTENTION` with that reason; `WAITING` never stalls;
-  the ready-to-launch marker may sit beside it; `Config.from_env` reads `DEPENDENCY_HOLD`.
+  the ready-to-launch marker may sit beside it; `Config.from_env` reads `DEPENDENCY_HOLD` and
+  `resume-status`; and a pending `dependency-resume` status makes `conflict_resolving` read in
+  flight while leaving the existing `conflict-resolution` behaviour and its assertions unchanged.
 - `tools/tests/test_submit_agent_job_dependency_hold.py`, following the existing
   `test_submit_agent_job_*` harness: a waiting remediation pass is not POSTed, and emits
   `submitted=false`, `skip_reason=dependency` and the summary line; `SETTLE_ON_HOLD` calls the
