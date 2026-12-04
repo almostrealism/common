@@ -100,14 +100,27 @@ On a macOS node with Metal, wire a small profiled reproduction of
 `IsolatedProcess` boundaries. Then find which code path decided each boundary:
 
 - `ParallelismTargetOptimization.optimize`
-  (`base/relation/.../compute/ParallelismTargetOptimization.java`). Its count tests leave
-  isolation open for children of parallelism 100 and 4000 (both below `targetCount`,
-  2^17). The decision then falls to `isIsolationScoreFavored`, which compares
-  `ParallelismSettings.score` for the parent against its best child. The score does not
-  account for how little work is involved: 4000 multiply-adds, 100 outputs.
+  (`base/relation/.../compute/ParallelismTargetOptimization.java`). Its count tests only
+  reach `isIsolationScoreFavored` for an edge where the parent's parallelism is below the
+  best child's: in `optimize`, `cn >= max` sets `isolate = false` before the score
+  comparison is reached. For the `divide` → `sum(1)` edge both are parallelism 100, so
+  `cn >= max` closes isolation and **this strategy is not what splits the `sum` into its
+  own kernel**. Only the `sum(1)` (parallelism 100) → `multiply` (parallelism 4000) edge
+  reaches `isIsolationScoreFavored`, which compares `ParallelismSettings.score` for the
+  parent against its best child; the score rewards the higher parallelism of the
+  `multiply` and does not account for how little work is involved (4000 multiply-adds,
+  100 outputs), so it isolates the `multiply`. (`enableContextualCount` is off by
+  default, and although `enableNarrowMax` is on by default, its test skips isolation
+  only when the max child parallelism exceeds `targetCount` (2^17), which the
+  `multiply`'s 4000 does not, so neither guarded test applies here.)
 - or a reduction's own `isIsolationTarget` (`Process` / `ParallelProcess` /
   `ComputableParallelProcess`, and the collection reductions in `base/collect` that
-  override it).
+  override it). Because the score path cannot be what isolates the `sum`, the `divide`
+  reading the `sum` as a separate kernel most likely comes from the `sum` reduction's
+  `isIsolationTarget` (or from `ParallelProcess.explicitIsolationTargets`). Confirm each
+  of the two boundaries from the profile before choosing where the floor goes: it may
+  need to apply in both the score path and the `isIsolationTarget` path to collapse the
+  graph to one kernel.
 
 ### 2. Add a size floor to the general cost model
 
@@ -116,9 +129,13 @@ total work of the parent and the children is small, so that a separate dispatch 
 intermediate allocation cost more than the redundant arithmetic of embedding, isolation is
 not favored. The rule:
 
-- lives in the optimizer's cost model (`ParallelismSettings` / `ParallelismTargetOptimization`),
-  or in the reduction's `isIsolationTarget` if that is where step 1 finds the decision. It
-  must not go in `SimilarityOverheadTest`, `CollectionFeatures` or any caller;
+- lives in the optimizer's cost model (`ParallelismSettings` / `ParallelismTargetOptimization`)
+  and/or in the reduction's `isIsolationTarget`, depending on which boundary each mechanism
+  owns in step 1's profile. Because the two boundaries of this graph are decided by
+  different mechanisms (the `sum` → `multiply` edge by `isIsolationScoreFavored`, the
+  `divide` → `sum` edge by the `sum`'s `isIsolationTarget`), the floor may have to apply in
+  both places. It must not go in `SimilarityOverheadTest`, `CollectionFeatures` or any
+  caller;
 - is expressed through existing quantities (`ParallelProcess.parallelism`,
   `Process.outputSize`) with a named, documented threshold, configurable like `minCount` /
   `targetCount`;
