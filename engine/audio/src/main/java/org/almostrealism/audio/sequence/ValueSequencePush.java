@@ -19,7 +19,7 @@ package org.almostrealism.audio.sequence;
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
-import io.almostrealism.scope.HybridScope;
+import io.almostrealism.scope.Scope;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.algebra.computations.Switch;
 import org.almostrealism.collect.PackedCollection;
@@ -75,7 +75,7 @@ public class ValueSequencePush extends ValueSequenceComputation implements CodeF
 		super.prepareScope(manager, context);
 		choice.prepareScope(manager, context);
 
-		scope = new HybridScope(this);
+		scope = createScope(Scope::new);
 		scope.add(choice.getScope(context));
 	}
 }

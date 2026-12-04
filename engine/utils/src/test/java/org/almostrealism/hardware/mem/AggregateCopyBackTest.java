@@ -27,9 +27,8 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Cases;
-import io.almostrealism.scope.ExplicitScope;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Method;
+import io.almostrealism.scope.Metric;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
@@ -377,12 +376,12 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Explicit code is not made of assignments that can be enumerated, so a kernel with a child
-	 * of explicit code, whether on its own or combined with a generated body, may write anything,
-	 * and every slice is reported as written.
+	 * Code that is not made of assignments, such as a call of a function that is not among the
+	 * scope's required scopes or a metric, may write anything, so a kernel with a child that runs
+	 * such code reports every slice as written.
 	 */
 	@Test(timeout = 60000)
-	public void explicitCodeWritesEverySlice() {
+	public void opaqueCodeWritesEverySlice() {
 		try (PackedCollection read = pack(1.0, 2.0);
 			 PackedCollection written = pack(3.0, 4.0)) {
 			MemoryDataArgumentMap map = MemoryDataArgumentMap.create(
@@ -391,22 +390,24 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 			try {
 				ArrayVariable<?> readArg = map.get(p(read));
 				ArrayVariable<?> writtenArg = map.get(p(written));
-				ExplicitScope<Void> explicit = new ExplicitScope<>("explicit",
-						new OperationMetadata("explicit", "Explicit code"), "external();");
+				Scope<Void> calling = new Scope<>("calling");
+				calling.getMethods().add(new Method<>(Double.class, "external"));
 
 				Scope<Void> kernel = new Scope<>("parent");
 				kernel.assign(writtenArg.reference(new IntegerConstant(0)),
 						readArg.reference(new IntegerConstant(0)));
 				Assert.assertFalse(map.getWrittenSlices(kernel).get(0));
 
-				kernel.getChildren().add(explicit);
+				kernel.getChildren().add(calling);
 				BitSet slices = map.getWrittenSlices(kernel);
 				Assert.assertTrue(slices.get(0));
 				Assert.assertTrue(slices.get(1));
 
-				Scope<Void> hybrid = new Scope<>("hybridParent");
-				hybrid.getChildren().add(new HybridScope<>(explicit, null));
-				slices = map.getWrittenSlices(hybrid);
+				Scope<Void> measured = new Scope<>("measured");
+				measured.getMetrics().add(new Metric(readArg.reference(new IntegerConstant(0)), 1));
+				Scope<Void> measuredParent = new Scope<>("measuredParent");
+				measuredParent.getChildren().add(measured);
+				slices = map.getWrittenSlices(measuredParent);
 				Assert.assertTrue(slices.get(0));
 				Assert.assertTrue(slices.get(1));
 			} finally {
@@ -416,13 +417,13 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A hybrid scope that carries no explicit code generates only the statements it is built from,
-	 * as a ring-buffer update built from conditional assignments does, so a kernel whose child is
-	 * such a scope writes and reads only the slices those statements write and read. Once explicit
-	 * code is added to it, it may write anything again.
+	 * A kernel built from structured content alone, as a ring-buffer update built from
+	 * conditional assignments is, writes and reads only the slices its statements write and read.
+	 * Once a call of a function that is not among its required scopes is added to it, it may
+	 * write anything again.
 	 */
 	@Test(timeout = 60000)
-	public void structuredHybridScopeWritesOnlyItsContent() {
+	public void structuredScopeWritesOnlyItsContent() {
 		try (PackedCollection read = pack(1.0, 2.0);
 			 PackedCollection written = pack(3.0, 4.0)) {
 			MemoryDataArgumentMap map = MemoryDataArgumentMap.create(
@@ -431,13 +432,13 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 			try {
 				ArrayVariable<?> readArg = map.get(p(read));
 				ArrayVariable<?> writtenArg = map.get(p(written));
-				HybridScope<Void> hybrid = new HybridScope<>(new ExplicitScope<>("structured",
-						new OperationMetadata("structured", "Structured content")), null);
-				hybrid.assign(writtenArg.reference(new IntegerConstant(0)),
+				Scope<Void> structured = new Scope<>("structured",
+						new OperationMetadata("structured", "Structured content"));
+				structured.assign(writtenArg.reference(new IntegerConstant(0)),
 						readArg.reference(new IntegerConstant(0)));
 
 				Scope<Void> kernel = new Scope<>("parent");
-				kernel.getChildren().add(hybrid);
+				kernel.getChildren().add(structured);
 
 				BitSet writtenSlices = map.getWrittenSlices(kernel);
 				Assert.assertFalse("The slice the content only reads is not written", writtenSlices.get(0));
@@ -447,10 +448,10 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 				Assert.assertTrue("The slice the content reads is read", readSlices.get(0));
 				Assert.assertFalse("The slice the content only writes is not read", readSlices.get(1));
 
-				hybrid.code().accept("external();");
+				structured.getMethods().add(new Method<>(Double.class, "external"));
 				writtenSlices = map.getWrittenSlices(kernel);
-				Assert.assertTrue("Explicit code may write the first slice", writtenSlices.get(0));
-				Assert.assertTrue("Explicit code may write the second slice", writtenSlices.get(1));
+				Assert.assertTrue("An external call may write the first slice", writtenSlices.get(0));
+				Assert.assertTrue("An external call may write the second slice", writtenSlices.get(1));
 			} finally {
 				map.destroy();
 			}

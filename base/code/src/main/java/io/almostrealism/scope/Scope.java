@@ -1183,12 +1183,9 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * may write anything and the answer is always {@code true}.</p>
 	 *
 	 * <p>This accounts for the code that {@link #write(CodePrintWriter)} generates from the
-	 * scope's statements, declarations and children. A subclass that generates any other code
-	 * which may write memory must override this method to account for it, as
-	 * {@link ExplicitScope} and {@link HybridScope} do for their explicit code. A scope that
-	 * repeats its children or chooses among them ({@link Repeated}, {@link Cases}) need not: the
-	 * bounds and conditions it generates besides them are expressions, which read memory but
-	 * never write it.</p>
+	 * scope's statements, declarations and children, which is all the code any scope generates. A
+	 * scope that repeats its children or chooses among them ({@link Repeated}, {@link Cases}) adds
+	 * only bounds and conditions, which are expressions: they read memory but never write it.</p>
 	 *
 	 * <p>That an expression never writes is a contract on the code generated here, not a
 	 * property checked for each expression: a call that may write ({@link Method}, such as a
@@ -1264,7 +1261,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *
 	 * <p>The answer is as conservative as {@link #containsAssignment(ArrayVariable, long, long)}
 	 * itself: code whose writes cannot be enumerated (a call of anything but a required scope,
-	 * explicit code) may write anything, so every array the scope refers to is returned for it,
+	 * a metric) may write anything, so every array the scope refers to is returned for it,
 	 * and a write through a wrapped destination (such as a {@link io.almostrealism.expression.Mask}
 	 * of an element reference) counts as a write of every array the destination refers to. An
 	 * analysis that must know which memory a body of code may change, such as the loop-variance
@@ -1380,8 +1377,7 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *
 	 * <p>A subclass that generates any other code which may read memory must override this
 	 * method to account for it, as {@link Repeated} does for its loop condition and interval,
-	 * {@link Cases} for its branch conditions, and {@link ExplicitScope} and {@link HybridScope}
-	 * for their explicit code.</p>
+	 * and {@link Cases} for its branch conditions.</p>
 	 */
 	@Override
 	public void appendReadPositions(ReadPositions reads) {

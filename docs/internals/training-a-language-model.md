@@ -500,7 +500,7 @@ closed the gap:
   `Scope.containsAssignment` about each staged slice). Nothing is declared by the computation: every write in a
   scope is an assignment to an element of the aggregate at a bounded position, so the slices written
   are read off the scope itself, and a scope whose writes cannot be enumerated (one that calls
-  anything but its own required scopes, or that carries explicit code) copies every slice back.
+  anything but its own required scopes, or that records a metric) copies every slice back.
 
 The cache path's remaining dispatches are mostly those staging copies: every argument of at most 1024
 elements is copied into the aggregate before each kernel, and at a single position that is nearly every
