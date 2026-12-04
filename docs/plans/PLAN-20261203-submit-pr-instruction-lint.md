@@ -183,9 +183,13 @@ submission never reaches the controller, so it never creates a workstream or a j
 
 ### 3. Docstrings and README
 
-- `auto_create_pr`: add that this flag is the **only** way a job's pull request gets
-  opened, that coding agents do not open pull requests, and that a prompt telling the
-  agent to open one while this flag is false is refused (see `allow_pr_instruction`).
+- `auto_create_pr`: add that this flag is the **only** way the controller opens a job's
+  pull request — it does so on success — that coding agents do not reliably open pull
+  requests themselves, and that a prompt telling the agent to open one while this flag is
+  false is refused unless the caller deliberately overrides with `allow_pr_instruction`
+  (see that parameter). The "only" is about the controller's path, not an absolute: a job
+  can still open its own pull request when the caller sets `allow_pr_instruction`, which is
+  the exceptional case that parameter exists for.
 - `allow_pr_instruction`: the escape hatch, worded like `allow_commit_language`. It is
   for the rare job that must open a pull request itself. Most callers should set
   `auto_create_pr` instead.
