@@ -24,6 +24,9 @@ network (``test_dispatch_conflict_resolution.py``):
 - a pull request from a **fork** is skipped — its workstream is not this
   repository's to resolve, and its code is untrusted;
 - a **draft** is skipped — it is not offered for merge yet;
+- a pull request **targeting a base other than** the configured base branch is
+  skipped — resolving it against the wrong base would add unrelated changes
+  without fixing the reported conflict;
 - a pull request whose branch belongs to a **workstream another repository
   owns** is skipped: this repository is only a dependent there, and the owning
   repository's job resolves both sides, matching how auto-review stands down
@@ -359,6 +362,7 @@ def dispatch(github, controller, repo, poll_attempts=3, sleep=None,
         summary["skipped"].append({"branch": branch, "reason": reason})
         log("::notice::Skipping %s: %s" % (branch, reason))
 
+    # TODO(review): an exception on one pull request (statuses, detail) aborts the whole round.
     for pr in github.open_pulls():
         branch = (pr.get("head") or {}).get("ref") or "(unknown)"
         if is_fork(pr, repo):
