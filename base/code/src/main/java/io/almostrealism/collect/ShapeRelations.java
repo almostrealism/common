@@ -87,8 +87,11 @@ public interface ShapeRelations {
 	 * rather than an ordering of the logical elements of this shape. That holds when both shapes
 	 * carry an ordering and the ordering of the given shape is the ordering of this shape itself,
 	 * or the {@link TraversalOrdering#transpose(int, int) transpose} of the matrix this shape
-	 * describes. A reshape into such a shape reads the memory directly through its ordering; a
-	 * reshape into any other ordering must compose it with the ordering of this shape.
+	 * describes carried by a shape of the transposed dimensions {@code (cols, rows)}; the ordering
+	 * of the transpose decodes positions with those dimensions, so another shape of the same size
+	 * carrying it does not read the members in the order it implies. A reshape into such a shape
+	 * reads the memory directly through its ordering; a reshape into any other ordering must
+	 * compose it with the ordering of this shape.
 	 *
 	 * <p>The relationship is recognised from both sides only when the transpose of the transpose
 	 * is the original ordering itself, so an ordering that describes its transpose structurally
@@ -102,7 +105,9 @@ public interface ShapeRelations {
 		TraversalOrdering order = getOrder();
 		if (order == null || otherOrder == null) return false;
 		if (otherOrder == order) return true;
-		return getDimensions() == 2 && order.transpose(length(0), length(1))
+		if (getDimensions() != 2 || other.getDimensions() != 2) return false;
+		if (other.lengthLong(0) != lengthLong(1) || other.lengthLong(1) != lengthLong(0)) return false;
+		return order.transpose(length(0), length(1))
 				.filter(t -> t == otherOrder).isPresent();
 	}
 

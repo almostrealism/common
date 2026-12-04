@@ -520,6 +520,23 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
+	 * The ordering of the transpose decodes positions with the transposed dimensions, so only a
+	 * shape of exactly those dimensions reads the members of the matrix through it; another
+	 * two-dimensional shape of the same size carrying it, or the original dimensions, does not.
+	 */
+	@Test(timeout = 60000)
+	public void readsSameMembersRequiresTheTransposedDimensions() {
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS);
+		TraversalPolicy matrix = shape(4, 6).withOrder(order);
+		assertTrue(matrix.readsSameMembers(shape(6, 4).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(3, 8).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(8, 3).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(4, 6).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(2, 3, 4).withOrder(order.transpose())));
+		assertFalse(shape(6, 4).withOrder(order.transpose()).readsSameMembers(shape(3, 8).withOrder(order)));
+	}
+
+	/**
 	 * The transpose of the transpose of an ordering is the ordering itself, so the relationship
 	 * between an ordering and its transpose is recognised from either side: the shape of the
 	 * transpose, {@code (6, 4)}, reads the members the original ordering reads.
