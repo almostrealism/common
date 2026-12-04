@@ -23,8 +23,12 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import org.apache.commons.codec.digest.DigestUtils;
+
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 
 /**
  * Behavioral tests for {@link FileWaveDataProvider}'s lazily loaded header
@@ -210,6 +214,39 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 			Assert.assertTrue("the exception message must name the provider key",
 					e.getMessage().contains(missing.getPath()));
 		}
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#getIdentifier()} reports an absent identifier
+	 * (rather than throwing) for a file that cannot be read yet, caches nothing for
+	 * it, and reports the file's MD5 hash once it can be read: the identifier
+	 * cache must tolerate a mapping function that yields no value, and a later
+	 * call must recompute it instead of remembering the earlier absence.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void identifierIsAbsentUntilTheFileCanBeRead() throws IOException {
+		File pending = new File(System.getProperty("java.io.tmpdir"),
+				"ar-filewaveprovider-identifier-" + System.nanoTime() + ".wav");
+		pending.deleteOnExit();
+		FileWaveDataProvider provider = new FileWaveDataProvider(pending);
+
+		Assert.assertNull("an unreadable file has no identifier", provider.getIdentifier());
+		Assert.assertNull("an absent identifier is not cached as a value", provider.getIdentifier());
+
+		File source = writeWav(1, 50);
+		Files.copy(source.toPath(), pending.toPath());
+
+		String expected;
+		try (InputStream in = Files.newInputStream(pending.toPath())) {
+			expected = DigestUtils.md5Hex(in);
+		}
+
+		Assert.assertEquals("the identifier is the MD5 hash once the file is readable",
+				expected, provider.getIdentifier());
+		Assert.assertEquals("a second provider for the same path shares the identifier",
+				expected, new FileWaveDataProvider(pending).getIdentifier());
 	}
 
 	/**
