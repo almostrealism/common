@@ -29,6 +29,13 @@ Configuration via environment variables:
                               origin is ignored, so a repository with no local
                               origin stays fail-closed); the result says so as a
                               warning.
+    AR_PLAN_DIRECTORIES       Comma-separated directories holding plan documents,
+                              whose handles the temporary-identifier check
+                              enforces and whose own lines it exempts (see
+                              check-temporary-identifiers.py). When unset it
+                              defaults to this repository's ``docs/plans/`` and
+                              ``docs/qa/retrospectives/``, so a consumer whose
+                              plans live elsewhere names its own.
 """
 
 import os
