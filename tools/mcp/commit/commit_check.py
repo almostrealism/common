@@ -22,7 +22,12 @@ checks are the commit-message rules of the root ``CLAUDE.md``:
                     ``scripts/check-temporary-identifiers.py``: a plan
                     document's handles anywhere, and the generic shapes (an id
                     beside a word such as task, job, run or commit, a
-                    timestamped round branch name) on added lines.
+                    timestamped round branch name) on added lines. Which
+                    directories hold plan documents is read from
+                    ``AR_PLAN_DIRECTORIES`` (comma-separated), defaulting to
+                    this repository's ``docs/plans/`` and
+                    ``docs/qa/retrospectives/``, so a consumer whose plans live
+                    elsewhere configures its own.
   private product   neither the message nor a line the change adds may name a
                     private downstream product. The names are configuration of
                     the machine, not of this public repository: they are read
@@ -172,14 +177,19 @@ def private_product_pattern(names: Iterable[str]) -> Optional["re.Pattern[str]"]
 
 def message_problems(message: str, root: Path, tracked: Iterable[str],
                      products: Optional["re.Pattern[str]"],
-                     read_ledger: Optional[Callable[[str], str]] = None) -> list[Problem]:
+                     read_ledger: Optional[Callable[[str], str]] = None,
+                     plan_directories: Optional[Iterable[str]] = None) -> list[Problem]:
     """Returns every problem with the text of a commit message.
 
     ``root`` is the working tree being committed and ``tracked`` its tracked
     files, from which the plan documents defining temporary identifiers are read.
     ``read_ledger`` supplies a ledger's text from the staged snapshot; see
-    ``change_problems``.
+    ``change_problems``. ``plan_directories`` names the directories holding plan
+    documents; when it is None they are resolved from the environment, so a
+    consumer whose plans live elsewhere configures ``AR_PLAN_DIRECTORIES``.
     """
+    directories = (identifier_check.plan_directories() if plan_directories is None
+                   else tuple(plan_directories))
     problems = []
     lines = message.splitlines()
     if not lines or not lines[0].strip():
@@ -188,7 +198,7 @@ def message_problems(message: str, root: Path, tracked: Iterable[str],
         problems.append(Problem("attribution", f"{MESSAGE_FILE}:{number}", line))
     for link in private_url_check.private_links(message, private_url_check.lab_hosts()):
         problems.append(Problem("private link", MESSAGE_FILE, link))
-    plans = [path for path in tracked if identifier_check.is_plan_path(path)]
+    plans = [path for path in tracked if identifier_check.is_plan_path(path, directories)]
     for identifier in identifier_check.discover_identifiers(root, plans, read_ledger):
         for match in identifier.pattern.finditer(message):
             number = message.count("\n", 0, match.start()) + 1
@@ -210,7 +220,8 @@ def message_problems(message: str, root: Path, tracked: Iterable[str],
 
 def change_problems(diff: str, root: Path, staged: Iterable[str], tracked: Iterable[str],
                     products: Optional["re.Pattern[str]"],
-                    read_ledger: Optional[Callable[[str], str]] = None) -> list[Problem]:
+                    read_ledger: Optional[Callable[[str], str]] = None,
+                    plan_directories: Optional[Iterable[str]] = None) -> list[Problem]:
     """Returns every problem with the lines a staged change adds.
 
     ``diff`` is the staged change as a unified diff, ``staged`` the paths it
@@ -219,13 +230,17 @@ def change_problems(diff: str, root: Path, staged: Iterable[str], tracked: Itera
     working tree — a plan ledger when discovering identifiers, and a staged
     file when deciding whether it is generated — so an unstaged edit or deletion
     of a tracked file does not change which identifiers are enforced for this
-    commit or abort the read.
+    commit or abort the read. ``plan_directories`` names the directories holding
+    plan documents; when it is None they are resolved from the environment, so a
+    consumer whose plans live elsewhere configures ``AR_PLAN_DIRECTORIES``.
 
     ``commit.txt`` must be neither staged (it would be committed) nor already
     tracked (the commit would delete the committed copy); added lines of a plan
     document are exempt from the temporary-identifier check but not from the
     private-product check.
     """
+    directories = (identifier_check.plan_directories() if plan_directories is None
+                   else tuple(plan_directories))
     staged = list(staged)
     tracked = list(tracked)
     problems = []
@@ -235,13 +250,13 @@ def change_problems(diff: str, root: Path, staged: Iterable[str], tracked: Itera
         problems.append(Problem("message", MESSAGE_FILE,
                                 "is a tracked file; it must be an untracked scratch file so the commit "
                                 "does not delete committed content"))
-    plans = [path for path in tracked if identifier_check.is_plan_path(path)]
+    plans = [path for path in tracked if identifier_check.is_plan_path(path, directories)]
     identifiers = identifier_check.discover_identifiers(root, plans, read_ledger)
     changed = identifier_check.parse_diff(diff)
     for path in staged:
         if path not in changed:
             continue
-        plan = identifier_check.is_plan_path(path)
+        plan = identifier_check.is_plan_path(path, directories)
         for number, line in sorted(changed[path].items()):
             if not line.added:
                 continue
@@ -254,7 +269,8 @@ def change_problems(diff: str, root: Path, staged: Iterable[str], tracked: Itera
                 for match in products.finditer(line.text):
                     problems.append(Problem("private product", f"{path}:{number}",
                                             f"names '{match.group(0)}'"))
-    for violation in identifier_check.scan_added(root, diff, staged, read_ledger):
+    for violation in identifier_check.scan_added(root, diff, staged, read_ledger,
+                                                 plan_directories=directories):
         problems.append(Problem("temporary id", f"{violation.path}:{violation.line}",
                                 f"'{violation.text}' is {violation.source}"))
     problems.extend(comment_problems(diff, root, staged, read_ledger))

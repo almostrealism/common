@@ -404,7 +404,8 @@ audio proof-of-value track grows from.
 ### 2026-11-05 — Fold kernel arguments into the aggregate only when the kernel would exceed its argument limit (condensed)
 
 **Category:** Performance · **Branch:** `project/plan-20261105-221734` ·
-**Plan:** `PLAN-20261105-aggregate-only-over-argument-limit.md`
+**Plan:** `PLAN-20261105-aggregate-only-over-argument-limit.md` (completed; removed by the plans sweep) ·
+**Tracker:** `7bf0af0f-6afc-4ae1-9b61-b49587531d9c`
 
 Three cycles had reduced copies per folded aggregate slice without moving the Metal rolling-cache
 decode's ~245 dispatches/byte; reading `MemoryDataArgumentMap.get` showed the fold itself was
