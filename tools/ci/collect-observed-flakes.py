@@ -94,10 +94,12 @@ def read_with_retry(request, timeout=REQUEST_TIMEOUT_SECONDS,
     transient failure with exponential backoff.
 
     A 5xx or 429 response (:func:`transient_status`) and a connection-level
-    failure (``URLError``/timeout, which carry no HTTP status) are retried up to
-    ``attempts`` total tries; the last attempt's error propagates. A 4xx other
-    than 429 is raised on the first try, so a genuinely wrong request is not
-    masked by a wall of retries. ``attempts``/``delay`` default to the module
+    failure (``URLError`` or a timeout from ``urlopen``, or a raw
+    ``ConnectionError`` such as a ``ConnectionResetError`` surfaced directly by
+    ``response.read()`` while the body streams — none of which carry an HTTP
+    status) are retried up to ``attempts`` total tries; the last attempt's error
+    propagates. A 4xx other than 429 is raised on the first try, so a genuinely
+    wrong request is not masked by a wall of retries. ``attempts``/``delay`` default to the module
     constants and are arguments so a test can drive the loop without sleeping."""
     attempts = REQUEST_RETRY_ATTEMPTS if attempts is None else attempts
     delay = REQUEST_RETRY_DELAY_SECONDS if delay is None else delay
@@ -108,7 +110,7 @@ def read_with_retry(request, timeout=REQUEST_TIMEOUT_SECONDS,
         except urllib.error.HTTPError as error:
             if not transient_status(error.code) or attempt == attempts:
                 raise
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, ConnectionError, TimeoutError):
             if attempt == attempts:
                 raise
         if delay > 0:

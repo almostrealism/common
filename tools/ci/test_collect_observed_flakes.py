@@ -533,6 +533,48 @@ class ReadWithRetryTests(unittest.TestCase):
         self.assertEqual(b"ok", body)
         self.assertEqual(2, self.calls)
 
+    def test_a_connection_reset_is_retried_then_succeeds(self):
+        # A reset raised at the urlopen boundary. ConnectionResetError is a
+        # sibling of URLError (both extend OSError), not a subclass, so it is
+        # retried only because ConnectionError is in the retryable set.
+        body = self._run([ConnectionResetError("connection reset by peer"), b"ok"])
+        self.assertEqual(b"ok", body)
+        self.assertEqual(2, self.calls)
+
+    def test_a_reset_surfaced_by_read_is_retried_then_succeeds(self):
+        # The real streaming case: urlopen returns, but response.read() raises
+        # ConnectionResetError directly while the body is read (it is not wrapped
+        # in a URLError). The retry wraps the whole urlopen-and-read, so the next
+        # attempt gets a clean response.
+        class _ResettingResponse:
+            def __init__(self, raises):
+                self._raises = raises
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                if self._raises:
+                    raise ConnectionResetError("connection reset by peer")
+                return b"ok"
+
+        calls = {"n": 0}
+
+        def fake(request, timeout=None):
+            calls["n"] += 1
+            return _ResettingResponse(raises=calls["n"] == 1)
+
+        with unittest.mock.patch.object(
+                collect_observed_flakes.urllib.request, "urlopen", fake):
+            body = collect_observed_flakes.read_with_retry(
+                urllib.request.Request("https://api.github.com/x"),
+                attempts=5, delay=0)
+        self.assertEqual(b"ok", body)
+        self.assertEqual(2, calls["n"])
+
     def test_a_404_is_raised_immediately_without_retry(self):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self._run([self._http_error(404), b"unreached"])
