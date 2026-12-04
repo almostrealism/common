@@ -272,7 +272,7 @@ The `changes` job detects which top-level directories changed and sets flags:
 | `python_changed`   | any `*.py` + `tools/mcp/requirements.txt` | `python-tests`    |
 | `evals_changed`    | any file under the ar-manager Dockerfile's docs-stage COPY roots (`docs/`, `CLAUDE.md`, `base/`, `compute/`, `domain/`, `engine/`, `extern/`, `studio/`, `flowtree/`, `tools/`, `.github/`, `.claude/`, `scripts/`) | `python-evals` |
 | `agent_protection_changed` | `tools/ci/agent-protection/` | `python-tests` (the branch-check shell suites) |
-| `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/tests/test-infra-classification.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite and the `test_remediation_job_exclusivity.py` wiring tests) |
+| `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/ci/github-api.sh`, `tools/tests/test-infra-classification.sh`, `tools/tests/test-github-api-retry.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite, the `gh api` retry-helper shell suite, and the `test_remediation_job_exclusivity.py` wiring tests) |
 | `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of the host install scripts) |
 | `agent_isolation_changed` | agent compose/entrypoint + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
 | `images_changed`   | Dockerfiles, `.dockerignore`, compose, `tools/mcp/`, `tools/tracker/`, `docs/`, `CLAUDE.md` | `docker-build` |
@@ -648,7 +648,10 @@ check rather than an enforcement script, so a head that predates it skips it
 with a notice. Because `checkstyle` is gated on `code_changed`, a docs-only
 pull request is not checked until the next code change (or the master run)
 scans the tree. `tools/tests/test_check_temporary_identifiers.py` covers the
-script and its wiring.
+script and its wiring. Which directories count as plan directories defaults to
+these two; a repository adopting the pipeline whose plans live elsewhere names
+its own in `AR_PLAN_DIRECTORIES` (comma-separated) or with `--plan-dir`, so the
+check enforces and exempts its layout, and the commit tool does the same.
 
 The same step also passes `--diff` with the change's diff against its merge
 base with `origin/<base branch>` (`git diff --merge-base`), which adds a
@@ -2331,6 +2334,55 @@ the pull request that makes it. `tools/tests/test_register_workstream_conflict.p
 pins the trigger, the checkout, the fork guard, the permissions and the `env`
 rule; `WorkstreamRegistrationHandlerTest` pins the controller half.
 
+### What the `Conflict Resolution` workflow does
+
+Lives in `.github/workflows/conflict-resolution.yaml`, a thin caller of the
+reusable `.github/workflows/conflict-resolution-run.yaml`. It is the automatic
+counterpart to launching a resolve-conflicts job by hand. A pull request whose
+branch conflicts with master (`mergeable_state` dirty) cannot merge and gets no
+`pull_request` run — GitHub builds no trial-merge commit — so the pipeline never
+saw it and it sat at `ci: needs attention`. This dispatches a conflict-resolution
+agent for every such pull request.
+
+It runs on a **schedule** (GitHub computes `mergeable` lazily, so a conflict that
+appears when master moves is noticed on the next tick), on a **push to master**
+(the moment a merge can newly conflict open pull requests), and on
+**`workflow_dispatch`** with an optional dry run. `tools/ci/dispatch-conflict-resolution.py`
+does the work: it lists the repository's open pull requests, polls each
+candidate's lazily-computed `mergeable`, and for every dirty one submits a job to
+its workstream through `submit-agent-job.sh` with a prompt built from
+`tools/ci/prompts/resolve-conflicts.txt` (resolve the in-progress base merge the
+harness left, preserving both sides' intent, and run the touched tests as a
+bounded selection; the harness commits the merge and pushes).
+
+Every guard is in the dispatcher, so it never starts the wrong job or the same
+job twice: it skips a **fork**, a **draft**, a pull request **targeting a base
+other than** the configured base-branch (resolving it against the wrong base
+would add unrelated changes without fixing the reported conflict), a branch
+whose workstream **another repository owns** (the controller's
+`matchedAsDependentRepo`, the same stand-down auto-review follows — this
+repository is only a dependent there and the owning repository's job resolves
+both sides), a workstream with a **job pending or running**
+(`workstream-idle.sh`), a head at the **per-PR remediation cap**
+(`remediation-cap`), and a head SHA it has **already dispatched for**. The
+submission is `automated`, so the controller's accept-automated-jobs switch
+(checked up front) governs it. On a successful submission it sets a
+`conflict-resolution` pending commit status on the head SHA; that status dedupes
+the next round and is what `pr-status-labels.py` reads to show the pull request as
+`ci: auto-fix` rather than `ci: needs attention` while the job is in flight. A
+push that resolves the conflict moves the head off the commit, so the status and
+the label clear by themselves.
+
+**It must run only from the default branch.** Like `PR Status Labels` and
+`Register Workstream` it holds the controller credential and runs no pull request
+code: its triggers (schedule, master push, manual dispatch) never run a pull
+request's copy of the workflow, and the reusable workflow checks out the
+dispatcher from this repository (`framework-ref`), never the pull request's tree.
+It acts only on same-repository head branches (the fork guard). Never give it a
+`pull_request`/`pull_request_target` trigger or a checkout of pull request code.
+`tools/tests/test_dispatch_conflict_resolution.py` pins the selection and every
+guard.
+
 ### What the `PR Status Labels` workflow does
 
 Lives in `.github/workflows/pr-status-labels.yaml`, a thin caller of the
@@ -2345,10 +2397,10 @@ gives every open pull request from this repository one label for its stage:
 | `ci: validating` | The head commit's validate run is running, or none has started yet |
 | `ci: auto-review` | The validate run finished and sent a review agent (`auto-review-submit` or `auto-resolve-python-submit` succeeded). The agent either pushes, which starts a new validate run, or finds nothing to change, which starts the test run |
 | `ci: full tests` | The head commit's test run is running, including a re-run attempt, or failed within the last 15 minutes on an attempt before `MAX_ATTEMPTS`, so the retry gate may still re-run it |
-| `ci: auto-fix` | The test run failed and an agent was sent: `auto-resolve` staged a request in the latest attempt, or `auto-resolve-python-submit` succeeded |
+| `ci: auto-fix` | The test run failed and an agent was sent: `auto-resolve` staged a request in the latest attempt, or `auto-resolve-python-submit` succeeded. Also shown for a dirty pull request while a conflict-resolution job is in flight for its head commit (the `conflict-resolution` commit status) |
 | `ci: ready for review` | The head commit's newest test run succeeded, the newest `Test Checks` and `All Checks` check runs (by id, so a queued one counts) both passed, and the pull request has no merge conflict |
 | `ci: ready to launch` | A settled draft plan pull request an approver could launch now by marking it ready for review. Replaces `ci: ready for review` on that one settled stage (both would otherwise read "green and done"); sits beside `ci: needs attention` or `ci: review limit` instead. Never both `ci: ready to launch` and an in-progress stage (`ci: validating`/`ci: auto-review`/`ci: full tests`/`ci: auto-fix`) |
-| `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, a test run passed while `All Checks` did not, or a merge conflict |
+| `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, a test run passed while `All Checks` did not, or a merge conflict with no conflict-resolution job in flight |
 | `ci: review limit` | Shown in place of `ci: auto-review` or `ci: auto-fix` when the controller refused the pass because the pull request reached the per-PR remediation cap (`RemediationBudgetGuard`, 10 passes by default). Auto-dispatch is paused until a commit no pass produced lands; a person needs to look. Never stalls |
 | `ci: stalled` | Added beside the stage label when the stage has lasted longer than `LABELS` in the script allows (1 h validating, 4 h auto-review or auto-fix, 10 h full tests) |
 

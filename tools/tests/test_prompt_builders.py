@@ -79,6 +79,7 @@ _AUTO_RESOLVE_BUILDERS = (
     "build-policy-violation-prompt.sh",
     "build-python-failure-prompt.sh",
     "build-quality-gate-prompt.sh",
+    "build-resolve-conflicts-prompt.sh",
     "build-resolve-prompt.sh",
     "build-review-prompt.sh",
     "build-verify-prompt.sh",

@@ -135,6 +135,25 @@ unreferenced — the same deterministic release `releaseData()` performs for the
 raw samples. Do not run the cleanup while anything still reads the discarded
 tensors.
 
+#### Descriptive tags
+
+Tags are computed by a `WaveTagProvider`, the tagging counterpart of
+`WaveDataFeatureProvider`: the application implements it over its tagging model and
+vocabulary, and registers it with `WaveDetailsFactory.setTagProvider(...)`. The provider
+names its `(tagging model, vocabulary version)` key through `getTagVersion()`, and
+`WaveDetailsFactory.forExisting` calls its `tag(details)` on the same background pass that
+computes features, only for a sample with audio that carries no tags under that version.
+So a sample is tagged once per version, and a new model or vocabulary revision is
+recomputed just as a new feature model is.
+
+With a tag provider configured, `AudioLibrary.isComplete` also requires current-version
+tags, and a library with no feature provider is satisfied by those tags in place of
+feature vectors (a tag-only library). The store's validated marker records the feature
+model and the tag version together (`WaveDetailsStore.setValidatedModel(model, tagVersion, ...)`,
+read back as one snapshot by `getValidatedModelAndTagVersion()`), so
+`AudioLibrary.isReanalysisNeeded()` reports a re-analysis when either has changed,
+including when tagging is first enabled over a library that predates it.
+
 ### AudioLibraryPersistence
 
 Handles saving/loading library data to Protocol Buffer format.

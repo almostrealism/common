@@ -255,6 +255,10 @@ post_rejection_alert() {
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=prompts/prompt-render.sh
 source "${SCRIPT_DIR}/prompts/prompt-render.sh"
+# ci_gh_api: retry a transient 5xx/429 when marking the head commit, so a blip
+# does not lose the only on-PR record that a remediation pass was rejected.
+# shellcheck source=tools/ci/github-api.sh
+source "${SCRIPT_DIR}/github-api.sh"
 
 # Mark the pull request's head commit with a failing `remediation-rejected`
 # status naming why the controller refused the pass, so the rejection shows on
@@ -272,7 +276,7 @@ mark_remediation_rejected() {
     case "$3" in
         http*) args+=(-f "target_url=$3") ;;
     esac
-    if gh api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${CAP_STATUS_SHA}" "${args[@]}" > /dev/null; then
+    if ci_gh_api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${CAP_STATUS_SHA}" "${args[@]}" > /dev/null; then
         echo "::notice::Marked ${CAP_STATUS_SHA} with the remediation-rejected status"
     else
         echo "::warning::Could not set the remediation-rejected status on ${CAP_STATUS_SHA}"

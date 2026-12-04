@@ -430,6 +430,26 @@ bypass what this server rejects, and clamps `postCompletionTimeoutSeconds` to th
 of this rule for interactive agent use: it rejects `test_group`/`test_groups` (CI-shard
 reproduction) outright and caps `timeout_minutes` at 40.
 
+## Pull-Request Instructions
+
+`workstream_submit_task` refuses a coding-agent prompt that tells the agent to open,
+create or raise a pull request while `auto_create_pr` is off. Coding agents do not
+reliably open pull requests: the controller opens one for the job's branch when the
+job succeeds, and only when `auto_create_pr=true` is set. A pull-request instruction
+left in the prompt with `auto_create_pr` off produces a pushed branch with no pull
+request, so the work is invisible until someone notices.
+
+The official mechanism is `auto_create_pr=true` (plus `create_pr_as_draft=true` when
+the pull request carries a plan awaiting approval). With `auto_create_pr=true` the
+phrase is harmless and the check is skipped. Instructions *about an existing* pull
+request — "update the PR description", "reply on the PR", "submit the PR review" — are
+not flagged: the linter fires only on the verbs open/create/raise/file/submit applied
+to the pull request itself, and an adjectival "open" ("the branch already has an open
+PR") is excluded by the matcher. For the rare job that must open a pull request itself,
+`allow_pr_instruction=true` overrides the check — the same escape-hatch shape as
+`allow_commit_language`. The matcher lives in
+[`prompt_linting.py`](prompt_linting.py) beside the commit-language linter.
+
 ## Letting a Job Edit Agent Tooling (`.claude/hooks/`)
 
 Two operator-only `workstream_submit_task` flags govern two separate gates, and a
