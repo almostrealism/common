@@ -200,8 +200,8 @@ index metadata derived once on the host). Neither delta forms a Jacobian, so bot
 matrices whose logical size exceeds `int` (see `CompressedRowDeltaTests`). The `ReduceAxis.IN`
 (forward-mode) deltas are the product of `A` with the input's tangent and the product with the
 input of a matrix whose entries are the tangent; the full Jacobian (`ReduceAxis.NONE`) has no
-reduced form and is left to the general implementation, which cannot represent it once the
-logical size of the matrix exceeds `int`.
+reduced form, and the general implementation refuses it with an `UnsupportedOperationException`
+because the segmented product is not a `TraversableExpression`.
 
 ```java
 CollectionProducer input = cp(x);

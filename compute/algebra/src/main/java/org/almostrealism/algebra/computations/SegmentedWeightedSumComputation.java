@@ -343,10 +343,11 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 *   <li>{@link ReduceAxis#IN}, matrix: the product with the input of a matrix whose stored
 	 *       entries are the tangent, which therefore has one element per stored entry.</li>
 	 * </ul>
-	 * <p>The full Jacobian ({@link ReduceAxis#NONE}) of a sparse product is the one form that
-	 * cannot be represented once its logical size exceeds the range of an {@code int}, and is left
-	 * to the general implementation, as is any case the rules above do not cover: a matrix that
-	 * depends on the target without being it, a target both operands depend on, an ordering that
+	 * <p>The full Jacobian ({@link ReduceAxis#NONE}) of a sparse product has no reduced form and is
+	 * passed to the general implementation, which refuses it with an
+	 * {@link UnsupportedOperationException} because this computation is not a
+	 * {@link TraversableExpression}. Any case the rules above do not cover is likewise passed to
+	 * the general implementation: a matrix that depends on the target without being it, a target both operands depend on, an ordering that
 	 * cannot form the transpose or the row of each entry, and a tangent of another size.</p>
 	 */
 	@Override

@@ -18,7 +18,6 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
-import io.almostrealism.compute.Process;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedOuterProductComputation;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
@@ -26,8 +25,10 @@ import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.GradientTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.Arrays;
@@ -55,7 +56,8 @@ import java.util.stream.Collectors;
  * <p>stored as eight entries, with an empty row, an empty last column, a full row and a row whose
  * entries are stored out of column order. A second matrix has a long row and a long column.</p>
  */
-public class CompressedRowDeltaTests extends TestSuiteBase implements MatrixFeatures, BackendTestFeatures {
+public class CompressedRowDeltaTests extends TestSuiteBase
+		implements MatrixFeatures, BackendTestFeatures, GradientTestFeatures {
 	/** The row offsets of the fixed matrix. */
 	private static final int[] OFFSETS = { 0, 2, 2, 7, 8 };
 
@@ -338,29 +340,6 @@ public class CompressedRowDeltaTests extends TestSuiteBase implements MatrixFeat
 		assertTrue("largest=" + largest + " bound=" + bound, largest <= bound);
 		assertTrue("the delta should contain a " + type.getSimpleName(),
 				visited.stream().anyMatch(type::isInstance));
-	}
-
-	/**
-	 * Returns the largest output of any computation, other than a provider of existing memory, in
-	 * the graph of the given producer.
-	 *
-	 * @param node    the producer or process to inspect
-	 * @param visited the nodes already inspected
-	 * @return the largest total size of any computed collection in the graph
-	 */
-	private static long largestComputation(Object node, Set<Object> visited) {
-		if (node == null || !visited.add(node)) return 0;
-
-		long largest = node instanceof CollectionProducer && !((CollectionProducer) node).isProvider() ?
-				((CollectionProducer) node).getShape().getTotalSizeLong() : 0;
-
-		if (node instanceof Process) {
-			for (Object child : ((Process<?, ?>) node).getChildren()) {
-				largest = Math.max(largest, largestComputation(child, visited));
-			}
-		}
-
-		return largest;
 	}
 
 	/**
@@ -651,6 +630,40 @@ public class CompressedRowDeltaTests extends TestSuiteBase implements MatrixFeat
 			assertValues("empty entry tangent on " + backend, new double[] { 0.0, 0.0, 0.0 },
 					evaluate(entryJvp, backend).toArray(0, 3));
 		}
+	}
+
+	/**
+	 * The full Jacobian ({@link ReduceAxis#NONE}) has no reduced form. It is passed to the general
+	 * implementation, which cannot form the Jacobian of a computation that is not a
+	 * {@link io.almostrealism.collect.TraversableExpression}, so it is refused when the delta is
+	 * requested, with respect to the input and to the matrix alike, rather than built from the
+	 * reduced products and returned in a shape that is not the Jacobian's.
+	 */
+	@Test(timeout = 60000)
+	public void fullJacobianIsRefused() {
+		Sparse sparse = fixed();
+		PackedCollection values = pattern(COLUMNS.length, 3, 7);
+		CollectionProducer input = cp(pattern(sparse.cols, 1, 5));
+		CollectionProducer entries = cp(sparse.matrix(values));
+
+		assertRefused("input", () -> matmul(cp(sparse.matrix(values)), input).delta(input));
+		assertRefused("entries", () -> matmul(entries, cp(pattern(sparse.cols, 1, 5))).delta(entries));
+	}
+
+	/**
+	 * Asserts that requesting the given delta throws an {@link UnsupportedOperationException}.
+	 *
+	 * @param label the label of the delta
+	 * @param delta the request for the delta
+	 */
+	private static void assertRefused(String label, Runnable delta) {
+		try {
+			delta.run();
+		} catch (UnsupportedOperationException expected) {
+			return;
+		}
+
+		Assert.fail("the full Jacobian with respect to the " + label + " should be refused");
 	}
 
 	/**
