@@ -161,12 +161,15 @@ public interface ComputableInstructionSetManager<K extends ExecutionKey> extends
 	 * back from a staged argument only what the kernel may have written to it.
 	 *
 	 * <p>Nothing is known about what the kernel writes before its scope is compiled, so until then
-	 * every argument may be written.</p>
+	 * every argument may be written. That conservative answer is also what this method gives for
+	 * a manager that does not analyze its scope; one that does overrides it.</p>
 	 *
 	 * @param index the position of the argument
 	 * @return true if the compiled kernel may write the argument
 	 */
-	boolean isArgumentWritten(int index);
+	default boolean isArgumentWritten(int index) {
+		return true;
+	}
 
 	/**
 	 * Returns the {@link CompiledKernelStructureContext} of this manager's compiled
