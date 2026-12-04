@@ -68,13 +68,13 @@ _COMMIT_SEQUENCING_PATTERNS = [
 # multi-word phrases we are looking for).
 _COMMIT_LINTER_MIN_LEN = 50
 
-# A clause that tells the agent NOT to open a pull request. Tested only against
-# the text preceding each match within its clause (see _clause_scoped_hit), so
-# "Do not open a PR; the harness does" passes while "Do not push to master;
-# open a PR instead" is still flagged — the opening instruction carries no
-# negation of its own before it.
+# A negation that governs the match directly after it: anchored to the end of
+# the text preceding the match, with at most two words between ("do not
+# open", "do not try to open", "never use github_create_pr"). See
+# _clause_scoped_hit for why a looser negation is not enough.
 _PR_INSTRUCTION_NEGATION = re.compile(
-    r"\b(?:do\s+not|don't|never|no\s+need\s+to|must\s+not|should\s+not)\b",
+    r"\b(?:do\s+not|don't|never|no\s+need\s+to|must\s+not|should\s+not)"
+    r"(?:\s+[\w']+){0,2}\s*$",
     re.IGNORECASE)
 
 # Each entry is (pattern, reason, exemption), the same triple shape as the
@@ -128,17 +128,17 @@ def _clause_scoped_hit(line: str, pattern, exemption) -> bool:
     """Report whether any ``;``/``.``-delimited clause of ``line`` contains a
     match of ``pattern`` that ``exemption`` does not cancel.
 
-    Each match is judged on its own. ``exemption`` cancels a match only when it
-    occurs in the text that precedes that match within the clause — between the
-    end of the previous match (or the clause start) and this match's start.
-    Binding the exemption to the span before each match, rather than to the
-    whole clause, is what keeps a negation of one instruction from cancelling a
-    second, unnegated instruction that shares the clause: "Do not open a PR,
-    but open a PR anyway" and "Open a PR, but do not open a PR" are both hits,
-    while "Do not open a PR, the harness does" passes because the only match is
-    preceded by its negation. Splitting into clauses first keeps a negation in
-    one clause from reaching a match in a later one ("Do not push to master;
-    open a PR instead" stays a hit).
+    Each match is judged on its own. ``exemption`` is searched in the text that
+    precedes that match within the clause — between the end of the previous
+    match (or the clause start) and this match's start. For the PR linter the
+    exemption is anchored to the end of that span, so only a negation that
+    directly governs the matched verb or tool name cancels it. A negation of a
+    different action earlier in the clause does not: "Do not push to master,
+    then open a PR instead" and "Do not open a PR, but call github_create_pr"
+    are both hits, as are "Do not open a PR, but open a PR anyway" and "Open a
+    PR, but do not open a PR", while "Do not open a PR, the harness does"
+    passes. Splitting into clauses first keeps a negation in one clause from
+    reaching a match in a later one ("Do not open a PR; open a PR anyway").
     """
     for clause in _CLAUSE_SPLIT.split(line):
         prev_end = 0
@@ -164,7 +164,8 @@ def _scan_lines(prompt: str, patterns: list, clause_scoped: bool = False) -> lis
     linter), the pattern is located in a single ``;``/``.``-delimited clause
     and the exemption is tested only against the text that precedes each match
     within that clause (see ``_clause_scoped_hit``), so a negation in a
-    different clause, or after the match, does not cancel it. The reported
+    different clause, after the match, or governing a different action earlier
+    in the clause, does not cancel it. The reported
     line number is always the original line's.
 
     Returns a list of ``(line_number, snippet, reason)`` tuples — one per

@@ -133,6 +133,35 @@ class TestPrInstructionMatcher(unittest.TestCase):
         # still flagged.
         self.assertTrue(self._matches("Do not open a PR, but open a PR anyway."))
 
+    # -- Negation bound to the matched verb -----------------------------------
+
+    def test_negation_of_other_action_same_clause_still_flags(self):
+        # The negation governs "push", not "open": it must not exempt the
+        # PR instruction that follows it in the same comma-joined clause.
+        self.assertTrue(self._matches("Do not push to master, then open a PR instead."))
+
+    def test_negated_pr_then_tool_call_same_clause_still_flags(self):
+        # The tool pattern is scanned separately; the earlier negation of
+        # "open a PR" must not exempt the github_create_pr invocation.
+        self.assertTrue(self._matches("Do not open a PR, but call github_create_pr."))
+
+    def test_negated_tool_call_is_exempt(self):
+        self.assertFalse(self._matches("Do not call github_create_pr."))
+
+    def test_negation_two_words_before_verb_is_exempt(self):
+        self.assertFalse(self._matches("Do not try to open a PR yourself."))
+
+    def test_never_open_pull_request_is_exempt(self):
+        self.assertFalse(self._matches("You must never open a pull request."))
+
+    def test_no_need_to_use_tool_is_exempt(self):
+        self.assertFalse(self._matches("There is no need to use github_create_pr here."))
+
+    def test_negation_three_words_before_verb_still_flags(self):
+        # Beyond two intervening words the negation is no longer taken to
+        # govern the verb, so the instruction is flagged.
+        self.assertTrue(self._matches("Do not wait for review and open a PR."))
+
 
 class TestSubmitPrInstructionLinter(unittest.TestCase):
     """``workstream_submit_task`` refuses a prompt that instructs the agent to
