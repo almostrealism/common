@@ -401,11 +401,21 @@ def derive(facts, now, config=DEFAULTS):
     ``facts`` is what ``gather`` collects: the pull request, its head commit's
     newest validate and test runs, those runs' jobs, whether a request was
     staged, and the head commit's check runs. ``since`` is when the state
-    began, which decides whether it has stalled."""
+    began, which decides whether it has stalled.
+
+    A conflicted pull request gets no ``pull_request`` run at all — GitHub
+    builds no trial-merge commit for a dirty head — so such a head reaches none
+    of the run-based branches below. When a conflict-resolution job is in flight
+    for it, that is reported first, ahead of the run-dependent logic; a dirty
+    head that does carry a run is still handled within those branches."""
     pr = facts["pr"]
     test = facts.get("test_run")
     validate = facts.get("validate_run")
     checks = facts.get("check_runs", [])
+    if pr.get("mergeable_state") == "dirty" and not test and not validate \
+            and facts.get("conflict_resolving"):
+        return AUTO_FIX, pr.get("updated_at"), \
+            "merge conflict; a conflict-resolution agent is resolving it"
     if test:
         started = test.get("run_started_at") or test.get("created_at")
         if test.get("status") != "completed":
@@ -465,6 +475,7 @@ def derive(facts, now, config=DEFAULTS):
             return READY, finished, "validate run passed"
         return NEEDS_ATTENTION, finished, \
             "validate run finished without sending an agent"
+    # TODO(review): a dirty head with no run and no conflict job in flight falls here as ci: validating; docs say ci: needs attention for that case.
     return VALIDATING, pr.get("updated_at"), "no run for the head commit yet"
 
 

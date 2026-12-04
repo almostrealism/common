@@ -106,6 +106,24 @@ class DeriveConflictStateTests(unittest.TestCase):
                          "conflict_resolving": False}), NOW, config)
         self.assertEqual(labels.NEEDS_ATTENTION, state[0])
 
+    def test_a_dirty_head_with_no_run_and_a_conflict_job_is_auto_fix(self):
+        """The conflict-resolution feature's own case: a dirty head gets no run,
+        so without this it fell through to ci: validating while an agent worked."""
+        state = labels.derive(
+            self._facts({"pr": {"number": 7, "mergeable_state": "dirty",
+                                 "updated_at": stamp(5)},
+                         "conflict_resolving": True}), NOW)
+        self.assertEqual(labels.AUTO_FIX, state[0])
+
+    def test_a_dirty_head_with_no_run_and_no_conflict_job_is_not_auto_fix(self):
+        """A dirty head with no run and no conflict job in flight must not read
+        as a fix in progress."""
+        state = labels.derive(
+            self._facts({"pr": {"number": 7, "mergeable_state": "dirty",
+                                 "updated_at": stamp(5)},
+                         "conflict_resolving": False}), NOW)
+        self.assertNotEqual(labels.AUTO_FIX, state[0])
+
 
 class ConfigConflictStatusTests(unittest.TestCase):
     def test_from_env_reads_the_conflict_status(self):

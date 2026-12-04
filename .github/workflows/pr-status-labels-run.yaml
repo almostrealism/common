@@ -18,8 +18,8 @@ name: "PR Status Labels (reusable)"
 #     label:
 #       uses: almostrealism/common/.github/workflows/pr-status-labels-run.yaml@master
 #       # The reusable workflow has no permissions of its own, so these are the
-#       # token the labeller runs with. Add `statuses: read` only when you also
-#       # set `cap-status` below.
+#       # token the labeller runs with. Add `statuses: read` when you set either
+#       # `cap-status` or `conflict-status` below (either makes it read statuses).
 #       permissions:
 #         actions: read
 #         checks: read
@@ -176,7 +176,8 @@ jobs:
   label:
     runs-on: ubuntu-latest
     # No permissions block: the labeller runs with the caller's grant, so each
-    # caller asks for only what its config needs (statuses: read for cap-status).
+    # caller asks for only what its config needs (statuses: read for either
+    # cap-status or conflict-status).
     steps:
       - name: Checkout the labeller script
         uses: actions/checkout@v4
