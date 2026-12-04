@@ -27,7 +27,8 @@ explains the right mechanism. Nothing changes for the coding agent.
 
 ## Scope
 
-In scope (all under `tools/mcp/manager/`, plus one Java discovery-test assertion):
+In scope (all under `tools/mcp/manager/`, plus one Java discovery-test assertion in
+`flowtree/runtime/src/test/java/io/flowtree/jobs/McpToolDiscoveryTest.java`):
 
 1. A phrase matcher that finds an instruction to open, create or raise a pull request
    in a prompt.
@@ -222,13 +223,16 @@ The Java side gets one assertion in `McpToolDiscoveryTest.managerToolParametersA
   create or raise a pull request when `auto_create_pr` is false. The refusal message
   carries all four points the task lists.
 - `allow_pr_instruction=true` and `auto_create_pr=true` each let the same prompt through.
-- Update/reply instructions about an existing pull request are never flagged.
+- Update/reply instructions about an existing pull request are not flagged: every
+  "not flagged" and guard-case phrase listed under Tests passes. ("Open" in the sense
+  of *view* is still flagged; that false positive is accepted, see Open question 4.)
 - The `auto_create_pr` docstring carries the guidance.
 - These pass:
   `python -m pytest tools/mcp/manager/test_prompt_pr_lint.py`,
   the existing `TestSubmitCommitLanguageLinter` and `TestCommitLanguageReadContext`
   node ids (the shared line-scanner must not change their behaviour), and
-  `McpToolDiscoveryTest`.
+  `McpToolDiscoveryTest` (module `flowtree/runtime`, run through the test runner with
+  `test_classes`).
 - `scripts/check-python-file-lengths.sh`, the inline-comment check and the
   temporary-identifier check pass on the diff.
 
