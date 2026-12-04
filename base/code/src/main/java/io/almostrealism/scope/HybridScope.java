@@ -146,23 +146,36 @@ public class HybridScope<T> extends Scope<T> {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Always {@code true}: the body is explicit code, or the output of a
-	 * {@link CodeGenerator}, whose writes cannot be enumerated, so it may write anything.</p>
+	 * <p>The output of a {@link CodeGenerator}, whose writes cannot be enumerated, may write
+	 * anything, so with a generator the answer is {@code true}. Without one, this scope writes
+	 * its structured content followed by its {@link #getExplicit() explicit segment} (see
+	 * {@link #write(CodePrintWriter)}), and each answers for itself: the segment may write anything
+	 * only when it {@link ExplicitScope#hasExplicitCode() carries explicit code}, so a hybrid scope
+	 * built from structured content alone answers as any {@link Scope} does.</p>
 	 */
 	@Override
 	public boolean containsAssignment(ArrayVariable<?> array, long start, long end) {
-		return true;
+		if (codeGenerator != null) return true;
+		return explicit.containsAssignment(array, start, end) || super.containsAssignment(array, start, end);
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Every position is read: the body is explicit code, or the output of a
-	 * {@link CodeGenerator}, whose reads cannot be enumerated, so it may read anything.</p>
+	 * <p>Every position is read when a {@link CodeGenerator}, whose reads cannot be enumerated,
+	 * writes the body. Without one, this scope reads what its structured content and its
+	 * {@link #getExplicit() explicit segment} read, on the terms of
+	 * {@link #containsAssignment(ArrayVariable, long, long)}.</p>
 	 */
 	@Override
 	public void appendReadPositions(ReadPositions reads) {
-		reads.addEverything();
+		if (codeGenerator != null) {
+			reads.addEverything();
+			return;
+		}
+
+		explicit.appendReadPositions(reads);
+		super.appendReadPositions(reads);
 	}
 
 	/**

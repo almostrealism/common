@@ -416,6 +416,92 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A hybrid scope that carries no explicit code generates only the statements it is built from,
+	 * as a ring-buffer update built from conditional assignments does, so a kernel whose child is
+	 * such a scope writes and reads only the slices those statements write and read. Once explicit
+	 * code is added to it, it may write anything again.
+	 */
+	@Test(timeout = 60000)
+	public void structuredHybridScopeWritesOnlyItsContent() {
+		try (PackedCollection read = pack(1.0, 2.0);
+			 PackedCollection written = pack(3.0, 4.0)) {
+			MemoryDataArgumentMap map = MemoryDataArgumentMap.create(
+					Hardware.getLocalHardware().getComputeContext(), PackedCollection::new);
+
+			try {
+				ArrayVariable<?> readArg = map.get(p(read));
+				ArrayVariable<?> writtenArg = map.get(p(written));
+				HybridScope<Void> hybrid = new HybridScope<>(new ExplicitScope<>("structured",
+						new OperationMetadata("structured", "Structured content")), null);
+				hybrid.assign(writtenArg.reference(new IntegerConstant(0)),
+						readArg.reference(new IntegerConstant(0)));
+
+				Scope<Void> kernel = new Scope<>("parent");
+				kernel.getChildren().add(hybrid);
+
+				BitSet writtenSlices = map.getWrittenSlices(kernel);
+				Assert.assertFalse("The slice the content only reads is not written", writtenSlices.get(0));
+				Assert.assertTrue("The slice the content assigns is written", writtenSlices.get(1));
+
+				BitSet readSlices = map.getReadSlices(kernel);
+				Assert.assertTrue("The slice the content reads is read", readSlices.get(0));
+				Assert.assertFalse("The slice the content only writes is not read", readSlices.get(1));
+
+				hybrid.code().accept("external();");
+				writtenSlices = map.getWrittenSlices(kernel);
+				Assert.assertTrue("Explicit code may write the first slice", writtenSlices.get(0));
+				Assert.assertTrue("Explicit code may write the second slice", writtenSlices.get(1));
+			} finally {
+				map.destroy();
+			}
+		}
+	}
+
+	/**
+	 * A kernel whose only method is a plain call of one of its required scopes runs nothing but
+	 * that scope's body, as a cell graph that reads a ring buffer through a separately generated
+	 * function does, so it writes and reads only the slices the called scope writes and reads. A
+	 * call of a function that is not among the required scopes may still write anything.
+	 */
+	@Test(timeout = 60000)
+	public void requiredScopeCallWritesOnlyWhatTheCalledScopeWrites() {
+		try (PackedCollection read = pack(1.0, 2.0);
+			 PackedCollection written = pack(3.0, 4.0)) {
+			MemoryDataArgumentMap map = MemoryDataArgumentMap.create(
+					Hardware.getLocalHardware().getComputeContext(), PackedCollection::new);
+
+			try {
+				ArrayVariable<?> readArg = map.get(p(read));
+				ArrayVariable<?> writtenArg = map.get(p(written));
+				Scope<Void> called = new Scope<>("called");
+				called.assign(writtenArg.reference(new IntegerConstant(0)),
+						readArg.reference(new IntegerConstant(0)));
+
+				Scope<Void> kernel = new Scope<>("caller");
+				kernel.getRequiredScopes().add(called);
+				kernel.getMethods().add(called.call());
+				Assert.assertTrue("The kernel calls only its required scope", kernel.isCallingOnlyRequiredScopes());
+
+				BitSet writtenSlices = map.getWrittenSlices(kernel);
+				Assert.assertFalse("The slice the called scope only reads is not written", writtenSlices.get(0));
+				Assert.assertTrue("The slice the called scope assigns is written", writtenSlices.get(1));
+
+				BitSet readSlices = map.getReadSlices(kernel);
+				Assert.assertTrue("The slice the called scope reads is read", readSlices.get(0));
+				Assert.assertFalse("The slice the called scope only writes is not read", readSlices.get(1));
+
+				kernel.getMethods().add(new Method<>("external", new ArrayList<>()));
+				Assert.assertFalse("An unknown function is not a required scope", kernel.isCallingOnlyRequiredScopes());
+				writtenSlices = map.getWrittenSlices(kernel);
+				Assert.assertTrue("An unknown function may write the first slice", writtenSlices.get(0));
+				Assert.assertTrue("An unknown function may write the second slice", writtenSlices.get(1));
+			} finally {
+				map.destroy();
+			}
+		}
+	}
+
+	/**
 	 * Every statement answers for what it writes, and an early exit writes nothing, so a kernel
 	 * that returns when one aggregated argument is positive and otherwise assigns another writes
 	 * only the second one's slice.

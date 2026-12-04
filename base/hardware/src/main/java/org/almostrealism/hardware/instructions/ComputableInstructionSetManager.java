@@ -153,6 +153,22 @@ public interface ComputableInstructionSetManager<K extends ExecutionKey> extends
 	AggregateLayout getAggregateLayout();
 
 	/**
+	 * Returns whether the compiled kernel may write the argument at the given position of its
+	 * argument list, as {@link io.almostrealism.scope.Scope#getWrittenArguments() read off} the
+	 * scope the instructions are compiled from. Like the {@link #getAggregateLayout() aggregate
+	 * layout}, this is a property of the compiled kernel rather than of any one operation using it:
+	 * every operation reusing these instructions binds its memory to the same arguments, so it copies
+	 * back from a staged argument only what the kernel may have written to it.
+	 *
+	 * <p>Nothing is known about what the kernel writes before its scope is compiled, so until then
+	 * every argument may be written.</p>
+	 *
+	 * @param index the position of the argument
+	 * @return true if the compiled kernel may write the argument
+	 */
+	boolean isArgumentWritten(int index);
+
+	/**
 	 * Returns the {@link CompiledKernelStructureContext} of this manager's compiled
 	 * instructions, creating it on first request.
 	 *

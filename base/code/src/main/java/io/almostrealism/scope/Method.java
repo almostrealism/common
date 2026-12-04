@@ -18,6 +18,7 @@ package io.almostrealism.scope;
 
 import io.almostrealism.code.Statement;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.uml.Nameable;
 
@@ -263,6 +264,36 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 	 * @return the unmodifiable argument list
 	 */
 	public List<Expression<?>> getArguments() { return getChildren(); }
+
+	/**
+	 * Returns whether this method is a plain call of {@code scope}, as {@link Scope#call(Expression[])}
+	 * makes it when given no further parameters: a call, by name and with no member, of the function
+	 * generated for {@code scope}, whose arguments are exactly references to the argument variables of
+	 * {@code scope}, in order, none of them renamed. The function such a call runs reads and writes
+	 * nothing but what {@code scope} itself reads and writes, so the call can be analyzed through it.
+	 *
+	 * @param scope a scope that may be generated as a separate function
+	 * @return true if this method is a plain call of {@code scope}
+	 */
+	public boolean isCallOf(Scope<?> scope) {
+		if (getMember() != null || arrayVariableReplacements != null || !Objects.equals(getName(), scope.getName())) {
+			return false;
+		}
+
+		List<? extends ArrayVariable<?>> parameters = scope.getArgumentVariables();
+		List<Expression<?>> arguments = getArguments();
+		if (arguments.size() != parameters.size()) return false;
+
+		for (int i = 0; i < arguments.size(); i++) {
+			if (!(arguments.get(i) instanceof InstanceReference<?, ?> reference)
+					|| !reference.getChildren().isEmpty()
+					|| reference.getReferent() != parameters.get(i)) {
+				return false;
+			}
+		}
+
+		return true;
+	}
 
 	/**
 	 * {@inheritDoc}

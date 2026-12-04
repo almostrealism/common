@@ -144,25 +144,42 @@ public class ExplicitScope<T> extends Scope<T> {
 	}
 
 	/**
-	 * {@inheritDoc}
+	 * Returns whether this scope writes code of its own besides its statements, declarations and
+	 * children: a {@link #setWriter(Consumer) writer} callback, or anything accumulated through
+	 * {@link #code()}. A scope with neither generates nothing but that structured content.
 	 *
-	 * <p>Always {@code true}: the body is explicit code, whose writes cannot be enumerated, so
-	 * it may write anything.</p>
+	 * @return true if this scope carries explicit code
 	 */
-	@Override
-	public boolean containsAssignment(ArrayVariable<?> array, long start, long end) {
-		return true;
+	public boolean hasExplicitCode() {
+		return writer != null || code.length() > 0;
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Every position is read: the body is explicit code, whose reads cannot be enumerated, so
-	 * it may read anything.</p>
+	 * <p>Explicit code, whose writes cannot be enumerated, may write anything, so a scope that
+	 * {@link #hasExplicitCode() carries it} answers {@code true}. A scope that does not generates
+	 * only its structured content, which answers as it does for any {@link Scope}.</p>
+	 */
+	@Override
+	public boolean containsAssignment(ArrayVariable<?> array, long start, long end) {
+		return hasExplicitCode() || super.containsAssignment(array, start, end);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Explicit code, whose reads cannot be enumerated, may read anything, so every position is
+	 * read by a scope that {@link #hasExplicitCode() carries it}. A scope that does not reads what
+	 * its structured content reads.</p>
 	 */
 	@Override
 	public void appendReadPositions(ReadPositions reads) {
-		reads.addEverything();
+		if (hasExplicitCode()) {
+			reads.addEverything();
+		} else {
+			super.appendReadPositions(reads);
+		}
 	}
 
 	/**

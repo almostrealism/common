@@ -654,14 +654,32 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 	/**
 	 * Creates a {@link MemoryReplacementManager} for managing memory aggregation and replacement
-	 * during kernel execution. The manager handles input/output buffer allocation and consolidation.
+	 * during kernel execution. The manager handles input/output buffer allocation and consolidation,
+	 * and copies a staged argument back after the kernel only when the kernel
+	 * {@link #isArgumentWritten(int) may write} it.
 	 *
 	 * @return A new {@link MemoryReplacementManager} configured for this operation
 	 */
 	protected MemoryReplacementManager createMemoryReplacementManager() {
 		return new MemoryReplacementManager(getComputeContext(),
 				getComputeContext().getDataContext().getKernelMemoryProvider(),
-				this::createAggregatedInput);
+				this::createAggregatedInput, this::isArgumentWritten);
+	}
+
+	/**
+	 * Returns whether the kernel this operation dispatches may write the argument at the given
+	 * position of its argument list. Memory staged for an argument it cannot write is not copied
+	 * back after the kernel (see {@link MemoryReplacementManager}).
+	 *
+	 * <p>Only the compiled code can answer, so this operation, which does not hold it, answers that
+	 * any argument may be written; an operation that compiles its kernel answers from the compiled
+	 * code.</p>
+	 *
+	 * @param index the position of the argument
+	 * @return true if the kernel may write the argument
+	 */
+	protected boolean isArgumentWritten(int index) {
+		return true;
 	}
 
 	/**
