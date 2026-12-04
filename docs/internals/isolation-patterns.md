@@ -151,6 +151,30 @@ if (depth > limit) {
 
 **Use Case:** Prevent stack overflow from deep expression trees.
 
+### 5. Large Constant Expressions
+
+```java
+// In TraversableExpressionComputation:
+@Override
+public boolean isIsolationTarget(ProcessContext context) {
+    if (super.isIsolationTarget(context)) return true;
+    return isMaterializableConstant() && isIsolationPermitted()
+            && getShape().getTotalSizeLong() > isolationConstantSizeThreshold;
+}
+```
+
+A constant computation (no runtime inputs) larger than
+`TraversableExpressionComputation.isolationConstantSizeThreshold` elements is isolated, so the
+optimizer evaluates it once into a buffer that every consumer reads. Without this, a consumer that
+reads the constant by a runtime index (an indexed gather `c(shape, collection, index)`) inlines the
+whole closed-form expression once per gathered element. Computations that are cheap to inline
+everywhere opt out by overriding `isMaterializableConstant()` to return `false`: a uniform fill
+(`CollectionConstantComputation`, including zeros) and a bare arithmetic sequence
+(`ArithmeticSequenceComputation`, so its integer values are never rounded by a buffer's precision).
+A computation that is zero, such as a repeat of zeros, is never materializable.
+
+**Use Case:** Large precomputed tables (for example a filter response table) read by index.
+
 ## Isolation Patterns by Scenario
 
 ### Pattern 1: Chain Breaking
