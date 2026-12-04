@@ -691,13 +691,18 @@ merely convertible to one.
 | `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
 | `DestinationEvaluable<T extends MemoryBank>` | `implements Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, ConsoleFeatures` | `base/hardware` (`org.almostrealism.hardware`) | evaluates into a destination `MemoryBank` and streams the result |
 | `AcceleratedComputationEvaluable<T extends MemoryData>` | `extends AcceleratedComputationOperation<T> implements StreamingEvaluable<T>, Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware`) | the compiled-computation evaluable |
-| `MemoryDataDestination<T extends MemoryData>` | `implements Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware.mem`) | `evaluate(Object...)`, `into(Object)`, `createDestination(int)` — a synchronous factory that hands back freshly allocated (or redirected) destination memory |
+| `MemoryDataDestination<T extends MemoryData>` | `implements Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware.mem`) | `evaluate(Object...)`, `into(Object)`, `createDestination(int)` — a synchronous factory whose `createDestination` hands back provider-supplied destination memory (the `IntFunction<Multiple<T>>` the constructor is given may allocate, reuse or redirect), while `into(...)` returns a `FixedEvaluable` that redirects every evaluation to an existing destination |
 
 Notes on the declarations:
 
 - The three hardware evaluables (`HardwareEvaluable`, `DestinationEvaluable`,
   `AcceleratedComputationEvaluable`) are all both an `Evaluable` and a `StreamingEvaluable`: they
-  dispatch real asynchronous work and deliver it downstream. `base/hardware` reaches `base/relation`
+  participate in the push-based asynchronous contract, delivering results to a downstream
+  `Consumer<T>`. Not every request dispatches device work — `HardwareEvaluable` can take a
+  short-circuit or non-streaming host-kernel path, and `DestinationEvaluable` can fall back to a
+  host (`Provider`/element-wise) strategy, in which cases the result is ordered after `dependsOn`
+  on the host rather than chained into a dispatch. Each reports, per request, whether its work was
+  actually ordered after a `dependsOn` completion through `isDispatchBacked()`. `base/hardware` reaches `base/relation`
   transitively (`ar-hardware` → `ar-collect` → `ar-code` → `ar-relation`) and already compiles against
   `StreamingEvaluable`/`Evaluable`, so no new dependency is involved in this family.
 - `ProcessDetailsFactory` (base/hardware) is the consumer that motivates the asynchronous contract: it
@@ -706,21 +711,27 @@ Notes on the declarations:
 
 ### Gaps
 
-- **`MemoryDataDestination` is the one member of this family that is an `Evaluable` only, and carries
-  `// TODO  Should implement StreamingEvaluable`.** It is a synchronous handle producer — `evaluate()`
-  allocates (or `into(...)` redirects to) a destination and returns it with no dispatch. Its three
-  siblings are `StreamingEvaluable`s, and `StreamingEvaluable`'s own javadoc describes exactly this
-  case ("a handle-producing host evaluable… may disregard `dependsOn`, and reports so through
-  `isDispatchBacked()`"), so a reader expects it to be one too. It is **not** aligned in this round
-  because doing so is feature work, not a behavior-preserving rename: `MemoryDataDestination` has no
-  member to *move* onto `StreamingEvaluable`'s `request(Object[], Semaphore)` / `setDownstream` — it
-  would have to *add* push-delivery behaviour. And it is already *convertible* to the streaming form
-  through `Evaluable.async()`, so the relationship as it stands is "can be converted to", not an
-  intrinsic "is-a". Making it a direct implementor (a synchronous `request` that delivers
-  `evaluate(args)` to the downstream, `isDispatchBacked()` = false) is an architecture refinement so
-  `ProcessDetailsFactory` can treat it natively; it belongs to a human-approved change, not the
-  alignment round. Filed as a tracker task (Common project). No new dependency is needed — only the
-  capability-add distinction keeps it out of scope.
+- **`MemoryDataDestination` is the one member of this family that is an `Evaluable` only, and its
+  source carries a standing note that it should implement `StreamingEvaluable`.** It is a
+  synchronous handle producer — `evaluate()` returns a provider-supplied destination (or, through
+  `into(...)`, an existing one) with no dispatch. Its three siblings are `StreamingEvaluable`s, and
+  `StreamingEvaluable`'s own javadoc describes exactly this case ("a handle-producing host
+  evaluable… may disregard `dependsOn`, and reports so through `isDispatchBacked()`"), so a reader
+  expects it to be one too. It is **not** aligned in this round because doing so is feature work,
+  not a behavior-preserving rename: `MemoryDataDestination` has no member to *move* onto
+  `StreamingEvaluable`'s `request(Object[], Semaphore)` / `setDownstream` — it would have to *add*
+  push-delivery behaviour. And it is already *convertible* to the streaming form through
+  `Evaluable.async()`, so the relationship as it stands is "can be converted to", not an intrinsic
+  "is-a". Making it a direct implementor (a non-dispatch-backed host `request` that delivers
+  `evaluate(args)` to the downstream without blocking the requester, `isDispatchBacked()` = false,
+  preserving the non-blocking semantics the `request` contract requires) is an architecture
+  refinement. Adding the interface alone would not change how the destination is handled:
+  `ProcessDetailsFactory` already has a concrete `MemoryDataDestination` branch in its argument
+  preparation (it forces `evaluateAhead` false to leverage `createDestination`), so for the factory
+  to treat the destination through the streaming contract rather than that special case, the
+  branch's selection logic would also have to be updated. It belongs to a human-approved change,
+  not the alignment round. Filed as a tracker task (Common project). No new dependency is needed —
+  only the capability-add distinction keeps it out of scope.
 
 ---
 
