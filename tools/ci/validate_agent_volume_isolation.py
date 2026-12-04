@@ -237,6 +237,9 @@ def find_server_in_container_services(compose: dict) -> List[str]:
     a long-running agent, the layout that ran a Server in a container. Agents
     now run as one host Server per machine whose container Nodes launch one
     container per job, so the compose file may only build the worker image.
+    An agent service must therefore also build that image from the agent
+    Dockerfile: one that only names an ``image`` would leave a deploy using
+    whatever worker image already exists while this check stays green.
     """
     violations: List[str] = []
     services = compose.get("services") or {}
@@ -244,6 +247,14 @@ def find_server_in_container_services(compose: dict) -> List[str]:
         spec = services[name]
         if not isinstance(spec, dict) or not _is_agent_service(name, spec):
             continue
+        build = spec.get("build")
+        dockerfile = str(build.get("dockerfile", "")) if isinstance(build, dict) else ""
+        if not dockerfile.endswith(AGENT_DOCKERFILE_SUFFIX):
+            violations.append(
+                "%s does not build the worker image from %s: the agent compose "
+                "file exists only to build that image."
+                % (name, AGENT_DOCKERFILE_SUFFIX)
+            )
         declared = [key for key in SERVER_IN_A_CONTAINER_KEYS if key in spec]
         if declared:
             violations.append(

@@ -134,13 +134,13 @@ fi
 
 # ── Build JVM args ──────────────────────────────────────────────────
 
-read -r -a JAVA_OPTS <<<"${MAVEN_OPTS:--Xmx2048m}"
+JAVA_OPTS="${MAVEN_OPTS:--Xmx2048m}"
 
 AGENT_PROPS="/app/conf/agent.properties"
 
 # Inject the server-side working directory override if configured
 if [ -n "${FLOWTREE_WORKING_DIR:-}" ]; then
-    JAVA_OPTS+=("-Dflowtree.workingDirectory=${FLOWTREE_WORKING_DIR}")
+    JAVA_OPTS="${JAVA_OPTS} -Dflowtree.workingDirectory=${FLOWTREE_WORKING_DIR}"
 fi
 
 # ── Node labels ─────────────────────────────────────────────────────
@@ -157,7 +157,9 @@ echo "  Node ID:    ${FLOWTREE_NODE_ID:-<auto>}"
 echo "  Workspace:  ${FLOWTREE_WORKING_DIR:-<default>}"
 
 # The grant sits outside JAVA_OPTS so an operator MAVEN_OPTS cannot drop it.
-exec java --enable-native-access=ALL-UNNAMED "${JAVA_OPTS[@]}" \
+# JAVA_OPTS is split into words on purpose: it carries several JVM options.
+# shellcheck disable=SC2086
+exec java --enable-native-access=ALL-UNNAMED ${JAVA_OPTS} \
     -cp "/app/lib/*" \
     io.flowtree.Server \
     "${AGENT_PROPS}"

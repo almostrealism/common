@@ -165,8 +165,9 @@ cp "${MODULE_DIR}/conf/agent.properties" "${AGENT_HOME}/conf/agent.properties"
 cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"
 chmod +x "${AGENT_HOME}/bin/run.sh"
 
-# TODO(review): empty lib/ reports 1 not 0 (literal glob); add `shopt -s nullglob`.
+shopt -s nullglob
 INSTALLED_JARS=("${AGENT_HOME}"/lib/*.jar)
+shopt -u nullglob
 echo "Installed ${#INSTALLED_JARS[@]} JARs to ${AGENT_HOME}/lib"
 
 

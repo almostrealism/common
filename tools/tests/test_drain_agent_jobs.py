@@ -98,12 +98,19 @@ class ConfirmTest(DrainAgentJobsTest):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("unreadable", r.stdout)
 
-    def test_confirm_passes_when_the_controller_is_unreachable(self):
+    def test_confirm_fails_when_the_controller_is_unreachable(self):
         # No body file: the stub curl fails, as it would for a controller
-        # that has gone away and has no connection left to protect.
+        # that went away after intake closed while host Servers still run jobs.
         r = self._drain(None, "--confirm")
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("Controller unreachable", r.stdout)
+
+    def test_confirm_fails_on_an_invalid_total_beside_valid_counts(self):
+        # Only a missing total falls back to the breakdown; a malformed one
+        # stays unreadable even when active and pending read as zero.
+        r = self._drain('{"total":-1,"active":0,"pending":0}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
 
     def test_confirm_fails_on_a_negative_total(self):
         # A negative count is as malformed as a string; the guard must not

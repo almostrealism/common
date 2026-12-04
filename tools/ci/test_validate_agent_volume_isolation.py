@@ -288,3 +288,16 @@ services:
 def test_a_file_with_no_agent_services_is_an_error(tmp_path):
     violations = _validate_text(tmp_path, NO_AGENTS)
     assert any("no agent services found" in m for m in violations)
+
+
+IMAGE_ONLY_AGENT = """
+services:
+  agent:
+    image: flowtree/agent
+"""
+
+
+def test_agent_service_that_does_not_build_the_worker_image_is_flagged(tmp_path):
+    violations = _validate_text(tmp_path, IMAGE_ONLY_AGENT)
+    assert any("does not build the worker image" in m and "agent" in m
+               for m in violations)

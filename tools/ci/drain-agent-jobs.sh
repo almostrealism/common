@@ -16,8 +16,9 @@
 # --confirm is the guard the workflow runs between the drain and the steps
 # that restart anything. It fails when any job is in flight and also when the
 # controller answers with a body it cannot read, which the wait counts as zero.
-# Only an unreachable controller passes (with a warning): it has no connection
-# left to protect.
+# It also fails when the controller is unreachable: the guard runs only after
+# intake was closed on a reachable controller, so losing it now does not prove
+# that the host Servers have finished their jobs.
 #
 # Environment:
 #   CONTROLLER_URL          controller base URL (default http://localhost:7780)
@@ -49,7 +50,8 @@ read_in_flight() {
 
     # The controller normally reports "total"; when it omits it but still
     # breaks out the in-flight counts, the running total is their sum, so a
-    # missing "total" never reads as drained.
+    # missing "total" never reads as drained. A "total" that is present but
+    # malformed is unreadable; the breakdown never stands in for it.
     printf '%s' "${body}" | python3 -c 'import json, sys
 # The in-flight count fields the controller breaks out: active (STARTED) and
 # pending (SUBMITTED) jobs. A new non-terminal status is folded into one of
@@ -67,7 +69,7 @@ def count(value):
 try:
     data = json.load(sys.stdin)
     total = data.get("total")
-    if not count(total):
+    if "total" not in data:
         counts = [data.get(field) for field in ACTIVE_FIELDS]
         counts = [value for value in counts if count(value)]
         total = sum(counts) if counts else None
@@ -79,8 +81,8 @@ print(total if count(total) else "unreadable")'
 # The wait loop's reading: anything that is not a count is zero.
 #
 # The controller being unreachable counts as zero. The workflow already skips
-# the drain when the controller is down before it starts; this covers it going
-# away mid-wait, where there is no longer a connection left to protect.
+# the drain when the controller is down before it starts; when it goes away
+# mid-wait, the wait ends and --confirm refuses to proceed.
 count_running() {
     local count
     count=$(read_in_flight)
@@ -94,8 +96,9 @@ if [ "${1:-}" = "--confirm" ]; then
     count=$(read_in_flight)
     case "${count}" in
         unreachable)
-            echo "::warning::Controller unreachable — no in-flight agent job left to protect"
-            exit 0 ;;
+            echo "::error::Controller unreachable. Not deploying: the host Servers may still" \
+                 "be running agent jobs. Re-run the workflow with skip_drain=true to proceed deliberately."
+            exit 1 ;;
         0)
             echo "::notice::Confirmed no in-flight agent jobs"
             exit 0 ;;
