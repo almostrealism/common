@@ -362,67 +362,86 @@ def dispatch(github, controller, repo, poll_attempts=3, sleep=None,
         summary["skipped"].append({"branch": branch, "reason": reason})
         log("::notice::Skipping %s: %s" % (branch, reason))
 
-    # TODO(review): an exception on one pull request (statuses, detail) aborts the whole round.
+    # A GitHub read or write for one pull request is isolated so its failure
+    # skips only that pull request (reason ``github-error``) and the round
+    # carries on to the rest, rather than aborting every later dirty pull
+    # request until the next scheduled tick. ``read_with_retry`` has already
+    # exhausted its transient retries before raising, so the error is treated as
+    # this pull request's and no more.
     for pr in github.open_pulls():
         branch = (pr.get("head") or {}).get("ref") or "(unknown)"
-        if is_fork(pr, repo):
-            skip(branch, "fork")
-            continue
-        if pr.get("draft"):
-            skip(branch, "draft")
-            continue
-        base_ref = (pr.get("base") or {}).get("ref")
-        if base_ref and base_ref != controller.base_branch:
-            skip(branch, "wrong-base")
-            continue
-
-        detail = _resolve_mergeable(github, pr, poll_attempts, sleep)
-        if detail is None:
-            skip(branch, "mergeable-unknown")
-            continue
-        if detail.get("mergeable_state") != DIRTY:
-            skip(branch, "not-dirty")
-            continue
-
-        sha = (detail.get("head") or {}).get("sha") \
-            or (pr.get("head") or {}).get("sha")
-        statuses = github.statuses(sha)
-        if has_status(statuses, CONFLICT_STATUS_CONTEXT):
-            skip(branch, "already-dispatched")
-            continue
-        if has_status(statuses, CAP_STATUS_CONTEXT, states=("failure",)):
-            skip(branch, "remediation-cap")
-            continue
-
-        workstream_id, matched_dependent = controller.register(branch)
-        if matched_dependent:
-            skip(branch, "dependent-repo")
-            continue
-        if workstream_id is None:
-            skip(branch, "register-failed")
-            continue
-        if not controller.idle(workstream_id):
-            skip(branch, "in-flight")
-            continue
-
-        if dry_run:
-            log("::notice::[dry-run] would dispatch conflict resolution for %s"
-                % branch)
-            summary["dispatched"].append(branch)
-            continue
-
-        if not controller.submit(branch, sha):
-            skip(branch, "submit-failed")
-            continue
-
-        github.set_status(
-            sha, CONFLICT_STATUS_CONTEXT, "pending",
-            "Resolving merge conflict with %s" % controller.base_branch,
-            controller.run_url)
-        summary["dispatched"].append(branch)
-        log("::notice::Dispatched conflict resolution for %s" % branch)
+        try:
+            _dispatch_one(github, controller, repo, pr, branch, poll_attempts,
+                          sleep, skip, summary, log, dry_run)
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            skip(branch, "github-error")
+            log("::notice::GitHub error handling %s: %s" % (branch, error))
 
     return summary
+
+
+def _dispatch_one(github, controller, repo, pr, branch, poll_attempts, sleep,
+                  skip, summary, log, dry_run):
+    """Apply every guard to one pull request and, unless a guard skips it,
+    dispatch its conflict-resolution job. Guards record a skip through ``skip``
+    and return; a dispatch appends to ``summary['dispatched']``. Raised GitHub
+    errors propagate to :func:`dispatch`, which isolates them per pull request."""
+    if is_fork(pr, repo):
+        skip(branch, "fork")
+        return
+    if pr.get("draft"):
+        skip(branch, "draft")
+        return
+    base_ref = (pr.get("base") or {}).get("ref")
+    if base_ref and base_ref != controller.base_branch:
+        skip(branch, "wrong-base")
+        return
+
+    detail = _resolve_mergeable(github, pr, poll_attempts, sleep)
+    if detail is None:
+        skip(branch, "mergeable-unknown")
+        return
+    if detail.get("mergeable_state") != DIRTY:
+        skip(branch, "not-dirty")
+        return
+
+    sha = (detail.get("head") or {}).get("sha") \
+        or (pr.get("head") or {}).get("sha")
+    statuses = github.statuses(sha)
+    if has_status(statuses, CONFLICT_STATUS_CONTEXT):
+        skip(branch, "already-dispatched")
+        return
+    if has_status(statuses, CAP_STATUS_CONTEXT, states=("failure",)):
+        skip(branch, "remediation-cap")
+        return
+
+    workstream_id, matched_dependent = controller.register(branch)
+    if matched_dependent:
+        skip(branch, "dependent-repo")
+        return
+    if workstream_id is None:
+        skip(branch, "register-failed")
+        return
+    if not controller.idle(workstream_id):
+        skip(branch, "in-flight")
+        return
+
+    if dry_run:
+        log("::notice::[dry-run] would dispatch conflict resolution for %s"
+            % branch)
+        summary["dispatched"].append(branch)
+        return
+
+    if not controller.submit(branch, sha):
+        skip(branch, "submit-failed")
+        return
+
+    github.set_status(
+        sha, CONFLICT_STATUS_CONTEXT, "pending",
+        "Resolving merge conflict with %s" % controller.base_branch,
+        controller.run_url)
+    summary["dispatched"].append(branch)
+    log("::notice::Dispatched conflict resolution for %s" % branch)
 
 
 def main(argv=None):

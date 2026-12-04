@@ -2351,9 +2351,9 @@ appears when master moves is noticed on the next tick), on a **push to master**
 does the work: it lists the repository's open pull requests, polls each
 candidate's lazily-computed `mergeable`, and for every dirty one submits a job to
 its workstream through `submit-agent-job.sh` with a prompt built from
-`tools/ci/prompts/resolve-conflicts.txt` (merge the base in, resolve every
-conflict preserving both sides' intent, run the touched tests as a bounded
-selection, push).
+`tools/ci/prompts/resolve-conflicts.txt` (resolve the in-progress base merge the
+harness left, preserving both sides' intent, and run the touched tests as a
+bounded selection; the harness commits the merge and pushes).
 
 Every guard is in the dispatcher, so it never starts the wrong job or the same
 job twice: it skips a **fork**, a **draft**, a pull request **targeting a base

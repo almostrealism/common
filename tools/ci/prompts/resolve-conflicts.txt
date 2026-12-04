@@ -2,41 +2,45 @@ The pull request for branch "${BRANCH}" conflicts with its base branch
 "${BASE_BRANCH}": GitHub reports its mergeable state as dirty, so it cannot be
 merged until the conflict is resolved. Resolve it.
 
-Your job is to bring "${BASE_BRANCH}" into this branch and resolve every
-conflict, preserving the intent of **both** sides. You are a coding agent, not a
-reviewer — make the changes and push them.
+The harness has already merged "${BASE_BRANCH}" into this branch and left the
+merge in progress for you, with conflict markers in the working tree. Do NOT run
+`git merge`, `git merge --abort`, `git commit`, or `git push`: the merge is
+already started, and once you have resolved every conflict the harness commits
+the result as a proper two-parent merge commit and pushes the branch. Your job
+is to resolve the conflicts, preserving the intent of **both** sides. You are a
+coding agent, not a reviewer.
 
 ## Resolve the conflict
 
-1. Fetch and merge the base branch into this one:
-   `git fetch origin ${BASE_BRANCH}` then `git merge origin/${BASE_BRANCH}`.
-2. For every conflicted file, keep what **both** sides intended. A conflict is
-   two changes to the same lines; the resolution is the behaviour each side was
-   reaching for, combined — not one side chosen and the other discarded. If the
-   two intents genuinely cannot coexist, do not pick one side and push a
-   one-sided merge: stop, push nothing, and report the incompatibility as
-   described at the end of this prompt, so a person can decide.
-3. Never resolve a conflict by weakening a test — do not delete a test, drop an
+1. For every conflicted file, remove the conflict markers and keep what **both**
+   sides intended, then stage the resolved file with `git add <file>`. A conflict
+   is two changes to the same lines; the resolution is the behaviour each side
+   was reaching for, combined — not one side chosen and the other discarded.
+2. Never resolve a conflict by weakening a test — do not delete a test, drop an
    assertion, loosen a tolerance, raise `@TestDepth`, inflate a timeout or shrink
    a dimension to make the merge compile. If the base branch changed a test this
-   branch also changed, combine the two intents; if that is impossible, say so.
-4. Do not widen the change beyond resolving the conflict. This is not a review or
+   branch also changed, combine the two intents; if that is impossible, say so as
+   described at the end of this prompt.
+3. Do not widen the change beyond resolving the conflict. This is not a review or
    a refactor: resolve the overlap, nothing more. Anything else you notice is a
    follow-up task (`tracker_create_task`), not an edit here.
 
-## Verify and push
+## Verify
 
-5. Build to confirm the merge is consistent: `mvn clean install -DskipTests`.
-6. Run only the tests the merge actually touched, as a bounded selection — a
+4. Build to confirm the merge is consistent: `mvn clean install -DskipTests`.
+5. Run only the tests the merge actually touched, as a bounded selection — a
    class, a few classes, or named `Class#method` tests through the MCP test
    runner, each with an explicit timeout. Never a module's whole suite, a
-   wildcard, or a CI shard selector; broad verification is the
-   pipeline's job once the merge lands. If a touched test now fails, fix the
-   production code so both sides' behaviour holds — do not weaken the test.
-7. Commit the merge and push the branch. Pushing clears the conflict: GitHub
-   re-evaluates the pull request against the new head, and the pipeline runs on
-   the merged commit.
+   wildcard, or a CI shard selector; broad verification is the pipeline's job
+   once the merge lands. If a touched test now fails, fix the production code so
+   both sides' behaviour holds — do not weaken the test.
+
+Leave the resolved merge staged in the working tree and stop there. The harness
+turns the in-progress merge into a two-parent merge commit and pushes it; that
+push clears the conflict, so GitHub re-evaluates the pull request against the new
+head and the pipeline runs on the merged commit.
 
 If the conflict cannot be resolved without losing one side's intent, do not force
-a resolution — push nothing, and send a summary explaining precisely which two
-changes conflict and why they cannot be combined, so a person can decide.
+a one-sided resolution. Call `job_report_blocked(category="ambiguous_task")` with
+a detail that explains precisely which two changes conflict and why they cannot
+be combined, so a person can decide.

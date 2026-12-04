@@ -26,7 +26,6 @@
 
 set -euo pipefail
 
-# TODO(review): resolve-conflicts.txt tells the agent to commit and push, but job sessions must not commit (the harness does).
 OUTPUT_FILE="${1:-}"
 TODOS_FILE="${2:-}"
 

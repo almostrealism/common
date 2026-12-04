@@ -41,12 +41,15 @@ def status(context, state="pending"):
 
 
 class FakeGitHub:
-    def __init__(self, pulls, details=None, statuses=None):
+    def __init__(self, pulls, details=None, statuses=None, detail_errors=None):
         self.pulls = pulls
         # Each value is a detail dict, or a list of detail dicts to walk through
         # on successive calls (to simulate GitHub computing mergeable lazily).
         self.details = details or {}
         self.statuses_by_sha = statuses or {}
+        # Maps a pull-request number to an exception pull_detail raises for it,
+        # to simulate read_with_retry giving up after its transient retries.
+        self.detail_errors = detail_errors or {}
         self.set_statuses = []
         self._detail_calls = {}
 
@@ -55,6 +58,8 @@ class FakeGitHub:
 
     def pull_detail(self, number):
         self._detail_calls[number] = self._detail_calls.get(number, 0) + 1
+        if number in self.detail_errors:
+            raise self.detail_errors[number]
         value = self.details[number]
         if isinstance(value, list):
             index = min(self._detail_calls[number] - 1, len(value) - 1)
@@ -222,6 +227,22 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual("submit-failed", reasons(summary)["fails"])
         # A failed submission must not dedupe the next round.
         self.assertEqual([], github.set_statuses)
+
+    def test_a_github_error_on_one_pull_request_skips_only_it(self):
+        # read_with_retry gives up and raises for the first pull request; the
+        # round must skip only it (reason github-error) and still dispatch the
+        # next dirty pull request, rather than aborting the whole round.
+        import urllib.error
+        github = FakeGitHub(
+            [pr(number=1, branch="broken", sha="s1"),
+             pr(number=2, branch="healthy", sha="s2")],
+            details={2: detail(number=2, sha="s2")},
+            detail_errors={1: urllib.error.URLError("connection reset")})
+        controller = FakeController()
+        summary = run(github, controller)
+        self.assertEqual(["healthy"], summary["dispatched"])
+        self.assertEqual([("healthy", "s2")], controller.submitted)
+        self.assertEqual("github-error", reasons(summary)["broken"])
 
 
 class HelperTests(unittest.TestCase):
