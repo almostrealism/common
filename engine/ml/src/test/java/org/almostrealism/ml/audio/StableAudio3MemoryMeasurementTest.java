@@ -125,8 +125,11 @@ public class StableAudio3MemoryMeasurementTest extends StableAudio3TestBase {
 						long start = System.nanoTime();
 						PackedCollection clip = new PackedCollection(encoder.getInputShape()).randnFill(random);
 						PackedCollection latent = encoder.forward(clip);
-						model.generateFromText(i, PROMPT, CLIP_SECONDS, BLEND_STRENGTH, latent).evaluate().destroy();
-						clip.destroy();
+						try {
+							model.generateFromText(i, PROMPT, CLIP_SECONDS, BLEND_STRENGTH, latent).evaluate().destroy();
+						} finally {
+							clip.destroy();
+						}
 						rows.add(sampler.settle("After blend " + i, System.nanoTime() - start));
 					}
 				} finally {
