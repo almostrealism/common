@@ -1578,6 +1578,20 @@ the previous rounds, then a branch is created, a prompt built from
 `AUTO_CREATE_PR`. A new QA job follows that sequence; it does not need new
 cadence logic.
 
+**A round branch that never carried a commit does not outlive the next round.**
+A round that finds nothing commits nothing and opens no PR, and a tracker-only
+round (`backlog-triage`) never commits, so each such run would leave its pushed
+branch behind for good. Once a gated (not forced) round has pushed its own
+branch, the `Delete previous rounds' empty branches` step runs
+`tools/ci/retire-empty-round-branches.sh`, which deletes every earlier branch of
+the round's prefix whose tip the default branch already contains — a branch with
+no commit of its own, so nothing is lost. A branch with a commit the default
+branch lacks (an unmerged fix, a PR closed without merging) is kept. It runs
+after the new branch is pushed, so the newest branch, the record
+`qa-cadence.sh` reads the interval from, always survives.
+`tools/tests/test_retire_empty_round_branches.py` runs the script against a real
+remote and pins the step's place and guard.
+
 **A workstream exists only for a round that got its job.** Every round, the QA rounds and `plan-next-task` alike,
 registers its workstream only after the gate has said the round runs, and
 directly before the submission, once everything else in the round has
@@ -1964,7 +1978,9 @@ says so. Its workstream holds the `planner` role (it edits tasks it does not
 own), scoped to this repository's own tracker project. It changes no files, so a
 run that commits nothing settles like a defect hunt with no finding — no pull
 request, no loop, no `ci: needs attention` — which is why it carries no
-`ENFORCE_CHANGES` and no `REQUIRED_LABELS`. Like `flaky-qa`, `concept-qa` and
+`ENFORCE_CHANGES` and no `REQUIRED_LABELS`. Its empty branch is deleted by the
+next round (see "A round branch that never carried a commit" above), so the
+daily runs do not accumulate branches. Like `flaky-qa`, `concept-qa` and
 `generalization-qa` it is a **pilot**, gated by the shared `MAX_OPEN_PRS`. Its
 `MIN_INTERVAL_DAYS` is 1, because the backlog grows every day. Its template is
 this repository's own, passed by path.

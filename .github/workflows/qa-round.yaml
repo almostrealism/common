@@ -337,6 +337,19 @@ jobs:
           echo "branch=$BRANCH_NAME" >> "$GITHUB_OUTPUT"
           echo "::notice::Created branch $BRANCH_NAME"
 
+      # Delete the earlier rounds' branches that never carried a commit — a
+      # round that found nothing, and every run of a tracker-only round — so
+      # they do not pile up. Runs after the new branch is pushed, so the newest
+      # branch qa-cadence.sh reads the interval from survives; a branch with a
+      # commit of its own is kept. Skipped on a forced run, as archiving is.
+      - name: Delete previous rounds' empty branches
+        if: steps.qa_branch.outcome == 'success' && steps.decide.outputs.reason != 'forced'
+        env:
+          BRANCH_PREFIX: ${{ inputs.branch-prefix }}
+          KEEP_BRANCH: ${{ steps.qa_branch.outputs.branch }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+        run: bash "$FRAMEWORK/tools/ci/retire-empty-round-branches.sh"
+
       # A round that supplies a leads-script computes its leads section before
       # the prompt is built — the flaky round reads CI's observed flakes here.
       # The script is a framework script, run from the trusted framework
