@@ -63,8 +63,8 @@ public class TreeNoteSourceSortContractTest extends TestSuiteBase {
 	 * reports it absent (the file cannot be read yet), and successive later reads
 	 * need not agree with one another. This stands in for the window while a
 	 * watched library is analysed in the background — a file still being written
-	 * reads as absent and then present, and the unsynchronized identifier cache
-	 * can hand back different answers to interleaved readers. A sort that reads
+	 * reads as absent and then present, so interleaved readers can be handed
+	 * different answers. A sort that reads
 	 * the identifier live during every comparison therefore sees a key that
 	 * changes underneath it.
 	 */
