@@ -545,6 +545,33 @@ class ConfiguredPlanDirectoryTests(unittest.TestCase):
         # name is never registered and nothing is flagged: behaviour unchanged.
         self.assertEqual([], CHECK.check(self.root, files))
 
+    def test_a_single_use_iterable_of_directories_is_honoured_for_every_file(self):
+        self.write("docs/planning/SURVEY-20990202-widget.md", "# Plan\n")
+        self.write("src/A.java", "// see SURVEY-20990202-widget for details\n")
+        # The plan file follows an ordinary one, so a once-consumable iterable of
+        # directories must be materialised before the first path is classified;
+        # otherwise the plan is never discovered and the reference goes unflagged.
+        files = ["src/A.java", "docs/planning/SURVEY-20990202-widget.md"]
+        flagged = [(v.path, v.text)
+                   for v in CHECK.check(self.root, files,
+                                        plan_directories=(d for d in ("docs/planning/",)))]
+        self.assertEqual([("src/A.java", "SURVEY-20990202-widget")], flagged)
+
+    def test_scan_added_exempts_plan_directories_from_a_single_use_iterable(self):
+        sha = "".join(("a5e2", "7d194"))
+        diff = ("diff --git a/src/B.java b/src/B.java\n--- a/src/B.java\n+++ b/src/B.java\n"
+                f"@@ -0,0 +1 @@\n+// task {sha} added\n"
+                "diff --git a/docs/planning/P.md b/docs/planning/P.md\n"
+                "--- a/docs/planning/P.md\n+++ b/docs/planning/P.md\n"
+                f"@@ -0,0 +1 @@\n+task {sha} added\n")
+        files = ["src/B.java", "docs/planning/P.md"]
+        # The plan file follows the ordinary one, so a once-consumable iterable
+        # must be materialised before any path is classified; otherwise the plan
+        # file is scanned and its added line is wrongly flagged.
+        flagged = [v.path for v in CHECK.scan_added(
+            self.root, diff, files, plan_directories=(d for d in ("docs/planning/",)))]
+        self.assertEqual(["src/B.java"], flagged)
+
     def test_the_plan_dir_option_configures_the_command_line(self):
         self.write("docs/planning/SURVEY-20990202-widget.md", "# Plan\n")
         self.write("src/A.java", "// see SURVEY-20990202-widget for details\n")

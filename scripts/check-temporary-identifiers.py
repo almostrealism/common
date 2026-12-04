@@ -481,10 +481,11 @@ def scan_added(root: Path, diff: str, files: Iterable[str],
     decision reads the same snapshot the diff describes; see ``is_generated``.
     ``plan_directories`` are the directories whose added lines are exempt.
     """
+    directories = tuple(plan_directories)
     changed = parse_diff(diff)
     violations = []
     for path in files:
-        if (path in changed and not is_plan_path(path, plan_directories)
+        if (path in changed and not is_plan_path(path, directories)
                 and not is_generated(root, path, read_source)):
             violations.extend(diff_identifiers(path, changed[path]))
     return sorted(violations)
@@ -498,11 +499,12 @@ def check(root: Path, files: list[str], diff: Optional[str] = None,
     adds are also checked for the generic identifier shapes. ``plan_directories``
     are the directories whose documents define identifiers and are not scanned.
     """
-    plans = [p for p in files if is_plan_path(p, plan_directories)]
+    directories = tuple(plan_directories)
+    plans = [p for p in files if is_plan_path(p, directories)]
     identifiers = discover_identifiers(root, plans)
-    violations = scan(root, [p for p in files if not is_plan_path(p, plan_directories)], identifiers)
+    violations = scan(root, [p for p in files if not is_plan_path(p, directories)], identifiers)
     if diff is not None:
-        violations = sorted(violations + scan_added(root, diff, files, plan_directories=plan_directories))
+        violations = sorted(violations + scan_added(root, diff, files, plan_directories=directories))
     return violations
 
 
