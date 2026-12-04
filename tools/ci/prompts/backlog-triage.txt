@@ -15,10 +15,18 @@ Repository: ${REPO_URL}
 Act only on the tracker project of **this** repository (${REPO_URL}) — the
 project whose releases are named for it (for example, `Common` followed by a
 version). Never read, quote, count or edit a task of any other repository's
-project. List this project's tasks with `tracker_list_tasks` /
-`tracker_search_tasks` and read individual records with `tracker_get_task`;
-`consult` the components a task names when you need to judge whether it is a
-duplicate or already fixed.
+project.
+
+The list, search and release tools are workspace-wide by default: given no
+`project_id` they span every repository's project, so a single unscoped call
+can surface or edit an unrelated project's task, and `tracker_list_releases`
+can hand back another project's release. So resolve this repository's project
+id **first** — call `tracker_list_projects` and pick the project whose releases
+are named for this repository — and pass that `project_id` on every
+`tracker_list_tasks`, `tracker_search_tasks` and `tracker_list_releases` call
+you make. Read individual records with `tracker_get_task`; `consult` the
+components a task names when you need to judge whether it is a duplicate or
+already fixed.
 
 ## This round changes no files
 
@@ -39,9 +47,18 @@ with a person; see the limits at the end.
 
 ## What to do
 
-Work through the open tasks and take these actions. Do each only where the
-evidence is clear; when it is not, leave the task as it is and, if useful, note
-it in your shortlist for a person.
+First enumerate the **complete** set of open tasks, not just the first page.
+`tracker_list_tasks` returns one page — 50 by default, 200 at most — with the
+true count in its `total`, so list with this repository's `project_id` and
+`status` `open` and page through `offset` until you have retrieved `total`
+tasks; otherwise the duplicates, already-fixed tasks and blockers past the first
+page go unseen and the backlog looks far smaller than it is. Pass `fields`
+`headlines` while scanning so the listing stays cheap, and pull a full record
+with `tracker_get_task` only for a task you are about to act on.
+
+Then work through those open tasks and take these actions. Do each only where
+the evidence is clear; when it is not, leave the task as it is and, if useful,
+note it in your shortlist for a person.
 
 1. **Fold duplicates into their oldest task — do not close anything.** When two
    or more open tasks describe the same work (the same failing test, the same
