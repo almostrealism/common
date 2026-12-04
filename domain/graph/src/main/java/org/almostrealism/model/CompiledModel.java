@@ -237,6 +237,10 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * with its {@link Model#setLayerOutputsRetained(boolean) layer outputs retained}. A regime
 	 * that shared nothing is still returned; see {@link MemorySharingRegime#getFallbackReason()}.
 	 *
+	 * <p>The regime is returned for inspection only. This model owns it and releases it in
+	 * {@link #destroy()}; a caller must never destroy it, because doing so detaches the shared
+	 * layer buffers that later forward passes of this model still write to.
+	 *
 	 * @return the memory sharing regime, or {@code null}
 	 */
 	public MemorySharingRegime getMemorySharingRegime() { return memorySharing; }
