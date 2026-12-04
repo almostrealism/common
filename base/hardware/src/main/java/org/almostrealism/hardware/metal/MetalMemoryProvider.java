@@ -24,7 +24,6 @@ import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.DistributionMetric;
-import org.almostrealism.io.SystemUtils;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -69,12 +68,6 @@ import java.util.concurrent.atomic.AtomicLong;
  * @see MetalDataContext
  */
 public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
-	/**
-	 * Enables logging for large memory allocations when AR_HARDWARE_ALLOCATION_LOGGING is set.
-	 */
-	public static boolean enableLargeAllocationLogging =
-			SystemUtils.isEnabled("AR_HARDWARE_ALLOCATION_LOGGING").orElse(false);
-
 	/**
 	 * Threshold in bytes for what constitutes a "large" allocation (default: 40MB).
 	 */
@@ -198,9 +191,7 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 */
 	@Override
 	public MetalMemory allocate(int size) {
-		if (enableLargeAllocationLogging && size > largeAllocationSize) {
-			log("Allocating " + (numberSize * (long) size) / 1024 / 1024 + "mb");
-		}
+		logLargeAllocation(size, largeAllocationSize);
 
 		beginAllocation();
 

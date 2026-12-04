@@ -148,12 +148,7 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	public CollectionProducerParallelProcess generate(List<Process<?, ?>> children) {
 		if (!(p instanceof Process)) return this;
 
-		Process<?, ?> generated = ((Process) p).generate(children);
-		if (!(generated instanceof Producer)) {
-			throw new IllegalStateException("Regenerating " + p + " did not produce a producer");
-		}
-
-		return fromProducer(generator, (Producer<PackedCollection>) generated);
+		return around(((Process) p).generate(children));
 	}
 
 	/**
@@ -184,15 +179,32 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	 *
 	 * @param context the process context
 	 * @return a color producer around the optimized producer, or this instance if nothing changed
+	 * @throws IllegalStateException if optimizing the wrapped producer does not produce a
+	 *                               {@link Producer}
 	 */
 	@Override
 	public ParallelProcess<Process<?, ?>, Evaluable<? extends PackedCollection>> optimize(ProcessContext context) {
 		if (!(p instanceof Process<?, ?> process)) return this;
 
 		Process<?, ?> optimized = process.optimize(context);
-		if (optimized == p || !(optimized instanceof Producer)) return this;
+		return optimized == p ? this : around(optimized);
+	}
 
-		return (CollectionProducerParallelProcess) fromProducer(generator, (Producer<PackedCollection>) optimized);
+	/**
+	 * Wraps a replacement for the wrapped producer, produced by regenerating or optimizing it,
+	 * with the same generator. A replacement that is not a {@link Producer} cannot be read as a
+	 * color, so it is reported rather than silently discarded.
+	 *
+	 * @param replacement the regenerated or optimized form of the wrapped producer
+	 * @return a color producer with the same generator around the replacement
+	 * @throws IllegalStateException if the replacement is not a {@link Producer}
+	 */
+	private GeneratedColorProducer<T> around(Process<?, ?> replacement) {
+		if (!(replacement instanceof Producer<?> producer)) {
+			throw new IllegalStateException("Replacing " + p + " did not produce a producer");
+		}
+
+		return fromProducer(generator, (Producer<PackedCollection>) producer);
 	}
 
 	@Override
