@@ -84,9 +84,12 @@ public class ContentIndex {
 	 * the file it already names <em>while that file still exists</em>; once the
 	 * indexed file is gone (deleted, or the same content moved to a new path) the
 	 * stale mapping is replaced with the given one, so the promised lookup keeps
-	 * working. The generation advances only when an entry is actually added or
-	 * replaced, so a derivation comparing generations is not told the index moved
-	 * on when it did not.
+	 * working. Any prior identifier that named <em>this same file</em> is dropped,
+	 * because the file now holds the given content and no longer holds whatever a
+	 * different identifier claimed — content-addressed lookup must never resolve to
+	 * a file whose content has moved on. The generation advances only when an entry
+	 * is actually added or replaced, so a derivation comparing generations is not
+	 * told the index moved on when it did not.
 	 *
 	 * <p>Like {@link #replace}, a fresh map is published in one assignment, so a
 	 * reader sees the index either without this entry or with it, never mid-change.</p>
@@ -104,6 +107,7 @@ public class ContentIndex {
 		}
 
 		Map<String, File> updated = current == null ? new HashMap<>() : new HashMap<>(current);
+		updated.values().removeIf(file::equals);
 		updated.put(identifier, file);
 		this.entries = Collections.unmodifiableMap(updated);
 		this.generation++;

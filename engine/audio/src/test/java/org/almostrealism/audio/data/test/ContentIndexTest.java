@@ -116,6 +116,29 @@ public class ContentIndexTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When a file is re-indexed under a new identifier — its content changed, so it
+	 * now names different content — the prior identifier that still pointed at that
+	 * same path is dropped, so a content lookup never resolves to a file whose
+	 * content no longer matches. The generation advances and only the current
+	 * mapping survives.
+	 */
+	@Test(timeout = 60000)
+	public void putDropsAPriorIdentifierForTheSameFile() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+
+		index.put("id-old", file);
+		long after = index.getGeneration();
+
+		index.put("id-new", file);
+
+		Assert.assertNull(index.fileFor("id-old"));
+		Assert.assertEquals(file, index.fileFor("id-new"));
+		Assert.assertEquals(1, index.size());
+		Assert.assertEquals(after + 1, index.getGeneration());
+	}
+
+	/**
 	 * A file added after a wholesale {@link ContentIndex#replace} joins the
 	 * existing entries rather than discarding them.
 	 */

@@ -375,6 +375,12 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 	 * thread (the pattern system reacting to a library change while background
 	 * analysis is underway) therefore never mutates or sorts a list this call is
 	 * still filling, and no reader sees a half-built list.</p>
+	 *
+	 * <p>{@link #latestSignature} is published only after both {@link #providers}
+	 * and {@link #notes} have been rebuilt. Until then {@link #isUpdated()} reports
+	 * the source as out of date, so a reader entering {@link #getNotes()} during a
+	 * rebuild recomputes rather than returning the previous (or empty) notes against
+	 * a provider list that has already been replaced.</p>
 	 */
 	private void buildProviders() {
 		if (filters == null) {
@@ -383,6 +389,7 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		}
 
 		List<Provider> built = new ArrayList<>();
+		String signature = latestSignature;
 
 		if (tree != null) {
 			tree.children().forEach(f -> {
@@ -409,12 +416,14 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 
 			Provider.sortByStableIdentifier(built);
 
-			latestSignature = tree.signature();
+			signature = tree.signature();
 		}
 
 		providers = built;
 
 		buildNotes();
+
+		latestSignature = signature;
 	}
 
 	/**
