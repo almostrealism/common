@@ -648,7 +648,10 @@ check rather than an enforcement script, so a head that predates it skips it
 with a notice. Because `checkstyle` is gated on `code_changed`, a docs-only
 pull request is not checked until the next code change (or the master run)
 scans the tree. `tools/tests/test_check_temporary_identifiers.py` covers the
-script and its wiring.
+script and its wiring. Which directories count as plan directories defaults to
+these two; a repository adopting the pipeline whose plans live elsewhere names
+its own in `AR_PLAN_DIRECTORIES` (comma-separated) or with `--plan-dir`, so the
+check enforces and exempts its layout, and the commit tool does the same.
 
 The same step also passes `--diff` with the change's diff against its merge
 base with `origin/<base branch>` (`git diff --merge-base`), which adds a
