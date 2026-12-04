@@ -11,6 +11,14 @@ Raise only a task in **this** repository's tracker project — the one whose
 and search calls. A task of any other project is never raised, re-staged or
 given a release, however closely it matches the failure.
 
+Raise only an open task in the `backlog` stage that is not linked to a
+workstream, as `tracker_get_task` shows it. Leave every other task as it is:
+a `declined` task was turned down by a person and stays out of the queue until
+a person makes it ready, a task linked to a workstream is already being worked,
+and a task already in `ready` is a person's or a planning round's to manage.
+Name each master-blocking task you left alone this way, and why, in your
+summary, so a person can act on it.
+
 When you raise such a task, in one `tracker_update_task` call:
 
 - lift its `priority`;
@@ -24,5 +32,11 @@ When you raise such a task, in one `tracker_update_task` call:
   that version), the same rule the task-planning round uses. Use that release's
   id.
 
-State in your summary which release you assigned, so a person can see the task
-is now claimable rather than merely high-priority.
+Then check the task's `blocked_by` in the `tracker_get_task` record. A task
+with a blocker that is still open is not claimed until that blocker closes,
+however it is raised. For such a task, do not call it claimable: name each open
+blocker in your summary (and in any alert you send about the task), so a person
+can resolve the dependency that is holding master up.
+
+State in your summary which release you assigned, and whether the task is now
+claimable or still waits on an open blocker, so a person can see which.

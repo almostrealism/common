@@ -782,6 +782,66 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("Raise only a task in **this** repository's tracker project",
                       fragment)
 
+    def test_master_fix_scopes_its_earlier_attempts_search_to_the_project(self):
+        """The shared earlier-attempts.txt fragment searches the tracker before
+        the escalation step, and that search spans every project unless given a
+        `project_id`. In master-fix, which holds the `planner` role, the project
+        must be resolved with `tracker_list_projects` before the first tracker
+        search of the rendered prompt — the earlier-attempts one — and the
+        instruction must say that search carries the `project_id` too.
+        """
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        include = "@include earlier-attempts.txt"
+        self.assertIn(include, template)
+        text = template.replace(
+            include, _read(os.path.join(_PROMPT_DIR, "earlier-attempts.txt")))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_search_tasks"))
+        self.assertLess(text.index("## Scope every tracker call to this repository's project"),
+                        text.index("## Find out what has already been tried"))
+        self.assertIn("including the search for earlier attempts", text)
+
+    def test_master_blocking_raise_leaves_declined_linked_and_ready_tasks(self):
+        """The planner role lets a raise edit any task, but a `declined` task was
+        turned down by a person and a task linked to a workstream is already
+        being worked. The shared raise fragment, used by both master-fix and
+        backlog-triage, must restrict the raise to an unlinked `backlog` task
+        and say the others are left unchanged and reported, ahead of the
+        `tracker_update_task` instructions.
+        """
+        fragment = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")).split())
+        restriction = ("Raise only an open task in the `backlog` stage that is "
+                       "not linked to a workstream")
+        self.assertIn(restriction, fragment)
+        for phrase in ("`declined` task was turned down by a person",
+                       "linked to a workstream is already being worked",
+                       "already in `ready`", "Leave every other task as it is"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, fragment)
+        self.assertLess(fragment.index(restriction),
+                        fragment.index("in one `tracker_update_task` call"))
+        for name in ("master-fix.txt", "backlog-triage.txt"):
+            with self.subTest(template=name):
+                self.assertIn("@include raise-master-blocking.txt",
+                              _read(os.path.join(_PROMPT_DIR, name)))
+
+    def test_master_blocking_raise_reports_open_blockers(self):
+        """A planning round claims only a task whose `blocked_by` tasks are all
+        closed, so raising a blocked task does not make it claimable. The shared
+        fragment must check `blocked_by`, refuse to call a blocked task
+        claimable, and name the open blockers in the summary — and its closing
+        instruction must report claimable-or-blocked, not promise claimability.
+        """
+        fragment = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")).split())
+        for phrase in ("`blocked_by`", "do not call it claimable",
+                       "name each open blocker in your summary",
+                       "still waits on an open blocker"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, fragment)
+        self.assertNotIn("is now claimable rather than merely high-priority", fragment)
+
     def test_master_fix_names_each_failing_test_in_its_pull_request(self):
         """The known-failure gate recognises a tracking pull request only by the
         fully-qualified `pkg.Class#method` token of each failing test, so the
