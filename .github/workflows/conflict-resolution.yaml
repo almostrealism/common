@@ -13,7 +13,8 @@ name: "Conflict Resolution"
 # manual dispatch, with an optional dry run, is there for operators.
 #
 # The dispatcher (tools/ci/dispatch-conflict-resolution.py) applies every guard:
-# it skips forks, drafts, a branch whose workstream another repository owns, a
+# it skips forks, drafts, a pull request targeting a base other than the
+# configured base-branch, a branch whose workstream another repository owns, a
 # workstream with a job already in flight, a head commit that reached the per-PR
 # remediation cap, and a head SHA it has already dispatched for. A submission is
 # automated, so the controller's accept-automated-jobs switch still governs it.
@@ -55,9 +56,11 @@ jobs:
       # commit (dedupe, and the labeller's ci: auto-fix reading).
       statuses: write
     with:
-      # TODO(review): default_branch may be empty on the schedule trigger; an empty base-branch breaks scheduled dispatch (consider || 'master').
-      framework-ref: ${{ github.event.repository.default_branch }}
-      base-branch: ${{ github.event.repository.default_branch }}
+      # The schedule event's payload does not reliably carry a repository
+      # object, so default_branch can be empty there; an empty input would
+      # override the reusable workflow's own default, so fall back to master.
+      framework-ref: ${{ github.event.repository.default_branch || 'master' }}
+      base-branch: ${{ github.event.repository.default_branch || 'master' }}
       controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL || 'https://flowtree.almostrealism.ai' }}
       cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
       dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}

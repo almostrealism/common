@@ -388,6 +388,9 @@ wrong job or the same job twice:
 
 - a **fork** is skipped — its workstream is not this repository's to resolve;
 - a **draft** is skipped — it is not offered for merge;
+- a pull request **targeting a base other than** the configured base-branch is
+  skipped — resolving it against the wrong base would add unrelated changes
+  without fixing the reported conflict;
 - a branch whose workstream **another repository owns** is skipped: this
   repository is only a dependent there and the owning repository's job resolves
   both sides, the same stand-down `matchedAsDependentRepo` gives auto-review;

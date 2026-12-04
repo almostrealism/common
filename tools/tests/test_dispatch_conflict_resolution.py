@@ -20,12 +20,14 @@ _spec.loader.exec_module(dispatch_mod)
 REPO = "almostrealism/common"
 
 
-def pr(number=1, branch="feature", sha="sha1", draft=False, full_name=REPO):
+def pr(number=1, branch="feature", sha="sha1", draft=False, full_name=REPO,
+       base="master"):
     return {
         "number": number,
         "draft": draft,
         "head": {"ref": branch, "sha": sha,
                  "repo": {"full_name": full_name}},
+        "base": {"ref": base},
     }
 
 
@@ -139,6 +141,19 @@ class DispatchTests(unittest.TestCase):
                             details={1: detail()})
         summary = run(github, FakeController())
         self.assertEqual("draft", reasons(summary)["draft-feature"])
+
+    def test_a_pull_request_targeting_another_base_is_skipped(self):
+        # A dirty PR whose base is not the configured base-branch must not be
+        # resolved against that base: merging master into a PR that targets a
+        # release branch would add unrelated changes without fixing the
+        # reported conflict.
+        github = FakeGitHub([pr(branch="onto-release", base="release/1.0")],
+                            details={1: detail()})
+        controller = FakeController()
+        summary = run(github, controller)
+        self.assertEqual([], summary["dispatched"])
+        self.assertEqual("wrong-base", reasons(summary)["onto-release"])
+        self.assertEqual([], controller.submitted)
 
     def test_a_mergeable_pull_request_is_skipped(self):
         github = FakeGitHub(

@@ -367,6 +367,10 @@ def dispatch(github, controller, repo, poll_attempts=3, sleep=None,
         if pr.get("draft"):
             skip(branch, "draft")
             continue
+        base_ref = (pr.get("base") or {}).get("ref")
+        if base_ref and base_ref != controller.base_branch:
+            skip(branch, "wrong-base")
+            continue
 
         detail = _resolve_mergeable(github, pr, poll_attempts, sleep)
         if detail is None:

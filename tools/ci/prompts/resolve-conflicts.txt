@@ -29,8 +29,8 @@ reviewer — make the changes and push them.
 5. Build to confirm the merge is consistent: `mvn clean install -DskipTests`.
 6. Run only the tests the merge actually touched, as a bounded selection — a
    class, a few classes, or named `Class#method` tests through the MCP test
-   runner, each with an explicit timeout. Never a module's whole suite, a CI
-   shard, or `AR_TEST_GROUP`/`AR_TEST_GROUPS`; broad verification is the
+   runner, each with an explicit timeout. Never a module's whole suite, a
+   wildcard, or a CI shard selector; broad verification is the
    pipeline's job once the merge lands. If a touched test now fails, fix the
    production code so both sides' behaviour holds — do not weaken the test.
 7. Commit the merge and push the branch. Pushing clears the conflict: GitHub
