@@ -596,6 +596,42 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The function a call statement runs may read memory its arguments do not refer to, so a
+	 * kernel whose statements include one reads every slice, even one no argument of the call
+	 * names, and staged memory is copied in for all of it.
+	 */
+	@Test(timeout = 60000)
+	public void callStatementReadsEverySlice() {
+		try (PackedCollection read = pack(1.0, 2.0);
+			 PackedCollection written = pack(3.0, 4.0)) {
+			MemoryDataArgumentMap map = MemoryDataArgumentMap.create(
+					Hardware.getLocalHardware().getComputeContext(), PackedCollection::new);
+
+			try {
+				ArrayVariable<?> readArg = map.get(p(read));
+				ArrayVariable<?> writtenArg = map.get(p(written));
+
+				Scope<Void> kernel = new Scope<>("callRead");
+				kernel.assign(writtenArg.reference(new IntegerConstant(0)),
+						readArg.reference(new IntegerConstant(0)));
+				BitSet slices = map.getReadSlices(kernel);
+				Assert.assertTrue("The slice the assignment reads is read", slices.get(0));
+				Assert.assertFalse("The slice only assigned is not read", slices.get(1));
+
+				Method<?> call = new Method<>("external", new IntegerConstant(0));
+				Assert.assertTrue(call.getReadPositions(writtenArg).isEverything());
+
+				kernel.getStatements().add(call);
+				slices = map.getReadSlices(kernel);
+				Assert.assertTrue("A call may read the first slice", slices.get(0));
+				Assert.assertTrue("A call may read the second slice", slices.get(1));
+			} finally {
+				map.destroy();
+			}
+		}
+	}
+
+	/**
 	 * A statement that gives no account of its own effects is answered for by the conservative
 	 * defaults of {@link Statement}: it may write, and may read, any position of any array, so a
 	 * kernel whose statements include one reports every slice as written.
