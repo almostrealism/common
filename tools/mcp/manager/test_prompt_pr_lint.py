@@ -121,6 +121,18 @@ class TestPrInstructionMatcher(unittest.TestCase):
         # first matching one.
         self.assertTrue(self._matches("Do not open a PR; open a PR anyway."))
 
+    def test_unnegated_then_negated_same_clause_still_flags(self):
+        # The negation binds to the match it precedes, not to the whole clause:
+        # an unnegated instruction earlier in the same comma-joined clause is
+        # still a hit even though a negation appears later in that clause.
+        self.assertTrue(self._matches("Open a PR, but do not open a PR."))
+
+    def test_negated_then_unnegated_same_clause_still_flags(self):
+        # The reverse order in a single clause: the negation exempts only the
+        # first match; the second, unnegated instruction in the same clause is
+        # still flagged.
+        self.assertTrue(self._matches("Do not open a PR, but open a PR anyway."))
+
 
 class TestSubmitPrInstructionLinter(unittest.TestCase):
     """``workstream_submit_task`` refuses a prompt that instructs the agent to

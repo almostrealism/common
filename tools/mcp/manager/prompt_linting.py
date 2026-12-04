@@ -68,11 +68,11 @@ _COMMIT_SEQUENCING_PATTERNS = [
 # multi-word phrases we are looking for).
 _COMMIT_LINTER_MIN_LEN = 50
 
-# A clause that tells the agent NOT to open a pull request. Scoped to the
-# clause that contains the matched verb (see _scan_lines), so "Do not open a
-# PR; the harness does" passes while "Do not push to master; open a PR
-# instead" is still flagged — the second clause instructs the agent to open
-# one and carries no negation of its own.
+# A clause that tells the agent NOT to open a pull request. Tested only against
+# the text preceding each match within its clause (see _clause_scoped_hit), so
+# "Do not open a PR; the harness does" passes while "Do not push to master;
+# open a PR instead" is still flagged — the opening instruction carries no
+# negation of its own before it.
 _PR_INSTRUCTION_NEGATION = re.compile(
     r"\b(?:do\s+not|don't|never|no\s+need\s+to|must\s+not|should\s+not)\b",
     re.IGNORECASE)
@@ -116,28 +116,38 @@ _PR_INSTRUCTION_PATTERNS = [
      _PR_INSTRUCTION_NEGATION),
 ]
 
-# Clause boundaries for the clause-scoped exemption (see _scan_lines). A
-# negation only exempts the clause it sits in, so a line that negates one
-# instruction but gives another in a later clause is still flagged.
+# Clause boundaries for the clause-scoped exemption (see _scan_lines and
+# _clause_scoped_hit). A negation cannot reach past the clause it sits in, so a
+# line that negates one instruction but gives another in a later clause is
+# still flagged; within a clause the negation exempts only the match it
+# directly precedes.
 _CLAUSE_SPLIT = re.compile(r"[;.]")
 
 
 def _clause_scoped_hit(line: str, pattern, exemption) -> bool:
-    """Report whether any ``;``/``.``-delimited clause of ``line`` matches
-    ``pattern`` without being cancelled by ``exemption``.
+    """Report whether any ``;``/``.``-delimited clause of ``line`` contains a
+    match of ``pattern`` that ``exemption`` does not cancel.
 
-    Each clause is judged on its own: a negation in one clause cancels only
-    that clause's match, so a line that negates one instruction but gives
-    another in a later clause ("Do not open a PR; open a PR anyway") is still
-    a hit. Scanning every clause rather than only the first match is what
-    keeps a negated opening clause from masking a real instruction behind it.
+    Each match is judged on its own. ``exemption`` cancels a match only when it
+    occurs in the text that precedes that match within the clause — between the
+    end of the previous match (or the clause start) and this match's start.
+    Binding the exemption to the span before each match, rather than to the
+    whole clause, is what keeps a negation of one instruction from cancelling a
+    second, unnegated instruction that shares the clause: "Do not open a PR,
+    but open a PR anyway" and "Open a PR, but do not open a PR" are both hits,
+    while "Do not open a PR, the harness does" passes because the only match is
+    preceded by its negation. Splitting into clauses first keeps a negation in
+    one clause from reaching a match in a later one ("Do not push to master;
+    open a PR instead" stays a hit).
     """
     for clause in _CLAUSE_SPLIT.split(line):
-        if not pattern.search(clause):
-            continue
-        if exemption is not None and exemption.search(clause):
-            continue
-        return True
+        prev_end = 0
+        for match in pattern.finditer(clause):
+            preceding = clause[prev_end:match.start()]
+            prev_end = match.end()
+            if exemption is not None and exemption.search(preceding):
+                continue
+            return True
     return False
 
 
