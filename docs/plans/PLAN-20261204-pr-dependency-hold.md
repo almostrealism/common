@@ -9,7 +9,7 @@ tracker: [1d3bdbe5-7fdc-46bd-b99b-cc51d56ebb0e]
 
 **Tracker task:** `1d3bdbe5-7fdc-46bd-b99b-cc51d56ebb0e`, "Let a PR declare that it depends on
 another open PR: hold remediation, label it "waiting", and re-run it when the dependency merges"
-**Release:** Common 0.78 (the release `master` is building)
+**Release:** the release under development (the version in the root `pom.xml`), project "Common"
 **Estimated complexity:** Medium to large. See "Splitting the work" under open questions.
 
 ## Motivation
