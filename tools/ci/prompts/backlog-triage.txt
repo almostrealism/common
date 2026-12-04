@@ -66,9 +66,13 @@ note it in your shortlist for a person.
    on it, record each of the others with `tracker_add_artifact`: a link to the
    duplicate task and a one-line note that it is a duplicate of this one. Add the
    same cross-reference artifact on each duplicate pointing back to the kept task,
-   so a person reading either sees the relationship. Do not close, decline or
-   re-link the duplicates — folding here means cross-linking for a person to
-   confirm, not merging.
+   so a person reading either sees the relationship. This round runs daily and
+   `tracker_add_artifact` does not deduplicate, so before adding a cross-reference
+   list the target task's existing artifacts with `tracker_list_artifacts` and add
+   the reference only when no artifact already records that same relationship;
+   otherwise reruns pile up identical references on every task without bound. Do
+   not close, decline or re-link the duplicates — folding here means cross-linking
+   for a person to confirm, not merging.
 
 2. **List candidate already-fixed tasks for a person to close.** A task whose
    described work appears already done on `origin/master` is a candidate to
