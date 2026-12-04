@@ -29,8 +29,10 @@ import org.junit.Test;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Tests for {@link MidiDataset}: synthetic dataset generation, sequence
@@ -52,9 +54,25 @@ public class MidiDatasetTest extends TestSuiteBase {
      * @return a mutable list of {@code count} distinct normal tokens
      */
     private static List<MidiCompoundToken> normalTokens(int count) {
+        return normalTokens(count, 64);
+    }
+
+    /**
+     * Builds a list of {@code count} distinct non-special compound tokens whose
+     * velocities start at {@code velocityBase}. Supplying a different base for
+     * each sequence in a packing test makes the sequences disjoint, so the
+     * equality assertions catch a swap, duplication, or loss of whole groups —
+     * not only drops or reorders within a single group.
+     *
+     * @param count        number of tokens to produce
+     * @param velocityBase velocity of the first token; each subsequent token
+     *                     increments it by one
+     * @return a mutable list of {@code count} distinct normal tokens
+     */
+    private static List<MidiCompoundToken> normalTokens(int count, int velocityBase) {
         List<MidiCompoundToken> tokens = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            tokens.add(new MidiCompoundToken(10, 20, 5, 0, 0, 64 + i));
+            tokens.add(new MidiCompoundToken(10, 20, 5, 0, 0, velocityBase + i));
         }
         return tokens;
     }
@@ -62,10 +80,11 @@ public class MidiDatasetTest extends TestSuiteBase {
     /**
      * Asserts that {@code vector} is a strict one-hot (really multi-hot) encoding
      * that lights exactly the given positions with {@code 1.0} and holds
-     * {@code 0.0} everywhere else. Because the encoding produces only
-     * {@code 0.0}/{@code 1.0} entries, pinning each expected position to
-     * {@code 1.0} together with a total sum equal to the expected count proves
-     * every other entry is zero.
+     * {@code 0.0} everywhere else. Every index is checked explicitly — expected
+     * positions must equal {@code 1.0} and all others must equal {@code 0.0} —
+     * so a malformed vector that set an extra nonzero entry and offset it with a
+     * negative or fractional value elsewhere (which a sum-only check would miss)
+     * is rejected.
      *
      * @param message           assertion message prefix
      * @param vector            the encoded vector to inspect
@@ -74,16 +93,14 @@ public class MidiDatasetTest extends TestSuiteBase {
     private static void assertOneHot(String message, PackedCollection vector,
                                      int... expectedPositions) {
         double[] values = vector.doubleStream().toArray();
-        double sum = 0;
-        for (double v : values) {
-            sum += v;
+        Set<Integer> expected = new HashSet<>();
+        for (int pos : expectedPositions) {
+            expected.add(pos);
         }
 
-        Assert.assertEquals(message + " lights exactly " + expectedPositions.length + " positions",
-                (double) expectedPositions.length, sum, 1e-6);
-        for (int pos : expectedPositions) {
-            Assert.assertEquals(message + " sets position " + pos,
-                    1.0, values[pos], 1e-6);
+        for (int i = 0; i < values.length; i++) {
+            double want = expected.contains(i) ? 1.0 : 0.0;
+            Assert.assertEquals(message + " at position " + i, want, values[i], 1e-6);
         }
     }
 
@@ -127,7 +144,7 @@ public class MidiDatasetTest extends TestSuiteBase {
     @Test(timeout = 60000)
     public void packSequencesCombinesShortSequences() {
         List<MidiCompoundToken> first = normalTokens(3);
-        List<MidiCompoundToken> second = normalTokens(3);
+        List<MidiCompoundToken> second = normalTokens(3, 100);
         List<List<MidiCompoundToken>> sequences = new ArrayList<>();
         sequences.add(first);
         sequences.add(second);
@@ -151,7 +168,7 @@ public class MidiDatasetTest extends TestSuiteBase {
     @Test(timeout = 60000)
     public void packSequencesFlushesWhenExceedingMax() {
         List<MidiCompoundToken> first = normalTokens(6);
-        List<MidiCompoundToken> second = normalTokens(6);
+        List<MidiCompoundToken> second = normalTokens(6, 100);
         List<List<MidiCompoundToken>> sequences = new ArrayList<>();
         sequences.add(first);
         sequences.add(second);
@@ -195,7 +212,7 @@ public class MidiDatasetTest extends TestSuiteBase {
     @Test(timeout = 60000)
     public void packSequencesFlushesBufferBeforeOversize() {
         List<MidiCompoundToken> buffered = normalTokens(5);
-        List<MidiCompoundToken> oversize = normalTokens(15);
+        List<MidiCompoundToken> oversize = normalTokens(15, 100);
         List<List<MidiCompoundToken>> sequences = new ArrayList<>();
         sequences.add(buffered);
         sequences.add(oversize);
