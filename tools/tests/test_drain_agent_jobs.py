@@ -87,6 +87,21 @@ class ConfirmTest(DrainAgentJobsTest):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("2 agent job(s) still in flight", r.stdout)
 
+    def test_confirm_fails_when_a_breakdown_field_is_missing(self):
+        # With total missing, the breakdown stands in only when every field
+        # is readable. A lone active (pending absent) is a partial answer and
+        # must read as unreadable, not sum to the one field that is present.
+        r = self._drain('{"active":0}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+    def test_confirm_fails_when_a_breakdown_field_is_malformed(self):
+        # A non-numeric pending beside a valid active must not be dropped and
+        # summed away to zero; a malformed breakdown field fails closed.
+        r = self._drain('{"active":0,"pending":"x"}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
     def test_confirm_passes_when_drained(self):
         r = self._drain('{"active":0,"pending":0,"total":0}', "--confirm")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

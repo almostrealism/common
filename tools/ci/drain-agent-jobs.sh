@@ -51,7 +51,10 @@ read_in_flight() {
     # The controller normally reports "total"; when it omits it but still
     # breaks out the in-flight counts, the running total is their sum, so a
     # missing "total" never reads as drained. A "total" that is present but
-    # malformed is unreadable; the breakdown never stands in for it.
+    # malformed is unreadable; the breakdown never stands in for it. The
+    # breakdown fallback is trusted only when every one of its fields is a
+    # readable count: a missing or malformed field makes the sum unreadable
+    # too, so a partial answer fails closed rather than summing to a low total.
     printf '%s' "${body}" | python3 -c 'import json, sys
 # The in-flight count fields the controller breaks out: active (STARTED) and
 # pending (SUBMITTED) jobs. A new non-terminal status is folded into one of
@@ -68,11 +71,11 @@ def count(value):
 
 try:
     data = json.load(sys.stdin)
-    total = data.get("total")
-    if "total" not in data:
+    if "total" in data:
+        total = data.get("total")
+    else:
         counts = [data.get(field) for field in ACTIVE_FIELDS]
-        counts = [value for value in counts if count(value)]
-        total = sum(counts) if counts else None
+        total = sum(counts) if all(count(value) for value in counts) else None
 except Exception:
     total = None
 print(total if count(total) else "unreadable")'
