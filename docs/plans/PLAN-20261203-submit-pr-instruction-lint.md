@@ -61,12 +61,27 @@ will be widened to cover both. The file is 91 lines, well under the 1600-line Py
 
 Add the following:
 
-- `_PR_INSTRUCTION_PATTERNS`, a short list of `(pattern, reason)` entries, all
-  case-insensitive and matched per line:
-  - verb + optional article + PR noun:
-    `\b(?:open|opens|opening|create|creates|creating|raise|raises|raising|file|submit)\s+(?:a|an|the|your|this|its)?\s*(?:new\s+|draft\s+)?(?:pull\s+request|PR)\b`.
+- `_PR_INSTRUCTION_PATTERNS`, a short list of `(pattern, reason, exemption)`
+  entries (the same triple shape as `_COMMIT_SEQUENCING_PATTERNS`; see the
+  shared-helper note below), all case-insensitive and matched per line:
+  - verb + optional article + PR noun, guarded on both sides so the match is an
+    instruction to *create* a pull request and not a reference to an existing
+    one:
+    `(?<!\bthe\s)(?<!\ban\s)(?<!\ba\s)(?<!\bon\s)(?<!\bits\s)(?<!\bthis\s)(?<!\byour\s)(?<!\bhas\s)(?<!\bhad\s)\b(?:open|opens|opening|create|creates|creating|raise|raises|raising|file|submit)\s+(?:a|an|the|your|this|its)?\s*(?:new\s+|draft\s+)?(?:pull\s+request|PR)\b(?!\s+(?:review|reviews|comment|comments|description|descriptions|thread|threads|page|link|url|number|#))`.
     This covers "open the PR", "open a pull request", "create a PR", "raise a PR",
     "opens the PR against master" and "open a draft PR".
+
+    The leading negative lookbehinds stop *adjectival* "open"/"opening" from
+    matching: in "update the open PR description", "reply on the open pull
+    request" and "the branch already has an open PR", "open" is an adjective on
+    the noun, preceded by an article/preposition (`the`/`an`/`a`/`on`/`its`/
+    `this`/`your`/`has`/`had`), and the lookbehind suppresses it. The trailing
+    negative lookahead excludes a PR noun followed by a word that makes the
+    phrase a reference to an existing pull request's artifact — "submit the PR
+    **review**", "update the PR **description**", "reply on the PR **thread**" —
+    so only an instruction to open the pull request itself matches. Each
+    lookbehind alternative is a single fixed-width term, which Python's `re`
+    requires.
   - the tool name: `\bgithub_create_pr\b`.
 - `_PR_INSTRUCTION_NEGATION`, a narrow exemption for a line that tells the agent *not*
   to open one: `\b(?:do\s+not|don't|never|no\s+need\s+to|must\s+not|should\s+not)\b`
@@ -76,15 +91,33 @@ Add the following:
   `(line_number, snippet, reason)` tuples. It has the same shape and the same
   first-match-per-line rule as `_lint_prompt_for_commit_sequencing`. To avoid
   duplicating the line loop, both functions will share one private
-  `_scan_lines(prompt, patterns)` helper inside the module.
-
-<!-- TODO(review): the verb regex also matches adjectival "open" ("update the open PR description", "reply on the open pull request") and "submit the PR review"; exclude these and add tests for them. -->
+  `_scan_lines(prompt, patterns)` helper inside the module. Two differences
+  between the two linters have to survive that sharing:
+  - **Per-pattern exemption.** The commit patterns are `(pattern, reason,
+    exemption)` triples, where a third-element regex (`_COMMIT_READ_CONTEXT`)
+    cancels a match on the same line. The PR patterns carry their exemption the
+    same way — `(pattern, reason, _PR_INSTRUCTION_NEGATION)` — so both lists are
+    the same triple shape and `_scan_lines` applies the third element uniformly
+    (a `None` third element means "no exemption"). The regex guards above are
+    *inside* the pattern; `_PR_INSTRUCTION_NEGATION` is the line-level "do not
+    open one" exemption applied on top.
+  - **Minimum length.** `_COMMIT_LINTER_MIN_LEN = 50` is a property of the
+    commit linter, not of the scan. It stays in `_lint_prompt_for_commit_sequencing`,
+    which returns early before calling `_scan_lines`; `_scan_lines` itself does
+    no length check. The PR matcher applies **no** minimum length — "open a PR"
+    is a short, unambiguous instruction and a short prompt must not slip past
+    the check — so `_lint_prompt_for_pr_instructions` calls `_scan_lines`
+    directly.
 
 **The existing-PR exception** ("update the PR description", "reply on the PR") needs no
-GitHub lookup. The patterns only match the verbs *open/create/raise/file/submit*, so
-`update`, `edit`, `reply`, `comment` and `read` never match, with or without an open
-pull request. This meets the requirement ("only instructions to open/create one count")
-without a network call in the submit path. Tests will pin this down.
+GitHub lookup. The verbs the matcher fires on are *open/create/raise/file/submit*, so
+lines built on `update`, `edit`, `reply`, `comment` and `read` do not match, with or
+without an open pull request. The two cases that *look* like exceptions but share a verb
+with the matcher — adjectival "open" ("update the **open** PR description", "the branch
+has an **open** PR") and "submit the PR **review**" — are handled by the lookbehind and
+lookahead guards described above, not by a verb filter alone. This meets the requirement
+("only instructions to open/create one count") without a network call in the submit
+path. Tests will pin all of these down.
 
 The matcher will be re-exported from `server.py` next to `_lint_prompt_for_commit_sequencing`,
 which is the same name-based access the submit module and tests already use.
@@ -151,6 +184,10 @@ Matcher unit tests:
 - These are not flagged: "update the PR description", "reply on the PR",
   "read the PR review comments", "do not open a PR, the harness does",
   "PR #1230 fixed this", and an empty or short prompt.
+- These share a verb with the matcher but are still not flagged (the guard
+  cases): "update the open PR description", "reply on the open pull request",
+  "the branch already has an open PR" (adjectival "open"), and
+  "submit the PR review" (an existing PR's artifact).
 
 Submission tests (with the controller post mocked):
 
