@@ -26,6 +26,7 @@ import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderFilter;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
+import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
@@ -36,9 +37,12 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.function.Function;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -387,7 +391,7 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 				}
 			});
 
-			Collections.sort(providers);
+			Provider.sortByStableIdentifier(providers);
 
 			latestSignature = tree.signature();
 		}
@@ -493,6 +497,52 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 
 		/** Returns the active supplier for this provider. */
 		public BooleanSupplier getActive() { return active; }
+
+		/**
+		 * Returns the extracted value from this provider's underlying
+		 * {@link WaveDataProvider}, or {@code ""} when there is no provider
+		 * to extract it from.
+		 *
+		 * @param extractor reads the desired value from the wave data provider
+		 * @return the extracted value, or {@code ""} when none is available
+		 */
+		private String waveValue(Function<WaveDataProvider, String> extractor) {
+			if (provider == null || provider.getProvider() == null) return "";
+			return Optional.ofNullable(extractor.apply(provider.getProvider())).orElse("");
+		}
+
+		/** Returns this provider's stable location, or {@code ""} when it has none. */
+		private String locationKey() { return waveValue(WaveDataProvider::getKey); }
+
+		/**
+		 * Sorts {@code providers} in place by a one-time snapshot of each
+		 * provider's content identifier, breaking ties by the stable
+		 * {@linkplain WaveDataProvider#getKey() location}.
+		 *
+		 * <p>A provider's identifier is computed lazily (for a file, by hashing
+		 * its contents) and can change from absent to present while a watched
+		 * library is being analysed in the background — the file is still being
+		 * written when the sort begins and readable moments later. Reading the
+		 * identifier live during every comparison would let one provider's sort
+		 * key change in the middle of the sort, which violates the ordering
+		 * contract {@link List#sort} requires and intermittently raises
+		 * {@link IllegalArgumentException}. Capturing each identifier once, before
+		 * any comparison, keeps the ordering consistent for the whole sort and
+		 * makes the result deterministic.</p>
+		 *
+		 * @param providers the providers to sort in place
+		 */
+		static void sortByStableIdentifier(List<Provider> providers) {
+			Map<Provider, String> identifiers = new IdentityHashMap<>();
+			for (Provider p : providers) {
+				identifiers.put(p, p.waveValue(WaveDataProvider::getIdentifier));
+			}
+
+			providers.sort(Comparator
+					.comparing((Provider p) -> p.getProvider() == null)
+					.thenComparing(identifiers::get)
+					.thenComparing(Provider::locationKey));
+		}
 
 		@Override
 		public int compareTo(Provider provider) {
