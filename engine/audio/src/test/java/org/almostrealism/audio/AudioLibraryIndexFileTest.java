@@ -75,4 +75,27 @@ public class AudioLibraryIndexFileTest extends TestSuiteBase {
 			library.stop(5);
 		}
 	}
+
+	/**
+	 * A file that is not there has no content identifier to index under, so
+	 * indexing it returns no identifier and leaves the generation untouched —
+	 * the unreadable-file case the method documents.
+	 */
+	@Test(timeout = 60000)
+	public void indexingUnreadableFileIndexesNothing() throws IOException {
+		File root = Files.createTempDirectory("audio-library-index-test").toFile();
+		root.deleteOnExit();
+
+		AudioLibrary library = new AudioLibrary(root, 44100);
+
+		try {
+			File missing = new File(root, "not-there.wav");
+
+			long before = library.getIndexGeneration();
+			Assert.assertNull(library.indexFile(missing));
+			Assert.assertEquals(before, library.getIndexGeneration());
+		} finally {
+			library.stop(5);
+		}
+	}
 }
