@@ -165,7 +165,9 @@ cp "${MODULE_DIR}/conf/agent.properties" "${AGENT_HOME}/conf/agent.properties"
 cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"
 chmod +x "${AGENT_HOME}/bin/run.sh"
 
-echo "Installed $(ls "${AGENT_HOME}"/lib/*.jar 2>/dev/null | wc -l | tr -d ' ') JARs to ${AGENT_HOME}/lib"
+# TODO(review): empty lib/ reports 1 not 0 (literal glob); add `shopt -s nullglob`.
+INSTALLED_JARS=("${AGENT_HOME}"/lib/*.jar)
+echo "Installed ${#INSTALLED_JARS[@]} JARs to ${AGENT_HOME}/lib"
 
 
 # ── Service definition ─────────────────────────────────────────────

@@ -105,6 +105,20 @@ class ConfirmTest(DrainAgentJobsTest):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("Controller unreachable", r.stdout)
 
+    def test_confirm_fails_on_a_negative_total(self):
+        # A negative count is as malformed as a string; the guard must not
+        # clamp it to zero and read it as drained.
+        r = self._drain('{"total":-1}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+    def test_confirm_fails_on_a_boolean_total(self):
+        # JSON booleans pass isinstance(x, int); a boolean total is malformed
+        # and must read as unreadable, never as a job count.
+        r = self._drain('{"total":false}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
 
 class DeployWorkflowWiringTest(unittest.TestCase):
     """Every drain in the deploy workflow is followed by its strict guard."""

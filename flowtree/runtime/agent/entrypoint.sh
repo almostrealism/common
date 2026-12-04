@@ -77,7 +77,7 @@ _flowtree_check_mount_writability() {
 ERROR: FlowTree Agent refuses to start -- unsanctioned writable volumes are attached.
 
 Writable mounts detected:
-$(printf '  %s\n' ${violations})
+$(printf '  %s\n' "${violations//$'\n'/$'\n'  }")
 
 The ONLY writable mount an agent may have is the per-agent transcript
 sink at /agent-transcripts. Every other mount must be read-only.
@@ -134,13 +134,13 @@ fi
 
 # ── Build JVM args ──────────────────────────────────────────────────
 
-JAVA_OPTS="${MAVEN_OPTS:--Xmx2048m}"
+read -r -a JAVA_OPTS <<<"${MAVEN_OPTS:--Xmx2048m}"
 
 AGENT_PROPS="/app/conf/agent.properties"
 
 # Inject the server-side working directory override if configured
 if [ -n "${FLOWTREE_WORKING_DIR:-}" ]; then
-    JAVA_OPTS="${JAVA_OPTS} -Dflowtree.workingDirectory=${FLOWTREE_WORKING_DIR}"
+    JAVA_OPTS+=("-Dflowtree.workingDirectory=${FLOWTREE_WORKING_DIR}")
 fi
 
 # ── Node labels ─────────────────────────────────────────────────────
@@ -157,7 +157,7 @@ echo "  Node ID:    ${FLOWTREE_NODE_ID:-<auto>}"
 echo "  Workspace:  ${FLOWTREE_WORKING_DIR:-<default>}"
 
 # The grant sits outside JAVA_OPTS so an operator MAVEN_OPTS cannot drop it.
-exec java --enable-native-access=ALL-UNNAMED ${JAVA_OPTS} \
+exec java --enable-native-access=ALL-UNNAMED "${JAVA_OPTS[@]}" \
     -cp "/app/lib/*" \
     io.flowtree.Server \
     "${AGENT_PROPS}"

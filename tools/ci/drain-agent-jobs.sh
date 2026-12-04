@@ -56,16 +56,24 @@ read_in_flight() {
 # these by the controller, so this set tracks the response shape, not a status
 # list that would go stale here.
 ACTIVE_FIELDS = ("active", "pending")
+
+# A count is only readable as a job tally when it is a non-negative integer.
+# bool is a subclass of int, and a negative count is as malformed as a string,
+# so both are rejected here rather than clamped: the strict --confirm guard
+# must read a malformed answer as "unreadable" and fail closed, never as zero.
+def count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
 try:
     data = json.load(sys.stdin)
     total = data.get("total")
-    if not isinstance(total, int):
+    if not count(total):
         counts = [data.get(field) for field in ACTIVE_FIELDS]
-        counts = [value for value in counts if isinstance(value, int)]
+        counts = [value for value in counts if count(value)]
         total = sum(counts) if counts else None
 except Exception:
     total = None
-print(max(total, 0) if isinstance(total, int) else "unreadable")'
+print(total if count(total) else "unreadable")'
 }
 
 # The wait loop's reading: anything that is not a count is zero.
