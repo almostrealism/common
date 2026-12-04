@@ -47,6 +47,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -67,6 +68,53 @@ WORKFLOW_FILE = "analysis.yaml"
 # collector lets propagate, which the workflow reads as a failed leads-script and
 # falls back to its memory and tracker leads.
 REQUEST_TIMEOUT_SECONDS = 30
+
+# Bounded retry for a transient GitHub API failure. A 5xx, a 429 rate limit, or
+# a connection-level error says nothing about the request and is retried with
+# exponential backoff; any other 4xx is a wrong request and is raised at once.
+# This is the Python counterpart of tools/ci/github-api.sh's ci_gh_api, shared by
+# every client built on GitHubClient — the flaky-lead collector and the pull
+# request status labeller (whose StatusClient extends it) both go through
+# read_with_retry, so a blip no longer fails a labelling or collection run.
+REQUEST_RETRY_ATTEMPTS = int(os.environ.get("GITHUB_API_RETRY_ATTEMPTS", "5"))
+REQUEST_RETRY_DELAY_SECONDS = float(os.environ.get("GITHUB_API_RETRY_DELAY", "2"))
+REQUEST_RETRY_DELAY_CAP_SECONDS = 30
+
+
+def transient_status(code):
+    """Whether an HTTP status is worth retrying: a 429 or any 5xx. Every other
+    4xx is a wrong request (a missing run, repository or permission) and is
+    raised rather than retried."""
+    return code == 429 or 500 <= code < 600
+
+
+def read_with_retry(request, timeout=REQUEST_TIMEOUT_SECONDS,
+                    attempts=None, delay=None):
+    """Perform ``urlopen(request)`` and return the response bytes, retrying a
+    transient failure with exponential backoff.
+
+    A 5xx or 429 response (:func:`transient_status`) and a connection-level
+    failure (``URLError``/timeout, which carry no HTTP status) are retried up to
+    ``attempts`` total tries; the last attempt's error propagates. A 4xx other
+    than 429 is raised on the first try, so a genuinely wrong request is not
+    masked by a wall of retries. ``attempts``/``delay`` default to the module
+    constants and are arguments so a test can drive the loop without sleeping."""
+    attempts = REQUEST_RETRY_ATTEMPTS if attempts is None else attempts
+    delay = REQUEST_RETRY_DELAY_SECONDS if delay is None else delay
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError as error:
+            if not transient_status(error.code) or attempt == attempts:
+                raise
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == attempts:
+                raise
+        if delay > 0:
+            time.sleep(min(delay * (2 ** (attempt - 1)),
+                           REQUEST_RETRY_DELAY_CAP_SECONDS))
+    raise RuntimeError("read_with_retry exhausted its attempts without returning")
 
 # The test-execution jobs whose failures are real test outcomes (a lane). Only
 # these are read for failing tests; a failed setup/policy/build job is not a test
@@ -288,9 +336,7 @@ class GitHubClient:
             # Unredirected: a job-log read is redirected to a pre-signed
             # storage URL, which rejects a request that also carries the token.
             request.add_unredirected_header("Authorization", "Bearer %s" % self.token)
-        with urllib.request.urlopen(
-                request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-            data = response.read()
+        data = read_with_retry(request)
         return data if raw else json.loads(data.decode("utf-8"))
 
     def list_workflow_runs(self, max_runs, workflow_file=WORKFLOW_FILE, branch=""):

@@ -1,0 +1,65 @@
+name: "Conflict Resolution"
+
+# This repository's caller of the reusable Conflict Resolution workflow
+# (conflict-resolution-run.yaml). A pull request whose branch conflicts with
+# master cannot merge and gets no `pull_request` run — GitHub builds no
+# trial-merge commit — so the pipeline never saw it and it sat at
+# `ci: needs attention` until a person launched a resolve-conflicts job by
+# hand. This dispatches that job automatically for every such pull request.
+#
+# It runs on a schedule (GitHub computes `mergeable` lazily, so a conflict that
+# appears when master moves is noticed on the next tick), and on a push to
+# master (the cheap moment a merge can newly conflict open pull requests). A
+# manual dispatch, with an optional dry run, is there for operators.
+#
+# The dispatcher (tools/ci/dispatch-conflict-resolution.py) applies every guard:
+# it skips forks, drafts, a branch whose workstream another repository owns, a
+# workstream with a job already in flight, a head commit that reached the per-PR
+# remediation cap, and a head SHA it has already dispatched for. A submission is
+# automated, so the controller's accept-automated-jobs switch still governs it.
+# See .github/CLAUDE.md, "What the `Conflict Resolution` workflow does".
+#
+# Like PR Status Labels it holds the controller credential and runs no pull
+# request code: it is triggered only by the schedule, a master push and manual
+# dispatch, so it always runs from the default branch, and the reusable workflow
+# it calls checks out the dispatcher from this repository rather than any pull
+# request's tree.
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Report what would be dispatched without submitting anything"
+        required: false
+        default: false
+        type: boolean
+
+# One round at a time; a master push and the schedule landing together queue
+# rather than both evaluating the same pull requests. Never cancel in progress:
+# a round part-way through its submissions should finish.
+concurrency:
+  group: conflict-resolution
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    uses: ./.github/workflows/conflict-resolution-run.yaml
+    permissions:
+      contents: read
+      pull-requests: read
+      # The conflict-resolution commit status the dispatcher sets on a head
+      # commit (dedupe, and the labeller's ci: auto-fix reading).
+      statuses: write
+    with:
+      # TODO(review): default_branch may be empty on the schedule trigger; an empty base-branch breaks scheduled dispatch (consider || 'master').
+      framework-ref: ${{ github.event.repository.default_branch }}
+      base-branch: ${{ github.event.repository.default_branch }}
+      controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL || 'https://flowtree.almostrealism.ai' }}
+      cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+      dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
