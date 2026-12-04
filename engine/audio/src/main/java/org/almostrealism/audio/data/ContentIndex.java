@@ -18,6 +18,7 @@ package org.almostrealism.audio.data;
 
 import java.io.File;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -73,6 +74,63 @@ public class ContentIndex {
 	public synchronized void replace(Map<String, File> entries) {
 		this.entries = entries == null ? null : Collections.unmodifiableMap(entries);
 		this.generation++;
+	}
+
+	/**
+	 * Indexes a single file as the content of {@code identifier}, so a reader
+	 * finds it from now on rather than only once the whole index is rebuilt —
+	 * which, for a large library, is many minutes away. A blank identifier or a
+	 * file that is not there indexes nothing. An identifier already indexed keeps
+	 * the file it already names <em>while that file still exists</em>; once the
+	 * indexed file is gone (deleted, or the same content moved to a new path) the
+	 * stale mapping is replaced with the given one, so the promised lookup keeps
+	 * working. Any prior identifier that named <em>this same file</em> is dropped,
+	 * because the file now holds the given content and no longer holds whatever a
+	 * different identifier claimed — content-addressed lookup must never resolve to
+	 * a file whose content has moved on. The generation advances only when an entry
+	 * is actually added or replaced, so a derivation comparing generations is not
+	 * told the index moved on when it did not.
+	 *
+	 * <p>Like {@link #replace}, a fresh map is published in one assignment, so a
+	 * reader sees the index either without this entry or with it, never mid-change.</p>
+	 *
+	 * @param identifier the content identifier
+	 * @param file       the file holding that content
+	 */
+	public synchronized void put(String identifier, File file) {
+		if (!indexable(identifier, file)) return;
+
+		Map<String, File> current = entries;
+		if (current != null) {
+			File existing = current.get(identifier);
+			if (existing != null && existing.isFile()) return;
+		}
+
+		Map<String, File> updated = current == null ? new HashMap<>() : new HashMap<>(current);
+		updated.values().removeIf(file::equals);
+		updated.put(identifier, file);
+		this.entries = Collections.unmodifiableMap(updated);
+		this.generation++;
+	}
+
+	/**
+	 * Records where a provider's content is, in an index being built, if it is
+	 * anywhere. Applies the same rule for what can be indexed as the live
+	 * single-file {@link #put} path.
+	 *
+	 * @param index      the index being built
+	 * @param identifier the provider's content identifier
+	 * @param provider   the provider whose content is being recorded
+	 */
+	public static void record(Map<String, File> index, String identifier,
+							  FileWaveDataProvider provider) {
+		File file = new File(provider.getKey());
+		if (indexable(identifier, file)) index.putIfAbsent(identifier, file);
+	}
+
+	/** Returns whether the given identifier names content at an existing file. */
+	private static boolean indexable(String identifier, File file) {
+		return identifier != null && !identifier.isBlank() && file != null && file.isFile();
 	}
 
 	/** Discards the index, so lookups fall back to searching. */

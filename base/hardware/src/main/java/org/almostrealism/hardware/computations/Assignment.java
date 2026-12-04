@@ -500,7 +500,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 		if (!(destination instanceof Shape) || !isFixedCount()) return false;
 
 		long extent = ((Shape<?>) destination).getShape().getTotalSizeLong();
-		return extent == getCountLong() * memLength && MemoryRegionList.coversProvider(destination, extent);
+		return extent == getCountLong() * memLength && !MemoryRegionList.overwritten(destination, extent).isEmpty();
 	}
 
 	/**

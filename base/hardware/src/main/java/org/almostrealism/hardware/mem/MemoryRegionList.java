@@ -282,26 +282,34 @@ public class MemoryRegionList {
 	}
 
 	/**
-	 * Returns whether writing {@code extent} elements to the given destination, from its first
-	 * element on, replaces every value of the memory beneath it: the destination is the provider
-	 * of that memory, or a reshape of it, read with no {@link Shape#getOrdering() ordering}, so
-	 * that element {@code i} of the destination is element {@code i} of the memory, and
-	 * {@code extent} is at least as many elements as the provider's memory holds. A computed
-	 * destination, or one whose elements are chosen by an index, such as a gather, a repeat or a
-	 * permutation, does not qualify, since it can be written in full while the memory is not.
+	 * Returns the region whose every value is replaced by writing {@code extent} elements to the
+	 * given destination, from its first element on, or an empty list when no region is. A
+	 * region is replaced when the destination is the provider of that memory, or a reshape of it,
+	 * read with no {@link Shape#getOrdering() ordering}, so that element {@code i} of the
+	 * destination is element {@code i} of the memory, and {@code extent} is at least as many
+	 * elements as the provider's memory holds. A computed destination, or one whose elements are
+	 * chosen by an index, such as a gather, a repeat or a permutation, replaces nothing, since it
+	 * can be written in full while the memory is not.
 	 *
 	 * @param destination the process written to
 	 * @param extent      the number of elements written, from the first
-	 * @return true when every value of the memory beneath the destination is replaced
+	 * @return the region replaced in full, or an empty list
 	 */
-	public static boolean coversProvider(Process<?, ?> destination, long extent) {
-		if (!(destination instanceof Shape) || !(destination instanceof Computable)) return false;
-		if (!((Computable) destination).isProvider() || ((Shape<?>) destination).getOrdering() != null) {
-			return false;
+	public static MemoryRegionList overwritten(Process<?, ?> destination, long extent) {
+		if (!(destination instanceof Shape) || !(destination instanceof Computable)) {
+			return new MemoryRegionList();
 		}
 
-		List<MemoryData> regions = providers(destination).getRegions();
-		return regions.size() == 1 && extent >= regions.get(0).getMemLength();
+		if (!((Computable) destination).isProvider() || ((Shape<?>) destination).getOrdering() != null) {
+			return new MemoryRegionList();
+		}
+
+		MemoryRegionList result = providers(destination);
+		if (result.regions.size() != 1 || extent < result.regions.get(0).getMemLength()) {
+			result.clear();
+		}
+
+		return result;
 	}
 
 	/**

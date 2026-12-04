@@ -829,7 +829,7 @@ re-measured.
   destroying the regime removes its pins. Covered by
   `LayerBufferReuseTest#liveUnsharedCompileKeepsItsOutputs`, `#backpropCompilePinsItsOutputs` and the pin tests of
   `MemorySharingRegimeTest` (including `#pinIsHandedOffBetweenLiveOwners`).
-- **A copy overwrites only a whole provider.** `MemoryRegionList.coversProvider` is the one
+- **A copy overwrites only a whole provider.** `MemoryRegionList.overwritten` is the one
   definition used by `Assignment` and `MemoryDataCopy`: a computed target such as `cp(dst).add(1)`
   or a repeated view is not a destination. The host copy of `CollectionReceptor` exposes its
   destination as an input, so the regime sees the memory it writes and treats it as crossing

@@ -19,6 +19,7 @@ package org.almostrealism.studio.persistence;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.persist.index.DiskStore;
@@ -85,6 +86,9 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	/** Prefix of the marker's optional third line, which records the descriptive-tag version it was validated under. */
 	private static final String TAG_PREFIX = "tag-version=";
 
+	/** Name of the sidecar file holding the persisted {@link Audio.PrototypeIndex}. */
+	private static final String PROTOTYPE_INDEX_FILE_NAME = "prototype.index";
+
 	/** The underlying disk store that handles batched serialization and index management. */
 	private final ProtobufDiskStore<Audio.WaveDetailData> diskStore;
 
@@ -105,6 +109,18 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 * opened, or {@code null} if no model has been reconciled yet.
 	 */
 	private volatile String reconciledModel;
+
+	/**
+	 * The prototype index to persist, loaded lazily from its sidecar file on the
+	 * first access. Guarded by {@link #writeLock}.
+	 */
+	private PrototypeIndexData prototypeIndex;
+
+	/** Whether {@link #prototypeIndex} has been resolved from its sidecar file yet. */
+	private boolean prototypeIndexLoaded;
+
+	/** Whether {@link #prototypeIndex} has changed since it was last written. */
+	private boolean prototypeIndexDirty;
 
 	/**
 	 * Creates a store at the given directory with default settings.
@@ -481,17 +497,107 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		return new File(rootDir, VALIDATED_MODEL_FILE_NAME).toPath();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Read lazily from the {@value #PROTOTYPE_INDEX_FILE_NAME} sidecar file the
+	 * first time it is requested, so a library opened over an existing directory
+	 * restores the index that was persisted on the previous run. A directory with
+	 * no sidecar file reports no index.</p>
+	 */
+	@Override
+	public PrototypeIndexData getPrototypeIndex() {
+		synchronized (writeLock) {
+			if (!prototypeIndexLoaded) {
+				prototypeIndex = readPrototypeIndex();
+				prototypeIndexLoaded = true;
+			}
+			return prototypeIndex;
+		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Held in memory and made durable on the next {@link #flush()} or
+	 * {@link #close()}; it is not written immediately, matching how records are
+	 * batched.</p>
+	 */
+	@Override
+	public void setPrototypeIndex(PrototypeIndexData index) {
+		synchronized (writeLock) {
+			prototypeIndex = index;
+			prototypeIndexLoaded = true;
+			prototypeIndexDirty = true;
+		}
+	}
+
 	@Override
 	public void flush() {
 		synchronized (writeLock) {
 			diskStore.flush();
+			writePrototypeIndexIfDirty();
 		}
 	}
 
 	@Override
 	public void close() {
 		synchronized (writeLock) {
+			writePrototypeIndexIfDirty();
 			diskStore.close();
 		}
+	}
+
+	/**
+	 * Reads the persisted prototype index from its sidecar file, degrading to
+	 * {@code null} (no index) rather than throwing when the file is absent or
+	 * unreadable, so a library can still open over the directory. Must be called
+	 * holding {@link #writeLock}.
+	 *
+	 * @return the persisted index, or {@code null} if none is stored or it cannot be read
+	 */
+	private PrototypeIndexData readPrototypeIndex() {
+		Path indexPath = prototypeIndexPath();
+		if (!Files.exists(indexPath)) return null;
+
+		try {
+			return AudioLibraryPersistence.decodePrototypeIndex(
+					Audio.PrototypeIndex.parseFrom(Files.readAllBytes(indexPath)));
+		} catch (IOException e) {
+			warn("Unable to read prototype index at " + indexPath, e);
+			return null;
+		}
+	}
+
+	/**
+	 * Writes the prototype index to its sidecar file when it has changed since the
+	 * last write, deleting the file when the index was cleared. The file is
+	 * replaced atomically so a concurrent reader never sees a half-written index.
+	 * A write failure only costs a recomputation on the next launch, so it is
+	 * logged rather than thrown. Must be called holding {@link #writeLock}.
+	 */
+	private void writePrototypeIndexIfDirty() {
+		if (!prototypeIndexDirty) return;
+
+		Path indexPath = prototypeIndexPath();
+		try {
+			if (prototypeIndex == null) {
+				Files.deleteIfExists(indexPath);
+			} else {
+				Path pending = indexPath.resolveSibling(PROTOTYPE_INDEX_FILE_NAME + ".tmp");
+				Files.write(pending, AudioLibraryPersistence
+						.encodePrototypeIndex(prototypeIndex).toByteArray());
+				Files.move(pending, indexPath,
+						StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			}
+			prototypeIndexDirty = false;
+		} catch (IOException e) {
+			warn("Unable to persist prototype index at " + indexPath, e);
+		}
+	}
+
+	/** Returns the path of the prototype-index sidecar file. */
+	private Path prototypeIndexPath() {
+		return new File(rootDir, PROTOTYPE_INDEX_FILE_NAME).toPath();
 	}
 }

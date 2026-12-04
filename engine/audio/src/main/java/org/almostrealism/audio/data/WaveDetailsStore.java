@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data;
 
+import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 
 import java.io.Closeable;
@@ -297,6 +298,31 @@ public interface WaveDetailsStore extends Closeable {
 	default void setValidatedModel(String modelIdentifier, String tagVersion,
 								   Predicate<Set<String>> complete) {
 		setValidatedModel(modelIdentifier, complete);
+	}
+
+	/**
+	 * Return the prototype index persisted alongside the records, or {@code null}
+	 * if none has been stored. A store-backed library restores its prototype index
+	 * from this when it is opened, so the index survives a relaunch rather than
+	 * being recomputed from scratch. Implementations that do not persist an index
+	 * return {@code null}; the default does so.
+	 *
+	 * @return the persisted prototype index, or {@code null}
+	 */
+	default PrototypeIndexData getPrototypeIndex() {
+		return null;
+	}
+
+	/**
+	 * Record the prototype index to persist alongside the records. The index is
+	 * made durable on the next {@link #flush()} (or {@link #close()}), so setting
+	 * it on a library backed by this store is enough for it to survive a relaunch.
+	 * Passing {@code null} clears any stored index. Implementations that do not
+	 * persist an index ignore this; the default does nothing.
+	 *
+	 * @param index the prototype index to persist, or {@code null} to clear it
+	 */
+	default void setPrototypeIndex(PrototypeIndexData index) {
 	}
 
 	/**

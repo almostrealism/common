@@ -61,7 +61,7 @@ import java.util.stream.Stream;
  * @author  Michael Murray
  * @see io.almostrealism.relation.Countable#isFixedCount()
  */
-public class TraversalPolicy extends CollectionExtent implements Traversable<TraversalPolicy>, Describable, Signature, ExpressionFeatures, ConsoleFeatures {
+public class TraversalPolicy extends CollectionExtent implements Traversable<TraversalPolicy>, ShapeRelations, Describable, Signature, ExpressionFeatures, ConsoleFeatures {
 	/** The traversal ordering applied to indices, or {@code null} for the identity ordering. */
 	private TraversalOrdering order;
 
@@ -211,6 +211,7 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 		}
 	}
 
+	@Override
 	public TraversalOrdering getOrder() { return order; }
 
 	/**
@@ -1236,26 +1237,6 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 		}
 
 		return new TraversalPolicy(null, dims).traverse(traversalAxis);
-	}
-
-	/**
-	 * Validates that a collection of this shape can be reshaped to {@code shape}: a reshape
-	 * preserves the number of elements, so both shapes must describe the same total size.
-	 * Returns {@code shape} so the validated target can be used inline, mirroring
-	 * {@link Shape#requireShape(String, Object)}.
-	 *
-	 * @param shape the target shape of the reshape
-	 * @return {@code shape}, when it has the same total size as this shape
-	 * @throws IllegalArgumentException if the total sizes differ
-	 */
-	public TraversalPolicy requireReshape(TraversalPolicy shape) {
-		if (getTotalSizeLong() != shape.getTotalSizeLong()) {
-			throw new IllegalArgumentException("Cannot reshape " + this + " to " + shape +
-					"; the total size differs (" + getTotalSizeLong() + " vs " +
-					shape.getTotalSizeLong() + ")");
-		}
-
-		return shape;
 	}
 
 	/**

@@ -31,8 +31,8 @@ import java.util.stream.IntStream;
  * position in the output space maps onto an index of the sequence of elements being traversed
  * (the permutation of the axes, the rate of traversal along each, and any
  * {@link TraversalOrdering}) is described by the subclass {@link TraversalPolicy}. Everything
- * that depends only on the lengths of the output dimensions, such as sizes, counts and
- * broadcast compatibility, is answered here.</p>
+ * that depends only on the lengths of the output dimensions, such as sizes and counts, is
+ * answered here; how one shape relates to another is described by {@link ShapeRelations}.</p>
  *
  * @author  Michael Murray
  * @see TraversalPolicy
@@ -260,89 +260,6 @@ public abstract class CollectionExtent implements Countable {
 		return IntStream.range(0, getDimensions())
 				.filter(i -> lengthLong(i) != p.lengthLong(i))
 				.toArray();
-	}
-
-	/**
-	 * Returns the axis of this shape at which its size matches the size of {@code target},
-	 * optionally requiring the total sizes to match as well.
-	 *
-	 * @param target                    the target shape whose size to match
-	 * @param requireIdenticalTotalSize {@code true} to also require equal total sizes
-	 * @return the compatible axis index, or {@code -1} if none is found
-	 * @see TraversalAxisAlignment
-	 */
-	public int compatibleAxis(CollectionExtent target, boolean requireIdenticalTotalSize) {
-		for (int i = 0; i < getDimensions() + 1; i++) {
-			if (sizeLong(i) == target.getSizeLong() &&
-					(!requireIdenticalTotalSize ||
-							getTotalSizeLong() == target.getTotalSizeLong())) {
-				return i;
-			}
-		}
-
-		return -1;
-	}
-
-	/**
-	 * Returns whether a collection of this shape can be combined element-wise with one of the
-	 * given shape under trailing-axis broadcasting. Comparing the two shapes axis by axis from
-	 * the trailing end, every pair of lengths must be equal or one of them must be 1: a length-1
-	 * axis broadcasts along that axis, and a missing leading axis counts as length 1. A total
-	 * size of 1 (a scalar) is therefore compatible with any shape.
-	 *
-	 * <p>There is no tiling of an operand along an axis that is not length 1, and no reading of a
-	 * shorter operand modulo its own length; a pair that is not compatible by this rule is
-	 * rejected when the computation is created.</p>
-	 *
-	 * @param other the shape to combine this one with
-	 * @return {@code true} if the two shapes are trailing-axis broadcast compatible
-	 */
-	public boolean isBroadcastCompatible(CollectionExtent other) {
-		int axes = Math.max(getDimensions(), other.getDimensions());
-		for (int i = 1; i <= axes; i++) {
-			long a = i <= getDimensions() ? lengthLong(getDimensions() - i) : 1;
-			long b = i <= other.getDimensions() ? other.lengthLong(other.getDimensions() - i) : 1;
-			if (a != b && a != 1 && b != 1) {
-				return false;
-			}
-		}
-
-		return true;
-	}
-
-	/**
-	 * Returns whether a collection of this shape broadcasts <em>into</em> {@code target}: it has
-	 * no more dimensions than {@code target}, and comparing from the trailing end every axis of
-	 * this shape either equals the corresponding axis of {@code target} or has length 1. This is
-	 * the directional form of {@link #isBroadcastCompatible} used when {@code target} is already
-	 * known to be the broadcast result shape.
-	 *
-	 * @param target the broadcast result shape this shape is combined into
-	 * @return {@code true} if this shape broadcasts into {@code target}
-	 */
-	public boolean broadcastsInto(CollectionExtent target) {
-		return broadcastsInto(target, target.getDimensions() - getDimensions());
-	}
-
-	/**
-	 * Returns whether a collection of this shape broadcasts into {@code target} with its first
-	 * axis placed at axis {@code offset} of {@code target}: the shape fits within {@code target}
-	 * from that axis, and each of its axes equals the corresponding axis of {@code target} or has
-	 * length 1. The axes of {@code target} outside the placement are broadcast.
-	 *
-	 * @param target the broadcast result shape this shape is combined into
-	 * @param offset the axis of {@code target} aligned with the first axis of this shape
-	 * @return {@code true} if this shape broadcasts into {@code target} at {@code offset}
-	 */
-	public boolean broadcastsInto(CollectionExtent target, int offset) {
-		if (offset < 0 || offset + getDimensions() > target.getDimensions()) return false;
-
-		for (int i = 0; i < getDimensions(); i++) {
-			long a = lengthLong(i);
-			if (a != 1 && a != target.lengthLong(i + offset)) return false;
-		}
-
-		return true;
 	}
 
 	@Override
