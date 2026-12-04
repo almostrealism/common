@@ -695,14 +695,42 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 	 * @param modelIdentifier the feature model the prototypes were discovered
 	 *                        from, typically {@link AudioLibrary#currentModelId()},
 	 *                        or {@code null} if none
-	 * @return a persistable index tagged with the feature model
+	 * @return a persistable index tagged with the feature model, recording no
+	 *         sampled-identifier count
+	 * @see #buildIndex(List, String, int)
 	 */
 	public static PrototypeIndexData buildIndex(List<PrototypeResult> prototypes, String modelIdentifier) {
+		return buildIndex(prototypes, modelIdentifier, 0);
+	}
+
+	/**
+	 * Builds a {@link PrototypeIndexData} from discovered prototypes, recording
+	 * both the feature model and the number of samples discovery saw — the
+	 * identifiers its similarity graph was built over, obtained from
+	 * {@link AudioLibrary#getAllIdentifiers()} on the library discovery analysed.
+	 *
+	 * <p>Only the top communities are retained, so their combined membership is
+	 * smaller than the sampled set; recording the sampled count lets
+	 * {@link PrototypeIndexData#isStale(java.util.Set, String)} judge later
+	 * additions against the samples discovery actually saw rather than against the
+	 * retained members, so a freshly built index is not immediately stale. A count
+	 * of {@code 0} records no sampled count, preserving the earlier behaviour.</p>
+	 *
+	 * @param prototypes             the discovered prototypes
+	 * @param modelIdentifier        the feature model the prototypes were discovered
+	 *                               from, or {@code null} if none
+	 * @param sampledIdentifierCount how many samples discovery saw, or {@code 0} to
+	 *                               record none
+	 * @return a persistable index tagged with the feature model and sampled count
+	 */
+	public static PrototypeIndexData buildIndex(List<PrototypeResult> prototypes, String modelIdentifier,
+												int sampledIdentifierCount) {
 		List<PrototypeIndexData.Community> communities = prototypes.stream()
 				.map(p -> new PrototypeIndexData.Community(
 						p.identifier(), p.centrality(), p.memberIdentifiers()))
 				.toList();
-		return new PrototypeIndexData(System.currentTimeMillis(), modelIdentifier, communities);
+		return new PrototypeIndexData(System.currentTimeMillis(), modelIdentifier,
+				sampledIdentifierCount, communities);
 	}
 
 	/**

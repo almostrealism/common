@@ -935,6 +935,7 @@ public class AudioLibraryPersistence {
 				.setComputedAt(index.computedAt());
 
 		if (index.modelIdentifier() != null) builder.setModelIdentifier(index.modelIdentifier());
+		if (index.sampledIdentifierCount() > 0) builder.setSampledIdentifierCount(index.sampledIdentifierCount());
 
 		for (PrototypeIndexData.Community community : index.communities()) {
 			builder.addCommunities(Audio.PrototypeCommunity.newBuilder()
@@ -959,7 +960,10 @@ public class AudioLibraryPersistence {
 				.toList();
 
 		String modelIdentifier = proto.getModelIdentifier().isBlank() ? null : proto.getModelIdentifier();
-		return new PrototypeIndexData(proto.getComputedAt(), modelIdentifier, communities);
+		int sampledIdentifierCount = proto.hasSampledIdentifierCount()
+				? (int) proto.getSampledIdentifierCount() : 0;
+		return new PrototypeIndexData(proto.getComputedAt(), modelIdentifier,
+				sampledIdentifierCount, communities);
 	}
 
 	/**

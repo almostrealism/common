@@ -98,6 +98,13 @@ message PrototypeIndex {
   // for an index written before the model was recorded; similarity must never
   // mix features from different models, so such an index is treated as stale.
   string model_identifier = 3;
+
+  // Number of samples discovery saw — the identifiers its similarity graph was
+  // built over, which is larger than the retained communities' membership when
+  // only the top-N communities are kept. Staleness compares new additions
+  // against this count. Absent for an index written before it was recorded; a
+  // reader that finds it absent falls back to comparing against the members.
+  optional int64 sampled_identifier_count = 4;
 }
 
 message PrototypeCommunity {

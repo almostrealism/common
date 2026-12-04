@@ -28,9 +28,9 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * A wave data provider that loads audio from WAV files on the filesystem.
@@ -63,8 +63,14 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	/** Paths of files that failed to load; these are skipped on subsequent access attempts. */
 	private static final List<String> corruptFiles = new ArrayList<>();
 
-	/** Cache mapping file paths to their MD5-based identifier strings. */
-	private static final Map<String, String> identifiers = new HashMap<>(); // TODO  Use FrequencyCache
+	/**
+	 * Cache mapping file paths to their MD5-based identifier strings. A
+	 * concurrent map because it is read and written from several threads at
+	 * once — background library analysis and interactive clients — and a file
+	 * whose identifier cannot be computed yet (it is still being written)
+	 * caches nothing, so a later call recomputes it.
+	 */
+	private static final Map<String, String> identifiers = new ConcurrentHashMap<>();
 
 	/** Cached sample rate in Hz; lazily loaded from the WAV file header. */
 	private Integer sampleRate;

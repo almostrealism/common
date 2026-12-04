@@ -199,9 +199,31 @@ public interface WaveDataProvider extends AudioDataProvider, Supplier<WaveData>,
 	 */
 	PackedCollection getChannelData(int channel, double playbackRate);
 
+	/**
+	 * Orders providers by their content {@link #getIdentifier() identifier}
+	 * (a null identifier sorting as the empty string), breaking ties by their
+	 * {@link #getKey() location} so that two providers with the same content
+	 * but different locations have a deterministic order rather than comparing
+	 * as equal.
+	 *
+	 * <p>Note that the identifier of some providers (for example a
+	 * {@link FileWaveDataProvider}) is computed lazily and may change from
+	 * absent to present across calls; callers that sort a collection must
+	 * snapshot each provider's key once before sorting rather than reading it
+	 * live during every comparison, which would violate the ordering contract
+	 * that {@link java.util.List#sort} requires.</p>
+	 *
+	 * @param o the provider to compare against
+	 * @return a negative value, zero, or a positive value as this provider
+	 *         orders before, the same as, or after {@code o}
+	 */
 	@Override
 	default int compareTo(WaveDataProvider o) {
-		return Optional.ofNullable(getIdentifier()).orElse("").compareTo(
+		int cmp = Optional.ofNullable(getIdentifier()).orElse("").compareTo(
 				Optional.ofNullable(o.getIdentifier()).orElse(""));
+		if (cmp != 0) return cmp;
+
+		return Optional.ofNullable(getKey()).orElse("").compareTo(
+				Optional.ofNullable(o.getKey()).orElse(""));
 	}
 }
