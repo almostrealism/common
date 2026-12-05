@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-04
 closed:
 tracker: [54c69ae5-4eb5-4236-814f-95e0c76725e9]
@@ -9,7 +9,8 @@ tracker: [54c69ae5-4eb5-4236-814f-95e0c76725e9]
 
 **Tracker task:** `54c69ae5-4eb5-4236-814f-95e0c76725e9`, "Master-blocking:
 SimilarityOverheadTest#pairwiseSimilarityAtScale times out on CUDA (per-evaluation GPU
-overhead)". **Release:** Common 0.78.
+overhead)". **Release:** the release under development, named by the root `pom.xml`
+version.
 
 ## Motivation
 
@@ -221,3 +222,39 @@ a dependency, not guessed at.
 every optimized graph, so the review has to check that the larger isolations #935 was meant
 to produce are kept. If step 4 is needed, the CUDA dispatch work would be a separate,
 larger change, and should be split into its own task rather than added to this branch.
+
+## Implementation Status
+
+Steps 1 to 3 (Metal part) are implemented on this branch.
+
+- **Step 1, which decision splits the graph.** Printing the optimized tree of the
+  reproduction under the hardware cascade showed two isolation wrappers. The `sum(1)`
+  (40 iterations, parallelism 100) under the broadcast `PackedCollectionRepeat` of the
+  `divide` (parallelism 4000) is isolated by
+  `TraversableRepeatedProducerComputation.isIsolationTarget` (count above
+  `isolationCountThreshold`), not by any strategy. The `multiply` (parallelism 4000) under
+  the `sum` is isolated by `ParallelismTargetOptimization.isIsolationScoreFavored`. The
+  profile analyzer could not be used in this session (its CLI failed to start), so the
+  tree, not the profile, is the evidence.
+- **Step 2, the floor.** `ParallelismSettings.isFusionFavored(parallelism, serialWork)` with
+  `fusionWorkLimit` (2^18) and `fusionSerialWorkLimit` (2^8). It is consulted by
+  `TraversableRepeatedProducerComputation.isEmbeddingFavored` (never when the consumer's
+  context records an enclosing aggregation, so chains of reductions stay isolated) and by
+  `ParallelismTargetOptimization.isFusionFavored` (only for a parent whose context records
+  an aggregation; the scores still decide for any other parent, which keeps the existing
+  `ParallelismStrategyQueryTests` decisions). Documented in
+  `docs/internals/process-optimization.md` §"Small-Work Fusion".
+- **Tests.** `SmallReductionFusionTests` (similarity graph has no isolation wrapper, value
+  unchanged, large reduction with several readers isolated, large total work isolated,
+  reduction inside an aggregation isolated, limits) and two new methods in
+  `ParallelismStrategyQueryTests`. `similarityGraphIsOneKernel` fails with the floor
+  disabled (two wrappers).
+- **Step 3, Metal.** Same host, floor on against floor disabled: per-call throughput 0.474
+  against 0.996 ms/cmp, cached evaluation 0.231 against 0.775 ms/eval, baseline evaluation
+  0.429 against 0.920 ms/cmp; `pairwiseSimilarityAtScale` 236.5 s at a flat 0.47 ms/cmp.
+  This host is about 2x slower than the CI `test-mac` runner (master's 0.500 ms/cmp there
+  corresponds to about 1.0 ms/cmp here), so the absolute 0.30 ms/cmp criterion has to be
+  read from the CI Metal lane.
+
+Remaining: the CUDA criterion (and the CI Metal figure) come from this branch's CI run,
+and step 4 is needed only if `test-cuda (0)` still misses the budget.

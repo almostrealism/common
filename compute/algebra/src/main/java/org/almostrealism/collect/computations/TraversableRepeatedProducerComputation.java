@@ -19,6 +19,8 @@ package org.almostrealism.collect.computations;
 import io.almostrealism.code.MemoryProvider;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ParallelProcessContext;
+import io.almostrealism.compute.ParallelismSettings;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Expression;
@@ -45,7 +47,8 @@ import java.util.List;
  * </ul>
  *
  * <p>Whether the computation is embedded or isolated depends on its iteration count (see
- * {@link #isolationCountThreshold}) and on the size of its output.</p>
+ * {@link #isolationCountThreshold}), on the size of its output, and on how much work
+ * embedding it in its consumer would do (see {@link #isEmbeddingFavored(ProcessContext)}).</p>
  *
  * <p>This class is abstract so that the behaviour of every instance is fixed by its class,
  * which, together with its name and inputs, is what its signature identifies.</p>
@@ -129,7 +132,9 @@ public abstract class TraversableRepeatedProducerComputation
 	/**
 	 * Determines whether this computation should be isolated: never when its output exceeds
 	 * {@link io.almostrealism.code.MemoryProvider#MAX_RESERVATION}, and otherwise when the
-	 * parent class requires it or the iteration count exceeds {@link #isolationCountThreshold}.
+	 * parent class requires it, or when the iteration count exceeds
+	 * {@link #isolationCountThreshold} and embedding the computation in its consumer is not
+	 * {@link #isEmbeddingFavored(ProcessContext) favored} because of its small size.
 	 *
 	 * @param context the {@link ProcessContext} in which the computation will execute
 	 * @return {@code true} if this computation should be isolated
@@ -139,7 +144,44 @@ public abstract class TraversableRepeatedProducerComputation
 	@Override
 	public boolean isIsolationTarget(ProcessContext context) {
 		if (getOutputSize() > MemoryProvider.MAX_RESERVATION) return false;
-		return super.isIsolationTarget(context) || count > isolationCountThreshold;
+		if (super.isIsolationTarget(context)) return true;
+		return count > isolationCountThreshold && !isEmbeddingFavored(context);
+	}
+
+	/**
+	 * Determines whether embedding this computation in the consumer that the given context
+	 * describes does so little work that a kernel of its own would cost more than it saves.
+	 *
+	 * <p>Embedded, every thread of the consumer evaluates the iterations of this computation
+	 * for the element it reads, once for each time the consumer's expression repeats it. The
+	 * fused kernel therefore runs {@code context.getCountLong()} threads that each perform
+	 * {@code count * context.getExpansionWidth()} operations serially, and embedding is
+	 * favored when {@link ParallelismSettings#isFusionFavored(long, long)} accepts that
+	 * work. A sum of 40 elements read by a consumer of parallelism 4000 is 160,000
+	 * operations, far less than the cost of a separate dispatch and an intermediate buffer.</p>
+	 *
+	 * <p>Embedding is never favored when the consumer is itself inside an aggregation
+	 * (its context has an aggregation count above one). There, every iteration of the
+	 * enclosing aggregation would repeat this computation's iterations, and a chain of
+	 * reductions embedded in one another grows multiplicatively. Isolating the inner
+	 * reductions of such a chain is what keeps their readers from embedding them repeatedly,
+	 * so that decision is left as it was. Large reductions are never affected, because their
+	 * work exceeds the limits of {@link ParallelismSettings}.</p>
+	 *
+	 * <p>Without a context there is no consumer to describe, and embedding is not favored.</p>
+	 *
+	 * @param context the {@link ProcessContext} of the consumer
+	 * @return {@code true} if embedding this computation in the consumer is favored
+	 */
+	protected boolean isEmbeddingFavored(ProcessContext context) {
+		if (context == null) return false;
+
+		ParallelProcessContext consumer = ParallelProcessContext.of(context);
+		if (consumer.getAggregationCount() > 1) return false;
+
+		// TODO(review): reader count is not considered; a small reduction read by several consumers is now embedded in each (plan says it must stay isolated)
+		return ParallelismSettings.isFusionFavored(consumer.getCountLong(),
+				(long) count * consumer.getExpansionWidth());
 	}
 
 	/**

@@ -64,6 +64,56 @@ import java.util.stream.Stream;
  */
 public class ParallelismSettings {
 	/**
+	 * Upper bound on the total work, in element operations, of a fused kernel for which
+	 * fusion is favored over isolation (262144 = 2^18).
+	 *
+	 * <p>Isolating a process into its own kernel costs a separate dispatch and an
+	 * intermediate allocation, which on every accelerator backend is worth far more than a
+	 * few hundred thousand arithmetic operations. When the work of keeping a process fused
+	 * with its consumer stays below this bound, the redundant arithmetic that fusion may
+	 * introduce is cheaper than the extra kernel, so the optimizer keeps the process inline.
+	 * Above it, the existing parallelism and reduction rules decide.</p>
+	 *
+	 * @see #isFusionFavored(long, long)
+	 */
+	public static long fusionWorkLimit = 1L << 18;
+
+	/**
+	 * Upper bound on the work performed serially by one thread of a fused kernel for
+	 * which fusion is favored over isolation (256 = 2^8).
+	 *
+	 * <p>Fusing a reduction into its consumer turns each thread of the consumer into a loop
+	 * over the reduced elements. This bound keeps that loop short, so that a graph with a
+	 * small total but little parallelism (for example a sum of a few thousand elements to a
+	 * single value) is not executed by one thread.</p>
+	 *
+	 * @see #isFusionFavored(long, long)
+	 */
+	public static long fusionSerialWorkLimit = 1L << 8;
+
+	/**
+	 * Determines whether a fused kernel is small enough that keeping its parts together is
+	 * cheaper than isolating any of them into a kernel of its own.
+	 *
+	 * <p>The fused kernel is described by the number of threads it runs and the work each of
+	 * those threads performs serially. Fusion is favored when the serial work is at most
+	 * {@link #fusionSerialWorkLimit} and the total, {@code parallelism * serialWork}, is at
+	 * most {@link #fusionWorkLimit}. Both limits are deliberately small: they only keep tiny
+	 * graphs, such as a reduction over a few dozen elements for each of a few thousand
+	 * outputs, in one kernel, and never change the decision for a graph whose work is large
+	 * enough that a separate kernel pays for itself.</p>
+	 *
+	 * @param parallelism the number of threads of the fused kernel
+	 * @param serialWork  the number of element operations each thread performs serially
+	 * @return {@code true} if fusion is favored over isolation
+	 */
+	public static boolean isFusionFavored(long parallelism, long serialWork) {
+		if (parallelism <= 0 || serialWork <= 0) return false;
+		if (serialWork > fusionSerialWorkLimit) return false;
+		return parallelism <= fusionWorkLimit / serialWork;
+	}
+
+	/**
 	 * Calculates the value of a given parallelism count.
 	 *
 	 * <p>The function uses a logarithmic scale where each doubling of parallelism
