@@ -20,7 +20,9 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.Computation;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -30,6 +32,7 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CollectionProducerComputation;
+import org.almostrealism.collect.CollectionProducerParallelProcess;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.Collection;
@@ -128,6 +131,80 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	public List<Producer<PackedCollection>> getInputs() {
 		return p instanceof CollectionProducerComputation ?
 				((CollectionProducerComputation) p).getInputs() : Collections.emptyList();
+	}
+
+	/**
+	 * Regenerates the wrapped producer with the given children and wraps the result with the
+	 * same generator. The children replace those of the wrapped producer, which are the
+	 * children {@link #getChildren()} presents. When the wrapped producer is not a
+	 * {@link Process} there are no children, and this instance is returned unchanged.
+	 *
+	 * @param children the replacement children of the wrapped producer
+	 * @return a color producer with the same generator around the regenerated producer
+	 * @throws IllegalStateException if regenerating the wrapped producer does not produce a
+	 *                               {@link Producer}
+	 */
+	@Override
+	public CollectionProducerParallelProcess generate(List<Process<?, ?>> children) {
+		if (!(p instanceof Process)) return this;
+
+		return around(((Process) p).generate(children));
+	}
+
+	/**
+	 * Returns this instance: it is already separate from any parent. A generated color
+	 * producer is not a traversable expression, so a parent never embeds it inline; it is
+	 * always read as an argument whose value is evaluated on its own, and the kernel
+	 * boundaries inside the wrapped producer are decided when the optimizer reaches its
+	 * children through {@link #getChildren()} and {@link #generate(List)}. Returning this
+	 * instance (rather than the default wrapper of {@link Process#isolate()}, which is not a
+	 * {@link Producer}) keeps the result readable as a producer by its parent and preserves
+	 * the generator.
+	 *
+	 * @return this instance
+	 */
+	@Override
+	public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> isolate() {
+		return this;
+	}
+
+	/**
+	 * Optimizes the wrapped producer and wraps the result with the same generator. The inherited
+	 * optimizer reaches the wrapped producer's kernel boundaries through {@link #getChildren()}
+	 * and {@link #generate(List)}, but it returns immediately when there are no children; a wrapped
+	 * producer that is a leaf {@link Process} with its own {@link Process#optimize(ProcessContext)}
+	 * (such as a {@link io.almostrealism.relation.ProducerWithRank ranked} producer) would then
+	 * never be optimized. Optimizing the wrapped producer directly covers both cases: a computation
+	 * with children optimizes them as before, and a leaf process runs its own optimization.
+	 *
+	 * @param context the process context
+	 * @return a color producer around the optimized producer, or this instance if nothing changed
+	 * @throws IllegalStateException if optimizing the wrapped producer does not produce a
+	 *                               {@link Producer}
+	 */
+	@Override
+	public ParallelProcess<Process<?, ?>, Evaluable<? extends PackedCollection>> optimize(ProcessContext context) {
+		if (!(p instanceof Process<?, ?> process)) return this;
+
+		Process<?, ?> optimized = process.optimize(context);
+		return optimized == p ? this : around(optimized);
+	}
+
+	/**
+	 * Wraps a replacement for the wrapped producer, produced by regenerating or optimizing it,
+	 * with the same generator. A replacement that is not a {@link Producer} cannot be read as a
+	 * color, so it is reported rather than silently discarded.
+	 *
+	 * @param replacement the regenerated or optimized form of the wrapped producer
+	 * @return a color producer with the same generator around the replacement
+	 * @throws IllegalStateException if the replacement is not a {@link Producer}
+	 */
+	private GeneratedColorProducer<T> around(Process<?, ?> replacement) {
+		if (!(replacement instanceof Producer<?> producer)) {
+			throw new IllegalStateException("Replacing " + p + " did not produce a producer");
+		}
+
+		return fromProducer(generator, (Producer<PackedCollection>) producer);
 	}
 
 	@Override
