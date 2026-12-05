@@ -32,9 +32,10 @@ Two facts frame everything below.
    stands at a 128-bit quantum security level, SHA-256 at 128-bit collision
    resistance post-Grover, both still adequate. This document lists them so the
    inventory is complete, and says plainly that they are **not** broken. Where
-   a symmetric or hash choice *is* a problem it is because the parameter is
-   small or obsolete (RSA-1024, MD5, single DES), not because quantum computing
-   is the reason.
+   a symmetric or hash choice *is* a problem it is because the primitive is
+   obsolete (MD5, single DES), not because of quantum computing. The same is
+   true of one asymmetric case, RSA-1024, which is too small even against
+   classical attack.
 
 The standardized replacements referenced throughout are the NIST selections:
 **FIPS 203 ML-KEM** (key encapsulation, the HNDL fix), **FIPS 204 ML-DSA** and
@@ -263,7 +264,7 @@ such design change back to this plan.
 
 One correction to a tempting conclusion: an earlier sweep noted "no MD5/SHA-1"
 and that is true of the Python and of the signing paths — but MD5 *is* used in
-Java (§5): for download-library integrity, and as a content-addressing identity
+Java (§5): for downloaded-asset integrity, and as a content-addressing identity
 hash (`Signature.md5`, asset and audio-library identifiers). Both are integrity
 or identity uses, not authentication, which is why they do not appear here.
 
@@ -297,7 +298,7 @@ Hashes / symmetric, for completeness (not quantum breaks):
 
 | Location | Primitive | Purpose | Note |
 |---|---|---|---|
-| `org.almostrealism.io.SystemUtils` | **MD5** `MessageDigest` | Checksum of downloaded hardware libraries | MD5 is collision-broken; for *download integrity against a malicious mirror* it should move to SHA-256. Not a quantum issue — a present-day issue. Owner call on scope |
+| `org.almostrealism.io.SystemUtils.download(url, dest, expectedMd5)` | **MD5** `MessageDigest` | Checksum of files downloaded by `org.almostrealism.persist.assets.Asset.getFile()` (`engine/ml`: model weights, tokenizers, datasets), checked against the `md5` in the asset's `AssetInfo` | MD5 is collision-broken, but the larger defect is that the check **fails open**: on a mismatch `download` only logs a warning and still returns the file. Moving to SHA-256 protects nothing unless a mismatch also rejects the file. Not a quantum issue — a present-day issue. Owner call on scope |
 | `io.almostrealism.uml.Signature.md5`, `SystemUtils.md5(File)` (e.g. `ProducerComputationBase` cache keys, `Asset`/audio-library content identifiers) | **MD5** | Content-addressing — cache keys and content identity | Not a security boundary and not a quantum issue: a collision here forges an *identity*, not a signature or a trusted download. Leave as-is unless the owner wants a uniform SHA-256 identity hash |
 | `io.almostrealism.uml.Signature`, `GitOperations`, test digests | SHA-256 | Fingerprints, content IDs | Fine |
 | All HMAC sites (§4) | HMAC-SHA-256 | Authentication | Fine |
@@ -367,7 +368,7 @@ Ranked by urgency = (HNDL confidentiality > forgery) × (live path > dormant) ×
 | 5 | `KMSEngine` RSA-2048 (if live) | RSA-2048 | HNDL | Medium (dormant-likely) | ML-KEM/hybrid; confirm reachability first |
 | 6 | JSch in `graphpersist` (`ScpDownloader`, legacy `ImageResource` only) | Unmaintained SSH lib; any host key accepted; transfer stubbed out | HNDL + stale | Medium (dormant-likely) | Remove with the legacy path if dormant; else maintained fork; coordinate with Java-25 plan |
 | 7 | `NodeProxy` PBE transport (if live) | `PBEWithMD5AndDES` (56-bit DES + MD5 KDF) | Symmetric — not a PQ break, but classically weak | Low–Medium (classical, if live) | Confirm reachability; if kept, replace DES/MD5 with a modern KDF + AES |
-| 8 | `SystemUtils` MD5 download checksum | MD5 | Integrity, not quantum | Low (but fix anyway) | SHA-256 |
+| 8 | `SystemUtils` MD5 asset-download checksum (fails open) | MD5 | Integrity, not quantum | Low (but fix anyway) | SHA-256, and reject the file on mismatch |
 | 9 | SSH host keys / host-key auth | OpenSSH host keys | Forgery (not HNDL) | Low | No SSH host-key PQ standard yet — wait |
 | 10 | All HMAC-SHA-256 / SHA-256 signing & integrity (§4) | Symmetric/hash | **Not a quantum risk** | None | N/A — listed for completeness |
 | 11 | AES/symmetric at rest, CSPRNGs | Symmetric | **Not a quantum risk** | None | N/A |
@@ -432,8 +433,14 @@ Each phase is scoped to become one follow-up job on this workstream.
   maintained fork/replacement with modern KEX, add host-key verification, and
   restore the missing transfer, coordinated with the Java upgrade. If Phase 0
   removes the loader, this phase reduces to dropping the JSch dependency.
-- **Phase 4 — Hash hygiene (item 8).** Replace MD5 download-integrity checks
-  with SHA-256. Small, independent, can land any time.
+- **Phase 4 — Hash hygiene (item 8).** Make `SystemUtils.download` reject a
+  file whose digest does not match (today it warns and returns it), and replace
+  the MD5 asset-download check with SHA-256. The expected digests live in asset
+  metadata (`AssetInfo.md5`), so every published asset's metadata needs a
+  SHA-256 value, which is a data change as well as a code change. Leave the
+  content-addressing `Signature.md5`/`SystemUtils.md5(File)` identity uses alone
+  (§5). Done when a corrupted download is refused and no asset metadata carries
+  only an MD5. Small, independent, can land any time.
 - **Phase 5 — Per-repository re-sweep.** Re-run §1–§5 against each downstream
   product repository, because the cross-repo assumption breaks exactly where a
   product owns its own keys, TLS pins, or crypto library. One job per repository.
@@ -481,7 +488,11 @@ Each phase is scoped to become one follow-up job on this workstream.
   web could not be consulted during this review; the claim that it is not in
   JDK 25 should be confirmed before Phase 1 is scheduled.
 - **GitHub's current SSH and TLS PQ posture** — whether its endpoints negotiate
-  any hybrid group today.
+  any hybrid group today. It was recalled, but not confirmed, that GitHub
+  announced `sntrup761x25519-sha512` support on its SSH endpoint in 2025. If
+  that is right, the interim hybrid of owner decision 7 would take effect
+  against GitHub as soon as the agent prefers it, which makes that decision
+  more pressing.
 - **Tailscale/WireGuard PQ status** in the deployed version.
 - **The proxy/Funnel TLS configuration** terminating public inbound traffic —
   its cipher/group policy was not inspected.
