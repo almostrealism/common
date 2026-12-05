@@ -144,6 +144,10 @@ public abstract class RoundingExpression extends UnaryMathFunction {
 	 *       expression over it.</li>
 	 * </ol>
 	 *
+	 * <p>Only the integer identity is specific to rounding; constant folding and the cast fallback
+	 * are delegated to {@link UnaryMathFunction#of}, so the identity is applied only when the
+	 * operand is not a constant and folding still takes precedence for integer literals.</p>
+	 *
 	 * @param fold  the {@link Math} operation applied when the operand is a compile-time constant
 	 * @param input the operand to round
 	 * @param node  builds the rounding node from the widened operand when no reduction applies
@@ -151,17 +155,10 @@ public abstract class RoundingExpression extends UnaryMathFunction {
 	 */
 	protected static Expression<Double> rounding(DoubleUnaryOperator fold, Expression<?> input,
 												 Function<Expression<Double>, ? extends Expression<Double>> node) {
-		// TODO(review): fold and toDouble branches duplicate UnaryMathFunction.of; keep only the !isFP() identity here and delegate
-		OptionalDouble d = input.doubleValue();
-
-		if (d.isPresent()) {
-			return new DoubleConstant(fold.applyAsDouble(d.getAsDouble()));
-		}
-
-		if (!input.isFP()) {
+		if (!input.isFP() && !input.doubleValue().isPresent()) {
 			return (Expression<Double>) input;
 		}
 
-		return node.apply(input.toDouble());
+		return of(fold, input, node);
 	}
 }

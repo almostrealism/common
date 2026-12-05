@@ -80,6 +80,26 @@ public class RoundingAndPowerExpressionTests extends TestSuiteBase implements Ex
 		Assert.assertSame(index, Ceiling.of(index));
 	}
 
+	/**
+	 * An integer literal is folded to a {@link DoubleConstant} rather than returned unchanged:
+	 * constant folding takes precedence over the integer identity, so the result is always a
+	 * floating-point value.
+	 */
+	@Test(timeout = 30000)
+	public void roundingOfIntegerConstantFoldsToDouble() {
+		Expression<Integer> three = e(3);
+		Assert.assertFalse(three.isFP());
+
+		Expression<Double> floor = Floor.of(three);
+		Assert.assertNotSame(three, floor);
+		Assert.assertTrue(floor instanceof DoubleConstant);
+		Assert.assertEquals(3.0, floor.doubleValue().getAsDouble(), 0.0);
+
+		Expression<Double> ceil = Ceiling.of(e(-2));
+		Assert.assertTrue(ceil instanceof DoubleConstant);
+		Assert.assertEquals(-2.0, ceil.doubleValue().getAsDouble(), 0.0);
+	}
+
 	/** A floating-point operand produces a {@code floor}/{@code ceil} call with no constant value. */
 	@Test(timeout = 30000)
 	public void roundingOfFloatingPointOperandBuildsCall() {
