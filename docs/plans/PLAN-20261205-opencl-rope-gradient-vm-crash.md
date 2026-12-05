@@ -8,8 +8,8 @@ tracker: [6fb02eb7-7b87-4bc9-aa57-a3fce249dbc8]
 # Fix the OpenCL native VM crash in RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic
 
 Plans tracker task **6fb02eb7-7b87-4bc9-aa57-a3fce249dbc8** — *"test-cl (1) OpenCL
-forked VM crash in engine/utils Group 1 (no crash-report artifact)"* — in release
-**Common 0.78**.
+forked VM crash in engine/utils Group 1 (no crash-report artifact)"* — in the
+release under development (the one whose name matches the root `pom.xml` version).
 
 ## Motivation
 
@@ -50,8 +50,10 @@ this project treats as a real bug to fix, not as noise.
 
 ## Scope
 
-This plan covers resolving the native crash in that one operation, within
-`engine/utils` and the base layers the gradient machinery lives in.
+This plan covers resolving the native crash in that one operation. The test
+itself lives in `engine/utils`; the gradient machinery it exercises lives in
+`compute/algebra` (the subset/concat/delta computations) and `base/code` (the
+expression trees they build), with the OpenCL backend in `base/hardware`.
 
 In scope:
 
@@ -62,8 +64,8 @@ In scope:
   delta (the `subset`/`concat` gradient path is the leading suspect) via
   `ar-profile-analyzer`, before adding any framework probe.
 - Fix the production cause — in the delta/`subset`/`concat` computation machinery
-  (`base/collect`, `base/code`) or the OpenCL backend (`base/hardware/cl`) — so
-  the existing test passes on the OpenCL lane.
+  (`compute/algebra`, with the expression trees in `base/code`) or the OpenCL
+  backend (`base/hardware/.../cl`) — so the existing test passes on the OpenCL lane.
 
 Explicitly **out of scope** (named as a dependency / follow-up, not widened into
 this branch):
