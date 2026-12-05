@@ -242,6 +242,21 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Tests the second derivative of {@code tanh(x)}: the first derivative is written as
+	 * {@code (1 - tanh(x)^2) dx}, a {@link io.almostrealism.expression.Difference}, so
+	 * differentiating it again requires the derivative of a difference,
+	 * {@code d/dx (1 - tanh(x)^2) = -2 tanh(x) (1 - tanh(x)^2)}. Each point is a single-element
+	 * input, so the first derivative is a scalar and the check is the second derivative itself.
+	 */
+	@Test(timeout = 120000)
+	public void differenceDelta() {
+		for (double x0 : new double[] { -0.8, 0.3, 1.1 }) {
+			assertDeltaMatchesCentralDifference("d/dx tanh(x) at " + x0,
+					x -> tanh(x).delta(x), pack(x0));
+		}
+	}
+
+	/**
 	 * Tests d/dx[atan2(2x, w)] with a composite first operand: the derivative is
 	 * {@code 2 w / ((2x)^2 + w^2)} on the diagonal and zero off it. A reference operand would fill
 	 * the off-diagonal entries. The denominator is kept away from the origin so the derivative is
