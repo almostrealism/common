@@ -2434,6 +2434,11 @@ jobs:
       - name: Run private link hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_private_url_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
+      # The unbacked-promise Stop hook blocks a reply that promises a future
+      # action nothing will trigger; these cover its detection and backing rules.
+      - name: Run unbacked promise stop hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_stop_promise_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
       # The vendor-promotion hook refuses an edit that adds vendor attribution or
       # a claude.ai link to any file, and any write to the claude.ai document
       # connector; these also pin its registration in .claude/settings.json.
