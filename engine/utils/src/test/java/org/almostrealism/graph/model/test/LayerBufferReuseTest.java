@@ -531,6 +531,49 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A model compiled for inference, which releases the input buffers of its layers, can later be
+	 * compiled for training: the backward compile records inputs again, and its backward pass reads
+	 * the new buffers, producing the same input gradient as a model only ever compiled for training.
+	 */
+	@Test(timeout = 5 * 60000)
+	public void backpropCompileAfterInferenceCompile() {
+		PackedCollection x = randn(shape(SIZE), 0.0, 1.0, new Random(46)).evaluate();
+		PackedCollection gradient = randn(shape(SIZE), 0.0, 1.0, new Random(47)).evaluate();
+
+		CompiledModel reference = chain(weights(new Random(45), 3, SIZE, SIZE), new ArrayList<>())
+				.compile(true, true);
+		double[] expected;
+		try {
+			reference.forward(x);
+			expected = reference.backward(gradient).toArray();
+		} finally {
+			reference.destroy();
+		}
+
+		List<DefaultCellularLayer> layers = new ArrayList<>();
+		Model model = chain(weights(new Random(45), 3, SIZE, SIZE), layers);
+		forward(model, true, x);
+		for (DefaultCellularLayer layer : layers) {
+			Assert.assertFalse(layer.getName(), layer.isInputTracking());
+			Assert.assertNull(layer.getName(), layer.getInput());
+		}
+
+		CompiledModel training = model.compile(true, true);
+		try {
+			for (DefaultCellularLayer layer : layers) {
+				Assert.assertTrue(layer.getName(), layer.isInputTracking());
+				Assert.assertNotNull(layer.getName(), layer.getInput());
+				Assert.assertFalse(layer.getName(), layer.getInput().isDestroyed());
+			}
+
+			training.forward(x);
+			Assert.assertArrayEquals(expected, training.backward(gradient).toArray(), 0.0);
+		} finally {
+			training.destroy();
+		}
+	}
+
+	/**
 	 * A model whose layer outputs were shared by an inference compile cannot be compiled again,
 	 * since a later compile would read and write memory another compiled model owns.
 	 */

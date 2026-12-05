@@ -34,6 +34,7 @@ import org.almostrealism.hardware.mem.MemorySharingRegime;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
+import org.almostrealism.layers.Layer;
 import org.almostrealism.layers.LayerFeatures;
 
 import java.util.ArrayList;
@@ -389,6 +390,12 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * first backward cell, releasing the output buffers they wrote into, so the model can be
 	 * compiled again without running the failed compile's receivers.</p>
 	 *
+	 * <p>A compile without backpropagation turns off the input tracking of the model's layers,
+	 * releasing their input buffers. A compile with backpropagation turns it on again (unless
+	 * {@link Layer#ioTracking} is off), so a model compiled for inference can later be compiled
+	 * for training; its backward cells read each layer's current input buffer when they are
+	 * pushed, never one that was released.</p>
+	 *
 	 * @param model          the model to compile
 	 * @param backprop       {@code true} to compile the backward pass
 	 * @param returnGradient {@code true} to allocate and return the input gradient after backward
@@ -435,9 +442,10 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			gradOut = null;
 		}
 
-		// TODO(review): inference compile mutates the shared Model (disables tracking) without restoring it; a later compile(true) on the same instance could leave backward cells wired to a destroyed input buffer.
 		if (!backprop) {
 			model.setInputTracking(false);
+		} else if (Layer.ioTracking) {
+			model.setInputTracking(true);
 		}
 
 		boolean share = !backprop && enableMemorySharing && !model.isLayerOutputsRetained();

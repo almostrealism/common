@@ -284,6 +284,11 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * entry cell automatically uses the correct path on the next forward pass. No cell
 	 * rebuild is needed.</p>
 	 *
+	 * <p>Turning tracking off releases the input buffer, and turning it on again creates a new
+	 * one. A backward cell that reads the recorded input must therefore obtain it from
+	 * {@link #getInput()} when it is pushed, as the {@link BackPropagationCell}s wired by
+	 * {@link LayerFeatures} do, rather than keep the buffer it saw when it was wired.</p>
+	 *
 	 * <p>Must be called before the computation graph is optimized (i.e., before
 	 * {@code Process.optimize()} or {@code OperationList.flatten().optimize()}).
 	 * Calling it after optimization has undefined behavior.</p>
@@ -306,7 +311,6 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		if (inputTracking && this.input == null) {
 			this.input = new PackedCollection(this.inputShape);
 		} else if (!inputTracking && this.input != null) {
-			// TODO(review): BackPropagationCell captures this buffer at layer creation; destroying it here can leave the backward cell referencing a freed PackedCollection if tracking is re-enabled.
 			this.input.destroy();
 			this.input = null;
 		}
