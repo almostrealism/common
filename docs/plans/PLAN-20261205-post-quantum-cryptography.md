@@ -85,7 +85,7 @@ Where SSH is configured or referenced:
 | `flowtree/runtime/agent/docker-compose.yml` (`x-ro-ssh`) | Mounts `${SSH_KEY_DIR}:/home/agent/.ssh:ro` into each agent | Whatever key the operator placed in that directory |
 | `flowtree/runtime/agent/Dockerfile`, `entrypoint.sh` | Installs `openssh-client` from the base image's distribution archive, creates `~/.ssh`; no keys baked in | The base is `eclipse-temurin:${JDK_MAJOR}-jdk-jammy` (Ubuntu 22.04), whose archive OpenSSH is the 8.9 series — older than `mlkem768x25519-sha256` (see below). This bounds which PQ KEX is even *available* |
 | `tools/ci/sync-music-samples.sh` | rsync-over-ssh with `accept-new`, optional `-i "$SSH_KEY"` | Default identity or operator key |
-| `tools/fleet/systemd/install.sh` | `scp` as the invoking user, bare (no `-o` flags) | Invoker's keys and `known_hosts` |
+| `tools/fleet/systemd/install.sh`, `tools/fleet/launchd/install.sh` (`--store-from`) | Bare `scp` (no `-o` flags) of another host's `~/fleet/store-url` — the fleet store's Postgres URL, password included. The systemd variant runs it as the human behind `sudo` | Invoker's keys and `known_hosts`. This is the one place a secret travels *directly* over an SSH session this repository opens, so the SSH KEX is its HNDL protection (§3) |
 | `io.almostrealism.persist.ScpDownloader` (`graphpersist`) | SSH/SCP via the JSch library; password auth, no passphrase; `promptYesNo` always answers yes, so any host key is accepted. Only caller: the legacy `io.flowtree.fs.ImageResource` `scp://host\|user\|password/path` loader | JSch's negotiated KEX/host-key/cipher set |
 | `docs/internals/agent-host-setup.md` | Tells operators each account needs its own SSH key registered with the Git host, host key in `known_hosts` | Does not specify a key type — **should** |
 
@@ -220,7 +220,7 @@ exposure is:
 | Bearer tokens (`~/.config/ar/manager-tokens.json`, `AR_MANAGER_TOKENS`) | Plaintext file / env var | — | Same: protected by transport, not by its own crypto |
 | Shared HMAC secret (`AR_MANAGER_SHARED_SECRET[_FILE]`) | Plaintext file / env var | — | It is an HMAC key (§4); symmetric, not a quantum break |
 | GitHub / Slack / OpenRouter & LLM API keys | Plaintext mounted files / env (see `tools/mcp/SECRETS.md`, `docker-compose`) | TLS to the provider (§2, §6) | HNDL on the TLS hop to each provider |
-| Fleet credentials (`tools/fleet/credentials.py`: Postgres URL, GitHub token) | Plaintext files, `0600` strictly enforced | — | Transport-dependent |
+| Fleet credentials (`tools/fleet/credentials.py`: Postgres URL, GitHub token) | Plaintext files, `0600` strictly enforced | The store URL is copied host-to-host by the fleet installers' `--store-from` `scp` (§1); in use, the Postgres connection runs over the tailnet (§6) | HNDL on the SSH KEX of that copy and on WireGuard — the secret is recorded on the wire, so fixing the KEX later does not protect copies already made |
 
 The pattern is consistent and important: **nothing in this system encrypts a
 secret with its own asymmetric crypto.** Secrets are plaintext-at-rest guarded
@@ -427,7 +427,10 @@ Each phase is scoped to become one follow-up job on this workstream.
   OpenSSH in Phase 1; this phase upgrades OpenSSH on the macOS and Linux hosts
   themselves, which no image change reaches. Record which peers actually
   negotiate PQ and which fall back — the external items (§6) will fall back
-  until the peer ships.
+  until the peer ships. Secrets that already crossed a classical KEX (for
+  example the fleet store URL copied by `--store-from`, §1/§3) remain
+  harvestable; whether to rotate them once the hybrid KEX is in place is
+  owner decision 9.
 - **Phase 3 — Retire stale SSH tooling (item 6).** Only if Phase 0 finds the
   `scp://` loader live: move `graphpersist` off unmaintained JSch to a
   maintained fork/replacement with modern KEX, add host-key verification, and
@@ -471,6 +474,11 @@ Each phase is scoped to become one follow-up job on this workstream.
 8. **Base-image move** — the `jammy` base pins OpenSSH 8.9 and OpenSSL 3.0
    in the agent, controller and CI images. Move it as part of this workstream,
    or fold it into the Java-upgrade plan, which currently keeps `jammy`?
+9. **Rotation after the KEX fix** — HNDL means a secret sent before the
+   hybrid KEX was enabled is already exposed to a future decryptor. Rotate the
+   long-lived secrets that crossed classical SSH or TLS (the fleet store's
+   Postgres password, provider API keys, GitHub tokens) once Phase 2 lands, or
+   accept the exposure?
 
 ## Not verified
 
