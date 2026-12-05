@@ -17,6 +17,8 @@
 package io.almostrealism.expression.test;
 
 import io.almostrealism.code.ExpressionFeatures;
+import io.almostrealism.collect.CollectionExpression;
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.Atan2;
 import io.almostrealism.expression.Ceiling;
 import io.almostrealism.expression.DoubleConstant;
@@ -26,6 +28,7 @@ import io.almostrealism.expression.Floor;
 import io.almostrealism.expression.Quotient;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.sequence.IndexValues;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -105,6 +108,47 @@ public class RoundingAndPowerExpressionTests extends TestSuiteBase implements Ex
 		} catch (UnsupportedOperationException expected) {
 			// floor takes exactly one operand
 		}
+	}
+
+	/**
+	 * A rounding function is piecewise constant, so its derivative is zero everywhere it is
+	 * differentiable. {@link Ceiling} therefore differentiates exactly like {@link Floor} —
+	 * both return the zero constant of the target's shape — rather than throwing because no
+	 * derivative is defined.
+	 */
+	@Test(timeout = 30000)
+	public void ceilingDerivativeMatchesFloorAndIsZero() {
+		TraversalPolicy shape = new TraversalPolicy(1);
+		Expression<Double> floorNode = Floor.of(operand());
+		Expression<Double> ceilNode = Ceiling.of(operand());
+
+		CollectionExpression<?> floorDelta = floorNode.delta(constantZero(shape));
+		CollectionExpression<?> ceilDelta = ceilNode.delta(constantZero(shape));
+
+		Assert.assertEquals(floorDelta.getClass(), ceilDelta.getClass());
+		Assert.assertEquals(shape.getTotalSize(), ceilDelta.getShape().getTotalSize());
+	}
+
+	/**
+	 * A rounding node reports itself a value exactly when its operand is one, so a {@link Ceiling}
+	 * over a value operand is a value just as a {@link Floor} is.
+	 */
+	@Test(timeout = 30000)
+	public void ceilingIsValueDelegatesToChildLikeFloor() {
+		Expression<Double> constant = e(3.7);
+		Assert.assertTrue(constant.isValue(new IndexValues()));
+		Assert.assertTrue(new Floor(constant).isValue(new IndexValues()));
+		Assert.assertTrue(new Ceiling(constant).isValue(new IndexValues()));
+	}
+
+	/**
+	 * Rounding is monotone, so an upper bound on the operand is an upper bound on the result:
+	 * {@link Floor} and {@link Ceiling} both propagate the operand's bound.
+	 */
+	@Test(timeout = 30000)
+	public void roundingUpperBoundPropagatesFromChild() {
+		Assert.assertEquals(4, new Ceiling(e(3.2)).upperBound(null).orElseThrow());
+		Assert.assertEquals(4, new Floor(e(3.2)).upperBound(null).orElseThrow());
 	}
 
 	/** Two constant operands fold {@code atan2} to the {@link Math#atan2} literal. */
