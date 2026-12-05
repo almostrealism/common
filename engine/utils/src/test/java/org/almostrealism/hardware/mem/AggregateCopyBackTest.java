@@ -20,6 +20,7 @@ import io.almostrealism.code.Statement;
 import io.almostrealism.code.Termination;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
@@ -496,6 +497,67 @@ public class AggregateCopyBackTest extends TestSuiteBase {
 				writtenSlices = map.getWrittenSlices(kernel);
 				Assert.assertTrue("An unknown function may write the first slice", writtenSlices.get(0));
 				Assert.assertTrue("An unknown function may write the second slice", writtenSlices.get(1));
+			} finally {
+				map.destroy();
+			}
+		}
+	}
+
+	/**
+	 * A call is a plain call of a scope only when each argument is a whole reference to the
+	 * matching argument variable of that scope. Here both collections are staged into one
+	 * aggregate, so the scope has a single argument, the aggregate root. A reference at a
+	 * position, a reference to another variable (the slice of one collection), a missing or an
+	 * extra argument, a call of a member and an argument that is not a reference at all each
+	 * make the call one the scope cannot answer for.
+	 */
+	@Test(timeout = 60000)
+	public void callOfScopeRequiresWholeReferencesToItsArguments() {
+		try (PackedCollection read = pack(1.0, 2.0);
+			 PackedCollection written = pack(3.0, 4.0)) {
+			MemoryDataArgumentMap map = MemoryDataArgumentMap.create(
+					Hardware.getLocalHardware().getComputeContext(), PackedCollection::new);
+
+			try {
+				ArrayVariable<?> readArg = map.get(p(read));
+				ArrayVariable<?> writtenArg = map.get(p(written));
+				Scope<Void> called = new Scope<>("called");
+				called.assign(writtenArg.reference(new IntegerConstant(0)),
+						readArg.reference(new IntegerConstant(0)));
+				List<? extends ArrayVariable<?>> parameters = called.getArgumentVariables();
+				Assert.assertEquals("Both collections are staged into one aggregate", 1, parameters.size());
+				ArrayVariable<?> root = parameters.get(0);
+				Assert.assertNotSame("A slice is a different variable from its aggregate root", root, writtenArg);
+
+				InstanceReference<?, ?> whole = new InstanceReference<>((Variable) root);
+				InstanceReference<?, ?> positioned = new InstanceReference<>((Variable) root,
+						new IntegerConstant(0), new IntegerConstant(0));
+				InstanceReference<?, ?> slice = new InstanceReference<>((Variable) writtenArg);
+				Assert.assertTrue("A whole reference refers to its variable", whole.isReferenceTo(root));
+				Assert.assertFalse("A whole reference does not refer to another variable", slice.isReferenceTo(root));
+				Assert.assertFalse("A reference at a position is not a whole reference", positioned.isReferenceTo(root));
+				Assert.assertFalse("A constant refers to no variable", new IntegerConstant(0).isReferenceTo(root));
+
+				Assert.assertTrue("The call the scope makes of itself is a plain call", called.call().isCallOf(called));
+				Assert.assertFalse("A call with a further parameter is not a plain call",
+						called.call(new IntegerConstant(1)).isCallOf(called));
+				Assert.assertFalse("A call with a positioned argument is not a plain call",
+						new Method<>(Double.class, "called", positioned).isCallOf(called));
+				Assert.assertFalse("A call of another variable is not a plain call",
+						new Method<>(Double.class, "called", slice).isCallOf(called));
+				Assert.assertFalse("A call missing its argument is not a plain call",
+						new Method<>(Double.class, "called", new ArrayList<>()).isCallOf(called));
+				Assert.assertFalse("A call of a member is not a plain call",
+						new Method<>(Double.class, "obj", "called", whole).isCallOf(called));
+
+				Scope<Void> kernel = new Scope<>("caller");
+				kernel.getRequiredScopes().add(called);
+				kernel.getMethods().add(new Method<>(Double.class, "called", slice));
+				Assert.assertFalse("A kernel that calls its required scope with other arguments may run anything",
+						kernel.isCallingOnlyRequiredScopes());
+				BitSet writtenSlices = map.getWrittenSlices(kernel);
+				Assert.assertTrue("A mismatched call may write the first slice", writtenSlices.get(0));
+				Assert.assertTrue("A mismatched call may write the second slice", writtenSlices.get(1));
 			} finally {
 				map.destroy();
 			}
