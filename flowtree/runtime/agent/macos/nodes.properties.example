@@ -1,0 +1,48 @@
+# ─── Typed Node list for a macOS host Server ─────────────────────────
+#
+# Optional. When ${FLOWTREE_AGENT_HOME}/nodes.properties exists (or
+# FLOWTREE_AGENT_NODES names another file), install.sh appends it to the
+# installed conf/agent.properties, so one host Server runs every Node listed
+# here. Without it the Server builds the legacy homogeneous group of native
+# Nodes.
+#
+# Index is the node id; indices must be contiguous from 0. Labels are per
+# Node and are not broadcast to siblings. The native Node takes the host's
+# platform (macos) and hostname labels automatically and runs jobs
+# in-process with Metal available. A container Node takes its platform from
+# this file, because that is a property of its image, not of the host.
+#
+# A colima Node drives the docker CLI against a Colima daemon: the context
+# named by nodes.<i>.context, or Colima's own `colima` context when none is
+# given — never the ambient context, so a host that also runs Docker Desktop
+# never sends a Colima Node's job to the wrong daemon. A docker Node drives
+# nodes.<i>.context when set, otherwise the ambient context.
+#
+# Each container Node starts one container per job from nodes.<i>.image,
+# whose entrypoint runs a single CodingAgentJobWorker and exits. install.sh
+# builds that image into each Node's daemon (Colima's VM does not see images
+# built by Docker Desktop, nor by another account's Colima) and refuses to
+# install a container Node whose daemon `docker info` cannot reach.
+#
+# Credentials are not configured per Node. They ride the serialized job as
+# they always have; the values a job does not carry (the agent token, git
+# identity) come from agent.env and are passed to each container as
+# environment variables.
+#
+# There is no default platform label and no platform defaulting at
+# submission: a job with no required labels may run on any Node here.
+# ─────────────────────────────────────────────────────────────────────
+
+nodes.0.kind=native
+
+nodes.1.kind=colima
+nodes.1.labels.platform=linux
+nodes.1.image=flowtree/agent:latest
+nodes.1.cpus=4
+nodes.1.memory=4g
+
+nodes.2.kind=colima
+nodes.2.labels.platform=linux
+nodes.2.image=flowtree/agent:latest
+nodes.2.cpus=4
+nodes.2.memory=4g

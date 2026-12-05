@@ -1,12 +1,15 @@
-# FlowTree Agent — self-contained container that runs a FlowTree Server
-# and executes ClaudeCodeJob instances via Claude Code CLI.
+# FlowTree agent worker — the image a host Server's docker/colima Node starts
+# once per job. Its entrypoint runs one CodingAgentJobWorker, which reads the
+# encoded job from standard input, runs it (Claude Code CLI and the rest of
+# the development environment below), reports the result and exits. It never
+# runs a FlowTree Server.
 #
 # Pre-build (from repo root):
 #   mvn package -pl flowtree/runtime -am -DskipTests
 #   mvn dependency:copy-dependencies -pl flowtree/runtime -DoutputDirectory=flowtree/runtime/target/dependency
 #
 # The image provides the same development environment as rings/devtools
-# plus pre-built FlowTree JARs and an auto-start entrypoint.
+# plus pre-built FlowTree JARs and the worker entrypoint.
 
 # JDK_MAJOR is the single source of truth for the Java major version in this
 # image, mirroring the ARG JDK_MAJOR in the CI runner image (tools/ci/docker).
@@ -135,9 +138,6 @@ RUN echo 'set -g mouse on' >> ~/.tmux.conf && \
 # ── FlowTree JARs (pre-built on host) ──────────────────────────────
 COPY --chown=agent:agent flowtree/runtime/target/ar-flowtree-runtime-*.jar /app/lib/
 COPY --chown=agent:agent flowtree/runtime/target/dependency/*.jar  /app/lib/
-
-# ── Agent configuration ─────────────────────────────────────────────
-COPY --chown=agent:agent flowtree/runtime/conf/agent.properties /app/conf/agent.properties
 
 # ── Entrypoint ──────────────────────────────────────────────────────
 COPY --chown=agent:agent flowtree/runtime/agent/entrypoint.sh /app/entrypoint.sh

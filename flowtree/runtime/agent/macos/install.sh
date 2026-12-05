@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
 #
-# Build, install and (re)start a native FlowTree agent on macOS.
+# Build, install and (re)start a native FlowTree host Server on macOS.
 #
-# The Docker agent pool (../docker-compose.yml, driven by rebuild.sh) runs on
-# Linux containers and therefore has no Metal. This is the third kind of
-# agent: a plain JVM under launchd, running as the account this script is
-# invoked by, with the host's GPU available to every job it executes. The
-# deploy workflow runs it on a runner registered as that account, so a
-# rebuild of the agent pool replaces this agent as well as the containers.
+# The host Server is a plain JVM under launchd, running as the account this
+# script is invoked by, that owns every Node of the machine from one typed
+# agent.properties: native Nodes run jobs in-process with the host's GPU
+# (Metal) available, and docker/colima Nodes start one container per job from
+# the agent worker image (a Linux container, so without Metal). There is one
+# Server per machine; containers are a kind of Node, not a place to run a
+# Server. The deploy workflow runs this script on a runner registered as that
+# account, so a deploy of the agents restarts this one host Server.
 #
 # What it does, in order:
 #   1. Refuses to start without the env file the service will need — the
 #      same "fail in seconds, not after a build" rule rebuild.sh follows.
 #   2. Builds the flowtree JARs (mvn install + dependency:copy-dependencies,
-#      the same two commands rebuild.sh runs for the container images).
+#      the same two commands rebuild.sh runs for the container images), and
+#      the agent worker image into the daemon of every container Node (for a
+#      colima Node, this account's Colima VM).
 #   3. Stages them into a fresh lib directory under FLOWTREE_AGENT_HOME and
 #      swaps it in. The running agent keeps the old JARs open until it is
 #      restarted; they are never overwritten underneath it.
@@ -59,6 +63,11 @@
 #                         (default: ${FLOWTREE_AGENT_HOME}/agent.env).
 #                         Must exist and define FLOWTREE_ROOT_HOST and a
 #                         credential; see agent.env.example.
+#   FLOWTREE_AGENT_NODES  typed node list appended to agent.properties
+#                         (default: ${FLOWTREE_AGENT_HOME}/nodes.properties;
+#                         optional — without it the Server builds the
+#                         legacy group of native Nodes). See
+#                         nodes.properties.example.
 #   CONNECT_TIMEOUT_SECONDS
 #                         how long to wait for the controller connection
 #                         (default: 180). The agent's first attempt is ~30s
@@ -79,6 +88,7 @@ PROJECT_ROOT="$(cd "${MODULE_DIR}/../.." && pwd)"
 LABEL="com.almostrealism.flowtree-agent"
 AGENT_HOME="${FLOWTREE_AGENT_HOME:-${HOME}/flowtree-agent}"
 ENV_FILE="${FLOWTREE_AGENT_ENV:-${AGENT_HOME}/agent.env}"
+NODES_FILE="${FLOWTREE_AGENT_NODES:-${AGENT_HOME}/nodes.properties}"
 # The definition this script renders, and the copy of it launchd actually
 # holds. Only root can write the second; this script only compares them.
 PLIST="${AGENT_HOME}/conf/${LABEL}.plist"
@@ -121,6 +131,11 @@ fi
 
 require_agent_env
 
+# Probe the tools the service will find: run.sh puts FLOWTREE_AGENT_PATH (or
+# its default, kept identical to the one here) ahead of launchd's bare PATH.
+DEFAULT_TOOL_PATH="/opt/homebrew/bin:/opt/homebrew/opt/openjdk@17/bin:/usr/local/bin:${HOME}/.npm-global/bin"
+apply_agent_tool_path "${DEFAULT_TOOL_PATH}"
+
 for cmd in java launchctl lsof; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         echo "ERROR: ${cmd} is not on PATH for $(id -un)." >&2
@@ -141,14 +156,19 @@ if command -v mvn >/dev/null 2>&1; then
     fi
 fi
 
+# Every docker/colima Node in the node list must be able to reach its daemon;
+# see require_container_runtimes in ../host/install-lib.sh.
+require_container_runtimes
+
 daemon_registered() {
     launchctl print "${SERVICE}" >/dev/null 2>&1
 }
 
-echo "Installing native FlowTree agent"
+echo "Installing native FlowTree host Server"
 echo "  Account:     $(id -un)"
 echo "  Install dir: ${AGENT_HOME}"
 echo "  Env file:    ${ENV_FILE}"
+echo "  Node list:   $([ -f "${NODES_FILE}" ] && echo "${NODES_FILE}" || echo 'none — legacy native Nodes')"
 echo "  Controller:  ${ROOT_HOST}:${ROOT_PORT}"
 echo "  Service:     ${SERVICE} ($(daemon_registered && echo registered || echo 'NOT registered — this run stages the files, then stops with the one-time registration steps'))"
 echo ""
@@ -161,7 +181,10 @@ build_runtime
 
 stage_runtime
 
-cp "${MODULE_DIR}/conf/agent.properties" "${AGENT_HOME}/conf/agent.properties"
+# The worker image each container Node starts per job, built into that
+# Node's own daemon, and the properties carrying the node list.
+build_worker_images
+install_agent_properties
 cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh"
 chmod +x "${AGENT_HOME}/bin/run.sh"
 

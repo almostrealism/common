@@ -363,8 +363,9 @@ preflight_starts() {
 
 SWAP_UP="up -d --force-recreate --wait"
 PREFLIGHT_UP="-p controller-preflight"
-AGENT_ENV_ARGS=(FLOWTREE_AGENT_ENV=/nonexistent/agent.env
-    FLOWTREE_ROOT_HOST=controller.example CLAUDE_CODE_OAUTH_TOKEN=placeholder)
+# An agent deploy runs no agent on this daemon, so it is given no agent
+# credentials: a case that needed them would fail rather than prompt.
+AGENT_ENV_ARGS=(FLOWTREE_AGENT_ENV=/nonexistent/agent.env)
 
 echo ""
 echo "rebuild.sh safe replacement tests"
@@ -427,21 +428,25 @@ run_case "a failed swap with nothing previously running reports there is nothing
     flowtree-controller -- \
     MOCK_DOCKER_FAIL_ON="--force-recreate --wait"
 
-run_case "an agent deploy builds the agent images before replacing the controller stack" 0 \
-    "Replacing the agent pool" "" \
+run_case "an agent deploy builds the worker image before replacing the controller stack" 0 \
+    "Retiring the Server-in-a-container agent pool" "is required to rebuild the agent pool" \
     flowtree-controller --agents -- \
-    "${AGENT_ENV_ARGS[@]}" TRANSCRIPT_DIR_HOST="$(mktemp -d)"
-check_docker_log "every image is built before any container is replaced" \
+    "${AGENT_ENV_ARGS[@]}"
+check_docker_log "every image is built before the controller stack is replaced and the old pool retired" \
     in_order "compose -f flowtree/runtime/agent/docker-compose.yml build" "${PREFLIGHT_UP}" \
         "compose -f flowtree/runtime/controller/docker-compose.yml ${SWAP_UP}" \
-        "compose -f flowtree/runtime/agent/docker-compose.yml ${SWAP_UP} --wait-timeout 6000 --remove-orphans"
+        "compose -f flowtree/runtime/agent/docker-compose.yml down --remove-orphans"
+check_docker_log "an agent deploy starts no agent container" \
+    absent "compose -f flowtree/runtime/agent/docker-compose.yml up"
 
 run_case "a failed agent build leaves the controller stack running" 1 \
     "" "Replacing the controller stack" \
     flowtree-controller --agents -- \
-    "${AGENT_ENV_ARGS[@]}" TRANSCRIPT_DIR_HOST="$(mktemp -d)" \
+    "${AGENT_ENV_ARGS[@]}" \
     MOCK_DOCKER_FAIL_ON="agent/docker-compose.yml build"
 check_docker_log "no container is replaced when an agent image fails to build" absent "${SWAP_UP}"
+check_docker_log "no agent container is removed when an agent image fails to build" \
+    absent "agent/docker-compose.yml down"
 
 run_case "a preflight whose ar-manager image has no documentation corpus fails" 1 \
     "no usable documentation corpus" "Replacing the controller stack" \

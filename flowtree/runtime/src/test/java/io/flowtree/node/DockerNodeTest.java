@@ -72,8 +72,9 @@ public class DockerNodeTest extends TestSuiteBase {
 				request.encodedJob());
 		Assert.assertEquals("the worker image comes from the config", "flowtree/agent:test",
 				request.image());
-		Assert.assertTrue("the container runs the worker main",
-				request.command().contains(CodingAgentJobWorker.class.getName()));
+		List<String> run = new DockerCliContainerLauncher().runCommand(request);
+		Assert.assertFalse("the container runs the image's own entrypoint, which is the worker",
+				run.contains("--entrypoint"));
 		Assert.assertEquals("the container-local root is passed to the worker",
 				CodingAgentJobWorker.DEFAULT_CONTAINER_ROOT,
 				request.env().get(CodingAgentJobWorker.CONTAINER_ROOT_ENV));
@@ -118,7 +119,8 @@ public class DockerNodeTest extends TestSuiteBase {
 	/** A zero exit does not fail the job, and the worker output reaches the job's consumer. */
 	@Test(timeout = 10000)
 	public void forwardsWorkerOutputToTheJobConsumer() throws Exception {
-		ContainerWorkerResult result = new ContainerWorkerResult(0, "session-1", "the agent output");
+		ContainerWorkerResult result = new ContainerWorkerResult(
+				new CodingAgentJobOutput("task-ok", "", "the agent output", "session-1", 0));
 		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
@@ -219,24 +221,73 @@ public class DockerNodeTest extends TestSuiteBase {
 				launcher.killed.stream().filter(name::equals).count() >= 2);
 	}
 
-	/** The container runs the worker in place of the image entrypoint. */
+	/**
+	 * The container runs the image's own entrypoint, which is the per-job worker, so the
+	 * image's startup checks run for every job; nothing overrides it, and an init process
+	 * reaps the agent's orphaned helpers.
+	 */
 	@Test(timeout = 10000)
-	public void containerCommandReplacesTheImageEntrypoint() throws Exception {
+	public void containerRunsTheImageEntrypoint() throws Exception {
 		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 		node.launch(new StubContainerJob("task-entrypoint"));
 
 		List<String> run = new DockerCliContainerLauncher().runCommand(launcher.requests.get(0));
-		int entrypoint = run.indexOf("--entrypoint");
 		int image = run.indexOf("flowtree/agent:test");
 
-		Assert.assertTrue("the image entrypoint is overridden", entrypoint >= 0);
-		Assert.assertEquals("the entrypoint is the java launcher", "java", run.get(entrypoint + 1));
-		Assert.assertTrue("the entrypoint override precedes the image", entrypoint < image);
-		Assert.assertEquals("the worker main is the last argument",
-				CodingAgentJobWorker.class.getName(), run.get(run.size() - 1));
-		Assert.assertTrue("the worker classpath is the image's library directory",
-				run.subList(image, run.size()).contains(DockerNode.WORKER_CLASSPATH));
+		Assert.assertFalse("the image entrypoint is not overridden", run.contains("--entrypoint"));
+		Assert.assertTrue("the image is named", image > 0);
+		Assert.assertEquals("the image is the last argument, so its entrypoint runs unchanged",
+				run.size() - 1, image);
+		Assert.assertTrue("an init process reaps orphaned helpers",
+				run.indexOf("--init") > 0 && run.indexOf("--init") < image);
+		Assert.assertTrue("the container's input stays open for the encoded job",
+				run.indexOf("-i") > 0 && run.indexOf("-i") < image);
+	}
+
+	/**
+	 * Forwarded environment values reach the container by name only: the values travel
+	 * in the docker process's environment, never in its argument list, where any account
+	 * on the host could read a credential from the process table.
+	 */
+	@Test(timeout = 10000)
+	public void forwardedValuesStayOutOfTheArgumentList() throws Exception {
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
+		Map<String, String> environment = Map.of("CLAUDE_CODE_OAUTH_TOKEN", "secret-token",
+				"GIT_USER_NAME", "Agent");
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, environment);
+		node.launch(new StubContainerJob("task-secret"));
+
+		ContainerRequest request = launcher.requests.get(0);
+		Assert.assertEquals("the agent credential is forwarded", "secret-token",
+				request.env().get("CLAUDE_CODE_OAUTH_TOKEN"));
+		Assert.assertEquals("the git identity is forwarded", "Agent",
+				request.env().get("GIT_USER_NAME"));
+
+		List<String> run = new DockerCliContainerLauncher().runCommand(request);
+		Assert.assertTrue("the credential is named for the container",
+				run.contains("CLAUDE_CODE_OAUTH_TOKEN"));
+		Assert.assertTrue("no argument carries the credential's value",
+				run.stream().noneMatch(arg -> arg.contains("secret-token")));
+	}
+
+	/**
+	 * The host's SSH keys, which are not serialized with the job, reach the container as
+	 * a read-only mount, so the transcript directory stays the only writable one.
+	 */
+	@Test(timeout = 10000)
+	public void sshKeysAreMountedReadOnly() throws Exception {
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher,
+				Map.of(DockerNode.SSH_KEY_DIR_ENV, "/host/ssh"));
+		node.launch(new StubContainerJob("task-ssh"));
+
+		ContainerRequest request = launcher.requests.get(0);
+		Assert.assertEquals("the key directory is mounted where the agent user reads it",
+				DockerNode.SSH_KEY_MOUNT, request.readOnlyMounts().get("/host/ssh"));
+		List<String> run = new DockerCliContainerLauncher().runCommand(request);
+		Assert.assertTrue("the key mount is read-only",
+				run.contains("/host/ssh:" + DockerNode.SSH_KEY_MOUNT + ":ro"));
 	}
 
 	/** The controller's address is forwarded from the host environment into the container. */
@@ -256,11 +307,47 @@ public class DockerNodeTest extends TestSuiteBase {
 				env.containsKey("UNRELATED_SECRET"));
 	}
 
+	/**
+	 * The agent's JVM options reach the worker under the name the worker image reads,
+	 * while the host's own Maven options never cross into the container.
+	 */
+	@Test(timeout = 10000)
+	public void agentJvmOptionsBecomeTheWorkersJvmOptions() throws Exception {
+		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
+		Map<String, String> environment = Map.of(DockerNode.JVM_OPTS_ENV, "-Xmx6g -XX:+UseG1GC",
+				DockerNode.WORKER_JVM_OPTS_ENV, "-Xmx512m-host-maven");
+		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, environment);
+
+		node.launch(new StubContainerJob("task-jvm"));
+
+		Map<String, String> env = launcher.requests.get(0).env();
+		Assert.assertEquals("the agent JVM options size the worker", "-Xmx6g -XX:+UseG1GC",
+				env.get(DockerNode.WORKER_JVM_OPTS_ENV));
+		Assert.assertFalse("the host-side name itself is not forwarded",
+				env.containsKey(DockerNode.JVM_OPTS_ENV));
+	}
+
+	/** Without agent JVM options, the worker keeps its image default and no value is forwarded. */
+	@Test(timeout = 10000)
+	public void absentOrEmptyAgentJvmOptionsForwardNothing() throws Exception {
+		for (Map<String, String> environment : List.of(
+				Map.<String, String>of(DockerNode.WORKER_JVM_OPTS_ENV, "-Xmx512m-host-maven"),
+				Map.of(DockerNode.JVM_OPTS_ENV, ""))) {
+			StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, null));
+			DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher, environment);
+
+			node.launch(new StubContainerJob("task-jvm-default"));
+
+			Assert.assertFalse("no JVM options are forwarded for " + environment,
+					launcher.requests.get(0).env().containsKey(DockerNode.WORKER_JVM_OPTS_ENV));
+		}
+	}
+
 	/** The forwarded output keeps the coding-agent metadata the worker captured. */
 	@Test(timeout = 10000)
 	public void forwardedOutputKeepsCodingAgentMetadata() throws Exception {
-		ContainerWorkerResult result = new ContainerWorkerResult(2, "session-9",
-				"the prompt", "the agent output");
+		ContainerWorkerResult result = new ContainerWorkerResult(
+				new CodingAgentJobOutput("task-meta", "the prompt", "the agent output", "session-9", 2));
 		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 
@@ -392,7 +479,6 @@ public class DockerNodeTest extends TestSuiteBase {
 
 		ContainerRequest request = new ContainerRequest.Builder("flowtree-job-x", "flowtree/agent:test")
 				.transcript(transcript.toString(), DockerNode.TRANSCRIPT_MOUNT)
-				.command(List.of("java", CodingAgentJobWorker.class.getName()))
 				.encodedJob("payload")
 				.build();
 
@@ -499,7 +585,8 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 10000)
 	public void outputConsumerFailureDoesNotFailTheLaunch() throws Exception {
-		ContainerWorkerResult result = new ContainerWorkerResult(0, "session-2", "done");
+		ContainerWorkerResult result = new ContainerWorkerResult(
+				new CodingAgentJobOutput("task-sink", "", "done", "session-2", 0));
 		StubContainerLauncher launcher = new StubContainerLauncher(StubContainerSession.completing(0, result.encodeLine()));
 		DockerNode node = new DockerNode(null, 4, 4, dockerConfig(), launcher);
 		StubContainerJob job = new StubContainerJob("task-sink");
@@ -613,7 +700,6 @@ public class DockerNodeTest extends TestSuiteBase {
 	 */
 	private static ContainerRequest feedRequest(String encodedJob) {
 		return new ContainerRequest.Builder("flowtree-job-feed", "flowtree/agent:test")
-				.command(List.of("java", CodingAgentJobWorker.class.getName()))
 				.encodedJob(encodedJob)
 				.build();
 	}
