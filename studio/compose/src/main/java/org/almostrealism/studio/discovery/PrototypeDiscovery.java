@@ -729,15 +729,33 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 	 * @param sampledIdentifierCount how many samples discovery saw — the identifiers
 	 *                               its similarity graph was built over
 	 * @return a persistable index tagged with the feature model and sampled count
+	 * @throws IllegalArgumentException if {@code sampledIdentifierCount} is negative, or if
+	 *         the prototypes are non-empty and the count is zero or smaller than their
+	 *         combined membership (the retained members are a subset of the samples, so
+	 *         such a count could only produce an index that is stale as soon as it is built)
 	 */
 	public static PrototypeIndexData buildIndex(List<PrototypeResult> prototypes, String modelIdentifier,
 												int sampledIdentifierCount) {
+		if (sampledIdentifierCount < 0) {
+			throw new IllegalArgumentException(
+					"sampledIdentifierCount must not be negative: " + sampledIdentifierCount);
+		}
+
 		List<PrototypeIndexData.Community> communities = prototypes.stream()
 				.map(p -> new PrototypeIndexData.Community(
 						p.identifier(), p.centrality(), p.memberIdentifiers()))
 				.toList();
-		return new PrototypeIndexData(System.currentTimeMillis(), modelIdentifier,
+		PrototypeIndexData index = new PrototypeIndexData(System.currentTimeMillis(), modelIdentifier,
 				sampledIdentifierCount, communities);
+
+		if (!communities.isEmpty()
+				&& (sampledIdentifierCount == 0 || sampledIdentifierCount < index.totalIndexedMembers())) {
+			throw new IllegalArgumentException("sampledIdentifierCount " + sampledIdentifierCount
+					+ " must be positive and at least the " + index.totalIndexedMembers()
+					+ " retained community members");
+		}
+
+		return index;
 	}
 
 	/**

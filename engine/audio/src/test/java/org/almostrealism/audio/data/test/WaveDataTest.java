@@ -414,6 +414,62 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 	}
 
 	/**
+	 * Tests that padding a short mono clip keeps its samples, zero-fills the tail,
+	 * stays rank 1 and keeps the sample rate.
+	 */
+	@Test(timeout = 30000)
+	public void padToExtendsMonoWithTrailingSilence() {
+		WaveData data = waveData(1, 3, 0.5, -0.25, 0.75);
+		WaveData padded = data.padTo(6);
+
+		Assert.assertNotSame(data, padded);
+		Assert.assertEquals(1, padded.getData().getShape().getDimensions());
+		Assert.assertEquals(1, padded.getChannelCount());
+		Assert.assertEquals(6, padded.getFrameCount());
+		Assert.assertEquals(TEST_SAMPLE_RATE, padded.getSampleRate());
+
+		double[] expected = {0.5, -0.25, 0.75, 0.0, 0.0, 0.0};
+		for (int i = 0; i < expected.length; i++) {
+			Assert.assertEquals("frame " + i, expected[i], padded.getData().toDouble(i), EPSILON);
+		}
+
+		Assert.assertEquals("source is untouched", 3, data.getFrameCount());
+	}
+
+	/**
+	 * Tests that padding multi-channel audio keeps every channel's samples and
+	 * zero-fills each channel's tail independently.
+	 */
+	@Test(timeout = 30000)
+	public void padToExtendsEveryChannel() {
+		WaveData data = waveData(2, 2, 0.1, 0.2, -0.3, -0.4);
+		WaveData padded = data.padTo(4);
+
+		Assert.assertEquals(2, padded.getChannelCount());
+		Assert.assertEquals(4, padded.getFrameCount());
+
+		double[] left = {0.1, 0.2, 0.0, 0.0};
+		double[] right = {-0.3, -0.4, 0.0, 0.0};
+		for (int i = 0; i < 4; i++) {
+			Assert.assertEquals("left " + i, left[i], padded.getChannelData(0).toDouble(i), EPSILON);
+			Assert.assertEquals("right " + i, right[i], padded.getChannelData(1).toDouble(i), EPSILON);
+		}
+	}
+
+	/**
+	 * Tests the boundary: audio already at (or beyond) the requested length is
+	 * returned as the same instance rather than copied.
+	 */
+	@Test(timeout = 30000)
+	public void padToReturnsSameInstanceWhenLongEnough() {
+		WaveData data = waveData(1, 4, 0.1, 0.2, 0.3, 0.4);
+
+		Assert.assertSame(data, data.padTo(4));
+		Assert.assertSame(data, data.padTo(1));
+		Assert.assertSame(data, data.padTo(0));
+	}
+
+	/**
 	 * Tests that digital silence reports negative infinity rather than a
 	 * finite level.
 	 */

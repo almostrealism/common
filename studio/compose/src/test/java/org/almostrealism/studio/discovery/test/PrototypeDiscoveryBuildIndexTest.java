@@ -23,6 +23,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.Set;
 
 /**
  * Tests for {@link PrototypeDiscovery#buildIndex(List, String, int)} which converts
@@ -95,6 +96,73 @@ public class PrototypeDiscoveryBuildIndexTest extends TestSuiteBase {
 
 		PrototypeIndexData index = PrototypeDiscovery.buildIndex(prototypes, "model-a", 8);
 		Assert.assertEquals(8, index.totalIndexedMembers());
+	}
+
+	/**
+	 * Verifies that a non-empty result built with the legacy {@code 0} sampled count is
+	 * rejected, since such an index would be judged stale the moment it is built.
+	 */
+	@Test(timeout = 5000)
+	public void buildIndexRejectsZeroCountForNonEmptyResult() {
+		assertRejected(() -> PrototypeDiscovery.buildIndex(twoCommunities(), "model-a", 0));
+	}
+
+	/**
+	 * Verifies that a negative sampled count is rejected even for an empty result.
+	 */
+	@Test(timeout = 5000)
+	public void buildIndexRejectsNegativeCount() {
+		assertRejected(() -> PrototypeDiscovery.buildIndex(List.of(), "model-a", -1));
+	}
+
+	/**
+	 * Verifies that a sampled count smaller than the retained membership is rejected,
+	 * because the retained members are a subset of the samples discovery saw.
+	 */
+	@Test(timeout = 5000)
+	public void buildIndexRejectsCountBelowMembership() {
+		assertRejected(() -> PrototypeDiscovery.buildIndex(twoCommunities(), "model-a", 4));
+	}
+
+	/**
+	 * Verifies the boundary: a count exactly equal to the retained membership is
+	 * accepted, recorded on the index, and the freshly built index is not stale
+	 * against an unchanged library that is larger than the retained members.
+	 */
+	@Test(timeout = 5000)
+	public void buildIndexAcceptsCountAtMembershipAndIsFresh() {
+		PrototypeIndexData exact = PrototypeDiscovery.buildIndex(twoCommunities(), "model-a", 5);
+		Assert.assertEquals(5, exact.sampledIdentifierCount());
+
+		PrototypeIndexData index = PrototypeDiscovery.buildIndex(twoCommunities(), "model-a", 7);
+		Assert.assertEquals(7, index.sampledIdentifierCount());
+		Assert.assertFalse("A freshly built index over an unchanged library must not be stale",
+				index.isStale(Set.of("m1", "m2", "m3", "m4", "m5", "x1", "x2"), "model-a"));
+	}
+
+	/**
+	 * Asserts that the given build attempt is rejected with an
+	 * {@link IllegalArgumentException}.
+	 *
+	 * @param build the build attempt expected to be rejected
+	 */
+	private static void assertRejected(Runnable build) {
+		try {
+			build.run();
+		} catch (IllegalArgumentException expected) {
+			return;
+		}
+
+		Assert.fail("Expected buildIndex to reject the sampled count");
+	}
+
+	/** Two communities with five retained members in total. */
+	private static List<PrototypeDiscovery.PrototypeResult> twoCommunities() {
+		return List.of(
+				new PrototypeDiscovery.PrototypeResult(
+						"m1", 0.95, 3, List.of("m1", "m2", "m3")),
+				new PrototypeDiscovery.PrototypeResult(
+						"m4", 0.72, 2, List.of("m4", "m5")));
 	}
 
 	/**
