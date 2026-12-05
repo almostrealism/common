@@ -122,6 +122,59 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Dropping leading output axes from a permuted policy must leave a valid permutation over the
+	 * surviving input axes, kept in their original relative order. {@code (2, 3, 4).permute(1, 2, 0)}
+	 * has output axes {@code (3, 4, 2)} reading input axes {@code (1, 2, 0)}; dropping the first
+	 * output axis leaves output {@code (4, 2)} over input axes 2 and 0, i.e. a {@code (2, 4)} input
+	 * space read transposed. Subtracting the depth from each surviving order entry instead gives the
+	 * order {@code (1, -1)}, which is not a permutation, and indexing then fails.
+	 */
+	@Test(timeout = 10000)
+	public void subsetOfPermutedPolicyKeepsValidOrder() {
+		TraversalPolicy subset = new TraversalPolicy(2, 3, 4).permute(1, 2, 0).subset(1);
+		assertEquals(2, subset.getDimensions());
+		assertEquals(4, subset.length(0));
+		assertEquals(2, subset.length(1));
+		assertEquals(2, subset.inputLength(0));
+		assertEquals(4, subset.inputLength(1));
+
+		TraversalPolicy input = new TraversalPolicy(2, 4);
+		for (int i = 0; i < 2; i++) {
+			for (int k = 0; k < 4; k++) {
+				int index = input.index(i, k);
+				assertEquals(index, subset.index(k, i));
+
+				int[] position = subset.position(index);
+				assertEquals(k, position[0]);
+				assertEquals(i, position[1]);
+			}
+		}
+	}
+
+	/**
+	 * The traversal rates of a policy belong to its input axes, so when a subset of a permuted
+	 * policy renumbers the surviving input axes their rates must follow them. A {@code (2, 3, 4)}
+	 * policy repeated 5x along axis 0 and then permuted by {@code (1, 2, 0)} reads input axis 0
+	 * (length 2) through output axis 2 (length 10); after dropping the first output axis that input
+	 * axis becomes input axis 0 of the subset and must still report length 2, not 10.
+	 */
+	@Test(timeout = 10000)
+	public void subsetOfPermutedRatedPolicyKeepsRates() {
+		TraversalPolicy rated = new TraversalPolicy(2, 3, 4).repeat(0, 5);
+		TraversalPolicy subset = rated.permute(1, 2, 0).subset(1);
+		assertEquals(4, subset.length(0));
+		assertEquals(10, subset.length(1));
+		assertEquals(2, subset.inputLengthLong(0));
+		assertEquals(4, subset.inputLengthLong(1));
+
+		for (int j = 0; j < 10; j++) {
+			for (int k = 0; k < 4; k++) {
+				assertEquals((j / 5) * 4 + k, subset.index(k, j));
+			}
+		}
+	}
+
+	/**
 	 * A policy that carries traversal rates — as produced by {@link TraversalPolicy#repeat(int, long)},
 	 * {@link TraversalPolicy#withRate(int, int, long)}, and {@link TraversalPolicy#withInput(int...)} —
 	 * must still support the dimension-mutating operations. Each of

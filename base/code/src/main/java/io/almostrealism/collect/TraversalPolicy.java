@@ -828,6 +828,11 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	/**
 	 * Returns a policy containing only the dimensions starting at {@code depth}.
 	 *
+	 * <p>The surviving output axes read the input axes they read in this policy. Those input
+	 * axes keep their relative order and are renumbered from zero, so for a permuted policy the
+	 * result is again a valid permutation, and each surviving input axis keeps its own traversal
+	 * rate (rates belong to input axes).</p>
+	 *
 	 * @param depth the number of leading dimensions to drop
 	 * @return the subset policy
 	 */
@@ -835,13 +840,13 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 		long newDims[] = new long[getDimensions() - depth];
 		for (int i = 0; i < newDims.length; i++) newDims[i] = lengthLong(i + depth);
 
-		// Create subset of dimsOrder
+		int survivingInputAxes[] = Arrays.stream(dimsOrder, depth, dimsOrder.length).sorted().toArray();
 		int newDimsOrder[] = new int[newDims.length];
 		for (int i = 0; i < newDims.length; i++) {
-			newDimsOrder[i] = dimsOrder[i + depth] - depth;
+			newDimsOrder[i] = Arrays.binarySearch(survivingInputAxes, dimsOrder[i + depth]);
 		}
 
-		int rateMap[] = IntStream.range(0, newDims.length).map(i -> i + depth).toArray();
+		int rateMap[] = survivingInputAxes;
 		TraversalPolicy p = new TraversalPolicy(
 				order, true, false, newDims, newDimsOrder,
 				reindexRates(rateNumerator, rateMap), reindexRates(rateDenominator, rateMap), fixed);
