@@ -282,7 +282,11 @@ class Controller:
         job resolves. Returns ``(None, False)`` when the controller could not be
         reached or answered an error, and reports why with a warning (the HTTP
         status or the exception, never the service-token credential) rather than
-        skipping the pull request silently."""
+        skipping the pull request silently. The answer is read strictly so a
+        malformed one fails closed: ``ok`` must be the JSON boolean ``true``, the
+        workstream id a non-empty string (unless the branch matched as a
+        dependent repository), and any controller-supplied text in a warning has
+        the service-token values redacted."""
         body = {"defaultBranch": branch, "baseBranch": self.base_branch,
                 "repoUrl": self.repo_url,
                 "settledCiTrigger": self.env.get("SETTLED_CI_TRIGGER",
@@ -305,19 +309,35 @@ class Controller:
                      "not valid JSON (%s) — skipping it this round."
                      % (branch, error))
             return (None, False)
-        if not payload.get("ok"):
+        if payload.get("ok") is not True:
             detail = payload.get("error") or payload.get("reason")
             self.log("::warning::The controller did not register %s (%s) — "
                      "skipping it this round."
-                     % (branch, detail or "no ok in its answer"))
+                     % (branch, self._redact(detail) if detail
+                        else "ok=%r in its answer" % payload.get("ok")))
             return (None, False)
-        workstream_id = payload.get("workstreamId") or None
-        matched = bool(payload.get("matchedAsDependentRepo"))
+        workstream_id = payload.get("workstreamId")
+        if not isinstance(workstream_id, str) or not workstream_id.strip():
+            workstream_id = None
+        matched = payload.get("matchedAsDependentRepo") is True
         if workstream_id is None and not matched:
             self.log("::warning::The controller reported %s registered but gave "
-                     "no workstream id — skipping it this round." % branch)
+                     "no workstream id it could use (workstreamId=%s) — skipping it "
+                     "this round."
+                     % (branch, self._redact(repr(payload.get("workstreamId")))))
             return (None, False)
         return (workstream_id, matched)
+
+    def _redact(self, text):
+        """``text`` as a string with the configured Cloudflare Access
+        service-token values replaced by ``***``, so a controller-supplied
+        message that echoes the credential is safe to log."""
+        text = str(text)
+        for key in ("CF_ACCESS_CLIENT_SECRET", "CF_ACCESS_CLIENT_ID"):
+            value = self.env.get(key, "")
+            if value:
+                text = text.replace(value, "***")
+        return text
 
     def idle(self, workstream_id):
         """Whether the workstream has no job pending or running, via

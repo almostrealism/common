@@ -489,6 +489,58 @@ class ControllerRegisterTests(unittest.TestCase):
         warning = next(m for m in self.messages if m.startswith("::warning::"))
         self.assertIn("no workstream id", warning)
 
+    def test_a_non_boolean_ok_is_not_a_registration(self):
+        controller = self._controller(_ControllerStub(
+            post=(200, {"ok": "false", "workstreamId": "ws-1"})))
+        self.assertEqual((None, False), controller.register("feature"))
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertIn("ok='false'", warning)
+
+    def test_a_non_string_workstream_id_is_a_warning(self):
+        for bad in (["ws-7"], 7, "   ", {"id": "ws-7"}):
+            self.messages = []
+            controller = self._controller(_ControllerStub(
+                post=(200, {"ok": True, "workstreamId": bad})))
+            self.assertEqual((None, False), controller.register("feature"), bad)
+            warning = next(m for m in self.messages
+                           if m.startswith("::warning::"))
+            self.assertIn("no workstream id it could use (workstreamId=%r)"
+                          % (bad,), warning)
+
+    def test_a_dependent_match_without_a_string_id_is_still_reported(self):
+        controller = self._controller(_ControllerStub(
+            post=(200, {"ok": True, "workstreamId": 7,
+                        "matchedAsDependentRepo": True})))
+        self.assertEqual((None, True), controller.register("feature"))
+
+    def test_a_non_boolean_dependent_match_is_not_a_match(self):
+        controller = self._controller(_ControllerStub(
+            post=(200, {"ok": True, "workstreamId": "ws-7",
+                        "matchedAsDependentRepo": "false"})))
+        self.assertEqual(("ws-7", False), controller.register("feature"))
+
+    def test_a_controller_reason_echoing_the_credential_is_redacted(self):
+        controller = self._controller(_ControllerStub(
+            post=(200, {"ok": False,
+                        "error": "bad token sekret for client cid"})))
+        self.assertEqual((None, False), controller.register("feature"))
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertNotIn("sekret", warning)
+        self.assertNotIn(" cid", warning)
+        self.assertIn("bad token *** for client ***", warning)
+
+    def test_a_reason_is_left_intact_without_configured_credentials(self):
+        stub = _ControllerStub(post=(200, {"ok": False, "error": "sekret"}))
+        self.addCleanup(stub.close)
+        messages = []
+        controller = dispatch_mod.Controller(
+            "git@github.com:almostrealism/common.git", "master",
+            env={"CONTROLLER_URL": stub.url,
+                 "GITHUB_API_RETRY_ATTEMPTS": "1", "GITHUB_API_RETRY_DELAY": "0"},
+            log=messages.append)
+        self.assertEqual((None, False), controller.register("feature"))
+        self.assertIn("(sekret)", messages[0])
+
     def test_a_non_object_json_answer_is_a_warning(self):
         # Valid-but-non-object JSON must fail closed as a malformed answer rather
         # than raising AttributeError when register() calls .get on it.
