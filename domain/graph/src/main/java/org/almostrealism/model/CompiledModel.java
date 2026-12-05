@@ -359,7 +359,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * allocated again; the other recorded buffers are released one by one.</p>
 	 */
 	public void releaseActivations() {
-		// TODO(review): evicts records another live compile of the same model may bind; its restore flag stays false
+		// Known limitation: a record another live compile of the same model binds is evicted here too, and that compile's restore flag stays false
 		if (memorySharing != null) memorySharing.evict();
 		activations.forEach(PackedCollection::evict);
 		activationsReleased = true;
@@ -555,11 +555,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 				retainedMemory = new MemorySharingRegime(passes);
 				retainedMemory.retain();
 			}
-
-			List<PackedCollection> records = new ArrayList<>();
-			model.appendRecords(records);
-			Set<PackedCollection> activations = Collections.newSetFromMap(new IdentityHashMap<>());
-			activations.addAll(records);
 
 			if (p instanceof OperationList) ((OperationList) p).setProfile(profile);
 			if (q instanceof OperationList) ((OperationList) q).setProfile(profile);

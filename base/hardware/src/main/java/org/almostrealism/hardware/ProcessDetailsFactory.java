@@ -1082,7 +1082,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 *         for the slot
 		 */
 		protected MemoryData getConstant(int index, Evaluable evaluable) {
-			// TODO(review): a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over; consider re-evaluating it
+			// Known limitation: a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over rather than re-evaluated
 			return kernelArgEvaluables[index] == evaluable ? kernelArgs[index] : null;
 		}
 	}
