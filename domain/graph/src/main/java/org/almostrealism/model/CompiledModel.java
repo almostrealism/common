@@ -30,8 +30,11 @@ import org.almostrealism.collect.computations.CollectionContainer;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemorySharingRegime;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.io.SystemUtils;
+import org.almostrealism.layers.Layer;
 import org.almostrealism.layers.LayerFeatures;
 
 import java.util.ArrayList;
@@ -95,6 +98,24 @@ import java.util.List;
  * @author Michael Murray
  */
 public class CompiledModel implements Destroyable, CodeFeatures {
+	/**
+	 * Whether a compile without backpropagation establishes a {@link MemorySharingRegime} for
+	 * its forward pass, which shares the memory of transient buffers, such as layer outputs,
+	 * whose contents are never needed at the same time. Read from
+	 * {@code AR_GRAPH_MEMORY_SHARING}; on unless that is set to {@code disabled}. It exists
+	 * for equivalence runs and for bisecting.
+	 */
+	public static boolean enableMemorySharing =
+			SystemUtils.isEnabled("AR_GRAPH_MEMORY_SHARING").orElse(true);
+
+	/**
+	 * Whether a compile that shares memory checks, after assigning it, that no step of the
+	 * forward pass touches two buffers that share memory ({@link MemorySharingRegime#verify()}).
+	 * Read from {@code AR_GRAPH_MEMORY_SHARING_VERIFY}; off by default.
+	 */
+	public static boolean enableMemorySharingVerification =
+			SystemUtils.isEnabled("AR_GRAPH_MEMORY_SHARING_VERIFY").orElse(false);
+
 	/** Containers of the inputs the forward pass reads (primary followed by auxiliary). */
 	private final List<InputContainer> inputs;
 	/** The collection the forward pass writes the model output into. */
@@ -111,6 +132,16 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	private final PackedCollection inputGradient;
 	/** Compiled backward-pass operation; {@code null} when backprop is disabled. */
 	private final Runnable backward;
+
+	/** The regime sharing the transient memory of the forward pass; may be {@code null}. */
+	private final MemorySharingRegime memorySharing;
+
+	/**
+	 * The regime that {@link MemorySharingRegime#retain() pins} the transient memory of passes
+	 * compiled without sharing, so that no other compile moves it while this model is in use;
+	 * may be {@code null}.
+	 */
+	private final MemorySharingRegime retainedMemory;
 
 	/**
 	 * Creates a new compiled model with all required components.
@@ -129,6 +160,32 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 							Runnable setup, Runnable forward,
 							InputContainer outputGradient, PackedCollection inputGradient,
 							Runnable backward) {
+		this(inputs, output, setup, forward, outputGradient, inputGradient, backward, null, null);
+	}
+
+	/**
+	 * Creates a new compiled model whose forward pass shares transient memory under the given regime.
+	 *
+	 * @param inputs         containers of all inputs the forward pass reads (primary + auxiliary)
+	 * @param output         the collection the forward pass writes the output into
+	 * @param setup          the setup/reset operation
+	 * @param forward        the compiled forward pass operation
+	 * @param outputGradient container of the gradient with respect to the output that the backward pass reads
+	 * @param inputGradient  the collection the backward pass writes the gradient with respect to the
+	 *                       input into, or {@code null} if the model does not return it
+	 * @param backward       the compiled backward pass operation, or {@code null} without backprop
+	 * @param memorySharing  the regime sharing the forward pass's transient memory, which this model
+	 *                       releases when it is destroyed, or {@code null} if nothing is shared
+	 * @param retainedMemory the regime pinning the transient memory of passes compiled without
+	 *                       sharing, which this model releases when it is destroyed, or {@code null}
+	 */
+	protected CompiledModel(List<InputContainer> inputs, PackedCollection output,
+							Runnable setup, Runnable forward,
+							InputContainer outputGradient, PackedCollection inputGradient,
+							Runnable backward, MemorySharingRegime memorySharing,
+							MemorySharingRegime retainedMemory) {
+		this.memorySharing = memorySharing;
+		this.retainedMemory = retainedMemory;
 		this.inputs = inputs;
 		this.output = output;
 		this.setup = setup;
@@ -174,6 +231,20 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @return the output collection
 	 */
 	public PackedCollection getOutput() { return output; }
+
+	/**
+	 * Returns the regime sharing the transient memory of the forward pass, or {@code null} when
+	 * the model was compiled with backpropagation, with {@link #enableMemorySharing} off, or
+	 * with its {@link Model#setLayerOutputsRetained(boolean) layer outputs retained}. A regime
+	 * that shared nothing is still returned; see {@link MemorySharingRegime#getFallbackReason()}.
+	 *
+	 * <p>The regime is returned for inspection only. This model owns it and releases it in
+	 * {@link #destroy()}; a caller must never destroy it, because doing so detaches the shared
+	 * layer buffers that later forward passes of this model still write to.
+	 *
+	 * @return the memory sharing regime, or {@code null}
+	 */
+	public MemorySharingRegime getMemorySharingRegime() { return memorySharing; }
 
 	/**
 	 * Executes the forward pass with the given inputs: the pass is issued as by
@@ -266,11 +337,17 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * reused or recompiled afterward — a later compilation would wire its backward pass
 	 * to released memory and fail with a {@link NullPointerException}. Build a fresh
 	 * {@link Model} if another compilation is needed.</p>
+	 *
+	 * <p>The {@link #getMemorySharingRegime() memory sharing regime}, when there is one, is
+	 * released too, and the buffers it shared are left without memory, to be replaced by their
+	 * owners when they are needed again.</p>
 	 */
 	@Override
 	public void destroy() {
 		Destroyable.destroy(forward);
 		Destroyable.destroy(backward);
+		Destroyable.destroy(memorySharing);
+		Destroyable.destroy(retainedMemory);
 	}
 
 	/**
@@ -296,6 +373,28 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 
 	/**
 	 * Compiles the given model, optionally enabling backpropagation and gradient retrieval.
+	 *
+	 * <p>Without backpropagation, a {@link MemorySharingRegime} is established for the
+	 * optimized forward list before it is compiled: transient buffers whose contents are never
+	 * needed at the same time, which include the outputs of layers that are not
+	 * {@link org.almostrealism.layers.DefaultCellularLayer#retainOutput() retained}, share memory.
+	 * This is skipped when {@link #enableMemorySharing} is off and when the model's
+	 * {@link Model#setLayerOutputsRetained(boolean) layer outputs are retained}; a compile that does
+	 * not share instead {@link MemorySharingRegime#retain() pins} the transient memory its passes
+	 * touch, so that a later compile that shares cannot move memory this one depends on (the
+	 * activations a backward pass reads, for example) while it is in use. While the returned
+	 * model is in use, the model it was compiled from cannot be compiled again: a later push of a
+	 * layer whose output is shared throws. The returned model owns the regime; a compile that
+	 * throws releases it before the exception propagates, and also restores the receptors this
+	 * compile attached to the last forward cell and, when the input gradient is returned, to the
+	 * first backward cell, releasing the output buffers they wrote into, so the model can be
+	 * compiled again without running the failed compile's receivers.</p>
+	 *
+	 * <p>A compile without backpropagation turns off the input tracking of the model's layers,
+	 * releasing their input buffers. A compile with backpropagation turns it on again (unless
+	 * {@link Layer#ioTracking} is off), so a model compiled for inference can later be compiled
+	 * for training; its backward cells read each layer's current input buffer when they are
+	 * pushed, never one that was released.</p>
 	 *
 	 * @param model          the model to compile
 	 * @param backprop       {@code true} to compile the backward pass
@@ -332,45 +431,82 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		}
 
 		PackedCollection gradOut;
+		Cell<PackedCollection> firstBackward = returnGradient ? model.firstBlock().getBackward() : null;
+		Receptor<PackedCollection> existingBackwardReceptor = returnGradient ? firstBackward.getReceptor() : null;
 
 		if (returnGradient) {
 			gradOut = new PackedCollection(model.firstBlock().getInputShape());
-			model.firstBlock().getBackward().setReceptor(out ->
+			firstBackward.setReceptor(out ->
 					Ops.o().a("Model Backward Output", Ops.o().p(gradOut), out));
 		} else {
 			gradOut = null;
 		}
 
-		// TODO(review): inference compile mutates the shared Model (disables tracking) without restoring it; a later compile(true) on the same instance could leave backward cells wired to a destroyed input buffer.
 		if (!backprop) {
 			model.setInputTracking(false);
+		} else if (Layer.ioTracking) {
+			model.setInputTracking(true);
 		}
 
-		List<Cell<PackedCollection>> cells = model.forward();
-		OperationList forward = new OperationList("CompiledModel Forward", model.getComputeRequirements());
-		for (int i = cells.size() - 1; i >= 0; i--) {
-			forward.add(cells.get(i).push(inputs.get(i)));
+		boolean share = !backprop && enableMemorySharing && !model.isLayerOutputsRetained();
+		MemorySharingRegime memorySharing = null;
+		MemorySharingRegime retainedMemory = null;
+
+		try {
+			List<Cell<PackedCollection>> cells = model.forward();
+			OperationList forward = new OperationList("CompiledModel Forward", model.getComputeRequirements());
+			for (int i = cells.size() - 1; i >= 0; i--) {
+				forward.add(cells.get(i).push(inputs.get(i)));
+			}
+
+			ParallelProcess<?, Runnable> p = forward.flatten().optimize();
+
+			if (share) {
+				memorySharing = new MemorySharingRegime(p);
+				if (memorySharing.establish() && enableMemorySharingVerification) {
+					memorySharing.verify();
+				}
+			}
+
+			ParallelProcess<?, Runnable> q;
+
+			if (backprop) {
+				OperationList backward = new OperationList("CompiledModel Backward", model.getComputeRequirements());
+				backward.add(model.backward().push(outputGradient));
+				q = backward.flatten().optimize();
+			} else {
+				q = null;
+			}
+
+			if (!share) {
+				OperationList passes = new OperationList("CompiledModel Passes");
+				passes.add(p);
+				if (q != null) passes.add(q);
+
+				retainedMemory = new MemorySharingRegime(passes);
+				retainedMemory.retain();
+			}
+
+			if (p instanceof OperationList) ((OperationList) p).setProfile(profile);
+			if (q instanceof OperationList) ((OperationList) q).setProfile(profile);
+
+			CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
+					outputGradient, gradOut, q == null ? null : q.get(), memorySharing, retainedMemory);
+			compiled.reset();
+			return compiled;
+		} catch (RuntimeException | Error e) {
+			if (memorySharing != null) memorySharing.destroy();
+			if (retainedMemory != null) retainedMemory.destroy();
+			lastForward.setReceptor(existingReceptor);
+			output.destroy();
+
+			if (returnGradient) {
+				firstBackward.setReceptor(existingBackwardReceptor);
+				gradOut.destroy();
+			}
+
+			throw e;
 		}
-
-		ParallelProcess<?, Runnable> p = forward.flatten().optimize();
-
-		ParallelProcess<?, Runnable> q;
-
-		if (backprop) {
-			OperationList backward = new OperationList("CompiledModel Backward", model.getComputeRequirements());
-			backward.add(model.backward().push(outputGradient));
-			q = backward.flatten().optimize();
-		} else {
-			q = null;
-		}
-
-		if (p instanceof OperationList) ((OperationList) p).setProfile(profile);
-		if (q instanceof OperationList) ((OperationList) q).setProfile(profile);
-
-		CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
-				outputGradient, gradOut, q == null ? null : q.get());
-		compiled.reset();
-		return compiled;
 	}
 
 	/**
