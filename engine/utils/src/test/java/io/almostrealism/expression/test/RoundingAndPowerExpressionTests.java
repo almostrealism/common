@@ -28,6 +28,7 @@ import io.almostrealism.expression.Floor;
 import io.almostrealism.expression.Quotient;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.IndexValues;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -114,11 +115,12 @@ public class RoundingAndPowerExpressionTests extends TestSuiteBase implements Ex
 	 * A rounding function is piecewise constant, so its derivative is zero everywhere it is
 	 * differentiable. {@link Ceiling} therefore differentiates exactly like {@link Floor} —
 	 * both return the zero constant of the target's shape — rather than throwing because no
-	 * derivative is defined.
+	 * derivative is defined. Every sampled entry of both derivatives is checked to be zero so
+	 * the test pins the value, not merely the implementation class of the result.
 	 */
 	@Test(timeout = 30000)
 	public void ceilingDerivativeMatchesFloorAndIsZero() {
-		TraversalPolicy shape = new TraversalPolicy(1);
+		TraversalPolicy shape = new TraversalPolicy(3);
 		Expression<Double> floorNode = Floor.of(operand());
 		Expression<Double> ceilNode = Ceiling.of(operand());
 
@@ -127,11 +129,18 @@ public class RoundingAndPowerExpressionTests extends TestSuiteBase implements Ex
 
 		Assert.assertEquals(floorDelta.getClass(), ceilDelta.getClass());
 		Assert.assertEquals(shape.getTotalSize(), ceilDelta.getShape().getTotalSize());
+
+		for (int i = 0; i < shape.getTotalSize(); i++) {
+			Assert.assertEquals(0.0, floorDelta.getValueAt(e(i)).doubleValue().getAsDouble(), 0.0);
+			Assert.assertEquals(0.0, ceilDelta.getValueAt(e(i)).doubleValue().getAsDouble(), 0.0);
+		}
 	}
 
 	/**
-	 * A rounding node reports itself a value exactly when its operand is one, so a {@link Ceiling}
-	 * over a value operand is a value just as a {@link Floor} is.
+	 * A rounding node reports itself a value exactly when its operand is one. Over a value operand
+	 * (a constant) a {@link Ceiling} is a value just as a {@link Floor} is; over a non-value operand
+	 * (an unassigned index) both report false — so the delegation is pinned on both paths rather
+	 * than being satisfied by an implementation that always answers {@code true}.
 	 */
 	@Test(timeout = 30000)
 	public void ceilingIsValueDelegatesToChildLikeFloor() {
@@ -139,16 +148,31 @@ public class RoundingAndPowerExpressionTests extends TestSuiteBase implements Ex
 		Assert.assertTrue(constant.isValue(new IndexValues()));
 		Assert.assertTrue(new Floor(constant).isValue(new IndexValues()));
 		Assert.assertTrue(new Ceiling(constant).isValue(new IndexValues()));
+
+		Expression<Double> nonValue = operand();
+		Assert.assertFalse(nonValue.isValue(new IndexValues()));
+		Assert.assertFalse(new Floor(nonValue).isValue(new IndexValues()));
+		Assert.assertFalse(new Ceiling(nonValue).isValue(new IndexValues()));
 	}
 
 	/**
 	 * Rounding is monotone, so an upper bound on the operand is an upper bound on the result:
-	 * {@link Floor} and {@link Ceiling} both propagate the operand's bound.
+	 * {@link Floor} and {@link Ceiling} both propagate the operand's bound. A bounded but
+	 * non-constant operand (a {@link DefaultIndex} with a limit, whose bound comes from the limit
+	 * rather than a known value) exercises the forwarding path a constant operand would not: a
+	 * regression that stopped forwarding a non-constant operand's bound still produces the right
+	 * answer for a constant.
 	 */
 	@Test(timeout = 30000)
 	public void roundingUpperBoundPropagatesFromChild() {
 		Assert.assertEquals(4, new Ceiling(e(3.2)).upperBound(null).orElseThrow());
 		Assert.assertEquals(4, new Floor(e(3.2)).upperBound(null).orElseThrow());
+
+		Expression<?> bounded = new DefaultIndex("i", 5);
+		Assert.assertFalse(bounded.doubleValue().isPresent());
+		Assert.assertEquals(4, bounded.upperBound(null).orElseThrow());
+		Assert.assertEquals(4, new Ceiling((Expression<Double>) bounded).upperBound(null).orElseThrow());
+		Assert.assertEquals(4, new Floor((Expression<Double>) bounded).upperBound(null).orElseThrow());
 	}
 
 	/** Two constant operands fold {@code atan2} to the {@link Math#atan2} literal. */
