@@ -53,7 +53,7 @@ What decides each state (``derive``), for the pull request's head commit:
 A draft plan pull request can also carry ``ci: ready to launch``: a marker that
 an approver marking it ready for review now would launch an implementation
 agent. It mirrors the conditions of the ready-for-review chain
-(``ready-plan.yaml`` -> ``plan-ready.yaml`` -> ``verify-completion.yaml`` ->
+(``pr-target-ready-plan.yaml`` -> ``plan-ready.yaml`` -> ``verify-completion.yaml`` ->
 ``implement-plan.yaml``) that the ready-for-review transition runs — see
 ``ready_to_launch``. The chain's in-flight-workstream guard is not among them:
 the labeller holds no controller credentials, so the marker can show while a
@@ -516,7 +516,7 @@ def draft_plan_pr(pr, repo):
     a draft — the state a plan branch's pull request is in while it awaits
     approval.
 
-    This is ``ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
+    This is ``pr-target-ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
     marked ready, base the default branch) together with ``plan-ready.yaml``'s
     fork guard (the head is a branch in this repository); ``ready_to_launch``
     rechecks it."""
@@ -563,11 +563,11 @@ def ready_to_launch(facts, repo, config=DEFAULTS):
     """Whether, if an approver switched this draft pull request to ready for
     review now, that switch would launch an implementation agent.
 
-    It mirrors the conditions of the ``ready-plan.yaml`` -> ``plan-ready.yaml``
+    It mirrors the conditions of the ``pr-target-ready-plan.yaml`` -> ``plan-ready.yaml``
     -> ``verify-completion.yaml`` -> ``implement-plan.yaml`` chain a
     ready-for-review transition runs: the pull request is an open draft of this
     repository, targeting its default branch, with a head branch here and not a
-    fork (``ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard,
+    fork (``pr-target-ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard,
     ``draft_plan_pr``), and its changed files are a launchable plan — docs-only
     with a new plan document (``plan-ready.yaml``'s docs-only gate and
     ``implement-plan.yaml``'s added-plan ``detect-plan``, ``plan_only``). A plan

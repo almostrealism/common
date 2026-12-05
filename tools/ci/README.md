@@ -322,7 +322,7 @@ declares no secret.
 | `implement-plan.yaml` | The manual "implement the plan" trigger, dispatched by the caller on a plan branch: detect the plan, resolve its workstream settings (`plan_workstream_config.py`), register the workstream, and submit the implementation through a token-free prompt build and `submit-staged-request.sh`. This repository's `verify-completion.yaml` calls it |
 | `plan-review.yaml` | Docs-only review for a repository without this pipeline: when every change on the branch is under `docs/`, submit the `docs-review.txt` agent, which improves the documents and never implements the plan |
 | `qa-round.yaml` | One recurring QA round: ask the controller about intake, gate on the shared cadence (`qa-cadence.sh`), archive the rounds that are over, create a `<branch-prefix><timestamp>` branch, build a prompt (`build-qa-round-prompt.sh`, from a built-in selector — `defect-hunt`, `doc-qa`, `consolidation`, `flaky-hunt`, `retrospective` — or the caller's own template path), register its workstream directly before submitting a coding-agent job that opens a PR, and archive that workstream again if the submission fails, so no round leaves a jobless workstream. The branch prefix, interval, prompt, template vars and submission settings are inputs. A consuming repository adopts the `retrospective` selector with a caller job of its own (see the header of `.github/workflows/qa-round.yaml`): the survey stays scoped to the caller's `REPO_URL`, its report and ledger live under its `REPORT_DIR`, and the `VISIBILITY_FRAGMENT`/`FINDINGS_FRAGMENT`/`FRAMEWORK_TRACKER_PROJECT` template-vars make a private repository's report describe its own work while harness findings are filed to the framework's tracker project. A round may set the `leads-script` input to a framework script run before the prompt build whose stdout fills the prompt's `${LEADS}` section (the flaky round passes `collect-observed-flakes.py`; its caller grants the `actions: read` the script needs, which flows through because the job declares no narrowing permissions block of its own). This repository's `master-agent-dispatch.yaml` calls it for every QA round except `coverage-qa` (which stays inline) |
-| `plan-ready.yaml` | Plan approval → implementation: on a plan PR being marked **ready for review**, dispatch the implementation workflow (`dispatch-workflow`, default `verify-completion.yaml`) on the PR's head branch, but only for a sender in the `approvers` allowlist and while every changed file is under `docs-directory` (default `docs/`). Inline shell over event metadata and the GitHub API — it checks out nothing, runs no framework script, and holds no controller secret (only `GITHUB_TOKEN`), so it has no framework checkout and no `secrets:` block. This repository's `ready-plan.yaml` is its `pull_request_target` caller |
+| `plan-ready.yaml` | Plan approval → implementation: on a plan PR being marked **ready for review**, dispatch the implementation workflow (`dispatch-workflow`, default `verify-completion.yaml`) on the PR's head branch, but only for a sender in the `approvers` allowlist and while every changed file is under `docs-directory` (default `docs/`). Inline shell over event metadata and the GitHub API — it checks out nothing, runs no framework script, and holds no controller secret (only `GITHUB_TOKEN`), so it has no framework checkout and no `secrets:` block. This repository's `pr-target-ready-plan.yaml` is its `pull_request_target` caller |
 | `pr-status-labels-run.yaml` | Give every open pull request of the caller's repository one `ci: ...` stage label, derived fresh from the GitHub API on every run (see `pr-status-labels.py`). Every value specific to one repository's pipeline — CI workflow file name, FlowTree remediation job and artifact names, aggregator check-run names, whether a separate test-run stage exists, the plan-approval directory layout, the conflict-resolution status context — is an input, defaulting to none of this repository's own FlowTree machinery so a repository with no equivalent gets no label that assumes a job or artifact it does not have. This repository's `pr-status-labels.yaml` is its caller, passing its own pipeline's names explicitly |
 | `conflict-resolution-run.yaml` | Dispatch a conflict-resolution agent for every open same-repository pull request of the caller's repository that conflicts with its base (see `dispatch-conflict-resolution.py`). It holds the controller credential and runs no pull request code — triggered by the caller's schedule / push-to-default / manual dispatch, it always runs from the default branch, and it runs the dispatcher from an explicit framework checkout. This repository's `conflict-resolution.yaml` is its caller |
 
@@ -339,7 +339,7 @@ produce a single workstream — they are safe to run together:
   controller credential attached, it first verifies that copy against
   origin/master (the "Verify registration script integrity" step, pinned by
   `tools/tests/test_register_workstream_wiring.py`).
-- **The conflicted-PR path** is the standalone `register-workstream.yaml`
+- **The conflicted-PR path** is the standalone `pr-target-register-workstream.yaml`
   workflow, on `pull_request_target`. GitHub does not fire the `pull_request`
   event for a PR that conflicts with its base — there is no trial-merge commit
   to build — so a PR opened in a conflicted state (a harness rescue branch, for
@@ -351,7 +351,7 @@ produce a single workstream — they are safe to run together:
   PR's — which is why it needs no script-integrity step of its own. It holds the
   controller credential but runs no PR code, acts only on a same-repo head
   branch, and passes every PR-derived value through `env:`, the same trust rules
-  `cancel-merged-pr-runs.yaml`'s `cancel-branch-jobs` job follows. On a mergeable
+  `pr-target-cancel-merged-pr-runs.yaml`'s `cancel-branch-jobs` job follows. On a mergeable
   PR that changes code both paths fire (the normal path is gated on
   `code_changed`, so a docs-only PR runs this workflow alone); whichever loses
   the controller's atomic lookup creates no workstream but still refreshes
@@ -359,7 +359,7 @@ produce a single workstream — they are safe to run together:
   duplicate-safe refresh rather than a no-op. Pinned by
   `tools/tests/test_register_workstream_conflict.py`.
 
-Like every `pull_request_target` workflow, `register-workstream.yaml` takes
+Like every `pull_request_target` workflow, `pr-target-register-workstream.yaml` takes
 effect only once it is merged to master (GitHub runs the base branch's copy).
 
 ## Conflict-resolution dispatch

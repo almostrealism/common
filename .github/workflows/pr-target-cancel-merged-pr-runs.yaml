@@ -1,5 +1,16 @@
 name: "Cancel Merged PR Runs"
 
+# Named `pr-target-*` because it is triggered by `pull_request_target`.
+# GitHub's default Actions policy on a public repository blocks
+# `pull_request_target`; the owner permits it with one event-policy entry,
+# restricted to trusted actors, whose target is a single path pattern —
+# `.github/workflows/pr-target-*.yaml`. Every `pull_request_target` workflow
+# shares this prefix so that one pattern covers exactly them and no other,
+# leaving every other workflow unrestricted. A workflow that gains a
+# `pull_request_target` trigger must take this prefix, and no workflow without
+# that trigger may use it. tools/tests/test_pr_target_workflow_naming.py pins
+# both directions.
+#
 # Reclaims two things a pull request's close settles:
 #
 #   - `cancel` cancels the "Build and Test" pipeline still running against the
