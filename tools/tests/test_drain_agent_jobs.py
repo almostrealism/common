@@ -39,16 +39,17 @@ class DrainAgentJobsTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def _drain(self, body):
-        with open(self.body, "w") as f:
-            f.write(body)
+    def _drain(self, body, *args):
+        if body is not None:
+            with open(self.body, "w") as f:
+                f.write(body)
         env = dict(os.environ,
                    PATH=self.tmp + os.pathsep + os.environ["PATH"],
                    STUB_BODY_FILE=self.body,
                    CONTROLLER_URL="http://controller.invalid",
                    DRAIN_TIMEOUT_SECONDS="0",
                    DRAIN_POLL_SECONDS="0")
-        return subprocess.run(["bash", _SCRIPT], env=env,
+        return subprocess.run(["bash", _SCRIPT, *args], env=env,
                               capture_output=True, text=True, timeout=30)
 
     def test_in_flight_jobs_block_the_deploy(self):
@@ -68,6 +69,102 @@ class DrainAgentJobsTest(unittest.TestCase):
     def test_unparseable_body_counts_as_zero(self):
         r = self._drain("<html>not json</html>")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class ConfirmTest(DrainAgentJobsTest):
+    """``--confirm`` is the deploy's post-drain guard: one strict reading.
+
+    It inherits the wait-loop cases, so both modes run against the same stub.
+    """
+
+    def test_confirm_fails_while_jobs_are_in_flight(self):
+        r = self._drain('{"active":1,"pending":0,"total":1}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("1 agent job(s) still in flight", r.stdout)
+
+    def test_confirm_sums_the_counts_when_total_is_missing(self):
+        r = self._drain('{"active":0,"pending":2}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("2 agent job(s) still in flight", r.stdout)
+
+    def test_confirm_fails_when_a_breakdown_field_is_missing(self):
+        # With total missing, the breakdown stands in only when every field
+        # is readable. A lone active (pending absent) is a partial answer and
+        # must read as unreadable, not sum to the one field that is present.
+        r = self._drain('{"active":0}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+    def test_confirm_fails_when_a_breakdown_field_is_malformed(self):
+        # A non-numeric pending beside a valid active must not be dropped and
+        # summed away to zero; a malformed breakdown field fails closed.
+        r = self._drain('{"active":0,"pending":"x"}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+    def test_confirm_passes_when_drained(self):
+        r = self._drain('{"active":0,"pending":0,"total":0}', "--confirm")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Confirmed no in-flight agent jobs", r.stdout)
+
+    def test_confirm_fails_on_an_unreadable_body(self):
+        # The wait loop reads this as zero; the guard must not.
+        r = self._drain("<html>not json</html>", "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+    def test_confirm_fails_when_the_controller_is_unreachable(self):
+        # No body file: the stub curl fails, as it would for a controller
+        # that went away after intake closed while host Servers still run jobs.
+        r = self._drain(None, "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("Controller unreachable", r.stdout)
+
+    def test_confirm_fails_on_an_invalid_total_beside_valid_counts(self):
+        # Only a missing total falls back to the breakdown; a malformed one
+        # stays unreadable even when active and pending read as zero.
+        r = self._drain('{"total":-1,"active":0,"pending":0}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+    def test_confirm_fails_on_a_negative_total(self):
+        # A negative count is as malformed as a string; the guard must not
+        # clamp it to zero and read it as drained.
+        r = self._drain('{"total":-1}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+    def test_confirm_fails_on_a_boolean_total(self):
+        # JSON booleans pass isinstance(x, int); a boolean total is malformed
+        # and must read as unreadable, never as a job count.
+        r = self._drain('{"total":false}', "--confirm")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("unreadable", r.stdout)
+
+
+class DeployWorkflowWiringTest(unittest.TestCase):
+    """Every drain in the deploy workflow is followed by its strict guard."""
+
+    def test_each_drain_is_confirmed_before_anything_restarts(self):
+        import yaml
+        path = os.path.join(_REPO_ROOT, ".github", "workflows", "deploy.yaml")
+        with open(path) as handle:
+            jobs = yaml.safe_load(handle)["jobs"]
+        drains = 0
+        for name, job in jobs.items():
+            steps = job.get("steps", [])
+            for i, step in enumerate(steps):
+                if step.get("run", "").strip() != "./tools/ci/drain-agent-jobs.sh":
+                    continue
+                drains += 1
+                following = steps[i + 1] if i + 1 < len(steps) else {}
+                self.assertEqual(
+                    following.get("run", "").strip(),
+                    "./tools/ci/drain-agent-jobs.sh --confirm",
+                    "job %r drains without confirming the drain" % name)
+                # Same gate: the guard runs whenever the drain ran.
+                self.assertEqual(following.get("if"), step.get("if"), name)
+        self.assertEqual(drains, 2, "expected the deploy and deploy-macos-agent drains")
 
 
 if __name__ == "__main__":

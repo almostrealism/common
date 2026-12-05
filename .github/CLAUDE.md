@@ -273,8 +273,8 @@ The `changes` job detects which top-level directories changed and sets flags:
 | `evals_changed`    | any file under the ar-manager Dockerfile's docs-stage COPY roots (`docs/`, `CLAUDE.md`, `base/`, `compute/`, `domain/`, `engine/`, `extern/`, `studio/`, `flowtree/`, `tools/`, `.github/`, `.claude/`, `scripts/`) | `python-evals` |
 | `agent_protection_changed` | `tools/ci/agent-protection/` | `python-tests` (the branch-check shell suites) |
 | `infra_classifier_changed` | `tools/ci/infra-failure.sh`, `tools/ci/rerun-flaky-tests.sh`, `tools/ci/github-api.sh`, `tools/tests/test-infra-classification.sh`, `tools/tests/test-github-api-retry.sh`, `.github/workflows/analysis.yaml` (its auto-review wiring is the classifier's other half) | `python-tests` (the classifier shell suite, the `gh api` retry-helper shell suite, and the `test_remediation_job_exclusivity.py` wiring tests) |
-| `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of the host install scripts) |
-| `agent_isolation_changed` | agent compose/entrypoint + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
+| `host_install_changed` | `flowtree/runtime/agent/linux/`, `flowtree/runtime/agent/host/`, `flowtree/runtime/agent/macos/install.sh`, `flowtree/runtime/agent/entrypoint.sh`, `flowtree/runtime/rebuild.sh` | `python-tests` (`test_linux_host_install.py`'s `ScriptHygieneTests` shellcheck lint of those scripts; `test_shellcheck_in_ci.py` keeps the flag and the lint list equal) |
+| `agent_isolation_changed` | agent compose/entrypoint, `DockerNode.java`, `DockerCliContainerLauncher.java` + isolation validator (+ `analysis.yaml`) | `agent-volume-isolation` |
 | `images_changed`   | Dockerfiles, `.dockerignore`, compose, `tools/mcp/`, `tools/tracker/`, `docs/`, `CLAUDE.md` | `docker-build` |
 
 **No flag exists for `flowtree/` or `tools/` Java code.**
@@ -332,10 +332,20 @@ another chunk whenever anything above it was edited. A line anchor is rejected.
 ### What the `agent-volume-isolation` job covers
 
 Runs the Python validator (`tools/ci/validate_agent_volume_isolation.py`) and its
-unit tests, enforcing that FlowTree agent containers cannot share a writable
-volume. Path-gated on `agent_isolation_changed`; depends only on `changes` (no
-Maven build). Does not upload coverage. Part of the `all-checks` gate (skipped →
-treated as passing).
+unit tests, enforcing that FlowTree agent jobs cannot share a writable volume.
+Agents run as one host Server per machine whose container Nodes start one
+container per job, so the isolation lives in that launch: each job gets a
+distinct `/agent-transcripts` subdirectory and no other writable mount, and SSH
+keys are mounted read-only (`DockerNodeTest.eachJobGetsAnIsolatedTranscriptDirectory`
+and `sshKeysAreMountedReadOnly`, which run in `test-flowtree`). The validator
+holds the agent compose file to building the worker image: an agent service
+that declares `volumes`, `restart`, `command` or `entrypoint` fails as a
+Server-in-a-container service, a file with no agent service fails, and the
+cross-agent sharing and guard-drift checks still apply to any compose file it
+is given. Path-gated on `agent_isolation_changed`, which also watches
+`DockerNode.java` and `DockerCliContainerLauncher.java`; depends only on
+`changes` (no Maven build). Does not upload coverage. Part of the `all-checks`
+gate (skipped → treated as passing).
 
 ### Remediation jobs: `auto-review`, `auto-resolve-python`, `auto-resolve`
 
@@ -1348,7 +1358,7 @@ documentation grounding, which no startup check would catch.
 It performs the deploy on every change, short of replacing the running stack:
 `./flowtree/runtime/rebuild.sh --rehearse --agents`, the same script the
 deploy runs. That is the deploy's own Maven build, every image the deploy
-builds (controller stack and agent pool, `--no-cache --pull`), and the deploy's
+builds (controller stack and agent worker image, `--no-cache --pull`), and the deploy's
 own preflight, which starts `ar-memory`, `ar-tracker`, `flowtree-controller`
 and `ar-manager` from the new images in an isolated project and requires every
 healthcheck to pass and ar-manager's documentation corpus to be present. It
@@ -1421,7 +1431,7 @@ closed, has no override, and needs `actions: read`. A commit that has not
 passed the rehearsal — still running, failed, or never run — is not deployed.
 
 **A deploy never takes the stack down on a guess.** `rebuild.sh` builds every
-image — controller stack and agent pool — before it stops any container, so a
+image — controller stack and agent worker image — before it stops any container, so a
 failed build changes nothing. It then starts the new controller-stack images
 (`ar-memory`, `ar-tracker`, `flowtree-controller`, `ar-manager`) in an isolated
 compose project, `<project>-preflight`, with no published ports, throwaway
@@ -1437,15 +1447,27 @@ configuration and data; the rollback covers that. `test-rebuild.sh` (run by
 `python-tests` through `tools/tests/test_rebuild_sh.py`) pins the ordering,
 the preflight and the rollback.
 
-**The agent pool is part of the deploy.** `flowtree-agent-1` and
-`flowtree-agent-2` run their own image, which bundles the flowtree JARs — a
-change under `flowtree/agents` (the tool policy a coding-agent session runs
-under, for instance) reaches a running agent only when that image is rebuilt.
-The workflow therefore invokes `rebuild.sh --agents`, and then asserts the
-containers were actually recreated by comparing their Docker ids across the
-rebuild; a rebuild that "succeeded" while the old containers kept running fails
-the job. Answer `false` to the `redeploy_agents` input when dispatching to
-deploy the controller stack alone.
+**The agent deploy is part of the deploy.** Agents run as one FlowTree host
+Server per machine, installed on the host, whose container Nodes start one
+container per job from the agent worker image; no agent runs as a container
+holding a Server. With `redeploy_agents` (the default) the `deploy` job invokes
+`rebuild.sh --agents`, which builds the worker image (proving it builds) and
+retires any `flowtree-agent-N` Server container an older deploy left behind,
+and then asserts that none remains (`docker ps -aq --filter
+'name=^flowtree-agent-'` must print nothing). `rebuild.sh --agents` starts no
+agent and reads no agent credentials. A running agent changes only when
+`deploy-macos-agent` (below) reinstalls the host Server, which bundles the
+flowtree JARs — so a change under `flowtree/agents` (the tool policy a
+coding-agent session runs under, for instance) reaches agents through that job.
+Answer `false` to the `redeploy_agents` input when dispatching to deploy the
+controller stack alone.
+
+Each drain is followed by `drain-agent-jobs.sh --confirm`, one strict reading
+of `/api/jobs/in-flight` that fails on any in-flight job and on an answer it
+cannot read (which the wait loop counts as zero), and also on an unreachable
+controller, since intake was closed on a reachable one and losing it proves
+nothing about the host Servers' jobs. `tools/tests/test_drain_agent_jobs.py` pins the guard and
+its wiring after both drains.
 
 **Each deploy prunes what it superseded.** Because every build is
 `--no-cache --pull`, a deploy leaves the previous images untagged and writes a
@@ -1481,8 +1503,8 @@ image pins, port overrides) kept only there resets to its compose default on
 every deploy. That is the `AR_CONSULTANT_BACKEND` reset this file once caused.
 The durable home is the **operator settings file**, located through
 `FLOWTREE_CONTROLLER_ENV` (the repository variable; default
-`/Users/Shared/flowtree/secrets/controller.env`, beside the deploy secrets,
-exactly as `FLOWTREE_AGENT_ENV` locates the agent env). `rebuild.sh` reads it
+`/Users/Shared/flowtree/secrets/controller.env`, beside the deploy secrets).
+`rebuild.sh` reads it
 and carries every line into the compose `.env`; one file holds every setting
 rather than a repository variable per setting. For a value `rebuild.sh` computes
 (`FLEET_BIND_ADDR`) an operator value wins: an exported variable, then the file,
@@ -1496,17 +1518,20 @@ causes it. To switch the consultant to OpenRouter durably, put
 and the precedence, and `tools/tests/test_deploy_operator_settings.py` pins the
 workflow wiring.
 
-The agent `.env` is gitignored, so it is never present in the runner's checkout.
-`rebuild.sh` reads `FLOWTREE_AGENT_ENV` to find the host's copy; the workflow
-falls back to `/Users/Shared/flowtree/secrets/agent.env`, and the repository
-variable `FLOWTREE_AGENT_ENV` overrides that. Without it the script fails with
-the missing key rather than blocking on a prompt that has no terminal to answer
-it.
+The `deploy` job passes no agent env file: `rebuild.sh --agents` needs no agent
+credentials, and `FLOWTREE_AGENT_ENV` is read by `rebuild.sh` only for
+`--with-llm`. The host Server's own env file (`agent.env` beside its install,
+or `FLOWTREE_MACOS_AGENT_ENV`) belongs to `deploy-macos-agent`.
 
-**The native macOS agent is the second job, on a third runner.** The Docker
-pool has no GPU, so `deploy-macos-agent` keeps a native agent — a JVM under
-launchd on a Mac, with Metal — on the same JARs, via
-`flowtree/runtime/agent/macos/install.sh`. It `needs: deploy` (two drains
+**The host Server is the second job, on a third runner.** The machine runs one
+FlowTree host Server — a JVM under launchd — with a native Node (Metal, for
+jobs that require `platform=macos`) plus Colima Nodes that start one worker
+container per job. `deploy-macos-agent` is the whole agent deploy for the
+host: `flowtree/runtime/agent/macos/install.sh` rebuilds the JARs and the
+worker image (into the Colima context its node list names, in the agent
+account's Colima) and restarts the Server, so that account needs its own
+Colima (a LaunchDaemon with `UserName` set to it) and `docker` on its tool
+PATH. It `needs: deploy` (two drains
 racing would let one job reopen intake while the other is still rebuilding),
 is gated on the same `DEPLOY_AGENTS` decision, and shares the `production`
 environment (one approval covers both jobs). It asks for
