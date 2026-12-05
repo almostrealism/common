@@ -22,8 +22,6 @@ import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.kernel.NoOpKernelStructureContext;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.Cases;
-import io.almostrealism.scope.ExplicitScope;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.CollectionProducer;
@@ -44,9 +42,9 @@ import java.util.List;
  *
  * <p>{@link Scope#simplify(io.almostrealism.kernel.KernelStructureContext, int)} rebuilds its
  * result through {@code generate}, and a kernel's root scope is commonly a {@link Repeated},
- * {@link Cases} or {@link HybridScope}. A kernel whose root scope dropped its compute
+ * {@link Cases} or plain {@link Scope}. A kernel whose root scope dropped its compute
  * requirements during simplification would be dispatched with no requirements, so the
- * requirements carried by a {@link Repeated}, {@link Cases} or {@link HybridScope} must survive
+ * requirements carried by a {@link Repeated} or {@link Cases} must survive
  * simplification exactly as a plain {@link Scope}'s do. The reference index must likewise
  * survive, so that the names given to extracted subexpressions remain unique across
  * simplification.</p>
@@ -125,24 +123,23 @@ public class ScopeGenerateConfigurationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A {@link HybridScope} keeps its compute requirements and lane count through
+	 * A plain {@link Scope}, the root scope of a computation built through
+	 * {@code ComputationBase.createScope}, keeps its compute requirements and lane count through
 	 * simplification, the same contract verified for {@link Cases} in
 	 * {@link #casesScopeKeepsConfigurationThroughSimplify()}.
 	 */
 	@Test(timeout = 30000)
-	public void hybridScopeKeepsConfigurationThroughSimplify() {
-		OperationMetadata metadata = new OperationMetadata("hybridConfig", "Configured hybrid");
-		ExplicitScope<Void> explicit = new ExplicitScope<>("hybridBody", metadata, "external();");
-		HybridScope<Void> hybrid = new HybridScope<>(explicit, null);
-		hybrid.setName("hybridConfig");
-		hybrid.setMetadata(metadata);
-		hybrid.setComputeRequirements(List.of(ComputeRequirement.GPU));
-		hybrid.setLaneCount(3);
+	public void plainScopeKeepsConfigurationThroughSimplify() {
+		OperationMetadata metadata = new OperationMetadata("plainConfig", "Configured scope");
+		Scope<Void> scope = new Scope<>("plainConfig", metadata);
+		scope.getChildren().add(new Scope<>("plainBody"));
+		scope.setComputeRequirements(List.of(ComputeRequirement.GPU));
+		scope.setLaneCount(3);
 
-		Scope<Void> simplified = hybrid.simplify(new NoOpKernelStructureContext());
+		Scope<Void> simplified = scope.simplify(new NoOpKernelStructureContext());
 
-		Assert.assertTrue("A simplified HybridScope should remain a HybridScope",
-				simplified instanceof HybridScope);
+		Assert.assertSame("A simplified Scope should remain a plain Scope",
+				Scope.class, simplified.getClass());
 		Assert.assertEquals(List.of(ComputeRequirement.GPU), simplified.getComputeRequirements());
 		Assert.assertEquals(3, simplified.getLaneCount());
 	}
@@ -151,9 +148,9 @@ public class ScopeGenerateConfigurationTest extends TestSuiteBase {
 	 * {@link Scope#generate(List)} copies the compute requirements and lane count for every scope
 	 * type, so that a kernel whose root scope is a plain {@link Scope} or a {@link Repeated} loop
 	 * is dispatched with the requirements and lane count it was configured with rather than losing
-	 * them when the scope is rebuilt during simplification. {@link Cases} and {@link HybridScope}
-	 * are covered by their own simplify tests; this exercises the two remaining scope types
-	 * directly through {@code generate}.
+	 * them when the scope is rebuilt during simplification. {@link Cases} is covered by its own
+	 * simplify test; this exercises the two remaining scope types directly through
+	 * {@code generate}.
 	 */
 	@Test(timeout = 30000)
 	public void generatePreservesComputeRequirementsAndLaneCount() {
@@ -185,16 +182,11 @@ public class ScopeGenerateConfigurationTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void generatePreservesReferenceIndex() throws ReflectiveOperationException {
 		OperationMetadata metadata = new OperationMetadata("refIdx", "Reference index");
-		ExplicitScope<Void> explicit = new ExplicitScope<>("refIdxHybridBody", metadata, "external();");
-		HybridScope<Void> hybrid = new HybridScope<>(explicit, null);
-		hybrid.setName("refIdxHybrid");
-		hybrid.setMetadata(metadata);
 
 		List<Scope<Void>> sources = List.of(
 				new Scope<>("refIdxScope", metadata),
 				new Repeated<>("refIdxRepeated", metadata),
-				new Cases<>("refIdxCases", metadata),
-				hybrid);
+				new Cases<>("refIdxCases", metadata));
 
 		Field field = Scope.class.getDeclaredField("refIdx");
 		field.setAccessible(true);

@@ -95,6 +95,15 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 	 */
 	private static final long COMPILED_STATE_MARGIN = 256L * 1024 * 1024;
 
+	/**
+	 * The fewest bytes that releasing the working memory of a model that retained it must
+	 * return. Layer outputs share memory under a
+	 * {@link org.almostrealism.hardware.mem.MemorySharingRegime}, so this is the shared blocks
+	 * of both towers (about 20 MB with small-v2) plus the records that keep memory of their own,
+	 * about 110 MB in all, rather than one buffer per layer as before sharing (over 1 GB).
+	 */
+	private static final long WORKING_MEMORY = 64L * 1024 * 1024;
+
 	/** How long a reading may take to settle after a score is released, in milliseconds. */
 	private static final long SETTLE_MILLIS = 5000;
 
@@ -349,10 +358,13 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 			long resident = resident(model, weights, vocabulary);
 			long held = allocatedMemory();
 			log("allocatedWithWorkingMemory=" + held + " residentLevel=" + (constructed + resident));
-			assertTrue("a model retaining its working memory holds no more than its weights: " + held,
-					held > constructed + resident + COMPILED_STATE_MARGIN);
 
 			model.releaseWorkingMemory();
+			long afterRelease = settledAllocatedMemory(held - WORKING_MEMORY, SETTLE_MILLIS);
+			log("allocatedAfterRelease=" + afterRelease + " workingMemory=" + (held - afterRelease));
+			assertTrue("releasing the working memory a model retained returned only " + (held - afterRelease) +
+							" bytes: " + describeAllocatedMemory(SITES),
+					held - afterRelease >= WORKING_MEMORY);
 			assertReturnedToConstructedLevel("an explicit release", constructed, resident);
 
 			model.setRetainWorkingMemory(false);

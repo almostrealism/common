@@ -24,7 +24,6 @@ import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.Variable;
@@ -211,7 +210,7 @@ public class AcceleratedTimeSeriesPurge extends OperationComputationAdapter<Pack
 	 */
 	@Override
 	public Scope<Void> getScope(KernelStructureContext context) {
-		HybridScope<Void> scope = new HybridScope<>(this);
+		Scope<Void> scope = createScope(Scope::new);
 
 		Expression left = getArgument(0).valueAt(0);
 		Expression right = getArgument(0).valueAt(1);

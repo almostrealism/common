@@ -27,8 +27,7 @@ import io.almostrealism.kernel.NoOpKernelStructureContext;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Cases;
-import io.almostrealism.scope.ExplicitScope;
-import io.almostrealism.scope.HybridScope;
+import io.almostrealism.scope.Method;
 import io.almostrealism.scope.Metric;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
@@ -433,8 +432,8 @@ public class AccumulatorPromotionTest extends TestSuiteBase {
 	/**
 	 * Verifies that whether a scope tree flattens into a sequence of assignments is
 	 * decided by the code each scope generates, not by its class: a scope made of
-	 * assignments flattens whatever its class, while a loop, a choice among branches
-	 * and explicit code, which generate code besides their statements, do not.
+	 * assignments flattens whatever its class, while a loop, a choice among branches,
+	 * a method call and a metric, which generate code besides their statements, do not.
 	 */
 	@Test(timeout = 10000)
 	public void onlyScopesOfAssignmentsAreFlattened() {
@@ -453,11 +452,15 @@ public class AccumulatorPromotionTest extends TestSuiteBase {
 		Assert.assertNull("A choice among branches should not flatten",
 				new Cases<Void>("branches").collectAssignments());
 
-		ExplicitScope<Void> explicit = new ExplicitScope<>("explicit",
-				new OperationMetadata("explicit", "Explicit code"), "external();");
-		Assert.assertNull("Explicit code should not flatten", explicit.collectAssignments());
-		Assert.assertNull("Explicit code combined with a generated body should not flatten",
-				new HybridScope<>(explicit, null).collectAssignments());
+		Scope<Void> calling = new Scope<>("calling");
+		calling.getStatements().add(new ExpressionAssignment(outElement(out), inElement(in)));
+		calling.getMethods().add(new Method<>(Double.class, "external"));
+		Assert.assertNull("A method call should not flatten", calling.collectAssignments());
+
+		Scope<Void> measured = new Scope<>("measured");
+		measured.getStatements().add(new ExpressionAssignment(outElement(out), inElement(in)));
+		measured.getMetrics().add(new Metric(inElement(in), 1));
+		Assert.assertNull("A metric should not flatten", measured.collectAssignments());
 	}
 
 	/**

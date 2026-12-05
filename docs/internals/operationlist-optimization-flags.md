@@ -1,6 +1,6 @@
 # OperationList Optimization Flags
 
-This document provides a detailed reference for the three static optimization
+This document provides a detailed reference for the two static optimization
 flags on `OperationList` that control how operation lists are compiled and
 executed:
 
@@ -8,9 +8,8 @@ executed:
 |------|---------|---------|
 | `enableAutomaticOptimization` | `false` | Automatically call `optimize()` before `get()` for non-uniform lists |
 | `enableSegmenting` | `false` | Group consecutive same-count operations into sub-lists during optimization |
-| `enableNonUniformCompilation` | `false` | Allow non-uniform lists to compile as a single kernel |
 
-All three are `public static boolean` fields, meaning they are **global process-wide
+Both are `public static boolean` fields, meaning they are **global process-wide
 settings**. Changing one affects every `OperationList` in the JVM.
 
 ---
@@ -28,7 +27,9 @@ example is the AudioScene pipeline, which interleaves scalar assignments
 
 Uniformity matters because compiling a list into a single hardware kernel
 requires all operations to agree on the kernel dispatch size. Non-uniform
-lists cannot be compiled into a single kernel without special handling.
+lists are never compiled into a single kernel. `OperationList.isUniformComputation()`
+is the one definition of the condition under which a list becomes one kernel:
+every member is a computation and the list is uniform.
 
 ---
 
@@ -43,7 +44,7 @@ non-uniform list before compiling/running it.
 ```java
 if (enableAutomaticOptimization && !isUniform()) {
     return optimize().get();
-} else if (isComputation() && (enableNonUniformCompilation || isUniform())) {
+} else if (isUniformComputation()) {
     // Compile to single kernel
 } else {
     // Fall through to sequential Runner execution
@@ -236,53 +237,6 @@ automatically gets `optimize()` called, which in turn triggers segmentation
 
 ---
 
-## `enableNonUniformCompilation`
-
-### What It Does
-
-When `true`, allows non-uniform `OperationList` instances to compile into a
-single hardware kernel even when their children have different parallelism
-counts.
-
-**Code path** (`OperationList.get()`):
-```java
-} else if (isComputation() && (enableNonUniformCompilation || isUniform())) {
-    AcceleratedComputationOperation<Void> op = compileRunnable(this);
-    op.load();
-    return op;
-}
-```
-
-The compiled operation takes its function name from the list, which is a `NamedFunction`, and
-`load()` compiles the kernel now rather than on the first run.
-
-Without this flag, only uniform lists (where `isUniform()` returns `true`)
-can compile to a single kernel. With it, any list where `isComputation()`
-is `true` can compile regardless of uniformity.
-
-### Risks of Enabling
-
-| Risk | Description |
-|------|-------------|
-| **Kernel dispatch mismatch** | A kernel compiled from operations with counts 1 and 4096 must dispatch with a single work-item count. The generated code may not correctly handle mixed-count operations in a single kernel. |
-| **Silent incorrect results** | If the kernel dispatch count is wrong, operations may silently produce wrong values (e.g., only computing the first element of a 4096-element vector) |
-| **Not widely tested** | This flag is rarely used; most code paths rely on uniformity or segmentation |
-
-### Interaction with Other Flags
-
-`enableNonUniformCompilation` is checked **after** `enableAutomaticOptimization`.
-If automatic optimization is enabled, non-uniform lists are routed to
-`optimize().get()` first, which typically segments them into uniform
-sub-lists. The `enableNonUniformCompilation` check is only reached when
-automatic optimization is disabled or the list is already uniform.
-
-**Precedence in `get()`:**
-1. If `enableAutomaticOptimization && !isUniform()` → optimize and recurse
-2. If `isComputation() && (enableNonUniformCompilation || isUniform())` → compile
-3. Otherwise → sequential `Runner` execution
-
----
-
 ## Decision Flow Diagram
 
 ```
@@ -300,7 +254,7 @@ OperationList.get()
 │               └── NO → ParallelProcess.super.optimize()
 │                         (handles isolation, strategy delegation)
 │
-├── isComputation() && (enableNonUniformCompilation || isUniform())?
+├── isUniformComputation()?
 │   └── YES → compile to single AcceleratedOperation kernel
 │
 └── Otherwise

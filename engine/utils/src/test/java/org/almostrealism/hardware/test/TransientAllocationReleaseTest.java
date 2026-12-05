@@ -19,6 +19,7 @@ package org.almostrealism.hardware.test;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
+import org.almostrealism.hardware.mem.MemorySharingRegime;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.AllocationTestFeatures;
@@ -138,11 +139,18 @@ public class TransientAllocationReleaseTest extends TestSuiteBase implements All
 			long activationBytes = allocatedMemoryOf(List.of(first));
 			assertTrue("the activations are not held by an accounting memory provider", activationBytes > 0);
 
+			MemorySharingRegime regime = compiled.getMemorySharingRegime();
+			long working = regime == null ? 4 * activationBytes : regime.getOccupiedBytes();
+			assertTrue("the four layers hold less than two activations of working memory: " + working,
+					working >= 2 * activationBytes);
+
 			compiled.releaseActivations();
 			long released = allocatedMemory();
-			log("beforeModel=" + beforeModel + " held=" + held + " released=" + released);
-			assertTrue("releasing the activations of four layers returned only " + (held - released) + " bytes",
-					held - released >= 4 * activationBytes);
+			log("beforeModel=" + beforeModel + " held=" + held + " released=" + released +
+					" workingMemory=" + working);
+			assertTrue("releasing the activations of four layers returned only " + (held - released) +
+							" of " + working + " bytes of working memory",
+					held - released >= working);
 
 			PackedCollection second = compiled.forward(input);
 			assertEquals(first.getMemLength(), second.getMemLength());

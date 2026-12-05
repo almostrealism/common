@@ -189,6 +189,13 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	private int delegateMemOffset;
 	/** Traversal ordering applied when accessing this adapter through the delegate. */
 	private TraversalOrdering delegateOrder;
+	/** Whether the contents of this data are meaningful only within a pass; see {@link #isTransient()}. */
+	private boolean transientContents;
+	/**
+	 * The number of {@link #pin() pins} on this data, while any of which it cannot be
+	 * {@link #relocate(MemoryData, int) relocated}; it remains {@link #isTransient() transient}.
+	 */
+	private int pins;
 
 	/**
 	 * Initializes backing memory if no delegate has been set.
@@ -250,27 +257,41 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
 		this.delegateOrder = order;
-
-		if (m != null) {
-			// A view of a root spans either its logical elements, which a view without an ordering
-			// reads through the root's ordering (so a compact root storing 3 of 9 still has 9), or
-			// its backing memory, the delegated length, which a gather makes the longer of the two
-			int extent = m.getDelegate() == null ?
-					Math.max(m.getMemLength(), m.getDelegatedLength()) : m.getMemLength();
-
-			if (m == this) {
-				throw new IllegalArgumentException("Circular delegate reference");
-			} else if (m.getDelegateDepth() > 25) {
-				throw new IllegalStateException("Delegation depth exceeded");
-			} else if (offset >= extent) {
-				throw new HardwareException("Delegate offset is out of bounds");
-			} else if (offset + getDelegatedLength() > extent) {
-				throw new HardwareException("MemoryData extends beyond the length of the delegate");
-			}
-		}
-
+		checkDelegate(m, offset);
 		this.delegateMem = m;
 		this.delegateMemOffset = offset;
+	}
+
+	/**
+	 * Verifies that this data, at its {@link #getDelegatedLength() delegated length}, can be a
+	 * view of {@code m} at {@code offset}, without changing anything. A {@code null} delegate is
+	 * always acceptable.
+	 *
+	 * <p>A view of a root spans either its logical elements, which a view without an ordering
+	 * reads through the root's ordering (so a compact root storing 3 of 9 still has 9), or its
+	 * backing memory, the delegated length, which a gather makes the longer of the two.</p>
+	 *
+	 * @param m      the prospective delegate, or {@code null}
+	 * @param offset the offset within {@code m}
+	 * @throws IllegalArgumentException if {@code m} is this data
+	 * @throws IllegalStateException    if the delegation would be too deep
+	 * @throws HardwareException        if this data would not fit within {@code m} at {@code offset}
+	 */
+	private void checkDelegate(MemoryData m, int offset) {
+		if (m == null) return;
+
+		int extent = m.getDelegate() == null ?
+				Math.max(m.getMemLength(), m.getDelegatedLength()) : m.getMemLength();
+
+		if (m == this) {
+			throw new IllegalArgumentException("Circular delegate reference");
+		} else if (m.getDelegateDepth() > 25) {
+			throw new IllegalStateException("Delegation depth exceeded");
+		} else if (offset < 0 || offset >= extent) {
+			throw new HardwareException("Delegate offset is out of bounds");
+		} else if ((long) offset + getDelegatedLength() > extent) {
+			throw new HardwareException("MemoryData extends beyond the length of the delegate");
+		}
 	}
 
 	/**
@@ -510,8 +531,85 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	}
 
 	/**
-	 * Deallocates the backing memory this data owns, drops the reference to memory it borrows,
-	 * and deallocates every version cached for another provider.
+	 * {@inheritDoc}
+	 *
+	 * <p>Set by the code that allocates this data, with {@link #setTransient(boolean)}.</p>
+	 */
+	@Override
+	public boolean isTransient() { return transientContents; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Pinning and {@link #relocate(MemoryData, int) relocating} are exclusive of one another,
+	 * so a relocation either completes before a pin is placed or is refused.</p>
+	 */
+	@Override
+	public synchronized void pin() { pins++; }
+
+	/** {@inheritDoc} */
+	@Override
+	public synchronized boolean isPinned() { return pins > 0; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * @throws IllegalStateException if this data is not pinned
+	 */
+	@Override
+	public synchronized void unpin() {
+		if (pins == 0) throw new IllegalStateException("Memory is not pinned");
+		pins--;
+	}
+
+	/**
+	 * Declares whether the contents of this data are meaningful only within a pass; see
+	 * {@link #isTransient()}. Only data with no delegate may be declared transient.
+	 *
+	 * @param transientContents true when the contents of this data do not outlive a pass
+	 * @throws HardwareException if this data is a view of other memory
+	 */
+	public void setTransient(boolean transientContents) {
+		if (transientContents && delegateMem != null) {
+			throw new HardwareException("Only memory with no delegate can be declared transient");
+		}
+
+		this.transientContents = transientContents;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The target is checked before anything changes, so a target this data does not fit
+	 * within is refused with this data still holding its memory and values. Only then is the
+	 * memory this data holds deallocated, as by {@link #destroy()}, and the delegate set. The
+	 * check of the pins and the move are one step with respect to {@link #pin()}. Data with a
+	 * {@link #getDelegateOrdering() delegate ordering} is refused, since the move sets no ordering
+	 * and the length of this data would change between the check and the move.</p>
+	 *
+	 * @throws HardwareException if this data does not fit within {@code target} at {@code offset}
+	 */
+	@Override
+	public synchronized void relocate(MemoryData target, int offset) {
+		if (!isTransient()) {
+			throw new UnsupportedOperationException("Only transient memory can be relocated");
+		} else if (pins > 0) {
+			throw new IllegalStateException("Pinned memory cannot be relocated");
+		} else if (target != null && delegateMem != null) {
+			throw new IllegalStateException("Memory that is already a view of other memory cannot be relocated");
+		} else if (delegateOrder != null) {
+			throw new IllegalStateException("Memory read through a delegate ordering cannot be relocated");
+		}
+
+		checkDelegate(target, offset);
+		releaseMemory();
+		evictedFrom = null;
+		setDelegate(target, offset, null);
+	}
+
+	/**
+	 * Deallocates the memory this data holds directly, when it owns it, and every version of
+	 * it cached on other providers, leaving no memory reserved by this data itself.
 	 */
 	private void releaseMemory() {
 		if (mem != null) {

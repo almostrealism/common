@@ -442,7 +442,7 @@ class LabelChangesTest(unittest.TestCase):
 
 class ReadyToLaunchTest(unittest.TestCase):
     """Each condition of the ready-to-launch marker, on and off. It mirrors the
-    ready-plan -> plan-ready -> verify-completion -> implement-plan chain."""
+    pr-target-ready-plan -> plan-ready -> verify-completion -> implement-plan chain."""
 
     REPO = "owner/repo"
 
