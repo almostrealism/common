@@ -20,6 +20,7 @@ import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.compute.ProcessOptimizationStrategy;
 import io.almostrealism.compute.ProcessReaders;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -208,5 +209,35 @@ public class ProcessReadersTests extends TestSuiteBase {
 		ParallelProcessContext child = ParallelProcessContext.of(base, root, 40);
 		Assert.assertSame(base.getReaders(), child.getReaders());
 		Assert.assertEquals(2, child.getReaders().getReaderCount(shared));
+	}
+
+	/**
+	 * A {@link ProcessContext} implementation that does not track reader counts reports a
+	 * single reader for every process, and contexts derived from it do the same.
+	 */
+	@Test(timeout = 10000)
+	public void contextWithoutReaderTrackingReportsOneReader() {
+		Vertex shared = Vertex.of();
+		Vertex root = new Vertex(100, List.of(shared, shared));
+
+		ProcessContext custom = new ProcessContext() {
+			@Override
+			public ProcessOptimizationStrategy getOptimizationStrategy() {
+				return ProcessContext.base().getOptimizationStrategy();
+			}
+
+			@Override
+			public int getDepth() { return 3; }
+		};
+
+		Assert.assertSame(ProcessReaders.unknown(), custom.getReaders());
+		Assert.assertEquals(1, custom.getReaders().getReaderCount(shared));
+
+		ParallelProcessContext converted = ParallelProcessContext.of(custom);
+		Assert.assertEquals(3, converted.getDepth());
+		Assert.assertEquals(1, converted.getReaders().getReaderCount(shared));
+
+		ParallelProcessContext child = ParallelProcessContext.of(custom, root, 40);
+		Assert.assertEquals(1, child.getReaders().getReaderCount(shared));
 	}
 }

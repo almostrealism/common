@@ -88,12 +88,12 @@ public interface ProcessContext {
 	 * tell how many readers would embed each process if it were not isolated.
 	 *
 	 * <p>Every context of one optimization pass shares the counts computed for the root of
-	 * that pass. A context created without a root reports a single reader for every
-	 * process.</p>
+	 * that pass. A context created without a root, including any implementation that does
+	 * not track reader counts, reports a single reader for every process.</p>
 	 *
 	 * @return the reader counts of the graph being optimized, never {@code null}
 	 */
-	ProcessReaders getReaders();
+	default ProcessReaders getReaders() { return ProcessReaders.unknown(); }
 
 	/**
 	 * Creates a base {@link ProcessContext} with default settings.
