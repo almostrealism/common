@@ -221,8 +221,9 @@ such design change back to this plan.
 
 One correction to a tempting conclusion: an earlier sweep noted "no MD5/SHA-1"
 and that is true of the Python and of the signing paths — but MD5 *is* used in
-Java (§5). It is used for download integrity, not authentication, which is why
-it does not appear here.
+Java (§5): for download-library integrity, and as a content-addressing identity
+hash (`Signature.md5`, asset and audio-library identifiers). Both are integrity
+or identity uses, not authentication, which is why they do not appear here.
 
 ---
 
@@ -255,6 +256,7 @@ Hashes / symmetric, for completeness (not quantum breaks):
 | Location | Primitive | Purpose | Note |
 |---|---|---|---|
 | `org.almostrealism.io.SystemUtils` | **MD5** `MessageDigest` | Checksum of downloaded hardware libraries | MD5 is collision-broken; for *download integrity against a malicious mirror* it should move to SHA-256. Not a quantum issue — a present-day issue. Owner call on scope |
+| `io.almostrealism.uml.Signature.md5`, `SystemUtils.md5(File)` (e.g. `ProducerComputationBase` cache keys, `Asset`/audio-library content identifiers) | **MD5** | Content-addressing — cache keys and content identity | Not a security boundary and not a quantum issue: a collision here forges an *identity*, not a signature or a trusted download. Leave as-is unless the owner wants a uniform SHA-256 identity hash |
 | `io.almostrealism.uml.Signature`, `GitOperations`, test digests | SHA-256 | Fingerprints, content IDs | Fine |
 | All HMAC sites (§4) | HMAC-SHA-256 | Authentication | Fine |
 | `secrets.token_urlsafe`, `SecureRandom` | CSPRNG | Token/code/key generation | Fine; PQ key generation would use these same CSPRNGs |
