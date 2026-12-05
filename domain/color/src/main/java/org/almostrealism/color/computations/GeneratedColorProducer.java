@@ -22,6 +22,7 @@ import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationInfo;
@@ -119,6 +120,18 @@ public class GeneratedColorProducer<T> implements Generated<T, Producer<PackedCo
 	@Override
 	public Collection<Process<?, ?>> getChildren() {
 		return p instanceof Process ? ((Process) p).getChildren() : Collections.emptyList();
+	}
+
+	/**
+	 * Reports the destinations of the wrapped producer, since {@link #getChildren()} presents
+	 * its children in place of the producer itself. A wrapped producer that is not a
+	 * {@link Process} exposes nothing, so its destinations are incomplete.
+	 *
+	 * @return the destinations of the wrapped producer
+	 */
+	@Override
+	public ProcessCollection getDestinations() {
+		return p instanceof Process ? ((Process<?, ?>) p).getDestinations() : ProcessCollection.empty(false);
 	}
 
 	/**

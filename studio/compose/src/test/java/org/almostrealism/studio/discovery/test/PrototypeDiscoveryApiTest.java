@@ -219,7 +219,8 @@ public class PrototypeDiscoveryApiTest extends TestSuiteBase {
 		List<PrototypeDiscovery.PrototypeResult> results =
 				PrototypeDiscovery.discoverPrototypes(library, 10, null);
 
-		PrototypeIndexData index = PrototypeDiscovery.buildIndex(results);
+		PrototypeIndexData index = PrototypeDiscovery.buildIndex(results,
+				library.currentModelId(), library.getAllIdentifiers().size());
 
 		Assert.assertNotNull("Index must not be null", index);
 		Assert.assertFalse("Index should have communities",

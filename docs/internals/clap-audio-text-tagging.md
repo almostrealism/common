@@ -118,7 +118,11 @@ by default ten seconds), and reads the clip's valid length at run time:
 
 - **Input contract.** A clip must be at least `Clap2Config.MIN_CLIP_SAMPLES` (one analysis window);
   a shorter clip is rejected with an `IllegalArgumentException`. The centered STFT reflect-pads a
-  clip by half a window on each side, which needs a clip longer than that.
+  clip by half a window on each side, which needs a clip longer than that. A `WaveTagProvider`
+  over this model reports `Clap2Config.minimumClipFrames(sampleRate)` from
+  `getMinimumAnalysisFrames(int)` (about 1,412 frames at 44.1 kHz). `WaveDetailsFactory` then pads a
+  shorter sound with trailing silence before tagging it, so the sound is tagged once instead of
+  being left without tags and re-analysed at every launch.
 - **A short clip is padded, and the padding is masked.** A clip that fits one window is copied into
   the window buffer and its valid length recorded on the device; the patches beyond the clip are
   masked out of every attention and of the pool, and the buffer is reflect-padded at the *clip's*

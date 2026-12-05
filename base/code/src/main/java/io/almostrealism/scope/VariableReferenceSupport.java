@@ -58,7 +58,7 @@ public interface VariableReferenceSupport {
 	 * {@link Repeated}.
 	 *
 	 * <p>Only what the code names is added. Code that runs a body it does not contain (a call,
-	 * a required scope, explicit code) may also change values it does not name; whether it may
+	 * a required scope) may also change values it does not name; whether it may
 	 * write an element of a particular array is answered by
 	 * {@link #containsAssignment(ArrayVariable, long, long)}.</p>
 	 *

@@ -43,6 +43,9 @@ public interface WaveDataFeatureProvider {
 	/**
 	 * Computes feature vectors directly from the given WaveData.
 	 *
+	 * <p>The result must not share memory with {@code waveData}: a caller that padded the
+	 * audio for this call releases the padded copy as soon as it returns.</p>
+	 *
 	 * @param waveData the audio data to extract features from
 	 * @return feature vector as a PackedCollection
 	 */
@@ -61,6 +64,27 @@ public interface WaveDataFeatureProvider {
 	 * @return feature sample rate in frames per second
 	 */
 	double getFeatureSampleRate();
+
+	/**
+	 * Returns the minimum number of audio frames, at this provider's
+	 * {@link #getAudioSampleRate() sample rate}, that {@link #computeFeatures(WaveData)}
+	 * needs in order to produce at least one feature frame.
+	 *
+	 * <p>A provider whose analysis window, hop or encoder downsampling ratio spans more than a
+	 * single sample reports that span here: the smallest input that yields one valid feature
+	 * frame, never a maximum or preferred clip length. A caller analysing a shorter clip pads
+	 * it up to this length rather than asking the provider for features it cannot compute,
+	 * and passes every clip at least this long unpadded. Feeding a clip shorter than this to
+	 * {@link #computeFeatures(WaveData)} may yield no feature frames or fail outright, which
+	 * is why {@link WaveDetailsFactory#forExisting(WaveDetails)} pads to this minimum.</p>
+	 *
+	 * <p>The default is {@code 1}: a provider with no minimum analyses any non-empty clip.</p>
+	 *
+	 * @return the minimum analysis length in audio frames, at least one
+	 */
+	default int getMinimumAnalysisFrames() {
+		return 1;
+	}
 
 	/**
 	 * Returns the identifier of the model that produces this provider's features.

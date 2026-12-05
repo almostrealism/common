@@ -1,5 +1,16 @@
 name: "Register Workstream"
 
+# Named `pr-target-*` because it is triggered by `pull_request_target`.
+# GitHub's default Actions policy on a public repository blocks
+# `pull_request_target`; the owner permits it with one event-policy entry,
+# restricted to trusted actors, whose target is a single path pattern —
+# `.github/workflows/pr-target-*.yaml`. Every `pull_request_target` workflow
+# shares this prefix so that one pattern covers exactly them and no other,
+# leaving every other workflow unrestricted. A workflow that gains a
+# `pull_request_target` trigger must take this prefix, and no workflow without
+# that trigger may use it. tools/tests/test_pr_target_workflow_naming.py pins
+# both directions.
+#
 # Registers a pull request's branch as a FlowTree workstream even when the PR
 # conflicts with its base.
 #
@@ -36,7 +47,7 @@ name: "Register Workstream"
 # the PR-head copy it is forced to run. Every PR-derived value reaches the
 # script through `env:`, never interpolated into a `run:` body where a crafted
 # branch name could execute. Permissions are the minimum (`contents: read`, for
-# the checkout). This mirrors `cancel-merged-pr-runs.yaml`'s
+# the checkout). This mirrors `pr-target-cancel-merged-pr-runs.yaml`'s
 # `cancel-branch-jobs` job, which holds the same controller credential under
 # `pull_request_target` on the same reasoning. Never add a `ref:` to the
 # checkout, and never move this job into a file beside jobs that build PR code.
