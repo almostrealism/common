@@ -1,0 +1,173 @@
+---
+status: proposed
+created: 2026-12-05
+closed:
+tracker: [6fb02eb7-7b87-4bc9-aa57-a3fce249dbc8]
+---
+
+# Fix the OpenCL native VM crash in RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic
+
+Plans tracker task **6fb02eb7-7b87-4bc9-aa57-a3fce249dbc8** — *"test-cl (1) OpenCL
+forked VM crash in engine/utils Group 1 (no crash-report artifact)"* — in release
+**Common 0.78**.
+
+## Motivation
+
+Master run 47434043969 (commit `a37acc07711e`, 2026-12-04), job 145408968304
+"Run Utils Tests (Group 1)" on the OpenCL lane (`test-cl`, `AR_HARDWARE_DRIVER=native,cl`,
+ROCm/AMD), died with:
+
+```
+[ERROR] The forked VM terminated without properly saying goodbye. VM crash or System.exit called?
+[ERROR] Process Exit Code: 134
+```
+
+Master runs are never retried, so a single crash on a required lane leaves master
+red. The task was filed with the cause unconfirmed and "no individual test named."
+The planning investigation resolved both points, so the task is now actionable:
+
+- **Exit code 134 is SIGABRT** — an abort, not `137`/SIGKILL (OOM) and not
+  `139`/SIGSEGV. This is therefore **not** the previously-fixed OpenCL
+  stack-overflow crash. That earlier failure reported `139` with no `hs_err`, and
+  its fix — `CLProgram.compile()` building on a 64 MB stack thread
+  (`COMPILATION_STACK_SIZE`) — is already in master and predates this commit.
+- **The crashing test is named** by the `CrashAttributionRunListener` breadcrumb
+  (registered in `engine/utils/pom.xml`; it prints to the fork's stdout, which
+  lands in the GitHub console log, not in a surefire XML). In the raw job log the
+  last `testStarted=` with no matching `testFinished=` is
+  `ropeFormulaGradientRealistic(org.almostrealism.ml.test.RotaryEmbeddingGradientTests)`
+  — an `engine/utils` test class. It crashed ~1.5 s after starting; its sibling
+  `ropeFormulaGradientLarge` (same 262 K-element Jacobian, different shape)
+  finished immediately before.
+
+The operation is a RoPE-formula Jacobian: `RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic`
+runs `result.delta(x)` over `input * cos(freqs) + rotateHalf(input) * sin(freqs)`
+at `batch=1, heads=2, seqLen=16, rotaryDim=16` (512-element output, 512×512
+Jacobian), built from `subset`, `concat`, `repeat`, `cos`, `sin`, `multiply`,
+`add`, and evaluated on the ROCm OpenCL backend. A SIGABRT here is a native fault
+in a specific compiled gradient kernel for a specific shape — the kind of defect
+this project treats as a real bug to fix, not as noise.
+
+## Scope
+
+This plan covers resolving the native crash in that one operation, within
+`engine/utils` and the base layers the gradient machinery lives in.
+
+In scope:
+
+- Reproduce `RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic` on an
+  available accelerator host and characterise backend-specificity (does it abort
+  on OpenCL only, or also on native/Metal/CUDA?).
+- Diagnose the abort by inspecting the **generated kernel** for the RoPE-formula
+  delta (the `subset`/`concat` gradient path is the leading suspect) via
+  `ar-profile-analyzer`, before adding any framework probe.
+- Fix the production cause — in the delta/`subset`/`concat` computation machinery
+  (`base/collect`, `base/code`) or the OpenCL backend (`base/hardware/cl`) — so
+  the existing test passes on the OpenCL lane.
+
+Explicitly **out of scope** (named as a dependency / follow-up, not widened into
+this branch):
+
+- Adding crash-report collection to the OpenCL (and other GPU) test lanes. That is
+  CI work under the CI-file lock and must land on a `ci/...` branch; it is filed
+  as task **d0e24cf4-d981-44c6-9b9b-c93e53434398**. It does not fix the crash, but
+  it is what makes any *future* OpenCL fork crash attributable with the abort
+  message instead of only the console breadcrumb.
+- The existing test must not be weakened to go green (no shrunk dimensions, no
+  raised `@TestDepth`, no skip-gating). `ropeFormulaGradientRealistic` is the
+  specification; it is fixed by production code, not by editing the test.
+
+## Approach
+
+Grounded in the code as it stands:
+
+1. **Establish reproduction and backend-specificity.** Run
+   `RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic` (a bounded
+   single-method selection) under each backend the host offers. The ideal host is
+   the ROCm/AMD OpenCL fleet, but no FlowTree label exposes it; the best available
+   accelerator host is macOS, which offers both Metal and Apple's OpenCL
+   (`AR_HARDWARE_DRIVER=cl`) plus the native CPU path. Run the method under
+   `native`, `mtl`, and `cl` and record which abort/pass. If the SIGABRT
+   reproduces on Apple OpenCL or any available backend, diagnose it there; if it
+   reproduces on none, see the fallback below. The sibling `ropeFormulaGradientLarge`
+   (passes) and the isolated-component tests (`rotateHalfGradient*`,
+   `concatGradient*`, `subsetGradient*`, `rotateHalfTimesSinGradient*`) in the same
+   class are the natural differential: run them to localise which sub-operation
+   and which shape triggers the abort.
+
+2. **Read the generated kernel, don't theorise.** Per the kernel-behaviour rule,
+   load the operation profile (the test writes `results/ropeRealistic.xml`) in
+   `ar-profile-analyzer` and inspect `get_source` and the argument offsets/sizes
+   for the delta kernel. A SIGABRT on OpenCL most often means an out-of-bounds
+   device access or a glibc heap abort from a mis-sized buffer in a generated
+   `subset`/`concat` gradient kernel — which is read directly off the generated
+   source and its argument bindings, not inferred from execution ordering. The
+   2026-03-04 master note on `TransitiveDeltaExpressionComputation.delta()` /
+   `CollectionSubsetComputation` (identity child treated as dense for subset
+   Jacobians) is the closest prior art for where the subset/concat delta is built;
+   confirm whether this shape drives a bad index or buffer size there.
+
+3. **Fix at the expression/computation level.** If the generated kernel is wrong
+   (bad bound, redundant brackets masking an unmerged n-ary op, a mis-sized
+   argument), the defect is in how the `Expression` tree for the delta is built or
+   simplified, or in how the OpenCL `LanguageOperations` renders it — fixed there,
+   never by post-processing source or relaxing a compiler/driver limit. If the
+   crash is specific to the OpenCL backend's handling of a construct the other
+   backends accept (the recurring CL-vs-Metal builtin/typing divergence class),
+   the fix belongs in the OpenCL backend (`base/hardware/.../cl`), respecting the
+   `TraversalOrdering`/interface contracts rather than adding a parallel variant.
+
+4. **Prove it.** `ropeFormulaGradientRealistic` and its siblings pass; run the
+   relevant bounded selection from `RotaryEmbeddingGradientTests` under the
+   available backends with explicit timeouts, and run the build validator. CI's
+   OpenCL lane on master is the final arbiter for the ROCm-specific path.
+
+**Fallback if it cannot be reproduced on any available host.** OpenCL on ROCm is
+not reachable from a FlowTree node, and Apple's OpenCL differs from AMD's, so the
+abort may not reproduce locally. In that case the honest resolution is the task's
+second clause — *confirmed transient and no longer recurs on master* — supported
+by: (a) checking whether `test-cl` group 1 has re-crashed on `ropeFormulaGradientRealistic`
+in subsequent master runs, and (b) landing the CI crash-report-collection
+follow-up (task d0e24cf4) so that the next recurrence, if any, records the abort
+message. Do **not** mark the task done on "could not reproduce" alone without
+either a fix or a genuine transient confirmation.
+
+## Success criteria
+
+A reviewer can confirm the task is done when **one** of:
+
+- **Fixed:** `RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic` (unchanged
+  — same dimensions, `@TestDepth(3)`, timeout) passes on the OpenCL lane on master,
+  the diagnosis names the native cause (from the generated kernel), and the fix is
+  production code in the gradient/`subset`/`concat` machinery or the OpenCL backend.
+  The full `RotaryEmbeddingGradientTests` class still passes on the other backends
+  (no regression), and the build validator is clean.
+- **Confirmed transient:** evidence that the crash does not recur on master across
+  subsequent runs, with the CI crash-report-collection follow-up (d0e24cf4) landed
+  so a recurrence would be captured.
+
+## Dependencies and open questions
+
+- **Reproduction host (open question for the approver).** There is no FlowTree
+  label for the ROCm/AMD OpenCL fleet; the accompanying workstream settings pin
+  `platform: macos` because macOS is the only accelerator host available and it
+  offers Metal + Apple OpenCL + native for differential testing. The approver
+  should know that a ROCm-specific abort may not reproduce on Apple OpenCL, in
+  which case the fallback (transient confirmation + CI follow-up) applies.
+- **CI dependency (out of scope here).** Task **d0e24cf4-d981-44c6-9b9b-c93e53434398**
+  adds crash-report collection to the GPU lanes on a `ci/...` branch. It is not a
+  blocker for a fix that reproduces locally, but it is the only route to the abort
+  message if the crash is reproducible only on the CI fleet.
+- **Determinism.** Whether this is deterministic for the `(1,2,16,16)` shape or a
+  transient driver abort is unconfirmed until reproduction. The shape-specificity
+  (the same-size `ropeFormulaGradientLarge` passed) leans toward deterministic,
+  but that is a hypothesis to test, not a conclusion.
+
+## Estimated complexity
+
+**Medium.** The crash is already attributed to one operation and one shape, and
+the test is the proof — but the work is gated on reproducing a native OpenCL abort
+without direct access to the ROCm fleet, and the fix may reach into the
+delta/`subset`/`concat` expression machinery. It could grow to **large** if the
+root cause is a general defect in the subset/concat Jacobian construction rather
+than an OpenCL-rendering issue.
