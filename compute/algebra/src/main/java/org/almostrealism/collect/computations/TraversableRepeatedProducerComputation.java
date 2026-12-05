@@ -172,7 +172,10 @@ public abstract class TraversableRepeatedProducerComputation
 	 * {@link io.almostrealism.compute.ProcessReaders reader} in the graph being optimized.
 	 * Each reader would embed it and repeat all of its iterations, so a reduction that
 	 * several consumers share stays in a kernel of its own, computed once, however small
-	 * it is.</p>
+	 * it is. The same holds when the number of readers is not known, because the pass did not
+	 * start at the root of the graph (see {@link io.almostrealism.compute.ProcessReaders#hasSingleReader});
+	 * the computation is then isolated by its iteration count as it was before the
+	 * small-work rule existed.</p>
 	 *
 	 * <p>Without a context there is no consumer to describe, and embedding is not favored.</p>
 	 *
@@ -182,7 +185,7 @@ public abstract class TraversableRepeatedProducerComputation
 	protected boolean isEmbeddingFavored(ProcessContext context) {
 		if (context == null) return false;
 
-		if (context.getReaders().getReaderCount(this) > 1) return false;
+		if (!context.getReaders().hasSingleReader(this)) return false;
 
 		ParallelProcessContext consumer = ParallelProcessContext.of(context);
 		if (consumer.getAggregationCount() > 1) return false;

@@ -71,7 +71,18 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	 * @return the isolated processes of the optimized graph, in depth-first order
 	 */
 	private List<Process<?, ?>> isolatedProcesses(CollectionProducer graph) {
-		return Process.asProcess(graph).optimize().all()
+		return isolatedProcesses(Process.asProcess(graph).optimize());
+	}
+
+	/**
+	 * Returns every isolated process in an optimized graph, including isolated processes nested
+	 * inside other isolated processes.
+	 *
+	 * @param optimized the optimized graph
+	 * @return the isolated processes of the graph, in depth-first order
+	 */
+	private List<Process<?, ?>> isolatedProcesses(Process<?, ?> optimized) {
+		return optimized.all()
 				.filter(p -> p instanceof Isolated)
 				.<Process<?, ?>>map(p -> p)
 				.collect(Collectors.toList());
@@ -187,6 +198,27 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 
 		List<Process<?, ?>> isolated = isolatedProcesses(graph);
 		Assert.assertFalse("A small reduction with one reader is embedded",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * A pass started with {@link ProcessContext#base()} does not know how many readers each
+	 * process has, so the same small reduction, read only by a product, is isolated by its
+	 * iteration count as it was before the small-work rule existed. Embedding it there could
+	 * repeat it in readers the pass cannot see.
+	 */
+	@Test(timeout = 60000)
+	public void smallReductionWithUnknownReadersIsIsolated() {
+		int rows = 10;
+		int cols = 40;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer total = cp(x).sum(1).reshape(rows, 1, 1);
+		CollectionProducer graph = cp(x).multiply(total);
+
+		List<Process<?, ?>> isolated =
+				isolatedProcesses(Process.asProcess(graph).optimize(ProcessContext.base()));
+		Assert.assertTrue("A small reduction with unknown readers is isolated",
 				containsIsolatedReduction(isolated));
 	}
 

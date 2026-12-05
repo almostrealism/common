@@ -278,7 +278,11 @@ Two decisions consult it:
   would repeat all of its iterations, so a shared reduction stays in a kernel of its own
   however small it is. `Process.optimize()` counts the readers of every process once per
   pass (`ProcessReaders`, the number of paths from the root to the process), and every
-  context of the pass carries those counts (`ProcessContext.getReaders()`).
+  context of the pass carries those counts (`ProcessContext.getReaders()`). Embedding is
+  favored only for a reduction those counts cover with exactly one reader
+  (`ProcessReaders.hasSingleReader`). A pass started with `optimize(ProcessContext.base())`,
+  or with a context that does not track readers, covers no process, so its reductions keep the
+  isolation they had before the small-work rule existed.
 - **An aggregating parent's children.** `ParallelismTargetOptimization` keeps the children of
   a parent whose context records an aggregation inline, before comparing scores, when the
   fused kernel (the parent's parallelism, with the aggregation count times the expansion

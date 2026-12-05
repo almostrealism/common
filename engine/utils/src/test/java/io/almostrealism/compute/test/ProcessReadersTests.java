@@ -170,6 +170,39 @@ public class ProcessReadersTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Only a process the counts cover and that one path reaches has a single reader: a
+	 * shared process, a process outside the graph, and every process of counts with no root
+	 * do not, even though {@link ProcessReaders#getReaderCount(Process)} reports one for
+	 * those that are not covered. A recorded optimized copy has the answer of its original.
+	 */
+	@Test(timeout = 10000)
+	public void singleReaderRequiresCoverage() {
+		Vertex leaf = Vertex.of();
+		Vertex shared = Vertex.of(leaf);
+		Vertex single = Vertex.of();
+		Vertex root = Vertex.of(shared, shared, single);
+		Vertex outside = Vertex.of();
+		ProcessReaders readers = ProcessReaders.of(root);
+
+		Assert.assertTrue(readers.hasSingleReader(root));
+		Assert.assertTrue(readers.hasSingleReader(single));
+		Assert.assertFalse(readers.hasSingleReader(shared));
+		Assert.assertFalse(readers.hasSingleReader(leaf));
+		Assert.assertFalse(readers.hasSingleReader(outside));
+		Assert.assertFalse(ProcessReaders.unknown().hasSingleReader(single));
+		Assert.assertFalse(ProcessReaders.of(null).hasSingleReader(single));
+		Assert.assertFalse(ProcessContext.base().getReaders().hasSingleReader(root));
+		Assert.assertTrue(ProcessContext.base(root).getReaders().hasSingleReader(single));
+
+		Vertex singleCopy = Vertex.of();
+		Vertex sharedCopy = Vertex.of();
+		readers.recordOptimized(single, singleCopy);
+		readers.recordOptimized(shared, sharedCopy);
+		Assert.assertTrue(readers.hasSingleReader(singleCopy));
+		Assert.assertFalse(readers.hasSingleReader(sharedCopy));
+	}
+
+	/**
 	 * An optimized copy recorded as the replacement of a process has the readers of that
 	 * process, while recording a replacement for a process outside the graph changes nothing.
 	 */

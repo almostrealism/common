@@ -89,7 +89,9 @@ public interface ProcessContext {
 	 *
 	 * <p>Every context of one optimization pass shares the counts computed for the root of
 	 * that pass. A context created without a root, including any implementation that does
-	 * not track reader counts, reports a single reader for every process.</p>
+	 * not track reader counts, reports a single reader for every process, but covers none of
+	 * them, so a decision that requires {@link ProcessReaders#hasSingleReader(Process) a
+	 * known single reader} is never made for it.</p>
 	 *
 	 * @return the reader counts of the graph being optimized, never {@code null}
 	 */

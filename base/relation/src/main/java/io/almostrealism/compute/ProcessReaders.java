@@ -78,6 +78,24 @@ public class ProcessReaders {
 	}
 
 	/**
+	 * Indicates whether these counts cover the given process and it has exactly one reader.
+	 *
+	 * <p>Unlike {@link #getReaderCount(Process)}, which reports one reader for a process the
+	 * counts do not cover, this is {@code false} for such a process: when a decision is only
+	 * safe for a process with a single reader, an unknown number of readers does not qualify.
+	 * This is the case for every process of a pass that did not start at its root, such as
+	 * one optimized with {@link ProcessContext#base()} or with a context that does not track
+	 * reader counts.</p>
+	 *
+	 * @param process the process
+	 * @return {@code true} if the process is covered by these counts and has one reader
+	 */
+	public boolean hasSingleReader(Process<?, ?> process) {
+		Long count = counts.get(process);
+		return count != null && count == 1L;
+	}
+
+	/**
 	 * Records that the given optimized process replaces the given original in the graph, so
 	 * that it has the same number of readers. Nothing is recorded when the original is not
 	 * covered by these counts.
