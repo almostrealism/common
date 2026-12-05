@@ -1,0 +1,237 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.api;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import fi.iki.elonen.NanoHTTPD;
+import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.github.CiTrigger;
+import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.workstream.Workstream;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Tests the on-demand settled-CI route of {@link SettledCiHandler}
+ * ({@code POST /api/workstreams/{id}/settled-ci}): the posted branch's test run
+ * is started through the workstream's trigger without a job having ended, and
+ * every {@link CiTrigger.Outcome} is reported distinctly so a failed start is
+ * never read as a started run.
+ */
+public class SettledCiHandlerTest extends TestSuiteBase {
+
+    /** The identifier the stub workstream lookup answers to. */
+    private static final String WORKSTREAM_ID = "ws-held";
+    /** The feature branch whose settled CI is requested. */
+    private static final String BRANCH = "feature/held";
+
+    /**
+     * A GitHub double whose reads succeed from memory. It records the
+     * {@code owner/repo} and ref of every deployment it is asked to create, and
+     * can be told the head commit already has its deployment or that GitHub
+     * refuses the creation.
+     */
+    private static final class RecordingGitHub extends GitHubProxyHandler {
+        /** {@code owner/repo@ref} of every deployment created. */
+        private final List<String> deployed = new ArrayList<>();
+        /** Whether the head commit already carries the deployment. */
+        private boolean alreadyDeployed;
+        /** Whether GitHub refuses to create the deployment. */
+        private boolean refuse;
+
+        /** Creates a double over an unreachable API so no real request is made. */
+        RecordingGitHub() {
+            super(Map.of("almostrealism", "tok"), "http://127.0.0.1:1");
+        }
+
+        @Override
+        public String resolveGithubToken(String org) {
+            return "tok";
+        }
+
+        @Override
+        public String fetchHeadSha(String ownerRepo, String branch, String token) {
+            return "sha-" + branch;
+        }
+
+        @Override
+        public boolean hasDeployment(String ownerRepo, String sha, String environment, String token) {
+            return alreadyDeployed;
+        }
+
+        @Override
+        public boolean createDeployment(String ownerRepo, String ref, String environment,
+                                        String description, String token) {
+            if (refuse) return false;
+            deployed.add(ownerRepo + "@" + ref);
+            return true;
+        }
+    }
+
+    /** A body reader that answers every request with one fixed body. */
+    private static final class FixedBodyReader extends RequestBodyReader {
+        /** The body returned for every request. */
+        private final String body;
+
+        /** Creates a reader returning {@code body}. */
+        FixedBodyReader(String body) {
+            this.body = body;
+        }
+
+        @Override
+        public String read(NanoHTTPD.IHTTPSession session) {
+            return body;
+        }
+    }
+
+    /** A workstream on Common's repository with the given settled-CI trigger spec. */
+    private static Workstream workstream(String trigger) {
+        Workstream ws = new Workstream(null, "#w-held");
+        ws.setDefaultBranch(BRANCH);
+        ws.setBaseBranch("master");
+        ws.setRepoUrl("https://github.com/almostrealism/common.git");
+        ws.setSettledCiTrigger(CiTrigger.parse(trigger));
+        return ws;
+    }
+
+    /** Builds the handler under test over one workstream and a fixed request body. */
+    private static SettledCiHandler handler(Workstream ws, GitHubProxyHandler github, String body) {
+        return new SettledCiHandler(id -> WORKSTREAM_ID.equals(id) ? ws : null, github,
+                new FixedBodyReader(body));
+    }
+
+    /** The request body naming {@link #BRANCH}. */
+    private static String branchBody(String branch) {
+        return "{\"branch\":\"" + branch + "\"}";
+    }
+
+    /** Parses a fixed-length response's body as JSON. */
+    private static JsonNode json(Response response) {
+        try (InputStream in = response.getData()) {
+            return new ObjectMapper().readTree(in);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * A workstream with a deployment trigger has its test deployment created
+     * for the posted branch, and the response reports the run as started.
+     */
+    @Test(timeout = 10000)
+    public void startsDeploymentForPostedBranch() {
+        RecordingGitHub github = new RecordingGitHub();
+        Response response = handler(workstream("deployment:test"), github, branchBody(BRANCH))
+                .handleStart(null, WORKSTREAM_ID);
+
+        assertEquals(Response.Status.OK, response.getStatus());
+        JsonNode body = json(response);
+        assertTrue(body.get("ok").asBoolean());
+        assertTrue("a created deployment is a started run", body.get("started").asBoolean());
+        assertEquals("STARTED", body.get("outcome").asText());
+        assertEquals("exactly one deployment is created", 1, github.deployed.size());
+        assertEquals("almostrealism/common@" + BRANCH, github.deployed.get(0));
+    }
+
+    /**
+     * A head commit that already carries its deployment is reported as
+     * started, with the outcome naming why nothing new was created.
+     */
+    @Test(timeout = 10000)
+    public void alreadyStartedHeadReportsStartedWithoutDeploying() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.alreadyDeployed = true;
+        JsonNode body = json(handler(workstream("deployment:test"), github, branchBody(BRANCH))
+                .handleStart(null, WORKSTREAM_ID));
+
+        assertTrue(body.get("started").asBoolean());
+        assertEquals("ALREADY_STARTED", body.get("outcome").asText());
+        assertTrue("no second deployment for the same head", github.deployed.isEmpty());
+    }
+
+    /**
+     * A workstream with no settled-CI trigger attempts nothing and says so:
+     * {@code started:false} with a successful response, because there is no
+     * run for the caller to wait for.
+     */
+    @Test(timeout = 10000)
+    public void workstreamWithoutTriggerReportsNotStarted() {
+        RecordingGitHub github = new RecordingGitHub();
+        Response response = handler(workstream(null), github, branchBody(BRANCH))
+                .handleStart(null, WORKSTREAM_ID);
+
+        assertEquals(Response.Status.OK, response.getStatus());
+        JsonNode body = json(response);
+        assertTrue(body.get("ok").asBoolean());
+        assertFalse(body.get("started").asBoolean());
+        assertEquals(SettledCiHandler.NOT_ATTEMPTED, body.get("outcome").asText());
+        assertTrue(github.deployed.isEmpty());
+    }
+
+    /**
+     * GitHub refusing the deployment is a failure, never a started run: the
+     * response is an error with {@code ok:false} and {@code started:false}.
+     */
+    @Test(timeout = 10000)
+    public void refusedDeploymentIsReportedAsFailure() {
+        RecordingGitHub github = new RecordingGitHub();
+        github.refuse = true;
+        Response response = handler(workstream("deployment:test"), github, branchBody(BRANCH))
+                .handleStart(null, WORKSTREAM_ID);
+
+        assertEquals(Response.Status.INTERNAL_ERROR, response.getStatus());
+        JsonNode body = json(response);
+        assertFalse(body.get("ok").asBoolean());
+        assertFalse(body.get("started").asBoolean());
+        assertEquals("FAILED", body.get("outcome").asText());
+        assertTrue(body.get("error").asText().contains(BRANCH));
+    }
+
+    /** An unknown workstream identifier is a 404 and touches nothing. */
+    @Test(timeout = 10000)
+    public void unknownWorkstreamIsNotFound() {
+        RecordingGitHub github = new RecordingGitHub();
+        Response response = handler(workstream("deployment:test"), github, branchBody(BRANCH))
+                .handleStart(null, "ws-unknown");
+
+        assertEquals(Response.Status.NOT_FOUND, response.getStatus());
+        assertFalse(json(response).get("ok").asBoolean());
+        assertTrue(github.deployed.isEmpty());
+    }
+
+    /** A request that names no branch is rejected before any GitHub call. */
+    @Test(timeout = 10000)
+    public void missingBranchIsBadRequest() {
+        RecordingGitHub github = new RecordingGitHub();
+        Response response = handler(workstream("deployment:test"), github, "{}")
+                .handleStart(null, WORKSTREAM_ID);
+
+        assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
+        assertTrue(github.deployed.isEmpty());
+    }
+}

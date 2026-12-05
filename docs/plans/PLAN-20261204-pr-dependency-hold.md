@@ -1,8 +1,8 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-04
 closed:
-tracker: [1d3bdbe5-7fdc-46bd-b99b-cc51d56ebb0e]
+tracker: [1d3bdbe5-7fdc-46bd-b99b-cc51d56ebb0e, 0b2e1d50-a938-4711-b229-d109fcd7e879]
 ---
 
 # Let a pull request declare that it depends on another open pull request
@@ -103,15 +103,19 @@ There is one parser, imported by the labeller, the submit hold and the dispatche
 `importlib` pattern `pr-status-labels.py` uses for `collect-observed-flakes.py`). It also has a
 small CLI for the shell caller.
 
-- `parse_dependencies(body) -> tuple[int, ...]`: every line matching
+- `parse_dependencies(body, own_number) -> tuple[int, ...]`: every line matching
   `^\s*Depends-on:\s*(.+)$` (case-insensitive key). It splits the value on commas and whitespace
   and accepts only tokens of the form `#<digits>`, deduplicated and in order. It ignores anything
-  else: `owner/repo#N`, URLs, bare numbers, text, a `Depends-on:` inside a fenced code block, and a
-  self-reference to the pull request's own number. A `None` or empty body yields `()`.
+  else: `owner/repo#N`, URLs, bare numbers, text, a `Depends-on:` inside a fenced code block, and
+  `own_number`, the pull request's own number, so a self-reference can never hold a pull request
+  forever. Every caller knows the number of the pull request whose body it parses and passes it.
+  A `None` or empty body yields `()`.
 - `dependency_states(client, numbers) -> list[Dependency]`, where `Dependency` holds
-  `(number, state)` and state is `open`, `merged`, `closed` (unmerged) or `missing`. It is read
-  from `GET pulls/{n}`: `state`, `merged_at`, and `merge_commit_sha`. A 404 means the number is an
-  issue or does not exist, which gives `missing`.
+  `(number, state, merge_commit_sha)` and state is `open`, `merged`, `closed` (unmerged) or
+  `missing`. It is read from `GET pulls/{n}`: `state`, `merged_at`, and `merge_commit_sha`, which is
+  kept for a merged dependency (and `None` otherwise) because the resume pass (§5) compares the
+  dependent head against it. A 404 means the number is an issue or does not exist, which gives
+  `missing`.
 - `summarise(states) -> (verdict, reason)`. The verdict is `waiting` when any dependency is open,
   `broken` when none is open but one is closed unmerged or missing, and `clear` otherwise. The
   reason names the pull requests, e.g. "waiting on #1205".
@@ -132,8 +136,11 @@ In `tools/ci/pr-status-labels.py`:
   - a `pr-dependency` commit status on the head commit (`pending`, description
     "Waiting on #1205"). It shows in the pull request's checks list next to the failure it
     explains, and is set to `success` once the dependencies are clear. This needs `statuses: write`
-    on the labeller caller. It is only written when the state changes, so the schedule does not
-    churn statuses.
+    on the labeller caller. A commit status belongs to one head SHA, so the labeller writes it
+    whenever the current head lacks a `pr-dependency` status with the wanted state and
+    description, not only when the verdict changes: a push to the dependent branch while the
+    dependency is open gets its own pending status. A head that already carries the matching
+    status is not written again, so the schedule does not churn statuses.
 - Add `WAITING` to the settled set: not in `IN_PROGRESS`, and allowed beside the ready-to-launch
   marker.
 - `gather` adds `facts["dependencies"]` (the `dependency_states` of the parsed body) only when
@@ -174,6 +181,15 @@ before it POSTs. If the verdict is `waiting`:
   test run has already run. This keeps "the settled test run still runs, so a person can see the
   exact expected failures."
 
+The hold reads `GET pulls?head=...` and `GET pulls/{n}` through `GH_TOKEN`, so every job that runs a
+held submission needs `pull-requests: read` beside its existing `contents: read` and
+`statuses: write`: `auto-review-submit` and `auto-resolve-python-submit` in `analysis.yaml`, the
+`auto-resolve` job in `auto-resolve-submit.yaml`, and the matching jobs of the reusable workflows a
+downstream repository calls. Without it the API call is refused, the hold fails open, and the
+remediation is submitted anyway, so the permission is part of this change, and
+`test_submit_agent_job_dependency_hold.py` is backed by a workflow-permission assertion in the
+existing workflow tests.
+
 The conflict dispatcher sets `DEPENDENCY_HOLD=false` on its conflict submissions. Resolving a
 conflict with master is useful while waiting, and the resume job needs the dependency already
 merged anyway.
@@ -191,8 +207,20 @@ through, next to `REMEDIATION_PASS`. Like those, a request that names them is ig
 ### 4. Start the settled CI without a job (controller)
 
 Add `POST /api/workstreams/{id}/settled-ci` with body `{"branch": "<target>"}`. It calls
-`Workstream.startSettledCi(githubProxyHandler, branch)`, the call the completion path makes. It
-returns `{"ok":true,"started":true|false}` (false when the workstream has no settled-CI trigger).
+`Workstream.startSettledCi(githubProxyHandler, branch)`, the call the completion path makes. That
+call returns a `CiTrigger.Outcome` or `null`, and each is reported distinctly so a failed start is
+never read as a started run:
+
+| Outcome | Status | Body |
+|---|---|---|
+| `STARTED` | 200 | `{"ok":true,"started":true,"outcome":"STARTED"}` |
+| `ALREADY_STARTED` | 200 | `{"ok":true,"started":true,"outcome":"ALREADY_STARTED"}` |
+| `null` (no trigger, the base branch, no organisation token) | 200 | `{"ok":true,"started":false,"outcome":"NOT_ATTEMPTED"}` |
+| `FAILED` (head unreadable, GitHub refused) | 500 | `{"ok":false,"started":false,"outcome":"FAILED","error":"..."}` |
+
+An unknown workstream is a 404 and a missing `branch` a 400. The submit script treats anything but
+`ok:true` as a failed start: it writes "test run could not be started" to the step summary next to
+the hold line, so a held pull request without its test run is visible.
 `FlowTreeApiEndpoint` is at 1596 of the 1600-line limit. Following `flowtree/CLAUDE.md`, the route
 goes in a focused handler next to `WorkstreamRegistrationHandler` (e.g. a `SettledCiHandler` that
 owns this route and the completion path's settled-CI call), and the endpoint delegates to it. The
@@ -201,8 +229,13 @@ the way `dispatch-conflict-resolution.py` does (`POST /api/workstreams` find-or-
 the endpoint with the same Cloudflare Access headers.
 
 Test: `SettledCiHandlerTest` in `flowtree/runtime` (a workstream with a deployment trigger is
-started for the posted branch, one without reports `started:false`, an unknown id is 404). It uses
-a fake GitHub proxy, following `WorkstreamRegistrationHandlerTest`.
+started for the posted branch; an already-deployed head reports `ALREADY_STARTED`; one without a
+trigger reports `started:false`; a refused deployment is a 500 with `ok:false`; an unknown id is
+404; a missing branch is 400). It uses a fake GitHub proxy, following `WorkstreamTest`.
+
+**Status:** implemented on this branch as `SettledCiHandler`, which owns both the route and the
+completion path's settled-CI call. The endpoint's dead `applyValidated` pair was removed to keep
+`FlowTreeApiEndpoint` under the length limit.
 
 ### 5. Resume on merge: `dispatch-conflict-resolution.py`
 
@@ -234,9 +267,13 @@ line with `github_update_pr` only when every declared dependency has merged. The
 starts the ordinary validate → review → test flow.
 
 The labeller's `conflict_resolving` reading is generalised to an "agent in flight on this head"
-reading over both the `conflict-resolution` status and the new `dependency-resume` status. That
-makes a pull request with a resume job in flight read `ci: auto-fix` ("dependency merged; an agent
-is updating the branch") and not `ci: needs attention`. The existing `conflict_status: str` field
+reading over both the `conflict-resolution` status and the new `dependency-resume` status. Today
+`derive` consults that fact only in its dirty-merge branches, and a resume job runs on a clean
+pull request, so generalising the fact alone would still derive `ci: needs attention` from the
+settled failed test run. `derive` therefore gains an explicit in-flight branch, checked after the
+dirty-merge branches and before the test/validate result logic: a pending `dependency-resume`
+status on the current head gives `ci: auto-fix` ("dependency merged; an agent is updating the
+branch"). That keeps the label from inviting another remediation path while the resume job runs. The existing `conflict_status: str` field
 keeps its name, type and default (`conflict-resolution`) so that every existing assertion on it in
 `test_pr_status_labels_conflict.py` and `test_pr_status_labels.py` still holds; a separate
 `resume_status: str = "dependency-resume"` field is added for the resume context, read from a new
@@ -293,10 +330,13 @@ A reviewer can confirm the work is done when:
 Tests (all new; no existing test weakened):
 
 - `tools/tests/test_pr_dependencies.py`: single, multiple (`#1, #2` and two lines), duplicate,
-  self-reference, malformed (`#abc`, `1205`, text), cross-repository (`owner/repo#1`, URLs) and
+  self-reference (the `own_number` argument), a merged dependency carrying its `merge_commit_sha`, malformed (`#abc`, `1205`, text), cross-repository (`owner/repo#1`, URLs) and
   fenced-code forms are ignored; `summarise` verdicts for open/merged/closed/missing mixes; the CLI
   fails open on an API error.
-- `tools/tests/test_pr_status_labels_dependency.py`: an open dependency over `NEEDS_ATTENTION`
+- `tools/tests/test_pr_status_labels_dependency.py`: a new head without a `pr-dependency` status
+  gets one while the dependency is open, and a head that has it is not written again; a clean pull
+  request with a settled failed test run and a pending `dependency-resume` status derives
+  `ci: auto-fix`; an open dependency over `NEEDS_ATTENTION`
   and over `READY` gives `WAITING`; an in-progress stage is untouched; all merged gives the
   normal flow; closed unmerged gives `NEEDS_ATTENTION` with that reason; `WAITING` never stalls;
   the ready-to-launch marker may sit beside it; `Config.from_env` reads `DEPENDENCY_HOLD` and
@@ -314,7 +354,7 @@ Tests (all new; no existing test weakened):
 - `tools/tests/test_prompt_builders.py` (new case): every remediation builder carries the
   `Depends-on:` paragraph; the dependency-merged builder renders.
 - `flowtree/runtime`: `SettledCiHandlerTest` as in §4, plus the existing settled-CI completion
-  tests still passing after the extraction.
+  tests still passing after the extraction. (Done on this branch.)
 
 ## Dependencies
 
@@ -331,11 +371,10 @@ Tests (all new; no existing test weakened):
 
 ## Open questions
 
-1. **Splitting the work.** The task spans a controller change and CI-locked pipeline changes.
-   Proposed split: (a) this branch carries the controller endpoint and its extraction (§4) with its
-   test; (b) a `ci/pr-dependency-hold` branch carries §1–3 and §5–7 and the Python tests. (b)
-   depends on (a) being deployed, and could itself declare `Depends-on:` on (a). Alternatively,
-   all of it goes on one `ci/` branch. The approver should choose.
+1. **Splitting the work.** Settled: the split was taken. This branch carries the controller
+   endpoint and its extraction (§4) with its test, which is done. §1–3 and §5–7 and their Python
+   tests go on a `ci/pr-dependency-hold` branch, tracked as a follow-up task in the tracker. That
+   branch depends on this one being deployed.
 2. **A held auto-review and the test run.** This plan starts the settled CI when a validate-run
    pass is held (§3–4). The alternative is to not start it, and leave a held pull request with
    only its validate run. That is simpler, but it loses "see the exact expected failures" for
