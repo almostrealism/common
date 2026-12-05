@@ -1,0 +1,107 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package io.almostrealism.relation.test;
+
+import io.almostrealism.relation.Tree;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Objects;
+import java.util.stream.Collectors;
+
+/**
+ * Verifies {@link Tree#countDistinctNodes()}: it counts what collecting {@link Tree#children()}
+ * into a set counts, but visits each node object once, so a heavily shared tree, which has
+ * exponentially many paths, is counted in time linear in its node objects.
+ */
+public class TreeDistinctNodesTest extends TestSuiteBase {
+
+	/** A tree node identified, for equality, by its label. */
+	private static final class Labelled implements Tree<Labelled> {
+		/** The label that identifies this node for equality. */
+		private final String label;
+
+		/** The children of this node. */
+		private final List<Labelled> children;
+
+		/**
+		 * Creates a node.
+		 *
+		 * @param label    the label that identifies the node for equality
+		 * @param children the children of the node
+		 */
+		Labelled(String label, List<Labelled> children) {
+			this.label = label;
+			this.children = children;
+		}
+
+		@Override
+		public Collection<Labelled> getChildren() { return children; }
+
+		@Override
+		public boolean equals(Object o) {
+			return o instanceof Labelled && Objects.equals(label, ((Labelled) o).label);
+		}
+
+		@Override
+		public int hashCode() { return label.hashCode(); }
+
+		/**
+		 * Builds a chain in which every node reads the node below it twice, so the number of
+		 * paths from the top doubles at every level.
+		 *
+		 * @param depth the number of levels above the bottom node
+		 * @return the top of the chain
+		 */
+		static Labelled sharedChain(int depth) {
+			Labelled node = new Labelled("level0", List.of());
+			for (int i = 1; i <= depth; i++) {
+				node = new Labelled("level" + i, List.of(node, node));
+			}
+
+			return node;
+		}
+	}
+
+	/** A small shared tree is counted exactly as a set of its path-enumerated nodes. */
+	@Test(timeout = 10000)
+	public void matchesTheSetOfAllNodes() {
+		Labelled leaf = new Labelled("leaf", List.of());
+		Labelled equalLeaf = new Labelled("leaf", List.of());
+		Labelled middle = new Labelled("middle", List.of(leaf, equalLeaf));
+		Labelled root = new Labelled("root", List.of(middle, middle, leaf));
+
+		int expected = root.children().collect(Collectors.toSet()).size();
+		Assert.assertEquals(3, expected);
+		Assert.assertEquals(expected, root.countDistinctNodes());
+
+		Labelled chain = Labelled.sharedChain(8);
+		Assert.assertEquals(chain.children().collect(Collectors.toSet()).size(), chain.countDistinctNodes());
+	}
+
+	/**
+	 * A chain with 2^60 paths from its top is counted by visiting each of its 61 node objects
+	 * once; enumerating its paths would never finish.
+	 */
+	@Test(timeout = 10000)
+	public void sharedTreeIsCountedByNodeNotByPath() {
+		Assert.assertEquals(61, Labelled.sharedChain(60).countDistinctNodes());
+	}
+}

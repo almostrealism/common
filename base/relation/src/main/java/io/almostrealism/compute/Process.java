@@ -232,6 +232,31 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	}
 
 	/**
+	 * Returns {@code true} if this process is a constant leaf: a value that is fully known when
+	 * the graph is built, depends on no other process, and can therefore never usefully become a
+	 * kernel of its own.
+	 *
+	 * <p>Isolating a constant leaf would only materialise a buffer of known values that every
+	 * consumer can embed inline as a literal, so {@link #isolationPermitted(Supplier)} refuses
+	 * it. Because every isolation decision of the optimizer passes through that gate (bulk
+	 * isolation in {@link ProcessOptimizationStrategy#generate(Process, Collection, boolean)},
+	 * {@link #isolate(Process)} and {@link #isolated(Supplier)}), a constant leaf always stays
+	 * inline in its parent, whichever strategy asked to isolate its siblings.</p>
+	 *
+	 * <p>This predicate does not change what {@link #isolate()} does when called directly on a
+	 * constant; an implementation may still refuse direct isolation (by throwing) when reaching
+	 * it can only be the result of a defect elsewhere.</p>
+	 *
+	 * <p>The default is {@code false}. Implementations override it only when they are genuine
+	 * constants with no children.</p>
+	 *
+	 * @return {@code true} if this process is a constant leaf that must never be isolated
+	 */
+	default boolean isConstantLeaf() {
+		return false;
+	}
+
+	/**
 	 * Returns the output size (memory footprint) of this process.
 	 *
 	 * <p>The output size is used by optimization strategies to evaluate the
@@ -508,7 +533,8 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	 * at least one predicate in {@link #explicitIsolationTargets} are permitted
 	 * to be isolated. The targets are predicates over processes, so a supplier that
 	 * is not a {@link Process} matches none of them. When no explicit targets are
-	 * configured, isolation is always permitted.</p>
+	 * configured, isolation is permitted for every process except a
+	 * {@link #isConstantLeaf() constant leaf}, which is never isolated.</p>
 	 *
 	 * @param <T>     the result type
 	 * @param <P>     the supplier type
@@ -516,12 +542,13 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	 * @return {@code true} if isolation is permitted, {@code false} otherwise
 	 * @see #explicitIsolationTargets
 	 * @see #isExplicitIsolation()
+	 * @see #isConstantLeaf()
 	 */
 	static <T, P extends Supplier<T>> boolean isolationPermitted(P process) {
+		if (!(process instanceof Process<?, ?> candidate)) return !isExplicitIsolation();
+		if (candidate.isConstantLeaf()) return false;
 		if (!isExplicitIsolation()) return true;
-		if (!(process instanceof Process)) return false;
 
-		Process<?, ?> candidate = (Process<?, ?>) process;
 		return explicitIsolationTargets.stream().anyMatch(target -> target.test(candidate));
 	}
 
