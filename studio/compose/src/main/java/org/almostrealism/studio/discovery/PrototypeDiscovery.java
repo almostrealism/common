@@ -702,37 +702,6 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 	}
 
 	/**
-	 * Builds a {@link PrototypeIndexData} from discovered prototypes for
-	 * persistence in the protobuf library file, recording no feature model.
-	 *
-	 * @param prototypes the discovered prototypes
-	 * @return a persistable index with no recorded model
-	 * @see #buildIndex(List, String)
-	 */
-	public static PrototypeIndexData buildIndex(List<PrototypeResult> prototypes) {
-		return buildIndex(prototypes, null);
-	}
-
-	/**
-	 * Builds a {@link PrototypeIndexData} from discovered prototypes, recording
-	 * the feature model the prototypes were discovered from. The model is read
-	 * back by {@link PrototypeIndexData#isStale(java.util.Set, String)} so an
-	 * index is recomputed after a feature-model change rather than mixing
-	 * features from different models.
-	 *
-	 * @param prototypes      the discovered prototypes
-	 * @param modelIdentifier the feature model the prototypes were discovered
-	 *                        from, typically {@link AudioLibrary#currentModelId()},
-	 *                        or {@code null} if none
-	 * @return a persistable index tagged with the feature model, recording no
-	 *         sampled-identifier count
-	 * @see #buildIndex(List, String, int)
-	 */
-	public static PrototypeIndexData buildIndex(List<PrototypeResult> prototypes, String modelIdentifier) {
-		return buildIndex(prototypes, modelIdentifier, 0);
-	}
-
-	/**
 	 * Builds a {@link PrototypeIndexData} from discovered prototypes, recording
 	 * both the feature model and the number of samples discovery saw — the
 	 * identifiers its similarity graph was built over, obtained from
@@ -742,14 +711,23 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 	 * smaller than the sampled set; recording the sampled count lets
 	 * {@link PrototypeIndexData#isStale(java.util.Set, String)} judge later
 	 * additions against the samples discovery actually saw rather than against the
-	 * retained members, so a freshly built index is not immediately stale. A count
-	 * of {@code 0} records no sampled count, preserving the earlier behaviour.</p>
+	 * retained members, so a freshly built index is not immediately stale.</p>
+	 *
+	 * <p>The sampled count is required rather than defaulted: an index built with a
+	 * count of {@code 0} falls back to the retained-member count for its additions
+	 * and age staleness rules, and because the retained members are always fewer
+	 * than the samples, such an index is reported stale and recomputed the moment it
+	 * is built. The {@code 0} sentinel therefore exists only for reading an older
+	 * stored index that predates the count (see
+	 * {@link PrototypeIndexData#PrototypeIndexData(long, String, List)}); callers
+	 * building a new index pass the real sampled count, typically
+	 * {@link AudioLibrary#getAllIdentifiers()} size on the analysed library.</p>
 	 *
 	 * @param prototypes             the discovered prototypes
 	 * @param modelIdentifier        the feature model the prototypes were discovered
 	 *                               from, or {@code null} if none
-	 * @param sampledIdentifierCount how many samples discovery saw, or {@code 0} to
-	 *                               record none
+	 * @param sampledIdentifierCount how many samples discovery saw — the identifiers
+	 *                               its similarity graph was built over
 	 * @return a persistable index tagged with the feature model and sampled count
 	 */
 	public static PrototypeIndexData buildIndex(List<PrototypeResult> prototypes, String modelIdentifier,

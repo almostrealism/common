@@ -63,6 +63,26 @@ public interface WaveDataFeatureProvider {
 	double getFeatureSampleRate();
 
 	/**
+	 * Returns the minimum number of audio frames, at this provider's
+	 * {@link #getAudioSampleRate() sample rate}, that {@link #computeFeatures(WaveData)}
+	 * needs in order to produce at least one feature frame.
+	 *
+	 * <p>A provider whose analysis window — or whose encoder's receptive field or fixed
+	 * compiled clip length — spans more than a single sample reports that span here, so a
+	 * caller analysing a shorter clip can pad it up to this length rather than asking the
+	 * provider for features it cannot compute. Feeding a clip shorter than this to
+	 * {@link #computeFeatures(WaveData)} may yield no feature frames or fail outright, which
+	 * is why {@link WaveDetailsFactory#forExisting(WaveDetails)} pads to this minimum.</p>
+	 *
+	 * <p>The default is {@code 1}: a provider with no minimum analyses any non-empty clip.</p>
+	 *
+	 * @return the minimum analysis length in audio frames, at least one
+	 */
+	default int getMinimumAnalysisFrames() {
+		return 1;
+	}
+
+	/**
 	 * Returns the identifier of the model that produces this provider's features.
 	 *
 	 * <p>This is the provenance recorded alongside every feature set a provider

@@ -413,6 +413,31 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns these samples extended with trailing silence to at least {@code frames}
+	 * frames, keeping the sample rate and channel layout. When the audio is already at
+	 * least that long it is returned unchanged; otherwise each channel's existing samples
+	 * are kept and the remainder is zero-filled, so a clip shorter than a feature
+	 * provider's {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum analysis
+	 * window} can be analysed with what it has rather than starving the provider.
+	 *
+	 * <p>The padded data preserves this audio's rank: mono stays shape {@code [frames]} and
+	 * multi-channel stays {@code [channels, frames]}. Padding reuses {@link #conform(int, int)}
+	 * (which keeps every channel and zero-fills the tail, since {@code frames} exceeds the
+	 * current count), so the two share one zero-padding implementation.</p>
+	 *
+	 * @param frames the minimum frame count the result must have
+	 * @return this audio when already at least {@code frames} long, otherwise a padded copy
+	 */
+	public WaveData padTo(int frames) {
+		if (frames <= getFrameCount()) return this;
+
+		int channels = getChannelCount();
+		PackedCollection padded = conform(channels, frames);
+		if (channels == 1) padded = padded.reshape(frames);
+		return new WaveData(padded, sampleRate);
+	}
+
+	/**
 	 * Applies a factor to each frame of the specified channel and returns a new WaveData.
 	 *
 	 * @param channel   channel index to process

@@ -25,7 +25,7 @@ import org.junit.Test;
 import java.util.List;
 
 /**
- * Tests for {@link PrototypeDiscovery#buildIndex(List)} which converts
+ * Tests for {@link PrototypeDiscovery#buildIndex(List, String, int)} which converts
  * prototype discovery results into a persistable index.
  */
 public class PrototypeDiscoveryBuildIndexTest extends TestSuiteBase {
@@ -43,7 +43,7 @@ public class PrototypeDiscoveryBuildIndexTest extends TestSuiteBase {
 						"proto-2", 0.72, 2, List.of("m4", "m5"))
 		);
 
-		PrototypeIndexData index = PrototypeDiscovery.buildIndex(prototypes);
+		PrototypeIndexData index = PrototypeDiscovery.buildIndex(prototypes, "model-a", 6);
 
 		Assert.assertEquals(2, index.communities().size());
 		Assert.assertTrue("computedAt should be recent",
@@ -60,7 +60,7 @@ public class PrototypeDiscoveryBuildIndexTest extends TestSuiteBase {
 						"proto-A", 0.9, 4, List.of("a1", "a2", "a3", "a4"))
 		);
 
-		PrototypeIndexData index = PrototypeDiscovery.buildIndex(prototypes);
+		PrototypeIndexData index = PrototypeDiscovery.buildIndex(prototypes, "model-a", 4);
 
 		PrototypeIndexData.Community community = index.communities().get(0);
 		Assert.assertEquals("proto-A", community.prototypeIdentifier());
@@ -75,7 +75,7 @@ public class PrototypeDiscoveryBuildIndexTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 5000)
 	public void buildIndexWithEmptyList() {
-		PrototypeIndexData index = PrototypeDiscovery.buildIndex(List.of());
+		PrototypeIndexData index = PrototypeDiscovery.buildIndex(List.of(), "model-a", 0);
 		Assert.assertTrue(index.communities().isEmpty());
 		Assert.assertEquals(0, index.totalIndexedMembers());
 	}
@@ -93,7 +93,7 @@ public class PrototypeDiscoveryBuildIndexTest extends TestSuiteBase {
 						"p2", 0.6, 3, List.of("f", "g", "h"))
 		);
 
-		PrototypeIndexData index = PrototypeDiscovery.buildIndex(prototypes);
+		PrototypeIndexData index = PrototypeDiscovery.buildIndex(prototypes, "model-a", 8);
 		Assert.assertEquals(8, index.totalIndexedMembers());
 	}
 

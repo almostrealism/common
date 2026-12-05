@@ -21,6 +21,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -206,6 +207,44 @@ public class PrototypeIndexDataTest extends TestSuiteBase {
 
 		Set<String> current = identifierSet(members, sampled);
 		Assert.assertFalse("members covering 89% of the sampled set is not a significant addition",
+				index.isStale(current, "model-a"));
+	}
+
+	/**
+	 * Verifies that an index whose retained communities cover 89% of the samples
+	 * discovery saw is not stale against those same samples once it is older than 24
+	 * hours. The age rule compares the current id count against the sampled count, not
+	 * the retained members, so an unchanged library does not become stale merely
+	 * because the top communities cover only part of the samples.
+	 */
+	@Test(timeout = 5000)
+	public void notStaleByAgeWhenUnchangedAgainstSampledCount() {
+		int sampled = 100;
+		List<String> members = memberIds(89);
+		long computedAt = System.currentTimeMillis() - Duration.ofHours(25).toMillis();
+		PrototypeIndexData index = new PrototypeIndexData(computedAt, "model-a",
+				sampled, List.of(new PrototypeIndexData.Community(members.get(0), 0.5, members)));
+
+		Set<String> current = identifierSet(members, sampled);
+		Assert.assertFalse("an unchanged index is not stale by age alone",
+				index.isStale(current, "model-a"));
+	}
+
+	/**
+	 * Verifies that an index older than 24 hours is stale once even a single sample is
+	 * added beyond the sampled count, below the 5% additions threshold: the age rule
+	 * catches small drifts that the additions rule tolerates.
+	 */
+	@Test(timeout = 5000)
+	public void staleByAgeWhenSampleAddedBeyondSampledCount() {
+		int sampled = 100;
+		List<String> members = memberIds(89);
+		long computedAt = System.currentTimeMillis() - Duration.ofHours(25).toMillis();
+		PrototypeIndexData index = new PrototypeIndexData(computedAt, "model-a",
+				sampled, List.of(new PrototypeIndexData.Community(members.get(0), 0.5, members)));
+
+		Set<String> current = identifierSet(members, sampled + 1);
+		Assert.assertTrue("a single addition past the sampled count is stale once aged",
 				index.isStale(current, "model-a"));
 	}
 

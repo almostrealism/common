@@ -30,6 +30,7 @@ import org.almostrealism.studio.discovery.PrototypeDiscovery;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.persist.index.ProtobufDiskStore;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.studio.persistence.test.support.FixedWindowFeatureProvider;
 import org.almostrealism.studio.persistence.test.support.LogSpectrumFeatureProvider;
 import org.almostrealism.studio.persistence.test.support.SineWaveFiles;
 import org.almostrealism.util.TestDepth;
@@ -502,6 +503,69 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 
 		library.stop();
 		store.close();
+	}
+
+	/** Analysis window (and minimum clip length) of the fixed-window feature provider. */
+	private static final int FIXED_WINDOW_FRAMES = 2048;
+
+	/**
+	 * Verifies that audio shorter than the feature provider's analysis window is analysed
+	 * once and kept, rather than failing analysis and being re-analysed at every launch.
+	 *
+	 * <p>The {@link FixedWindowFeatureProvider} produces one feature frame per
+	 * {@value #FIXED_WINDOW_FRAMES} audio frames and fails on a shorter clip, as a
+	 * fixed-length encoder does. A 364-frame and a 1,388-frame sound (both below the
+	 * window) must still become complete, and must remain complete — with their feature
+	 * data intact — after the store is flushed and reopened.</p>
+	 */
+	@Test(timeout = 300000)
+	public void shortFilesAnalysedOnceAndKept() throws Exception {
+		String model = "fixed-window";
+
+		// Normal-length clips plus two below the provider's analysis window.
+		generateSineWaves(4);
+		File short364 = SineWaveFiles.generate(samplesDir, "short_364.wav", SAMPLE_RATE, 364, 220.0);
+		File short1388 = SineWaveFiles.generate(samplesDir, "short_1388.wav", SAMPLE_RATE, 1388, 440.0);
+
+		String id364 = new FileWaveDataProvider(short364.getAbsolutePath()).getIdentifier();
+		String id1388 = new FileWaveDataProvider(short1388.getAbsolutePath()).getIdentifier();
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
+		library.getWaveDetailsFactory().setFeatureProvider(
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model));
+		library.refresh().get();
+
+		Assert.assertTrue("364-frame file complete after first analysis",
+				library.getAllIdentifiers().contains(id364));
+		Assert.assertTrue("1388-frame file complete after first analysis",
+				library.getAllIdentifiers().contains(id1388));
+
+		library.stop();
+		store.close();
+
+		ProtobufWaveDetailsStore store2 = new ProtobufWaveDetailsStore(storeDir.toFile());
+		AudioLibrary library2 = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store2);
+		library2.getWaveDetailsFactory().setFeatureProvider(
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model));
+		library2.refresh().get();
+
+		for (String id : List.of(id364, id1388)) {
+			WaveDetails d = library2.get(id);
+			Assert.assertNotNull("short file present after reopen: " + id, d);
+			Assert.assertTrue("short file still complete after reopen: " + id,
+					library2.isComplete(d));
+			Assert.assertTrue("short file in complete set after reopen: " + id,
+					library2.getAllIdentifiers().contains(id));
+			Assert.assertNotNull("features kept across reopen: " + id, d.getFeatures(model));
+			Assert.assertNotNull("feature data kept across reopen: " + id,
+					d.getFeatures(model).getFeatureData());
+		}
+
+		library2.stop();
+		store2.close();
 	}
 
 	/**

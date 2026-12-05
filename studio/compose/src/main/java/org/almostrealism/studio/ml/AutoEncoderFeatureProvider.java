@@ -69,4 +69,19 @@ public class AutoEncoderFeatureProvider implements WaveDataFeatureProvider, Code
 	public double getFeatureSampleRate() {
 		return autoencoder.getLatentSampleRate();
 	}
+
+	/**
+	 * Returns the fixed clip length, in audio frames, that the autoencoder's encoder was
+	 * compiled for: {@code round(sampleRate * maximumDuration)}. The encoder consumes a
+	 * fixed-size audio tensor, so a clip shorter than this cannot be encoded as it is; by
+	 * reporting the full clip length here, {@link org.almostrealism.audio.data.WaveDetailsFactory}
+	 * pads a short sound with trailing silence up to it before encoding, which is why a very
+	 * short sample is analysed once and kept rather than failing and being re-analysed.
+	 *
+	 * @return the encoder's compiled clip length in audio frames
+	 */
+	@Override
+	public int getMinimumAnalysisFrames() {
+		return (int) Math.round(autoencoder.getSampleRate() * autoencoder.getMaximumDuration());
+	}
 }

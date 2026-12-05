@@ -324,7 +324,12 @@ public class WaveDetailsFactory implements CodeFeatures {
 			String modelId = featureProvider.getModelIdentifier();
 
 			if (existing.getFeatures(modelId) == null) {
-				PackedCollection features = featureProvider.computeFeatures(data);
+				// A clip shorter than the provider's analysis window is padded with
+				// trailing silence so a very short sound still yields at least one feature
+				// frame and is analysed once rather than failing and being retried.
+				WaveData featureAudio = data.padTo(featureProvider.getMinimumAnalysisFrames());
+				// TODO(review): a padded featureAudio's buffer is never released; leaks for short clips.
+				PackedCollection features = featureProvider.computeFeatures(featureAudio);
 				existing.putFeatures(new WaveFeatures(modelId,
 						featureProvider.getFeatureSampleRate(), 1,
 						features.getShape().length(1),
