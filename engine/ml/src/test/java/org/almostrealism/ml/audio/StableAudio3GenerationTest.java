@@ -20,12 +20,14 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.ReferenceActivations;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.tokenization.SentencePieceBPETokenizer;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.Arrays;
 import java.io.File;
 import java.io.IOException;
+import java.util.Random;
 import java.util.function.Consumer;
 
 /**
@@ -41,7 +43,9 @@ import java.util.function.Consumer;
  *
  * <p>One test drives the model with token ids, which carry no meaning and exercise no tokenizer, and
  * one drives it with prompt text through {@link SentencePieceBPETokenizer}. Neither asks what the
- * model made of the prompt; that it makes bounded audio of the right length is the subject.</p>
+ * model made of the prompt; that it makes bounded audio of the right length is the subject.
+ * A third generates several clips in a row on one model and checks that native memory returns
+ * to the level the first clip left, as a client application generating clip after clip needs.</p>
  *
  * <p><b>Requires {@code AR_HARDWARE_MEMORY_SCALE=7}.</b> At the default device-memory ceiling
  * (~4GB) building the transformer's cross-attention throws
@@ -54,7 +58,7 @@ import java.util.function.Consumer;
  * {@code export_tokenizer.py}; system property first, then environment variable. The tests log a
  * skip and return when any is absent.</p>
  */
-public class StableAudio3GenerationTest extends TestSuiteBase {
+public class StableAudio3GenerationTest extends TestSuiteBase implements AllocationTestFeatures {
 
 	/** Candidate locations for the transformer weights. */
 	private static final String[] DIT_DIRS = {
@@ -95,6 +99,18 @@ public class StableAudio3GenerationTest extends TestSuiteBase {
 	/** The prompt used for the text-driven generation. */
 	private static final String PROMPT = "a warm analog synth pad with slow filter sweeps";
 
+	/** Generations run after the first when checking that memory does not accumulate. */
+	private static final int REPEATED_GENERATIONS = 4;
+
+	/**
+	 * How far, in bytes, memory may rise above the first generation's level before a later
+	 * generation counts as having accumulated it: far below a single clip's working buffers.
+	 */
+	private static final long ALLOCATION_MARGIN = 64L * 1024 * 1024;
+
+	/** How long a reading may take to settle after a clip is released, in milliseconds. */
+	private static final long SETTLE_MILLIS = 5000;
+
 	/**
 	 * The released model generates a clip of the requested length, bounded and not silent, from
 	 * token ids.
@@ -127,6 +143,58 @@ public class StableAudio3GenerationTest extends TestSuiteBase {
 			model.setTokenizer(tokenizer);
 			log("generating from " + PROMPT);
 			assertGeneratedAudio(model.generateFromText(7, PROMPT, SECONDS).evaluate());
+		});
+	}
+
+	/**
+	 * Several clips generated one after another on the same model, each released by the caller
+	 * once evaluated, leave no more native memory allocated than the first did.
+	 *
+	 * <p>The generations follow what a client application does: a full clip evaluated from the
+	 * returned producer, a clip of which only a subset is evaluated, and a clip diffused from a
+	 * supplied start latent. Memory is read after each clip has been released, without asking for
+	 * a garbage collection, because every buffer a generation allocates for its own use must be
+	 * freed deterministically. The first generation is the baseline, since it is where the model
+	 * moves its weights to the device and allocates the working buffers it keeps; every later
+	 * generation must return to that level, within {@link #ALLOCATION_MARGIN}.</p>
+	 *
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void repeatedGenerationsDoNotAccumulateDeviceMemory() throws IOException {
+		withModel(model -> {
+			long[] prompt = {5, 7, 9, 11};
+			PackedCollection startLatent = new PackedCollection(
+					shape(1, model.getLatentDim(), model.getLatentLength()))
+					.randnFill(new Random(3));
+
+			try {
+				model.generate(7, prompt, SECONDS).evaluate().destroy();
+				long baseline = allocatedMemory();
+				log("allocatedAfterFirstGeneration=" + baseline);
+
+				for (int i = 1; i <= REPEATED_GENERATIONS; i++) {
+					PackedCollection audio;
+					if (i % 3 == 1) {
+						audio = model.generate(7 + i, prompt, SECONDS)
+								.subset(shape(2, StableAudio3.SAMPLE_RATE / 2), 0, 0).evaluate();
+					} else if (i % 3 == 2) {
+						audio = model.generateFrom(7 + i, prompt, SECONDS, 0.5, startLatent).evaluate();
+					} else {
+						audio = model.generate(7 + i, prompt, SECONDS).evaluate();
+					}
+
+					audio.destroy();
+
+					long allocated = settledAllocatedMemory(baseline + ALLOCATION_MARGIN, SETTLE_MILLIS);
+					log("generation=" + i + " allocated=" + allocated);
+					assertTrue("generation " + i + " left " + (allocated - baseline) +
+									" more bytes allocated than the first: " + describeAllocatedMemory(5),
+							allocated <= baseline + ALLOCATION_MARGIN);
+				}
+			} finally {
+				startLatent.destroy();
+			}
 		});
 	}
 

@@ -210,13 +210,15 @@ import java.util.stream.Stream;
  *
  * <h2>Memory Management</h2>
  *
- * <p>Temporary allocations for argument evaluation are tracked via {@link Heap}:</p>
+ * <p>A destination allocated for an argument other than the output is owned by the
+ * invocation it was allocated for and destroyed when that invocation completes
+ * ({@link #enableArgumentDestinationRelease}); the output's destination, which a plain
+ * {@code evaluate()} returns to its caller, is tracked via {@link Heap}:</p>
  * <pre>{@code
  * // During construct():
  * MemoryData result = kernelArgEvaluables[i].createDestination(size);
- * Heap.addCreatedMemory(result);  // Track for automatic cleanup
- *
- * // Heap automatically destroys temporary allocations when scope exits
+ * if (i != outputArgIndex) details.addArgumentRelease(result::destroy);  // on completion
+ * else Heap.addCreatedMemory(result);  // destroyed when the active stage exits
  * }</pre>
  *
  * @param <T> The type of array elements
@@ -271,6 +273,22 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	public static boolean enablePortableResults =
 			SystemUtils.isEnabled("AR_HARDWARE_PORTABLE_RESULTS").orElse(true);
+
+	/**
+	 * If true (the default), storage that holds one of an invocation's argument values and
+	 * nothing else is owned by that invocation and released once its completion chain has
+	 * fired (see {@link AcceleratedProcessDetails#releaseResources()}): a destination freshly
+	 * allocated for an argument other than the output, and the result an argument's own
+	 * evaluation allocated for the request and handed over through
+	 * {@link CompletionConsumer#adopt(Runnable)}, as is the computed source a
+	 * {@link org.almostrealism.hardware.mem.MemoryDataCopy} reads once. When disabled,
+	 * {@link AcceleratedComputationEvaluable} makes no such offer and such
+	 * storage is only registered with the active {@link Heap} stage, and without one it is
+	 * released by garbage collection, which a small Java heap performs too rarely to bound
+	 * native memory. Controlled by {@code AR_HARDWARE_ARGUMENT_DESTINATION_RELEASE}.
+	 */
+	public static boolean enableArgumentDestinationRelease =
+			SystemUtils.isEnabled("AR_HARDWARE_ARGUMENT_DESTINATION_RELEASE").orElse(true);
 
 	/** True if the count is fixed at construction time and cannot be inferred from arguments. */
 	private boolean fixedCount;
@@ -665,6 +683,16 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * {@link StreamingEvaluable#setDownstream}, since the same evaluable instance may be reused
 	 * (and already carry a downstream) across overlapping or repeated constructions.</p>
 	 *
+	 * <p>A sized destination allocated here for an argument other than the output holds that
+	 * argument's value for this invocation alone: nothing outside the dispatch can reach it.
+	 * It is therefore handed to the {@link AcceleratedProcessDetails}, which destroys it once
+	 * the invocation's completion chain has fired, instead of being left to an active
+	 * {@link Heap} stage or, when there is none, to garbage collection. A model that runs many
+	 * kernels per pass, each with such arguments, would otherwise hold every pass's argument
+	 * buffers until the collector happened to run. The output's destination is excluded,
+	 * because a plain {@code evaluate()} hands it back to the caller
+	 * (see {@link #enableArgumentDestinationRelease}).</p>
+	 *
 	 * <p>All working state lives in locals of this method, so overlapping
 	 * constructions (whether from another thread or from an argument evaluation
 	 * that reenters this factory) each operate on their own state and deliver
@@ -753,6 +781,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 * enablePortableResults).
 		 */
 		List<Runnable> leases = null;
+		List<MemoryData> owned = null;
+		MemoryData allocatedOutput = null;
 		boolean outputEscapes = enablePortableResults && prepared.output == null;
 
 		for (int i = 0; i < arguments.size(); i++) {
@@ -774,7 +804,16 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			if (result == null) {
 				result = (MemoryData) kernelArgEvaluables[i].createDestination(size);
-				Heap.addCreatedMemory(result);
+
+				// See this method's javadoc: only the output can outlive the invocation
+				if (enableArgumentDestinationRelease && i != outputArgIndex) {
+					if (owned == null) owned = new ArrayList<>();
+					owned.add(result);
+				} else {
+					Heap.addCreatedMemory(result);
+				}
+
+				if (i == outputArgIndex && prepared.output == null) allocatedOutput = result;
 			}
 
 			Evaluable sized = kernelArgEvaluables[i].into(result);
@@ -796,6 +835,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		if (leases != null) {
 			leases.forEach(details::addDestinationLease);
 		}
+
+		if (owned != null) {
+			owned.forEach(destination -> details.addArgumentRelease(destination::destroy));
+		}
+
+		details.setAllocatedOutput(allocatedOutput);
 
 		/*
 		 * Set downstream on every async evaluable that is not resolved directly (see this
@@ -894,13 +939,27 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * {@link AcceleratedProcessDetails#result(int, Object, io.almostrealism.streams.Semaphore)}
 	 * and merged into the kernel dispatch's {@code dependsOn}.</p>
 	 *
+	 * <p>The argument's value is read by this one dispatch alone, so the consumer accepts
+	 * ownership when the argument's evaluation offers it (see
+	 * {@link CompletionConsumer#adopt(Runnable)}): the storage is released with the
+	 * invocation's other resources once its completion chain has fired.</p>
+	 *
 	 * @param index the argument index
 	 * @param targetDetails the specific details instance to deliver results to
 	 * @return a consumer that delivers results to the target details
 	 */
 	protected Consumer<Object> result(int index, AcceleratedProcessDetails targetDetails) {
-		return (CompletionConsumer<Object>)
-				(result, completion) -> targetDetails.result(index, result, completion);
+		return new CompletionConsumer<>() {
+			@Override
+			public void accept(Object result, Semaphore completion) {
+				targetDetails.result(index, result, completion);
+			}
+
+			@Override
+			public void adopt(Runnable release) {
+				if (index != outputArgIndex) targetDetails.addArgumentRelease(release);
+			}
+		};
 	}
 
 	/**

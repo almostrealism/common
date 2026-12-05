@@ -373,15 +373,18 @@ This ensures that when a heap stage is destroyed, the compiled operation's `dest
 
 ### ProcessDetailsFactory
 
-When preparing kernel arguments that need sized destination buffers, `ProcessDetailsFactory` registers the temporary memory:
+When preparing kernel arguments that need sized destination buffers, `ProcessDetailsFactory`
+gives each freshly allocated buffer an owner:
 
-```java
-// From ProcessDetailsFactory:
-MemoryData result = (MemoryData) kernelArgEvaluables[i].createDestination(size);
-Heap.addCreatedMemory(result);
-```
+- A destination for an argument other than the output is read by that one invocation alone, so it is
+  handed to the invocation's `AcceleratedProcessDetails` and destroyed once the invocation's completion
+  chain has fired (`AcceleratedProcessDetails.releaseResources()`), whether or not a heap is active.
+- The output's destination may be handed back to the caller of `evaluate()`, so it is registered with
+  the active stage via `Heap.addCreatedMemory(result)` and freed when the enclosing stage exits.
 
-This ensures temporary argument buffers are freed when the enclosing stage exits.
+Setting `AR_HARDWARE_ARGUMENT_DESTINATION_RELEASE=disabled` returns argument destinations to the
+stage as well. Without an active heap they are then released only by garbage collection, which a
+small Java heap performs too rarely to bound native memory across repeated forward passes.
 
 ### getDefaultDelegate() Pattern
 
@@ -442,7 +445,7 @@ Registered via `Heap.addCompiled(OperationAdapter)`. This is the most performanc
 
 ### Created Memory
 
-Registered via `Heap.addCreatedMemory(MemoryData)`. Temporary buffers created during kernel argument preparation by `ProcessDetailsFactory`. On stage destruction, `MemoryData.destroy()` is called to deallocate the native memory.
+Registered via `Heap.addCreatedMemory(MemoryData)`. Output buffers created during kernel argument preparation by `ProcessDetailsFactory` (argument buffers other than the output are released by their invocation; see above). On stage destruction, `MemoryData.destroy()` is called to deallocate the native memory.
 
 ### Relationship to Instruction Caching
 

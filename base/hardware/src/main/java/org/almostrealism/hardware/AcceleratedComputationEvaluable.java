@@ -503,6 +503,14 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	 * independent wrappers (each argument of a dependent kernel, for example) can serve
 	 * every one of their requests without any of them contending for {@link #setDownstream}.
 	 *
+	 * <p>When no destination was supplied, the output is allocated for this request alone and
+	 * nothing but the consumer will refer to it. A {@link CompletionConsumer} is therefore
+	 * offered its release through {@link CompletionConsumer#adopt(Runnable)} before the result
+	 * is delivered: a consumer that reads the result transiently frees it deterministically,
+	 * and one that may keep it declines, leaving it to garbage collection as before. This is
+	 * the one place the offer is made, so it is also where
+	 * {@link ProcessDetailsFactory#enableArgumentDestinationRelease} withholds it.</p>
+	 *
 	 * @param args       The input arguments for the computation
 	 * @param dependsOn  completion that must fire before the dispatch (and its
 	 *                   argument preparation) reads memory, or {@code null}
@@ -519,6 +527,13 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 
 		if (downstream instanceof CompletionConsumer && !outputMonitoring) {
 			T result = postProcessOutput(process.getOutputArgument(), process.getOutputOffset());
+
+			// An output allocated for this request alone is offered to the consumer (see javadoc)
+			MemoryData allocated = process.getAllocatedOutput();
+			if (allocated != null && ProcessDetailsFactory.enableArgumentDestinationRelease) {
+				((CompletionConsumer<T>) downstream).adopt(allocated::destroy);
+			}
+
 			((CompletionConsumer<T>) downstream).accept(result, process.getSemaphore());
 		} else {
 			process.getSemaphore().onComplete(() -> {
