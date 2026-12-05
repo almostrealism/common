@@ -23,12 +23,17 @@ import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -300,5 +305,51 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         assertNull(handler(workstream("deployment:test"), github, null)
                 .onJobCompleted("ws-unknown", settledEvent()));
         assertTrue(github.deployed.isEmpty());
+    }
+
+    /**
+     * A real {@code POST /api/workstreams/{id}/settled-ci} to a running
+     * {@link FlowTreeApiEndpoint} reaches this handler: a registered workstream
+     * without a trigger answers 200 with {@code NOT_ATTEMPTED}, which no other
+     * route produces, and an unknown workstream answers this handler's 404.
+     */
+    @Test(timeout = 10000)
+    public void endpointRoutesSettledCiRequestsToHandler() throws IOException {
+        SlackNotifier notifier = new SlackNotifier(null);
+        Workstream ws = workstream(null);
+        notifier.registerWorkstream(ws);
+
+        FlowTreeApiEndpoint endpoint = new FlowTreeApiEndpoint(0, notifier);
+        endpoint.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
+        try {
+            HttpURLConnection known = postSettledCi(endpoint, ws.getWorkstreamId());
+            assertEquals(200, known.getResponseCode());
+            JsonNode body = new ObjectMapper().readTree(known.getInputStream());
+            assertTrue(body.get("ok").asBoolean());
+            assertFalse(body.get("started").asBoolean());
+            assertEquals(SettledCiHandler.NOT_ATTEMPTED, body.get("outcome").asText());
+
+            HttpURLConnection unknown = postSettledCi(endpoint, "ws-unknown");
+            assertEquals(404, unknown.getResponseCode());
+            JsonNode error = new ObjectMapper().readTree(unknown.getErrorStream());
+            assertTrue(error.get("error").asText().contains("ws-unknown"));
+        } finally {
+            endpoint.stop();
+        }
+    }
+
+    /** Posts a request naming {@link #BRANCH} to the settled-CI route of a running endpoint. */
+    private static HttpURLConnection postSettledCi(FlowTreeApiEndpoint endpoint, String workstreamId)
+            throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) URI.create("http://localhost:"
+                + endpoint.getListeningPort() + "/api/workstreams/" + workstreamId + "/settled-ci")
+                .toURL().openConnection();
+        conn.setRequestMethod("POST");
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setDoOutput(true);
+        try (OutputStream os = conn.getOutputStream()) {
+            os.write(branchBody(BRANCH).getBytes(StandardCharsets.UTF_8));
+        }
+        return conn;
     }
 }
