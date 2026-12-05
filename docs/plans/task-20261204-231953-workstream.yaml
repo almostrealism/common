@@ -1,0 +1,5 @@
+# Finding and verifying the kernel-boundary fix needs a profiled Metal reproduction
+# and Metal timings of SimilarityOverheadTest; Metal is provided only by macOS nodes.
+# The CUDA result comes from the test-cuda CI lane.
+requiredLabels:
+  platform: macos
