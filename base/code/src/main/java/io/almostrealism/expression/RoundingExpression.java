@@ -151,6 +151,7 @@ public abstract class RoundingExpression extends UnaryMathFunction {
 	 */
 	protected static Expression<Double> rounding(DoubleUnaryOperator fold, Expression<?> input,
 												 Function<Expression<Double>, ? extends Expression<Double>> node) {
+		// TODO(review): fold and toDouble branches duplicate UnaryMathFunction.of; keep only the !isFP() identity here and delegate
 		OptionalDouble d = input.doubleValue();
 
 		if (d.isPresent()) {
