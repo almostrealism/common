@@ -313,7 +313,8 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 			this.filterOrder = coeffShape.getSize() - 1;
 		}
 
-		this.perSampleTimeVarying = channels == 1 && coeffShape.getDimensions() > 1;
+		this.perSampleTimeVarying = channels == 1 && coeffShape.getDimensions() > 1
+				&& coeffShape.lengthLong(0) == shape.getTotalSizeLong();
 	}
 
 	@Override

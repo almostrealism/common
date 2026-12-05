@@ -230,6 +230,35 @@ public class MultiOrderFilterConvolutionTest extends TestSuiteBase implements Fi
 	}
 
 	/**
+	 * Verifies that a single-row {@code [1, taps]} coefficient bank is <em>not</em> treated as
+	 * per-sample time-varying: {@link MultiOrderFilter#create} classifies such a bank as a
+	 * one-channel, non-time-varying filter (its leading dimension is not one row per output
+	 * sample), so the per-sample input materialization must not apply and the composite input
+	 * must stay inline after optimization, exactly like the flat {@code [taps]} control.
+	 *
+	 * <p>This pins the boundary of the {@code perSampleTimeVarying} detection: a multi-dimensional
+	 * bank is only per-sample time-varying when its leading dimension equals the output size, as
+	 * {@code create} requires — not merely because the bank has more than one dimension.</p>
+	 */
+	@Test(timeout = 60000)
+	public void singleRowBankStaysInline() {
+		int signalSize = 256;
+		int filterOrder = 20;
+		int sampleRate = 44100;
+
+		PackedCollection signal = twoToneSignal(signalSize);
+		PackedCollection gain = integers(0, signalSize).multiply(1.0 / signalSize).add(0.25).evaluate();
+
+		CollectionProducer singleRowBank =
+				lowPassCoefficients(c(5000.0), sampleRate, filterOrder).reshape(1, filterOrder + 1);
+
+		MultiOrderFilter singleRow = MultiOrderFilter.create(
+				compositeInput(signal, gain), singleRowBank);
+		assertFalse("Single-row [1, taps] bank is not per-sample time-varying; input should stay inline",
+				seriesInputMaterialized((Process<?, ?>) singleRow.optimize()));
+	}
+
+	/**
 	 * A per-sample input series that is a genuine composite producer (signal times gain), not a
 	 * materialized buffer, so the per-tap-inlining of an un-materialized input is observable.
 	 *
