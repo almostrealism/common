@@ -276,6 +276,106 @@ class EvaluateTests(unittest.TestCase):
         decision, _, _ = self._evaluate(entries)
         self.assertIsNotNone(decision)
 
+    def test_complete_adjective_conditional_blocked(self):
+        # "is complete" is a completion event just like "finishes"/"completed".
+        entries = [
+            user_prompt("rebuild please"),
+            assistant_text("Once the job is complete, I'll rebuild the app."),
+        ]
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNotNone(decision)
+        self.assertEqual(decision["decision"], "block")
+
+    def test_the_user_condition_allowed(self):
+        # A commitment conditioned on the user's own next action, phrased in the
+        # third person, is not a future-event promise.
+        for text in ("Once the user confirms, I'll merge it.",
+                     "After the user replies, I'll apply the change.",
+                     "I'll merge it once the user approves the PR."):
+            entries = [user_prompt("merge?"), assistant_text(text)]
+            decision, _, _ = self._evaluate(entries)
+            self.assertIsNone(decision, text)
+
+    def test_the_user_notification_still_blocked(self):
+        # "the user" without a trigger verb is not a user condition: a promise to
+        # notify the user about a later event is still an unbacked promise.
+        entries = [
+            user_prompt("watch CI"),
+            assistant_text("I'll tell the user when CI finishes."),
+        ]
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNotNone(decision)
+
+    def test_tilde_fence_text_ignored(self):
+        promise = "I'll let you know when the job finishes"
+        entries = [
+            user_prompt("show me the log line"),
+            assistant_text("Here is the matched string:\n~~~\n" + promise + "\n~~~\nThat is all."),
+        ]
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNone(decision)
+
+    def test_unterminated_fence_ignored(self):
+        promise = "I'll let you know when the job finishes"
+        entries = [
+            user_prompt("show me the log line"),
+            assistant_text("The hook catches this pattern:\n```\n" + promise),
+        ]
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNone(decision)
+
+    def test_long_quoted_example_ignored(self):
+        # A quoted example longer than any arbitrary length cap is still a quoted
+        # span and must not block.
+        promise = "I'll let you know when the job finishes"
+        filler = "x" * 400
+        entries = [
+            user_prompt("what does it catch?"),
+            assistant_text('It catches "' + filler + " " + promise + '" as a match.'),
+        ]
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNone(decision)
+
+    def test_empty_string_user_content_is_not_a_prompt(self):
+        self.assertFalse(self.core.is_real_user_prompt(
+            {"type": "user", "message": {"role": "user", "content": ""}}))
+        self.assertFalse(self.core.is_real_user_prompt(
+            {"type": "user", "message": {"role": "user", "content": "   "}}))
+        # An empty placeholder entry must not end the turn and hide an earlier
+        # unbacked promise.
+        entries = [
+            user_prompt("go"),
+            assistant_text("I'll let you know when the job finishes."),
+            {"type": "user", "message": {"role": "user", "content": ""}},
+        ]
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNotNone(decision)
+
+    def test_cron_delete_substring_does_not_cancel(self):
+        # Deleting "abc" must not cancel a job whose result names "abc123".
+        entries = [
+            user_prompt("rebuild please"),
+            assistant_tool("CronCreate", {"cron": "*/5 * * * *"}, use_id="tu1"),
+            tool_result("Scheduled job abc123", use_id="tu1"),
+            assistant_tool("CronDelete", {"id": "abc"}, use_id="tu2"),
+            tool_result("No such job abc", use_id="tu2"),
+            assistant_text("Once the job finishes I'll rebuild the app."),
+        ]
+        self.assertTrue(self.core.has_active_cron(entries))
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNone(decision)
+
+    def test_promise_quote_preserves_original_text(self):
+        # The quoted reason shows the real wording, not the blanked-out span.
+        entries = [
+            user_prompt("status?"),
+            assistant_text('I fixed the "cron" matcher, and I\'ll let you know when CI finishes.'),
+        ]
+        decision, _, quote = self._evaluate(entries)
+        self.assertIsNotNone(decision)
+        self.assertIn('"cron"', quote)
+        self.assertIn("let you know", quote)
+
     def test_turn_starts_after_last_user_prompt(self):
         # An earlier turn promised and set up nothing, but the current turn's
         # final text carries no promise — the stop is allowed.

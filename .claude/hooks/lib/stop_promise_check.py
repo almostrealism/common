@@ -60,7 +60,7 @@ NOT_NEGATED = r"(?!\s+(?:not|never)\b)"
 
 # The later event a conditional promise waits on.
 EVENT = (
-    r"(?:lands?|finish(?:es|ed)?|complet(?:es|ed)|is done|are done|succeed(?:s|ed)?"
+    r"(?:lands?|finish(?:es|ed)?|complet(?:es|ed|e)|is done|are done|succeed(?:s|ed)?"
     r"|pass(?:es|ed)?|merge[sd]?|is merged|is ready|are ready|returns?|arrives?"
     r"|comes? back|reports?|goes green|is green|fails?|is up|is live)"
 )
@@ -104,6 +104,8 @@ CONDITIONAL_PROMISES = [
 USER_TRIGGERED = re.compile(
     r"\byou(?:'re| are)? (?:\w+ )?(?:confirm|say|reply|approve|ask|answer|decide"
     r"|tell me|send|want|ready|choose|pick|review|give)"
+    r"|\bthe user(?:'s)? (?:\w+ )?(?:confirm|say|repl|approve|ask|answer|decide"
+    r"|respond|send|want|ready|choose|pick|review|give)"
     r"|\bif you\b|\bwhen you\b|\bonce you\b|\bafter you\b"
     r"|\byour (?:go-ahead|answer|reply|approval|call)",
     re.I,
@@ -168,7 +170,7 @@ def _content_blocks(entry):
         return []
     content = message.get("content")
     if isinstance(content, str):
-        return [{"type": "text", "text": content}]
+        return [{"type": "text", "text": content}] if content.strip() else []
     if isinstance(content, list):
         return [block for block in content if isinstance(block, dict)]
     return []
@@ -272,9 +274,11 @@ def has_active_cron(entries):
             job_id = str(tool_input.get("id") or "").strip()
             if not job_id:
                 continue
-            # TODO(review): substring match lets a short id cancel an unrelated job; match on a token boundary.
+            # Match the id on token boundaries so a short id does not cancel an
+            # unrelated job whose result merely contains it as a substring.
+            token = re.compile(r"\b" + re.escape(job_id) + r"\b")
             for index, result in enumerate(active):
-                if job_id in result:
+                if token.search(result):
                     del active[index]
                     break
     return bool(active)
@@ -304,8 +308,10 @@ def is_backed(entries, turn):
 def strip_noncommittal(text):
     """Blank out fenced code, inline code, double-quoted spans and quoted lines before matching.
 
-    A double-quoted span on one line is an example being discussed, not the
-    assistant's own commitment.
+    Both Markdown fence markers (``` and ~~~) are recognised, and a fence left
+    open at the end of the reply is blanked to the end of the text. A
+    double-quoted span on one line is an example being discussed, not the
+    assistant's own commitment, and is blanked whatever its length.
 
     The spans are replaced with spaces rather than removed so that character
     offsets of the surviving prose are preserved for sentence extraction.
@@ -313,9 +319,9 @@ def strip_noncommittal(text):
     def blank(match):
         return re.sub(r"[^\n]", " ", match.group(0))
 
-    text = re.sub(r"```.*?```", blank, text, flags=re.S)
+    text = re.sub(r"(```|~~~).*?(?:\1|\Z)", blank, text, flags=re.S)
     text = re.sub(r"`[^`\n]*`", blank, text)
-    text = re.sub(r'"[^"\n]{1,300}"|“[^”\n]{1,300}”', blank, text)
+    text = re.sub(r'"[^"\n]+"|“[^”\n]+”', blank, text)
     lines = []
     for line in text.split("\n"):
         if line.lstrip().startswith(">"):
@@ -362,18 +368,29 @@ def is_promise_clause(clause):
     return bool(DIRECT_PROMISE.search(clause)) and not SAME_TURN.search(clause)
 
 
+def _sentence_is_promise(sentence):
+    """True when a sentence contains a commitment clause that is a future promise."""
+    return any(is_promise_clause(clause) for clause in commitment_clauses(sentence.strip()))
+
+
 def find_promise(text):
     """Return the promising sentence in ``text``, or ``None`` if there is none.
 
-    Code, inline code, double-quoted spans and quoted lines are ignored, and each commitment in a
-    sentence is judged on its own clause (see ``commitment_clauses``).
+    Code, inline code, double-quoted spans and quoted lines are ignored, and each
+    commitment in a sentence is judged on its own clause (see
+    ``commitment_clauses``). Detection runs on the blanked copy so ignored spans
+    cannot match, but the sentence returned is sliced from the original ``text``
+    at the same offsets, so the quoted reason shows the real wording rather than
+    the blanked-out spaces. ``strip_noncommittal`` preserves character offsets.
     """
     cleaned = strip_noncommittal(text)
-    for sentence in re.split(r"[.?!\n]", cleaned):
-        sentence = sentence.strip()
-        if any(is_promise_clause(clause) for clause in commitment_clauses(sentence)):
-            # TODO(review): quote the original text, not the blanked one; see review-followup memory for false positives.
-            return sentence
+    start = 0
+    for match in re.finditer(r"[.?!\n]", cleaned):
+        if _sentence_is_promise(cleaned[start:match.start()]):
+            return text[start:match.start()].strip()
+        start = match.end()
+    if _sentence_is_promise(cleaned[start:]):
+        return text[start:].strip()
     return None
 
 
