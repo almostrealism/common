@@ -33,7 +33,8 @@ Two facts frame everything below.
    resistance post-Grover, both still adequate. This document lists them so the
    inventory is complete, and says plainly that they are **not** broken. Where
    a symmetric or hash choice *is* a problem it is because the parameter is
-   small (RSA-1024, MD5), not because quantum computing is the reason.
+   small or obsolete (RSA-1024, MD5, single DES), not because quantum computing
+   is the reason.
 
 The standardized replacements referenced throughout are the NIST selections:
 **FIPS 203 ML-KEM** (key encapsulation, the HNDL fix), **FIPS 204 ML-DSA** and
@@ -239,7 +240,7 @@ the legacy `io.flowtree` distributed layer:
 |---|---|---|---|
 | `io.flowtree.aws.Encryptor` | **RSA-1024** `KeyPairGenerator` (hard-coded `initialize(1024)`), for an S3 encryption-materials keypair | Client-side S3 object encryption on the legacy AWS path | **HNDL — and already weak classically.** RSA-1024 is below today's classical floor regardless of quantum |
 | `io.flowtree.aws.KMSEngine.genKeyPair` | **RSA-2048** (always 2048; the `bitLength` arg is ignored), persisted as X.509/PKCS#8 `public.key`/`private.key` | Key material for the KMS/S3 path | HNDL — quantum-breakable like all RSA |
-| `io.flowtree.msg.NodeProxy` | Password-based encryption (`PBEKeySpec`/`PBEParameterSpec`, salt + iteration count) over the node socket | Confidentiality of the legacy inter-node message transport | Symmetric/PBE — the quantum concern is only the KDF/cipher strength, not a public-key break; but see reachability |
+| `io.flowtree.msg.NodeProxy` | Password-based encryption (`PBEKeySpec`/`PBEParameterSpec`, salt + iteration count) over the node socket; the default cipher is **`PBEWithMD5AndDES`** | Confidentiality of the legacy inter-node message transport | Symmetric/PBE — not a public-key quantum break, but `PBEWithMD5AndDES` is **classically weak independent of quantum**: single DES is a 56-bit cipher and the MD5-based KDF is obsolete. Like RSA-1024 (item 1), a present-day problem; but see reachability |
 
 These are reachable from `io.flowtree.Server` (the `Encryptor` is constructed
 when `AWS_ACCESS_KEY_ID` is set), i.e. the legacy distributed-compute path.
@@ -321,7 +322,7 @@ Ranked by urgency = (HNDL confidentiality > forgery) × (live path > dormant) ×
 | 4 | SSH key exchange (agents ↔ GitHub & hosts) | OpenSSH default KEX, unpinned | HNDL | High | Upgrade OpenSSH for `mlkem768x25519-sha256`; needs GitHub to accept |
 | 5 | `KMSEngine` RSA-2048 (if live) | RSA-2048 | HNDL | Medium (dormant-likely) | ML-KEM/hybrid; confirm reachability first |
 | 6 | JSch in `graphpersist` | Unmaintained SSH lib | HNDL + stale | Medium | Maintained fork or replacement; coordinate with Java-25 plan |
-| 7 | `NodeProxy` PBE transport (if live) | PBE symmetric | Symmetric (not a PQ break) | Low–Medium | Confirm reachability; modernize KDF/cipher if kept |
+| 7 | `NodeProxy` PBE transport (if live) | `PBEWithMD5AndDES` (56-bit DES + MD5 KDF) | Symmetric — not a PQ break, but classically weak | Low–Medium (classical, if live) | Confirm reachability; if kept, replace DES/MD5 with a modern KDF + AES |
 | 8 | `SystemUtils` MD5 download checksum | MD5 | Integrity, not quantum | Low (but fix anyway) | SHA-256 |
 | 9 | SSH host keys / host-key auth | OpenSSH host keys | Forgery (not HNDL) | Low | No SSH host-key PQ standard yet — wait |
 | 10 | All HMAC-SHA-256 / SHA-256 signing & integrity (§4) | Symmetric/hash | **Not a quantum risk** | None | N/A — listed for completeness |
