@@ -308,10 +308,13 @@ def is_backed(entries, turn):
 def strip_noncommittal(text):
     """Blank out fenced code, inline code, double-quoted spans and quoted lines before matching.
 
-    Both Markdown fence markers (``` and ~~~) are recognised, and a fence left
-    open at the end of the reply is blanked to the end of the text. A
-    double-quoted span on one line is an example being discussed, not the
-    assistant's own commitment, and is blanked whatever its length.
+    Both Markdown fence markers (``` and ~~~) are recognised, but only when the
+    opening marker begins a line (optionally indented), as a Markdown fence must;
+    a delimiter appearing mid-sentence in prose is not treated as a fence and so
+    cannot suppress the rest of the reply. A fence left open at the end of the
+    reply is blanked to the end of the text. A double-quoted span on one line is
+    an example being discussed, not the assistant's own commitment, and is
+    blanked whatever its length.
 
     The spans are replaced with spaces rather than removed so that character
     offsets of the surviving prose are preserved for sentence extraction.
@@ -319,7 +322,8 @@ def strip_noncommittal(text):
     def blank(match):
         return re.sub(r"[^\n]", " ", match.group(0))
 
-    text = re.sub(r"(```|~~~).*?(?:\1|\Z)", blank, text, flags=re.S)
+    text = re.sub(r"^[ \t]*(```|~~~).*?(?:^[ \t]*\1|\Z)", blank, text,
+                  flags=re.S | re.M)
     text = re.sub(r"`[^`\n]*`", blank, text)
     text = re.sub(r'"[^"\n]+"|“[^”\n]+”', blank, text)
     lines = []

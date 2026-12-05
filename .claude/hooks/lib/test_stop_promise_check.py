@@ -324,6 +324,18 @@ class EvaluateTests(unittest.TestCase):
         decision, _, _ = self._evaluate(entries)
         self.assertIsNone(decision)
 
+    def test_inline_fence_delimiter_does_not_suppress_promise(self):
+        # A ``` or ~~~ appearing mid-line in prose is not a Markdown fence and
+        # must not blank the rest of the reply; a real promise on a later line
+        # still blocks.
+        promise = "I'll let you know when the job finishes."
+        entries = [
+            user_prompt("explain the fence syntax"),
+            assistant_text("You can wrap it like ``` inline.\n" + promise),
+        ]
+        decision, _, _ = self._evaluate(entries)
+        self.assertIsNotNone(decision)
+
     def test_long_quoted_example_ignored(self):
         # A quoted example longer than any arbitrary length cap is still a quoted
         # span and must not block.
