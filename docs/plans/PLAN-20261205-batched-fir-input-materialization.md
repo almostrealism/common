@@ -139,13 +139,18 @@ refraction precedent.
      materialized.** If running the whole chain through the full optimizer is too costly
      even after (A)'s diagnosis, the narrower expression is: the input feeding a
      per-sample time-varying `MultiOrderFilter` (read `filterOrder + 1` times by a
-     runtime index) is structurally the same case as a large constant read by index,
-     which `TraversableExpressionComputation` already isolates above
-     `isolationConstantSizeThreshold` (isolation-patterns case 5). The clean expression
-     of "this input must be a buffer" is an `isIsolationTarget` declaration on the right
-     computation, reached by a minimally-scoped optimize of the dispatch. The
-     implementation must settle **which** computation owns that declaration — see open
-     questions — and must not reach around the optimizer.
+     runtime index) exhibits the same *structural* blow-up as a large constant read by
+     index, which `TraversableExpressionComputation` isolates above
+     `isolationConstantSizeThreshold` (isolation-patterns case 5). The analogy is to the
+     shape of the problem, not to the existing rule: that rule fires only for a
+     **constant** computation (no runtime inputs), and the FIR input here *does* have
+     runtime inputs (the per-layer source buffers and scalars), so
+     `isolationConstantSizeThreshold` does not cover it. Approach B therefore needs a
+     *new* isolation criterion — an `isIsolationTarget` declaration on the right
+     computation, reached by a minimally-scoped optimize of the dispatch — rather than
+     the existing constant threshold. The implementation must settle **which**
+     computation owns that declaration — see open questions — and must not reach around
+     the optimizer.
 
    Whichever is chosen, the boundary placement stays in `Process.optimize`; no
    graph-building `isolate()` and no manual split (enforced by
