@@ -516,7 +516,8 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 	 * {@value #FIXED_WINDOW_FRAMES} audio frames and fails on a shorter clip, as a
 	 * fixed-length encoder does. A 364-frame and a 1,388-frame sound (both below the
 	 * window) must still become complete, and must remain complete — with their feature
-	 * data intact — after the store is flushed and reopened.</p>
+	 * data intact and without any feature computation — after the store is flushed and
+	 * reopened.</p>
 	 */
 	@Test(timeout = 300000)
 	public void shortFilesAnalysedOnceAndKept() throws Exception {
@@ -533,9 +534,13 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile());
 		AudioLibrary library = new AudioLibrary(
 				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
-		library.getWaveDetailsFactory().setFeatureProvider(
-				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model));
+		FixedWindowFeatureProvider firstProvider =
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model);
+		library.getWaveDetailsFactory().setFeatureProvider(firstProvider);
 		library.refresh().get();
+
+		Assert.assertEquals("every file analysed exactly once on first launch",
+				6, firstProvider.getComputeCount());
 
 		Assert.assertTrue("364-frame file complete after first analysis",
 				library.getAllIdentifiers().contains(id364));
@@ -548,9 +553,12 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 		ProtobufWaveDetailsStore store2 = new ProtobufWaveDetailsStore(storeDir.toFile());
 		AudioLibrary library2 = new AudioLibrary(
 				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store2);
-		library2.getWaveDetailsFactory().setFeatureProvider(
-				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model));
+		FixedWindowFeatureProvider reopenProvider =
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model);
+		library2.getWaveDetailsFactory().setFeatureProvider(reopenProvider);
 		library2.refresh().get();
+
+		Assert.assertEquals("no file is re-analysed after reopen", 0, reopenProvider.getComputeCount());
 
 		for (String id : List.of(id364, id1388)) {
 			WaveDetails d = library2.get(id);

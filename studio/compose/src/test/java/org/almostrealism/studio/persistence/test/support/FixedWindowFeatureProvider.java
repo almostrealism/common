@@ -21,6 +21,8 @@ import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
 /**
  * A feature provider with a fixed analysis window, for tests exercising how short audio
  * is handled. It produces one feature frame per {@code window} audio frames, so a clip
@@ -46,6 +48,9 @@ public class FixedWindowFeatureProvider implements WaveDataFeatureProvider, Code
 
 	/** Identifier of the model these features are attributed to. */
 	private final String modelIdentifier;
+
+	/** Number of times {@link #computeFeatures(WaveData)} has been invoked. */
+	private final AtomicInteger computeCount = new AtomicInteger();
 
 	/**
 	 * Creates a fixed-window feature provider.
@@ -74,8 +79,17 @@ public class FixedWindowFeatureProvider implements WaveDataFeatureProvider, Code
 	@Override
 	public int getMinimumAnalysisFrames() { return window; }
 
+	/**
+	 * Returns how many times {@link #computeFeatures(WaveData)} has been called on this
+	 * provider, so a test can assert that already-analysed audio is not analysed again.
+	 *
+	 * @return the number of feature computations performed so far
+	 */
+	public int getComputeCount() { return computeCount.get(); }
+
 	@Override
 	public PackedCollection computeFeatures(WaveData waveData) {
+		computeCount.incrementAndGet();
 		int frames = waveData.getFrameCount() / window;
 
 		// A clip shorter than one window has no feature frames; the zero-length range
