@@ -312,6 +312,55 @@ public class WaveDetails implements CodeFeatures, Node {
 	}
 
 	/**
+	 * Releases the native memory backing every feature tensor this item holds —
+	 * the legacy unkeyed slot and each model-keyed {@link WaveFeatures} — while
+	 * leaving the feature metadata and the derived similarity maps intact.
+	 *
+	 * <p>Feature data decoded from a message is a potentially GPU-resident
+	 * {@link PackedCollection} deferred over that message, so dropping the Java
+	 * reference alone keeps the whole parsed message on the heap until a
+	 * finalizer runs — the same reason {@link #releaseData()} and
+	 * {@link #releaseFreqData()} destroy their collections rather than nulling
+	 * them. A reader that has already consumed the feature data (for example by
+	 * pooling it into an embedding) can call this to drop that weight
+	 * immediately, keeping only the lightweight identifier and similarity map it
+	 * still needs.</p>
+	 *
+	 * <p>Call this only on a WaveDetails whose feature data is not shared with
+	 * anything else. Afterwards the feature tensors must not be read again:
+	 * {@link #getFeatureData()} and {@link #meanPooledEmbedding()} are no longer
+	 * valid, though {@link #getSimilarities()} and the feature metadata remain.</p>
+	 */
+	public void releaseFeatureData() {
+		if (featureData != null) {
+			featureData.destroy();
+			featureData = null;
+		}
+
+		for (WaveFeatures features : featureSets.values()) {
+			features.destroy();
+		}
+	}
+
+	/**
+	 * Releases every large tensor this item holds — the raw samples, the
+	 * frequency data, and all feature data — keeping only the lightweight
+	 * identifier, metadata, and similarity maps. This is the composite of
+	 * {@link #releaseData()}, {@link #releaseFreqData()} and
+	 * {@link #releaseFeatureData()} for a reader that has finished with the
+	 * numeric data of an item but still needs it as a graph node.
+	 *
+	 * <p>Call this only on a WaveDetails that is not shared with anything else.
+	 * Afterwards the raw, frequency, and feature tensors must not be read again;
+	 * {@link #getSimilarities()} and the metadata accessors remain valid.</p>
+	 */
+	public void releaseAllData() {
+		releaseData();
+		releaseFreqData();
+		releaseFeatureData();
+	}
+
+	/**
 	 * Returns whether this sample contains only silence.
 	 *
 	 * @return true if silent

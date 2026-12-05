@@ -37,6 +37,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -528,35 +529,46 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 				+ totalDetails + " samples; backfilling missing vectors...");
 		report(statusCallback, "Indexing samples for similarity search...");
 
-		List<WaveDetails> allDetails = library.allDetails().toList();
+		// Streamed one detail at a time, releasing each item's heavy feature and
+		// frequency data once its embedding is indexed, so the whole library is
+		// never resident at once.
 		int inserted = 0;
 		int skippedNoEmbedding = 0;
 		int skippedAlreadyIndexed = 0;
 		int processed = 0;
 
-		for (WaveDetails details : allDetails) {
+		Iterator<WaveDetails> details = library.allDetails().iterator();
+		while (details.hasNext()) {
+			WaveDetails d = details.next();
 			processed++;
 
-			String id = details.getIdentifier();
-			if (id == null) continue;
-
-			if (store.hasEmbedding(id)) {
-				skippedAlreadyIndexed++;
+			String id = d.getIdentifier();
+			if (id == null) {
+				d.releaseAllData();
 				continue;
 			}
 
-			PackedCollection embedding = details.meanPooledEmbedding(library.currentModelId());
+			if (store.hasEmbedding(id)) {
+				skippedAlreadyIndexed++;
+				d.releaseAllData();
+				continue;
+			}
+
+			PackedCollection embedding = d.meanPooledEmbedding(library.currentModelId());
 			if (embedding == null) {
 				skippedNoEmbedding++;
+				d.releaseAllData();
 				continue;
 			}
 
 			store.insertEmbedding(id, embedding);
+			embedding.destroy();
 			inserted++;
+			d.releaseAllData();
 
-			if (processed % 100 == 0 || processed == allDetails.size()) {
+			if (processed % 100 == 0 || processed == totalDetails) {
 				report(statusCallback, "Indexing samples... "
-						+ processed + "/" + allDetails.size());
+						+ processed + "/" + totalDetails);
 			}
 		}
 
@@ -574,6 +586,14 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 	 * scores in each {@link WaveDetails}, producing a sparse graph with
 	 * O(N*K) edges instead of O(N^2).</p>
 	 *
+	 * <p>Details are drawn from the library one at a time rather than all at
+	 * once, and each item's embedding and its heavy frequency and feature data
+	 * ({@link WaveDetails#releaseAllData()}) are released as soon as its
+	 * neighbors are recorded. The graph retains only the lightweight identifier
+	 * and similarity map of each node, so the full library's numeric data is
+	 * never resident together — this is what keeps the discovery peak bounded
+	 * for large libraries.</p>
+	 *
 	 * @param store          the backing store with HNSW index
 	 * @param k              number of nearest neighbors per sample
 	 * @param statusCallback optional progress callback
@@ -582,8 +602,7 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 	private AudioSimilarityGraph buildSparseGraph(WaveDetailsStore store,
 												   int k,
 												   Consumer<String> statusCallback) {
-		List<WaveDetails> allDetails = library.allDetails().toList();
-		int total = allDetails.size();
+		int total = library.getAllIdentifiers().size();
 		int processed = 0;
 
 		int samplesNoEmbedding = 0;
@@ -596,15 +615,22 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 		double simMax = Double.NEGATIVE_INFINITY;
 		double simSum = 0.0;
 
-		for (WaveDetails details : allDetails) {
+		// One detail resident at a time; heavy data released once neighbors stored.
+		List<WaveDetails> graphDetails = new ArrayList<>(total);
+		Iterator<WaveDetails> it = library.allDetails().iterator();
+		while (it.hasNext()) {
+			WaveDetails details = it.next();
 			PackedCollection embedding = details.meanPooledEmbedding(library.currentModelId());
 			if (embedding == null) {
 				if (DIAGNOSTICS_ENABLED) samplesNoEmbedding++;
+				details.releaseAllData();
+				graphDetails.add(details);
 				continue;
 			}
 
 			List<WaveDetailsStore.NeighborResult> neighbors =
 					store.searchNeighbors(embedding, k);
+			embedding.destroy();
 
 			details.getSimilarities().clear();
 			int neighborCount = 0;
@@ -633,6 +659,9 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 				if (positiveCount == 0) samplesNoPositiveEdges++;
 			}
 
+			details.releaseAllData();
+			graphDetails.add(details);
+
 			processed++;
 			if (processed % 100 == 0 || processed == total) {
 				String msg = "Building K-NN graph... " + processed + "/" + total;
@@ -640,8 +669,8 @@ public class PrototypeDiscovery implements ConsoleFeatures, GraphFeatures {
 			}
 		}
 
-		AudioSimilarityGraph graph = new AudioSimilarityGraph(allDetails);
-		log("Sparse graph: " + total + " nodes, K=" + k);
+		AudioSimilarityGraph graph = new AudioSimilarityGraph(graphDetails);
+		log("Sparse graph: " + graphDetails.size() + " nodes, K=" + k);
 
 		if (DIAGNOSTICS_ENABLED) {
 			long edgesSurvivingThreshold = 0;

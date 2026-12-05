@@ -23,6 +23,7 @@ import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.persist.index.ProtobufDiskStore;
 import org.almostrealism.studio.discovery.PrototypeDiscovery;
@@ -553,6 +554,104 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 				memoryUsed < 200L * 1024 * 1024);
 
 		store2.close();
+	}
+
+	/**
+	 * Verifies that {@link PrototypeDiscovery} streams the library during the
+	 * K-NN build instead of holding every item's heavy frequency and feature
+	 * data resident at once. A store-backed library is populated directly with
+	 * synthetic records carrying realistic (tens-of-KB) frequency and feature
+	 * tensors, which the store round-trips so each decoded item defers over its
+	 * parsed protobuf message (the shape that pins a {@code float[]} per sound on
+	 * the heap).
+	 *
+	 * <p>Phase A measures the retained heap of holding all decoded details at
+	 * once — the footprint of the previous {@code allDetails().toList()} approach.
+	 * Phase B runs discovery and samples the retained heap (after a GC) at each
+	 * progress callback; because each item's data is released once its neighbors
+	 * are recorded, the streamed peak is a fraction of the all-resident
+	 * footprint. The assertion fails if discovery regresses to retaining the whole
+	 * library.</p>
+	 */
+	@Test(timeout = 180000)
+	@TestDepth(1)
+	public void discoveryStreamsWithoutRetainingAllDetails() {
+		// TODO(review): heap assertions rely on Runtime.gc()/freeMemory(), which is advisory; may be flaky under some CI GC configs despite the generous margins.
+		int count = 500;
+		int freqFrames = 512;
+		int freqBins = 32;
+		int featureFrames = 256;
+		int featureBins = 32;
+
+		// Small memory cap so the store evicts parsed batches: the heap a decoded
+		// item pins is then its own deferred message, not a shared store cache.
+		long maxMemory = 8L * 1024 * 1024;
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(
+				storeDir.toFile(), maxMemory,
+				ProtobufWaveDetailsStore.DEFAULT_TARGET_BATCH_SIZE);
+
+		for (int i = 0; i < count; i++) {
+			WaveDetails details = new WaveDetails("synthetic-" + i);
+			PackedCollection freqData = new PackedCollection(1, freqFrames, freqBins).randnFill();
+			details.setFreqData(freqData);
+			details.setFreqChannelCount(1);
+			details.setFreqFrameCount(freqFrames);
+			details.setFreqBinCount(freqBins);
+			details.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
+
+			PackedCollection featureData = new PackedCollection(featureFrames, featureBins).randnFill();
+			details.putFeatures(new WaveFeatures("m", SAMPLE_RATE, 1,
+					featureBins, featureFrames, featureData));
+
+			store.put(details.getIdentifier(), details);
+
+			// The store has copied the tensors into its protobuf batch, so the
+			// source collections can be released rather than held for the loop.
+			details.releaseAllData();
+		}
+		store.flush();
+
+		AudioLibrary library = new AudioLibrary(
+				new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE, store);
+
+		Runtime runtime = Runtime.getRuntime();
+
+		runtime.gc();
+		long baseA = runtime.totalMemory() - runtime.freeMemory();
+		List<WaveDetails> allResident = library.allDetails().toList();
+		runtime.gc();
+		long residentAll = runtime.totalMemory() - runtime.freeMemory() - baseA;
+		Assert.assertEquals("every stored item is resolvable", count, allResident.size());
+		allResident = null;
+		runtime.gc();
+
+		runtime.gc();
+		long baseB = runtime.totalMemory() - runtime.freeMemory();
+		long[] peak = { 0L };
+		List<PrototypeDiscovery.PrototypeResult> prototypes;
+		try {
+			prototypes = PrototypeDiscovery.discoverPrototypes(library, 50, msg -> {
+				runtime.gc();
+				peak[0] = Math.max(peak[0], runtime.totalMemory() - runtime.freeMemory() - baseB);
+			});
+		} catch (PrototypeDiscovery.PrototypeDiscoveryException e) {
+			throw new RuntimeException(e);
+		}
+
+		log("discovery heap: allResident=" + (residentAll / (1024 * 1024))
+				+ "MB, streamedPeak=" + (peak[0] / (1024 * 1024)) + "MB over " + count + " items");
+
+		Assert.assertFalse("discovery should still find prototypes", prototypes.isEmpty());
+		Assert.assertTrue("holding all details should retain a meaningful heap (was "
+						+ (residentAll / (1024 * 1024)) + "MB)",
+				residentAll > 16L * 1024 * 1024);
+		Assert.assertTrue("streamed discovery peak (" + (peak[0] / (1024 * 1024))
+						+ "MB) should be well under the all-resident footprint ("
+						+ (residentAll / (1024 * 1024)) + "MB)",
+				peak[0] < residentAll / 2);
+
+		library.stop();
+		store.close();
 	}
 
 	// ── Helpers ──────────────────────────────────────────────────────────
