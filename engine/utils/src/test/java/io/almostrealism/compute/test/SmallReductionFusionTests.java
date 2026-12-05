@@ -17,12 +17,16 @@
 package io.almostrealism.compute.test;
 
 import io.almostrealism.compute.Isolated;
+import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.ParallelismSettings;
+import io.almostrealism.compute.ParallelismTargetOptimization;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.AggregatedProducerComputation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -219,6 +223,32 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 		List<Process<?, ?>> isolated = isolatedProcesses(variance);
 		Assert.assertTrue("A reduction inside another aggregation is isolated",
 				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * The context a real sum creates for its children records how many elements it aggregates
+	 * for each output, so the small-work rule of {@link ParallelismTargetOptimization}, which
+	 * applies only to a context with an aggregation count above one, is reached during
+	 * {@link Process#optimize()} and not only when a test builds such a context by hand. The
+	 * sum of the similarity graph aggregates 40 elements for each of its 100 outputs, and the
+	 * context it creates for its children, which is the one the optimization strategy
+	 * receives for them, records both.
+	 */
+	@Test(timeout = 60000)
+	public void sumContextRecordsAggregation() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+
+		List<AggregatedProducerComputation> reductions =
+				Process.asProcess(multiply(cp(a), cp(b)).sum(1)).all()
+					.filter(p -> p instanceof AggregatedProducerComputation)
+					.map(p -> (AggregatedProducerComputation) p)
+					.collect(Collectors.toList());
+		Assert.assertEquals("Aggregations in the sum of the similarity graph", 1, reductions.size());
+
+		ParallelProcessContext context = reductions.get(0).createContext(ProcessContext.base());
+		Assert.assertEquals("Aggregation count recorded by the sum", 40, context.getAggregationCount());
+		Assert.assertEquals("Parallelism recorded by the sum", 100, context.getCountLong());
 	}
 
 	/**
