@@ -223,18 +223,8 @@ public final class JsonFieldExtractor {
 	 *         the field's value is neither {@code null} nor a string
 	 */
 	public static String extractStrictString(String json, String field) {
-		// TODO(review): shares the object-parse prelude with extractStrictStringArray; extract a private helper
-		JsonNode root;
-		try {
-			root = json == null ? null : MAPPER.readTree(json);
-		} catch (Exception e) {
-			throw new IllegalArgumentException("Invalid JSON body", e);
-		}
-		if (root == null || !root.isObject()) {
-			throw new IllegalArgumentException("Expected a JSON object");
-		}
-		JsonNode node = root.get(field);
-		if (node == null || node.isNull()) return null;
+		JsonNode node = requiredObjectField(json, field);
+		if (node == null) return null;
 		if (!node.isTextual()) {
 			throw new IllegalArgumentException(field + " must be a string");
 		}
@@ -410,17 +400,8 @@ public final class JsonFieldExtractor {
 	 *         the field is neither {@code null} nor an array of strings
 	 */
 	public static List<String> extractStrictStringArray(String json, String field) {
-		JsonNode root;
-		try {
-			root = json == null ? null : MAPPER.readTree(json);
-		} catch (Exception e) {
-			throw new IllegalArgumentException("Invalid JSON body", e);
-		}
-		if (root == null || !root.isObject()) {
-			throw new IllegalArgumentException("Expected a JSON object");
-		}
-		JsonNode node = root.get(field);
-		if (node == null || node.isNull()) return null;
+		JsonNode node = requiredObjectField(json, field);
+		if (node == null) return null;
 		if (!node.isArray()) {
 			throw new IllegalArgumentException(field + " must be an array of strings");
 		}
@@ -432,6 +413,36 @@ public final class JsonFieldExtractor {
 			result.add(element.asText());
 		}
 		return result;
+	}
+
+	/**
+	 * Parses {@code json} as a JSON object and returns the value of {@code field},
+	 * or {@code null} when that value is absent or an explicit JSON {@code null}.
+	 * This is the shared object-parse prelude of the strict extractors
+	 * {@link #extractStrictString(String, String)} and
+	 * {@link #extractStrictStringArray(String, String)}, so their JSON-shape and
+	 * parse-error handling cannot diverge; each caller then validates the
+	 * returned node's type for its own expected shape.
+	 *
+	 * @param json  the JSON object string
+	 * @param field the field name to look up
+	 * @return the field's value node, or {@code null} when it is absent or
+	 *         explicitly {@code null}
+	 * @throws IllegalArgumentException if {@code json} cannot be parsed, or does
+	 *         not parse to a JSON object
+	 */
+	private static JsonNode requiredObjectField(String json, String field) {
+		JsonNode root;
+		try {
+			root = json == null ? null : MAPPER.readTree(json);
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Invalid JSON body", e);
+		}
+		if (root == null || !root.isObject()) {
+			throw new IllegalArgumentException("Expected a JSON object");
+		}
+		JsonNode node = root.get(field);
+		return (node == null || node.isNull()) ? null : node;
 	}
 
 	/**
