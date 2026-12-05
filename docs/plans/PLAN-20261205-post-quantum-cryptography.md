@@ -82,7 +82,7 @@ Where SSH is configured or referenced:
 |---|---|---|
 | `io.flowtree.git.GitOperations` (`SSH_COMMAND`) | Sets `GIT_SSH_COMMAND=ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes` for git over SSH | No key type or KEX pinned — OpenSSH defaults and the mounted key decide |
 | `flowtree/runtime/agent/docker-compose.yml` (`x-ro-ssh`) | Mounts `${SSH_KEY_DIR}:/home/agent/.ssh:ro` into each agent | Whatever key the operator placed in that directory |
-| `flowtree/runtime/agent/Dockerfile`, `entrypoint.sh` | Installs `openssh-client`, creates `~/.ssh`; no keys baked in | OpenSSH client version here bounds which PQ KEX is even *available* |
+| `flowtree/runtime/agent/Dockerfile`, `entrypoint.sh` | Installs `openssh-client` from the base image's distribution archive, creates `~/.ssh`; no keys baked in | The base is `eclipse-temurin:${JDK_MAJOR}-jdk-jammy` (Ubuntu 22.04), whose archive OpenSSH is the 8.9 series — older than `mlkem768x25519-sha256` (see below). This bounds which PQ KEX is even *available* |
 | `tools/ci/sync-music-samples.sh` | rsync-over-ssh with `accept-new`, optional `-i "$SSH_KEY"` | Default identity or operator key |
 | `tools/fleet/systemd/install.sh` | `scp` as the invoking user, bare (no `-o` flags) | Invoker's keys and `known_hosts` |
 | `io.almostrealism.persist.ScpDownloader` (`graphpersist`) | SSH/SCP via the JSch library; password auth, no passphrase | JSch's negotiated KEX/host-key/cipher set |
@@ -102,14 +102,35 @@ flagged in the Java-upgrade plan ([PLAN-20261121-java-25-upgrade.md](PLAN-202611
 for unrelated reasons, and the two efforts should share the JSch decision.
 
 **Standardized replacement available today:** yes, for the key exchange —
-OpenSSH enables the hybrid `mlkem768x25519-sha256` KEX by default in recent
-releases, so the fleet gets the HNDL fix by *upgrading OpenSSH on every host and
-in the agent image* and confirming the client negotiates it. **But** the server
-side must also offer it: GitHub's SSH endpoint (the busiest SSH peer the fleet
-has) is an external dependency, recorded in §6. For PQ SSH *host keys*
+OpenSSH added the hybrid `mlkem768x25519-sha256` KEX in 9.9 and made it the
+default in 10.0, so the fleet gets the HNDL fix by *upgrading OpenSSH on every
+host and in the agent image* and confirming the client negotiates it. **But** the
+server side must also offer it: GitHub's SSH endpoint (the busiest SSH peer the
+fleet has) is an external dependency, recorded in §6. For PQ SSH *host keys*
 (authentication), there is no standardized SSH host-key algorithm yet, so that
 half stays classical for now — consistent with signatures being the
 less-urgent half.
+
+Two facts about the current images sharpen this:
+
+- **The agent image cannot negotiate ML-KEM today.** Its OpenSSH comes from the
+  Ubuntu 22.04 archive (8.9 series), which predates `mlkem768x25519-sha256`.
+  Upgrading "OpenSSH in the agent image" therefore means moving the base image
+  to a distribution release that ships OpenSSH 9.9 or later (or building
+  OpenSSH separately), not a package bump. The Java-upgrade plan changes only
+  the JDK major and keeps the `-jammy` base, so it does **not** deliver this.
+  The controller image (`eclipse-temurin:${JDK_MAJOR}-jre-jammy`) and the CI
+  runner images (`ubuntu:22.04` in `tools/ci/docker` and `tools/ci/rocm`) share
+  the same release.
+- **There is an older, non-NIST hybrid in between.** OpenSSH has shipped
+  `sntrup761x25519-sha512@openssh.com` (Streamlined NTRU Prime + X25519) since
+  8.5 and made it the preferred default in 9.0. The 8.9 client in the agent
+  image implements it but ranks it below the classical `curve25519-sha256`, so
+  against a server that offers both, the classical KEX wins. Preferring the
+  sntrup hybrid (an explicit `KexAlgorithms` ordering, or a 9.x base image) is
+  an HNDL mitigation available *before* ML-KEM, provided the peer accepts it.
+  It is not a FIPS 203 algorithm; whether it counts as an acceptable interim
+  step is an owner decision (see "Decisions the owner must make").
 
 ---
 
@@ -155,14 +176,26 @@ or Conscrypt is on the classpath; the JDK's SunJSSE provider is the only TLS
 stack.
 
 **Standardized replacement available today:** the JDK gained ML-KEM as a
-`KEM`/`KeyPairGenerator` algorithm, and TLS support for the `X25519MLKEM768`
-hybrid group is arriving in the JDK's TLS engine on that same track. The current
-runtime is Java 17 (see [PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md)),
-which has **no** ML-KEM and **no** PQ TLS group — so the TLS PQ fix is *gated on
-the Java upgrade already in flight*, and the two plans must be sequenced
-together. On the Python side, PQ TLS groups depend on the OpenSSL the
-interpreter is linked against; recent OpenSSL offers `X25519MLKEM768` and it is
-negotiated automatically once both ends support it.
+`KEM`/`KeyPairGenerator` algorithm in JDK 24 (JEP 496), so Java 25 has the
+primitive. TLS support for the `X25519MLKEM768` hybrid group in SunJSSE is a
+**separate** JDK enhancement (JEP 527) that, as far as this investigation could
+establish, is not part of JDK 25 — confirm its target release before relying on
+it. The current runtime is Java 17 (`<release>17</release>` in the root
+`pom.xml`, `JDK_MAJOR=17` in the images; see
+[PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md)), which has
+**no** ML-KEM and **no** PQ TLS group. So the TLS PQ fix is gated on the JDK, and
+the Java-25 upgrade already in flight is *necessary but probably not
+sufficient*: unless JEP 527 is in 25 (or backported to it), PQ TLS from Java
+waits for a later JDK. The two plans must be sequenced together either way.
+
+On the Python side, PQ TLS groups depend on the OpenSSL the interpreter is
+linked against: OpenSSL 3.5 added ML-KEM and offers `X25519MLKEM768` by default,
+negotiated automatically once both ends support it. The `python3` in the agent
+image is the Ubuntu 22.04 system interpreter, linked against that release's
+OpenSSL 3.0 series, which has no ML-KEM — the same base-image constraint as SSH
+in §1. The tracker and MCP manager/memory images use the `python:3.11-slim`
+tag, whose OpenSSL is whatever Debian release that tag resolves to at build
+time; it is not pinned and was not inspected.
 
 ---
 
@@ -320,8 +353,8 @@ Ranked by urgency = (HNDL confidentiality > forgery) × (live path > dormant) ×
 |---|---|---|---|---|---|
 | 1 | `Encryptor` RSA-1024 keypair (if live) | RSA-1024 | HNDL **and** classically weak | **Highest** | Remove if dormant; else ML-KEM/hybrid or at minimum RSA-3072 now |
 | 2 | WireGuard/Tailscale tailnet + Funnel (carries secrets) | Curve25519 ECDH | HNDL | High | External — track upstream PQ, upgrade clients |
-| 3 | Outbound TLS clients (GitHub, Slack, LLM, tracker, secrets) | JDK/OpenSSL default KEX | HNDL | High | Gated on Java upgrade (ML-KEM / `X25519MLKEM768`) + peer support |
-| 4 | SSH key exchange (agents ↔ GitHub & hosts) | OpenSSH default KEX, unpinned | HNDL | High | Upgrade OpenSSH for `mlkem768x25519-sha256`; needs GitHub to accept |
+| 3 | Outbound TLS clients (GitHub, Slack, LLM, tracker, secrets) | JDK/OpenSSL default KEX | HNDL | High | Gated on a JDK with the `X25519MLKEM768` TLS group (JEP 527; possibly later than 25), an OpenSSL ≥ 3.5 for Python, and peer support |
+| 4 | SSH key exchange (agents ↔ GitHub & hosts) | OpenSSH default KEX, unpinned; agent image is OpenSSH 8.9 (classical `curve25519-sha256` preferred) | HNDL | High | Newer base image for `mlkem768x25519-sha256` (OpenSSH ≥ 9.9); interim `sntrup761x25519-sha512`; needs GitHub to accept |
 | 5 | `KMSEngine` RSA-2048 (if live) | RSA-2048 | HNDL | Medium (dormant-likely) | ML-KEM/hybrid; confirm reachability first |
 | 6 | JSch in `graphpersist` | Unmaintained SSH lib | HNDL + stale | Medium | Maintained fork or replacement; coordinate with Java-25 plan |
 | 7 | `NodeProxy` PBE transport (if live) | `PBEWithMD5AndDES` (56-bit DES + MD5 KDF) | Symmetric — not a PQ break, but classically weak | Low–Medium (classical, if live) | Confirm reachability; if kept, replace DES/MD5 with a modern KDF + AES |
@@ -348,8 +381,9 @@ A single, legible target the follow-up jobs can all aim at:
   needed beyond retiring the small/legacy parameters.
 - **Crypto provider: the platform's.** Keep using the JDK and OpenSSL defaults
   rather than bundling a library, so the PQ upgrade is a *platform version
-  bump*, not a code migration — which is why the Java-25 upgrade is on the
-  critical path for TLS.
+  bump*, not a code migration — which is why the JDK version (Java 25 and
+  possibly the release after it, §2) and the images' base OS release (§1, §2)
+  are on the critical path for TLS and SSH.
 - **Secrets stay transport-protected**, inheriting §2/§6; adopt envelope
   encryption at rest only if the owner wants defence against disk/backup theft
   (a separate decision, not strictly PQ).
@@ -364,10 +398,17 @@ Each phase is scoped to become one follow-up job on this workstream.
   live, RSA-1024 (item 1) is an immediate classical fix, not a quantum one. This
   is first because it is the highest-ranked item and may be *deletable*.
 - **Phase 1 — Platform upgrade as the TLS enabler.** Sequence with
-  [PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md): the JDK
-  that brings ML-KEM and the `X25519MLKEM768` TLS group is the prerequisite for
-  item 3. Confirm the OpenSSL behind the Python tooling offers the hybrid group
-  too. No crypto code changes — this phase just makes the default capable.
+  [PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md). Java 25
+  brings ML-KEM but, unless JEP 527 lands in it, not the `X25519MLKEM768` TLS
+  group that item 3 needs; first establish which JDK release ships that group,
+  and treat that release (not 25) as the TLS prerequisite. Separately, move the
+  agent, controller and CI images off the Ubuntu 22.04 (`jammy`) base to a
+  release with OpenSSH ≥ 9.9 and OpenSSL ≥ 3.5 — the Java-25 plan keeps
+  `jammy`, so this is additional work, and it is what makes item 4 and the
+  Python half of item 3 possible. No crypto code changes — this phase just
+  makes the defaults capable. Done when `ssh -Q kex` in each image lists
+  `mlkem768x25519-sha256`, the images' Python reports an OpenSSL ≥ 3.5, and
+  the JDK in use lists `X25519MLKEM768` among its supported named groups.
 - **Phase 2 — Turn on hybrid TLS and SSH where peers allow (item 3, 4).** With
   the platform capable, verify negotiation end-to-end: outbound TLS to each
   provider, and SSH KEX to GitHub and between hosts (upgrade OpenSSH in the
@@ -401,15 +442,28 @@ Each phase is scoped to become one follow-up job on this workstream.
    repositories, and in what order.
 6. **MD5 (item 8) scope** — fold into this workstream or file as independent
    hygiene?
+7. **Interim non-NIST SSH hybrid** — should the fleet prefer
+   `sntrup761x25519-sha512` now (an explicit `KexAlgorithms` ordering, or a
+   base image with OpenSSH 9.x) as an HNDL mitigation while waiting for
+   ML-KEM, or wait for `mlkem768x25519-sha256` only? §1.
+8. **Base-image move** — the `jammy` base pins OpenSSH 8.9 and OpenSSL 3.0
+   in the agent, controller and CI images. Move it as part of this workstream,
+   or fold it into the Java-upgrade plan, which currently keeps `jammy`?
 
 ## Not verified
 
 - **Whether `io.flowtree.aws` / `NodeProxy` execute in production.** Reachability
   from `io.flowtree.Server` is confirmed from source; live use is not.
-- **The exact OpenSSH version in the agent image and on each host**, hence
-  whether `mlkem768x25519-sha256` is already available client-side.
-- **The OpenSSL version behind the Python interpreters** in the MCP/tracker
-  images, hence whether they can negotiate `X25519MLKEM768`.
+- **The exact OpenSSH version on each host.** The agent image's version follows
+  from its Ubuntu 22.04 base (8.9 series, no ML-KEM KEX) and was read from the
+  Dockerfile, not from a built image; the macOS and Linux hosts were not
+  inspected.
+- **The OpenSSL version behind the `python:3.11-slim` images** (tracker, MCP
+  manager, MCP memory), hence whether they can negotiate `X25519MLKEM768`. The
+  tag does not pin a Debian release.
+- **Which JDK release ships the `X25519MLKEM768` TLS group (JEP 527).** The
+  web could not be consulted during this review; the claim that it is not in
+  JDK 25 should be confirmed before Phase 1 is scheduled.
 - **GitHub's current SSH and TLS PQ posture** — whether its endpoints negotiate
   any hybrid group today.
 - **Tailscale/WireGuard PQ status** in the deployed version.
