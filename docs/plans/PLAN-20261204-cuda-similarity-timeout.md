@@ -262,5 +262,16 @@ Steps 1 to 3 (Metal part) are implemented on this branch.
   corresponds to about 1.0 ms/cmp here), so the absolute 0.30 ms/cmp criterion has to be
   read from the CI Metal lane.
 
+- **Open Question 2, which `OptimizationStrategyPerformanceTests` graphs change kernel
+  count.** None. Both rules are reachable only through a reduction:
+  `ParallelismTargetOptimization.isFusionFavored` returns false unless the context's
+  aggregation count is above one, and the only production caller that records one is
+  `AggregatedProducerComputation.createContext`; `isEmbeddingFavored` is consulted only by
+  `TraversableRepeatedProducerComputation.isIsolationTarget`. The graphs in that class are
+  multiply chains, exact-cover `concat` (a `CollectionConcatenateComputation`, which selects
+  by index and does not aggregate), the element-wise `add` of the attention-like pattern and
+  an `OperationList` of element-wise assignments. None contains a reduction, so every
+  isolation decision in them is the one made before this branch.
+
 Remaining: the CUDA criterion (and the CI Metal figure) come from this branch's CI run,
 and step 4 is needed only if `test-cuda (0)` still misses the budget.
