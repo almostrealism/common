@@ -186,6 +186,20 @@ Assert.assertArrayEquals(expected, actual);          // equals the reference tik
 Assert.assertEquals(text, tokenizer.decode(actual)); // and round-trips
 ```
 
+A text tower created with a tokenizer, `new Clap2TextEncoder(config, weights, tokenizer)` (as `Clap2`
+creates its own, so `Clap2.getTokenizer()` returns the text tower's), also takes captions as text:
+`tokenize(caption)` frames the caption with `Clap2Tokenizer.encodeCaption` (which refuses more than
+`Clap2Config.CONTEXT_LENGTH` positions) and rejects one longer than the compiled text length, and
+`encode(caption)` embeds those ids exactly as `encode(int[])` does. Tokenizing touches no device
+memory, so a caller can validate every caption before allocating anything; text given to a tower
+created without a tokenizer is refused with an `IllegalStateException`.
+
+```java
+// Clap2TaggingTest.textEncoderEncodesCaptionStrings
+Clap2TextEncoder text = new Clap2TextEncoder(config, weights, tokenizer);
+PackedCollection fromText = text.encode("A deep kick drum hits.");    // same as encode(plainIds)
+```
+
 `tokenizerReproducesReferenceIds` checks the native ids against the reference dump over the
 committed `/clap2/r50k_probe.tiktoken` subset (contractions, digit runs, accented and four-byte
 characters, whitespace and punctuation runs, text that spells a special token), and

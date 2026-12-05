@@ -49,10 +49,37 @@ public interface BackendTestFeatures {
 	 * @return the result
 	 */
 	default PackedCollection evaluate(CollectionProducer producer, ComputeRequirement backend) {
+		return evaluate(producer, backend, true);
+	}
+
+	/**
+	 * Evaluates the given computation with the given backend required, through
+	 * {@link CollectionProducer#evaluateExplicit(Object...)}, which does not optimize, so that no
+	 * kernel boundary is decided by {@link io.almostrealism.compute.Process#optimize}. A
+	 * computation whose correctness depended on being isolated would give a wrong result here.
+	 *
+	 * @param producer the computation, which must not have been optimized before
+	 * @param backend  the backend
+	 * @return the result
+	 */
+	default PackedCollection evaluateUnoptimized(CollectionProducer producer, ComputeRequirement backend) {
+		return evaluate(producer, backend, false);
+	}
+
+	/**
+	 * Evaluates the given computation with the given backend required.
+	 *
+	 * @param producer the computation
+	 * @param backend  the backend
+	 * @param optimize true to evaluate through {@link CollectionProducer#evaluate(Object...)},
+	 *                 false through {@link CollectionProducer#evaluateExplicit(Object...)}
+	 * @return the result
+	 */
+	private PackedCollection evaluate(CollectionProducer producer, ComputeRequirement backend, boolean optimize) {
 		Hardware.getLocalHardware().getComputer().pushRequirements(List.of(backend));
 
 		try {
-			return producer.evaluate();
+			return optimize ? producer.evaluate() : producer.evaluateExplicit();
 		} finally {
 			Hardware.getLocalHardware().getComputer().popRequirements();
 		}

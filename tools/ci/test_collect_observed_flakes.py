@@ -13,6 +13,9 @@ an empty list — are covered both ways.
 import importlib.util
 import os
 import unittest
+import unittest.mock
+import urllib.error
+import urllib.request
 
 _CI_DIR = os.path.dirname(os.path.abspath(__file__))
 _SCRIPT = os.path.join(_CI_DIR, "collect-observed-flakes.py")
@@ -459,6 +462,134 @@ class RedirectAuthorizationTests(unittest.TestCase):
         self.assertEqual("the job log", client.job_log(42))
         self.assertEqual("Bearer secret", self.seen[0][1])
         self.assertIsNone(self.seen[1][1])
+
+
+class _FakeResponse:
+    """A context-manager stand-in for the object urlopen returns."""
+
+    def __init__(self, body):
+        self._body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self):
+        return self._body
+
+
+class ReadWithRetryTests(unittest.TestCase):
+    """The shared transient-retry wrapper every GitHubClient read and the
+    labeller's writes go through: a 5xx/429/connection failure is retried,
+    bounded by the attempt cap, while any other 4xx is raised at once."""
+
+    def _urlopen(self, outcomes):
+        """A fake urlopen that yields each outcome of ``outcomes`` in turn —
+        an Exception is raised, anything else is returned as the response body —
+        and records how many times it was called in ``self.calls``."""
+        self.calls = 0
+        iterator = iter(outcomes)
+
+        def fake(request, timeout=None):
+            self.calls += 1
+            outcome = next(iterator)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return _FakeResponse(outcome)
+
+        return fake
+
+    def _http_error(self, code):
+        return urllib.error.HTTPError(
+            "https://api.github.com/x", code, "err", {}, None)
+
+    def _run(self, outcomes, attempts=5):
+        with unittest.mock.patch.object(
+                collect_observed_flakes.urllib.request, "urlopen",
+                self._urlopen(outcomes)):
+            return collect_observed_flakes.read_with_retry(
+                urllib.request.Request("https://api.github.com/x"),
+                attempts=attempts, delay=0)
+
+    def test_a_5xx_is_retried_then_succeeds(self):
+        body = self._run([self._http_error(502), self._http_error(503), b"ok"])
+        self.assertEqual(b"ok", body)
+        self.assertEqual(3, self.calls)
+
+    def test_a_429_is_retried_then_succeeds(self):
+        body = self._run([self._http_error(429), b"ok"])
+        self.assertEqual(b"ok", body)
+        self.assertEqual(2, self.calls)
+
+    def test_a_connection_error_is_retried_then_succeeds(self):
+        body = self._run([urllib.error.URLError("connection refused"), b"ok"])
+        self.assertEqual(b"ok", body)
+        self.assertEqual(2, self.calls)
+
+    def test_a_timeout_is_retried_then_succeeds(self):
+        body = self._run([TimeoutError("timed out"), b"ok"])
+        self.assertEqual(b"ok", body)
+        self.assertEqual(2, self.calls)
+
+    def test_a_connection_reset_is_retried_then_succeeds(self):
+        # A reset raised at the urlopen boundary. ConnectionResetError is a
+        # sibling of URLError (both extend OSError), not a subclass, so it is
+        # retried only because ConnectionError is in the retryable set.
+        body = self._run([ConnectionResetError("connection reset by peer"), b"ok"])
+        self.assertEqual(b"ok", body)
+        self.assertEqual(2, self.calls)
+
+    def test_a_reset_surfaced_by_read_is_retried_then_succeeds(self):
+        # The real streaming case: urlopen returns, but response.read() raises
+        # ConnectionResetError directly while the body is read (it is not wrapped
+        # in a URLError). The retry wraps the whole urlopen-and-read, so the next
+        # attempt gets a clean response.
+        class _ResettingResponse:
+            def __init__(self, raises):
+                self._raises = raises
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                if self._raises:
+                    raise ConnectionResetError("connection reset by peer")
+                return b"ok"
+
+        calls = {"n": 0}
+
+        def fake(request, timeout=None):
+            calls["n"] += 1
+            return _ResettingResponse(raises=calls["n"] == 1)
+
+        with unittest.mock.patch.object(
+                collect_observed_flakes.urllib.request, "urlopen", fake):
+            body = collect_observed_flakes.read_with_retry(
+                urllib.request.Request("https://api.github.com/x"),
+                attempts=5, delay=0)
+        self.assertEqual(b"ok", body)
+        self.assertEqual(2, calls["n"])
+
+    def test_a_404_is_raised_immediately_without_retry(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self._run([self._http_error(404), b"unreached"])
+        self.assertEqual(404, caught.exception.code)
+        self.assertEqual(1, self.calls)
+
+    def test_a_403_is_raised_immediately_without_retry(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self._run([self._http_error(403), b"unreached"])
+        self.assertEqual(1, self.calls)
+
+    def test_a_persistent_5xx_is_bounded_by_the_attempt_cap(self):
+        with self.assertRaises(urllib.error.HTTPError):
+            self._run([self._http_error(503)] * 10, attempts=4)
+        self.assertEqual(4, self.calls)
 
 
 if __name__ == "__main__":

@@ -18,8 +18,8 @@ name: "PR Status Labels (reusable)"
 #     label:
 #       uses: almostrealism/common/.github/workflows/pr-status-labels-run.yaml@master
 #       # The reusable workflow has no permissions of its own, so these are the
-#       # token the labeller runs with. Add `statuses: read` only when you also
-#       # set `cap-status` below.
+#       # token the labeller runs with. Add `statuses: read` when you set either
+#       # `cap-status` or `conflict-status` below (either makes it read statuses).
 #       permissions:
 #         actions: read
 #         checks: read
@@ -126,6 +126,11 @@ on:
         required: false
         default: ""
         type: string
+      conflict-status:
+        description: "Commit-status context marking a dispatched conflict-resolution job; a dirty pull request carrying it reads as ci: auto-fix. Empty means no such dispatcher exists, so a dirty pull request stays ci: needs attention"
+        required: false
+        default: ""
+        type: string
       max-attempts:
         description: "The retry gate's final attempt number for a test run"
         required: false
@@ -171,7 +176,8 @@ jobs:
   label:
     runs-on: ubuntu-latest
     # No permissions block: the labeller runs with the caller's grant, so each
-    # caller asks for only what its config needs (statuses: read for cap-status).
+    # caller asks for only what its config needs (statuses: read for either
+    # cap-status or conflict-status).
     steps:
       - name: Checkout the labeller script
         uses: actions/checkout@v4
@@ -195,6 +201,7 @@ jobs:
           TEST_SUBMITTERS: ${{ inputs.test-submitters }}
           STAGED_REQUEST: ${{ inputs.staged-request }}
           CAP_STATUS: ${{ inputs.cap-status }}
+          CONFLICT_STATUS: ${{ inputs.conflict-status }}
           MAX_ATTEMPTS: ${{ inputs.max-attempts }}
           RETRY_DECISION_MINUTES: ${{ inputs.retry-decision-minutes }}
           EXPECT_TEST_RUN: ${{ inputs.expect-test-run }}
