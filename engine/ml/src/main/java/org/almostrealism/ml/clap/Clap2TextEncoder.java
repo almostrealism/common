@@ -334,6 +334,18 @@ public class Clap2TextEncoder implements AttentionFeatures, Destroyable {
 				shape(BATCH, length), arguments);
 	}
 
+	/**
+	 * Releases the working memory of the compiled tower — the buffers its layers record
+	 * activations into — without destroying anything: the weights and the compiled kernels are
+	 * kept, and the next caption allocates the buffers again before it runs. The embedding the
+	 * last caption produced is the tower's output, which this does not release. See
+	 * {@link CompiledModel#releaseActivations()}; it must not be called while a caption is being
+	 * embedded.
+	 */
+	public void releaseWorkingMemory() {
+		if (compiled != null) compiled.releaseActivations();
+	}
+
 	@Override
 	public void destroy() {
 		if (compiled != null) {

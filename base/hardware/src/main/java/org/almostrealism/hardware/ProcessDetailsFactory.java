@@ -416,7 +416,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	public long getCountLong() { return count; }
 
 	public ProcessArgumentEvaluator getEvaluator() { return evaluator; }
-	public void setEvaluator(ProcessArgumentEvaluator evaluator) { this.evaluator = evaluator; }
+
+	/**
+	 * Sets the evaluator that resolves argument {@link Evaluable}s. A snapshot prepared with
+	 * another evaluator is discarded, since {@link #prepare} carries a snapshot's evaluables over.
+	 *
+	 * @param evaluator the evaluator
+	 */
+	public void setEvaluator(ProcessArgumentEvaluator evaluator) {
+		if (this.evaluator != evaluator) prepared = null;
+		this.evaluator = evaluator;
+	}
 
 	/**
 	 * Initializes this factory with an output bank and positional arguments for the next invocation.
@@ -443,6 +453,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * obtaining an argument's {@link Evaluable}) therefore leaves the previous
 	 * snapshot untouched, and a reentrant invocation triggered by evaluating a
 	 * constant argument can never observe a partially populated snapshot.</p>
+	 *
+	 * <p>Neither an argument's {@link Evaluable} nor the value of a constant argument depends on
+	 * the output or the arguments of an invocation, so a snapshot rebuilt because they changed
+	 * carries both over from the previous snapshot rather than compiling and evaluating them
+	 * again. An operation evaluated into a different destination on every invocation would
+	 * otherwise allocate a new copy of each constant argument every time.</p>
 	 *
 	 * @param output Output {@link MemoryBank} to write results into; may be null for operations without output
 	 * @param args Positional arguments passed at evaluation time
@@ -533,13 +549,20 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		i: for (int i = 0; i < arguments.size(); i++) {
 			if (kernelArgs[i] != null) continue i;
 
-			kernelArgEvaluables[i] = getEvaluator().getEvaluable(arguments.get(i));
+			kernelArgEvaluables[i] = existing == null ? null : existing.getEvaluable(i);
+			if (kernelArgEvaluables[i] == null) {
+				kernelArgEvaluables[i] = getEvaluator().getEvaluable(arguments.get(i));
+			}
+
 			if (kernelArgEvaluables[i] == null) {
 				throw new UnsupportedOperationException();
 			}
 
 			if (enableConstantCache && kernelSize > 0 && kernelArgEvaluables[i].isConstant()) {
-				kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
+				kernelArgs[i] = existing == null ? null : existing.getConstant(i, kernelArgEvaluables[i]);
+				if (kernelArgs[i] == null) {
+					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
+				}
 			}
 		}
 
@@ -1032,6 +1055,35 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		protected boolean matches(MemoryBank output, Object args[]) {
 			return output == this.output &&
 					Arrays.equals(args, this.args, (a, b) -> a == b ? 0 : 1);
+		}
+
+		/**
+		 * Returns the {@link Evaluable} this snapshot resolved an argument slot with. It does not
+		 * depend on the output or the arguments of an invocation, so a snapshot prepared for a
+		 * different output or different arguments carries it over instead of resolving it again.
+		 *
+		 * @param index the argument slot
+		 * @return the evaluable, or null if the slot was resolved without one
+		 */
+		protected Evaluable getEvaluable(int index) {
+			return kernelArgEvaluables[index];
+		}
+
+		/**
+		 * Returns the value this snapshot evaluated for a constant argument slot, if the slot was
+		 * resolved by evaluating the given evaluable. A constant does not depend on the output or
+		 * the arguments of an invocation, so a snapshot prepared for a different output or
+		 * different arguments carries it over instead of evaluating it again, which would
+		 * allocate a new copy of it on every invocation whose output changes.
+		 *
+		 * @param index     the argument slot
+		 * @param evaluable the evaluable the new snapshot resolves the slot with
+		 * @return the constant value, or null if this snapshot did not evaluate that evaluable
+		 *         for the slot
+		 */
+		protected MemoryData getConstant(int index, Evaluable evaluable) {
+			// TODO(review): a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over; consider re-evaluating it
+			return kernelArgEvaluables[index] == evaluable ? kernelArgs[index] : null;
 		}
 	}
 

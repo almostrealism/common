@@ -445,6 +445,19 @@ public class Clap2AudioEncoder implements AttentionFeatures, TemporalFeatures, D
 		return model.compile(false);
 	}
 
+	/**
+	 * Releases the working memory of every compiled tower — the buffers its layers record
+	 * activations into, which for the fixed window come to hundreds of MB — without destroying
+	 * anything: the weights, the compiled kernels and the embedding {@link #encodeClip} last
+	 * returned are kept, and the next clip allocates the buffers again before it runs. See
+	 * {@link CompiledModel#releaseActivations()}; it must not be called while a clip is being
+	 * embedded.
+	 */
+	public void releaseWorkingMemory() {
+		compiled.values().forEach(CompiledModel::releaseActivations);
+		if (windowModel != null) windowModel.releaseActivations();
+	}
+
 	@Override
 	public void destroy() {
 		compiled.values().forEach(CompiledModel::destroy);
