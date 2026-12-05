@@ -152,8 +152,9 @@ valid feature frame (for an autoencoder, its downsampling ratio, never its maxim
 and `WaveTagProvider.getMinimumAnalysisFrames(sampleRate)` is the shortest clip the tagging
 model can score. `forExisting` pads a clip below a minimum with trailing silence for that
 analysis alone, passes any longer clip through unpadded, and releases the padded copy as soon
-as the analysis returns (`WaveData.withMinimumFrames`, with `WaveDetails.withAudio` for the
-tagger). Without the tagger's minimum, a sound shorter than one CLAP analysis window (about
+as the analysis returns (`WaveData.withMinimumFrames`, handing the padded audio to
+`WaveTagProvider.tag(details, audio)` so the sample's own stored audio is never swapped out).
+Without the tagger's minimum, a sound shorter than one CLAP analysis window (about
 1,411 frames at 44.1 kHz) was never tagged, so it was never complete and was re-analysed at
 every launch.
 

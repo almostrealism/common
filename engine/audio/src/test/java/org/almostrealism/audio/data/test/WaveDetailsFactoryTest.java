@@ -478,10 +478,10 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		/** The minimum analysis length, in frames at {@link #SAMPLE_RATE}. */
 		private final int minimum;
 
-		/** The samples the details held when they were last scored. */
+		/** The samples of the audio the provider was handed when it was last scored. */
 		private PackedCollection received;
 
-		/** The frame count of the audio the details held when they were last scored. */
+		/** The frame count of the audio the provider was handed when it was last scored. */
 		private int receivedFrames;
 
 		/**
@@ -502,9 +502,9 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		}
 
 		@Override
-		public boolean tag(WaveDetails details) {
-			received = details.getData();
-			receivedFrames = details.getWaveData().getFrameCount();
+		public boolean tag(WaveDetails details, WaveData audio) {
+			received = audio.getData();
+			receivedFrames = audio.getFrameCount();
 			if (receivedFrames < minimum) return false;
 
 			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
@@ -518,14 +518,14 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	 * factory tags each sample once without running a real tagging model.
 	 */
 	private static class CountingTagProvider implements WaveTagProvider {
-		/** Number of times {@link #tag(WaveDetails)} has been invoked. */
+		/** Number of times {@link #tag(WaveDetails, WaveData)} has been invoked. */
 		private int calls;
 
 		@Override
 		public TagModelVersion getTagVersion() { return TAG_VERSION; }
 
 		@Override
-		public boolean tag(WaveDetails details) {
+		public boolean tag(WaveDetails details, WaveData audio) {
 			calls++;
 			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
 			return true;

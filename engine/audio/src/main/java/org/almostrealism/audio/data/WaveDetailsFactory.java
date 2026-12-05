@@ -352,8 +352,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 			TagModelVersion tagVersion = tagProvider.getTagVersion();
 			if (tagVersion != null && existing.getTags(tagVersion) == null) {
 				int minimum = tagProvider.getMinimumAnalysisFrames(data.getSampleRate());
-				data.withMinimumFrames(minimum,
-						audio -> existing.withAudio(audio, () -> tagProvider.tag(existing)));
+				data.withMinimumFrames(minimum, audio -> tagProvider.tag(existing, audio));
 			}
 		}
 

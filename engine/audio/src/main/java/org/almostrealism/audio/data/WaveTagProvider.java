@@ -57,9 +57,10 @@ public interface WaveTagProvider {
 	 * reports that span here, converted to the given rate.
 	 *
 	 * <p>{@link WaveDetailsFactory#forExisting(WaveDetails)} pads a shorter clip with trailing
-	 * silence up to this length before tagging it, so a very short sound is tagged once
-	 * rather than skipped, left incomplete and re-analysed at every launch. The default is
-	 * {@code 1}: a provider with no minimum is given any non-empty clip as it is.</p>
+	 * silence up to this length and hands the padded audio to {@link #tag(WaveDetails, WaveData)},
+	 * so a very short sound is tagged once rather than skipped, left incomplete and re-analysed at
+	 * every launch. The default is {@code 1}: a provider with no minimum is given any non-empty
+	 * clip as it is.</p>
 	 *
 	 * <p>A CLAP-based tag provider has a real minimum and must override this: its audio
 	 * encoder rejects a clip of fewer than a fixed number of samples, so without the override
@@ -76,15 +77,35 @@ public interface WaveTagProvider {
 	}
 
 	/**
-	 * Computes the tags for the given sample and stores them on it under
-	 * {@link #getTagVersion() the current version}. The factory only calls this when
-	 * the sample has audio to score and does not already carry tags under that
-	 * version, so an implementation need not repeat those checks, though it may.
-	 * The audio it is given holds at least {@link #getMinimumAnalysisFrames(int)}
-	 * frames; a shorter clip has been padded with trailing silence for this call.
+	 * Computes the tags for the given sample from the supplied audio and stores them on it
+	 * under {@link #getTagVersion() the current version}. The factory only calls this when
+	 * the sample has audio to score and does not already carry tags under that version, so an
+	 * implementation need not repeat those checks, though it may.
+	 *
+	 * <p>The {@code audio} passed here is what the provider must score: it holds at least
+	 * {@link #getMinimumAnalysisFrames(int)} frames, a shorter clip having been padded with
+	 * trailing silence for this call. The sample's own stored audio
+	 * ({@link WaveDetails#getData()}) is left untouched, so a concurrent reader of the sample
+	 * never observes the padded buffer — which the factory destroys as soon as this returns.
+	 * A provider with a real minimum (a CLAP tagger) reads its clip from {@code audio}, not
+	 * from the sample.</p>
+	 *
+	 * @param details the sample to tag, whose tag set is written in place
+	 * @param audio   the audio to score, padded to at least the analysis minimum
+	 * @return {@code true} if a tag set was written, {@code false} otherwise
+	 */
+	boolean tag(WaveDetails details, WaveData audio);
+
+	/**
+	 * Tags the sample from its own audio ({@link WaveDetails#getWaveData()}). This is the
+	 * common case for a direct caller whose clip already meets the analysis minimum; the
+	 * factory instead calls {@link #tag(WaveDetails, WaveData)} with a padded copy so that a
+	 * short clip is tagged without the sample's stored audio being swapped out.
 	 *
 	 * @param details the sample to tag, holding its audio waveform (modified in place)
 	 * @return {@code true} if a tag set was written, {@code false} otherwise
 	 */
-	boolean tag(WaveDetails details);
+	default boolean tag(WaveDetails details) {
+		return tag(details, details.getWaveData());
+	}
 }

@@ -17,6 +17,7 @@
 package org.almostrealism.studio.persistence.test.support;
 
 import org.almostrealism.audio.data.TagModelVersion;
+import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveTagProvider;
 import org.almostrealism.audio.data.WaveTags;
@@ -68,11 +69,11 @@ public class ClapLengthTagProvider implements WaveTagProvider {
 	}
 
 	@Override
-	public boolean tag(WaveDetails details) {
+	public boolean tag(WaveDetails details, WaveData audio) {
 		calls++;
 
-		int frames = details.getWaveData().getFrameCount();
-		long resampled = (long) frames * Clap2Config.SAMPLE_RATE / details.getSampleRate();
+		int frames = audio.getFrameCount();
+		long resampled = (long) frames * Clap2Config.SAMPLE_RATE / audio.getSampleRate();
 		if (resampled < Clap2Config.MIN_CLIP_SAMPLES) return false;
 
 		details.putTags(new WaveTags(version, Map.of("sound", 1.0)));

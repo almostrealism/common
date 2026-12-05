@@ -28,7 +28,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Supplier;
 
 /**
  * Comprehensive metadata and analysis results for an audio sample.
@@ -261,34 +260,6 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	public void setData(PackedCollection data) {
 		this.data = data;
-	}
-
-	/**
-	 * Runs an action while these details hold the given audio in place of their own, then
-	 * restores the original samples and frame count. This lets an analysis that reads the
-	 * audio from the details — such as a {@link WaveTagProvider} — see a version of it padded
-	 * to the analysis' minimum length, without the padded copy being stored or persisted.
-	 * When {@code audio} already wraps these details' own samples the action simply runs.
-	 *
-	 * @param audio  the audio the details hold while the action runs
-	 * @param action the action to run
-	 * @param <T>    the action's result type
-	 * @return the action's result
-	 */
-	public <T> T withAudio(WaveData audio, Supplier<T> action) {
-		if (audio.getData() == data) return action.get();
-
-		// TODO(review): verify no other thread reads these details during the swap; it sees padded audio that is then destroyed.
-		PackedCollection originalData = data;
-		int originalFrames = frameCount;
-		data = audio.getData();
-		frameCount = audio.getFrameCount();
-		try {
-			return action.get();
-		} finally {
-			data = originalData;
-			frameCount = originalFrames;
-		}
 	}
 
 	/**

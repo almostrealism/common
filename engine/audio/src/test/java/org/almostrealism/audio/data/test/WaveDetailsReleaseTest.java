@@ -63,6 +63,8 @@ public class WaveDetailsReleaseTest extends TestSuiteBase {
 
 		Assert.assertNull("raw audio is released", details.getData());
 		Assert.assertNull("frequency data is released", details.getFreqData());
+		Assert.assertTrue("model-keyed feature data is released",
+				details.getFeatures("model").getFeatureData().isDestroyed());
 		Assert.assertEquals("identifier survives release", "keep-me", details.getIdentifier());
 		Assert.assertEquals("frame count metadata survives release", 32, details.getFreqFrameCount());
 		Assert.assertEquals("the similarity map survives release",
