@@ -107,9 +107,12 @@ On a macOS node with Metal, wire a small profiled reproduction of
   `cn >= max` closes isolation and **this strategy is not what splits the `sum` into its
   own kernel**. Only the `sum(1)` (parallelism 100) → `multiply` (parallelism 4000) edge
   reaches `isIsolationScoreFavored`, which compares `ParallelismSettings.score` for the
-  parent against its best child; the score rewards the higher parallelism of the
-  `multiply` and does not account for how little work is involved (4000 multiply-adds,
-  100 outputs), so it isolates the `multiply`. (`enableContextualCount` is off by
+  parent against its best child. That score is `parallelismValue(parallelism) -
+  memoryCost(size)`: `parallelismValue` grows (logarithmically) with parallelism, and
+  `memoryCost` only penalizes a *large* output. The `multiply`'s parallelism 4000 beats
+  the `sum`'s 100 on the first term while its small output keeps the second term low, so
+  it scores higher and is isolated. Neither term bounds the *absolute* work (4000
+  multiply-adds, 100 outputs), so nothing in the cost model keeps a tiny graph fused. (`enableContextualCount` is off by
   default, and although `enableNarrowMax` is on by default, its test skips isolation
   only when the max child parallelism exceeds `targetCount` (2^17), which the
   `multiply`'s 4000 does not, so neither guarded test applies here.)
