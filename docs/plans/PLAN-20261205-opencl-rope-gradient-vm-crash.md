@@ -26,11 +26,19 @@ Master runs are never retried, so a single crash on a required lane leaves maste
 red. The task was filed with the cause unconfirmed and "no individual test named."
 The planning investigation resolved both points, so the task is now actionable:
 
-- **Exit code 134 is SIGABRT** — an abort, not `137`/SIGKILL (OOM) and not
-  `139`/SIGSEGV. This is therefore **not** the previously-fixed OpenCL
-  stack-overflow crash. That earlier failure reported `139` with no `hs_err`, and
-  its fix — `CLProgram.compile()` building on a 64 MB stack thread
-  (`COMPILATION_STACK_SIZE`) — is already in master and predates this commit.
+- **Exit code 134 is SIGABRT** — an abort, not `137`/SIGKILL (OOM). It is also
+  **not** the previously-fixed OpenCL stack-overflow crash. That earlier failure
+  killed the process outright (`139`, no `hs_err`), and its fix —
+  `CLProgram.compile()` building on a 64 MB stack thread (`COMPILATION_STACK_SIZE`)
+  — is already in master and predates this commit.
+  134 does **not** rule out a native segmentation fault, though. When HotSpot
+  catches a fatal signal in native code (a SIGSEGV inside the OpenCL driver, for
+  instance), it writes an `hs_err_pid*.log` and then calls `abort()`, so the fork
+  exits with 134. The candidates are therefore: a JVM-handled native fault (most
+  likely an out-of-bounds access in the driver or kernel), a C/C++ `abort()` or
+  assertion inside the ROCm runtime or compiler, or a glibc heap-corruption abort.
+  Only the `hs_err` file or the abort message, which this lane does not collect
+  (see the CI dependency below), can tell them apart.
 - **The crashing test is named** by the `CrashAttributionRunListener` breadcrumb
   (registered in `engine/utils/pom.xml`; it prints to the fork's stdout, which
   lands in the GitHub console log, not in a surefire XML). In the raw job log the
@@ -93,9 +101,14 @@ Grounded in the code as it stands:
    reproduces on Apple OpenCL or any available backend, diagnose it there; if it
    reproduces on none, see the fallback below. The sibling `ropeFormulaGradientLarge`
    (passes) and the isolated-component tests (`rotateHalfGradient*`,
-   `concatGradient*`, `subsetGradient*`, `rotateHalfTimesSinGradient*`) in the same
-   class are the natural differential: run them to localise which sub-operation
-   and which shape triggers the abort.
+   `inputTimesCosGradient*`, `concatGradient*`, `subsetGradient*`,
+   `rotateHalfTimesSinGradient*`) in the same class are the natural differential:
+   run them to localise which sub-operation and which shape triggers the abort.
+   Note that the component tests exist only in `Tiny` and `Medium` sizes (the
+   largest at `@TestDepth(1)`); none runs at the `(1,2,16,16)` shape that crashed.
+   Localising by shape therefore needs **new** test methods that call the existing
+   component helpers at that shape. Adding them is allowed; changing the existing
+   methods is not.
 
 2. **Read the generated kernel, don't theorise.** Per the kernel-behaviour rule,
    load the operation profile (the test writes `results/ropeRealistic.xml`) in
@@ -103,7 +116,10 @@ Grounded in the code as it stands:
    for the delta kernel. A SIGABRT on OpenCL most often means an out-of-bounds
    device access or a glibc heap abort from a mis-sized buffer in a generated
    `subset`/`concat` gradient kernel — which is read directly off the generated
-   source and its argument bindings, not inferred from execution ordering. The
+   source and its argument bindings, not inferred from execution ordering. (A
+   driver-internal fault is also possible, as Motivation explains, and would leave
+   the generated source looking correct. If it does, the CI hs_err collection is
+   the next source of evidence.) The
    subset/concat delta is built by `CollectionSubsetComputation` and
    `CollectionConcatenateComputation` (both extend
    `TransitiveDeltaExpressionComputation`; the subset computation materialises its
@@ -160,7 +176,11 @@ A reviewer can confirm the task is done when **one** of:
 - **CI dependency (out of scope here).** Task **d0e24cf4-d981-44c6-9b9b-c93e53434398**
   adds crash-report collection to the GPU lanes on a `ci/...` branch. It is not a
   blocker for a fix that reproduces locally, but it is the only route to the abort
-  message if the crash is reproducible only on the CI fleet.
+  message and the `hs_err_pid*.log` (`tools/ci/extract-crash-reports.sh` already
+  collects both on the CPU lanes) if the crash is reproducible only on the CI fleet.
+  If local reproduction fails, the approver may want that follow-up to land
+  **before** this task is worked: without the `hs_err` the native cause has to be
+  guessed.
 - **Determinism.** Whether this is deterministic for the `(1,2,16,16)` shape or a
   transient driver abort is unconfirmed until reproduction. The shape-specificity
   (the same-size `ropeFormulaGradientLarge` passed) leans toward deterministic,
