@@ -112,7 +112,7 @@ A thin caller of `.github/workflows/qa-round.yaml` in `master-agent-dispatch.yam
 | `prompt` | path to a local template `tools/ci/prompts/security-review.txt` (this framework's own, passed by path and read as data — not a built-in selector, and not offered to consumers) |
 | `protect-test-files` | `"true"` — a fix adds a regression test; it must not weaken what existing tests assert |
 | `phase-configs` | `claude/opus` at `effort: max`, as for `generalization-qa`/`performance-qa` — security reasoning is judgment-heavy and under-thought at lower effort |
-| `tracker-capabilities` | `planner` — the round files findings as tracker tasks (see §6), which needs the tracker role, as the retrospective and backlog-triage rounds do |
+| `tracker-capabilities` | `planner` — the round files findings as tracker tasks (see §6), which needs the tracker role, as the `backlog-triage` round does (it is the only existing caller that passes `tracker-capabilities`) |
 | `description` | "Review one security area of our own code and fix what it finds" |
 
 It follows the conventions documented in `.github/CLAUDE.md`: its own `concurrency` group
@@ -274,8 +274,11 @@ diverts a finding off the public PR path; whether the Common tracker project is 
 private home or a separate security project/tag is wanted; and whether a terse public PR plus
 a private task is acceptable for the middle tier, or everything above "theoretical" should go
 private first. The implementation mirrors the retrospective's visibility machinery: a
-`security-findings-public.txt` / `security-findings-private.txt` fragment pair selected by a
-`FINDINGS_FRAGMENT`-style variable, so the chosen policy is data, not a prompt rewrite.
+`security-findings-public.txt` / `security-findings-private.txt` fragment pair `@include`d
+through a `VISIBILITY_FRAGMENT`-style variable (the retrospective selects its
+`retrospective-public.txt` / `retrospective-private.txt` pair through `VISIBILITY_FRAGMENT`;
+its separate `FINDINGS_FRAGMENT` chooses where findings are filed, a different axis), so the
+chosen policy is data, not a prompt rewrite.
 
 ## 7. Judging the output: useful versus noise
 
