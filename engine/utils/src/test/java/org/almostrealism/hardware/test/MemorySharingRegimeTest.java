@@ -157,6 +157,64 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A retained operation with a step that hides memory may refer to buffers it cannot pin, so
+	 * while it is retained another regime over an operation whose steps all expose their memory
+	 * moves nothing; once the retaining regime is destroyed, that operation is shared again.
+	 * A retained operation whose steps expose their memory does not have this effect.
+	 */
+	@Test(timeout = 60000)
+	public void retainedOpaqueOperationBlocksSharing() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = transientCollection();
+		PackedCollection b = transientCollection();
+		PackedCollection c = transientCollection();
+		OperationList list = disjointSequence(x, a, b, c);
+
+		OperationList visible = new OperationList("visible");
+		visible.add(a(p(new PackedCollection(SIZE)), cp(x).add(1.0)));
+		MemorySharingRegime visibleRetainer = new MemorySharingRegime(visible);
+		visibleRetainer.retain();
+		Assert.assertFalse(visibleRetainer.isRetainingHiddenMemory());
+
+		OperationList opaque = new OperationList("opaque");
+		opaque.add(() -> () -> { });
+		MemorySharingRegime opaqueRetainer = new MemorySharingRegime(opaque);
+		try {
+			opaqueRetainer.retain();
+			Assert.assertTrue(opaqueRetainer.isRetainingHiddenMemory());
+
+			MemorySharingRegime blocked = new MemorySharingRegime(list);
+			try {
+				Assert.assertFalse(blocked.establish());
+				Assert.assertNotNull(blocked.getFallbackReason());
+				Assert.assertTrue(blocked.getFallbackReason(), blocked.getFallbackReason().contains("retained"));
+				Assert.assertEquals(0, blocked.getSharedCount());
+				Assert.assertNull(a.getDelegate());
+				Assert.assertNull(c.getDelegate());
+				Assert.assertTrue(blocked.isPinning(a));
+				Assert.assertFalse(blocked.isRetainingHiddenMemory());
+			} finally {
+				blocked.destroy();
+			}
+		} finally {
+			opaqueRetainer.destroy();
+		}
+
+		Assert.assertFalse(opaqueRetainer.isRetainingHiddenMemory());
+		opaqueRetainer.destroy();
+
+		MemorySharingRegime shared = new MemorySharingRegime(list);
+		try {
+			Assert.assertTrue(shared.establish());
+			Assert.assertTrue(shared.isShared(a));
+			Assert.assertTrue(shared.isShared(c));
+		} finally {
+			shared.destroy();
+			visibleRetainer.destroy();
+		}
+	}
+
+	/**
 	 * Memory already shared under one regime cannot be analysed by another, since a second
 	 * assignment of the same memory could overlap the first.
 	 */
