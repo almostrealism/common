@@ -85,7 +85,7 @@ Where SSH is configured or referenced:
 | `flowtree/runtime/agent/Dockerfile`, `entrypoint.sh` | Installs `openssh-client` from the base image's distribution archive, creates `~/.ssh`; no keys baked in | The base is `eclipse-temurin:${JDK_MAJOR}-jdk-jammy` (Ubuntu 22.04), whose archive OpenSSH is the 8.9 series — older than `mlkem768x25519-sha256` (see below). This bounds which PQ KEX is even *available* |
 | `tools/ci/sync-music-samples.sh` | rsync-over-ssh with `accept-new`, optional `-i "$SSH_KEY"` | Default identity or operator key |
 | `tools/fleet/systemd/install.sh` | `scp` as the invoking user, bare (no `-o` flags) | Invoker's keys and `known_hosts` |
-| `io.almostrealism.persist.ScpDownloader` (`graphpersist`) | SSH/SCP via the JSch library; password auth, no passphrase | JSch's negotiated KEX/host-key/cipher set |
+| `io.almostrealism.persist.ScpDownloader` (`graphpersist`) | SSH/SCP via the JSch library; password auth, no passphrase; `promptYesNo` always answers yes, so any host key is accepted. Only caller: the legacy `io.flowtree.fs.ImageResource` `scp://host\|user\|password/path` loader | JSch's negotiated KEX/host-key/cipher set |
 | `docs/internals/agent-host-setup.md` | Tells operators each account needs its own SSH key registered with the Git host, host key in `known_hosts` | Does not specify a key type — **should** |
 
 Two things protect confidentiality here: the SSH key exchange (the HNDL risk)
@@ -97,9 +97,18 @@ and is fine on its own terms; it is orthogonal to the PQ question.
 The JSch dependency in `graphpersist` is a distinct liability. The original
 JSch project is unmaintained (see the pinned version in
 `flowtree/graphpersist/pom.xml` — read the pom for the exact version) and never
-gained PQ or even modern-KEX support; a maintained fork exists. This is already
-flagged in the Java-upgrade plan ([PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md))
+gained `curve25519-sha256` or any PQ key exchange; a maintained fork exists.
+This is already flagged in the Java-upgrade plan ([PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md))
 for unrelated reasons, and the two efforts should share the JSch decision.
+
+Before anyone migrates it, note what `ScpDownloader` actually does today: its
+`download` method has the file transfer commented out (the `ScpFromMessage`
+class it called is missing), so it opens and authenticates an SSH session and
+then transfers nothing. Its only caller is the legacy `ImageResource` `scp://`
+loader, which carries the password inside the URI. With no host-key check and
+no working transfer, this looks like dead legacy code of the same kind as the
+`io.flowtree.aws` path (§5), and removal is likely the right fix rather than a
+move to the JSch fork. That is part of the Phase 0 reachability decision.
 
 **Standardized replacement available today:** yes, for the key exchange —
 OpenSSH added the hybrid `mlkem768x25519-sha256` KEX in 9.9 and made it the
@@ -356,7 +365,7 @@ Ranked by urgency = (HNDL confidentiality > forgery) × (live path > dormant) ×
 | 3 | Outbound TLS clients (GitHub, Slack, LLM, tracker, secrets) | JDK/OpenSSL default KEX | HNDL | High | Gated on a JDK with the `X25519MLKEM768` TLS group (JEP 527; possibly later than 25), an OpenSSL ≥ 3.5 for Python, and peer support |
 | 4 | SSH key exchange (agents ↔ GitHub & hosts) | OpenSSH default KEX, unpinned; agent image is OpenSSH 8.9 (classical `curve25519-sha256` preferred) | HNDL | High | Newer base image for `mlkem768x25519-sha256` (OpenSSH ≥ 9.9); interim `sntrup761x25519-sha512`; needs GitHub to accept |
 | 5 | `KMSEngine` RSA-2048 (if live) | RSA-2048 | HNDL | Medium (dormant-likely) | ML-KEM/hybrid; confirm reachability first |
-| 6 | JSch in `graphpersist` | Unmaintained SSH lib | HNDL + stale | Medium | Maintained fork or replacement; coordinate with Java-25 plan |
+| 6 | JSch in `graphpersist` (`ScpDownloader`, legacy `ImageResource` only) | Unmaintained SSH lib; any host key accepted; transfer stubbed out | HNDL + stale | Medium (dormant-likely) | Remove with the legacy path if dormant; else maintained fork; coordinate with Java-25 plan |
 | 7 | `NodeProxy` PBE transport (if live) | `PBEWithMD5AndDES` (56-bit DES + MD5 KDF) | Symmetric — not a PQ break, but classically weak | Low–Medium (classical, if live) | Confirm reachability; if kept, replace DES/MD5 with a modern KDF + AES |
 | 8 | `SystemUtils` MD5 download checksum | MD5 | Integrity, not quantum | Low (but fix anyway) | SHA-256 |
 | 9 | SSH host keys / host-key auth | OpenSSH host keys | Forgery (not HNDL) | Low | No SSH host-key PQ standard yet — wait |
@@ -393,11 +402,13 @@ A single, legible target the follow-up jobs can all aim at:
 Each phase is scoped to become one follow-up job on this workstream.
 
 - **Phase 0 — Decide the fate of the legacy crypto (owner + one investigation
-  job).** Determine whether `io.flowtree.aws` and `io.flowtree.msg.NodeProxy`
-  run in production. If dormant, remove them (closes items 1, 5, 7 outright). If
+  job).** Determine whether `io.flowtree.aws`, `io.flowtree.msg.NodeProxy` and
+  the `ImageResource` `scp://` loader (`ScpDownloader`, item 6) run in
+  production. If dormant, remove them (closes items 1, 5, 7 outright, and item 6
+  once nothing else uses JSch). If
   live, RSA-1024 (item 1) is an immediate classical fix, not a quantum one. This
   is first because it is the highest-ranked item and may be *deletable*.
-- **Phase 1 — Platform upgrade as the TLS enabler.** Sequence with
+- **Phase 1 — Platform upgrade as the TLS and SSH enabler.** Sequence with
   [PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md). Java 25
   brings ML-KEM but, unless JEP 527 lands in it, not the `X25519MLKEM768` TLS
   group that item 3 needs; first establish which JDK release ships that group,
@@ -411,12 +422,16 @@ Each phase is scoped to become one follow-up job on this workstream.
   the JDK in use lists `X25519MLKEM768` among its supported named groups.
 - **Phase 2 — Turn on hybrid TLS and SSH where peers allow (item 3, 4).** With
   the platform capable, verify negotiation end-to-end: outbound TLS to each
-  provider, and SSH KEX to GitHub and between hosts (upgrade OpenSSH in the
-  agent image and on hosts). Record which peers actually negotiate PQ and which
-  fall back — the external items (§6) will fall back until the peer ships.
-- **Phase 3 — Retire stale SSH tooling (item 6).** Move `graphpersist` off
-  unmaintained JSch to a maintained fork/replacement with modern KEX, coordinated
-  with the Java upgrade.
+  provider, and SSH KEX to GitHub and between hosts. The images got their
+  OpenSSH in Phase 1; this phase upgrades OpenSSH on the macOS and Linux hosts
+  themselves, which no image change reaches. Record which peers actually
+  negotiate PQ and which fall back — the external items (§6) will fall back
+  until the peer ships.
+- **Phase 3 — Retire stale SSH tooling (item 6).** Only if Phase 0 finds the
+  `scp://` loader live: move `graphpersist` off unmaintained JSch to a
+  maintained fork/replacement with modern KEX, add host-key verification, and
+  restore the missing transfer, coordinated with the Java upgrade. If Phase 0
+  removes the loader, this phase reduces to dropping the JSch dependency.
 - **Phase 4 — Hash hygiene (item 8).** Replace MD5 download-integrity checks
   with SHA-256. Small, independent, can land any time.
 - **Phase 5 — Per-repository re-sweep.** Re-run §1–§5 against each downstream
@@ -429,8 +444,8 @@ Each phase is scoped to become one follow-up job on this workstream.
 
 ## Decisions the owner must make
 
-1. **Is the legacy `io.flowtree.aws` / `NodeProxy` crypto live?** Removal vs.
-   migration for items 1, 5, 7 hinges on this.
+1. **Is the legacy `io.flowtree.aws` / `NodeProxy` / `ImageResource` `scp://`
+   crypto live?** Removal vs. migration for items 1, 5, 6, 7 hinges on this.
 2. **RSA-1024 in `Encryptor` (item 1)** — if live, this is an urgent classical
    fix regardless of the quantum timeline. Authorize it as a standalone change?
 3. **Envelope encryption of secrets at rest** — in scope for this workstream, or
@@ -452,8 +467,9 @@ Each phase is scoped to become one follow-up job on this workstream.
 
 ## Not verified
 
-- **Whether `io.flowtree.aws` / `NodeProxy` execute in production.** Reachability
-  from `io.flowtree.Server` is confirmed from source; live use is not.
+- **Whether `io.flowtree.aws` / `NodeProxy` / the `scp://` loader execute in
+  production.** Reachability from `io.flowtree.Server` (and of `ScpDownloader`
+  from `ImageResource`) is confirmed from source; live use is not.
 - **The exact OpenSSH version on each host.** The agent image's version follows
   from its Ubuntu 22.04 base (8.9 series, no ML-KEM KEX) and was read from the
   Dockerfile, not from a built image; the macOS and Linux hosts were not
