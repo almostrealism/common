@@ -261,6 +261,36 @@ public class ExecutionStepTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link MemoryRegionList#overwritten(Process, long)} returns the one region a write of the
+	 * given extent replaces in full: the provider's memory for the provider itself or an unordered
+	 * reshape of it, when the extent reaches the end of that memory. A write one element short,
+	 * a computed destination and a repeated view replace nothing, and the result is then empty.
+	 */
+	@Test(timeout = 60000)
+	public void overwrittenReturnsTheWholeProviderRegion() {
+		PackedCollection dst = new PackedCollection(8);
+
+		MemoryRegionList direct = MemoryRegionList.overwritten((Process<?, ?>) p(dst), 8);
+		Assert.assertEquals(1, direct.getRegions().size());
+		assertContains(direct.getRegions(), dst);
+
+		MemoryRegionList longer = MemoryRegionList.overwritten((Process<?, ?>) p(dst), 16);
+		Assert.assertEquals(1, longer.getRegions().size());
+		assertContains(longer.getRegions(), dst);
+
+		MemoryRegionList reshaped = MemoryRegionList.overwritten(
+				(Process<?, ?>) reshape(shape(2, 4), p(dst)), 8);
+		Assert.assertEquals(1, reshaped.getRegions().size());
+		assertContains(reshaped.getRegions(), dst);
+
+		Assert.assertTrue(MemoryRegionList.overwritten((Process<?, ?>) p(dst), 7).getRegions().isEmpty());
+		Assert.assertTrue(MemoryRegionList.overwritten((Process<?, ?>) p(dst), 0).getRegions().isEmpty());
+		Assert.assertTrue(MemoryRegionList.overwritten((Process<?, ?>) cp(dst).add(1.0), 8).getRegions().isEmpty());
+		Assert.assertTrue(MemoryRegionList.overwritten(
+				(Process<?, ?>) repeat(2, subset(shape(4), p(dst), 0)), 8).getRegions().isEmpty());
+	}
+
+	/**
 	 * The copy a {@link CollectionReceptor} performs on the host exposes the collection it writes
 	 * as well as the one it reads, and does not declare the destination overwritten, since it may
 	 * write a single row of it. With a callback, which may touch any memory, it exposes nothing.
