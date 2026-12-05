@@ -18,15 +18,15 @@ package io.flowtree.node;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**
  * An immutable description of the container a {@link DockerNode} wants a
- * {@link ContainerLauncher} to start for one job: the image and command to run, the
- * resource limits, the environment and read-only mounts to inject, the single
- * writable per-job transcript mount, and the encoded job to feed to the container's
- * standard input.
+ * {@link ContainerLauncher} to start for one job: the image to run, the resource
+ * limits, the environment and read-only mounts to inject, the single writable per-job
+ * transcript mount, and the encoded job to feed to the container's standard input.
+ * The container runs the image's own entrypoint, which for the agent image is the
+ * per-job worker; a request never replaces it.
  *
  * <p>The request carries only values that are safe to repeat per job and that keep
  * each container isolated from the next: a distinct {@link #transcriptHostDir()} and
@@ -64,9 +64,6 @@ public class ContainerRequest {
 	/** The in-container path the transcript directory is mounted at. */
 	private final String transcriptMountPath;
 
-	/** The command the container runs (the worker main invocation); never {@code null}. */
-	private final List<String> command;
-
 	/** The encoded job fed to the container's standard input; never {@code null}. */
 	private final String encodedJob;
 
@@ -82,7 +79,6 @@ public class ContainerRequest {
 		this.readOnlyMounts = Collections.unmodifiableMap(new LinkedHashMap<>(builder.readOnlyMounts));
 		this.transcriptHostDir = builder.transcriptHostDir;
 		this.transcriptMountPath = builder.transcriptMountPath;
-		this.command = List.copyOf(builder.command);
 		this.encodedJob = builder.encodedJob;
 	}
 
@@ -159,17 +155,6 @@ public class ContainerRequest {
 	}
 
 	/**
-	 * Returns the complete command the container runs. Its first element is the
-	 * executable, which replaces whatever entrypoint the image declares, so the
-	 * container runs exactly this process and nothing the image would otherwise start.
-	 *
-	 * @return  the command; never {@code null}.
-	 */
-	public List<String> command() {
-		return command;
-	}
-
-	/**
 	 * Returns the encoded job fed to the container's standard input.
 	 *
 	 * @return  the encoded job.
@@ -179,7 +164,7 @@ public class ContainerRequest {
 	}
 
 	/**
-	 * A builder for {@link ContainerRequest}. The container name, image, command and
+	 * A builder for {@link ContainerRequest}. The container name, image and
 	 * encoded job are required; the resource limits, environment, mounts and
 	 * transcript directory are optional.
 	 */
@@ -208,9 +193,6 @@ public class ContainerRequest {
 
 		/** The in-container transcript mount path, or {@code null}. */
 		private String transcriptMountPath;
-
-		/** The command the container runs. */
-		private List<String> command = List.of();
 
 		/** The encoded job fed to the container's standard input. */
 		private String encodedJob = "";
@@ -280,18 +262,6 @@ public class ContainerRequest {
 		public Builder transcript(String hostDir, String mountPath) {
 			this.transcriptHostDir = hostDir;
 			this.transcriptMountPath = mountPath;
-			return this;
-		}
-
-		/**
-		 * Sets the complete command the container runs; its first element replaces the
-		 * image's entrypoint.
-		 *
-		 * @param command  the command the container runs; must not be {@code null}.
-		 * @return  this builder.
-		 */
-		public Builder command(List<String> command) {
-			this.command = command;
 			return this;
 		}
 

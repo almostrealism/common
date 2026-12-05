@@ -215,7 +215,7 @@ compute stack. It enables:
 - `ClaudeCodeJob` — an AI-powered job type that uses Claude Code to implement tasks
 - `ExternalProcessJob` — run arbitrary shell commands as distributed tasks
 - Workstream management (groups of related jobs)
-- Agent pool management with Docker Compose (`flowtree/runtime/agent/`), plus a native macOS agent running as a launchd service (`flowtree/runtime/agent/macos/`) for jobs that require `platform=macos`
+- Agent host installs (`flowtree/runtime/agent/macos/`, `flowtree/runtime/agent/linux/`): one host Server per machine, run by launchd or systemd, with a typed node list of native Nodes and docker/colima Nodes that start the agent worker image (`flowtree/runtime/agent/Dockerfile`) once per job
 - MCP server integration for controller management (`tools/mcp/manager/`)
 
 #### Key classes

@@ -5,7 +5,7 @@
 # The Linux counterpart of ../macos/install.sh: a plain JVM under systemd,
 # running as the account this script is invoked by, that owns every Node of
 # the host — native Nodes that run jobs in-process, and (with the Docker
-# Node kind) Nodes that launch a container per job — from one typed
+# and Colima Node kinds) Nodes that launch a container per job — from one typed
 # agent.properties. Where the old layout ran one Server inside each agent
 # container, this host runs one Server, and containers are a kind of Node.
 #
@@ -17,7 +17,8 @@
 #      node list configures a Docker Node — without a Docker daemon this
 #      account can reach. Fail in seconds, not after a build.
 #   2. Builds the flowtree JARs (mvn install + dependency:copy-dependencies,
-#      the same two commands rebuild.sh runs for the container images).
+#      the same two commands rebuild.sh runs for the container images), and
+#      the agent worker image into the daemon of every container Node.
 #   3. Stages them into a fresh lib directory under FLOWTREE_AGENT_HOME and
 #      swaps it in. The running agent keeps the old JARs open until it is
 #      restarted; they are never overwritten underneath it. The module's
@@ -158,8 +159,7 @@ require_agent_env
 # its per-user default, kept identical to the one here) ahead of PATH, so a
 # Maven or Docker that only that setting reaches must pass these checks too.
 DEFAULT_TOOL_PATH="/usr/local/bin:${HOME}/.local/bin:${HOME}/.npm-global/bin"
-AGENT_TOOL_PATH="$(read_env_key FLOWTREE_AGENT_PATH)"
-export PATH="${AGENT_TOOL_PATH:-${DEFAULT_TOOL_PATH}}:${PATH}"
+apply_agent_tool_path "${DEFAULT_TOOL_PATH}"
 
 # ps identifies the running agent by pid AND start time before it is
 # signalled; without it every process would look as if it had already exited,
@@ -183,25 +183,9 @@ if [ "${MVN_SPLIT_SUPPORTED}" = false ]; then
     exit 1
 fi
 
-# Each node entry is a line `nodes.<i>.kind=<kind>`. A Docker Node is useful
-# only if this account can drive the daemon; finding that out at the first
-# job would leave a Node that accepts work it can never run. The runtime
-# reads the file with java.util.Properties, which ends a key at the first
-# `=`, `:` or whitespace, so all three separators are matched here. NodeKind
-# matches the value case-insensitively, so the kind is detected the same way
-# (the key stays lowercase, as the Java parser matches it case-sensitively).
-if [ -f "${NODES_FILE}" ] \
-        && grep -Eq '^[[:space:]]*nodes\.[0-9]+\.kind([[:space:]]*[=:]|[[:space:]])[[:space:]]*[Dd][Oo][Cc][Kk][Ee][Rr][[:space:]]*$' "${NODES_FILE}"; then
-    if ! command -v docker >/dev/null 2>&1; then
-        echo "ERROR: ${NODES_FILE} configures a docker Node, but docker is not on PATH for $(id -un)." >&2
-        exit 1
-    fi
-    if ! docker info >/dev/null 2>&1; then
-        echo "ERROR: ${NODES_FILE} configures a docker Node, but 'docker info' fails for $(id -un)." >&2
-        echo "  The account must be able to reach the Docker daemon (e.g. be in the docker group)." >&2
-        exit 1
-    fi
-fi
+# Every docker/colima Node in the node list must be able to reach its daemon;
+# see require_container_runtimes in ../host/install-lib.sh.
+require_container_runtimes
 
 unit_property() {
     systemctl show -p "$1" --value "${UNIT_FILE}" 2>/dev/null || true
@@ -235,18 +219,10 @@ build_runtime
 
 stage_runtime
 
-# The properties are assembled beside their destination and moved over it,
-# so a Server restarting at this moment reads either the old file or the
-# new one, never half of it.
-{
-    cat "${MODULE_DIR}/conf/agent.properties"
-    if [ -f "${NODES_FILE}" ]; then
-        echo ""
-        echo "# Typed node list, appended by install.sh from ${NODES_FILE}"
-        cat "${NODES_FILE}"
-    fi
-} > "${AGENT_HOME}/conf/agent.properties.new"
-mv "${AGENT_HOME}/conf/agent.properties.new" "${AGENT_HOME}/conf/agent.properties"
+# The worker image each container Node starts per job, built into that
+# Node's own daemon, and the properties carrying the node list.
+build_worker_images
+install_agent_properties
 # The launcher is replaced the same way: Restart=always may start it at any
 # moment, and must never execute a partially copied script.
 cp "${SCRIPT_DIR}/run.sh" "${AGENT_HOME}/bin/run.sh.new"
