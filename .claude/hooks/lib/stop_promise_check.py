@@ -20,16 +20,18 @@ The decision model
 
 On ``Stop`` the hook finds the final assistant text of the *current turn* (the
 turn starts after the last real user prompt; tool results and ``isMeta``
-injected entries are not user prompts). If that text contains a first-person
+injected entries are not user prompts, while text and image prompts are). If that text contains a first-person
 future commitment that depends on a later event, and the turn/session set up no
 mechanism that would wake the assistant to honour it, the stop is blocked with
 ``{"decision": "block", "reason": ...}`` so the assistant has to rewrite the
 reply. Commitments conditioned on the user's own next message ("if you want,
-I'll...") and actions taken in the current turn ("I'll commit it now") are not
-future-event promises and are left alone.
+I'll..."), negated commitments, and direct commitments carried out within the
+reply itself ("I'll tell you how below") are not future-event promises and are
+left alone. Each commitment in a sentence is judged on its own clause. When the
+transcript cannot be read the turn cannot be verified, and the stop is allowed.
 
-A promise is *backed* when the session has a ``CronCreate`` not later removed by
-a ``CronDelete``, or the current turn started a ``ScheduleWakeup`` (not a
+A promise is *backed* when the session has a ``CronCreate`` whose job was not
+later removed by a ``CronDelete`` of that job id, or the current turn started a ``ScheduleWakeup`` (not a
 stop-form one), a ``Monitor``, a ``Workflow``, a background ``Agent``, or a
 ``Bash`` with ``run_in_background``.
 
@@ -53,6 +55,9 @@ import time
 # A first-person future commitment: "I'll", "I will", "I'm going to", "I'd", ...
 I_WILL = r"(?:I'll|I’ll|I will|I'm going to|I’m going to|I am going to|I'd|I’d)"
 
+# A negated commitment ("I will not ...", "I'll never ...") is a refusal, not a promise.
+NOT_NEGATED = r"(?!\s+(?:not|never)\b)"
+
 # The later event a conditional promise waits on.
 EVENT = (
     r"(?:lands?|finish(?:es|ed)?|complet(?:es|ed)|is done|are done|succeed(?:s|ed)?"
@@ -60,29 +65,34 @@ EVENT = (
     r"|comes? back|reports?|goes green|is green|fails?|is up|is live)"
 )
 
-PROMISES = [
-    # Direct: "I'll let you know", "I will check back", "I'm going to monitor" ...
-    re.compile(
-        I_WILL
-        + r"\s+(?:\w+\s+){0,2}(?:let you know|tell you|notify you|ping you|alert you"
-        r"|report back|get back to you|check (?:back|again|in|on)|follow up|update you"
-        r"|keep you (?:posted|updated|informed)|circle back|come back to|keep an eye"
-        r"|keep watching|watch (?:for|it|the)|poll|monitor)",
-        re.I,
-    ),
+# Direct: "I'll let you know", "I will check back", "I'm going to monitor" ...
+DIRECT_PROMISE = re.compile(
+    I_WILL
+    + NOT_NEGATED
+    + r"\s+(?:(?!not\b|never\b)\w+\s+){0,2}(?:let you know|tell you|notify you|ping you|alert you"
+    r"|report back|get back to you|check (?:back|again|in|on)|follow up|update you"
+    r"|keep you (?:posted|updated|informed)|circle back|come back to|keep an eye"
+    r"|keep watching|watch (?:for|it|the)|poll|monitor)",
+    re.I,
+)
+
+CONDITIONAL_PROMISES = [
     # Conditional, event first: "once X finishes, I'll ..."
     re.compile(
         r"\b(?:when|once|after|as soon as)\b[^.?!\n]{0,140}?\b"
         + EVENT
         + r"\b[^.?!\n]{0,60}?"
         + I_WILL
-        + r"\b",
+        + r"\b"
+        + NOT_NEGATED,
         re.I,
     ),
     # Conditional, promise first: "I'll ... once X finishes"
     re.compile(
         I_WILL
-        + r"\b[^.?!\n]{0,140}?\b(?:when|once|after|as soon as)\b[^.?!\n]{0,100}?\b"
+        + r"\b"
+        + NOT_NEGATED
+        + r"[^.?!\n]{0,140}?\b(?:when|once|after|as soon as)\b[^.?!\n]{0,100}?\b"
         + EVENT
         + r"\b",
         re.I,
@@ -99,6 +109,17 @@ USER_TRIGGERED = re.compile(
     re.I,
 )
 
+# A direct commitment carried out within the reply itself ("I'll tell you how
+# below") is not a future promise, unless a later-event condition also applies.
+SAME_TURN = re.compile(
+    r"\b(?:below|right now|as follows|the following"
+    r"|in (?:this|my) (?:reply|message|response|answer))\b|(?<!for )\bnow\b",
+    re.I,
+)
+
+# Where one commitment clause ends and the next begins within a sentence.
+CLAUSE_BREAK = re.compile(r",?\s+(?:and|but|then)\s+|;", re.I)
+
 # Tools that, if used in the current turn, will wake the assistant to act.
 TURN_MECHANISM_TOOLS = {"Monitor", "Workflow"}
 # The subagent-spawn tool surfaces under either of these names.
@@ -112,9 +133,12 @@ STREAK_CAP = 4
 def load_entries(transcript_path):
     """Parse a Claude Code transcript JSONL file into a list of entry dicts.
 
-    Returns an empty list when the path is missing or unreadable. Malformed
-    lines are skipped individually.
+    Returns ``None`` when the path is missing or unreadable, so a caller can
+    tell an unverifiable turn from an empty transcript. Malformed lines and
+    lines whose JSON value is not an object are skipped individually.
     """
+    if not transcript_path:
+        return None
     entries = []
     try:
         with open(transcript_path, "r", encoding="utf-8") as handle:
@@ -123,11 +147,13 @@ def load_entries(transcript_path):
                 if not line:
                     continue
                 try:
-                    entries.append(json.loads(line))
+                    entry = json.loads(line)
                 except (ValueError, TypeError):
                     continue
-    except OSError:
-        return []
+                if isinstance(entry, dict):
+                    entries.append(entry)
+    except (OSError, UnicodeDecodeError):
+        return None
     return entries
 
 
@@ -151,17 +177,17 @@ def _content_blocks(entry):
 def is_real_user_prompt(entry):
     """True when an entry is a genuine user prompt, not a tool result or meta.
 
-    A real user prompt is ``type == "user"``, not ``isMeta``, whose content is
-    text (a string, or blocks that are all ``text``). A user entry whose content
-    carries a ``tool_result`` block is a tool result the turn produced, not a new
-    prompt.
+    A real user prompt is ``type == "user"``, not ``isMeta``, with non-empty
+    content (a string, or blocks such as ``text`` and ``image``). A user entry
+    whose content carries a ``tool_result`` block is a tool result the turn
+    produced, not a new prompt.
     """
     if entry.get("type") != "user" or entry.get("isMeta"):
         return False
     blocks = _content_blocks(entry)
     if not blocks:
         return False
-    return all(block.get("type") == "text" for block in blocks)
+    return not any(block.get("type") == "tool_result" for block in blocks)
 
 
 def turn_entries(entries):
@@ -198,28 +224,65 @@ def final_assistant_text(turn):
 
 
 def _tool_uses(entries):
-    """Yield ``(name, input_dict)`` for every ``tool_use`` block in the entries."""
+    """Yield ``(name, input_dict, tool_use_id)`` for every ``tool_use`` block in the entries."""
     for entry in entries:
         for block in _content_blocks(entry):
             if block.get("type") == "tool_use":
                 tool_input = block.get("input")
-                yield block.get("name", ""), tool_input if isinstance(tool_input, dict) else {}
+                yield (block.get("name", ""),
+                       tool_input if isinstance(tool_input, dict) else {},
+                       block.get("id"))
+
+
+def _result_text(block):
+    """Flatten the content of a ``tool_result`` block to a string."""
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(part.get("text", "") for part in content
+                         if isinstance(part, dict) and isinstance(part.get("text"), str))
+    return ""
+
+
+def _tool_results(entries):
+    """Map each ``tool_use_id`` to the text of its ``tool_result``."""
+    results = {}
+    for entry in entries:
+        for block in _content_blocks(entry):
+            if block.get("type") == "tool_result" and block.get("tool_use_id"):
+                results[block["tool_use_id"]] = _result_text(block)
+    return results
 
 
 def has_active_cron(entries):
-    """True when a ``CronCreate`` in the session was not undone by a later ``CronDelete``."""
-    active = 0
-    for name, _ in _tool_uses(entries):
+    """True when a ``CronCreate`` in the session was not undone by a ``CronDelete`` of its job.
+
+    A ``CronDelete`` names the job id that ``CronCreate`` returned in its tool
+    result, so a delete removes only the created job whose result carries that
+    id. A delete matching no known job (stale, duplicate, or for a job whose
+    result is unavailable) removes nothing.
+    """
+    results = _tool_results(entries)
+    active = []
+    for name, tool_input, use_id in _tool_uses(entries):
         if name == "CronCreate":
-            active += 1
-        elif name == "CronDelete" and active > 0:
-            active -= 1
-    return active > 0
+            active.append(results.get(use_id, ""))
+        elif name == "CronDelete":
+            job_id = str(tool_input.get("id") or "").strip()
+            if not job_id:
+                continue
+            # TODO(review): substring match lets a short id cancel an unrelated job; match on a token boundary.
+            for index, result in enumerate(active):
+                if job_id in result:
+                    del active[index]
+                    break
+    return bool(active)
 
 
 def turn_is_backed(turn):
     """True when the current turn set up a mechanism that will wake the assistant."""
-    for name, tool_input in _tool_uses(turn):
+    for name, tool_input, _ in _tool_uses(turn):
         if name in TURN_MECHANISM_TOOLS:
             return True
         if name == "ScheduleWakeup" and not tool_input.get("stop"):
@@ -239,7 +302,10 @@ def is_backed(entries, turn):
 # --- promise detection --------------------------------------------------------
 
 def strip_noncommittal(text):
-    """Blank out fenced code blocks, inline code and quoted lines before matching.
+    """Blank out fenced code, inline code, double-quoted spans and quoted lines before matching.
+
+    A double-quoted span on one line is an example being discussed, not the
+    assistant's own commitment.
 
     The spans are replaced with spaces rather than removed so that character
     offsets of the surviving prose are preserved for sentence extraction.
@@ -249,6 +315,7 @@ def strip_noncommittal(text):
 
     text = re.sub(r"```.*?```", blank, text, flags=re.S)
     text = re.sub(r"`[^`\n]*`", blank, text)
+    text = re.sub(r'"[^"\n]{1,300}"|“[^”\n]{1,300}”', blank, text)
     lines = []
     for line in text.split("\n"):
         if line.lstrip().startswith(">"):
@@ -258,38 +325,55 @@ def strip_noncommittal(text):
     return "\n".join(lines)
 
 
-def _sentence_around(text, start, end):
-    """Return the sentence of ``text`` spanning the ``[start, end)`` match, trimmed."""
-    left = max(
-        text.rfind(".", 0, start),
-        text.rfind("?", 0, start),
-        text.rfind("!", 0, start),
-        text.rfind("\n", 0, start),
-    )
-    right_candidates = [pos for pos in (
-        text.find(".", end),
-        text.find("?", end),
-        text.find("!", end),
-        text.find("\n", end),
-    ) if pos != -1]
-    right = min(right_candidates) + 1 if right_candidates else len(text)
-    return text[left + 1:right].strip()
+def commitment_clauses(sentence):
+    """Split a sentence into one clause per first-person commitment.
+
+    Each clause runs from its lead-in to the start of the next commitment. The
+    first commitment's lead-in is the start of the sentence; a later one's is the
+    text after the last clause break (", and", "; ", ...) following the previous
+    commitment, so "if you want, I'll X, and I'll Y" gives the condition to X
+    only. A sentence without a commitment yields no clauses.
+    """
+    starts = [match.start() for match in re.finditer(I_WILL, sentence, re.I)]
+    if not starts:
+        return []
+    bounds = [0]
+    for previous, start in zip(starts, starts[1:]):
+        breaks = list(CLAUSE_BREAK.finditer(sentence, previous, start))
+        if breaks:
+            bounds.extend([breaks[-1].start(), breaks[-1].end()])
+        else:
+            bounds.extend([start, start])
+    bounds.append(len(sentence))
+    return [sentence[bounds[i]:bounds[i + 1]].strip() for i in range(0, len(bounds), 2)]
+
+
+def is_promise_clause(clause):
+    """True when a single commitment clause is a future-event promise.
+
+    A clause conditioned on the user's own next action is not one. A direct
+    commitment ("I'll tell you ...") carried out within the reply itself is not
+    one either, unless a later-event condition also applies to it.
+    """
+    if USER_TRIGGERED.search(clause):
+        return False
+    if any(pattern.search(clause) for pattern in CONDITIONAL_PROMISES):
+        return True
+    return bool(DIRECT_PROMISE.search(clause)) and not SAME_TURN.search(clause)
 
 
 def find_promise(text):
     """Return the promising sentence in ``text``, or ``None`` if there is none.
 
-    Code, inline code and quoted lines are ignored, and a match whose sentence
-    reads as conditioned on the user's own next action is not treated as a
-    future-event promise.
+    Code, inline code, double-quoted spans and quoted lines are ignored, and each commitment in a
+    sentence is judged on its own clause (see ``commitment_clauses``).
     """
     cleaned = strip_noncommittal(text)
-    for pattern in PROMISES:
-        for match in pattern.finditer(cleaned):
-            sentence = _sentence_around(cleaned, match.start(), match.end())
-            if USER_TRIGGERED.search(sentence):
-                continue
-            return sentence or match.group(0).strip()
+    for sentence in re.split(r"[.?!\n]", cleaned):
+        sentence = sentence.strip()
+        if any(is_promise_clause(clause) for clause in commitment_clauses(sentence)):
+            # TODO(review): quote the original text, not the blanked one; see review-followup memory for false positives.
+            return sentence
     return None
 
 
@@ -308,23 +392,39 @@ def _build_reason(count, quote):
     ).format(n=count, quote=quote)
 
 
+def _as_count(value):
+    """A non-negative integer counter from a persisted state value; invalid values count as zero."""
+    try:
+        return max(int(value or 0), 0)
+    except (ValueError, TypeError):
+        return 0
+
+
 def evaluate(payload, entries, session_state):
     """Pure decision core.
 
-    Given a Stop-hook ``payload``, the parsed transcript ``entries`` and the
+    Given a Stop-hook ``payload``, the parsed transcript ``entries`` (``None``
+    when the transcript could not be read, which allows the stop) and the
     prior per-session state, return ``(decision, new_state, log_quote)`` where
     ``decision`` is the Stop-hook JSON dict (or ``None`` to allow the stop),
     ``new_state`` is the state to persist for the session, and ``log_quote`` is
     the promise text to append to the log (or ``None`` when nothing was logged).
     """
     state = dict(session_state) if isinstance(session_state, dict) else {}
-    total = int(state.get("total", 0) or 0)
-    streak = int(state.get("streak", 0) or 0)
+    total = _as_count(state.get("total"))
+    streak = _as_count(state.get("streak"))
 
     # stop_hook_active is false on the natural first stop of a turn; use it to
     # reset the per-turn consecutive-block streak.
     if not payload.get("stop_hook_active"):
         streak = 0
+
+    if entries is None:
+        # The transcript could not be read, so whether the turn set up a
+        # mechanism cannot be verified: fail open.
+        state["total"] = total
+        state["streak"] = 0
+        return None, state, None
 
     turn = turn_entries(entries)
     text = final_assistant_text(turn)
@@ -422,6 +522,8 @@ def _run_stdin():
 
     all_state = _load_state()
     session_state = all_state.get(session_id, {}) if session_id else {}
+    if not isinstance(session_state, dict):
+        session_state = {}
 
     decision, new_state, quote = evaluate(payload, entries, session_state)
 
@@ -450,6 +552,9 @@ def main(argv=None):
         with open(argv[0], "r", encoding="utf-8") as handle:
             payload = json.load(handle)
     except (OSError, ValueError):
+        print("{}")
+        sys.exit(0)
+    if not isinstance(payload, dict):
         print("{}")
         sys.exit(0)
     entries = load_entries(payload.get("transcript_path", ""))

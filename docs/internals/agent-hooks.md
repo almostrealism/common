@@ -341,17 +341,23 @@ promise nobody will keep: the owner never hears back.
 
 The hook reads the transcript the `Stop` payload names, finds the final
 assistant text of the current turn (the turn starts after the last real user
-prompt — a `type == "user"` entry that is not `isMeta` and whose content is
-text, not a `tool_result`), and looks for a first-person future commitment that
+prompt — a `type == "user"` entry that is not `isMeta` and whose content
+carries no `tool_result` block, so text and image prompts both count), and looks for a first-person future commitment that
 depends on a later event: "I'll / I will / I'm going to ... let you know / check
 back / monitor ...", and the conditional forms "once X finishes, I'll ..." and
-"I'll ... when X lands". Text in fenced blocks, inline code and quoted lines is
-ignored, and a commitment conditioned on the user's own next action ("if you
-want, I'll...", "once you confirm, I'll...") or on something done in the current
-turn ("I'll commit it now") is not a future-event promise.
+"I'll ... when X lands". Text in fenced blocks, inline code, double-quoted spans
+and quoted lines is ignored. Each commitment in a sentence is judged on its own clause, so in "if
+you want, I'll rebuild, and I'll let you know when CI finishes" the user
+condition exempts only the rebuild. A commitment conditioned on the user's own
+next action ("if you want, I'll...", "once you confirm, I'll..."), a negated one
+("I will not let you know..."), and a direct one carried out within the reply
+itself ("I'll tell you how below", "I'll update you now") are not future-event
+promises; a later-event condition ("...when CI finishes") still makes one.
 
 A promise is **backed** — and the stop is allowed — when the session has a
-`CronCreate` not later removed by a `CronDelete`, or the current turn started a
+`CronCreate` whose job was not later removed by a `CronDelete` naming that job's
+id (the id is read from the `CronCreate` tool result; a delete matching no known
+job removes nothing), or the current turn started a
 `ScheduleWakeup` (not a stop-form one, i.e. `input.stop` is falsy), a `Monitor`,
 a `Workflow`, a background `Agent` (`input.run_in_background`), or a `Bash` with
 `run_in_background`. An unbacked promise is blocked with
@@ -368,7 +374,8 @@ false positive, the stop is allowed after four consecutive blocks in one turn;
 the streak is reset at the start of a turn, detected via `stop_hook_active`
 (falsy on the natural first stop, set on each re-entrant stop the block
 triggers). The core is stdlib-only and does no network or subprocess work; it
-fails open — any read or parse error allows the stop. There is no opencode
+fails open — an unreadable transcript, a parse error or a corrupt state value
+allows the stop (or, for state, is counted as zero). There is no opencode
 adapter yet, as opencode has no return channel on its turn-end event.
 
 ## Testing a hook
