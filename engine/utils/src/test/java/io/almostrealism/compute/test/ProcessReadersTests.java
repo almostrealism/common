@@ -16,6 +16,8 @@
 
 package io.almostrealism.compute.test;
 
+import io.almostrealism.compute.ComputableProcessContext;
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.Process;
@@ -209,6 +211,25 @@ public class ProcessReadersTests extends TestSuiteBase {
 		ParallelProcessContext child = ParallelProcessContext.of(base, root, 40);
 		Assert.assertSame(base.getReaders(), child.getReaders());
 		Assert.assertEquals(2, child.getReaders().getReaderCount(shared));
+	}
+
+	/**
+	 * A {@link ComputableProcessContext} derived from a context of an optimization pass keeps
+	 * the counts of that pass along with the compute requirements it adds.
+	 */
+	@Test(timeout = 10000)
+	public void computableContextSharesReaders() {
+		Vertex shared = Vertex.of();
+		Vertex root = new Vertex(100, List.of(shared, shared, shared));
+
+		ParallelProcessContext child = ParallelProcessContext.of(ProcessContext.base(root), root, 40);
+		ComputableProcessContext computable =
+				ComputableProcessContext.of(child, List.of(ComputeRequirement.CPU));
+
+		Assert.assertSame(child.getReaders(), computable.getReaders());
+		Assert.assertEquals(3, computable.getReaders().getReaderCount(shared));
+		Assert.assertEquals(List.of(ComputeRequirement.CPU), computable.getRequirements());
+		Assert.assertEquals(40, computable.getAggregationCount());
 	}
 
 	/**

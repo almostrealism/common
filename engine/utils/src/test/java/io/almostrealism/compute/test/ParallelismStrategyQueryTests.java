@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -384,5 +385,28 @@ public class ParallelismStrategyQueryTests extends TestSuiteBase {
 
 		Stage result = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 400);
 		Assert.assertEquals(List.of(true, true), result.childIsolation());
+	}
+
+	/**
+	 * While explicit isolation targets are configured, the small-work fusion rule does not
+	 * apply: the same small aggregating stages that are otherwise kept inline are decided by
+	 * the scores, which isolate the children.
+	 */
+	@Test(timeout = 10000)
+	public void targetIgnoresFusionRuleUnderExplicitIsolation() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 4000, 4000), Stage.of("b", 100, 100));
+
+		Predicate<Process> everything = p -> true;
+		Process.explicitIsolationTargets.add(everything);
+
+		try {
+			Stage result = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 40);
+			Assert.assertEquals(List.of(true, true), result.childIsolation());
+		} finally {
+			Process.explicitIsolationTargets.remove(everything);
+		}
+
+		Stage fused = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 40);
+		Assert.assertEquals(List.of(false, false), fused.childIsolation());
 	}
 }
