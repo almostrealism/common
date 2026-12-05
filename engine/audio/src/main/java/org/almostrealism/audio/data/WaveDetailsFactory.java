@@ -260,6 +260,14 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * into audio is accepted as it is. Either way the details are left marked with
 	 * the current layout.</p>
 	 *
+	 * <p>A clip shorter than the feature provider's
+	 * {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum} or the tag provider's
+	 * {@link WaveTagProvider#getMinimumAnalysisFrames(int) minimum} is padded with trailing
+	 * silence for that analysis alone, so a very short sound gets its features and tags once
+	 * instead of being left incomplete and re-analysed at every launch. A clip at or above a
+	 * minimum is analysed as it is, and a padded copy is released as soon as its analysis
+	 * returns; neither is stored in the details.</p>
+	 *
 	 * @param existing the WaveDetails to complete (modified in place)
 	 * @return the same WaveDetails instance with missing fields populated,
 	 *         or null if the input is null
@@ -324,12 +332,8 @@ public class WaveDetailsFactory implements CodeFeatures {
 			String modelId = featureProvider.getModelIdentifier();
 
 			if (existing.getFeatures(modelId) == null) {
-				// A clip shorter than the provider's analysis window is padded with
-				// trailing silence so a very short sound still yields at least one feature
-				// frame and is analysed once rather than failing and being retried.
-				WaveData featureAudio = data.padTo(featureProvider.getMinimumAnalysisFrames());
-				// TODO(review): a padded featureAudio's buffer is never released; leaks for short clips.
-				PackedCollection features = featureProvider.computeFeatures(featureAudio);
+				PackedCollection features = data.withMinimumFrames(
+						featureProvider.getMinimumAnalysisFrames(), featureProvider::computeFeatures);
 				existing.putFeatures(new WaveFeatures(modelId,
 						featureProvider.getFeatureSampleRate(), 1,
 						features.getShape().length(1),
@@ -345,7 +349,10 @@ public class WaveDetailsFactory implements CodeFeatures {
 		if (tagProvider != null && existing.getData() != null) {
 			TagModelVersion tagVersion = tagProvider.getTagVersion();
 			if (tagVersion != null && existing.getTags(tagVersion) == null) {
-				tagProvider.tag(existing);
+				// TODO(review): no main-code WaveTagProvider overrides this; a downstream CLAP tagger must, or short clips stay untagged.
+				int minimum = tagProvider.getMinimumAnalysisFrames(data.getSampleRate());
+				data.withMinimumFrames(minimum,
+						audio -> existing.withAudio(audio, () -> tagProvider.tag(existing)));
 			}
 		}
 

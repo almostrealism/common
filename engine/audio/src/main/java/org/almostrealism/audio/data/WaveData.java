@@ -438,6 +438,29 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Applies an analysis to these samples, {@link #padTo(int) padded} with trailing silence
+	 * to at least {@code frames} frames, and releases the padded copy once the analysis
+	 * returns. Audio already that long is passed as it is (the same instance, same frame
+	 * count) and is never released here, since it belongs to the caller.
+	 *
+	 * <p>The analysis must not return anything that shares memory with the audio it is given,
+	 * because a padded copy is destroyed as soon as it returns.</p>
+	 *
+	 * @param frames   the minimum frame count the analysis needs
+	 * @param analysis the analysis to apply
+	 * @param <T>      the analysis result type
+	 * @return the analysis result
+	 */
+	public <T> T withMinimumFrames(int frames, Function<WaveData, T> analysis) {
+		WaveData audio = padTo(frames);
+		try {
+			return analysis.apply(audio);
+		} finally {
+			if (audio != this) audio.destroy();
+		}
+	}
+
+	/**
 	 * Applies a factor to each frame of the specified channel and returns a new WaveData.
 	 *
 	 * @param channel   channel index to process
