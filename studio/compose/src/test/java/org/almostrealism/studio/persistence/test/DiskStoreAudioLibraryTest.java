@@ -695,11 +695,19 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 	 * are recorded, the streamed peak is a fraction of the all-resident
 	 * footprint. The assertion fails if discovery regresses to retaining the whole
 	 * library.</p>
+	 *
+	 * <p>Heap is sampled with {@link Runtime#gc()} and {@code totalMemory()-freeMemory()},
+	 * both advisory: {@code gc()} is a hint and {@code freeMemory()} counts uncollected
+	 * garbage. The thresholds are therefore deliberately slack — the all-resident footprint
+	 * is tens of MB and only required to exceed 16MB, while the streamed peak is typically
+	 * under 1MB and only required to stay under half the all-resident footprint — so a GC
+	 * that does not collect promptly still leaves ample margin. Replacing this with a
+	 * deterministic retention check (reference-count or load-listener based) is tracked as a
+	 * follow-up rather than done here.</p>
 	 */
 	@Test(timeout = 180000)
 	@TestDepth(1)
 	public void discoveryStreamsWithoutRetainingAllDetails() {
-		// TODO(review): heap assertions rely on Runtime.gc()/freeMemory(), which is advisory; may be flaky under some CI GC configs despite the generous margins.
 		int count = 500;
 		int freqFrames = 512;
 		int freqBins = 32;
