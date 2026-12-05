@@ -27,7 +27,9 @@ import org.junit.Test;
 import java.util.Arrays;
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
 import java.util.Random;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -45,7 +47,10 @@ import java.util.function.Consumer;
  * one drives it with prompt text through {@link SentencePieceBPETokenizer}. Neither asks what the
  * model made of the prompt; that it makes bounded audio of the right length is the subject.
  * A third generates several clips in a row on one model and checks that native memory returns
- * to the level the first clip left, as a client application generating clip after clip needs.</p>
+ * to the level the first clip left, and to the level construction left plus the weights the
+ * generations moved to the device, as a client application generating clip after clip needs. A
+ * fourth keeps the working memory allocated between clips, releases it explicitly, and checks
+ * both that the memory is returned and that releasing it does not change what is generated.</p>
  *
  * <p><b>Requires {@code AR_HARDWARE_MEMORY_SCALE=7}.</b> At the default device-memory ceiling
  * (~4GB) building the transformer's cross-attention throws
@@ -108,6 +113,16 @@ public class StableAudio3GenerationTest extends TestSuiteBase implements Allocat
 	 */
 	private static final long ALLOCATION_MARGIN = 64L * 1024 * 1024;
 
+	/**
+	 * How far, in bytes, memory may rise above the level construction left, once the weights a
+	 * generation moved to the device are accounted for, before the model counts as holding
+	 * working memory between generations. It covers the lookup tables the compiler stores for
+	 * the compiled kernels (about 150 MB at {@link #SECONDS}, about 300 MB for a full-length
+	 * clip), and is far below the activation buffers, which come to more than 3 GB at
+	 * {@link #SECONDS}.
+	 */
+	private static final long COMPILED_STATE_MARGIN = 256L * 1024 * 1024;
+
 	/** How long a reading may take to settle after a clip is released, in milliseconds. */
 	private static final long SETTLE_MILLIS = 5000;
 
@@ -155,14 +170,21 @@ public class StableAudio3GenerationTest extends TestSuiteBase implements Allocat
 	 * supplied start latent. Memory is read after each clip has been released, without asking for
 	 * a garbage collection, because every buffer a generation allocates for its own use must be
 	 * freed deterministically. The first generation is the baseline, since it is where the model
-	 * moves its weights to the device and allocates the working buffers it keeps; every later
-	 * generation must return to that level, within {@link #ALLOCATION_MARGIN}.</p>
+	 * moves its weights to the device and compiles its kernels; every later generation must
+	 * return to that level, within {@link #ALLOCATION_MARGIN}. Every generation, the first
+	 * included, must also return to the level construction left plus the bytes of weights now
+	 * on the device, within {@link #COMPILED_STATE_MARGIN}: the working memory of the
+	 * conditioner, the transformer and the decoder is released when each generation completes,
+	 * so nothing but parameters and compiled state may remain.</p>
 	 *
 	 * @throws IOException if a weight directory cannot be read
 	 */
 	@Test(timeout = 2400000)
 	public void repeatedGenerationsDoNotAccumulateDeviceMemory() throws IOException {
-		withModel(model -> {
+		withModel((model, weights) -> {
+			long constructed = allocatedMemory();
+			log("allocatedAfterConstruction=" + constructed);
+
 			long[] prompt = {5, 7, 9, 11};
 			PackedCollection startLatent = new PackedCollection(
 					shape(1, model.getLatentDim(), model.getLatentLength()))
@@ -172,6 +194,7 @@ public class StableAudio3GenerationTest extends TestSuiteBase implements Allocat
 				model.generate(7, prompt, SECONDS).evaluate().destroy();
 				long baseline = allocatedMemory();
 				log("allocatedAfterFirstGeneration=" + baseline);
+				assertReturnedToConstructedLevel("the first generation", constructed, weights);
 
 				for (int i = 1; i <= REPEATED_GENERATIONS; i++) {
 					PackedCollection audio;
@@ -191,11 +214,89 @@ public class StableAudio3GenerationTest extends TestSuiteBase implements Allocat
 					assertTrue("generation " + i + " left " + (allocated - baseline) +
 									" more bytes allocated than the first: " + describeAllocatedMemory(5),
 							allocated <= baseline + ALLOCATION_MARGIN);
+					assertReturnedToConstructedLevel("generation " + i, constructed, weights);
 				}
 			} finally {
 				startLatent.destroy();
 			}
 		});
+	}
+
+	/**
+	 * A model asked to keep its working memory between generations holds it until
+	 * {@link StableAudio3#releaseWorkingMemory()} is called, which returns memory to the level
+	 * construction left plus the weights on the device, without destroying the model: the clip
+	 * generated afterwards, which allocates the working memory again, is identical to the one
+	 * generated with it kept.
+	 *
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void releasingWorkingMemoryKeepsTheModelUsable() throws IOException {
+		withModel((model, weights) -> {
+			long constructed = allocatedMemory();
+			long[] prompt = {5, 7, 9, 11};
+
+			model.setRetainWorkingMemory(true);
+			PackedCollection retained = model.generate(7, prompt, SECONDS).evaluate();
+
+			try {
+				long held = allocatedMemory();
+				long resident = constructed + allocatedMemoryOf(allWeights(weights));
+				log("allocatedWithWorkingMemory=" + held + " residentLevel=" + resident);
+				assertTrue("a model retaining its working memory holds no more than its weights: " + held,
+						held > resident + COMPILED_STATE_MARGIN);
+
+				model.releaseWorkingMemory();
+				assertReturnedToConstructedLevel("an explicit release", constructed, weights);
+
+				model.setRetainWorkingMemory(false);
+				PackedCollection released = model.generate(7, prompt, SECONDS).evaluate();
+
+				try {
+					assertEquals(retained.getMemLength(), released.getMemLength());
+					for (int i = 0; i < retained.getMemLength(); i++) {
+						assertEquals("sample " + i, retained.toDouble(i), released.toDouble(i), 0.0);
+					}
+				} finally {
+					released.destroy();
+				}
+
+				assertReturnedToConstructedLevel("a generation after an explicit release", constructed, weights);
+			} finally {
+				retained.destroy();
+			}
+		});
+	}
+
+	/**
+	 * Asserts that memory has returned to the level construction left, plus the bytes of the
+	 * weights now on the device, within {@link #COMPILED_STATE_MARGIN}.
+	 *
+	 * @param when        what the reading follows, for the failure message
+	 * @param constructed the reading taken when construction completed
+	 * @param weights     the weight sets the model was built from
+	 */
+	protected void assertReturnedToConstructedLevel(String when, long constructed, List<StateDictionary> weights) {
+		long resident = allocatedMemoryOf(allWeights(weights));
+		long limit = constructed + resident + COMPILED_STATE_MARGIN;
+		long allocated = settledAllocatedMemory(limit, SETTLE_MILLIS);
+		log("after=" + when + " allocated=" + allocated + " constructed=" + constructed +
+				" residentWeights=" + resident);
+		assertTrue(when + " left " + (allocated - constructed - resident) +
+						" bytes allocated beyond construction and the resident weights: " +
+						describeAllocatedMemory(5),
+				allocated <= limit);
+	}
+
+	/**
+	 * Every weight tensor of the given sets.
+	 *
+	 * @param weights the weight sets
+	 * @return their tensors
+	 */
+	protected List<PackedCollection> allWeights(List<StateDictionary> weights) {
+		return weights.stream().flatMap(w -> w.getAllWeights().values().stream()).toList();
 	}
 
 	/**
@@ -227,6 +328,17 @@ public class StableAudio3GenerationTest extends TestSuiteBase implements Allocat
 	 * @throws IOException if a weight directory cannot be read
 	 */
 	protected void withModel(Consumer<StableAudio3> body) throws IOException {
+		withModel((model, weights) -> body.accept(model));
+	}
+
+	/**
+	 * Builds the released model as {@link #withModel(Consumer)} does and runs {@code body}
+	 * against it and the weight sets it was built from.
+	 *
+	 * @param body what to do with the model and its weight sets
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	protected void withModel(BiConsumer<StableAudio3, List<StateDictionary>> body) throws IOException {
 		File dit = ReferenceActivations.firstExisting(DIT_DIRS, "model.model.preprocess_conv.weight");
 		File ae = ReferenceActivations.firstExisting(AE_DIRS, "bottleneck.scaling_factor");
 		File conditioner = ReferenceActivations.firstExisting(CONDITIONER_DIRS,
@@ -257,7 +369,7 @@ public class StableAudio3GenerationTest extends TestSuiteBase implements Allocat
 			model = StableAudio3.small(ditWeights, conditionerWeights, encoderWeights, aeWeights, SECONDS)
 					.setSteps(STEPS);
 
-			body.accept(model);
+			body.accept(model, List.of(ditWeights, conditionerWeights, encoderWeights, aeWeights));
 		} finally {
 			if (model != null) {
 				model.destroy();

@@ -181,6 +181,17 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Appends the records of every block of the main sequential chain and every auxiliary input block that implements {@link Tracking}.</p>
+	 */
+	@Override
+	public void appendRecords(List<PackedCollection> records) {
+		blocks.appendRecords(records);
+		Tracking.appendRecords(inputs, records);
+	}
+
+	/**
 	 * Sets the {@link ComputeRequirement}s that the setup, forward and backward passes of every
 	 * compilation of this model are compiled and run under, so that the whole pass is placed on
 	 * the compute contexts they select rather than each operation being placed on its own.

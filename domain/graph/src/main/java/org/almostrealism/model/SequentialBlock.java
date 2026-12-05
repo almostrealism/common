@@ -149,6 +149,16 @@ public class SequentialBlock implements Block, Learning, Tracking, LayerRoutingF
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Appends the records of every child block that implements {@link Tracking}.</p>
+	 */
+	@Override
+	public void appendRecords(List<PackedCollection> records) {
+		Tracking.appendRecords(blocks, records);
+	}
+
+	/**
 	 * Appends the block produced by {@code factory} for the current output shape.
 	 *
 	 * @param <T>     the concrete block type

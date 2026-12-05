@@ -35,7 +35,10 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.layers.LayerFeatures;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * An optimized, executable version of a {@link Model} that is ready for inference
@@ -113,6 +116,15 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	private final Runnable backward;
 
 	/**
+	 * The buffers the model's layers record activations into during a pass, which
+	 * {@link #releaseActivations()} releases between passes; empty when none are known.
+	 */
+	private final List<PackedCollection> activations;
+
+	/** Whether {@link #activations} have been released and must be restored before the next pass. */
+	private boolean activationsReleased;
+
+	/**
 	 * Creates a new compiled model with all required components.
 	 * This constructor is typically called by {@link #compile(Model, boolean, boolean, OperationProfile)}.
 	 *
@@ -124,11 +136,15 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param inputGradient  the collection the backward pass writes the gradient with respect to the
 	 *                       input into, or {@code null} if the model does not return it
 	 * @param backward       the compiled backward pass operation, or {@code null} without backprop
+	 * @param activations    the buffers the model's layers record activations into, which this
+	 *                       compiled model releases between passes on request and destroys with
+	 *                       itself
 	 */
 	protected CompiledModel(List<InputContainer> inputs, PackedCollection output,
 							Runnable setup, Runnable forward,
 							InputContainer outputGradient, PackedCollection inputGradient,
-							Runnable backward) {
+							Runnable backward, List<PackedCollection> activations) {
+		this.activations = activations;
 		this.inputs = inputs;
 		this.output = output;
 		this.setup = setup;
@@ -204,6 +220,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
 	public Semaphore submitForward(Semaphore dependsOn, PackedCollection input, PackedCollection... args) {
+		restoreActivations();
 		inputs.get(0).set(input);
 		for (int i = 1; i < inputs.size(); i++) {
 			int a = i - 1;
@@ -242,8 +259,38 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
 	public Semaphore submitBackward(Semaphore dependsOn, PackedCollection gradient) {
+		restoreActivations();
 		outputGradient.set(gradient);
 		return Submittable.of(backward).submit(dependsOn);
+	}
+
+	/**
+	 * Releases the device memory of the buffers the model's layers record their activations
+	 * into, without destroying this compiled model: the compiled passes stay as they are, and
+	 * the next {@link #submitForward forward} or {@link #submitBackward backward} pass allocates
+	 * the buffers again before it is issued. Parameters, the {@link #getOutput() output} and the
+	 * inputs are untouched, so the result of the last pass can still be read.
+	 *
+	 * <p>The activations are the bulk of a model's working memory, and a pass rewrites every one
+	 * before reading it, so they are not needed between passes. A caller that runs the model
+	 * occasionally, such as a generator that is idle between requests, can call this when a pass
+	 * completes to hold only its parameters while idle, at the cost of allocating the buffers
+	 * again on the next pass. It must not be called while a pass is in flight, nor between a
+	 * forward pass and the backward pass that reads its recorded inputs.</p>
+	 */
+	public void releaseActivations() {
+		activations.forEach(PackedCollection::evict);
+		activationsReleased = true;
+	}
+
+	/**
+	 * Allocates again the activation buffers released by {@link #releaseActivations()}, if any.
+	 */
+	protected void restoreActivations() {
+		if (!activationsReleased) return;
+
+		activations.forEach(PackedCollection::restore);
+		activationsReleased = false;
 	}
 
 	/**
@@ -262,7 +309,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * originating {@link Model}. The forward and backward operations capture buffers
 	 * owned by the model's layers (for example, the activation buffer that each layer's
 	 * {@code BackPropagationCell} holds via {@code setForwardInput}). Destroying this
-	 * {@link CompiledModel} frees those buffers, so the source {@link Model} must not be
+	 * {@link CompiledModel} frees those buffers, along with every buffer the model's layers
+	 * record activations into, so the source {@link Model} must not be
 	 * reused or recompiled afterward — a later compilation would wire its backward pass
 	 * to released memory and fail with a {@link NullPointerException}. Build a fresh
 	 * {@link Model} if another compilation is needed.</p>
@@ -271,6 +319,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	public void destroy() {
 		Destroyable.destroy(forward);
 		Destroyable.destroy(backward);
+		activations.forEach(PackedCollection::destroy);
 	}
 
 	/**
@@ -364,11 +413,17 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			q = null;
 		}
 
+		List<PackedCollection> records = new ArrayList<>();
+		model.appendRecords(records);
+		Set<PackedCollection> activations = Collections.newSetFromMap(new IdentityHashMap<>());
+		activations.addAll(records);
+
 		if (p instanceof OperationList) ((OperationList) p).setProfile(profile);
 		if (q instanceof OperationList) ((OperationList) q).setProfile(profile);
 
 		CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
-				outputGradient, gradOut, q == null ? null : q.get());
+				outputGradient, gradOut, q == null ? null : q.get(),
+				List.copyOf(activations));
 		compiled.reset();
 		return compiled;
 	}

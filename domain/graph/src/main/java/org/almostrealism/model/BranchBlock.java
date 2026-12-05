@@ -174,6 +174,16 @@ public class BranchBlock implements Block, Learning, Tracking {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Appends the records of every child branch that implements {@link Tracking}.</p>
+	 */
+	@Override
+	public void appendRecords(List<PackedCollection> records) {
+		Tracking.appendRecords(children, records);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Returns a lazily constructed entry cell that fans out each push to all child forward
 	 * cells and any downstream receptor. The receptor set on the returned cell becomes
 	 * the optional downstream pass-through.</p>

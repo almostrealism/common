@@ -24,6 +24,7 @@ import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.junit.Assert;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
@@ -54,6 +55,33 @@ public interface AllocationTestFeatures {
 		Assert.assertFalse("No memory provider of the configured backends accounts for its allocations",
 				providers.isEmpty());
 		return providers.stream().mapToLong(HardwareMemoryProvider::getAllocatedMemory).sum();
+	}
+
+	/**
+	 * The bytes of {@link #allocatedMemory()} that hold the given data: the backing memory of
+	 * each distinct root among them that currently lives on an accounting memory provider. Data
+	 * held elsewhere, such as a file mapping a kernel has not yet moved to a device, counts for
+	 * nothing, and memory shared by several of them is counted once.
+	 *
+	 * @param data the data whose memory is measured, such as the weights of a model
+	 * @return the allocated bytes holding {@code data}
+	 */
+	default long allocatedMemoryOf(Collection<? extends MemoryData> data) {
+		List<HardwareMemoryProvider<?>> providers = accountingMemoryProviders();
+		Set<MemoryData> roots = Collections.newSetFromMap(new IdentityHashMap<>());
+		long bytes = 0;
+
+		for (MemoryData value : data) {
+			MemoryData root = value.getRootDelegate();
+			if (root.getMem() == null || !roots.add(root)) continue;
+
+			MemoryProvider<?> provider = root.getMem().getProvider();
+			if (providers.contains(provider)) {
+				bytes += (long) root.getDelegatedLength() * provider.getNumberSize();
+			}
+		}
+
+		return bytes;
 	}
 
 	/**

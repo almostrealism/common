@@ -25,6 +25,9 @@ import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.List;
+import java.util.Random;
+
 /**
  * Storage that an operation allocates only to pass a value from one step to the next is
  * released when the step reading it completes, rather than left for the garbage collector.
@@ -100,6 +103,68 @@ public class TransientAllocationReleaseTest extends TestSuiteBase implements All
 			input.destroy();
 			weights.destroy();
 			if (compiled != null) compiled.destroy();
+		}
+	}
+
+	/**
+	 * A compiled model releases the buffers its layers record activations into when asked,
+	 * without being destroyed: the memory is returned, the next forward pass allocates the
+	 * buffers again and produces exactly the result it produced before, and destroying the
+	 * compiled model releases the buffers for good.
+	 */
+	@Test(timeout = 120000)
+	public void compiledModelReleasesActivationsBetweenPasses() {
+		int rows = 256;
+
+		PackedCollection weights = new PackedCollection(shape(WIDTH, WIDTH));
+		PackedCollection input = new PackedCollection(shape(rows, WIDTH));
+		PackedCollection first = null;
+		CompiledModel compiled = null;
+
+		try {
+			weights.fill(1.0 / WIDTH);
+			input.randnFill(new Random(1));
+			long beforeModel = allocatedMemory();
+
+			Model model = new Model(shape(rows, WIDTH));
+			model.add(dense(weights));
+			model.add(silu());
+			model.add(dense(weights));
+			model.add(silu());
+			compiled = model.compile(false);
+
+			first = compiled.forward(input).clone();
+			long held = allocatedMemory();
+			long activationBytes = allocatedMemoryOf(List.of(first));
+			assertTrue("the activations are not held by an accounting memory provider", activationBytes > 0);
+
+			compiled.releaseActivations();
+			long released = allocatedMemory();
+			log("beforeModel=" + beforeModel + " held=" + held + " released=" + released);
+			assertTrue("releasing the activations of four layers returned only " + (held - released) + " bytes",
+					held - released >= 4 * activationBytes);
+
+			PackedCollection second = compiled.forward(input);
+			assertEquals(first.getMemLength(), second.getMemLength());
+			for (int i = 0; i < first.getMemLength(); i++) {
+				assertEquals("element " + i, first.toDouble(i), second.toDouble(i), 0.0);
+			}
+
+			compiled.destroy();
+			compiled = null;
+
+			long limit = beforeModel + 3 * activationBytes;
+			long destroyed = settledAllocatedMemory(limit, SETTLE_MILLIS);
+			log("destroyed=" + destroyed);
+			assertTrue("destroying the compiled model left " + (destroyed - beforeModel) +
+							" bytes, beyond its output and the copy of the first result: " +
+							describeAllocatedMemory(5),
+					destroyed <= limit);
+		} finally {
+			if (first != null) first.destroy();
+			if (compiled != null) compiled.destroy();
+			input.destroy();
+			weights.destroy();
 		}
 	}
 
