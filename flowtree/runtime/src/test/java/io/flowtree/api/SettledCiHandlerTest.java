@@ -22,6 +22,7 @@ import fi.iki.elonen.NanoHTTPD;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.github.CiTrigger;
 import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -34,6 +35,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -250,5 +252,53 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
         assertFalse(json(response).get("ok").asBoolean());
         assertTrue("no CI is started for a malformed branch", github.deployed.isEmpty());
+    }
+
+    /** A SUCCESS event that left the branch unchanged, settling the review loop. */
+    private static JobCompletionEvent settledEvent() {
+        return new JobCompletionEvent("job-1", JobCompletionEvent.Status.SUCCESS, "done")
+                .withGitInfo(BRANCH, null, List.of(), List.of(), false);
+    }
+
+    /**
+     * A job that ends without a reviewable change starts the settled CI of the
+     * event's target branch through the workstream's trigger.
+     */
+    @Test(timeout = 10000)
+    public void jobCompletionStartsSettledCiForTargetBranch() {
+        RecordingGitHub github = new RecordingGitHub();
+        CiTrigger.Outcome outcome = handler(workstream("deployment:test"), github, null)
+                .onJobCompleted(WORKSTREAM_ID, settledEvent());
+
+        assertEquals(CiTrigger.Outcome.STARTED, outcome);
+        assertEquals("exactly one deployment is created", 1, github.deployed.size());
+        assertEquals("almostrealism/common@" + BRANCH, github.deployed.get(0));
+    }
+
+    /**
+     * A job whose completion does not settle the review loop (here a FAILED
+     * status) starts no settled CI and reports nothing attempted.
+     */
+    @Test(timeout = 10000)
+    public void jobCompletionThatDoesNotSettleStartsNothing() {
+        RecordingGitHub github = new RecordingGitHub();
+        JobCompletionEvent event = new JobCompletionEvent("job-1", JobCompletionEvent.Status.FAILED, "boom")
+                .withGitInfo(BRANCH, null, List.of(), List.of(), false);
+
+        assertNull(handler(workstream("deployment:test"), github, null)
+                .onJobCompleted(WORKSTREAM_ID, event));
+        assertTrue(github.deployed.isEmpty());
+    }
+
+    /**
+     * A settling completion posted to an unknown workstream attempts nothing,
+     * rather than starting CI for a workstream that is not there.
+     */
+    @Test(timeout = 10000)
+    public void jobCompletionForUnknownWorkstreamStartsNothing() {
+        RecordingGitHub github = new RecordingGitHub();
+        assertNull(handler(workstream("deployment:test"), github, null)
+                .onJobCompleted("ws-unknown", settledEvent()));
+        assertTrue(github.deployed.isEmpty());
     }
 }
