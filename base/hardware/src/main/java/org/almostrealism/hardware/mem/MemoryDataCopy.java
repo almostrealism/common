@@ -3,6 +3,7 @@ package org.almostrealism.hardware.mem;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.relation.Evaluable;
@@ -282,6 +283,35 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 
 	@Override
 	public OperationMetadata getMetadata() { return metadata; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A copy created from producers writes its target producer, which is reported when the
+	 * copy starts at the beginning of the target and the target is a provider, or a reshape of
+	 * one with no ordering, all of whose memory the copy covers
+	 * ({@link MemoryRegionList#overwritten(Process, long)}). A computed target, or a view
+	 * whose elements are chosen by an index, is not reported, since the copy does not replace
+	 * the memory beneath it. A copy created from raw suppliers or fixed {@link MemoryData}
+	 * exposes no target, and reports none.</p>
+	 *
+	 * <p>A copy touches both its source and its target, so its destinations are complete only
+	 * when both were given as producers that are {@link Process}es, the children of this copy.
+	 * A copy of raw suppliers or fixed {@link MemoryData}, or one whose source or target is a
+	 * producer that is not a process, reads or writes memory no walk of its tree can find.</p>
+	 */
+	@Override
+	public ProcessCollection getDestinations() {
+		boolean complete = sourceProducer instanceof Process && targetProducer instanceof Process;
+		if (!(targetProducer instanceof Process) || targetPosition != 0) {
+			return ProcessCollection.empty(complete);
+		}
+
+		Process<?, ?> target = (Process<?, ?>) targetProducer;
+		List<Process<?, ?>> destinations = !MemoryRegionList.overwritten(target, length).isEmpty() ?
+				List.of(target) : Collections.emptyList();
+		return new ProcessCollection(destinations, complete);
+	}
 
 	/**
 	 * {@inheritDoc}

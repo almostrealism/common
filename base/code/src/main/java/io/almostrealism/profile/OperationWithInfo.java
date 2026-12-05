@@ -17,6 +17,7 @@
 package io.almostrealism.profile;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Operation;
 
@@ -86,6 +87,9 @@ public class OperationWithInfo implements Operation, OperationInfo {
 
 	@Override
 	public Collection<Process<?, ?>> getChildren() { return operation.getChildren(); }
+
+	@Override
+	public ProcessCollection getDestinations() { return operation.getDestinations(); }
 
 	@Override
 	public Runnable get() { return new RunnableWithInfo(getMetadata(), operation.get()); }
