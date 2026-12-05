@@ -1,0 +1,128 @@
+name: "Conflict Resolution (reusable)"
+
+# Dispatches a conflict-resolution agent for every open pull request of the
+# calling repository that conflicts with its base, as a reusable workflow. This
+# repository calls it from conflict-resolution.yaml; another repository that
+# builds on this pipeline gets the same automatic conflict handling with a short
+# caller of its own:
+#
+#   on:
+#     schedule:
+#       - cron: "*/30 * * * *"
+#     push:
+#       branches: [master]
+#     workflow_dispatch:
+#   concurrency:
+#     group: conflict-resolution
+#     cancel-in-progress: false
+#   jobs:
+#     dispatch:
+#       uses: almostrealism/common/.github/workflows/conflict-resolution-run.yaml@master
+#       permissions:
+#         contents: read
+#         pull-requests: read
+#         statuses: write
+#       with:
+#         cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+#       secrets:
+#         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+#
+# GitHub fires no `pull_request` run for a pull request that conflicts with its
+# base, so the pipeline never saw it and it waited for a person. This finds each
+# dirty pull request from the GitHub API and submits a job to its workstream to
+# merge the base in and resolve the conflict — see tools/ci/README.md,
+# "Conflict-resolution dispatch", and tools/ci/dispatch-conflict-resolution.py
+# for every guard.
+#
+# Trust: like PR Status Labels and Register Workstream, it holds the controller
+# credential and runs **no pull request code** — it is triggered by the caller's
+# schedule / push-to-default / manual dispatch, so it always runs from the
+# default branch. Every script runs from an explicit checkout of the framework
+# at framework-ref, never the caller's tree, and it acts only on same-repository
+# head branches (a fork is skipped). Keep this file generic: product-specific
+# values arrive as inputs and the defaults name no particular repository.
+
+on:
+  workflow_call:
+    inputs:
+      framework-repository:
+        description: "The framework repository, owner/name: where the dispatcher script comes from"
+        required: false
+        default: "almostrealism/common"
+        type: string
+      framework-ref:
+        description: "Framework branch the script is run from"
+        required: false
+        default: "master"
+        type: string
+      base-branch:
+        description: "The base branch dirty pull requests are resolved against"
+        required: false
+        default: "master"
+        type: string
+      controller-url:
+        description: "FlowTree controller base URL"
+        required: false
+        default: "https://flowtree.almostrealism.ai"
+        type: string
+      cf-access-client-id:
+        description: "Cloudflare Access service token client ID for the controller"
+        required: false
+        default: ""
+        type: string
+      mergeable-poll-attempts:
+        description: "How many times to poll a pull request's detail for GitHub's lazily-computed mergeable state before leaving it for the next round"
+        required: false
+        default: 3
+        type: number
+      dry-run:
+        description: "Report what would be dispatched without submitting anything"
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET:
+        description: "Cloudflare Access service token client secret for the controller"
+        required: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    # One round at a time, so two triggers landing together (a master push and
+    # the schedule) do not both evaluate the same pull requests. Not cancelled:
+    # a round part-way through its submissions should finish.
+    concurrency:
+      group: conflict-resolution-run-${{ github.repository }}
+      cancel-in-progress: false
+    # No permissions block: the dispatcher runs with the caller's grant, so each
+    # caller asks for only what it needs (pull-requests: read, statuses: write).
+    steps:
+      - name: Checkout the dispatcher script
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.framework-repository }}
+          ref: ${{ inputs.framework-ref }}
+          path: .conflict-resolution-framework
+          sparse-checkout: tools/ci
+          persist-credentials: false
+
+      - name: Dispatch conflict-resolution jobs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          REPO_URL: git@github.com:${{ github.repository }}.git
+          BASE_BRANCH: ${{ inputs.base-branch }}
+          MERGEABLE_POLL_ATTEMPTS: ${{ inputs.mergeable-poll-attempts }}
+          SETTLED_CI_TRIGGER: ${{ vars.SETTLED_CI_TRIGGER || 'deployment:test' }}
+          # A caller passing an unset repository variable sends an empty string,
+          # which replaces the input default rather than falling back to it.
+          CONTROLLER_URL: ${{ inputs.controller-url || 'https://flowtree.almostrealism.ai' }}
+          CF_ACCESS_CLIENT_ID: ${{ inputs.cf-access-client-id }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python3 .conflict-resolution-framework/tools/ci/dispatch-conflict-resolution.py "${ARGS[@]}"
