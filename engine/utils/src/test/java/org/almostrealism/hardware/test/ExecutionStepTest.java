@@ -28,6 +28,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.computations.GeneratedColorProducer;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.graph.CollectionReceptor;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
@@ -288,6 +289,33 @@ public class ExecutionStepTest extends TestSuiteBase {
 		Assert.assertTrue(MemoryRegionList.overwritten((Process<?, ?>) cp(dst).add(1.0), 8).getRegions().isEmpty());
 		Assert.assertTrue(MemoryRegionList.overwritten(
 				(Process<?, ?>) repeat(2, subset(shape(4), p(dst), 0)), 8).getRegions().isEmpty());
+	}
+
+	/**
+	 * A destination that exposes exactly one provider region, but whose tree also reports
+	 * incomplete destinations, may touch memory the walk cannot see, so it replaces nothing. The
+	 * reshape evaluates to an opaque evaluable, so the walk descends to the provider beneath it.
+	 */
+	@Test(timeout = 60000)
+	public void overwrittenRequiresCompleteWalk() {
+		PackedCollection dst = new PackedCollection(8);
+
+		ReshapeProducer hiding = new ReshapeProducer(shape(2, 4), p(dst)) {
+			@Override
+			public Evaluable<PackedCollection> get() {
+				return args -> super.get().evaluate(args);
+			}
+
+			@Override
+			public ProcessCollection getDestinations() {
+				return new ProcessCollection(super.getDestinations(), false);
+			}
+		};
+
+		Assert.assertTrue(hiding.isProvider());
+		Assert.assertFalse(MemoryRegionList.providers(hiding).isComplete());
+		Assert.assertEquals(1, MemoryRegionList.providers(hiding).getRegions().size());
+		Assert.assertTrue(MemoryRegionList.overwritten(hiding, 8).getRegions().isEmpty());
 	}
 
 	/**

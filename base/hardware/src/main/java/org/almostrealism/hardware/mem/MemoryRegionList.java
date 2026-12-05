@@ -289,7 +289,9 @@ public class MemoryRegionList {
 	 * destination is element {@code i} of the memory, and {@code extent} is at least as many
 	 * elements as the provider's memory holds. A computed destination, or one whose elements are
 	 * chosen by an index, such as a gather, a repeat or a permutation, replaces nothing, since it
-	 * can be written in full while the memory is not.
+	 * can be written in full while the memory is not. A destination whose walk is not
+	 * {@link #isComplete() complete} replaces nothing either, since a node beneath it may touch
+	 * memory the walk could not find.
 	 *
 	 * @param destination the process written to
 	 * @param extent      the number of elements written, from the first
@@ -305,7 +307,8 @@ public class MemoryRegionList {
 		}
 
 		MemoryRegionList result = providers(destination);
-		if (result.regions.size() != 1 || extent < result.regions.get(0).getMemLength()) {
+		if (!result.isComplete() || result.regions.size() != 1
+				|| extent < result.regions.get(0).getMemLength()) {
 			result.clear();
 		}
 
