@@ -52,7 +52,9 @@ import java.util.function.Consumer;
  * to the level the first clip left, and to the level construction left plus the weights the
  * generations moved to the device, as a client application generating clip after clip needs. A
  * fourth keeps the working memory allocated between clips, releases it explicitly, and checks
- * both that the memory is returned and that releasing it does not change what is generated.</p>
+ * both that the memory is returned and that releasing it does not change what is generated. Two
+ * more check that a seeded generation and a seeded encode produce bitwise-identical results
+ * whether or not the compiled models share memory between layer outputs.</p>
  *
  * <p><b>Requires {@code AR_HARDWARE_MEMORY_SCALE=7}.</b> At the default device-memory ceiling
  * (~4GB) building the transformer's cross-attention throws
