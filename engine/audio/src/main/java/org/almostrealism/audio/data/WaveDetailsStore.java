@@ -45,8 +45,23 @@ public interface WaveDetailsStore extends Closeable {
 	 * Retrieve a {@link WaveDetails} by its content identifier.
 	 * Implementations should load from disk if not in memory.
 	 *
+	 * <p>The returned instance is owned by the caller: each call yields a
+	 * distinct, disposable {@link WaveDetails} whose lifecycle is independent of
+	 * the store's, so a caller may mutate it or release its backing data (for
+	 * example via {@link WaveDetails#releaseAllData()}) without affecting the
+	 * store or any other reader. An implementation that keeps records in memory
+	 * must therefore return a fresh instance rather than its stored one — the
+	 * returned record may read through immutable data the store also holds (a
+	 * deferred decode over a cached message, for instance), but releasing or
+	 * mutating it drops or copies only this record's own wrappers and never
+	 * reaches the store's retained copy. This is what lets a streaming consumer
+	 * release each record's heavy tensors as soon as it has finished with it; the
+	 * store's own retention of that data (any cache behind it) is bounded
+	 * separately by the store, not by this contract. See
+	 * {@code org.almostrealism.studio.discovery.PrototypeDiscovery}.</p>
+	 *
 	 * @param identifier the content identifier (MD5 hash)
-	 * @return the details, or {@code null} if not found
+	 * @return a caller-owned {@link WaveDetails}, or {@code null} if not found
 	 */
 	WaveDetails get(String identifier);
 
