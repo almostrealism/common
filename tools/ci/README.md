@@ -402,6 +402,20 @@ wrong job or the same job twice:
 - the submission is **automated**, so the controller's accept-automated-jobs
   switch (checked up front) still governs it.
 
+Every controller call the dispatcher makes — the accept-automated-jobs check and
+the workstream registration — sends an explicit `User-Agent` and goes through
+the shared transient retry. The controller sits behind Cloudflare Access, whose
+bot check rejects urllib's default `Python-urllib/<version>` agent where curl
+(the agent the shell scripts use) passes; without the explicit agent both calls
+failed at the tunnel and a controller that was in fact accepting jobs read as
+closed. The intake check now tells its three failing outcomes apart instead of
+reporting every one as a closed intake: a genuine `false` is a notice, while an
+unreachable or rejecting controller and a malformed answer are warnings naming
+the HTTP status or exception (never the service-token credential). Each still
+fails closed. The run summary lists every open pull request it considered with
+its outcome, so a round that dispatches nothing says why for each one rather than
+only `skipped 0`.
+
 On a successful submission the dispatcher sets a `conflict-resolution` pending
 commit status on the head SHA. That status is what dedupes the next round and
 what `pr-status-labels.py` reads to show the pull request as `ci: auto-fix`
