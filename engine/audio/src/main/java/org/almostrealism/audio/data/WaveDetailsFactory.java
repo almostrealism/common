@@ -260,6 +260,14 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * into audio is accepted as it is. Either way the details are left marked with
 	 * the current layout.</p>
 	 *
+	 * <p>A clip shorter than the feature provider's
+	 * {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum analysis window} is
+	 * padded with trailing silence before extraction. The padded copy is not released here:
+	 * {@link WaveDataFeatureProvider#computeFeatures(WaveData)} may return a
+	 * {@link PackedCollection} that is a view over its input (the features then share the
+	 * padded buffer), so destroying it would corrupt them. Releasing the buffer safely needs a
+	 * contract guaranteeing the provider's result is independent of its input.</p>
+	 *
 	 * @param existing the WaveDetails to complete (modified in place)
 	 * @return the same WaveDetails instance with missing fields populated,
 	 *         or null if the input is null
@@ -328,7 +336,6 @@ public class WaveDetailsFactory implements CodeFeatures {
 				// trailing silence so a very short sound still yields at least one feature
 				// frame and is analysed once rather than failing and being retried.
 				WaveData featureAudio = data.padTo(featureProvider.getMinimumAnalysisFrames());
-				// TODO(review): a padded featureAudio's buffer is never released; leaks for short clips.
 				PackedCollection features = featureProvider.computeFeatures(featureAudio);
 				existing.putFeatures(new WaveFeatures(modelId,
 						featureProvider.getFeatureSampleRate(), 1,
