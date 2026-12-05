@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-05
-closed:
+closed: 2026-12-05
 tracker: [7c5c3cd0-e5b1-4b37-a03d-adb30f97b285]
 ---
 
@@ -9,7 +9,8 @@ tracker: [7c5c3cd0-e5b1-4b37-a03d-adb30f97b285]
 
 Plans tracker task **7c5c3cd0-e5b1-4b37-a03d-adb30f97b285** —
 *"Master-blocking: BatchedRealtimeTickTest#sustainedBatchedDispatch times out on
-CPU media (per-sample FIR recomputes input per tap)"* — in release **Common 0.78**.
+CPU media (per-sample FIR recomputes input per tap)"* — in the release currently
+under development (the `common` version in the root `pom.xml`).
 
 ## Motivation
 

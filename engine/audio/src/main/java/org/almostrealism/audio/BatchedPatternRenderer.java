@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -264,6 +265,18 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * {@link Evaluable}, so the native kernel is compiled once and reused every tick
 	 * rather than rebuilt and recompiled per dispatch.
 	 *
+	 * <p>The dispatch is compiled through the optimizing entry point
+	 * ({@link Process#optimized(java.util.function.Supplier)}) rather than a plain
+	 * {@code producer.get()}. The fused chain feeds the per-sample time-varying
+	 * {@link org.almostrealism.time.computations.MultiOrderFilter} its resample + layer-envelope
+	 * output as an uncompiled composite series. That series is read {@code filterOrder + 1} times
+	 * per output sample by the filter's convolution loop, so without optimization the whole
+	 * upstream chain is inlined and re-evaluated once per tap. Optimizing lets
+	 * {@code MultiOrderFilter} place a kernel boundary on that input (see
+	 * {@link org.almostrealism.time.computations.MultiOrderFilter#optimize(io.almostrealism.compute.ProcessContext, Process)}),
+	 * so the chain is materialized once and the convolution reads a buffer per sample. The
+	 * compiled {@link Evaluable} is still cached once per shape, so the optimize cost is paid once.</p>
+	 *
 	 * @param layers the number of source layers (the SSS aggregation arity)
 	 * @return the compiled, reusable dispatch evaluable producing a {@code [targetLength]} window
 	 */
@@ -294,10 +307,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			CollectionProducer producer = buildBatchedSssChainPlacedFromScalars(
 					sssSources, sssRatios, sssLayerEnv, sssFilterAdsr, sssVolumeAdsr,
 					sssDestOffsets, sssSamplingOffsets, targetLength);
-			// Plain get() (not Process.optimized) is used deliberately: the chain's
-			// reshape nodes trip the optimizer's isolation pass, and the compile-once
-			// win comes from caching this Evaluable, not from graph optimization.
-			sssDispatch = producer.get();
+			// Optimizing compile: materializes the per-sample FIR input once (see method javadoc).
+			sssDispatch = ((Producer<PackedCollection>) Process.optimized(producer)).get();
 		}
 		return sssDispatch;
 	}

@@ -19,9 +19,11 @@ package org.almostrealism.time.computations;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.kernel.KernelStructureContext;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
@@ -232,6 +234,18 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 	private final int channels;
 
 	/**
+	 * Whether this is a single-channel <em>time-varying</em> filter: a per-sample
+	 * {@code [samples, taps]} coefficient bank with one row per output sample. In this mode
+	 * {@link #getScope} reads both the input series and the coefficient bank {@code filterOrder + 1}
+	 * times per output sample, by a runtime window index, inside the convolution loop. When the
+	 * series or coefficients are an inlinable composite producer rather than a materialized buffer,
+	 * that composite is then re-evaluated once per tap. {@link #optimize(ProcessContext, Process)}
+	 * uses this flag to materialize those repeatedly-read inputs once, at a kernel boundary the
+	 * optimizer places, so each is read once per sample rather than once per tap.
+	 */
+	private final boolean perSampleTimeVarying;
+
+	/**
 	 * Constructs a single-channel multi-order filter with explicit output shape.
 	 *
 	 * @param shape The output shape (typically matches series shape)
@@ -298,6 +312,8 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 		} else {
 			this.filterOrder = coeffShape.getSize() - 1;
 		}
+
+		this.perSampleTimeVarying = channels == 1 && coeffShape.getDimensions() > 1;
 	}
 
 	@Override
@@ -363,6 +379,41 @@ public class MultiOrderFilter extends CollectionProducerComputationBase {
 		scope.add(outScope);
 
 		return scope;
+	}
+
+	/**
+	 * Optimizes a child of this filter, materializing the repeatedly-read inputs of a
+	 * {@link #perSampleTimeVarying time-varying} filter at a kernel boundary.
+	 *
+	 * <p>The single-channel time-varying convolution reads its input series and its
+	 * {@code [samples, taps]} coefficient bank {@code filterOrder + 1} times per output sample,
+	 * by a runtime window index, inside the convolution loop. Left inline, a series or bank that
+	 * is a composite producer (rather than a materialized buffer) is re-evaluated once per tap —
+	 * the structural cause of the per-tap recomputation this filter would otherwise force on its
+	 * upstream chain. Requesting isolation of those inputs lets {@link Process#optimize} evaluate
+	 * each once into a buffer that the convolution then reads per sample, which is the same shape
+	 * of fix the {@link io.almostrealism.collect.TraversableExpression} constant-materialization
+	 * rule applies to a large constant read by a runtime index.</p>
+	 *
+	 * <p>Only the convolution inputs are isolated; the destination buffer (the first child) is
+	 * left to the standard path. Isolation of a child that is a constant leaf — a materialized
+	 * buffer passed directly, as the non-time-varying callers pass — is refused by
+	 * {@link Process#isolate(Process)}, so those graphs are unchanged. The boundary is still placed
+	 * by {@code Process.optimize}: this only reports that an input should be a boundary, exactly as
+	 * an {@code isIsolationTarget} declaration does, rather than isolating during graph building.</p>
+	 *
+	 * @param ctx     the process context for optimization decisions
+	 * @param process the child process to optimize
+	 * @return the optimized child, isolated when it is a repeatedly-read convolution input
+	 */
+	@Override
+	public Process<Process<?, ?>, Evaluable<? extends PackedCollection>> optimize(
+			ProcessContext ctx, Process<Process<?, ?>, Evaluable<? extends PackedCollection>> process) {
+		if (perSampleTimeVarying && process != getChildren().iterator().next()) {
+			return isolate(process.optimize(ctx));
+		}
+
+		return super.optimize(ctx, process);
 	}
 
 	@Override
