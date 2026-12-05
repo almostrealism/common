@@ -574,6 +574,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/block-unbacked-promise.sh",
+            "description": "Block a reply that promises a future action nothing will trigger (\"I'll let you know when the job finishes\") unless the turn set up a mechanism that will wake the assistant — a scheduled prompt, a Monitor, or a background Bash/Agent/Workflow — see docs/internals/agent-hooks.md"
+          }
+        ]
+      }
     ]
   }
 }

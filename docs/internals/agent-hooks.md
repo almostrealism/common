@@ -328,6 +328,49 @@ work split into several small pull requests multiplies its runner cost. `pr-gate
 
 State is kept in `.claude/pr-gate.local.json`; both files are git-ignored.
 
+## Unbacked-promise stop gate
+
+`block-unbacked-promise.sh` (core `stop_promise_check.py`) is a `Stop` hook: it
+runs when the assistant finishes a turn, not before a tool call. An interactive
+assistant only runs again when the user sends another message, or when a
+mechanism it set up this session fires — a scheduled prompt (`CronCreate`,
+`ScheduleWakeup`), a `Monitor`, or a background `Bash` / `Agent` / `Workflow`
+that notifies on completion. A reply that ends "I'll let you know when the job
+finishes" or "once CI passes I'll rebuild" with none of those in place is a
+promise nobody will keep: the owner never hears back.
+
+The hook reads the transcript the `Stop` payload names, finds the final
+assistant text of the current turn (the turn starts after the last real user
+prompt — a `type == "user"` entry that is not `isMeta` and whose content is
+text, not a `tool_result`), and looks for a first-person future commitment that
+depends on a later event: "I'll / I will / I'm going to ... let you know / check
+back / monitor ...", and the conditional forms "once X finishes, I'll ..." and
+"I'll ... when X lands". Text in fenced blocks, inline code and quoted lines is
+ignored, and a commitment conditioned on the user's own next action ("if you
+want, I'll...", "once you confirm, I'll...") or on something done in the current
+turn ("I'll commit it now") is not a future-event promise.
+
+A promise is **backed** — and the stop is allowed — when the session has a
+`CronCreate` not later removed by a `CronDelete`, or the current turn started a
+`ScheduleWakeup` (not a stop-form one, i.e. `input.stop` is falsy), a `Monitor`,
+a `Workflow`, a background `Agent` (`input.run_in_background`), or a `Bash` with
+`run_in_background`. An unbacked promise is blocked with
+`{"decision": "block", "reason": ...}`, telling the assistant to either set up
+the mechanism now and say what it is and what ends it (it is session-only), or
+state plainly that it will not happen unless the user asks, and what they can
+check themselves.
+
+Per-session state (a running total of unbacked promises and the current
+consecutive-block streak) lives in `~/.claude/state/unbacked_promise_state.json`,
+keyed by `session_id`, with each hit appended to
+`~/.claude/state/unbacked_promise.log` beside it. To avoid an endless loop on a
+false positive, the stop is allowed after four consecutive blocks in one turn;
+the streak is reset at the start of a turn, detected via `stop_hook_active`
+(falsy on the natural first stop, set on each re-entrant stop the block
+triggers). The core is stdlib-only and does no network or subprocess work; it
+fails open — any read or parse error allows the stop. There is no opencode
+adapter yet, as opencode has no return channel on its turn-end event.
+
 ## Testing a hook
 
 - Core: `python3 -m pytest .claude/hooks/lib/test_<core>.py`.
