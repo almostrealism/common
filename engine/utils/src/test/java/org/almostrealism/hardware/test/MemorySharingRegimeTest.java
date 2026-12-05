@@ -27,6 +27,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * Tests {@link MemorySharingRegime} on operation lists built directly from assignments, with no
  * model or layer involved: the regime shares the transient memory of any operation whose steps
@@ -597,6 +600,91 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 			Assert.assertFalse(b.isDestroyed());
 		} finally {
 			regime.destroy();
+		}
+	}
+
+	/**
+	 * Retaining an operation that hides memory is recorded before any of its buffers is pinned,
+	 * so a regime that establishes sharing while those pins are being placed already falls back
+	 * instead of moving buffers the hidden step may refer to.
+	 */
+	@Test(timeout = 60000)
+	public void hiddenMemoryIsRecordedBeforePinning() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		OperationList other = disjointSequence(x, transientCollection(),
+				transientCollection(), transientCollection());
+		List<String> observed = new ArrayList<>();
+
+		PackedCollection probe = new PackedCollection(SIZE) {
+			@Override
+			public synchronized void pin() {
+				if (observed.isEmpty()) {
+					MemorySharingRegime concurrent = new MemorySharingRegime(other);
+					try {
+						observed.add(concurrent.establish() ? "shared" : concurrent.getFallbackReason());
+					} finally {
+						concurrent.destroy();
+					}
+				}
+
+				super.pin();
+			}
+		};
+		probe.setTransient(true);
+
+		OperationList opaque = new OperationList("opaque");
+		opaque.add(a(p(probe), cp(x).multiply(2.0)));
+		opaque.add(() -> () -> { });
+
+		MemorySharingRegime retainer = new MemorySharingRegime(opaque);
+		try {
+			retainer.retain();
+			Assert.assertTrue(retainer.isRetainingHiddenMemory());
+			Assert.assertTrue(retainer.isPinning(probe));
+			Assert.assertEquals(1, observed.size());
+			Assert.assertTrue(observed.get(0), observed.get(0).contains("retained"));
+		} finally {
+			retainer.destroy();
+		}
+	}
+
+	/**
+	 * Retaining an operation that hides memory, when it fails part way, removes the record of the
+	 * hidden memory along with its pins, so it does not keep every other regime from sharing.
+	 */
+	@Test(timeout = 60000)
+	public void failedOpaqueRetainReleasesHiddenMemory() {
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection foreign = new PackedCollection(SIZE);
+		PackedCollection a = transientCollection();
+		PackedCollection c = movedOnPin(foreign);
+
+		OperationList opaque = new OperationList("opaque");
+		opaque.add(a(p(a), cp(x).multiply(2.0)));
+		opaque.add(() -> () -> { });
+		opaque.add(a(p(c), cp(a).add(1.0)));
+
+		MemorySharingRegime regime = new MemorySharingRegime(opaque);
+		try {
+			regime.retain();
+			Assert.fail("a buffer moved by another regime before it is pinned must fail retaining");
+		} catch (IllegalStateException e) {
+			Assert.assertFalse(regime.isRetainingHiddenMemory());
+			assertNoPins(regime, a, c);
+		} finally {
+			regime.destroy();
+		}
+
+		PackedCollection b2 = transientCollection();
+		PackedCollection a2 = transientCollection();
+		PackedCollection c2 = transientCollection();
+		MemorySharingRegime after = new MemorySharingRegime(disjointSequence(x, a2, b2, c2));
+		try {
+			Assert.assertTrue(after.establish());
+			Assert.assertTrue(after.isShared(a2));
+			Assert.assertTrue(after.isShared(c2));
+		} finally {
+			after.destroy();
 		}
 	}
 

@@ -268,33 +268,52 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 *
 	 * <p>When a step does not expose the memory it touches, the buffers it hides cannot be pinned,
 	 * so until this regime is destroyed no regime {@link #establish() shares} any memory. This is
-	 * recorded while no other regime is between checking for such an operation and moving its
-	 * buffers, so a regime that has already checked finishes its moves first.</p>
+	 * recorded before any buffer is checked or pinned, and while no other regime is between
+	 * checking for such an operation and moving its buffers: a regime that has already checked
+	 * finishes its moves first, and no regime starts moving buffers once it is recorded. When
+	 * retaining fails, the record is removed along with the pins.</p>
 	 *
 	 * @throws IllegalStateException if a transient buffer the operation touches already shares
 	 *                               memory under another regime, or has no memory because one
 	 *                               was released
 	 */
 	public void retain() {
-		for (ExecutionStep step : steps) {
-			step.getTouched().getTransientBuffers().forEach(this::requireOwnMemory);
-		}
-
-		try {
-			for (ExecutionStep step : steps) {
-				step.getTouched().getTransientBuffers().forEach(this::pin);
-			}
-		} catch (RuntimeException | Error e) {
-			unpinAll();
-			throw e;
-		}
+		boolean registered = false;
 
 		if (steps.stream().anyMatch(step -> !step.isResolvable())) {
 			synchronized (hidingRetainersLock) {
 				if (!retainsHiddenMemory) {
 					retainsHiddenMemory = true;
 					hidingRetainers++;
+					registered = true;
 				}
+			}
+		}
+
+		try {
+			for (ExecutionStep step : steps) {
+				step.getTouched().getTransientBuffers().forEach(this::requireOwnMemory);
+			}
+
+			for (ExecutionStep step : steps) {
+				step.getTouched().getTransientBuffers().forEach(this::pin);
+			}
+		} catch (RuntimeException | Error e) {
+			unpinAll();
+			if (registered) releaseHiddenMemory();
+			throw e;
+		}
+	}
+
+	/**
+	 * Stops counting this regime in {@link #hidingRetainers}, if it is counted, so that other
+	 * regimes may share memory again once no other operation hiding memory is retained.
+	 */
+	private void releaseHiddenMemory() {
+		synchronized (hidingRetainersLock) {
+			if (retainsHiddenMemory) {
+				retainsHiddenMemory = false;
+				hidingRetainers--;
 			}
 		}
 	}
@@ -500,13 +519,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	@Override
 	public void destroy() {
 		unpinAll();
-
-		synchronized (hidingRetainersLock) {
-			if (retainsHiddenMemory) {
-				retainsHiddenMemory = false;
-				hidingRetainers--;
-			}
-		}
+		releaseHiddenMemory();
 
 		tenants.forEach(Tenant::release);
 
