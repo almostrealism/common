@@ -268,7 +268,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * minimum is analysed as it is, and a padded copy is released as soon as its analysis
 	 * returns; neither is stored in the details. The release is safe because
 	 * {@link WaveDataFeatureProvider#computeFeatures(WaveData)} contracts to return a result
-	 * independent of its input, and the tagger reads only the audio handed to it.</p>
+	 * independent of its input, and a tagger that scores the padded clip reads it only within the
+	 * {@link WaveTagProvider#tag(WaveDetails, WaveData)} call; a tagger that does not override that
+	 * method never touches the padded copy at all, tagging from the sample's own audio.</p>
 	 *
 	 * @param existing the WaveDetails to complete (modified in place)
 	 * @return the same WaveDetails instance with missing fields populated,

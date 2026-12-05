@@ -502,6 +502,11 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		}
 
 		@Override
+		public boolean tag(WaveDetails details) {
+			return tag(details, details.getWaveData());
+		}
+
+		@Override
 		public boolean tag(WaveDetails details, WaveData audio) {
 			received = audio.getData();
 			receivedFrames = audio.getFrameCount();
@@ -518,14 +523,14 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	 * factory tags each sample once without running a real tagging model.
 	 */
 	private static class CountingTagProvider implements WaveTagProvider {
-		/** Number of times {@link #tag(WaveDetails, WaveData)} has been invoked. */
+		/** Number of times {@link #tag(WaveDetails)} has been invoked. */
 		private int calls;
 
 		@Override
 		public TagModelVersion getTagVersion() { return TAG_VERSION; }
 
 		@Override
-		public boolean tag(WaveDetails details, WaveData audio) {
+		public boolean tag(WaveDetails details) {
 			calls++;
 			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
 			return true;

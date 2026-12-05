@@ -69,6 +69,11 @@ public class ClapLengthTagProvider implements WaveTagProvider {
 	}
 
 	@Override
+	public boolean tag(WaveDetails details) {
+		return tag(details, details.getWaveData());
+	}
+
+	@Override
 	public boolean tag(WaveDetails details, WaveData audio) {
 		calls++;
 

@@ -19,7 +19,6 @@ package org.almostrealism.studio.persistence.test;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.TagModelVersion;
-import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveTagProvider;
 import org.almostrealism.audio.data.WaveTags;
@@ -100,7 +99,7 @@ public class AudioLibraryTagReanalysisTest extends TestSuiteBase {
 		}
 
 		@Override
-		public boolean tag(WaveDetails details, WaveData audio) {
+		public boolean tag(WaveDetails details) {
 			tagged.incrementAndGet();
 			details.putTags(new WaveTags(version));
 			return true;
