@@ -237,7 +237,7 @@ Steps 1 to 3 (Metal part) are implemented on this branch.
   profile analyzer could not be used in this session (its CLI failed to start), so the
   tree, not the profile, is the evidence.
 - **Step 2, the floor.** `ParallelismSettings.isFusionFavored(parallelism, serialWork)` with
-  `fusionWorkLimit` (2^18) and `fusionSerialWorkLimit` (2^8). It is consulted by
+  `fusionWorkLimit` (2^20, first 2^18; see below) and `fusionSerialWorkLimit` (2^8). It is consulted by
   `TraversableRepeatedProducerComputation.isEmbeddingFavored` (never when the consumer's
   context records an enclosing aggregation, so chains of reductions stay isolated) and by
   `ParallelismTargetOptimization.isFusionFavored` (only for a parent whose context records
@@ -272,6 +272,24 @@ Steps 1 to 3 (Metal part) are implemented on this branch.
   by index and does not aggregate), the element-wise `add` of the attention-like pattern and
   an `OperationList` of element-wise assignments. None contains a reduction, so every
   isolation decision in them is the one made before this branch.
+
+- **Regressions found by CI, and the narrowing that fixed them.** The first form of the
+  floor broke eleven existing tests in engine/utils:
+  - `IndexOfExtremumComputation` unrolls a conditional that names the current index twice
+    per step, so embedding `indexOfMax`/`indexOfMin` of 20 elements built an exponentially
+    large expression ("Cannot compile equals/concat" in `CollectionComputationTests` and
+    `MeshAccelerationTest`). It now overrides `isEmbeddingFavored` to return false.
+  - The strategy rule removed the score-based isolation under every small aggregation and
+    under processes that only inherit an enclosing reduction's aggregation count. That broke
+    `OperationListCompilationFlagTest.subdivision*`, `Pool2dShapeInvestigationTest`,
+    `IndexProjectionLayerReuseTest` and `TrainModelTest.trainVerySmall`. The rule now
+    applies only when the aggregation is over more than
+    `ParallelismSettings.fusionMinAggregationCount` (16) elements and the parent is that
+    aggregation (its largest child is exactly parallelism times the aggregation count).
+  - `SimilarityOverheadTest.batchedResultsMatchCached` compares the 100-frame graph with its
+    300-frame batched form at 1e-6. With a 2^18 limit the first was fused and the second
+    isolated, and FP32 rounding differed by about 5e-6. `fusionWorkLimit` is now 2^20, so
+    both are fused.
 
 Remaining: the CUDA criterion (and the CI Metal figure) come from this branch's CI run,
 and step 4 is needed only if `test-cuda (0)` still misses the budget.

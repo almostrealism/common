@@ -19,6 +19,7 @@ package io.almostrealism.compute.test;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.ParallelismDiversityOptimization;
+import io.almostrealism.compute.ParallelismSettings;
 import io.almostrealism.compute.ParallelismTargetOptimization;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
@@ -408,5 +409,33 @@ public class ParallelismStrategyQueryTests extends TestSuiteBase {
 
 		Stage fused = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 40);
 		Assert.assertEquals(List.of(false, false), fused.childIsolation());
+	}
+
+	/**
+	 * An aggregation over no more than {@link ParallelismSettings#fusionMinAggregationCount}
+	 * elements is left to the scores: 100 outputs that each aggregate 8 elements of a child
+	 * of parallelism 800 are isolated exactly as they are in a context with no aggregation.
+	 */
+	@Test(timeout = 10000)
+	public void targetLeavesSmallAggregationsToScores() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 800, 800), Stage.of("b", 100, 100));
+
+		Stage aggregated = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 8);
+		Stage plain = (Stage) parent.apply(new ParallelismTargetOptimization());
+		Assert.assertEquals(plain.childIsolation(), aggregated.childIsolation());
+	}
+
+	/**
+	 * A parent that is not itself the aggregation its context records, because its largest
+	 * child is not its parallelism times the aggregation count, is left to the scores: an
+	 * aggregation count of 20 with a child of parallelism 4000 under 100 outputs is an
+	 * enclosing reduction's count, and the children are isolated as in a plain context.
+	 */
+	@Test(timeout = 10000)
+	public void targetLeavesInheritedAggregationToScores() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 4000, 4000), Stage.of("b", 100, 100));
+
+		Stage aggregated = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 20);
+		Assert.assertEquals(List.of(true, true), aggregated.childIsolation());
 	}
 }

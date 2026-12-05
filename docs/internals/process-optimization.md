@@ -256,8 +256,14 @@ when both are small:
 
 ```java
 ParallelismSettings.fusionSerialWorkLimit = 256;  // serial work per thread (2^8)
-ParallelismSettings.fusionWorkLimit = 262144;     // total work, parallelism * serialWork (2^18)
+ParallelismSettings.fusionWorkLimit = 1048576;    // total work, parallelism * serialWork (2^20)
+ParallelismSettings.fusionMinAggregationCount = 16; // smallest aggregation the strategy rule fuses, exclusive
 ```
+
+The total is high enough that a small per-item graph and its batched form over a few hundred
+items take the same kernel structure. A fused reduction rounds differently from an isolated
+one, so a limit between the two would make the batched results differ from the per-item
+results.
 
 Two decisions consult it:
 
@@ -278,7 +284,17 @@ Two decisions consult it:
   fused kernel (the parent's parallelism, with the aggregation count times the expansion
   width, or the child work that falls to each thread, as its serial work) is favored. An
   aggregating parent reads each element of the child once, so this adds no redundant
-  arithmetic. For a parent that does not aggregate, the scores decide as before.
+  arithmetic. The rule applies only when the parent is that aggregation itself (its
+  largest child has exactly the parent's parallelism times the aggregation count, since a
+  context also passes an enclosing reduction's count down to processes that do not
+  aggregate), and only to an aggregation over more than `fusionMinAggregationCount`
+  elements. A smaller aggregation, such as a small matrix product or a pooling window, is
+  already embedded in its consumer, and graphs built from such aggregations rely on the
+  boundaries the scores choose for them. For any other parent, the scores decide as before.
+- **Searches are excluded.** `IndexOfExtremumComputation` (`indexOfMax`, `indexOfMin`)
+  never favors embedding by size. Its unrolled expression reads the input at the current
+  index and also returns that index, so it doubles with every iteration rather than
+  growing linearly.
 
 The per-comparison cosine similarity that `SimilarityOverheadTest` evaluates,
 `multiply(a, b).sum(1)` over `(100, 40, 1)` tensors divided by the product of their lengths,

@@ -27,6 +27,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.AggregatedProducerComputation;
+import org.almostrealism.collect.computations.IndexOfExtremumComputation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -206,6 +207,29 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The index of the maximum of each row is never embedded because of its small size, since
+	 * its unrolled expression doubles with every element it compares: the index of the
+	 * maximum of 20 elements for each of 3 rows, read only by a mask of parallelism 60, is
+	 * isolated although the work of embedding it is within the fusion limits.
+	 */
+	@Test(timeout = 60000)
+	public void indexOfMaxIsNotEmbeddedBySize() {
+		int rows = 3;
+		int cols = 20;
+		PackedCollection x = new PackedCollection(shape(rows, cols)).randFill();
+
+		CollectionProducer index = indexOfMax(cp(x.traverse(1))).reshape(shape(rows, 1))
+				.repeat(1, cols).reshape(shape(rows, cols));
+		CollectionProducer graph = equals(integers(0, rows * cols).mod(cols).reshape(shape(rows, cols)),
+				index, c(1.0), c(0.0));
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertTrue("The index of the maximum is isolated",
+				isolated.stream().flatMap(p -> p.getChildren().stream())
+						.anyMatch(c -> c instanceof IndexOfExtremumComputation));
+	}
+
+	/**
 	 * A small reduction inside another aggregation is still isolated, so that a chain of
 	 * reductions is never embedded in one another: the mean subtracted inside a variance
 	 * ({@code mean((x - mean(x))^2)}) is isolated even though its own work is small.
@@ -228,7 +252,8 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	/**
 	 * The context a real sum creates for its children records how many elements it aggregates
 	 * for each output, so the small-work rule of {@link ParallelismTargetOptimization}, which
-	 * applies only to a context with an aggregation count above one, is reached during
+	 * applies only to a context with an aggregation count above
+	 * {@link ParallelismSettings#fusionMinAggregationCount}, is reached during
 	 * {@link Process#optimize()} and not only when a test builds such a context by hand. The
 	 * sum of the similarity graph aggregates 40 elements for each of its 100 outputs, and the
 	 * context it creates for its children, which is the one the optimization strategy
