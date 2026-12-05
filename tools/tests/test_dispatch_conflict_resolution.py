@@ -401,6 +401,15 @@ class ControllerIntakeTests(unittest.TestCase):
         self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
                         self.messages)
 
+    def test_a_non_object_json_answer_is_a_warning_not_an_error(self):
+        # Valid JSON that is not an object (here an array) must fail closed as a
+        # malformed-answer warning, not raise AttributeError out of the gate when
+        # the code calls .get on it.
+        controller = self._controller(_ControllerStub(get=(200, b"[1, 2]")))
+        self.assertFalse(controller.accepts_automated())
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
     def test_an_error_dispatches_nothing(self):
         # The gate failing closed on an error means dispatch submits nothing and
         # records the intake as not open, so a controller blip never dispatches.
@@ -458,6 +467,32 @@ class ControllerRegisterTests(unittest.TestCase):
     def test_a_not_ok_answer_is_a_warning(self):
         controller = self._controller(
             _ControllerStub(post=(200, {"ok": False})))
+        self.assertEqual((None, False), controller.register("feature"))
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
+    def test_a_not_ok_answer_reports_the_controller_reason(self):
+        # A structured failure ({"ok": false, "error": ...}) must surface the
+        # controller's own reason in the warning so the skip is diagnosable.
+        controller = self._controller(_ControllerStub(
+            post=(200, {"ok": False, "error": "No agents connected"})))
+        self.assertEqual((None, False), controller.register("feature"))
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertIn("No agents connected", warning)
+
+    def test_an_ok_answer_without_a_workstream_id_is_a_warning(self):
+        # A success-shaped answer that carries no usable workstream id must be a
+        # warning and a registration failure, not a silent skip.
+        controller = self._controller(
+            _ControllerStub(post=(200, {"ok": True})))
+        self.assertEqual((None, False), controller.register("feature"))
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertIn("no workstream id", warning)
+
+    def test_a_non_object_json_answer_is_a_warning(self):
+        # Valid-but-non-object JSON must fail closed as a malformed answer rather
+        # than raising AttributeError when register() calls .get on it.
+        controller = self._controller(_ControllerStub(post=(200, b"\"nope\"")))
         self.assertEqual((None, False), controller.register("feature"))
         self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
                         self.messages)

@@ -208,8 +208,10 @@ class Controller:
         contract the other controller-facing scripts carry. Raises
         :class:`urllib.error.HTTPError` for a non-2xx answer, a connection error
         (``URLError``/``OSError``/timeout) when the controller is unreachable, and
-        :class:`ValueError` when the body is not JSON, so the caller can tell the
-        three outcomes apart."""
+        :class:`ValueError` when the body is not JSON — or is JSON that is not an
+        object, which the callers read with ``.get`` — so the caller can tell the
+        three outcomes apart rather than raising :class:`AttributeError` past the
+        fail-closed warning path."""
         request = urllib.request.Request(
             "%s%s" % (self._controller_base(), path),
             data=json.dumps(body).encode("utf-8") if body is not None else None,
@@ -227,7 +229,12 @@ class Controller:
         raw = flakes.read_with_retry(request, attempts=attempts, delay=delay)
         if not raw:
             return {}
-        return json.loads(raw.decode("utf-8"))
+        parsed = json.loads(raw.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                "controller answer was not a JSON object (got %s)"
+                % type(parsed).__name__)
+        return parsed
 
     def accepts_automated(self):
         """Whether the controller is accepting automated jobs. Fails closed — no
@@ -299,11 +306,18 @@ class Controller:
                      % (branch, error))
             return (None, False)
         if not payload.get("ok"):
-            self.log("::warning::The controller did not register %s (no ok in its "
-                     "answer) — skipping it this round." % branch)
+            detail = payload.get("error") or payload.get("reason")
+            self.log("::warning::The controller did not register %s (%s) — "
+                     "skipping it this round."
+                     % (branch, detail or "no ok in its answer"))
             return (None, False)
-        return (payload.get("workstreamId") or None,
-                bool(payload.get("matchedAsDependentRepo")))
+        workstream_id = payload.get("workstreamId") or None
+        matched = bool(payload.get("matchedAsDependentRepo"))
+        if workstream_id is None and not matched:
+            self.log("::warning::The controller reported %s registered but gave "
+                     "no workstream id — skipping it this round." % branch)
+            return (None, False)
+        return (workstream_id, matched)
 
     def idle(self, workstream_id):
         """Whether the workstream has no job pending or running, via
