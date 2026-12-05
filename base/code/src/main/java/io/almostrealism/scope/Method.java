@@ -18,7 +18,6 @@ package io.almostrealism.scope;
 
 import io.almostrealism.code.Statement;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.uml.Nameable;
 
@@ -287,11 +286,7 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 		if (arguments.size() != parameters.size()) return false;
 
 		for (int i = 0; i < arguments.size(); i++) {
-			if (!(arguments.get(i) instanceof InstanceReference<?, ?> reference)
-					|| !reference.getChildren().isEmpty()
-					|| reference.getReferent() != parameters.get(i)) {
-				return false;
-			}
+			if (!arguments.get(i).isReferenceTo(parameters.get(i))) return false;
 		}
 
 		return true;
