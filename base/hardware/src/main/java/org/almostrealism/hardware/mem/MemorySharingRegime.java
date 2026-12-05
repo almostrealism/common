@@ -29,7 +29,6 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 
 /**
@@ -100,11 +99,22 @@ import java.util.function.Supplier;
  */
 public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	/**
+	 * Guards {@link #hidingRetainers}, and is held by {@link #establish()} from the moment it reads
+	 * that count until every buffer it moves has been moved, so that no operation hiding memory
+	 * is retained between the check and the move.
+	 */
+	private static final Object hidingRetainersLock = new Object();
+
+	/**
 	 * The number of live regimes that retain an operation with a step that does not expose the
 	 * memory it touches. While it is above zero, no regime moves any buffer.
+	 *
+	 * <p>The count spans the JVM, so one such operation stops sharing for every model. Limiting
+	 * the exclusion to the buffers an opaque step can actually touch is a tracked follow-up
+	 * ("Scope MemorySharingRegime's hidden-memory exclusion to the buffers an opaque step can
+	 * touch").</p>
 	 */
-	// TODO(review): JVM-wide; one live model with an opaque step (training or fallback) silently disables sharing for every other model.
-	private static final AtomicInteger hidingRetainers = new AtomicInteger();
+	private static int hidingRetainers;
 
 	/** The steps of the operation, in the order they run. */
 	private final List<ExecutionStep> steps;
@@ -176,18 +186,20 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			}
 		}
 
-		if (hidingRetainers.get() > 0) {
-			return fallBack("a retained operation does not expose all the memory it touches");
-		}
+		synchronized (hidingRetainersLock) {
+			if (hidingRetainers > 0) {
+				return fallBack("a retained operation does not expose all the memory it touches");
+			}
 
-		try {
-			return share();
-		} catch (RuntimeException | Error e) {
-			destroy();
-			tenants.clear();
-			tenantsByBuffer.clear();
-			sharedCount = 0;
-			throw e;
+			try {
+				return share();
+			} catch (RuntimeException | Error e) {
+				destroy();
+				tenants.clear();
+				tenantsByBuffer.clear();
+				sharedCount = 0;
+				throw e;
+			}
 		}
 	}
 
@@ -255,7 +267,9 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 * failure is removed before it is rethrown, so the regime holds no pin afterwards.</p>
 	 *
 	 * <p>When a step does not expose the memory it touches, the buffers it hides cannot be pinned,
-	 * so until this regime is destroyed no regime {@link #establish() shares} any memory.</p>
+	 * so until this regime is destroyed no regime {@link #establish() shares} any memory. This is
+	 * recorded while no other regime is between checking for such an operation and moving its
+	 * buffers, so a regime that has already checked finishes its moves first.</p>
 	 *
 	 * @throws IllegalStateException if a transient buffer the operation touches already shares
 	 *                               memory under another regime, or has no memory because one
@@ -275,9 +289,13 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 			throw e;
 		}
 
-		if (!retainsHiddenMemory && steps.stream().anyMatch(step -> !step.isResolvable())) {
-			retainsHiddenMemory = true;
-			hidingRetainers.incrementAndGet();
+		if (steps.stream().anyMatch(step -> !step.isResolvable())) {
+			synchronized (hidingRetainersLock) {
+				if (!retainsHiddenMemory) {
+					retainsHiddenMemory = true;
+					hidingRetainers++;
+				}
+			}
 		}
 	}
 
@@ -483,9 +501,11 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	public void destroy() {
 		unpinAll();
 
-		if (retainsHiddenMemory) {
-			retainsHiddenMemory = false;
-			hidingRetainers.decrementAndGet();
+		synchronized (hidingRetainersLock) {
+			if (retainsHiddenMemory) {
+				retainsHiddenMemory = false;
+				hidingRetainers--;
+			}
 		}
 
 		tenants.forEach(Tenant::release);
