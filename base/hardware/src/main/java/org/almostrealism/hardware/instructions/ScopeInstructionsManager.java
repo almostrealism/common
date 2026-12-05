@@ -36,6 +36,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -245,6 +246,13 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	private AggregateLayout aggregateLayout;
 
 	/**
+	 * The positions of the {@link #arguments} that the compiled scope may write (see
+	 * {@link Scope#getWrittenArguments()}), read off the scope along with its arguments when it is
+	 * retrieved for compilation, or null before then.
+	 */
+	private BitSet writtenArguments;
+
+	/**
 	 * The structure context of this manager's compiled instructions, owning the kernel
 	 * structure resources the compiled code references. Created on first request and
 	 * destroyed with the instructions.
@@ -318,6 +326,13 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	/** {@inheritDoc} */
 	@Override
 	public AggregateLayout getAggregateLayout() { return aggregateLayout; }
+
+	/** {@inheritDoc} */
+	@Override
+	public boolean isArgumentWritten(int index) {
+		BitSet written = writtenArguments;
+		return written == null || written.get(index);
+	}
 
 	/** {@inheritDoc} */
 	@Override
@@ -400,8 +415,9 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	 * Retrieves and initializes the scope for compilation.
 	 *
 	 * <p>This method invokes the scope supplier and caches metadata including
-	 * the scope name, inputs, and arguments. If a Process is associated with
-	 * this manager, the argument map is also populated.</p>
+	 * the scope name, inputs, arguments, and which of the arguments the scope
+	 * may write (see {@link #isArgumentWritten(int)}). If a Process is associated
+	 * with this manager, the argument map is also populated.</p>
 	 *
 	 * @return the scope to compile
 	 */
@@ -414,6 +430,7 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 		scopeName = s.getName();
 		inputs = s.getInputs();
 		arguments = s.getArguments();
+		writtenArguments = s.getWrittenArguments();
 
 		if (process != null) {
 			populateArgumentMap();

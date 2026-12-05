@@ -45,6 +45,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
@@ -1148,32 +1149,57 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	}
 
 	/**
+	 * Returns whether the only code this scope runs besides its statements, declarations and
+	 * children is the body of its {@link #getRequiredScopes() required scopes}: it has no metrics,
+	 * no required scope declares parameters of its own, and every method is a
+	 * {@link Method#isCallOf(Scope) plain call} of a required scope. Its reads and writes are then
+	 * those of its content and of its required scopes.
+	 *
+	 * @return true if this scope calls nothing but its parameterless required scopes
+	 */
+	public boolean isCallingOnlyRequiredScopes() {
+		if (!getMetrics().isEmpty()) return false;
+
+		for (Scope<?> required : getRequiredScopes()) {
+			if (!required.getParameters().isEmpty()) return false;
+		}
+
+		for (Method<?> method : getMethods()) {
+			if (getRequiredScopes().stream().noneMatch(method::isCallOf)) return false;
+		}
+
+		return true;
+	}
+
+	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>The answer is read off the scope itself: each of its {@link Statement statements} and
 	 * declarations answers for what it writes, an assignment through its destination, and each
-	 * child scope answers for its own content in turn. A scope with methods, metrics or a
-	 * required scope may write anything, since every one of those runs code that is not among
-	 * its statements (a required scope is generated as a separate function), so for it the
-	 * answer is always {@code true}.</p>
+	 * child scope answers for its own content in turn. A required scope is generated as a separate
+	 * function that answers for its own writes the same way, so when the scope
+	 * {@link #isCallingOnlyRequiredScopes() calls nothing else} they are part of the answer. Any
+	 * other method, and any metric, runs code that is not among its statements, so a scope with one
+	 * may write anything and the answer is always {@code true}.</p>
 	 *
 	 * <p>This accounts for the code that {@link #write(CodePrintWriter)} generates from the
-	 * scope's statements, declarations and children. A subclass that generates any other code
-	 * which may write memory must override this method to account for it, as
-	 * {@link ExplicitScope} and {@link HybridScope} do for their explicit code. A scope that
-	 * repeats its children or chooses among them ({@link Repeated}, {@link Cases}) need not: the
-	 * bounds and conditions it generates besides them are expressions, which read memory but
-	 * never write it.</p>
+	 * scope's statements, declarations and children, which is all the code any scope generates. A
+	 * scope that repeats its children or chooses among them ({@link Repeated}, {@link Cases}) adds
+	 * only bounds and conditions, which are expressions: they read memory but never write it.</p>
 	 *
 	 * <p>That an expression never writes is a contract on the code generated here, not a
 	 * property checked for each expression: a call that may write ({@link Method}, such as a
 	 * {@link #call(Expression[]) call of a scope}) belongs among the statements or methods of the
 	 * scope, where it is accounted for, and the function it calls among the required scopes,
-	 * which make the answer {@code true} by themselves.</p>
+	 * which answer for it.</p>
 	 */
 	@Override
 	public boolean containsAssignment(ArrayVariable<?> array, long start, long end) {
-		if (!getRequiredScopes().isEmpty() || !getMethods().isEmpty() || !getMetrics().isEmpty()) return true;
+		if (!isCallingOnlyRequiredScopes()) return true;
+
+		for (Scope<?> required : getRequiredScopes()) {
+			if (required.containsAssignment(array, start, end)) return true;
+		}
 
 		for (Statement<?> statement : getStatements()) {
 			if (statement.containsAssignment(array, start, end)) return true;
@@ -1234,8 +1260,8 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 * it may also write any element of, by {@link #containsAssignment(ArrayVariable, long, long)}.
 	 *
 	 * <p>The answer is as conservative as {@link #containsAssignment(ArrayVariable, long, long)}
-	 * itself: code whose writes cannot be enumerated (a {@link Method} call, explicit code, a
-	 * required scope) may write anything, so every array the scope refers to is returned for it,
+	 * itself: code whose writes cannot be enumerated (a call of anything but a required scope,
+	 * a metric) may write anything, so every array the scope refers to is returned for it,
 	 * and a write through a wrapped destination (such as a {@link io.almostrealism.expression.Mask}
 	 * of an element reference) counts as a write of every array the destination refers to. An
 	 * analysis that must know which memory a body of code may change, such as the loop-variance
@@ -1265,6 +1291,31 @@ public class Scope<T> extends ArrayList<Scope<T>>
 		for (ArrayVariable<?> array : candidates) {
 			if (!written.contains(array) && containsAssignment(array, Long.MIN_VALUE, Long.MAX_VALUE)) {
 				written.add(array);
+			}
+		}
+
+		return written;
+	}
+
+	/**
+	 * Returns the positions in {@link #getArgumentVariables()}, which are those of
+	 * {@link #getArguments()}, of the arguments this scope may write any element of, by
+	 * {@link #containsAssignment(ArrayVariable, long, long)}: the counterpart of
+	 * {@link #collectWrittenArrays()} for the code that binds memory to each argument and needs to
+	 * know which of that memory the scope can change.
+	 *
+	 * <p>The answer is as conservative as {@link #containsAssignment(ArrayVariable, long, long)}
+	 * itself, so an argument is left out only when no code of the scope can write it.</p>
+	 *
+	 * @return a new set of the positions of the arguments this scope may write
+	 */
+	public BitSet getWrittenArguments() {
+		List<? extends ArrayVariable<?>> arguments = getArgumentVariables();
+		BitSet written = new BitSet(arguments.size());
+
+		for (int i = 0; i < arguments.size(); i++) {
+			if (containsAssignment(arguments.get(i), Long.MIN_VALUE, Long.MAX_VALUE)) {
+				written.set(i);
 			}
 		}
 
@@ -1320,20 +1371,24 @@ public class Scope<T> extends ArrayList<Scope<T>>
 	 *
 	 * <p>Like {@link #containsAssignment(ArrayVariable, long, long)}, the answer is read off the
 	 * scope itself: each of its {@link Statement statements} and declarations records what it
-	 * reads, and each child scope records what its own content reads. A scope with methods,
-	 * metrics or a required scope may read anything, since every one of those runs code that is
-	 * not among its statements, so for it every position is read.</p>
+	 * reads, each child scope records what its own content reads, and so does each required scope
+	 * when the scope {@link #isCallingOnlyRequiredScopes() calls nothing else}. A scope with any
+	 * other method, or a metric, may read anything, so for it every position is read.</p>
 	 *
 	 * <p>A subclass that generates any other code which may read memory must override this
 	 * method to account for it, as {@link Repeated} does for its loop condition and interval,
-	 * {@link Cases} for its branch conditions, and {@link ExplicitScope} and {@link HybridScope}
-	 * for their explicit code.</p>
+	 * and {@link Cases} for its branch conditions.</p>
 	 */
 	@Override
 	public void appendReadPositions(ReadPositions reads) {
-		if (!getRequiredScopes().isEmpty() || !getMethods().isEmpty() || !getMetrics().isEmpty()) {
+		if (!isCallingOnlyRequiredScopes()) {
 			reads.addEverything();
 			return;
+		}
+
+		for (Scope<?> required : getRequiredScopes()) {
+			if (reads.isEverything()) return;
+			required.appendReadPositions(reads);
 		}
 
 		for (Statement<?> statement : getStatements()) {
