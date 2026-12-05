@@ -186,9 +186,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @param inputGradient  the collection the backward pass writes the gradient with respect to the
 	 *                       input into, or {@code null} if the model does not return it
 	 * @param backward       the compiled backward pass operation, or {@code null} without backprop
-	 * @param activations    the buffers the model's layers record activations into, which this
-	 *                       compiled model releases between passes on request and destroys with
-	 *                       itself
 	 * @param memorySharing  the regime sharing the forward pass's transient memory, which this model
 	 *                       releases when it is destroyed, or {@code null} if nothing is shared
 	 * @param retainedMemory the regime pinning the transient memory of passes compiled without
