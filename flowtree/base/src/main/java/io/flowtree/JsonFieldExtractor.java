@@ -205,6 +205,43 @@ public final class JsonFieldExtractor {
 	}
 
 	/**
+	 * Extracts a string field from a JSON object, rejecting a value that is not
+	 * a JSON string.
+	 *
+	 * <p>{@link #extractString(String, String)} is lenient: it scans for the
+	 * next quoted run after the field's colon, so a non-string value such as
+	 * {@code {"branch":123,"other":"x"}} reads as whatever quoted text appears
+	 * next rather than being refused. Use this method where a malformed value
+	 * must be rejected rather than silently coerced, such as a request field
+	 * that selects the branch a CI run starts for.</p>
+	 *
+	 * @param json  the JSON object string
+	 * @param field the field name
+	 * @return the string value, or {@code null} when the field is absent or
+	 *         explicitly {@code null}
+	 * @throws IllegalArgumentException if {@code json} is not a JSON object, or
+	 *         the field's value is neither {@code null} nor a string
+	 */
+	public static String extractStrictString(String json, String field) {
+		// TODO(review): shares the object-parse prelude with extractStrictStringArray; extract a private helper
+		JsonNode root;
+		try {
+			root = json == null ? null : MAPPER.readTree(json);
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Invalid JSON body", e);
+		}
+		if (root == null || !root.isObject()) {
+			throw new IllegalArgumentException("Expected a JSON object");
+		}
+		JsonNode node = root.get(field);
+		if (node == null || node.isNull()) return null;
+		if (!node.isTextual()) {
+			throw new IllegalArgumentException(field + " must be a string");
+		}
+		return node.asText();
+	}
+
+	/**
 	 * Extracts a boolean field from a JSON string.
 	 *
 	 * @param json  the JSON string

@@ -62,7 +62,8 @@ import java.util.function.Function;
  *   <tr><td>{@link CiTrigger.Outcome#FAILED}</td><td>500</td>
  *       <td>{@code {"ok":false,"started":false,"outcome":"FAILED","error":"..."}}</td></tr>
  * </table>
- * <p>An unknown workstream is a 404 and a missing {@code branch} a 400.</p>
+ * <p>An unknown workstream is a 404, and a missing or non-string {@code branch}
+ * a 400.</p>
  *
  * @author Michael Murray
  * @see Workstream#startSettledCi(GitHubProxyHandler, String)
@@ -125,7 +126,12 @@ final class SettledCiHandler implements ConsoleFeatures {
         }
         String body = bodyReader.read(session);
         if (body == null) return error(Response.Status.BAD_REQUEST, "Failed to read request body");
-        String branch = JsonFieldExtractor.extractString(body, "branch");
+        String branch;
+        try {
+            branch = JsonFieldExtractor.extractStrictString(body, "branch");
+        } catch (IllegalArgumentException e) {
+            return error(Response.Status.BAD_REQUEST, e.getMessage());
+        }
         if (branch == null || branch.isEmpty()) {
             return error(Response.Status.BAD_REQUEST, "Missing required field: branch");
         }

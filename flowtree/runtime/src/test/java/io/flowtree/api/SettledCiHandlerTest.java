@@ -234,4 +234,21 @@ public class SettledCiHandlerTest extends TestSuiteBase {
         assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
         assertTrue(github.deployed.isEmpty());
     }
+
+    /**
+     * A non-string {@code branch} value is rejected as a 400 before any GitHub
+     * call, rather than coercing a neighbouring string into the branch and
+     * starting CI for the wrong ref.
+     */
+    @Test(timeout = 10000)
+    public void nonStringBranchIsBadRequest() {
+        RecordingGitHub github = new RecordingGitHub();
+        Response response = handler(workstream("deployment:test"), github,
+                "{\"branch\":123,\"other\":\"feature/x\"}")
+                .handleStart(null, WORKSTREAM_ID);
+
+        assertEquals(Response.Status.BAD_REQUEST, response.getStatus());
+        assertFalse(json(response).get("ok").asBoolean());
+        assertTrue("no CI is started for a malformed branch", github.deployed.isEmpty());
+    }
 }
