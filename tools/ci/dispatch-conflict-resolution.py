@@ -243,7 +243,8 @@ class Controller:
         outcomes apart instead of reporting every one as a closed intake: a
         genuine ``false`` is a notice, while an unreachable or rejecting
         controller and a malformed answer are warnings that name the HTTP status
-        or the exception (never the service-token credential)."""
+        or the exception (never the service-token credential; a malformed value
+        the controller supplied is logged with those values redacted)."""
         try:
             payload = self._controller_json(
                 "/api/config/accept-automated-jobs")
@@ -270,8 +271,8 @@ class Controller:
                      "— dispatching no conflict-resolution job.")
             return False
         self.log("::warning::The controller's accept-automated-jobs answer was "
-                 "malformed (acceptAutomatedJobs=%r) — dispatching no "
-                 "conflict-resolution job." % accept)
+                 "malformed (acceptAutomatedJobs=%s) — dispatching no "
+                 "conflict-resolution job." % self._redact(repr(accept)))
         return False
 
     def register(self, branch):
@@ -313,8 +314,9 @@ class Controller:
             detail = payload.get("error") or payload.get("reason")
             self.log("::warning::The controller did not register %s (%s) — "
                      "skipping it this round."
-                     % (branch, self._redact(detail) if detail
-                        else "ok=%r in its answer" % payload.get("ok")))
+                     % (branch, self._redact(
+                         detail if detail
+                         else "ok=%r in its answer" % (payload.get("ok"),))))
             return (None, False)
         workstream_id = payload.get("workstreamId")
         if not isinstance(workstream_id, str) or not workstream_id.strip():

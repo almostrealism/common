@@ -401,6 +401,14 @@ class ControllerIntakeTests(unittest.TestCase):
         self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
                         self.messages)
 
+    def test_a_malformed_answer_echoing_the_credential_is_redacted(self):
+        controller = self._controller(_ControllerStub(
+            get=(200, {"acceptAutomatedJobs": "sekret"})))
+        self.assertFalse(controller.accepts_automated())
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertNotIn("sekret", warning)
+        self.assertIn("acceptAutomatedJobs='***'", warning)
+
     def test_a_non_object_json_answer_is_a_warning_not_an_error(self):
         # Valid JSON that is not an object (here an array) must fail closed as a
         # malformed-answer warning, not raise AttributeError out of the gate when
@@ -528,6 +536,14 @@ class ControllerRegisterTests(unittest.TestCase):
         self.assertNotIn("sekret", warning)
         self.assertNotIn(" cid", warning)
         self.assertIn("bad token *** for client ***", warning)
+
+    def test_a_non_boolean_ok_echoing_the_credential_is_redacted(self):
+        controller = self._controller(_ControllerStub(
+            post=(200, {"ok": "sekret", "workstreamId": "ws-1"})))
+        self.assertEqual((None, False), controller.register("feature"))
+        warning = next(m for m in self.messages if m.startswith("::warning::"))
+        self.assertNotIn("sekret", warning)
+        self.assertIn("ok='***' in its answer", warning)
 
     def test_a_reason_is_left_intact_without_configured_credentials(self):
         stub = _ControllerStub(post=(200, {"ok": False, "error": "sekret"}))
