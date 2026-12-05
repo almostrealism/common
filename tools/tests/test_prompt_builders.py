@@ -733,19 +733,115 @@ class PromptBuilderTests(unittest.TestCase):
     def test_master_fix_escalates_a_tracked_backlog_failure(self):
         """A failure that blocks master and is already covered by a `backlog`
         tracker task must be escalated, not merely appended to: the round raises
-        the task (priority and the `ready` stage) and alerts a person naming the
-        task and how long master has been red, so a human sees the stall. It also
-        states the planner-role limit a master-fix round meets when it tries to
-        raise a task it does not own, so the round does what it is permitted and
-        says what it could not.
+        the task and alerts a person naming the task and how long master has been
+        red, so a human sees the stall. The raise is not a bare priority bump —
+        it lifts the priority, moves the task to the `ready` stage AND assigns
+        the active release (found with `tracker_list_releases`), since a task
+        with no release stays unclaimable; that mechanic lives in the shared
+        raise-master-blocking.txt fragment the prompt includes. The round is
+        granted the `planner` role for exactly this edit, and still says so if
+        the call is refused, doing what it is permitted (the alert and the
+        artifact).
         """
-        text = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        include = "@include raise-master-blocking.txt"
+        self.assertIn(include, template)
+        text = template.replace(
+            include, _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")))
         for phrase in ("escalate it", "backlog", "tracker_update_task", "`ready` stage",
                        "send_alert", "master has been red", "planner",
-                       "github_list_workflow_runs", "tracker_add_artifact"):
+                       "github_list_workflow_runs", "tracker_add_artifact",
+                       # the raise now also assigns the active release
+                       "release_id", "tracker_list_releases", "active release"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertLess(text.index("send_alert"), text.index("tracker_add_artifact"))
+        self.assertIn("`planner` role for exactly this", text)
+
+    def test_master_fix_escalation_is_scoped_to_this_repositorys_project(self):
+        """The `planner` role lets a master-fix round edit any task in its
+        workspace, and the tracker's list and search tools span every project
+        unless given a `project_id`. Before escalating, the round must resolve
+        this repository's project with `tracker_list_projects`, pass that
+        `project_id` on its search and list calls, and raise only a task of that
+        project — so a matching task from another repository is never raised or
+        reassigned. The confirmation must come before the raise, and the shared
+        raise fragment must refuse another project's task on its own as well.
+        """
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        fragment = _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt"))
+        text = template.replace("@include raise-master-blocking.txt", fragment)
+        for phrase in ("tracker_list_projects", "project_id", "tracker_search_tasks",
+                       "tracker_list_tasks", "tracker_get_task",
+                       "another repository's project"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertLess(text.index("Confirm it is this repository's task first"),
+                        text.index("**Raise it**"))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_update_task` may edit"))
+        self.assertIn("Raise only a task in **this** repository's tracker project",
+                      fragment)
+
+    def test_master_fix_scopes_its_earlier_attempts_search_to_the_project(self):
+        """The shared earlier-attempts.txt fragment searches the tracker before
+        the escalation step, and that search spans every project unless given a
+        `project_id`. In master-fix, which holds the `planner` role, the project
+        must be resolved with `tracker_list_projects` before the first tracker
+        search of the rendered prompt — the earlier-attempts one — and the
+        instruction must say that search carries the `project_id` too.
+        """
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        include = "@include earlier-attempts.txt"
+        self.assertIn(include, template)
+        text = template.replace(
+            include, _read(os.path.join(_PROMPT_DIR, "earlier-attempts.txt")))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_search_tasks"))
+        self.assertLess(text.index("## Scope every tracker call to this repository's project"),
+                        text.index("## Find out what has already been tried"))
+        self.assertIn("including the search for earlier attempts", text)
+
+    def test_master_blocking_raise_leaves_declined_linked_and_ready_tasks(self):
+        """The planner role lets a raise edit any task, but a `declined` task was
+        turned down by a person and a task linked to a workstream is already
+        being worked. The shared raise fragment, used by both master-fix and
+        backlog-triage, must restrict the raise to an unlinked `backlog` task
+        and say the others are left unchanged and reported, ahead of the
+        `tracker_update_task` instructions.
+        """
+        fragment = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")).split())
+        restriction = ("Raise only an open task in the `backlog` stage that is "
+                       "not linked to a workstream")
+        self.assertIn(restriction, fragment)
+        for phrase in ("`declined` task was turned down by a person",
+                       "linked to a workstream is already being worked",
+                       "already in `ready`", "Leave every other task as it is"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, fragment)
+        self.assertLess(fragment.index(restriction),
+                        fragment.index("in one `tracker_update_task` call"))
+        for name in ("master-fix.txt", "backlog-triage.txt"):
+            with self.subTest(template=name):
+                self.assertIn("@include raise-master-blocking.txt",
+                              _read(os.path.join(_PROMPT_DIR, name)))
+
+    def test_master_blocking_raise_reports_open_blockers(self):
+        """A planning round claims only a task whose `blocked_by` tasks are all
+        closed, so raising a blocked task does not make it claimable. The shared
+        fragment must check `blocked_by`, refuse to call a blocked task
+        claimable, and name the open blockers in the summary — and its closing
+        instruction must report claimable-or-blocked, not promise claimability.
+        """
+        fragment = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")).split())
+        for phrase in ("`blocked_by`", "do not call it claimable",
+                       "name each open blocker in your summary",
+                       "still waits on an open blocker"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, fragment)
+        self.assertNotIn("is now claimable rather than merely high-priority", fragment)
 
     def test_master_fix_names_each_failing_test_in_its_pull_request(self):
         """The known-failure gate recognises a tracking pull request only by the
@@ -825,6 +921,36 @@ class PromptBuilderTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertLess(text.index("`attempt` parameter"), text.index("## How to work"))
+
+    def test_backlog_triage_renders_through_the_qa_round_builder(self):
+        """The backlog-triage round passes its template by path, so this renders
+        it exactly as qa-round.yaml does and proves it builds clean: no leftover
+        placeholder, the round's repository substituted for ${REPO_URL}, and the
+        shared raise-master-blocking.txt fragment expanded in place so the round
+        has the active-release mechanic the master blocker raise needs."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/backlog-triage-20261203-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/backlog-triage.txt",
+        })
+        env.pop("TEMPLATE_VARS", None)
+        env.pop("LEADS_FILE", None)
+        result = subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertIn("git@github.com:example/common.git", text)
+        # The shared fragment was expanded, not left as an @include line.
+        self.assertNotIn("@include", text)
+        for phrase in ("tracker_add_artifact", "origin/master", "send_message",
+                       "What stays with a person", "tracker_list_releases",
+                       "active release", "`ready` stage"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
 
     def test_concept_alignment_renders_through_the_qa_round_builder(self):
         """The concept-alignment round passes its template by path to the

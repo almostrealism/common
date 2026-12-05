@@ -58,7 +58,7 @@ import java.util.stream.Stream;
  * @author  Michael Murray
  * @see Countable#isFixedCount()
  */
-public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable, Describable, Signature, ExpressionFeatures, ConsoleFeatures {
+public class TraversalPolicy implements Traversable<TraversalPolicy>, ShapeRelations, Countable, Describable, Signature, ExpressionFeatures, ConsoleFeatures {
 	/** Maximum allowed total element count, bounded by FP64 byte capacity. */
 	public static long MAX_SIZE = Long.MAX_VALUE / Precision.FP64.bytes();
 
@@ -243,6 +243,7 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 		}
 	}
 
+	@Override
 	public TraversalOrdering getOrder() { return order; }
 
 	/**
@@ -259,6 +260,7 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	 * The length of the collection along the specified axis
 	 * of the output space.
 	 */
+	@Override
 	public int length(int axis) {
 		return Math.toIntExact(lengthLong(axis));
 	}
@@ -267,6 +269,7 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	 * The length of the collection along the specified axis
 	 * of the output space.
 	 */
+	@Override
 	public long lengthLong(int axis) {
 		return lengthLong(axis, false);
 	}
@@ -362,6 +365,7 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	 * @param depth the starting dimension depth
 	 * @return the output element count from that depth
 	 */
+	@Override
 	public long sizeLong(int depth) {
 		return sizeLong(depth, false);
 	}
@@ -962,6 +966,11 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	/**
 	 * Returns a policy containing only the dimensions starting at {@code depth}.
 	 *
+	 * <p>The surviving output axes read the input axes they read in this policy. Those input
+	 * axes keep their relative order and are renumbered from zero, so for a permuted policy the
+	 * result is again a valid permutation, and each surviving input axis keeps its own traversal
+	 * rate (rates belong to input axes).</p>
+	 *
 	 * @param depth the number of leading dimensions to drop
 	 * @return the subset policy
 	 */
@@ -969,13 +978,13 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 		long newDims[] = new long[getDimensions() - depth];
 		for (int i = 0; i < newDims.length; i++) newDims[i] = lengthLong(i + depth);
 
-		// Create subset of dimsOrder
+		int survivingInputAxes[] = Arrays.stream(dimsOrder, depth, dimsOrder.length).sorted().toArray();
 		int newDimsOrder[] = new int[newDims.length];
 		for (int i = 0; i < newDims.length; i++) {
-			newDimsOrder[i] = dimsOrder[i + depth] - depth;
+			newDimsOrder[i] = Arrays.binarySearch(survivingInputAxes, dimsOrder[i + depth]);
 		}
 
-		int rateMap[] = IntStream.range(0, newDims.length).map(i -> i + depth).toArray();
+		int rateMap[] = survivingInputAxes;
 		TraversalPolicy p = new TraversalPolicy(
 				order, true, false, newDims, newDimsOrder,
 				reindexRates(rateNumerator, rateMap), reindexRates(rateDenominator, rateMap), fixed);
@@ -1190,6 +1199,7 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	 * @return the size from the traversal axis onward
 	 * @throws IllegalArgumentException if the traversal axis exceeds the number of dimensions
 	 */
+	@Override
 	public long getSizeLong() {
 		if (traversalAxis > dims.length) {
 			throw new IllegalArgumentException("Traversal axis is greater than the number of dimensions");
@@ -1230,6 +1240,7 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	public int getTotalSize() { return size(0); }
 
 	/** Returns the total number of output elements across all dimensions as a {@code long}. */
+	@Override
 	public long getTotalSizeLong() { return sizeLong(0); }
 
 	/** Returns the total number of input elements across all dimensions. */
@@ -1248,6 +1259,7 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 	}
 
 	/** Returns the number of dimensions in this policy. */
+	@Override
 	public int getDimensions() { return dims.length; }
 
 	/**
@@ -1456,109 +1468,6 @@ public class TraversalPolicy implements Traversable<TraversalPolicy>, Countable,
 		}
 
 		return new TraversalPolicy(null, dims).traverse(traversalAxis);
-	}
-
-	/**
-	 * Returns the axis of this shape at which its size matches the size of {@code target},
-	 * optionally requiring the total sizes to match as well.
-	 *
-	 * @param target                    the target shape whose size to match
-	 * @param requireIdenticalTotalSize {@code true} to also require equal total sizes
-	 * @return the compatible axis index, or {@code -1} if none is found
-	 * @see TraversalAxisAlignment
-	 */
-	public int compatibleAxis(TraversalPolicy target, boolean requireIdenticalTotalSize) {
-		for (int i = 0; i < getDimensions() + 1; i++) {
-			if (sizeLong(i) == target.getSizeLong() &&
-					(!requireIdenticalTotalSize ||
-							getTotalSizeLong() == target.getTotalSizeLong())) {
-				return i;
-			}
-		}
-
-		return -1;
-	}
-
-	/**
-	 * Returns whether a collection of this shape can be combined element-wise with one of the
-	 * given shape under trailing-axis broadcasting. Comparing the two shapes axis by axis from
-	 * the trailing end, every pair of lengths must be equal or one of them must be 1: a length-1
-	 * axis broadcasts along that axis, and a missing leading axis counts as length 1. A total
-	 * size of 1 (a scalar) is therefore compatible with any shape.
-	 *
-	 * <p>There is no tiling of an operand along an axis that is not length 1, and no reading of a
-	 * shorter operand modulo its own length; a pair that is not compatible by this rule is
-	 * rejected when the computation is created.</p>
-	 *
-	 * @param other the shape to combine this one with
-	 * @return {@code true} if the two shapes are trailing-axis broadcast compatible
-	 */
-	public boolean isBroadcastCompatible(TraversalPolicy other) {
-		int axes = Math.max(getDimensions(), other.getDimensions());
-		for (int i = 1; i <= axes; i++) {
-			long a = i <= getDimensions() ? lengthLong(getDimensions() - i) : 1;
-			long b = i <= other.getDimensions() ? other.lengthLong(other.getDimensions() - i) : 1;
-			if (a != b && a != 1 && b != 1) {
-				return false;
-			}
-		}
-
-		return true;
-	}
-
-	/**
-	 * Returns whether a collection of this shape broadcasts <em>into</em> {@code target}: it has
-	 * no more dimensions than {@code target}, and comparing from the trailing end every axis of
-	 * this shape either equals the corresponding axis of {@code target} or has length 1. This is
-	 * the directional form of {@link #isBroadcastCompatible} used when {@code target} is already
-	 * known to be the broadcast result shape.
-	 *
-	 * @param target the broadcast result shape this shape is combined into
-	 * @return {@code true} if this shape broadcasts into {@code target}
-	 */
-	public boolean broadcastsInto(TraversalPolicy target) {
-		return broadcastsInto(target, target.getDimensions() - getDimensions());
-	}
-
-	/**
-	 * Returns whether a collection of this shape broadcasts into {@code target} with its first
-	 * axis placed at axis {@code offset} of {@code target}: the shape fits within {@code target}
-	 * from that axis, and each of its axes equals the corresponding axis of {@code target} or has
-	 * length 1. The axes of {@code target} outside the placement are broadcast.
-	 *
-	 * @param target the broadcast result shape this shape is combined into
-	 * @param offset the axis of {@code target} aligned with the first axis of this shape
-	 * @return {@code true} if this shape broadcasts into {@code target} at {@code offset}
-	 */
-	public boolean broadcastsInto(TraversalPolicy target, int offset) {
-		if (offset < 0 || offset + getDimensions() > target.getDimensions()) return false;
-
-		for (int i = 0; i < getDimensions(); i++) {
-			long a = lengthLong(i);
-			if (a != 1 && a != target.lengthLong(i + offset)) return false;
-		}
-
-		return true;
-	}
-
-	/**
-	 * Validates that a collection of this shape can be reshaped to {@code shape}: a reshape
-	 * preserves the number of elements, so both shapes must describe the same total size.
-	 * Returns {@code shape} so the validated target can be used inline, mirroring
-	 * {@link Shape#requireShape(String, Object)}.
-	 *
-	 * @param shape the target shape of the reshape
-	 * @return {@code shape}, when it has the same total size as this shape
-	 * @throws IllegalArgumentException if the total sizes differ
-	 */
-	public TraversalPolicy requireReshape(TraversalPolicy shape) {
-		if (getTotalSizeLong() != shape.getTotalSizeLong()) {
-			throw new IllegalArgumentException("Cannot reshape " + this + " to " + shape +
-					"; the total size differs (" + getTotalSizeLong() + " vs " +
-					shape.getTotalSizeLong() + ")");
-		}
-
-		return shape;
 	}
 
 	/**

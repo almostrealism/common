@@ -118,6 +118,16 @@ public abstract class CollectionConstantComputation extends TraversableExpressio
 	protected boolean isOutputRelative() { return false; }
 
 	/**
+	 * Identifies every constant computation as a constant leaf, so that
+	 * {@link io.almostrealism.compute.Process#isolationPermitted(java.util.function.Supplier)}
+	 * refuses to isolate it and bulk isolation leaves it inline in its parent.
+	 *
+	 * @return always {@code true}
+	 */
+	@Override
+	public boolean isConstantLeaf() { return true; }
+
+	/**
 	 * A constant fill is inlined as its value at every element, which is never more expensive
 	 * than reading a materialized buffer, so a large instance is not isolated for its size.
 	 * This also keeps a large {@link CollectionZerosComputation}, which must never be isolated,

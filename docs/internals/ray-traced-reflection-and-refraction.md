@@ -150,12 +150,17 @@ Metal, most of it compiling. Keep test images small and recursion limits low.
 
 ## Known limits
 
-- Refraction does not yet render within a test timeout: compiling the two-interface graph
-  spends its time in `ScopeLifecycle.resetArguments`, which recurses into every input with no
-  record of the nodes it has already visited, so a graph whose nodes are shared by many paths
-  (the refracted direction reuses the viewer vector and the normal several times, twice over)
-  is traversed once per path. `ReflectionRefractionRenderTest#refractiveSphereShowsFloor`
-  remains a known issue until that traversal visits each node once.
+- Refraction does not yet render. The kernel-mode `LightingEngineAggregator` compiles the
+  chosen colour per pixel through the unoptimized `best.get().evaluate(args)`, so the shared
+  refraction sub-graph (the exit ray feeds the selection's rank twice and its colour once) is
+  inlined once per reader and exceeds the expression size limit. The optimizer can now process
+  this graph: the ranked choice's `zeros` default is a constant leaf that bulk isolation leaves
+  inline, `ProducerWithRankAdapter` and `GeneratedColorProducer` are well-behaved processes, and
+  optimized, no kernel of the colour inlines more than a few hundred graph positions. But
+  evaluating the optimized colour one pixel at a time is far too slow: it runs as thousands of
+  tiny kernels, tens of seconds per pixel for a mirror sphere. Per-pixel surface selection has
+  to be kernelized before the aggregator can switch, and
+  `ReflectionRefractionRenderTest#refractiveSphereShowsFloor` remains a known issue until then.
 - A mirror whose surface has a non-identity transform (for example a sphere of radius 2)
   produces a per-pixel expression too large to simplify ("Large expression not improved by
   simplification"); a unit sphere at the origin and a `Plane` both work.
@@ -174,9 +179,11 @@ Metal, most of it compiling. Keep test images small and recursion limits low.
 
 ## Tests
 
-- `ReflectionRefractionRenderTest` (`engine/render`): a mirror sphere shows the lit floor.
-  The matching refractive-sphere test is still a known issue (it does not finish within
-  its timeout, as described above), so CI skips it and refraction is not yet covered.
+- `ReflectionRefractionRenderTest` (`engine/render`): a mirror sphere shows the lit floor. The
+  matching refractive-sphere test is still a known issue (see above), so CI skips it.
+  `refractionSelectionKernelsAreBounded` checks that the selected refraction colour can be
+  optimized and that, optimized, no kernel inlines more than a fixed, small number of graph
+  positions, while the unoptimized graph inlines tens of millions into one kernel.
 - `MirrorReflectionTest` (`engine/render`): a mirror sphere reflects a red plane behind the
   camera exactly where an analytic trace of the same pixels predicts.
 - `SimpleRenderTest` (`engine/render`): single-sphere renders through `RayTracedScene`.

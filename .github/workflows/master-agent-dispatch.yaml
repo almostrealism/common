@@ -83,6 +83,7 @@ on:
           - "performance"
           - "pdsl"
           - "retrospective"
+          - "backlog-triage"
       force:
         description: "Submit even if at capacity or one ran recently"
         required: false
@@ -134,6 +135,11 @@ on:
         type: boolean
       ignore_interval_retrospective:
         description: "Run the QA retrospective even if its minimum interval has not passed (a round still in progress blocks it)"
+        required: false
+        default: false
+        type: boolean
+      ignore_interval_backlog_triage:
+        description: "Run the backlog triage even if its minimum interval has not passed (a round still in progress blocks it)"
         required: false
         default: false
         type: boolean
@@ -1204,12 +1210,63 @@ jobs:
       force: ${{ github.event.inputs.force || 'false' }}
       ignore-interval: ${{ github.event.inputs.ignore_interval_retrospective || 'false' }}
       prompt: retrospective
-      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- ci/qa-"}'
+      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- ci/qa-"}'
       protect-test-files: "true"
       enforce-changes: "true"
       max-enforce-changes-retries: "0"
       phase-configs: '{"primary": {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"}}'
       description: "Study recent automated work and propose how the QA process should improve"
+      controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
+      cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+
+  # ── Backlog Triage (pilot) ───────────────────────────────
+  # Triages this repository's tracker backlog — the sink every round files its
+  # out-of-scope work into, which nothing processes, so duplicates pile up,
+  # already-fixed tasks stay open, and master-blocking failures are lost among
+  # the rest. Tracker-only and reversible: it folds duplicates into their oldest
+  # task with tracker_add_artifact (never closing), lists candidate already-fixed
+  # tasks against origin/master with their fixing commit for a person to close,
+  # raises master-blocking and recurring tasks (giving master blockers the active
+  # release and the `ready` stage, as master-fix does), and posts a ranked
+  # shortlist with send_message. Closing a task and promoting a non-blocking one
+  # to `ready` stay with a person. It holds the `planner` role so it can edit
+  # tasks it does not own (it owns none). Daily, because the backlog grows every
+  # day; a pilot like flaky-qa/concept-qa/generalization-qa, gated by the shared
+  # MAX_OPEN_PRS so it does not raise the open-PR limit. It makes no file change:
+  # a run that commits nothing settles like a defect hunt with no finding — no PR,
+  # no enforce-changes, no loop — so it carries neither ENFORCE_CHANGES nor
+  # REQUIRED_LABELS. Its template is this repository's own (backlog-triage.txt),
+  # passed by path and read as data.
+  backlog-triage:
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.agent == 'all' ||
+      github.event.inputs.agent == 'backlog-triage'
+    permissions:
+      contents: write
+      pull-requests: write
+
+    # Serialize so two merges landing together cannot both pass the gate.
+    concurrency:
+      group: backlog-triage
+      cancel-in-progress: false
+
+    uses: ./.github/workflows/qa-round.yaml
+    with:
+      round-name: "backlog-triage"
+      branch-prefix: "qa/backlog-triage-"
+      min-interval-days: 1
+      # The workflow's MAX_OPEN_PRS; see the note above the jobs.
+      max-open-prs: 14
+      force: ${{ github.event.inputs.force || 'false' }}
+      ignore-interval: ${{ github.event.inputs.ignore_interval_backlog_triage || 'false' }}
+      prompt: tools/ci/prompts/backlog-triage.txt
+      # It edits tasks it does not own (it owns none), so it holds the planner
+      # role — the deliberate, role-bearing home for the master-blocking raise.
+      tracker-capabilities: planner
+      description: "Triage the tracker backlog: fold duplicates, raise blockers, shortlist"
       controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
       cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
     secrets:
