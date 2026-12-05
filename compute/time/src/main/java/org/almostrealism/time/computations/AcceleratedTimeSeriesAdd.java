@@ -22,7 +22,6 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.hardware.OperationComputationAdapter;
 import org.almostrealism.time.AcceleratedTimeSeries;
@@ -145,7 +144,7 @@ public class AcceleratedTimeSeriesAdd extends OperationComputationAdapter<Accele
 	 */
 	@Override
 	public Scope<Void> getScope(KernelStructureContext context) {
-		HybridScope<Void> scope = new HybridScope<>(this);
+		Scope<Void> scope = createScope(Scope::new);
 
 		Expression<?> bank1 = getArgument(0).valueAt(1);
 
