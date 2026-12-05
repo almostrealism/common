@@ -261,12 +261,14 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * the current layout.</p>
 	 *
 	 * <p>A clip shorter than the feature provider's
-	 * {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum analysis window} is
-	 * padded with trailing silence before extraction. The padded copy is not released here:
-	 * {@link WaveDataFeatureProvider#computeFeatures(WaveData)} may return a
-	 * {@link PackedCollection} that is a view over its input (the features then share the
-	 * padded buffer), so destroying it would corrupt them. Releasing the buffer safely needs a
-	 * contract guaranteeing the provider's result is independent of its input.</p>
+	 * {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum} or the tag provider's
+	 * {@link WaveTagProvider#getMinimumAnalysisFrames(int) minimum} is padded with trailing
+	 * silence for that analysis alone, so a very short sound gets its features and tags once
+	 * instead of being left incomplete and re-analysed at every launch. A clip at or above a
+	 * minimum is analysed as it is, and a padded copy is released as soon as its analysis
+	 * returns; neither is stored in the details. The release is safe because
+	 * {@link WaveDataFeatureProvider#computeFeatures(WaveData)} contracts to return a result
+	 * independent of its input, and the tagger reads only the audio handed to it.</p>
 	 *
 	 * @param existing the WaveDetails to complete (modified in place)
 	 * @return the same WaveDetails instance with missing fields populated,
@@ -332,11 +334,8 @@ public class WaveDetailsFactory implements CodeFeatures {
 			String modelId = featureProvider.getModelIdentifier();
 
 			if (existing.getFeatures(modelId) == null) {
-				// A clip shorter than the provider's analysis window is padded with
-				// trailing silence so a very short sound still yields at least one feature
-				// frame and is analysed once rather than failing and being retried.
-				WaveData featureAudio = data.padTo(featureProvider.getMinimumAnalysisFrames());
-				PackedCollection features = featureProvider.computeFeatures(featureAudio);
+				PackedCollection features = data.withMinimumFrames(
+						featureProvider.getMinimumAnalysisFrames(), featureProvider::computeFeatures);
 				existing.putFeatures(new WaveFeatures(modelId,
 						featureProvider.getFeatureSampleRate(), 1,
 						features.getShape().length(1),
@@ -352,7 +351,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 		if (tagProvider != null && existing.getData() != null) {
 			TagModelVersion tagVersion = tagProvider.getTagVersion();
 			if (tagVersion != null && existing.getTags(tagVersion) == null) {
-				tagProvider.tag(existing);
+				int minimum = tagProvider.getMinimumAnalysisFrames(data.getSampleRate());
+				data.withMinimumFrames(minimum,
+						audio -> existing.withAudio(audio, () -> tagProvider.tag(existing)));
 			}
 		}
 

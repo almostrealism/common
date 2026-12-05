@@ -71,17 +71,22 @@ public class AutoEncoderFeatureProvider implements WaveDataFeatureProvider, Code
 	}
 
 	/**
-	 * Returns the fixed clip length, in audio frames, that the autoencoder's encoder was
-	 * compiled for: {@code round(sampleRate * maximumDuration)}. The encoder consumes a
-	 * fixed-size audio tensor, so a clip shorter than this cannot be encoded as it is; by
-	 * reporting the full clip length here, {@link org.almostrealism.audio.data.WaveDetailsFactory}
-	 * pads a short sound with trailing silence up to it before encoding, which is why a very
-	 * short sample is analysed once and kept rather than failing and being re-analysed.
+	 * Returns the autoencoder's downsampling ratio, the number of audio frames that make up
+	 * one latent frame: {@code sampleRate / latentSampleRate}, rounded up. This is the
+	 * shortest clip that yields at least one valid feature frame, so
+	 * {@link org.almostrealism.audio.data.WaveDetailsFactory} pads only a clip shorter than a
+	 * single latent frame and passes every other clip to the encoder as it is.
 	 *
-	 * @return the encoder's compiled clip length in audio frames
+	 * <p>The maximum duration is deliberately not used: padding every clip up to it would
+	 * analyse a drum hit as a full-length clip of mostly silence, costing far more compute and
+	 * memory and leaving an embedding dominated by the silence.</p>
+	 *
+	 * @return the encoder's downsampling ratio in audio frames, at least one
 	 */
 	@Override
 	public int getMinimumAnalysisFrames() {
-		return (int) Math.round(autoencoder.getSampleRate() * autoencoder.getMaximumDuration());
+		double ratio = autoencoder.getSampleRate() / autoencoder.getLatentSampleRate();
+		// The tolerance keeps an exact ratio that floating point overshoots from rounding up a frame.
+		return Math.max(1, (int) Math.ceil(ratio - 1e-9));
 	}
 }

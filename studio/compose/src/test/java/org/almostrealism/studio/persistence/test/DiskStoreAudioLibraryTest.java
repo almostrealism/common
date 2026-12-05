@@ -19,9 +19,11 @@ package org.almostrealism.studio.persistence.test;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
+import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
@@ -30,6 +32,8 @@ import org.almostrealism.studio.discovery.PrototypeDiscovery;
 import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.persist.index.ProtobufDiskStore;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.clap.Clap2Config;
+import org.almostrealism.studio.persistence.test.support.ClapLengthTagProvider;
 import org.almostrealism.studio.persistence.test.support.FixedWindowFeatureProvider;
 import org.almostrealism.studio.persistence.test.support.LogSpectrumFeatureProvider;
 import org.almostrealism.studio.persistence.test.support.SineWaveFiles;
@@ -518,18 +522,29 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 	 * window) must still become complete, and must remain complete — with their feature
 	 * data intact and without any feature computation — after the store is flushed and
 	 * reopened.</p>
+	 *
+	 * <p>A {@link ClapLengthTagProvider} is registered too, because tags are the component
+	 * that was actually missing for short clips in a client application: the CLAP tagger
+	 * rejects a clip of fewer than {@link Clap2Config#MIN_CLIP_SAMPLES} samples at its
+	 * {@link Clap2Config#SAMPLE_RATE}, which is about 1,411 frames at 44.1 kHz, so the
+	 * 364- and 1,388-frame clips were never tagged while a 1,423-frame clip was. All three
+	 * must carry tags after the first analysis and keep them across the reopen, and the
+	 * reopened library must not ask the tagger to score anything again.</p>
 	 */
 	@Test(timeout = 300000)
 	public void shortFilesAnalysedOnceAndKept() throws Exception {
 		String model = "fixed-window";
+		TagModelVersion tagVersion = new TagModelVersion("clap-length", "v1");
 
-		// Normal-length clips plus two below the provider's analysis window.
+		// Normal-length clips, two below the tagger's minimum and one just above it.
 		generateSineWaves(4);
 		File short364 = SineWaveFiles.generate(samplesDir, "short_364.wav", SAMPLE_RATE, 364, 220.0);
 		File short1388 = SineWaveFiles.generate(samplesDir, "short_1388.wav", SAMPLE_RATE, 1388, 440.0);
+		File short1423 = SineWaveFiles.generate(samplesDir, "short_1423.wav", SAMPLE_RATE, 1423, 660.0);
 
 		String id364 = new FileWaveDataProvider(short364.getAbsolutePath()).getIdentifier();
 		String id1388 = new FileWaveDataProvider(short1388.getAbsolutePath()).getIdentifier();
+		String id1423 = new FileWaveDataProvider(short1423.getAbsolutePath()).getIdentifier();
 
 		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir.toFile());
 		AudioLibrary library = new AudioLibrary(
@@ -537,15 +552,18 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 		FixedWindowFeatureProvider firstProvider =
 				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model);
 		library.getWaveDetailsFactory().setFeatureProvider(firstProvider);
+		library.getWaveDetailsFactory().setTagProvider(new ClapLengthTagProvider(tagVersion));
 		library.refresh().get();
 
 		Assert.assertEquals("every file analysed exactly once on first launch",
-				6, firstProvider.getComputeCount());
+				7, firstProvider.getComputeCount());
 
 		Assert.assertTrue("364-frame file complete after first analysis",
 				library.getAllIdentifiers().contains(id364));
 		Assert.assertTrue("1388-frame file complete after first analysis",
 				library.getAllIdentifiers().contains(id1388));
+		Assert.assertTrue("1423-frame file complete after first analysis",
+				library.getAllIdentifiers().contains(id1423));
 
 		library.stop();
 		store.close();
@@ -556,11 +574,14 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 		FixedWindowFeatureProvider reopenProvider =
 				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model);
 		library2.getWaveDetailsFactory().setFeatureProvider(reopenProvider);
+		ClapLengthTagProvider tagger2 = new ClapLengthTagProvider(tagVersion);
+		library2.getWaveDetailsFactory().setTagProvider(tagger2);
 		library2.refresh().get();
 
 		Assert.assertEquals("no file is re-analysed after reopen", 0, reopenProvider.getComputeCount());
+		Assert.assertEquals("reopened library asked the tagger to score again", 0, tagger2.getCalls());
 
-		for (String id : List.of(id364, id1388)) {
+		for (String id : List.of(id364, id1388, id1423)) {
 			WaveDetails d = library2.get(id);
 			Assert.assertNotNull("short file present after reopen: " + id, d);
 			Assert.assertTrue("short file still complete after reopen: " + id,
@@ -570,10 +591,47 @@ public class DiskStoreAudioLibraryTest extends TestSuiteBase {
 			Assert.assertNotNull("features kept across reopen: " + id, d.getFeatures(model));
 			Assert.assertNotNull("feature data kept across reopen: " + id,
 					d.getFeatures(model).getFeatureData());
+			Assert.assertNotNull("tags kept across reopen: " + id, d.getTags(tagVersion));
 		}
 
 		library2.stop();
 		store2.close();
+	}
+
+	/**
+	 * Runs the real {@link WaveDetailsFactory} analysis on clips either side of the CLAP
+	 * tagger's minimum (364, 1,388 and 1,423 frames at 44.1 kHz) and requires each of the
+	 * three components {@link AudioLibrary#isComplete(WaveDetails)} checks — frequency data in
+	 * the current layout, features for the current model, and tags for the current version —
+	 * to be present. Every missing component is reported together, so a failure names
+	 * exactly which part a short clip lacks.
+	 */
+	@Test(timeout = 120000)
+	public void shortClipAnalysisProducesEveryComponent() throws Exception {
+		String model = "fixed-window";
+		TagModelVersion tagVersion = new TagModelVersion("clap-length", "v1");
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(
+				new FixedWindowFeatureProvider(FIXED_WINDOW_FRAMES, FEATURE_BINS, SAMPLE_RATE, model));
+		factory.setTagProvider(new ClapLengthTagProvider(tagVersion));
+
+		List<String> missing = new ArrayList<>();
+		for (int frames : new int[] { 364, 1388, 1423 }) {
+			File file = SineWaveFiles.generate(samplesDir, "clip_" + frames + ".wav", SAMPLE_RATE, frames, 440.0);
+			WaveDetails d = factory.forFile(file.getAbsolutePath());
+			log(frames + " frames: freqData=" + (d.getFreqData() != null)
+					+ " freqFrames=" + d.getFreqFrameCount()
+					+ " layoutCurrent=" + d.isFrequencyLayoutCurrent()
+					+ " features=" + (d.getFeatures(model) != null)
+					+ " tags=" + (d.getTags(tagVersion) != null));
+
+			if (d.getFreqData() == null || !d.isFrequencyLayoutCurrent()) missing.add(frames + ":freqData");
+			if (d.getFeatures(model) == null) missing.add(frames + ":features");
+			if (d.getTags(tagVersion) == null) missing.add(frames + ":tags");
+		}
+
+		Assert.assertTrue("Components missing after analysis: " + missing, missing.isEmpty());
 	}
 
 	/**

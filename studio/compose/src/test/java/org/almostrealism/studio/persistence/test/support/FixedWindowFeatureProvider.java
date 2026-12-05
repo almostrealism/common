@@ -95,6 +95,7 @@ public class FixedWindowFeatureProvider implements WaveDataFeatureProvider, Code
 		// A clip shorter than one window has no feature frames; the zero-length range
 		// then fails, exactly as a fixed-length encoder would on too-short audio.
 		PackedCollection samples = waveData.getChannelData(0).range(shape(frames * bins), 0);
-		return cp(samples).reshape(frames, bins, 1).evaluate();
+		// The magnitudes are computed into new memory, as the provider contract requires.
+		return cp(samples).abs().reshape(frames, bins, 1).evaluate();
 	}
 }
