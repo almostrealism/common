@@ -1,5 +1,18 @@
 name: "Plan Ready"
 
+# Named `pr-target-*` because it is triggered by `pull_request_target`.
+# GitHub's default Actions policy on a public repository blocks
+# `pull_request_target`; the owner permits it with one event-policy entry,
+# restricted to trusted actors, whose target is a single path pattern —
+# `.github/workflows/pr-target-*.yaml`. Every `pull_request_target` workflow
+# shares this prefix so that one pattern covers exactly them and no other,
+# leaving every other workflow unrestricted. A workflow that gains a
+# `pull_request_target` trigger must take this prefix, and no workflow without
+# that trigger may use it. tools/tests/test_pr_target_workflow_naming.py pins
+# both directions. (The reusable plan-ready.yaml this file calls is triggered
+# only by workflow_call, so it keeps its name — and its name is a public
+# interface for downstream callers.)
+#
 # This repository's caller of the reusable Plan Ready workflow
 # (plan-ready.yaml). Marking a draft plan PR ready for review is how the owner
 # approves it; this turns that transition into a dispatch of the implementation

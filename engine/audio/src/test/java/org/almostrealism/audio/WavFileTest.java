@@ -31,6 +31,7 @@ import java.io.PrintStream;
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 
 /**
  * Behavioral tests for {@link WavFile}, the low-level PCM WAV reader/writer.
@@ -986,6 +987,126 @@ public class WavFileTest extends TestSuiteBase {
 			Assert.fail("Expected IOException for chunk size mismatch");
 		} catch (IOException expected) {
 			Assert.assertTrue(expected.getMessage().toLowerCase().contains("size"));
+		}
+	}
+
+	/**
+	 * Reads a little-endian signed 32-bit integer from a byte array.
+	 *
+	 * @param bytes the byte array
+	 * @param pos   the starting offset
+	 * @return the value
+	 */
+	private static int leInt(byte[] bytes, int pos) {
+		return (bytes[pos] & 0xFF) | ((bytes[pos + 1] & 0xFF) << 8)
+				| ((bytes[pos + 2] & 0xFF) << 16) | ((bytes[pos + 3] & 0xFF) << 24);
+	}
+
+	/**
+	 * Writing with a root note emits a standard {@code smpl} chunk, positioned after the format
+	 * chunk and before the data chunk, that carries the MIDI unity note, a zero pitch fraction, the
+	 * sample period derived from the sample rate, and no sample loops. The RIFF container size in the
+	 * header stays consistent with the file length, and the reader exposes the unity note.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void samplerChunkRecordsUnityNoteWithCorrectRiffSize() throws IOException {
+		File file = tempWav();
+		double[][] out = {{0.0, 0.5, -0.5}, {0.25, -0.25, 0.75}};
+
+		try (WavFile wav = WavFile.newWavFile(file, 2, 3, 16, SAMPLE_RATE, new WavFile.SamplerInfo(69))) {
+			Assert.assertEquals(3, wav.writeFrames(out));
+		}
+
+		byte[] bytes = Files.readAllBytes(file.toPath());
+
+		Assert.assertEquals((int) (file.length() - 8), leInt(bytes, 4));
+		Assert.assertEquals('s', bytes[36]);
+		Assert.assertEquals('m', bytes[37]);
+		Assert.assertEquals('p', bytes[38]);
+		Assert.assertEquals('l', bytes[39]);
+		Assert.assertEquals(36, leInt(bytes, 40));
+		Assert.assertEquals("manufacturer", 0, leInt(bytes, 44));
+		Assert.assertEquals("product", 0, leInt(bytes, 48));
+		Assert.assertEquals("sample period", (int) (1_000_000_000.0 / SAMPLE_RATE), leInt(bytes, 52));
+		Assert.assertEquals("unity note", 69, leInt(bytes, 56));
+		Assert.assertEquals("pitch fraction", 0, leInt(bytes, 60));
+		Assert.assertEquals("num sample loops", 0, leInt(bytes, 72));
+		Assert.assertEquals("sampler data", 0, leInt(bytes, 76));
+
+		try (WavFile wav = WavFile.openWavFile(file)) {
+			Assert.assertEquals(69, wav.getUnityNote());
+			Assert.assertEquals(0, wav.getPitchFraction());
+			Assert.assertEquals(3, wav.getNumFrames());
+
+			double[][] in = new double[2][3];
+			Assert.assertEquals(3, wav.readFrames(in, 3));
+			for (int c = 0; c < 2; c++) {
+				for (int f = 0; f < 3; f++) {
+					Assert.assertEquals("channel " + c + " frame " + f, out[c][f], in[c][f], TOL_16);
+				}
+			}
+		}
+	}
+
+	/**
+	 * A file written with a null {@link WavFile.SamplerInfo} is byte-for-byte identical to one written
+	 * through the overload that predates sampler metadata, so the default write path is unchanged.
+	 *
+	 * @throws IOException if a file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void nullSamplerInfoMatchesLegacyBytes() throws IOException {
+		double[][] out = {{0.0, 0.5, -0.5, 0.25, -0.25}};
+
+		File legacy = tempWav();
+		try (WavFile wav = WavFile.newWavFile(legacy, 1, 5, 16, SAMPLE_RATE)) {
+			wav.writeFrames(out);
+		}
+
+		File withNull = tempWav();
+		try (WavFile wav = WavFile.newWavFile(withNull, 1, 5, 16, SAMPLE_RATE, null)) {
+			wav.writeFrames(out);
+		}
+
+		Assert.assertArrayEquals(Files.readAllBytes(legacy.toPath()),
+				Files.readAllBytes(withNull.toPath()));
+
+		try (WavFile wav = WavFile.openWavFile(legacy)) {
+			Assert.assertEquals("a file with no smpl chunk reports no unity note", -1, wav.getUnityNote());
+		}
+	}
+
+	/**
+	 * A single sample loop requested through {@link WavFile.SamplerInfo#looping} is written as a loop
+	 * record in the {@code smpl} chunk, the loop count becomes one, and the RIFF size accounts for the
+	 * extra loop record.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void samplerChunkWritesRequestedLoop() throws IOException {
+		File file = tempWav();
+		double[][] out = {{0.1, 0.2, 0.3, 0.4}};
+
+		try (WavFile wav = WavFile.newWavFile(file, 1, 4, 16, SAMPLE_RATE,
+				WavFile.SamplerInfo.looping(48, 0, 1, 3))) {
+			wav.writeFrames(out);
+		}
+
+		byte[] bytes = Files.readAllBytes(file.toPath());
+
+		Assert.assertEquals((int) (file.length() - 8), leInt(bytes, 4));
+		Assert.assertEquals(36 + 24, leInt(bytes, 40));
+		Assert.assertEquals("unity note", 48, leInt(bytes, 56));
+		Assert.assertEquals("num sample loops", 1, leInt(bytes, 72));
+		Assert.assertEquals("loop start", 1, leInt(bytes, 88));
+		Assert.assertEquals("loop end", 3, leInt(bytes, 92));
+
+		try (WavFile wav = WavFile.openWavFile(file)) {
+			Assert.assertEquals(48, wav.getUnityNote());
+			Assert.assertEquals(4, wav.getNumFrames());
 		}
 	}
 
