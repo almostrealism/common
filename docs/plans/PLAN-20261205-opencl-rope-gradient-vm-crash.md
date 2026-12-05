@@ -104,10 +104,11 @@ Grounded in the code as it stands:
    device access or a glibc heap abort from a mis-sized buffer in a generated
    `subset`/`concat` gradient kernel — which is read directly off the generated
    source and its argument bindings, not inferred from execution ordering. The
-   2026-03-04 master note on `TransitiveDeltaExpressionComputation.delta()` /
-   `CollectionSubsetComputation` (identity child treated as dense for subset
-   Jacobians) is the closest prior art for where the subset/concat delta is built;
-   confirm whether this shape drives a bad index or buffer size there.
+   subset/concat delta is built by `CollectionSubsetComputation` and
+   `CollectionConcatenateComputation` (both extend
+   `TransitiveDeltaExpressionComputation`; the subset computation materialises its
+   Jacobian through `createProjectionMatrix()`); confirm whether this shape drives a
+   bad index or buffer size there.
 
 3. **Fix at the expression/computation level.** If the generated kernel is wrong
    (bad bound, redundant brackets masking an unmerged n-ary op, a mis-sized
