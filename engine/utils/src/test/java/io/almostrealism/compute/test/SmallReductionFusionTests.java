@@ -148,6 +148,44 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A small reduction read by several consumers is still isolated, however small its work:
+	 * a sum of 40 elements for each of 10 rows, read by both a product and a quotient of
+	 * parallelism 400, would be within the fusion limits for either reader alone, but embedding
+	 * it would repeat its iterations in each of them.
+	 */
+	@Test(timeout = 60000)
+	public void smallReductionWithSeveralReadersIsIsolated() {
+		int rows = 10;
+		int cols = 40;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer total = cp(x).sum(1).reshape(rows, 1, 1);
+		CollectionProducer graph = cp(x).multiply(total).add(cp(x).divide(total));
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertTrue("A small reduction with several readers is isolated",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * The same small reduction with a single reader is embedded in it: a sum of 40 elements
+	 * for each of 10 rows, read only by a product of parallelism 400, is not isolated.
+	 */
+	@Test(timeout = 60000)
+	public void smallReductionWithOneReaderIsEmbedded() {
+		int rows = 10;
+		int cols = 40;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer total = cp(x).sum(1).reshape(rows, 1, 1);
+		CollectionProducer graph = cp(x).multiply(total);
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertFalse("A small reduction with one reader is embedded",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
 	 * A reduction with few elements per output but many outputs is still isolated once the
 	 * total work of embedding it exceeds {@link ParallelismSettings#fusionWorkLimit}: a sum of
 	 * 40 elements for each of 10,000 frames, broadcast to parallelism 400,000, is 16 million

@@ -168,6 +168,12 @@ public abstract class TraversableRepeatedProducerComputation
 	 * so that decision is left as it was. Large reductions are never affected, because their
 	 * work exceeds the limits of {@link ParallelismSettings}.</p>
 	 *
+	 * <p>Embedding is also never favored when the computation has more than one
+	 * {@link io.almostrealism.compute.ProcessReaders reader} in the graph being optimized.
+	 * Each reader would embed it and repeat all of its iterations, so a reduction that
+	 * several consumers share stays in a kernel of its own, computed once, however small
+	 * it is.</p>
+	 *
 	 * <p>Without a context there is no consumer to describe, and embedding is not favored.</p>
 	 *
 	 * @param context the {@link ProcessContext} of the consumer
@@ -176,10 +182,11 @@ public abstract class TraversableRepeatedProducerComputation
 	protected boolean isEmbeddingFavored(ProcessContext context) {
 		if (context == null) return false;
 
+		if (context.getReaders().getReaderCount(this) > 1) return false;
+
 		ParallelProcessContext consumer = ParallelProcessContext.of(context);
 		if (consumer.getAggregationCount() > 1) return false;
 
-		// TODO(review): reader count is not considered; a small reduction read by several consumers is now embedded in each (plan says it must stay isolated)
 		return ParallelismSettings.isFusionFavored(consumer.getCountLong(),
 				(long) count * consumer.getExpansionWidth());
 	}

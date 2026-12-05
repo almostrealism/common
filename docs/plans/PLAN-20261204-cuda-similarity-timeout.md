@@ -242,12 +242,18 @@ Steps 1 to 3 (Metal part) are implemented on this branch.
   context records an enclosing aggregation, so chains of reductions stay isolated) and by
   `ParallelismTargetOptimization.isFusionFavored` (only for a parent whose context records
   an aggregation; the scores still decide for any other parent, which keeps the existing
-  `ParallelismStrategyQueryTests` decisions). Documented in
+  `ParallelismStrategyQueryTests` decisions). A reduction with more than one reader is
+  never embedded by this rule: `Process.optimize()` computes `ProcessReaders` (the number of
+  paths from the root to each process) for the graph, every context of the pass carries
+  them, and `isEmbeddingFavored` declines when the reduction has several readers, so a
+  shared reduction stays isolated however small it is. Documented in
   `docs/internals/process-optimization.md` §"Small-Work Fusion".
 - **Tests.** `SmallReductionFusionTests` (similarity graph has no isolation wrapper, value
-  unchanged, large reduction with several readers isolated, large total work isolated,
+  unchanged, large and small reductions with several readers isolated, a small reduction
+  with one reader embedded, large total work isolated,
   reduction inside an aggregation isolated, limits) and two new methods in
-  `ParallelismStrategyQueryTests`. `similarityGraphIsOneKernel` fails with the floor
+  `ParallelismStrategyQueryTests`; `ProcessReadersTests` pins the reader counts.
+  `similarityGraphIsOneKernel` fails with the floor
   disabled (two wrappers).
 - **Step 3, Metal.** Same host, floor on against floor disabled: per-call throughput 0.474
   against 0.996 ms/cmp, cached evaluation 0.231 against 0.775 ms/eval, baseline evaluation

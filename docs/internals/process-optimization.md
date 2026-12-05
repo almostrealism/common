@@ -268,6 +268,11 @@ Two decisions consult it:
   the context. Embedding is never favored when the consumer's context records an enclosing
   aggregation (aggregation count above one), so a chain of reductions is never embedded in
   one another, which is the exponential growth that isolating reductions exists to prevent.
+  Embedding is also never favored for a reduction with more than one reader: each reader
+  would repeat all of its iterations, so a shared reduction stays in a kernel of its own
+  however small it is. `Process.optimize()` counts the readers of every process once per
+  pass (`ProcessReaders`, the number of paths from the root to the process), and every
+  context of the pass carries those counts (`ProcessContext.getReaders()`).
 - **An aggregating parent's children.** `ParallelismTargetOptimization` keeps the children of
   a parent whose context records an aggregation inline, before comparing scores, when the
   fused kernel (the parent's parallelism, with the aggregation count times the expansion
@@ -283,8 +288,9 @@ of 40 operations, so it is now one kernel. On one Apple silicon host with Metal,
 fused took a cached evaluation of the graph from 0.775 ms to 0.231 ms, and building and
 evaluating a new graph for each comparison from 0.996 ms to 0.474 ms, with every other
 setting the same. Large reductions are unaffected: a sum of 512
-elements for each output exceeds the serial limit, and a sum of 40 elements read by a
-consumer of parallelism 400,000 exceeds the total. `SmallReductionFusionTests` pins these
+elements for each output exceeds the serial limit, a sum of 40 elements read by a
+consumer of parallelism 400,000 exceeds the total, and a sum of 40 elements read by two
+consumers has more than one reader. `SmallReductionFusionTests` pins these
 decisions.
 
 ## Cost of Optimization
