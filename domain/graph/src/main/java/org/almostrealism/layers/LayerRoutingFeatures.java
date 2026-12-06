@@ -516,6 +516,8 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);
+		// Known limitation: when aux runs in another model, that model's pass writes auxInput, which only this layer's CompiledModel restores after releaseActivations()
+		if (auxInput != null) layer.addRecord(auxInput);
 
 		String mainName = name + " main";
 		BackPropagationCell mainBackward = new BackPropagationCell(mainName,

@@ -55,6 +55,16 @@ public interface AudioAttentionConditioner extends Destroyable {
 	ConditionerOutput runConditioners(long[] tokenIds, double durationSeconds);
 
 	/**
+	 * Releases the working memory this conditioner holds between runs beyond its parameters,
+	 * such as the buffers a compiled model records activations into, without destroying it:
+	 * the next {@link #runConditioners} allocates what it needs again. The outputs of earlier
+	 * runs must not be read afterwards. A conditioner whose working memory is not held by this
+	 * framework, such as one backed by an external runtime that manages its own, holds none to
+	 * release, which is what the default reflects.
+	 */
+	default void releaseWorkingMemory() { }
+
+	/**
 	 * Output container for conditioning tensors.
 	 * <p>
 	 * Encapsulates the three tensors needed for conditional audio generation:

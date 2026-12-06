@@ -301,6 +301,16 @@ public abstract class ParallelBlock implements Block, Learning, Tracking {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Appends the records of every child that implements {@link Tracking}.</p>
+	 */
+	@Override
+	public void appendRecords(List<PackedCollection> records) {
+		Tracking.appendRecords(children, records);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Propagates the requirements to every child, so a requirement applied to this block
 	 * reaches the layers inside each parallel path.</p>
 	 */

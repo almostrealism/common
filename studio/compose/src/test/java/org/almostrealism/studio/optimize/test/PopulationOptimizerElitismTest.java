@@ -23,6 +23,7 @@ import org.almostrealism.heredity.ProjectedGenome;
 import org.almostrealism.optimize.HealthComputation;
 import org.almostrealism.optimize.HealthScore;
 import org.almostrealism.optimize.Population;
+import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.optimize.PopulationOptimizer;
 import org.almostrealism.time.Temporal;
 import org.almostrealism.util.TestSuiteBase;
@@ -30,8 +31,12 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
 /**
@@ -139,6 +144,116 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 		 */
 		@Override
 		public void disableGenome() { }
+	}
+
+	/**
+	 * Population that fails {@link #enableGenome(int)} for a chosen set of genome
+	 * indices and records how its genomes were enabled and disabled, so a test can
+	 * assert that a cycle attempts every genome, disables each one, and leaves none
+	 * active even when some fail.
+	 */
+	private static class FailingPopulation implements Population<PackedCollection, ScoredOrganism> {
+		/** The genomes of this population. */
+		private final List<Genome<PackedCollection>> genomes;
+
+		/** The indices whose {@link #enableGenome(int)} throws. */
+		private final Set<Integer> failing;
+
+		/** The genome indices that were enabled, in order. */
+		private final List<Integer> enabled = new ArrayList<>();
+
+		/** Enables minus disables; must be zero between evaluations and at the end. */
+		private int active;
+
+		/** The greatest {@link #active} reached, which must never exceed one. */
+		private int maxActive;
+
+		/**
+		 * Creates a population over the given genomes, failing the given indices.
+		 *
+		 * @param genomes the genomes
+		 * @param failing the indices whose activation throws
+		 */
+		private FailingPopulation(List<Genome<PackedCollection>> genomes, Set<Integer> failing) {
+			this.genomes = genomes;
+			this.failing = failing;
+		}
+
+		@Override
+		public List<Genome<PackedCollection>> getGenomes() { return genomes; }
+
+		@Override
+		public int size() { return genomes.size(); }
+
+		/**
+		 * {@inheritDoc}
+		 *
+		 * <p>Records the enable and throws for a failing index, exactly as a scene whose
+		 * parameter refresh fails would; a non-failing index returns a scored organism.</p>
+		 */
+		@Override
+		public ScoredOrganism enableGenome(int index) {
+			enabled.add(index);
+			active++;
+			maxActive = Math.max(maxActive, active);
+
+			if (failing.contains(index)) {
+				throw new IllegalStateException("Genome " + index + " cannot be enabled");
+			}
+
+			return new ScoredOrganism(scoreOf(genomes.get(index)));
+		}
+
+		/**
+		 * {@inheritDoc}
+		 *
+		 * <p>Records the disable; the optimizer runs this for every genome, failed or not.</p>
+		 */
+		@Override
+		public void disableGenome() { active--; }
+	}
+
+	/**
+	 * Population whose first genome interrupts the thread running the cycle and then
+	 * keeps working for a while, so a test can assert that an interrupted cycle waits
+	 * for the running evaluation to finish (and disable its genome) and never starts
+	 * the genomes queued after it.
+	 */
+	private static class InterruptingPopulation extends FailingPopulation {
+		/** The thread running the optimizer cycle, interrupted by the first genome. */
+		private final Thread cycleThread;
+
+		/**
+		 * Creates a population over the given genomes that interrupts the given thread.
+		 *
+		 * @param genomes     the genomes
+		 * @param cycleThread the thread running the cycle
+		 */
+		private InterruptingPopulation(List<Genome<PackedCollection>> genomes, Thread cycleThread) {
+			super(genomes, Set.of());
+			this.cycleThread = cycleThread;
+		}
+
+		/**
+		 * {@inheritDoc}
+		 *
+		 * <p>For genome {@code 0}, interrupts the cycle thread and then keeps working for
+		 * half a second, ignoring the cancellation interrupt it receives, so the cycle
+		 * must wait for it rather than return while it is still active.</p>
+		 */
+		@Override
+		public ScoredOrganism enableGenome(int index) {
+			ScoredOrganism organism = super.enableGenome(index);
+			if (index != 0) return organism;
+
+			cycleThread.interrupt();
+			long end = System.currentTimeMillis() + 500;
+			while (System.currentTimeMillis() < end) {
+				LockSupport.parkNanos((end - System.currentTimeMillis()) * 1_000_000L);
+			}
+
+			return organism;
+		}
 	}
 
 	/**
@@ -478,6 +593,122 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 		} finally {
 			PopulationOptimizer.popSize = popSize;
 			PopulationOptimizer.maxChildren = maxChildren;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
+
+	/**
+	 * When some genomes fail to evaluate, the cycle still attempts every genome,
+	 * disables each one, and reports the failure to its caller: it throws a
+	 * {@link org.almostrealism.optimize.PopulationEvaluationException} carrying the
+	 * number that failed, the number evaluated, and the first failure as its cause,
+	 * rather than ending quietly with networks unscored. No genome is left active, so
+	 * the genomes after a failure are still evaluated on a clean latch.
+	 */
+	@Test(timeout = 60_000)
+	public void failedGenomesAreReportedAndLeaveNoneActive() {
+		int popSize = PopulationOptimizer.popSize;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.popSize = 4;
+			PopulationOptimizer.enableBreeding = false;
+
+			List<Genome<PackedCollection>> genomes = new ArrayList<>(List.of(
+					genome(0.90, 0.1, 0.1), genome(0.80, 0.1, 0.1),
+					genome(0.70, 0.1, 0.1), genome(0.60, 0.1, 0.1)));
+			// Genome 1 and 3 fail to activate; 0 and 2 succeed.
+			FailingPopulation population =
+					new FailingPopulation(genomes, new HashSet<>(List.of(1, 3)));
+
+			Supplier<GenomeBreeder<PackedCollection>> breeder = () ->
+					(GenomeBreeder<PackedCollection>) (g1, g2) -> genome(0.0, 1.0, 0.0);
+			Supplier<Supplier<Genome<PackedCollection>>> generator = () ->
+					() -> genome(0.0, -1.0, 0.0);
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					new PopulationOptimizer<>(population, ScoredHealth::new,
+							ScoredPopulation::new, breeder, generator);
+			optimizer.getHealthComputation();
+
+			List<Exception> reported = new ArrayList<>();
+			optimizer.setErrorListener(reported::add);
+
+			try {
+				optimizer.iterate();
+				Assert.fail("A cycle with failed genomes must report the failure by throwing");
+			} catch (PopulationEvaluationException e) {
+				Assert.assertEquals("Two of the four genomes failed", 2, e.getFailedCount());
+				Assert.assertEquals("All four genomes were evaluated", 4, e.getEvaluatedCount());
+				Assert.assertNotNull("The first failure must be carried as the cause", e.getCause());
+				Assert.assertTrue("The cause must be the first genome's failure",
+						e.getCause() instanceof IllegalStateException);
+			}
+
+			Assert.assertEquals("Every genome, including those after a failure, must be evaluated",
+					List.of(0, 1, 2, 3), population.enabled);
+			Assert.assertEquals("Every genome must be disabled, so none is left active",
+					0, population.active);
+			Assert.assertTrue("At most one genome may be active at a time (was " + population.maxActive + ")",
+					population.maxActive <= 1);
+			Assert.assertEquals("The per-genome error listener must see both failures",
+					2, reported.size());
+		} finally {
+			PopulationOptimizer.popSize = popSize;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
+
+	/**
+	 * When the thread running a cycle is interrupted while it waits for evaluations,
+	 * the cycle cancels the genomes not yet started, waits for the running one so its
+	 * genome is disabled, leaves the population unsorted, restores the interrupt flag,
+	 * and throws a {@link CancellationException} rather than sorting partial results.
+	 */
+	@Test(timeout = 60_000)
+	public void interruptedCycleCancelsAndAwaitsEvaluations() {
+		int popSize = PopulationOptimizer.popSize;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.popSize = 4;
+			PopulationOptimizer.enableBreeding = false;
+
+			List<Genome<PackedCollection>> genomes = new ArrayList<>(List.of(
+					genome(0.60, 0.1, 0.1), genome(0.70, 0.1, 0.1),
+					genome(0.80, 0.1, 0.1), genome(0.90, 0.1, 0.1)));
+			List<Genome<PackedCollection>> original = new ArrayList<>(genomes);
+			FailingPopulation population =
+					new InterruptingPopulation(genomes, Thread.currentThread());
+
+			Supplier<GenomeBreeder<PackedCollection>> breeder = () ->
+					(GenomeBreeder<PackedCollection>) (g1, g2) -> genome(0.0, 1.0, 0.0);
+			Supplier<Supplier<Genome<PackedCollection>>> generator = () ->
+					() -> genome(0.0, -1.0, 0.0);
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					new PopulationOptimizer<>(population, ScoredHealth::new,
+							ScoredPopulation::new, breeder, generator);
+			optimizer.getHealthComputation();
+
+			try {
+				optimizer.iterate();
+				Assert.fail("An interrupted cycle must report the interruption by throwing");
+			} catch (CancellationException e) {
+				Assert.assertTrue("The interruption must be carried as the cause",
+						e.getCause() instanceof InterruptedException);
+			}
+
+			Assert.assertTrue("The interrupt flag must be restored", Thread.interrupted());
+			Assert.assertEquals("Genomes queued after the interruption must not be started",
+					List.of(0), population.enabled);
+			Assert.assertEquals("The running genome must be disabled before the cycle returns",
+					0, population.active);
+			Assert.assertEquals("An interrupted cycle must not reorder the population",
+					original, population.getGenomes());
+		} finally {
+			Thread.interrupted();
+			PopulationOptimizer.popSize = popSize;
 			PopulationOptimizer.enableBreeding = breeding;
 		}
 	}

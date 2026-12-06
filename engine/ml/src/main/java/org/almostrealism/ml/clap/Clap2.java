@@ -17,6 +17,7 @@
 package org.almostrealism.ml.clap;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
@@ -28,6 +29,7 @@ import org.almostrealism.ml.StateDictionary;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,27 @@ import java.util.Map;
  * checkpoint ({@code engine/ml/scripts/extract_clap2_weights.py}); the architecture is read from
  * them by {@link Clap2Config#of(StateDictionary, int)}, so every size of the family loads the same
  * way.</p>
+ *
+ * <h2>Scoring many clips</h2>
+ *
+ * <p>A client that tags clip after clip against one vocabulary calls
+ * {@link #scores(PackedCollection, TagVocabulary)}, which returns the computed scores and reuses
+ * one compiled comparison, and one scores buffer, per vocabulary.
+ * {@link #score(PackedCollection, TagVocabulary)} returns
+ * the comparison as an unevaluated producer instead, for a caller that composes it into a larger
+ * computation; evaluating that producer compiles it anew on every call.</p>
+ *
+ * <h2>Memory</h2>
+ *
+ * <p>Between scores a model holds its weights, once the first score has moved them to the device,
+ * its compiled kernels, and the tag embeddings of the vocabularies it has embedded recently. Each
+ * tower also has working memory: a buffer for every layer's activations, which for the audio
+ * tower's fixed window comes to hundreds of MB, and more for the larger models. None of it is
+ * needed between scores, so by default it is released as each score and each vocabulary embedding
+ * completes, through {@link #releaseWorkingMemory()}, and allocated again, without recompiling
+ * anything, as the next one runs. A client that scores clips back to back and prefers to keep it
+ * allocated can ask for that with {@link #setRetainWorkingMemory(boolean)}, and can still release it
+ * with {@link #releaseWorkingMemory()} once it becomes idle.</p>
  */
 public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 
@@ -75,6 +98,16 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * {@link #embed(TagVocabulary)} has used most recently, least recently used first.
 	 */
 	private final Map<TagVocabulary, PackedCollection> tagEmbeddings;
+
+	/**
+	 * The compiled comparison, and its scores buffer, of the audio tower's clip embedding with the
+	 * tag embeddings of each vocabulary in {@link #tagEmbeddings}, built by the first
+	 * {@link #scores} of that vocabulary and released with its embeddings.
+	 */
+	private final Map<TagVocabulary, Comparison> scoring;
+
+	/** Whether working memory is kept allocated between scores; see {@link #setRetainWorkingMemory}. */
+	private boolean retainWorkingMemory;
 
 	/**
 	 * Loads a model from the directory the extraction script writes, without a tokenizer: it
@@ -166,6 +199,36 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		this.weights = weights;
 		this.audio = audioTower;
 		this.tagEmbeddings = new LinkedHashMap<>(16, 0.75f, true);
+		this.scoring = new HashMap<>();
+	}
+
+	/**
+	 * Sets whether working memory is kept allocated between scores. By default it is released
+	 * as each score and each vocabulary embedding completes (see {@link #releaseWorkingMemory()});
+	 * keeping it saves allocating it again at the start of the next score, at the cost of holding
+	 * it while no score runs.
+	 *
+	 * @param retain whether to keep working memory allocated between scores
+	 * @return this model
+	 */
+	public Clap2 setRetainWorkingMemory(boolean retain) {
+		this.retainWorkingMemory = retain;
+		return this;
+	}
+
+	/**
+	 * Releases the working memory of both towers — the buffers their layers record activations
+	 * into — without destroying anything: the weights, the compiled kernels, the cached tag
+	 * embeddings and the clip embedding of the last score are kept, so a producer returned by
+	 * {@link #score} can still be evaluated, and the next score or embedding allocates the
+	 * buffers again before it runs. This is done automatically after each score and each
+	 * vocabulary embedding unless {@link #setRetainWorkingMemory(boolean)} asked for the memory to
+	 * be kept; a client that asked for that calls this when it becomes idle. It must not be
+	 * called while a score is running.
+	 */
+	public void releaseWorkingMemory() {
+		audio.releaseWorkingMemory();
+		text.releaseWorkingMemory();
 	}
 
 	/** The architecture. */
@@ -264,6 +327,8 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		} catch (RuntimeException e) {
 			embeddings.destroy();
 			throw e;
+		} finally {
+			if (!retainWorkingMemory) text.releaseWorkingMemory();
 		}
 
 		cacheTagEmbeddings(vocabulary, embeddings);
@@ -282,7 +347,85 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		if (tagEmbeddings.size() > TAG_EMBEDDING_CACHE_SIZE) {
 			Map.Entry<TagVocabulary, PackedCollection> eldest = tagEmbeddings.entrySet().iterator().next();
 			tagEmbeddings.remove(eldest.getKey());
+			Destroyable.destroy(scoring.remove(eldest.getKey()));
 			eldest.getValue().destroy();
+		}
+	}
+
+	/**
+	 * Embeds a clip with the audio tower, releasing the tower's working memory afterwards unless
+	 * it is {@link #setRetainWorkingMemory(boolean) retained}.
+	 *
+	 * @param waveform the mono waveform at {@link Clap2Config#SAMPLE_RATE}
+	 * @return the audio encoder's clip embedding buffer, which the next clip overwrites
+	 */
+	private PackedCollection encodeClip(PackedCollection waveform) {
+		try {
+			return audio.encodeClip(waveform);
+		} finally {
+			if (!retainWorkingMemory) audio.releaseWorkingMemory();
+		}
+	}
+
+	/**
+	 * Scores a clip against every tag of a vocabulary and returns the scores: the values
+	 * {@link #score(PackedCollection, TagVocabulary)} describes, evaluated. This is the entry
+	 * point for a client that scores many clips: the comparison is compiled once per vocabulary,
+	 * on its first score, and reused for every later clip, nothing is allocated per clip, and the
+	 * towers' working memory is released when the score completes (see
+	 * {@link #releaseWorkingMemory()}).
+	 *
+	 * @param waveform   the mono waveform at {@link Clap2Config#SAMPLE_RATE}
+	 * @param vocabulary the tags
+	 * @return the scores, shape {@code [tags]}, in vocabulary order: a buffer this model owns and
+	 *         overwrites on the next score against the same vocabulary, so a caller that keeps
+	 *         them copies them; released with the vocabulary's tag embeddings
+	 * @throws IllegalStateException    if this model has no tokenizer
+	 * @throws IllegalArgumentException if the clip is too short or a caption too long
+	 */
+	public PackedCollection scores(PackedCollection waveform, TagVocabulary vocabulary) {
+		PackedCollection tags = embed(vocabulary);
+		PackedCollection clip = encodeClip(waveform);
+		return scoring.computeIfAbsent(vocabulary, v -> new Comparison(clip, tags)).compare();
+	}
+
+	/**
+	 * The comparison of the audio tower's clip embedding with the tag embeddings of one
+	 * vocabulary, compiled once into an assignment that writes the scores to a buffer it owns.
+	 */
+	private class Comparison implements Destroyable {
+		/** The scores of the last comparison, shape {@code [tags]}. */
+		private final PackedCollection scores;
+
+		/** The compiled assignment of the {@link #similarity} of the two embeddings to {@link #scores}. */
+		private final Runnable assignment;
+
+		/**
+		 * Compiles the comparison of the given embeddings.
+		 *
+		 * @param clip the audio encoder's clip embedding buffer
+		 * @param tags the tag embeddings, shape {@code [tags, embedDim]}
+		 */
+		Comparison(PackedCollection clip, PackedCollection tags) {
+			CollectionProducer similarity = similarity(cp(clip), cp(tags));
+			this.scores = new PackedCollection(similarity.getShape());
+			this.assignment = Process.optimized(a("clap2Scores", p(scores), similarity)).get();
+		}
+
+		/**
+		 * Compares the current clip embedding with the tag embeddings.
+		 *
+		 * @return the scores, which the next comparison overwrites
+		 */
+		PackedCollection compare() {
+			assignment.run();
+			return scores;
+		}
+
+		@Override
+		public void destroy() {
+			Destroyable.destroy(assignment);
+			scores.destroy();
 		}
 	}
 
@@ -299,7 +442,10 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * card advises.</p>
 	 *
 	 * <p>The audio tower runs here; the returned producer compares the embeddings and reads the
-	 * audio encoder's clip buffer, which the next score overwrites, so it must be evaluated first.</p>
+	 * audio encoder's clip buffer, which the next score overwrites, so it must be evaluated first.
+	 * The producer is new on every call, so evaluating it compiles the comparison every time; a
+	 * client that scores many clips calls {@link #scores(PackedCollection, TagVocabulary)}
+	 * instead, which compiles it once per vocabulary.</p>
 	 *
 	 * @param waveform   the mono waveform at {@link Clap2Config#SAMPLE_RATE}
 	 * @param vocabulary the tags
@@ -309,7 +455,7 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 */
 	public CollectionProducer score(PackedCollection waveform, TagVocabulary vocabulary) {
 		PackedCollection tags = embed(vocabulary);
-		return similarity(cp(audio.encodeClip(waveform)), cp(tags));
+		return similarity(cp(encodeClip(waveform)), cp(tags));
 	}
 
 	/**
@@ -326,6 +472,8 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 
 	@Override
 	public void destroy() {
+		scoring.values().forEach(Comparison::destroy);
+		scoring.clear();
 		tagEmbeddings.values().forEach(PackedCollection::destroy);
 		tagEmbeddings.clear();
 		audio.destroy();

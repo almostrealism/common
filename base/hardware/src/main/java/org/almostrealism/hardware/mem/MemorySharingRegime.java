@@ -443,6 +443,30 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
+	 * Releases the device memory of the shared blocks this regime holds while keeping the
+	 * assignment: every buffer moved onto a block stays a view of it, and the operation that
+	 * refers to those buffers stays valid, because each block is {@link MemoryDataAdapter#evict()
+	 * evicted} rather than destroyed. Until {@link #restore()} is called the shared buffers have
+	 * no memory, so the operation must not run.
+	 *
+	 * <p>The contents of a shared block never outlive a pass, since every buffer on it is
+	 * overwritten before it is read, so nothing is lost. This is for an operation that is idle
+	 * for long periods, such as a model that generates on request, whose owner wants to hold only
+	 * its parameters between passes. No pass may be in flight.</p>
+	 */
+	public void evict() {
+		blocks.forEach(Bytes::evict);
+	}
+
+	/**
+	 * Allocates again the shared blocks released by {@link #evict()}, if any, so that the
+	 * operation may run. Blocks that were not evicted are left as they are.
+	 */
+	public void restore() {
+		blocks.forEach(Bytes::restore);
+	}
+
+	/**
 	 * Records why nothing is shared, logs it, and {@link #retain() pins} the transient buffers
 	 * the steps touch, since the operation is compiled against the memory they hold.
 	 *

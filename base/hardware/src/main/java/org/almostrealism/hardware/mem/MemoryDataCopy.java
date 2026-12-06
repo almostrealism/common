@@ -455,11 +455,13 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 					MemoryDataCopy.this.target.get() : targetEvaluable.evaluate();
 
 			MemoryData source;
+			Runnable release = null;
 			if (chainedSource) {
 				Delivery delivery = new Delivery();
 				((StreamingEvaluable) sourceEvaluable).request(new Object[0], order, delivery);
 				source = delivery.awaitValue();
 				order = delivery.getCompletion();
+				release = delivery.getRelease();
 			} else {
 				source = sourceEvaluable == null ?
 						MemoryDataCopy.this.source.get() : sourceEvaluable.evaluate();
@@ -486,12 +488,23 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			if (context == null) {
 				// Unmanaged memory (plain JVM heap, for example); host-mediated transfer
 				target.setFrom(targetPosition, source, sourcePosition, length);
+				if (release != null) release.run();
 				return null;
 			}
 
-			return context.copy(
+			Semaphore done = context.copy(
 					new Bytes(length, source, sourcePosition),
 					new Bytes(length, target, targetPosition), order);
+
+			if (release != null) {
+				if (done == null) {
+					release.run();
+				} else {
+					done.whenSettled(release);
+				}
+			}
+
+			return done;
 		}
 	}
 
@@ -508,6 +521,12 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	 * flush: such a request is delivered from {@link Semaphore#onComplete(Runnable)}, whose
 	 * callback thread calls {@link Semaphore#waitFor()} on the completion it follows, and a
 	 * batching backend's completion commits its open command buffer there.</p>
+	 *
+	 * <p>The copy reads the source once and keeps nothing, so it accepts ownership of a result
+	 * the source allocated for this request alone (see {@link CompletionConsumer#adopt(Runnable)}),
+	 * and the {@link Runner} releases it once the copy has completed. Without this, a layer
+	 * that records its output through a copy on every forward pass would leave one such result
+	 * per pass to the garbage collector.</p>
 	 */
 	private static final class Delivery implements CompletionConsumer<MemoryData> {
 		/** Released once the result has been delivered. */
@@ -516,6 +535,21 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		private MemoryData value;
 		/** The completion of the work producing the result, or {@code null} if it has finished. */
 		private Semaphore completion;
+		/** Frees the result's storage when the source handed over its ownership, or {@code null}. */
+		private Runnable release;
+
+		@Override
+		public void adopt(Runnable release) {
+			this.release = release;
+		}
+
+		/**
+		 * Returns the release of the delivered result's storage, valid once
+		 * {@link #awaitValue()} has returned.
+		 *
+		 * @return the release, or {@code null} when the source kept ownership of its result
+		 */
+		private Runnable getRelease() { return release; }
 
 		@Override
 		public void accept(MemoryData value, Semaphore completion) {

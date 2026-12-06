@@ -58,18 +58,48 @@ public interface CompletionConsumer<T> extends Consumer<T> {
 	default void accept(T value) { accept(value, null); }
 
 	/**
+	 * Offers this consumer ownership of the storage behind the value about to be delivered.
+	 *
+	 * <p>A producer calls this, before {@link #accept(Object, Semaphore)}, only when that storage
+	 * was allocated for this one delivery and nothing else refers to it &mdash; a computation
+	 * requested without a destination allocates its result that way. A consumer that reads the
+	 * value only transiently (the argument of a single dispatch, the source of a single copy)
+	 * may take responsibility for running {@code release} once it has finished with the value,
+	 * so the storage is freed deterministically instead of whenever the garbage collector
+	 * reclaims it. The default declines, leaving the storage to whatever else manages it, which
+	 * is correct for any consumer that may keep the value.</p>
+	 *
+	 * @param release frees the storage; run at most once, and only after the completion
+	 *                delivered with the value, and every use of the value, has finished
+	 */
+	default void adopt(Runnable release) { }
+
+	/**
 	 * Returns a {@link CompletionConsumer} that applies {@code before} to each value it accepts
 	 * and delivers the result to this consumer, passing the completion along untouched &mdash;
 	 * the analog of {@link java.util.function.Function#compose(Function)} for a consumer that
 	 * carries completions. Because the value arrives while its contents may still be
 	 * outstanding, {@code before} must not depend on them (re-viewing a memory handle is fine;
-	 * reading it is not).
+	 * reading it is not). An {@link #adopt(Runnable) offer of ownership} is passed on to this
+	 * consumer, since the transformed value is a view of the same storage.
 	 *
 	 * @param before the transformation to apply to each accepted value
 	 * @param <S>    the type of value accepted by the returned consumer
 	 * @return a consumer delivering transformed values, with their completions, to this one
 	 */
 	default <S> CompletionConsumer<S> compose(Function<? super S, ? extends T> before) {
-		return (value, completion) -> accept(before.apply(value), completion);
+		CompletionConsumer<T> next = this;
+
+		return new CompletionConsumer<>() {
+			@Override
+			public void accept(S value, Semaphore completion) {
+				next.accept(before.apply(value), completion);
+			}
+
+			@Override
+			public void adopt(Runnable release) {
+				next.adopt(release);
+			}
+		};
 	}
 }
