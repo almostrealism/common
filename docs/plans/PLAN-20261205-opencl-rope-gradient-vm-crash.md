@@ -22,8 +22,18 @@ ROCm/AMD), died with:
 [ERROR] Process Exit Code: 134
 ```
 
-Master runs are never retried, so a single crash on a required lane leaves master
-red. The task was filed with the cause unconfirmed and "no individual test named."
+Master runs are never retried, so a crash on a required lane leaves master red.
+The crash is **not** a one-off: every subsequent master run of `analysis.yaml`
+that reached `test-cl (1)` between 2026-12-04 and 2026-12-05 died the same way.
+That is seven consecutive runs, from head `1b0281f16f73` through `6f5699b2f448`
+(run 47571274182). Each crash came on `ropeFormulaGradientRealistic`, with exit
+code 134, 1–2 s after the test started. The only run without the crash failed
+in `build` and never reached the test lanes. Test order varied between these
+runs: in run 47571274182 the `Medium` component tests and
+`ropeFormulaGradientLarge` ran and passed first. The crash therefore does not
+depend on which test precedes it.
+
+The task was filed with the cause unconfirmed and "no individual test named."
 The planning investigation resolved both points, so the task is now actionable:
 
 - **Exit code 134 is SIGABRT** — an abort, not `137`/SIGKILL (OOM). It is also
@@ -161,17 +171,25 @@ Grounded in the code as it stands:
 
 **Fallback if it cannot be reproduced on any available host.** OpenCL on ROCm is
 not reachable from a FlowTree node, and Apple's OpenCL differs from AMD's, so the
-abort may not reproduce locally. In that case the honest resolution is the task's
-second clause — *confirmed transient and no longer recurs on master* — supported
-by: (a) checking whether `test-cl` group 1 has re-crashed on `ropeFormulaGradientRealistic`
-in subsequent master runs, and (b) landing the CI crash-report-collection
-follow-up (task d0e24cf4) so that the next recurrence, if any, records the abort
-message. Do **not** mark the task done on "could not reproduce" alone without
-either a fix or a genuine transient confirmation.
+abort may not reproduce locally. The task's second clause, *confirmed transient
+and no longer recurs on master*, is **not** available. The crash recurs on every
+master run that reaches the lane (see Motivation), so it is deterministic on the
+ROCm fleet. If the crash cannot be reproduced locally, diagnosis has to move to
+the fleet:
+
+- (a) Land the CI crash-report-collection follow-up (task d0e24cf4) first. The
+  next master run then captures the `hs_err_pid*.log` and abort message from
+  `test-cl`.
+- (b) Diagnose from that evidence. The generated kernel source can still be
+  read from a non-aborting backend, because the `Expression` tree is the same.
+- (c) Verify any fix on the OpenCL lane itself, on a PR or a master run.
+
+Do **not** mark the task done on "could not reproduce", and do not close it as
+transient. Only a fix that turns `test-cl (1)` green closes it.
 
 ## Success criteria
 
-A reviewer can confirm the task is done when **one** of:
+A reviewer can confirm the task is done when:
 
 - **Fixed:** `RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic` (unchanged
   — same dimensions, `@TestDepth(3)`, timeout) passes on the OpenCL lane on master,
@@ -179,9 +197,10 @@ A reviewer can confirm the task is done when **one** of:
   production code in the gradient/`subset`/`concat` machinery or the OpenCL backend.
   The full `RotaryEmbeddingGradientTests` class still passes on the other backends
   (no regression), and the build validator is clean.
-- **Confirmed transient:** evidence that the crash does not recur on master across
-  subsequent runs, with the CI crash-report-collection follow-up (d0e24cf4) landed
-  so a recurrence would be captured.
+
+The task's original second outcome, *confirmed transient*, was dropped. The
+crash has recurred on every master run that reached the lane since it was filed
+(see Motivation), so that outcome cannot be met.
 
 ## Dependencies and open questions
 
@@ -189,8 +208,9 @@ A reviewer can confirm the task is done when **one** of:
   label for the ROCm/AMD OpenCL fleet; the accompanying workstream settings pin
   `platform: macos` because macOS is the only accelerator host available and it
   offers Metal + Apple OpenCL + native for differential testing. The approver
-  should know that a ROCm-specific abort may not reproduce on Apple OpenCL, in
-  which case the fallback (transient confirmation + CI follow-up) applies.
+  should know that a ROCm-specific abort may not reproduce on Apple OpenCL. In
+  that case the fallback applies: CI crash-report collection first, then
+  diagnosis and verification on the ROCm lane itself.
 - **CI dependency (out of scope here).** Task **d0e24cf4-d981-44c6-9b9b-c93e53434398**
   adds crash-report collection to the GPU lanes on a `ci/...` branch. It is not a
   blocker for a fix that reproduces locally, but it is the only route to the abort
@@ -199,10 +219,18 @@ A reviewer can confirm the task is done when **one** of:
   If local reproduction fails, the approver may want that follow-up to land
   **before** this task is worked: without the `hs_err` the native cause has to be
   guessed.
-- **Determinism.** Whether this is deterministic for the `(1,2,16,16)` shape or a
-  transient driver abort is unconfirmed until reproduction. The shape-specificity
-  (the same-size `ropeFormulaGradientLarge` passed) leans toward deterministic,
-  but that is a hypothesis to test, not a conclusion.
+- **Determinism.** On the ROCm fleet, the crash is deterministic. It recurs on
+  every master run that reaches `test-cl (1)`, whatever the test order (see
+  Motivation). The same-size `ropeFormulaGradientLarge` passed whenever it ran
+  before the crash (the original run and run 47571274182), which points at the
+  `(1,2,16,16)` shape rather than the Jacobian size.
+  Whether it is deterministic on other OpenCL implementations is still unknown
+  until step 1 is run.
+- **Master stays red until this lands.** `test-cl (1)` fails on every master
+  run, so master is red for as long as this task is open. That raises the
+  priority of both this task and the CI crash-report follow-up. A `ci/...`
+  change that collects the abort evidence could land quickly and turn an
+  investigation without evidence into one that has it.
 
 ## Estimated complexity
 
