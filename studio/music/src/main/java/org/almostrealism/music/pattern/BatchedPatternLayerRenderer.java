@@ -173,7 +173,11 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * allocated and no longer reachable to release.</p>
 	 *
 	 * <p>Invoked when the last {@link org.almostrealism.studio.AudioScene} is destroyed,
-	 * the point at which no render can be in progress, so no useful sharing is lost.</p>
+	 * the point at which no render can be in progress, so no useful sharing is lost, and by a
+	 * population that scores genomes on a reused runner when each genome's evaluation ends,
+	 * because every genome brings render-window shapes of its own. A render under way elsewhere
+	 * is not broken by a release: each renderer is destroyed between its dispatches, and a
+	 * renderer that is dispatched again after it is destroyed rebuilds its buffers and kernels.</p>
 	 */
 	public static void clearCompiledRenderers() {
 		List<Runnable> releases = new ArrayList<>();

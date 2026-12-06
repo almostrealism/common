@@ -103,16 +103,19 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	}
 
 	/**
-	 * Releases the bound input buffers of both dispatches and forgets the compiled dispatches
+	 * Releases the bound input buffers of both dispatches and destroys the compiled dispatches
 	 * that read them. The per-layer pitch-ratio, envelope and offset buffers are views of the
 	 * two scalar stores, so releasing the stores and the per-layer source buffers releases
-	 * everything this renderer allocated.
+	 * every buffer this renderer allocated; destroying the dispatches, which this renderer
+	 * compiled and alone refers to, releases the working memory each one holds between
+	 * evaluations (its reused destination buffers and the constants it evaluated).
 	 *
 	 * <p>The buffers are released here rather than left to the garbage collector because the
 	 * compiled-kernel caches keep the dispatches, and through them these buffers, reachable
 	 * after the renderer is dropped. Synchronizing on this renderer, as every dispatch does,
-	 * means a dispatch in progress finishes before its buffers are released. A renderer is not
-	 * used again after it is destroyed.</p>
+	 * means a dispatch in progress finishes before its buffers are released. A dispatch that
+	 * reaches a destroyed renderer, having looked it up before it was released, builds its
+	 * buffers and compiled dispatches again, as on first use.</p>
 	 *
 	 * <p>The releases are independent, so they are run through {@link Destroyable#releaseAll} to
 	 * attempt every one even when a native release fails: one buffer failing to release does not
@@ -127,6 +130,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			for (PackedCollection source : percSources) releases.add(() -> Destroyable.destroy(source));
 		releases.add(() -> Destroyable.destroy(sssScalars));
 		releases.add(() -> Destroyable.destroy(percScalars));
+		releases.add(() -> Destroyable.destroy(sssDispatch));
+		releases.add(() -> Destroyable.destroy(sssSourcesClear));
+		releases.add(() -> Destroyable.destroy(percDispatchDry));
+		releases.add(() -> Destroyable.destroy(percDispatchWet));
+		releases.add(() -> Destroyable.destroy(percSourcesClear));
 
 		try {
 			Destroyable.releaseAll(releases);
