@@ -18,6 +18,7 @@ package org.almostrealism.ml.clap;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.VectorFeatures;
@@ -75,6 +76,12 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * {@link #embed(TagVocabulary)} has used most recently, least recently used first.
 	 */
 	private final Map<TagVocabulary, PackedCollection> tagEmbeddings;
+
+	/**
+	 * The compiled comparisons {@link #scores(PackedCollection, TagVocabulary)} has built, one
+	 * per vocabulary whose tag embeddings are kept, each released with those embeddings.
+	 */
+	private final Map<TagVocabulary, TagScoring> tagScorings;
 
 	/**
 	 * Loads a model from the directory the extraction script writes, without a tokenizer: it
@@ -166,6 +173,7 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		this.weights = weights;
 		this.audio = audioTower;
 		this.tagEmbeddings = new LinkedHashMap<>(16, 0.75f, true);
+		this.tagScorings = new LinkedHashMap<>();
 	}
 
 	/** The architecture. */
@@ -283,6 +291,9 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 			Map.Entry<TagVocabulary, PackedCollection> eldest = tagEmbeddings.entrySet().iterator().next();
 			tagEmbeddings.remove(eldest.getKey());
 			eldest.getValue().destroy();
+
+			TagScoring scoring = tagScorings.remove(eldest.getKey());
+			if (scoring != null) scoring.destroy();
 		}
 	}
 
@@ -324,12 +335,80 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		return score(waveform, TagVocabulary.of(tags));
 	}
 
+	/**
+	 * Scores a clip against every tag of a vocabulary, as {@link #score(PackedCollection, TagVocabulary)}
+	 * does, but evaluates the comparison here through a kernel compiled once per vocabulary, so
+	 * scoring many clips against the same vocabulary compiles nothing after the first clip.
+	 *
+	 * <p>The result is a buffer this model owns and overwrites when the next clip is scored against
+	 * the same vocabulary, so a caller that keeps several results copies each one. It is released
+	 * with the vocabulary's tag embeddings.</p>
+	 *
+	 * @param waveform   the mono waveform at {@link Clap2Config#SAMPLE_RATE}
+	 * @param vocabulary the tags
+	 * @return the scores, shape {@code [tags]}, in vocabulary order
+	 * @throws IllegalStateException    if this model has no tokenizer
+	 * @throws IllegalArgumentException if the clip is too short or a caption too long
+	 */
+	public PackedCollection scores(PackedCollection waveform, TagVocabulary vocabulary) {
+		PackedCollection tags = embed(vocabulary);
+		PackedCollection clip = audio.encodeClip(waveform);
+
+		TagScoring scoring = tagScorings.get(vocabulary);
+		if (scoring == null) {
+			scoring = new TagScoring(similarity(cp(clip), cp(tags)), vocabulary.size());
+			tagScorings.put(vocabulary, scoring);
+		}
+
+		return scoring.evaluate();
+	}
+
 	@Override
 	public void destroy() {
+		tagScorings.values().forEach(TagScoring::destroy);
+		tagScorings.clear();
 		tagEmbeddings.values().forEach(PackedCollection::destroy);
 		tagEmbeddings.clear();
 		audio.destroy();
 		text.destroy();
 		weights.destroy();
+	}
+
+	/**
+	 * The comparison of the audio tower's clip embedding with one vocabulary's tag embeddings,
+	 * compiled once, and the buffer it writes its scores into.
+	 */
+	private static final class TagScoring implements Destroyable {
+		/** The compiled comparison, writing into {@link #scores}. */
+		private final Evaluable<PackedCollection> compare;
+
+		/** The scores of the clip most recently compared. */
+		private final PackedCollection scores;
+
+		/**
+		 * Compiles a comparison.
+		 *
+		 * @param similarity the comparison of the clip embedding buffer with the tag embeddings
+		 * @param tags       the number of tags
+		 */
+		TagScoring(CollectionProducer similarity, int tags) {
+			this.scores = new PackedCollection(tags);
+			this.compare = similarity.get().into(scores);
+		}
+
+		/**
+		 * Compares the clip embedding buffer's current contents with the tag embeddings.
+		 *
+		 * @return the scores buffer
+		 */
+		PackedCollection evaluate() {
+			compare.evaluate();
+			return scores;
+		}
+
+		@Override
+		public void destroy() {
+			scores.destroy();
+		}
 	}
 }

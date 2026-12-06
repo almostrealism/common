@@ -639,6 +639,18 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
 	 */
 	public boolean save(File file) {
+		return save(file, WavFile.NO_UNITY_NOTE);
+	}
+
+	/**
+	 * Saves this audio data to a 24-bit stereo WAV file that records a MIDI root note,
+	 * so that a sampler loading the file plays it at its own pitch on that key.
+	 *
+	 * @param file      destination file to write
+	 * @param unityNote the MIDI root note (0 to 127), or {@link WavFile#NO_UNITY_NOTE} to record none
+	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
+	 */
+	public boolean save(File file, int unityNote) {
 		if (getFrameCount() <= 0) {
 			Console.root.features(WavFile.class).log("No frames to write");
 			return false;
@@ -646,7 +658,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 		int frameCount = getFrameCount();
 
-		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate())) {
+		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate(), unityNote)) {
 			double[] leftFrames = getChannelData(0).toArray(0, frameCount);
 			double[] rightFrames = getChannelData(1).toArray(0, frameCount);
 

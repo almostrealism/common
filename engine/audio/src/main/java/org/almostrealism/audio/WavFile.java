@@ -11,6 +11,7 @@ package org.almostrealism.audio;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.Arrays;
 import java.util.stream.IntStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -78,6 +79,15 @@ public class WavFile implements AutoCloseable {
 	private final static int RIFF_CHUNK_ID = 0x46464952;
 	/** Type ID identifying the WAVE format within the RIFF container. */
 	private final static int RIFF_TYPE_ID = 0x45564157;
+	/** Chunk ID for the sampler chunk, which carries the MIDI root (unity) note. */
+	private final static int SMPL_CHUNK_ID = 0x6C706D73;
+	/** Size in bytes of the sampler chunk's data when it lists no loops. */
+	private final static int SMPL_CHUNK_DATA_SIZE = 36;
+	/** Offset of the MIDI unity note within the sampler chunk's data. */
+	private final static int SMPL_UNITY_NOTE_OFFSET = 12;
+
+	/** The value of {@link #getUnityNote()} for a file that records no root note. */
+	public final static int NO_UNITY_NOTE = -1;
 
 	/** The file that will be read from or written to. */
 	private File file;
@@ -106,6 +116,8 @@ public class WavFile implements AutoCloseable {
 	private int blockAlign;
 	/** Number of valid bits per sample (2 bytes unsigned). */
 	private int validBits;
+	/** MIDI note the audio plays at unpitched, from the sampler chunk, or {@link #NO_UNITY_NOTE}. */
+	private int unityNote = NO_UNITY_NOTE;
 
 	/** Local buffer used for IO operations. */
 	private final byte[] buffer;
@@ -170,6 +182,15 @@ public class WavFile implements AutoCloseable {
 	public int getValidBits() { return validBits; }
 
 	/**
+	 * Returns the MIDI note the audio plays at without transposition (its root note), as
+	 * recorded in the file's sampler ({@code smpl}) chunk, so that samplers map it to the
+	 * right key.
+	 *
+	 * @return the MIDI unity note, or {@link #NO_UNITY_NOTE} when the file records none
+	 */
+	public int getUnityNote() { return unityNote; }
+
+	/**
 	 * Creates a new WavFile for writing to the specified file.
 	 *
 	 * @param file        the output file
@@ -181,7 +202,26 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the file cannot be opened or the parameters are invalid
 	 */
 	public static WavFile newWavFile(File file, int numChannels, long numFrames, int validBits, long sampleRate) throws IOException {
-		return newWavFile(file, new FileOutputStream(file), numChannels, numFrames, validBits, sampleRate);
+		return newWavFile(file, numChannels, numFrames, validBits, sampleRate, NO_UNITY_NOTE);
+	}
+
+	/**
+	 * Creates a new WavFile for writing to the specified file, recording a MIDI root
+	 * note in a sampler ({@code smpl}) chunk so that samplers play the audio at its own
+	 * pitch on that key.
+	 *
+	 * @param file        the output file
+	 * @param numChannels the number of audio channels
+	 * @param numFrames   the total number of frames to write
+	 * @param validBits   the bit depth
+	 * @param sampleRate  the sample rate in Hz
+	 * @param unityNote   the MIDI root note (0 to 127), or {@link #NO_UNITY_NOTE} to write no sampler chunk
+	 * @return a new WavFile ready for writing
+	 * @throws IOException if the file cannot be opened or the parameters are invalid
+	 */
+	public static WavFile newWavFile(File file, int numChannels, long numFrames, int validBits,
+									 long sampleRate, int unityNote) throws IOException {
+		return newWavFile(file, new FileOutputStream(file), numChannels, numFrames, validBits, sampleRate, unityNote);
 	}
 
 	/**
@@ -212,6 +252,25 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the parameters are invalid
 	 */
 	protected static WavFile newWavFile(File file, OutputStream stream, int numChannels, long numFrames, int validBits, long sampleRate) throws IOException {
+		return newWavFile(file, stream, numChannels, numFrames, validBits, sampleRate, NO_UNITY_NOTE);
+	}
+
+	/**
+	 * Creates a new WavFile for writing to a file and/or stream, optionally recording a
+	 * MIDI root note in a sampler ({@code smpl}) chunk placed before the data chunk.
+	 *
+	 * @param file        the output file, or null if writing to stream only
+	 * @param stream      the output stream to write to
+	 * @param numChannels the number of audio channels
+	 * @param numFrames   the total number of frames to write
+	 * @param validBits   the bit depth
+	 * @param sampleRate  the sample rate in Hz
+	 * @param unityNote   the MIDI root note (0 to 127), or {@link #NO_UNITY_NOTE} to write no sampler chunk
+	 * @return a new WavFile ready for writing
+	 * @throws IOException if the parameters are invalid
+	 */
+	protected static WavFile newWavFile(File file, OutputStream stream, int numChannels, long numFrames,
+										int validBits, long sampleRate, int unityNote) throws IOException {
 		WavFile wavFile = new WavFile();
 		wavFile.file = file;
 		wavFile.numChannels = numChannels;
@@ -228,6 +287,10 @@ public class WavFile implements AutoCloseable {
 		if (validBits < 2 || validBits > 65535)
 			throw new IOException("Illegal number of valid bits, valid range 2 to 65536");
 		if (sampleRate < 0) throw new IOException("Sample rate must be positive");
+		if (unityNote != NO_UNITY_NOTE && (unityNote < 0 || unityNote > 127))
+			throw new IOException("Illegal unity note " + unityNote + ", valid range 0 to 127");
+		wavFile.unityNote = unityNote;
+		boolean writeSampler = unityNote != NO_UNITY_NOTE;
 
 		// Output stream for writing data
 		wavFile.oStream = stream;
@@ -239,6 +302,7 @@ public class WavFile implements AutoCloseable {
 				16 +   // Format data
 				8 +    // Data ID and size
 				dataChunkSize;
+		if (writeSampler) mainChunkSize += 8 + SMPL_CHUNK_DATA_SIZE;
 
 		// Chunks must be word aligned, so if odd number of audio data bytes
 		// adjust the main chunk size
@@ -271,6 +335,16 @@ public class WavFile implements AutoCloseable {
 
 		// Write Format Chunk
 		wavFile.oStream.write(wavFile.buffer, 0, 24);
+
+		if (writeSampler) {
+			// Sampler chunk with no loops: only the unity note and sample period are set
+			Arrays.fill(wavFile.buffer, 0, 8 + SMPL_CHUNK_DATA_SIZE, (byte) 0);
+			putLE(SMPL_CHUNK_ID, wavFile.buffer, 0, 4);
+			putLE(SMPL_CHUNK_DATA_SIZE, wavFile.buffer, 4, 4);
+			if (sampleRate > 0) putLE(1000000000L / sampleRate, wavFile.buffer, 16, 4);    // Sample period (ns)
+			putLE(unityNote, wavFile.buffer, 8 + SMPL_UNITY_NOTE_OFFSET, 4);        // MIDI unity note
+			wavFile.oStream.write(wavFile.buffer, 0, 8 + SMPL_CHUNK_DATA_SIZE);
+		}
 
 		// Start Data Chunk
 		putLE(DATA_CHUNK_ID, wavFile.buffer, 0, 4);        // Chunk ID
@@ -382,6 +456,12 @@ public class WavFile implements AutoCloseable {
 				// any extra format bytes
 				numChunkBytes -= 16;
 				if (numChunkBytes > 0) wavFile.iStream.skip(numChunkBytes);
+			} else if (chunkID == SMPL_CHUNK_ID && chunkSize >= SMPL_UNITY_NOTE_OFFSET + 4) {
+				int headerBytes = SMPL_UNITY_NOTE_OFFSET + 4;
+				if (wavFile.iStream.readNBytes(wavFile.buffer, 0, headerBytes) != headerBytes)
+					throw new IOException("Could not read sampler chunk");
+				wavFile.unityNote = (int) getLE(wavFile.buffer, SMPL_UNITY_NOTE_OFFSET, 4);
+				wavFile.iStream.skip(numChunkBytes - headerBytes);
 			} else if (chunkID == DATA_CHUNK_ID) {
 				// Check if we've found the format chunk,
 				// If not, throw an exception as we need the format information

@@ -66,6 +66,49 @@ public class WavFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A root note given when the file is created is written to a sampler chunk ahead of the
+	 * audio and read back by {@link WavFile#getUnityNote()}, without disturbing the samples;
+	 * a file created without one reports {@link WavFile#NO_UNITY_NOTE}.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void unityNoteRoundTrip() throws IOException {
+		File noted = tempWav();
+		double[][] out = {{0.0, 0.5, -0.5}, {0.25, -0.25, 0.75}};
+		try (WavFile wav = WavFile.newWavFile(noted, 2, 3, 16, SAMPLE_RATE, 55)) {
+			wav.writeFrames(out, 3);
+		}
+
+		try (WavFile wav = WavFile.openWavFile(noted)) {
+			Assert.assertEquals(55, wav.getUnityNote());
+			Assert.assertEquals(3, wav.getNumFrames());
+			double[][] in = new double[2][3];
+			Assert.assertEquals(3, wav.readFrames(in, 3));
+			for (int c = 0; c < 2; c++) {
+				for (int i = 0; i < 3; i++) {
+					Assert.assertEquals(out[c][i], in[c][i], TOL_16);
+				}
+			}
+		}
+
+		File plain = tempWav();
+		try (WavFile wav = WavFile.newWavFile(plain, 1, 1, 16, SAMPLE_RATE)) {
+			wav.writeFrames(new double[][]{{0.0}}, 1);
+		}
+		try (WavFile wav = WavFile.openWavFile(plain)) {
+			Assert.assertEquals(WavFile.NO_UNITY_NOTE, wav.getUnityNote());
+		}
+
+		try {
+			WavFile.newWavFile(tempWav(), 1, 1, 16, SAMPLE_RATE, 128).close();
+			Assert.fail("a root note above MIDI 127 was accepted");
+		} catch (IOException expected) {
+			Assert.assertTrue(expected.getMessage().contains("unity note"));
+		}
+	}
+
+	/**
 	 * A {@code [channels, frames]} collection is written channel by channel, in the layout the
 	 * {@code double[][]} overload uses, and reads back as the same samples.
 	 *
