@@ -23,6 +23,7 @@ import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemorySharingRegime;
+import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -35,7 +36,7 @@ import java.util.List;
  * model or layer involved: the regime shares the transient memory of any operation whose steps
  * expose the memory they touch.
  */
-public class MemorySharingRegimeTest extends TestSuiteBase {
+public class MemorySharingRegimeTest extends TestSuiteBase implements AllocationTestFeatures {
 	/** The length of each collection. */
 	private static final int SIZE = 8;
 
@@ -215,6 +216,45 @@ public class MemorySharingRegimeTest extends TestSuiteBase {
 			shared.destroy();
 			visibleRetainer.destroy();
 		}
+	}
+
+	/**
+	 * A regime that retains an operation hiding memory and is then dropped without being
+	 * destroyed, as a compiled model whose owner never destroys it is, stops blocking sharing once
+	 * it is collected: no regime can reach the operation any more, so it can never run again.
+	 */
+	@Test(timeout = 60000)
+	public void abandonedOpaqueRetainerStopsBlockingSharing() {
+		Assert.assertTrue(awaitAbandonedHiddenMemoryRetainers(30000));
+
+		retainOpaqueOperation();
+		Assert.assertTrue(MemorySharingRegime.isSharingBlockedByHiddenMemory());
+		Assert.assertTrue("an abandoned retainer must stop blocking sharing once collected",
+				awaitAbandonedHiddenMemoryRetainers(30000));
+
+		PackedCollection x = new PackedCollection(SIZE).randFill();
+		PackedCollection a = transientCollection();
+		PackedCollection c = transientCollection();
+		MemorySharingRegime shared = new MemorySharingRegime(disjointSequence(x, a, transientCollection(), c));
+		try {
+			Assert.assertTrue(shared.establish());
+			Assert.assertTrue(shared.isShared(a));
+			Assert.assertTrue(shared.isShared(c));
+		} finally {
+			shared.destroy();
+		}
+	}
+
+	/**
+	 * Retains an operation with a step that does not expose the memory it touches under a regime
+	 * that is dropped without being destroyed.
+	 */
+	private void retainOpaqueOperation() {
+		OperationList opaque = new OperationList("abandoned opaque");
+		opaque.add(() -> () -> { });
+		MemorySharingRegime abandoned = new MemorySharingRegime(opaque);
+		abandoned.retain();
+		Assert.assertTrue(abandoned.isRetainingHiddenMemory());
 	}
 
 	/**
