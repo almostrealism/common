@@ -595,8 +595,21 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 * After all evaluations complete, genomes are sorted in descending order of fitness.
 	 * Genomes with fitness below {@link #lowestHealth} are removed.
 	 * </p>
+	 * <h3>Failure reporting</h3>
+	 * <p>
+	 * Every submitted evaluation is awaited, so a genome whose evaluation fails neither
+	 * aborts the cycle before the genomes after it are evaluated nor leaves an evaluation
+	 * running after this method returns; each genome is disabled by its own
+	 * {@link HealthCallable} as it finishes, whether it succeeded or failed, so no genome
+	 * is left active. When any genome failed, the cycle reports it by throwing a
+	 * {@link PopulationEvaluationException} carrying the number that failed, the number
+	 * evaluated, and the first failure as its cause, rather than finishing with those
+	 * networks silently unscored. The population is sorted only when every genome
+	 * succeeded.
+	 * </p>
 	 *
 	 * @param pop the population whose genomes will be evaluated and sorted
+	 * @throws PopulationEvaluationException if any genome's evaluation failed
 	 */
 	private synchronized void orderByHealth(Population<G, O> pop) {
 		if (THREADS > 1) throw new UnsupportedOperationException();
@@ -645,6 +658,11 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 				executor.submit(call);
 			}
 
+			int failed = 0;
+			Throwable firstCause = null;
+
+			// Await every evaluation (not just up to the first failure); each genome
+			// is disabled by its own HealthCallable as it finishes.
 			for (int i = 0; i < count; i++) {
 				try {
 					executor.take().get();
@@ -652,14 +670,14 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 					Thread.currentThread().interrupt();
 					console().warn("Health evaluation interrupted: " + e.getMessage());
 				} catch (ExecutionException e) {
-					if (e.getCause() instanceof RuntimeException) {
-						throw (RuntimeException) e.getCause();
-					} else if (e.getCause() != null) {
-						throw new RuntimeException(e.getCause());
-					} else {
-						throw new RuntimeException(e);
-					}
+					failed++;
+					Throwable cause = e.getCause() != null ? e.getCause() : e;
+					if (firstCause == null) firstCause = cause;
 				}
+			}
+
+			if (failed > 0) {
+				throw new PopulationEvaluationException(failed, count, firstCause);
 			}
 
 			if (!enableVerbose) console().println();
