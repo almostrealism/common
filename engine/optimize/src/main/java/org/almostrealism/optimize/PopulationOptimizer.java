@@ -32,10 +32,12 @@ import java.util.List;
 import java.util.Objects;
 import java.util.OptionalInt;
 import java.util.TreeSet;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -607,9 +609,16 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 * networks silently unscored. The population is sorted only when every genome
 	 * succeeded.
 	 * </p>
+	 * <p>
+	 * If the calling thread is interrupted while waiting, the outstanding evaluations are
+	 * cancelled and the running one is awaited so its genome is disabled; the population
+	 * is left unsorted, the interrupt flag is restored, and a
+	 * {@link CancellationException} is thrown.
+	 * </p>
 	 *
 	 * @param pop the population whose genomes will be evaluated and sorted
 	 * @throws PopulationEvaluationException if any genome's evaluation failed
+	 * @throws CancellationException if the wait for the evaluations was interrupted
 	 */
 	private synchronized void orderByHealth(Population<G, O> pop) {
 		if (THREADS > 1) throw new UnsupportedOperationException();
@@ -667,8 +676,23 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 				try {
 					executor.take().get();
 				} catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
 					console().warn("Health evaluation interrupted: " + e.getMessage());
+					// Cancel the queued evaluations and wait for the running one, so its
+					// cleanup disables its genome before this method returns.
+					s.shutdownNow();
+					while (!s.isTerminated()) {
+						try {
+							s.awaitTermination(1, TimeUnit.SECONDS);
+						} catch (InterruptedException ignored) {
+							// The interrupt is restored below.
+						}
+					}
+
+					Thread.currentThread().interrupt();
+					CancellationException cancelled = new CancellationException(
+							"Health evaluation interrupted after " + i + " of " + count + " genome(s)");
+					cancelled.initCause(e);
+					throw cancelled;
 				} catch (ExecutionException e) {
 					failed++;
 					Throwable cause = e.getCause() != null ? e.getCause() : e;
