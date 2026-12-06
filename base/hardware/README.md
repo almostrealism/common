@@ -1196,7 +1196,9 @@ for a caller that arrives interrupted, and for a listener registered after a cal
 entered `awaitReady()`, which has no waiter left to run it. If the executor refuses any of these
 hand-offs while no hand-off it accepted earlier is still queued to run them, the listeners are
 settled as failed, so `awaitReady()` reports the refusal instead of
-waiting forever and `whenReadyFailed` handlers release what the dispatch held.
+waiting forever and `whenReadyFailed` handlers release what the dispatch held. When the executor
+fails to accept a hand-off for any other reason after a caller has entered `awaitReady()`, the
+listeners are settled with that failure in the same way before it is rethrown.
 
 On an M1 Ultra, `SyntheticDenseTrainingTest#denseClassification` (60,000 steps of about 46
 dispatches each, many of them nested argument evaluations) ran in 40.0 seconds instead of 44.0

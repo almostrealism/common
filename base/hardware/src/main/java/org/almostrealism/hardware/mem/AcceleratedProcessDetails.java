@@ -708,6 +708,13 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * is a {@link RejectedExecutionException}: the started task has already decremented
 	 * {@link #queuedNotifications}. A failure of {@code execute} itself, for a task that never
 	 * started, other than a refusal is rethrown, with the hand-off no longer counted as queued.</p>
+	 *
+	 * <p>Before such a failure is rethrown, the pending listeners are settled with it exactly as
+	 * with a refusal if a waiter has already arrived (see {@link #waiterArrived}) and no accepted
+	 * hand-off is still queued: no thread is left to take them, so a waiter blocked in
+	 * {@link #awaitReady()} would otherwise wait forever and the {@link #whenReadyFailed(Consumer)}
+	 * handlers would never run. Before a waiter arrives they are left pending, since the waiter
+	 * runs them itself when it gets there.</p>
 	 */
 	private void handOffListeners() {
 		AtomicBoolean started = new AtomicBoolean();
@@ -719,17 +726,19 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 		try {
 			executor.execute(() -> runQueuedNotification(started));
 		} catch (RuntimeException | Error e) {
-			List<Runnable> refused;
+			boolean refusal = e instanceof RejectedExecutionException;
+			List<Runnable> stranded;
 
 			synchronized (this) {
 				if (started.get()) return;
 
 				queuedNotifications--;
-				if (!(e instanceof RejectedExecutionException)) throw e;
-				refused = queuedNotifications > 0 ? List.of() : takeListeners();
+				boolean settle = (refusal || waiterArrived) && queuedNotifications == 0;
+				stranded = settle ? takeListeners() : List.of();
 			}
 
-			if (!refused.isEmpty()) failListeners(refused, e);
+			if (!stranded.isEmpty()) failListeners(stranded, e);
+			if (!refusal) throw e;
 		}
 	}
 

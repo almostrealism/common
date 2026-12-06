@@ -531,6 +531,69 @@ public class AcceleratedProcessDetailsWaiterTest {
 	}
 
 	/**
+	 * When the last argument arrives while a waiter is already blocked and the executor fails to
+	 * accept the hand-off for a reason other than a refusal, no thread is left to run the listener:
+	 * it is settled with that failure before the failure reaches the delivering thread, so the
+	 * blocked waiter is released and reports it, and a {@code whenReadyFailed} handler releases
+	 * what the dispatch held.
+	 */
+	@Test(timeout = 30000)
+	public void failedSubmissionAfterWaiterArrivedReleasesBlockedWaiter() throws InterruptedException {
+		AtomicInteger submissions = new AtomicInteger();
+		IllegalStateException submissionFailure = new IllegalStateException("executor broken");
+		Executor failing = task -> {
+			submissions.incrementAndGet();
+			throw submissionFailure;
+		};
+
+		AcceleratedProcessDetails details = details(new Object[1], failing);
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<Throwable> handled = new AtomicReference<>();
+		AtomicReference<Throwable> reported = new AtomicReference<>();
+		details.whenReady(runs::incrementAndGet);
+		details.whenReadyFailed(handled::set);
+
+		Thread waiter = new Thread(() -> {
+			try {
+				details.awaitReady();
+			} catch (HardwareException e) {
+				reported.set(e.getCause());
+			}
+		}, "awaitReady waiter");
+		waiter.setDaemon(true);
+		waiter.start();
+		awaitBlocked(waiter);
+
+		Throwable delivered = null;
+
+		try {
+			details.result(0, new Object());
+		} catch (IllegalStateException e) {
+			delivered = e;
+		}
+
+		waiter.join(10000);
+		Assert.assertFalse("the blocked waiter must be released", waiter.isAlive());
+
+		if (submissions.get() == 0) {
+			// Synchronous hardware ran the listener on the delivering thread, so nothing was handed off
+			Assert.assertEquals(1, runs.get());
+			Assert.assertNull(delivered);
+			Assert.assertNull(reported.get());
+			Assert.assertNull(handled.get());
+			return;
+		}
+
+		Assert.assertEquals("the delivered argument should hand the listener off once", 1, submissions.get());
+		Assert.assertSame("the submission failure should reach the delivering thread",
+				submissionFailure, delivered);
+		Assert.assertEquals("a listener whose task was never accepted must not have run", 0, runs.get());
+		Assert.assertSame("awaitReady should report the submission failure", submissionFailure, reported.get());
+		Assert.assertSame("the failure handler should receive the submission failure",
+				submissionFailure, handled.get());
+	}
+
+	/**
 	 * When a listener registered while a waiter is already blocked is handed to an executor that
 	 * refuses it, the listener can never run: it is settled with the refusal, so the blocked waiter
 	 * is released and reports it instead of waiting forever, and a {@code whenReadyFailed} handler
