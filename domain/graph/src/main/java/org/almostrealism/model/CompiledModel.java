@@ -152,9 +152,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 */
 	private final List<PackedCollection> activations;
 
-	/** Whether {@link #activations} have been released and must be restored before the next pass. */
-	private boolean activationsReleased;
-
 	/**
 	 * Creates a new compiled model with all required components.
 	 * This constructor is typically called by {@link #compile(Model, boolean, boolean, OperationProfile)}.
@@ -356,21 +353,26 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * allocated again; the other recorded buffers are released one by one.</p>
 	 */
 	public void releaseActivations() {
-		// Known limitation: a record another live compile of the same model binds is evicted here too, and that compile's restore flag stays false
 		if (memorySharing != null) memorySharing.evict();
 		activations.forEach(PackedCollection::evict);
-		activationsReleased = true;
 	}
 
 	/**
-	 * Allocates again the activation buffers released by {@link #releaseActivations()}, if any.
+	 * Allocates again any activation buffer that has been {@link PackedCollection#evict() evicted}
+	 * since the last pass, so that the next pass dispatches against live memory.
+	 *
+	 * <p>This restores every evicted buffer unconditionally rather than tracking whether
+	 * <em>this</em> model released them, because a model's activation records belong to its
+	 * {@link Model}, not to one compilation of it. Another compiled model of the same {@code Model}
+	 * that releases its working memory, or is destroyed, evicts the very buffers this model's
+	 * operations read; restoring on this model's own release flag alone would leave them evicted and
+	 * the next pass would dispatch with {@code getMem() == null}. {@link PackedCollection#restore()}
+	 * and {@link MemorySharingRegime#restore()} are no-ops for memory that is not evicted, so this is
+	 * cheap when nothing was released.</p>
 	 */
 	protected void restoreActivations() {
-		if (!activationsReleased) return;
-
 		if (memorySharing != null) memorySharing.restore();
 		activations.forEach(PackedCollection::restore);
-		activationsReleased = false;
 	}
 
 	/**
