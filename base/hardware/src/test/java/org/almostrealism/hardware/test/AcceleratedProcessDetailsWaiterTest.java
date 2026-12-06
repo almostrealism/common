@@ -558,6 +558,66 @@ public class AcceleratedProcessDetailsWaiterTest {
 	}
 
 	/**
+	 * When an executor runs a hand-off on the calling thread and a listener in it throws a
+	 * {@link RejectedExecutionException} (as a nested dispatch refused by its own executor does),
+	 * that is a listener failure, not a refusal of the hand-off. It must not be counted as one: if
+	 * it were, the record of accepted hand-offs still queued would fall below the true number, and
+	 * a later refusal would fail listeners that a queued hand-off is still going to run.
+	 */
+	@Test(timeout = 30000)
+	public void listenerRefusalOnInlineHandOffIsNotCountedAsRefusal() {
+		HeldExecutor executor = new HeldExecutor();
+		executor.runInline(true);
+		AcceleratedProcessDetails details = details(new Object[1], executor);
+
+		AtomicInteger firstRuns = new AtomicInteger();
+		details.whenReady(() -> {
+			firstRuns.incrementAndGet();
+			throw new RejectedExecutionException("nested dispatch refused");
+		});
+
+		try {
+			details.result(0, new Object());
+		} catch (RejectedExecutionException e) {
+			// The listener's own failure, propagated by the inline executor or the synchronous path
+		}
+
+		Assert.assertEquals("the first listener should have run exactly once", 1, firstRuns.get());
+		if (executor.getReceivedCount() == 0) {
+			// Synchronous hardware ran the listener on the delivering thread, so nothing was handed off
+			return;
+		}
+
+		try {
+			details.awaitReady();
+			Assert.fail("awaitReady should report the listener's failure");
+		} catch (HardwareException e) {
+			Assert.assertTrue(e.getCause() instanceof RejectedExecutionException);
+		}
+
+		AtomicReference<Throwable> handled = new AtomicReference<>();
+		details.whenReadyFailed(handled::set);
+
+		executor.runInline(false);
+		AtomicInteger queuedRuns = new AtomicInteger();
+		details.whenReady(queuedRuns::incrementAndGet);
+		Assert.assertEquals("the later listener should be held by the executor", 2, executor.getReceivedCount());
+
+		executor.refuseNew();
+		AtomicInteger refusedRuns = new AtomicInteger();
+		details.whenReady(refusedRuns::incrementAndGet);
+		Assert.assertEquals("the last hand-off should have been refused", 1, executor.getRefusedCount());
+		Assert.assertNull("the refusal must not fail listeners an accepted hand-off will run", handled.get());
+
+		executor.runHeld();
+		Assert.assertEquals("the held hand-off should run the queued listener", 1, queuedRuns.get());
+		Assert.assertEquals("the held hand-off should run the listener whose hand-off was refused",
+				1, refusedRuns.get());
+		Assert.assertNull(handled.get());
+		Assert.assertEquals("the first listener must not run again", 1, firstRuns.get());
+	}
+
+	/**
 	 * An {@link Executor} that holds the tasks it is given until {@link #runHeld()} runs them on
 	 * the calling thread, standing in for a listener executor whose threads have not yet been
 	 * scheduled. After {@link #refuseNew()} it refuses further tasks, as a shut down executor
@@ -576,21 +636,43 @@ public class AcceleratedProcessDetailsWaiterTest {
 		/** The number of tasks refused. */
 		private int refused;
 
+		/** Whether accepted tasks are run immediately on the calling thread rather than held. */
+		private boolean inline;
+
 		/**
-		 * Holds {@code task} until {@link #runHeld()}, or refuses it after {@link #refuseNew()}.
+		 * Holds {@code task} until {@link #runHeld()}, runs it on the calling thread after
+		 * {@link #runInline(boolean) runInline(true)}, or refuses it after {@link #refuseNew()}.
 		 *
-		 * @param task the task to hold
-		 * @throws RejectedExecutionException if this executor is refusing tasks
+		 * @param task the task to hold or run
+		 * @throws RejectedExecutionException if this executor is refusing tasks, or if a task run
+		 *                                    inline throws one
 		 */
 		@Override
-		public synchronized void execute(Runnable task) {
-			if (refusing) {
-				refused++;
-				throw new RejectedExecutionException("executor shut down");
+		public void execute(Runnable task) {
+			boolean runNow;
+
+			synchronized (this) {
+				if (refusing) {
+					refused++;
+					throw new RejectedExecutionException("executor shut down");
+				}
+
+				received++;
+				runNow = inline;
+				if (!runNow) held.add(task);
 			}
 
-			held.add(task);
-			received++;
+			if (runNow) task.run();
+		}
+
+		/**
+		 * Chooses whether tasks accepted from now on are run immediately on the calling thread,
+		 * as a caller-runs executor does, or held until {@link #runHeld()}.
+		 *
+		 * @param inline true to run accepted tasks on the calling thread
+		 */
+		synchronized void runInline(boolean inline) {
+			this.inline = inline;
 		}
 
 		/** Refuses every task given from now on, keeping those already held. */

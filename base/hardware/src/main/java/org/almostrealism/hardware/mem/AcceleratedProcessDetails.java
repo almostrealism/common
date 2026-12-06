@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
@@ -126,7 +127,7 @@ import java.util.stream.Stream;
  * <pre>{@code
  * // Listeners execute via Executor
  * details.result(2, lastResult);  // Last argument
- * // -> checkReady() -> handOffListeners() -> executor.execute(this::runQueuedNotification)
+ * // -> checkReady() -> handOffListeners() -> executor.execute(runQueuedNotification)
  * // -> Listeners run on executor thread pool
  * }</pre>
  *
@@ -695,18 +696,28 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * refuse the next while the first is still queued, as one that is shut down in between does;
 	 * the queued task will run the listeners, so failing them here would abandon a dispatch that
 	 * is still going to be issued.</p>
+	 *
+	 * <p>A {@link RejectedExecutionException} is treated as a refusal only when the task has not
+	 * started. An executor that runs the task on the calling thread can propagate one thrown by a
+	 * listener instead; that is a listener failure, already recorded by
+	 * {@link #runListeners(List)}, and is rethrown as any other listener failure would be, without
+	 * touching {@link #queuedNotifications}, which the started task has already decremented.</p>
 	 */
 	private void handOffListeners() {
+		AtomicBoolean started = new AtomicBoolean();
+
 		synchronized (this) {
 			queuedNotifications++;
 		}
 
 		try {
-			executor.execute(this::runQueuedNotification);
+			executor.execute(() -> runQueuedNotification(started));
 		} catch (RejectedExecutionException e) {
 			List<Runnable> refused;
 
 			synchronized (this) {
+				if (started.get()) throw e;
+
 				queuedNotifications--;
 				refused = queuedNotifications > 0 ? List.of() : takeListeners();
 			}
@@ -717,14 +728,19 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 
 	/**
 	 * Runs on the {@link #executor} for a hand-off it accepted (see {@link #handOffListeners()}):
-	 * records that the hand-off is no longer queued and runs the listeners still pending, taking
-	 * them under the same monitor so that a hand-off refused from now on settles exactly those this
-	 * task did not take.
+	 * records that the hand-off has started and is no longer queued, and runs the listeners still
+	 * pending, taking them under the same monitor so that a hand-off refused from now on settles
+	 * exactly those this task did not take.
+	 *
+	 * @param started set, under the instance monitor, once this task has started, so that the
+	 *                hand-off that submitted it never treats an exception the task itself raised
+	 *                as a refusal
 	 */
-	private void runQueuedNotification() {
+	private void runQueuedNotification(AtomicBoolean started) {
 		List<Runnable> pending;
 
 		synchronized (this) {
+			started.set(true);
 			queuedNotifications--;
 			pending = takeListeners();
 		}
