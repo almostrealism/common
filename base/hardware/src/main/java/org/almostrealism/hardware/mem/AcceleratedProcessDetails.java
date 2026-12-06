@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
@@ -258,6 +259,14 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 
 	/** Listeners to notify when all arguments are ready. */
 	private List<Runnable> listeners;
+
+	/**
+	 * Whether a thread has already entered {@link #awaitReady()} and passed the point at which it
+	 * runs pending listeners itself (see {@link #runPendingListeners()}). A listener registered
+	 * after that point has no waiter left to run it, so {@link #whenReady(Runnable)} hands it to
+	 * the {@link #executor} instead of leaving it pending. Guarded by {@code this}.
+	 */
+	private boolean waiterArrived;
 
 	/**
 	 * Handlers to run when the arguments can never become ready &mdash; i.e. when
@@ -626,7 +635,13 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * set, since {@link #awaitReady()} then does not wait for the listeners at all. Nothing is run
 	 * on an interrupted thread either: the listeners still pending are handed to the executor
 	 * instead, and the thread waits for it, since {@link #whenReady(Runnable)} leaves listeners
-	 * that are ready when it registers them to the waiter rather than to the executor.</p>
+	 * that are ready when it registers them to the waiter rather than to the executor. If the
+	 * executor refuses them, they can never run, so they are settled with that refusal (see
+	 * {@link #failListeners(Throwable)}) for {@link #awaitReady()} to report.</p>
+	 *
+	 * <p>Whatever happens here, the waiter is recorded as having arrived (see
+	 * {@link #waiterArrived}), so a listener registered from now on is handed to the executor
+	 * rather than left for a waiter that has already passed this point.</p>
 	 */
 	private void runPendingListeners() {
 		if (readyLatch == null) return;
@@ -635,6 +650,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 		boolean handOff = false;
 
 		synchronized (this) {
+			waiterArrived = true;
 			if (arguments == null) return;
 
 			if (Thread.currentThread().isInterrupted()) {
@@ -645,7 +661,15 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 		}
 
 		// Outside the monitor, which no listener may run under (see notifyListeners)
-		if (handOff) executor.execute(this::notifyListeners);
+		if (handOff) {
+			try {
+				executor.execute(this::notifyListeners);
+			} catch (RejectedExecutionException e) {
+				List<Runnable> refused = takeListeners();
+				if (!refused.isEmpty()) failListeners(refused, e);
+			}
+		}
+
 		if (pending == null) return;
 
 		try {
@@ -711,8 +735,18 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * @param failure the failure that prevents the listeners from running
 	 */
 	private void failListeners(Throwable failure) {
-		List<Runnable> pending = takeListeners();
+		failListeners(takeListeners(), failure);
+	}
 
+	/**
+	 * Settles {@code pending}, listeners already taken from this instance, with {@code failure}
+	 * instead of running them, exactly as {@link #failListeners(Throwable)} settles the
+	 * listeners it takes.
+	 *
+	 * @param pending the taken listeners that will never run
+	 * @param failure the failure that prevents them from running
+	 */
+	private void failListeners(List<Runnable> pending, Throwable failure) {
 		List<Consumer<Throwable>> handlers;
 		synchronized (this) {
 			listenerFailure = failure;
@@ -798,13 +832,22 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * last argument is delivered while the invocation is still being constructed: a listener
 	 * registered afterwards is handled by the check {@link #whenReady(Runnable)} makes itself.</p>
 	 *
+	 * <p>A listener is left to the waiter only while no waiter has yet passed the point in
+	 * {@link #awaitReady()} where it runs pending listeners (see {@link #waiterArrived}). That is
+	 * decided under the same monitor in which the arguments are processed, so either the waiter
+	 * arrives afterwards and finds the arguments processed and the listener pending, or it has
+	 * already arrived and the listener is handed to the executor; it is never left unconsumed.</p>
+	 *
 	 * @param handOff whether listeners ready to run are handed to the {@link #executor} on
-	 *                asynchronous hardware, rather than left for the thread awaiting the latch
+	 *                asynchronous hardware even before a waiter has arrived, rather than left
+	 *                for the thread about to await the latch
 	 */
 	private void checkReady(boolean handOff) {
 		boolean pending;
+		boolean noWaiterToRun;
 
 		synchronized (this) {
+			noWaiterToRun = readyLatch == null || waiterArrived;
 			if (!isReady()) return;
 
 			if (arguments == null) {
@@ -821,7 +864,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 
 		if (!Hardware.getLocalHardware().isAsync()) {
 			notifyListeners();
-		} else if (handOff && pending) {
+		} else if ((handOff || noWaiterToRun) && pending) {
 			// With no listener registered there is nothing to hand over: whenReady checks again
 			executor.execute(this::notifyListeners);
 		}
@@ -908,7 +951,8 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * <p>If all arguments are already available, the listener runs on the calling thread when
 	 * hardware is synchronous. With asynchronous hardware it is left for the thread that awaits
 	 * the {@link #setReadyLatch readiness latch} to run in {@link #awaitReady()} when a latch is
-	 * set, and is otherwise handed to the {@link #executor} (see {@link #checkReady(boolean)}).
+	 * set and no thread has yet entered {@link #awaitReady()}, and is otherwise handed to the
+	 * {@link #executor} (see {@link #checkReady(boolean)}).
 	 * Otherwise, the listener is queued and will execute when the last argument
 	 * is provided via {@link #result(int, Object)}.</p>
 	 *
@@ -919,7 +963,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 			this.listeners.add(r);
 		}
 
-		checkReady(readyLatch == null);
+		checkReady(false);
 	}
 
 	/**
