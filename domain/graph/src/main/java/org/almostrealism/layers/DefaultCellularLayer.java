@@ -327,12 +327,14 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * {@inheritDoc}
 	 *
 	 * <p>Appends the input record (while input tracking is enabled), the output record, and
-	 * every record added with {@link #addRecord(PackedCollection)}.</p>
+	 * every record added with {@link #addRecord(PackedCollection)}. A {@link #retainOutput()
+	 * retained} output is left out, since it is kept readable after a pass and must not be
+	 * evicted with the transient activation buffers these records are released as.</p>
 	 */
 	@Override
 	public void appendRecords(List<PackedCollection> records) {
 		if (input != null) records.add(input);
-		if (output != null) records.add(output);
+		if (output != null && !outputRetained) records.add(output);
 		records.addAll(auxiliaryRecords);
 	}
 

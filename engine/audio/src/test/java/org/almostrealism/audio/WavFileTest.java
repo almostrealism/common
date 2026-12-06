@@ -1003,6 +1003,21 @@ public class WavFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Writes a little-endian value of the given width into a byte array.
+	 *
+	 * @param bytes    the byte array
+	 * @param pos      the starting offset
+	 * @param value    the value to write
+	 * @param numBytes the number of bytes to write
+	 */
+	private static void putLe(byte[] bytes, int pos, long value, int numBytes) {
+		for (int b = 0; b < numBytes; b++) {
+			bytes[pos + b] = (byte) (value & 0xFF);
+			value >>= 8;
+		}
+	}
+
+	/**
 	 * Writing with a root note emits a standard {@code smpl} chunk, positioned after the format
 	 * chunk and before the data chunk, that carries the MIDI unity note, a zero pitch fraction, the
 	 * sample period derived from the sample rate, and no sample loops. The RIFF container size in the
@@ -1107,6 +1122,51 @@ public class WavFileTest extends TestSuiteBase {
 		try (WavFile wav = WavFile.openWavFile(file)) {
 			Assert.assertEquals(48, wav.getUnityNote());
 			Assert.assertEquals(4, wav.getNumFrames());
+		}
+	}
+
+	/**
+	 * A {@code smpl} chunk whose data carries sampler-specific bytes after the fixed fields — which
+	 * the RIFF specification permits — is parsed by reading the fixed fields and skipping the rest,
+	 * so the MIDI unity note is read and the following data chunk is still found at the right offset.
+	 * This exercises the chunk parser's skip of trailing bytes within a {@code smpl} chunk.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 60000)
+	public void samplerChunkWithTrailingDataSkipsToDataChunk() throws IOException {
+		File file = tempWav();
+
+		// RIFF/WAVE header, a 16-byte PCM format chunk, a smpl chunk of 36 fixed bytes plus 8 bytes
+		// of trailing sampler-specific data, and a 4-byte (two mono 16-bit frames) data chunk.
+		byte[] b = new byte[100];
+		b[0] = 'R'; b[1] = 'I'; b[2] = 'F'; b[3] = 'F';
+		putLe(b, 4, 92, 4);
+		b[8] = 'W'; b[9] = 'A'; b[10] = 'V'; b[11] = 'E';
+
+		b[12] = 'f'; b[13] = 'm'; b[14] = 't'; b[15] = ' ';
+		putLe(b, 16, 16, 4);
+		putLe(b, 20, 1, 2);        // PCM compression code
+		putLe(b, 22, 1, 2);        // mono
+		putLe(b, 24, SAMPLE_RATE, 4);
+		putLe(b, 28, SAMPLE_RATE * 2, 4);  // byte rate
+		putLe(b, 32, 2, 2);        // block align
+		putLe(b, 34, 16, 2);       // valid bits
+
+		b[36] = 's'; b[37] = 'm'; b[38] = 'p'; b[39] = 'l';
+		putLe(b, 40, 44, 4);       // 36 fixed bytes + 8 trailing
+		putLe(b, 56, 60, 4);       // MIDI unity note, at offset 12 of the smpl data (byte 44 + 12)
+
+		b[88] = 'd'; b[89] = 'a'; b[90] = 't'; b[91] = 'a';
+		putLe(b, 92, 4, 4);        // two 16-bit mono frames
+
+		try (FileOutputStream fos = new FileOutputStream(file)) {
+			fos.write(b);
+		}
+
+		try (WavFile wav = WavFile.openWavFile(file)) {
+			Assert.assertEquals("unity note read from the fixed smpl fields", 60, wav.getUnityNote());
+			Assert.assertEquals("trailing smpl bytes skipped to reach the data chunk", 2, wav.getNumFrames());
 		}
 	}
 

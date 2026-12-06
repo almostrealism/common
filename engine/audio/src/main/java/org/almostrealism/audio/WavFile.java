@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.io.OutputStream;
@@ -567,14 +568,13 @@ public class WavFile implements AutoCloseable {
 				numChunkBytes -= 16;
 				if (numChunkBytes > 0) wavFile.iStream.skip(numChunkBytes);
 			} else if (chunkID == SMPL_CHUNK_ID && chunkSize >= SMPL_CHUNK_BASE_SIZE) {
-				bytesRead = wavFile.iStream.read(wavFile.buffer, 0, SMPL_CHUNK_BASE_SIZE);
-				if (bytesRead != SMPL_CHUNK_BASE_SIZE) throw new IOException("Could not read smpl chunk");
+				readFully(wavFile.iStream, wavFile.buffer, 0, SMPL_CHUNK_BASE_SIZE);
 
 				wavFile.unityNote = (int) getLE(wavFile.buffer, 12, 4);
 				wavFile.pitchFraction = (int) getLE(wavFile.buffer, 16, 4);
 
 				numChunkBytes -= SMPL_CHUNK_BASE_SIZE;
-				if (numChunkBytes > 0) wavFile.iStream.skip(numChunkBytes);
+				if (numChunkBytes > 0) skipFully(wavFile.iStream, numChunkBytes);
 			} else if (chunkID == DATA_CHUNK_ID) {
 				// Check if we've found the format chunk,
 				// If not, throw an exception as we need the format information
@@ -644,6 +644,49 @@ public class WavFile implements AutoCloseable {
 		for (int b = 0; b < numBytes; b++) val = (val << 8) + (buffer[--pos] & 0xFF);
 
 		return val;
+	}
+
+	/**
+	 * Reads exactly {@code length} bytes from the stream into the buffer, looping until they have
+	 * all arrived, since {@link InputStream#read(byte[], int, int)} may return fewer bytes than
+	 * requested even when the stream has not ended.
+	 *
+	 * @param stream the stream to read from
+	 * @param buffer the buffer to read into
+	 * @param offset the position in the buffer to read into
+	 * @param length the number of bytes to read
+	 * @throws IOException if the stream ends before {@code length} bytes are read, or on error
+	 */
+	private static void readFully(InputStream stream, byte[] buffer, int offset, int length) throws IOException {
+		int total = 0;
+		while (total < length) {
+			int read = stream.read(buffer, offset + total, length - total);
+			if (read < 0) throw new IOException("Reached end of file while reading " + length + " bytes");
+			total += read;
+		}
+	}
+
+	/**
+	 * Skips exactly {@code count} bytes of the stream, looping until they are all consumed, since
+	 * {@link InputStream#skip(long)} may skip fewer bytes than requested. When the stream ends
+	 * before {@code count} bytes are skipped the skip stops, leaving the remaining bytes unskipped.
+	 *
+	 * @param stream the stream to skip
+	 * @param count  the number of bytes to skip
+	 * @throws IOException if the stream encounters an error
+	 */
+	private static void skipFully(InputStream stream, long count) throws IOException {
+		long remaining = count;
+		while (remaining > 0) {
+			long skipped = stream.skip(remaining);
+			if (skipped > 0) {
+				remaining -= skipped;
+			} else if (stream.read() < 0) {
+				break;
+			} else {
+				remaining--;
+			}
+		}
 	}
 
 	/**
