@@ -216,6 +216,12 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase implements 
 			PackedCollection retained = model.generate(7, prompt, SECONDS).evaluate();
 
 			try {
+				int retainedLength = retained.getMemLength();
+				double[] retainedValues = new double[retainedLength];
+				for (int i = 0; i < retainedLength; i++) {
+					retainedValues[i] = retained.toDouble(i);
+				}
+
 				long held = allocatedMemory();
 				long resident = constructed + allocatedMemoryOf(allWeights(weights));
 				log("allocatedWithWorkingMemory=" + held + " residentLevel=" + resident);
@@ -232,9 +238,9 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase implements 
 				PackedCollection released = model.generate(7, prompt, SECONDS).evaluate();
 
 				try {
-					assertEquals(retained.getMemLength(), released.getMemLength());
-					for (int i = 0; i < retained.getMemLength(); i++) {
-						assertEquals("sample " + i, retained.toDouble(i), released.toDouble(i), 0.0);
+					assertEquals(retainedLength, released.getMemLength());
+					for (int i = 0; i < retainedLength; i++) {
+						assertEquals("sample " + i, retainedValues[i], released.toDouble(i), 0.0);
 					}
 				} finally {
 					released.destroy();

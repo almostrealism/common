@@ -132,10 +132,20 @@ public class WaveDataProviderAdapterConcurrencyTest extends TestSuiteBase {
 			}));
 		}
 
-		threads.forEach(Thread::start);
+		for (Thread thread : threads) {
+			thread.setDaemon(true);
+			thread.start();
+		}
 		start.countDown();
-		Assert.assertTrue("threads did not finish within the timeout",
-				done.await(90, TimeUnit.SECONDS));
+
+		boolean finished = done.await(90, TimeUnit.SECONDS);
+		if (!finished) {
+			threads.forEach(Thread::interrupt);
+		}
+		for (Thread thread : threads) {
+			thread.join(5000);
+		}
+		Assert.assertTrue("threads did not finish within the timeout", finished);
 
 		if (failure.get() != null) {
 			throw new AssertionError("a concurrent get()/evict() call failed", failure.get());
