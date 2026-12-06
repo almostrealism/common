@@ -110,10 +110,24 @@ Grounded in the code as it stands:
    component helpers at that shape. Adding them is allowed; changing the existing
    methods is not.
 
+   Reproduce with the same evaluation path the test uses. `ropeFormulaGradient`
+   calls `TestFeatures.kernelTest(name, supply, validate, false, false, true)`, so
+   only the **optimized** mode runs. It adds the assignment of the delta into a
+   pre-allocated 262 144-element output to an `OperationList`, together with a
+   `copy` of that output into a second collection, and runs `op.optimize()`.
+   The direct `p.get().evaluate()` and plain `OperationList` modes are disabled.
+   A reproduction that evaluates the delta some other way may compile different
+   kernels, and so may miss the crash.
+
 2. **Read the generated kernel, don't theorise.** Per the kernel-behaviour rule,
    load the operation profile (the test writes `results/ropeRealistic.xml`) in
    `ar-profile-analyzer` and inspect `get_source` and the argument offsets/sizes
-   for the delta kernel. A SIGABRT on OpenCL most often means an out-of-bounds
+   for the delta kernel. One caveat: the test calls `profile.save(...)` only after
+   `kernelTest` returns. A run that aborts the VM therefore writes **no** profile.
+   On a host where the crash reproduces, the source has to come from a run that
+   does not abort. Options are a passing backend, which renders different source
+   for the same tree, or a reproduction that saves the profile before it executes
+   the kernel. Otherwise the analyzer has nothing to load. A SIGABRT on OpenCL most often means an out-of-bounds
    device access or a glibc heap abort from a mis-sized buffer in a generated
    `subset`/`concat` gradient kernel — which is read directly off the generated
    source and its argument bindings, not inferred from execution ordering. (A
