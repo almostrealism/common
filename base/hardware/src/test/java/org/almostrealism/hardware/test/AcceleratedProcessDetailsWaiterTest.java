@@ -251,6 +251,59 @@ public class AcceleratedProcessDetailsWaiterTest {
 	}
 
 	/**
+	 * A dispatch that is ready when its listener is registered, as it is for an operation whose
+	 * arguments are all in hand when it is applied, is left to the thread that waits for it:
+	 * nothing is handed to the executor, so issuing it wakes no other thread.
+	 */
+	@Test(timeout = 30000)
+	public void readyDispatchWakesNoExecutorThread() {
+		HeldExecutor executor = new HeldExecutor();
+		AcceleratedProcessDetails details = details(new Object[] { new Object() }, executor);
+
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<Thread> ranOn = new AtomicReference<>();
+
+		details.whenReady(() -> {
+			runs.incrementAndGet();
+			ranOn.set(Thread.currentThread());
+		});
+
+		details.awaitReady();
+
+		Assert.assertEquals("the dispatch should have been issued before awaitReady returned", 1, runs.get());
+		Assert.assertSame("the waiting thread should issue the dispatch", Thread.currentThread(), ranOn.get());
+		Assert.assertEquals("a ready dispatch must not be handed to the executor", 0, executor.getReceivedCount());
+	}
+
+	/**
+	 * An argument delivered before any listener is registered, as happens while an invocation is
+	 * still being constructed, hands nothing to the executor, since there is nothing yet for it to
+	 * run: the listener registered afterwards is issued by the thread that waits for it.
+	 */
+	@Test(timeout = 30000)
+	public void argumentDeliveredBeforeListenerHandsNothingToExecutor() {
+		HeldExecutor executor = new HeldExecutor();
+		AcceleratedProcessDetails details = details(new Object[1], executor);
+
+		details.result(0, new Object());
+		Assert.assertEquals("no listener is registered for the executor to run", 0, executor.getReceivedCount());
+
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<Thread> ranOn = new AtomicReference<>();
+
+		details.whenReady(() -> {
+			runs.incrementAndGet();
+			ranOn.set(Thread.currentThread());
+		});
+
+		details.awaitReady();
+
+		Assert.assertEquals(1, runs.get());
+		Assert.assertSame("the waiting thread should issue the dispatch", Thread.currentThread(), ranOn.get());
+		Assert.assertEquals("the dispatch must not be handed to the executor", 0, executor.getReceivedCount());
+	}
+
+	/**
 	 * An {@link Executor} that holds the tasks it is given until {@link #runHeld()} runs them on
 	 * the calling thread, standing in for a listener executor whose threads have not yet been
 	 * scheduled.
@@ -258,6 +311,9 @@ public class AcceleratedProcessDetailsWaiterTest {
 	private static final class HeldExecutor implements Executor {
 		/** Tasks received and not yet run. */
 		private final List<Runnable> held = new ArrayList<>();
+
+		/** The number of tasks received, whether or not they have been run since. */
+		private int received;
 
 		/**
 		 * Holds {@code task} until {@link #runHeld()}.
@@ -267,6 +323,16 @@ public class AcceleratedProcessDetailsWaiterTest {
 		@Override
 		public synchronized void execute(Runnable task) {
 			held.add(task);
+			received++;
+		}
+
+		/**
+		 * Returns the number of tasks this executor has been given, including those already run.
+		 *
+		 * @return the number of tasks received
+		 */
+		synchronized int getReceivedCount() {
+			return received;
 		}
 
 		/** Runs, on the calling thread, every task held so far. */

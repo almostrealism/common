@@ -1182,6 +1182,22 @@ the one before it, including the earlier value a merged completion carries
 46 seconds instead of 59 on that machine. `getOrderingWaitCount()` reports the waits a runner
 still encodes and `getFinishedDependencyCount()` the dependencies it honored without one.
 
+### 11. Issuing a Dispatch on the Thread That Applies It
+
+`AcceleratedOperation.apply` registers the listener that issues a dispatch with the invocation's
+`AcceleratedProcessDetails` (`whenReady`), and every caller then waits in `awaitReady()` until
+that listener has run. When the arguments are already in hand as the listener is registered,
+which is the usual case, the waiting thread runs the listener itself and nothing is handed to the
+compute context's executor. Handing it over as well cost every dispatch a task that woke a pool
+thread, and, whenever that thread took the listener first, parked the caller until the pool
+thread had issued the dispatch and woken it again. The executor still runs the listeners when
+the last argument is delivered later on another thread, since the caller may already be blocked,
+and for a caller that arrives interrupted.
+
+On an M1 Ultra, `SyntheticDenseTrainingTest#denseClassification` (60,000 steps of about 46
+dispatches each, many of them nested argument evaluations) ran in 40.0 seconds instead of 44.0
+on Metal, and in 35.5 instead of 38.3 on the native backend.
+
 ## Advanced Topics
 
 ### Custom ComputeRequirements

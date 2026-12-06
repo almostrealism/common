@@ -131,7 +131,10 @@ import java.util.stream.Stream;
  *
  * <p>A thread that reaches {@link #awaitReady()} before an executor thread has taken the
  * listeners runs them itself instead of parking until one does; whichever thread takes them
- * first runs them, exactly once.</p>
+ * first runs them, exactly once. When a {@link #setReadyLatch readiness latch} is set and the
+ * arguments are already processed as {@link #whenReady(Runnable)} registers a listener, the
+ * listener is not handed to the executor at all: it is left for the thread that awaits the latch,
+ * which is the thread about to wait for it, so issuing a dispatch wakes no other thread.</p>
  *
  * <h2>Two-stage synchronization: readiness latch vs. completion semaphore</h2>
  *
@@ -604,31 +607,46 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * Runs, on the calling thread, the listeners that are ready to run but have not yet been
 	 * taken by the {@link #executor}. Called by {@link #awaitReady()}.
 	 *
-	 * <p>With asynchronous hardware, {@link #checkReady()} hands the listeners to the
-	 * {@link #executor} as soon as the arguments are processed, and every caller of
-	 * {@code AcceleratedOperation.apply} then waits in {@link #awaitReady()} for them to have run.
-	 * The waiting thread would do nothing but wait, while an executor thread is woken to issue the
-	 * dispatch and then wakes the waiter in turn &mdash; two cross-thread hand-offs, each costing
-	 * far more than issuing a small kernel. Whichever of the two threads takes the listeners first
-	 * runs them; the other finds none left. Listeners taken here run exactly as on the executor,
-	 * outside this instance's monitor, recording a failure for {@link #awaitReady()} to report and
-	 * counting down the {@link #readyLatch readiness latch}.</p>
+	 * <p>Every caller of {@code AcceleratedOperation.apply} waits in {@link #awaitReady()} for the
+	 * listener that issues the dispatch to have run. If the waiting thread left it to an
+	 * {@link #executor} thread, it would do nothing but wait while that thread is woken to issue
+	 * the dispatch and then wakes the waiter in turn &mdash; two cross-thread hand-offs, each
+	 * costing far more than issuing a small kernel. So listeners that are ready when
+	 * {@link #whenReady(Runnable)} registers them are never handed to the executor (see
+	 * {@link #checkReady(boolean)}), and run here; listeners made ready later, by an argument
+	 * delivered on another thread, are handed to the executor in case the waiter is already
+	 * blocked, and whichever thread takes them first runs them while the other finds none left.
+	 * Listeners taken here run exactly as on the executor, outside this instance's monitor,
+	 * recording a failure for {@link #awaitReady()} to report and counting down the
+	 * {@link #readyLatch readiness latch}.</p>
 	 *
 	 * <p>Nothing is run before the arguments have been processed, since a listener must never see
 	 * them otherwise (they are then still being delivered, and the delivering thread hands the
 	 * listeners to the executor once the last arrives). Nothing is run when no readiness latch is
-	 * set, since {@link #awaitReady()} then does not wait for the listeners at all, nor on an
-	 * interrupted thread, which waits for the executor exactly as before.</p>
+	 * set, since {@link #awaitReady()} then does not wait for the listeners at all. Nothing is run
+	 * on an interrupted thread either: the listeners still pending are handed to the executor
+	 * instead, and the thread waits for it, since {@link #whenReady(Runnable)} leaves listeners
+	 * that are ready when it registers them to the waiter rather than to the executor.</p>
 	 */
 	private void runPendingListeners() {
-		if (readyLatch == null || Thread.currentThread().isInterrupted()) return;
+		if (readyLatch == null) return;
 
-		List<Runnable> pending;
+		List<Runnable> pending = null;
+		boolean handOff = false;
 
 		synchronized (this) {
 			if (arguments == null) return;
-			pending = takeListeners();
+
+			if (Thread.currentThread().isInterrupted()) {
+				handOff = !listeners.isEmpty();
+			} else {
+				pending = takeListeners();
+			}
 		}
+
+		// Outside the monitor, which no listener may run under (see notifyListeners)
+		if (handOff) executor.execute(this::notifyListeners);
+		if (pending == null) return;
 
 		try {
 			runListeners(pending);
@@ -759,6 +777,33 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * and the failure would be lost on whichever thread delivered the last argument.</p>
 	 */
 	protected void checkReady() {
+		checkReady(true);
+	}
+
+	/**
+	 * Checks if all arguments are ready and, if so, processes them and has the listeners run,
+	 * as described for {@link #checkReady()}.
+	 *
+	 * <p>With asynchronous hardware, {@code handOff} decides who runs the listeners. When it is
+	 * true they are handed to the {@link #executor}, which is required whenever the thread that
+	 * waits for them may already be blocked in {@link #awaitReady()}: an argument delivered by
+	 * {@link #result(int, Object, Semaphore)} on another thread is that case. When it is false they
+	 * are left pending for the thread that awaits the {@link #readyLatch readiness latch}, which
+	 * runs them in {@link #awaitReady()} (see {@link #runPendingListeners()}). That is what
+	 * {@link #whenReady(Runnable)} does when the latch is set, since the thread registering the
+	 * listener is the one about to wait for it; handing them to the executor as well would cost
+	 * every dispatch a task that wakes an executor thread only to find nothing left to run, and,
+	 * when that thread takes the listener first, would park the waiter until it is woken again.
+	 * Nothing is handed over while no listener is registered either, which is the case when the
+	 * last argument is delivered while the invocation is still being constructed: a listener
+	 * registered afterwards is handled by the check {@link #whenReady(Runnable)} makes itself.</p>
+	 *
+	 * @param handOff whether listeners ready to run are handed to the {@link #executor} on
+	 *                asynchronous hardware, rather than left for the thread awaiting the latch
+	 */
+	private void checkReady(boolean handOff) {
+		boolean pending;
+
 		synchronized (this) {
 			if (!isReady()) return;
 
@@ -770,12 +815,15 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 					throw e;
 				}
 			}
+
+			pending = !listeners.isEmpty();
 		}
 
-		if (Hardware.getLocalHardware().isAsync()) {
-			executor.execute(this::notifyListeners);
-		} else {
+		if (!Hardware.getLocalHardware().isAsync()) {
 			notifyListeners();
+		} else if (handOff && pending) {
+			// With no listener registered there is nothing to hand over: whenReady checks again
+			executor.execute(this::notifyListeners);
 		}
 	}
 
@@ -857,8 +905,10 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	/**
 	 * Registers a listener to be notified when all arguments are ready.
 	 *
-	 * <p>If all arguments are already available, the listener may execute immediately
-	 * (synchronously or asynchronously based on {@link Hardware#isAsync()}).
+	 * <p>If all arguments are already available, the listener runs on the calling thread when
+	 * hardware is synchronous. With asynchronous hardware it is left for the thread that awaits
+	 * the {@link #setReadyLatch readiness latch} to run in {@link #awaitReady()} when a latch is
+	 * set, and is otherwise handed to the {@link #executor} (see {@link #checkReady(boolean)}).
 	 * Otherwise, the listener is queued and will execute when the last argument
 	 * is provided via {@link #result(int, Object)}.</p>
 	 *
@@ -869,7 +919,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 			this.listeners.add(r);
 		}
 
-		checkReady();
+		checkReady(readyLatch == null);
 	}
 
 	/**
