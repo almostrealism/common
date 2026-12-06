@@ -272,8 +272,10 @@ public class AudioScenePopulation implements Population<PackedCollection, Tempor
 	 * <p>Like the cache epoch advanced in {@link #enableGenome(Genome)}, the renderer cache is
 	 * global to the process, which is why the release is made here, by the driver that knows a
 	 * genome's evaluation has ended. A render of another scene that is under way is not
-	 * disturbed: a renderer is released only between its dispatches, and the next dispatch of
-	 * that shape compiles a new one.</p>
+	 * disturbed: a renderer is released only between its dispatches, and a dispatch of that
+	 * shape, including one that looked the released renderer up just before the release,
+	 * compiles a new cached renderer. That other render does pay to recompile its shapes after
+	 * each genome.</p>
 	 */
 	@Override
 	public void disableGenome() {

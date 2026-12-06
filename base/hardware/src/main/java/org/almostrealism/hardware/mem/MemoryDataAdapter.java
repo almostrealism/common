@@ -518,8 +518,14 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 */
 	public boolean isEvicted() { return evictedFrom != null; }
 
+	/**
+	 * Releases the backing memory of this data. Destroying data that is already destroyed does
+	 * nothing, and the release is synchronized, as {@link #evict()} is, so that two owners that
+	 * both release the same buffer, such as a {@link Heap} stage
+	 * and a consumer that adopted the buffer's release, never return its memory twice.
+	 */
 	@Override
-	public void destroy() {
+	public synchronized void destroy() {
 		evictedFrom = null;
 
 		if (delegateMem != null && !delegateMem.isDestroyed()) {

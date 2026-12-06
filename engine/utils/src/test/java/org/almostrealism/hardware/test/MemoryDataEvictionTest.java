@@ -23,6 +23,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * Verifies the contract of {@link org.almostrealism.hardware.mem.MemoryDataAdapter#evict()} and
  * {@link org.almostrealism.hardware.mem.MemoryDataAdapter#restore()} directly on collections:
@@ -173,6 +176,50 @@ public class MemoryDataEvictionTest extends TestSuiteBase {
 			assertEquals(6.0, data.toDouble(SIZE - 1));
 		} finally {
 			data.destroy();
+		}
+	}
+
+	/**
+	 * A buffer released by two owners, as a heap stage and a consumer that adopted the release
+	 * both release an output allocated for one request, is destroyed once: the second destroy,
+	 * whether it runs after the first or alongside it on another thread, finds no memory to
+	 * return, throws nothing, and leaves the data destroyed.
+	 *
+	 * @throws InterruptedException if the test thread is interrupted while joining
+	 */
+	@Test(timeout = 60000)
+	public void destroyByTwoOwnersReleasesOnce() throws InterruptedException {
+		PackedCollection sequential = new PackedCollection(shape(SIZE));
+		sequential.destroy();
+		sequential.destroy();
+		Assert.assertNull(sequential.getMem());
+		assertTrue(sequential.isDestroyed());
+
+		for (int i = 0; i < 64; i++) {
+			PackedCollection shared = new PackedCollection(shape(SIZE));
+			AtomicReference<Throwable> failure = new AtomicReference<>();
+			CountDownLatch start = new CountDownLatch(1);
+
+			Runnable owner = () -> {
+				try {
+					start.await();
+					shared.destroy();
+				} catch (Throwable t) {
+					failure.compareAndSet(null, t);
+				}
+			};
+
+			Thread heap = new Thread(owner);
+			Thread consumer = new Thread(owner);
+			heap.start();
+			consumer.start();
+			start.countDown();
+			heap.join(10000);
+			consumer.join(10000);
+
+			Assert.assertNull("destroying from two owners must not fail", failure.get());
+			Assert.assertNull(shared.getMem());
+			assertTrue(shared.isDestroyed());
 		}
 	}
 }

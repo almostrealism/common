@@ -615,6 +615,12 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 * is left unsorted, the interrupt flag is restored, and a
 	 * {@link CancellationException} is thrown.
 	 * </p>
+	 * <p>
+	 * An evaluation that fails with an {@link Error}, such as an {@link OutOfMemoryError},
+	 * is not aggregated with ordinary failures: the remaining evaluations are cancelled and the
+	 * running one is awaited, as for an interrupt, and the {@link Error} itself is rethrown,
+	 * so a fatal condition ends the cycle instead of being retried on the next genome.
+	 * </p>
 	 *
 	 * @param pop the population whose genomes will be evaluated and sorted
 	 * @throws PopulationEvaluationException if any genome's evaluation failed
@@ -677,16 +683,7 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 					executor.take().get();
 				} catch (InterruptedException e) {
 					console().warn("Health evaluation interrupted: " + e.getMessage());
-					// Cancel the queued evaluations and wait for the running one, so its
-					// cleanup disables its genome before this method returns.
-					s.shutdownNow();
-					while (!s.isTerminated()) {
-						try {
-							s.awaitTermination(1, TimeUnit.SECONDS);
-						} catch (InterruptedException ignored) {
-							// The interrupt is restored below.
-						}
-					}
+					cancelAndAwait(s);
 
 					Thread.currentThread().interrupt();
 					CancellationException cancelled = new CancellationException(
@@ -694,8 +691,13 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 					cancelled.initCause(e);
 					throw cancelled;
 				} catch (ExecutionException e) {
-					failed++;
 					Throwable cause = e.getCause() != null ? e.getCause() : e;
+					if (cause instanceof Error) {
+						cancelAndAwait(s);
+						throw (Error) cause;
+					}
+
+					failed++;
 					if (firstCause == null) firstCause = cause;
 				}
 			}
@@ -736,6 +738,28 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 			if (evaluationListener != null) evaluationListener.accept(null);
 			s.shutdown();
 		}
+	}
+
+	/**
+	 * Cancels the evaluations still queued on {@code service} and waits for the one running to
+	 * finish, so its cleanup disables its genome before the caller returns. An interrupt that
+	 * arrives during the wait does not cut it short; it is restored on the calling thread once
+	 * the wait is over.
+	 *
+	 * @param service the executor running the evaluations
+	 */
+	private static void cancelAndAwait(ExecutorService service) {
+		service.shutdownNow();
+		boolean interrupted = false;
+		while (!service.isTerminated()) {
+			try {
+				service.awaitTermination(1, TimeUnit.SECONDS);
+			} catch (InterruptedException e) {
+				interrupted = true;
+			}
+		}
+
+		if (interrupted) Thread.currentThread().interrupt();
 	}
 
 	@Override

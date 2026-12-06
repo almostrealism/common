@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Production dispatch site for the batched pattern rendering path.
@@ -177,7 +178,9 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * population that scores genomes on a reused runner when each genome's evaluation ends,
 	 * because every genome brings render-window shapes of its own. A render under way elsewhere
 	 * is not broken by a release: each renderer is destroyed between its dispatches, and a
-	 * renderer that is dispatched again after it is destroyed rebuilds its buffers and kernels.</p>
+	 * dispatch that looked up a renderer before it was released finds, once it holds the
+	 * renderer's monitor, that it is no longer cached and compiles the shape afresh through the
+	 * cache (see {@link #dispatchOn}), so no evicted renderer is ever rebuilt outside it.</p>
 	 */
 	public static void clearCompiledRenderers() {
 		List<Runnable> releases = new ArrayList<>();
@@ -299,10 +302,45 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * @return the renderer compiled for that shape
 	 */
 	public BatchedPatternRenderer rendererFor(int bucket, int sourceLength, int targetLength) {
-		return rendererCache.computeIfAbsent(
-				List.of(bucket, sourceLength, targetLength, sampleRate, filterOrder), k ->
-						new BatchedPatternRenderer(bucket, sourceLength, targetLength,
-								sampleRate, filterOrder));
+		return rendererCache.computeIfAbsent(shapeKey(bucket, sourceLength, targetLength), k ->
+				new BatchedPatternRenderer(bucket, sourceLength, targetLength,
+						sampleRate, filterOrder));
+	}
+
+	/** Returns the {@link #rendererCache} key for the given shape on this layer renderer. */
+	private List<Integer> shapeKey(int bucket, int sourceLength, int targetLength) {
+		return List.of(bucket, sourceLength, targetLength, sampleRate, filterOrder);
+	}
+
+	/**
+	 * Runs {@code dispatch} on the cached renderer for the given shape while holding that
+	 * renderer's monitor, and only while the renderer is still the one cached for the shape.
+	 *
+	 * <p>{@link #clearCompiledRenderers()} removes a renderer from the cache and then destroys it,
+	 * and destroying synchronizes on the renderer. A dispatch that looked a renderer up just
+	 * before it was removed would otherwise rebuild its buffers and kernels on an instance no
+	 * longer in the cache, which nothing would ever destroy, while later callers compile a second
+	 * renderer for the same shape. Checking membership after acquiring the monitor closes that
+	 * window: a renderer still cached when the monitor is taken cannot be destroyed until the
+	 * dispatch finishes, and an evicted one is skipped in favour of a fresh lookup.</p>
+	 *
+	 * @param bucket       the bucket-N (one of {@link #BUCKETS})
+	 * @param sourceLength per-note source buffer length (already source-bucketed)
+	 * @param targetLength per-note row length (the render window width)
+	 * @param dispatch     the marshalling and dispatch to run on the renderer
+	 */
+	void dispatchOn(int bucket, int sourceLength, int targetLength,
+					Consumer<BatchedPatternRenderer> dispatch) {
+		List<Integer> key = shapeKey(bucket, sourceLength, targetLength);
+		while (true) {
+			BatchedPatternRenderer renderer = rendererFor(bucket, sourceLength, targetLength);
+			synchronized (renderer) {
+				if (rendererCache.get(key) == renderer) {
+					dispatch.accept(renderer);
+					return;
+				}
+			}
+		}
 	}
 
 	/** Returns the configured audio sample rate in Hz. */
@@ -472,6 +510,19 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 	 * per sub-window, and one per chunk when a sub-window exceeds
 	 * {@link #maxBucket()} notes — and each is counted independently.</p>
 	 *
+	 * <p>A note beginning in this window is placed at its in-window offset and read from
+	 * sample 0; a note continuing from an earlier window is placed at offset 0 and read (and
+	 * enveloped) from its within-note position, so output frame k maps to absolute frame
+	 * {@code startFrame + k} either way. The per-note source row is sized to hold the frames
+	 * this window reads: {@code samplingOffset + targetLength}.</p>
+	 *
+	 * <p>Compilation happens once per shape: the renderer holds the compiled kernel and its
+	 * bound input buffers, so each tick writes the gathered data into those buffers and re-runs
+	 * the cached kernel ({@code cp()} rereads buffer memory) without rebuilding or recompiling
+	 * it. The renderer is shared JVM-wide (see {@link #rendererCache}), so its bound input
+	 * buffers and output are exclusive to one dispatch at a time: {@link #dispatchOn} holds the
+	 * renderer's monitor from the first buffer write through output accumulation.</p>
+	 *
 	 * @param notes         the notes overlapping this sub-window (size {@code >= 1})
 	 * @param windowStart   the sub-window's absolute start frame
 	 * @param windowWidth   the sub-window's frame count (per-note row length)
@@ -494,24 +545,9 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 		int layers = BatchedNoteInputs.LAYERS;
 		int startFrame = windowStart;
 		int targetLength = windowWidth;
-
-		// A note beginning in this window is placed at its in-window offset and read
-		// from sample 0; a note continuing from an earlier window is placed at offset
-		// 0 and read (and enveloped) from its within-note position, so output frame k
-		// maps to absolute frame startFrame + k either way. Size the per-note source
-		// row to hold the frames this window reads: samplingOffset + targetLength.
 		int sourceLength = sourceLengthFor(notes, count, layers, startFrame, targetLength);
 
-		// Compile-once: the renderer holds the compiled kernel and its bound input
-		// buffers for this shape; per tick we write the gathered data into those
-		// buffers and re-run the cached kernel (cp() rereads buffer memory), so no
-		// kernel is rebuilt or recompiled per dispatch.
-		BatchedPatternRenderer renderer = rendererFor(bucketN, sourceLength, targetLength);
-
-		// The renderer is JVM-shared (see rendererCache), so its bound input buffers
-		// and output are exclusive to one dispatch at a time: the renderer's monitor
-		// is held from the first buffer write through output accumulation.
-		synchronized (renderer) {
+		dispatchOn(bucketN, sourceLength, targetLength, renderer -> {
 			renderer.sssDispatch(layers);
 
 			long marshalStart = System.nanoTime();
@@ -589,7 +625,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			accumulateBatchedOutput(renderer.sssDispatch(layers),
 					destination, destBaseOffset, targetLength);
 			evalNanos.addAndGet(System.nanoTime() - evalStart);
-		}
+		});
 	}
 
 	/**
@@ -618,12 +654,10 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 
 		int sourceLength = sourceLengthFor(notes, count, layers, startFrame, targetLength);
 
-		BatchedPatternRenderer renderer = rendererFor(bucketN, sourceLength, targetLength);
-
 		// The renderer is JVM-shared (see rendererCache), so its bound input buffers
-		// and output are exclusive to one dispatch at a time: the renderer's monitor
-		// is held from the first buffer write through output accumulation.
-		synchronized (renderer) {
+		// and output are exclusive to one dispatch at a time: dispatchOn holds the
+		// renderer's monitor from the first buffer write through output accumulation.
+		dispatchOn(bucketN, sourceLength, targetLength, renderer -> {
 			renderer.percDispatch(layers, wet);
 
 			long marshalStart = System.nanoTime();
@@ -687,7 +721,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			accumulateBatchedOutput(renderer.percDispatch(layers, wet),
 					destination, destBaseOffset, targetLength);
 			evalNanos.addAndGet(System.nanoTime() - evalStart);
-		}
+		});
 	}
 
 	/**

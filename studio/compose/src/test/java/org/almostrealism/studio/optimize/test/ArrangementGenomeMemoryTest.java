@@ -88,21 +88,24 @@ public class ArrangementGenomeMemoryTest extends AudioSceneTestBase implements A
 		boolean output = StableDurationHealthComputation.enableOutput;
 		StableDurationHealthComputation.enableOutput = false;
 
-		AudioScene<?> scene = loadCuratedScene(library, new File(PATTERN_FACTORY), 120.0, MEASURES);
-		StableDurationHealthComputation health =
-				new StableDurationHealthComputation(scene.getChannelCount() + 1, true);
-		health.setMaxDuration(SECONDS_PER_GENOME);
-		health.setOutputFile("results/arrangement-genome-memory.wav");
-
-		List<Genome<PackedCollection>> genomes = new ArrayList<>();
-		for (int i = 0; i < GENOMES; i++) {
-			genomes.add(fixedGenome(scene, 1000 + i));
-		}
-
-		AudioScenePopulation population = new AudioScenePopulation(scene, genomes);
+		AudioScene<?> scene = null;
+		AudioScenePopulation population = null;
 		long[] held = new long[GENOMES];
 
 		try {
+			scene = loadCuratedScene(library, new File(PATTERN_FACTORY), 120.0, MEASURES);
+			StableDurationHealthComputation health =
+					new StableDurationHealthComputation(scene.getChannelCount() + 1, true);
+			health.setMaxDuration(SECONDS_PER_GENOME);
+			health.setOutputFile("results/arrangement-genome-memory.wav");
+
+			List<Genome<PackedCollection>> genomes = new ArrayList<>();
+			for (int i = 0; i < GENOMES; i++) {
+				genomes.add(fixedGenome(scene, 1000 + i));
+			}
+
+			population = new AudioScenePopulation(scene, genomes);
+
 			log("baselineAllocated=" + allocatedMemory());
 			population.init(genomes.get(0), health.getOutput(), null, health.getBatchSize());
 			log("afterInitAllocated=" + allocatedMemory());
@@ -124,7 +127,8 @@ public class ArrangementGenomeMemoryTest extends AudioSceneTestBase implements A
 			}
 		} finally {
 			StableDurationHealthComputation.enableOutput = output;
-			population.destroy();
+			if (population != null) population.destroy();
+			if (scene != null) scene.destroy();
 		}
 
 		long reference = 0;

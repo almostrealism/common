@@ -256,6 +256,70 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 		}
 	}
 
+	/** A fatal failure, standing in for an {@link OutOfMemoryError} during an evaluation. */
+	private static class FatalEvaluationError extends Error {
+		/**
+		 * Creates the error.
+		 *
+		 * @param message the detail message
+		 */
+		private FatalEvaluationError(String message) { super(message); }
+	}
+
+	/**
+	 * Population whose activation of one chosen genome fails with a {@link FatalEvaluationError},
+	 * so a test can assert that a fatal failure ends the cycle rather than being aggregated
+	 * with ordinary failures while the remaining genomes are evaluated.
+	 *
+	 * <p>A genome after the fatal one, if the worker starts it before the cycle reacts, waits up
+	 * to ten seconds for the cancellation interrupt and records whether it arrived, so the test
+	 * can tell a cycle that cancels its outstanding evaluations from one that lets them run.</p>
+	 */
+	private static class FatalPopulation extends FailingPopulation {
+		/** The index whose activation fails fatally. */
+		private final int fatal;
+
+		/** Whether a genome after the fatal one was started and then interrupted. */
+		private volatile boolean laterInterrupted;
+
+		/**
+		 * Creates a population over the given genomes that fails fatally at the given index.
+		 *
+		 * @param genomes the genomes
+		 * @param fatal   the index whose activation throws an {@link Error}
+		 */
+		private FatalPopulation(List<Genome<PackedCollection>> genomes, int fatal) {
+			super(genomes, Set.of());
+			this.fatal = fatal;
+		}
+
+		/**
+		 * {@inheritDoc}
+		 *
+		 * <p>Records the enable and throws a {@link FatalEvaluationError} for the fatal index; a
+		 * later index waits for the cancellation interrupt (see the class javadoc).</p>
+		 */
+		@Override
+		public ScoredOrganism enableGenome(int index) {
+			ScoredOrganism organism = super.enableGenome(index);
+			if (index == fatal) throw new FatalEvaluationError("Genome " + index + " failed fatally");
+
+			if (index > fatal) {
+				long end = System.currentTimeMillis() + 10_000;
+				while (System.currentTimeMillis() < end) {
+					if (Thread.interrupted()) {
+						laterInterrupted = true;
+						break;
+					}
+
+					LockSupport.parkNanos(10_000_000L);
+				}
+			}
+
+			return organism;
+		}
+	}
+
 	/**
 	 * Returns a genome's fitness: its first parameter.
 	 *
@@ -654,6 +718,63 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 			Assert.assertEquals("The per-genome error listener must see both failures",
 					2, reported.size());
 		} finally {
+			PopulationOptimizer.popSize = popSize;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
+
+	/**
+	 * An evaluation that fails with an {@link Error} ends the cycle: the {@link Error} itself
+	 * is rethrown rather than wrapped in a {@link PopulationEvaluationException}, the evaluation
+	 * already running when the cycle reacts is interrupted and awaited, the genomes still queued
+	 * are never started, and every started genome, including the failing one, is disabled.
+	 */
+	@Test(timeout = 60_000)
+	public void fatalErrorAbortsCycleAfterAwaitingEvaluations() {
+		int popSize = PopulationOptimizer.popSize;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.popSize = 4;
+			PopulationOptimizer.enableBreeding = false;
+
+			List<Genome<PackedCollection>> genomes = new ArrayList<>(List.of(
+					genome(0.90, 0.1, 0.1), genome(0.80, 0.1, 0.1),
+					genome(0.70, 0.1, 0.1), genome(0.60, 0.1, 0.1)));
+			FatalPopulation fatal = new FatalPopulation(genomes, 1);
+			FailingPopulation population = fatal;
+
+			Supplier<GenomeBreeder<PackedCollection>> breeder = () ->
+					(GenomeBreeder<PackedCollection>) (g1, g2) -> genome(0.0, 1.0, 0.0);
+			Supplier<Supplier<Genome<PackedCollection>>> generator = () ->
+					() -> genome(0.0, -1.0, 0.0);
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					new PopulationOptimizer<>(population, ScoredHealth::new,
+							ScoredPopulation::new, breeder, generator);
+			optimizer.getHealthComputation();
+
+			try {
+				optimizer.iterate();
+				Assert.fail("A cycle with a fatal evaluation failure must throw");
+			} catch (FatalEvaluationError e) {
+				Assert.assertEquals("Genome 1 failed fatally", e.getMessage());
+			}
+
+			Assert.assertFalse("The genomes queued behind the outstanding one must be cancelled",
+					population.enabled.contains(3));
+			Assert.assertEquals("Genomes 0 and 1 are evaluated first",
+					List.of(0, 1), population.enabled.subList(0, 2));
+			if (population.enabled.contains(2)) {
+				Assert.assertTrue("A genome started after the fatal one must be cancelled by interrupt",
+						fatal.laterInterrupted);
+			}
+			Assert.assertEquals("Every started genome, including the failing one, must be disabled",
+					0, population.active);
+			Assert.assertFalse("The fatal failure must not interrupt the calling thread",
+					Thread.currentThread().isInterrupted());
+		} finally {
+			Thread.interrupted();
 			PopulationOptimizer.popSize = popSize;
 			PopulationOptimizer.enableBreeding = breeding;
 		}
