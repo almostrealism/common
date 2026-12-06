@@ -111,12 +111,60 @@ public class SkyTntTokenizerV2DecodeTest extends TestSuiteBase {
 				SkyTntTokenizerV2.DURATION_OFFSET });
 	}
 
+	/** A row whose time1 slot is above its range is rejected before dispatch. */
+	@Test(timeout = 60000)
+	public void outOfRangeTime1AboveDropped() {
+		int[] row = validNoteRow(0);
+		row[1] = SkyTntTokenizerV2.TIME1_OFFSET + 128;
+		assertRowDropped("time1 above range", row);
+	}
+
+	/** A row whose time2 slot is below its range is rejected before dispatch. */
+	@Test(timeout = 60000)
+	public void outOfRangeTime2BelowDropped() {
+		int[] row = validNoteRow(0);
+		row[2] = SkyTntTokenizerV2.TIME2_OFFSET - 1;
+		assertRowDropped("time2 below range", row);
+	}
+
 	/** A NOTE row whose pitch slot is above its range is rejected. */
 	@Test(timeout = 60000)
 	public void noteWithOutOfRangePitchDropped() {
 		int[] row = validNoteRow(0);
 		row[5] = SkyTntTokenizerV2.PITCH_OFFSET + 128;
 		assertRowDropped("note pitch above range", row);
+	}
+
+	/** A NOTE row whose track slot is above its range is rejected. */
+	@Test(timeout = 60000)
+	public void noteWithOutOfRangeTrackDropped() {
+		int[] row = validNoteRow(0);
+		row[3] = SkyTntTokenizerV2.TRACK_OFFSET + 128;
+		assertRowDropped("note track above range", row);
+	}
+
+	/** A NOTE row whose channel slot is above its range is rejected. */
+	@Test(timeout = 60000)
+	public void noteWithOutOfRangeChannelDropped() {
+		int[] row = validNoteRow(0);
+		row[4] = SkyTntTokenizerV2.CHANNEL_OFFSET + 16;
+		assertRowDropped("note channel above range", row);
+	}
+
+	/** A NOTE row whose velocity slot is above its range is rejected. */
+	@Test(timeout = 60000)
+	public void noteWithOutOfRangeVelocityDropped() {
+		int[] row = validNoteRow(0);
+		row[6] = SkyTntTokenizerV2.VELOCITY_OFFSET + 128;
+		assertRowDropped("note velocity above range", row);
+	}
+
+	/** A NOTE row whose duration slot is above its range is rejected. */
+	@Test(timeout = 60000)
+	public void noteWithOutOfRangeDurationDropped() {
+		int[] row = validNoteRow(0);
+		row[7] = SkyTntTokenizerV2.DURATION_OFFSET + 2048;
+		assertRowDropped("note duration above range", row);
 	}
 
 	/** A PATCH_CHANGE row whose patch slot is above its range is rejected. */
@@ -139,6 +187,16 @@ public class SkyTntTokenizerV2DecodeTest extends TestSuiteBase {
 				SkyTntTokenizerV2.VALUE_OFFSET - 1, 0 });
 	}
 
+	/** A CONTROL_CHANGE row whose controller slot is above its range is rejected. */
+	@Test(timeout = 60000)
+	public void controlChangeWithOutOfRangeControllerDropped() {
+		assertRowDropped("cc controller above range", new int[] {
+				SkyTntTokenizerV2.EVENT_CONTROL_CHANGE, SkyTntTokenizerV2.TIME1_OFFSET,
+				SkyTntTokenizerV2.TIME2_OFFSET, SkyTntTokenizerV2.TRACK_OFFSET,
+				SkyTntTokenizerV2.CHANNEL_OFFSET, SkyTntTokenizerV2.CONTROLLER_OFFSET + 128,
+				SkyTntTokenizerV2.VALUE_OFFSET, 0 });
+	}
+
 	/** A SET_TEMPO row whose BPM slot is above its range is rejected. */
 	@Test(timeout = 60000)
 	public void setTempoWithOutOfRangeBpmDropped() {
@@ -148,6 +206,15 @@ public class SkyTntTokenizerV2DecodeTest extends TestSuiteBase {
 				SkyTntTokenizerV2.BPM_OFFSET + 384, 0, 0, 0 });
 	}
 
+	/** A TIME_SIGNATURE row whose nn slot is above its range is rejected. */
+	@Test(timeout = 60000)
+	public void timeSignatureWithOutOfRangeNnDropped() {
+		assertRowDropped("nn above range", new int[] {
+				SkyTntTokenizerV2.EVENT_TIME_SIGNATURE, SkyTntTokenizerV2.TIME1_OFFSET,
+				SkyTntTokenizerV2.TIME2_OFFSET, SkyTntTokenizerV2.TRACK_OFFSET,
+				SkyTntTokenizerV2.NN_OFFSET + 16, SkyTntTokenizerV2.DD_OFFSET, 0, 0 });
+	}
+
 	/** A TIME_SIGNATURE row whose dd slot is above its range is rejected. */
 	@Test(timeout = 60000)
 	public void timeSignatureWithOutOfRangeDdDropped() {
@@ -155,6 +222,15 @@ public class SkyTntTokenizerV2DecodeTest extends TestSuiteBase {
 				SkyTntTokenizerV2.EVENT_TIME_SIGNATURE, SkyTntTokenizerV2.TIME1_OFFSET,
 				SkyTntTokenizerV2.TIME2_OFFSET, SkyTntTokenizerV2.TRACK_OFFSET,
 				SkyTntTokenizerV2.NN_OFFSET, SkyTntTokenizerV2.DD_OFFSET + 4, 0, 0 });
+	}
+
+	/** A KEY_SIGNATURE row whose sf slot is above its range is rejected. */
+	@Test(timeout = 60000)
+	public void keySignatureWithOutOfRangeSfDropped() {
+		assertRowDropped("sf above range", new int[] {
+				SkyTntTokenizerV2.EVENT_KEY_SIGNATURE, SkyTntTokenizerV2.TIME1_OFFSET,
+				SkyTntTokenizerV2.TIME2_OFFSET, SkyTntTokenizerV2.TRACK_OFFSET,
+				SkyTntTokenizerV2.SF_OFFSET + 15, SkyTntTokenizerV2.MI_OFFSET, 0, 0 });
 	}
 
 	/** A KEY_SIGNATURE row whose mi slot is above its range is rejected. */
