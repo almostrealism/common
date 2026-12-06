@@ -107,8 +107,9 @@ import java.util.stream.Stream;
  *     executeKernel(args, details.getKernelSize());
  * });
  *
- * // If already ready, listener executes immediately
- * // Otherwise, waits for remaining arguments
+ * // If already ready, the listener runs now on synchronous hardware; with asynchronous
+ * // hardware and a readiness latch set, it runs in awaitReady() on the waiting thread.
+ * // Otherwise, it waits for the remaining arguments.
  * }</pre>
  *
  * <h2>Synchronous vs Asynchronous Execution</h2>
