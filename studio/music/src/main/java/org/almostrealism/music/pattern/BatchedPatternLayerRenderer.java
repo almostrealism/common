@@ -595,23 +595,22 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 
 			for (int row = 0; row < count; row++) {
 				BatchedNoteInputs in = notes.get(row).getBatchedInputs();
+				int noteStart = notes.get(row).getOffset();
+				int samplingOffset = Math.max(0, startFrame - noteStart);
+
 				for (int l = 0; l < layers; l++) {
-					PackedCollection src = in.getSources()[l];
-					// Bulk collection-to-collection marshalling copy assembling the batch
-					// input row, not element-wise host computation.
-					boundSources[l].setFrom(row * sourceLength, src, 0,
-							Math.min(src.getMemLength(), sourceLength));
+					int sourceStart = in.sourceStart(l, samplingOffset);
+					in.writeSourceWindow(l, sourceStart, boundSources[l], row * sourceLength, sourceLength);
+					scalars[renderer.sssSourceOffsetColumn(l) * bucketN + row] = sourceStart;
 				}
 
 				for (int c = 0; c < BatchedNoteInputs.SCALARS; c++) {
 					scalars[c * bucketN + row] = in.getScalar(c);
 				}
 
-				int noteStart = notes.get(row).getOffset();
 				scalars[renderer.sssDestOffsetColumn() * bucketN + row] =
 						Math.max(0, noteStart - startFrame);
-				scalars[renderer.sssSamplingOffsetColumn() * bucketN + row] =
-						Math.max(0, startFrame - noteStart);
+				scalars[renderer.sssSamplingOffsetColumn() * bucketN + row] = samplingOffset;
 			}
 
 			// One upload covers every bound scalar buffer, each being a row of this store.
@@ -687,12 +686,13 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			renderer.clearPercSources();
 			for (int row = 0; row < count; row++) {
 				BatchedNoteInputs in = notes.get(row).getBatchedInputs();
+				int noteStart = notes.get(row).getOffset();
+				int samplingOffset = Math.max(0, startFrame - noteStart);
+
 				for (int l = 0; l < layers; l++) {
-					PackedCollection src = in.getSources()[l];
-					// Bulk collection-to-collection marshalling copy assembling the batch
-					// input row, not element-wise host computation.
-					boundSources[l].setFrom(row * sourceLength, src, 0,
-							Math.min(src.getMemLength(), sourceLength));
+					int sourceStart = in.sourceStart(l, samplingOffset);
+					in.writeSourceWindow(l, sourceStart, boundSources[l], row * sourceLength, sourceLength);
+					scalars[renderer.percSourceOffsetColumn(l) * bucketN + row] = sourceStart;
 					scalars[renderer.percRatioColumn(l) * bucketN + row]
 							= in.getScalar(BatchedNoteInputs.ratioIndex(l));
 				}
@@ -705,11 +705,9 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 								= in.getScalar(BatchedNoteInputs.volumeAdsrIndex(p));
 					}
 				}
-				int noteStart = notes.get(row).getOffset();
 				scalars[renderer.percDestOffsetColumn() * bucketN + row] =
 						Math.max(0, noteStart - startFrame);
-				scalars[renderer.percSamplingOffsetColumn() * bucketN + row] =
-						Math.max(0, startFrame - noteStart);
+				scalars[renderer.percSamplingOffsetColumn() * bucketN + row] = samplingOffset;
 			}
 
 			// One upload covers every bound scalar buffer, each being a row of this store.
@@ -726,13 +724,16 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 
 	/**
 	 * Computes the per-note source-row length for one dispatch: large enough to hold
-	 * the highest raw-source frame any note's resample reads this window. The kernel
-	 * reads raw source position {@code (samplingOffset + sampleIdx) * ratio}, so the
-	 * highest read is {@code ceil((samplingOffset + targetLength) * ratio) + 1} (the
-	 * {@code +1} covering the linear-interpolation neighbor). Reads past a note's
-	 * actual raw length land in the cleared (zero) tail of the row. The result is
-	 * rounded up to {@link #SOURCE_BUCKET} so kernels are shared across similar
-	 * windows.
+	 * the raw-source frames any note's resample reads this window. The kernel reads raw
+	 * source position {@code (samplingOffset + sampleIdx) * ratio}, and each row holds the
+	 * note's source only from {@link BatchedNoteInputs#sourceStart(int, int)} up to
+	 * {@link BatchedNoteInputs#sourceEnd(int, int, int)}, so the length follows from the
+	 * window width and the ratio, not from how far into the note the window lies. A row
+	 * that held the source from frame 0 grew with every window of a long note, and each
+	 * new length was another renderer shape with its own buffers and compiled kernels.
+	 * Reads past a note's actual raw length land in the cleared (zero) tail of the row.
+	 * The result is rounded up to {@link #SOURCE_BUCKET} so kernels are shared across
+	 * similar windows.
 	 *
 	 * @param notes        the notes being dispatched
 	 * @param count        the number of real (non-padded) notes
@@ -748,8 +749,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			int samplingOffset = Math.max(0, startFrame - notes.get(row).getOffset());
 			BatchedNoteInputs in = notes.get(row).getBatchedInputs();
 			for (int l = 0; l < layers; l++) {
-				int read = (int) Math.ceil((samplingOffset + targetLength)
-						* in.getScalar(BatchedNoteInputs.ratioIndex(l))) + 1;
+				int read = in.sourceEnd(l, samplingOffset, targetLength) - in.sourceStart(l, samplingOffset);
 				required = Math.max(required, read);
 			}
 		}

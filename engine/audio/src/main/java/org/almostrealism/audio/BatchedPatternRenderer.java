@@ -175,6 +175,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	/** Bound per-note sampling offsets, {@code [n]}. */
 	private PackedCollection sssSamplingOffsets;
 
+	/** Bound per-layer per-note source-row start frames (see {@link #getSssSourceOffsets()}), each {@code [n]}. */
+	private PackedCollection[] sssSourceOffsets;
+
 	/**
 	 * Backing store for every bound SSS scalar buffer, {@code [sssScalarColumns(layers), n]}.
 	 * Each {@code getSss*} scalar accessor returns a row of this collection, so the whole
@@ -189,11 +192,12 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	/**
 	 * Returns the number of scalar columns the SSS dispatch reads: one pitch ratio and eight
 	 * envelope scalars per layer, then the five filter-envelope and five volume-envelope
-	 * scalars, then the destination and sampling offsets.
+	 * scalars, then the destination and sampling offsets, then one source-row start frame per
+	 * layer.
 	 *
 	 * @return the column count of {@link #getSssScalars()}
 	 */
-	public int getSssScalarColumns() { return sssLayers * 9 + 12; }
+	public int getSssScalarColumns() { return sssLayers * 10 + 12; }
 
 	/**
 	 * Returns how many leading {@link #getSssScalars()} columns come verbatim from a single
@@ -257,6 +261,15 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	public int sssSamplingOffsetColumn() { return sssLayers * 9 + 11; }
 
 	/**
+	 * Returns the {@link #getSssScalars()} column holding layer {@code l}'s per-note source-row
+	 * start frames (see {@link #getSssSourceOffsets()}).
+	 *
+	 * @param l the layer index
+	 * @return the column index
+	 */
+	public int sssSourceOffsetColumn(int l) { return sssLayers * 9 + 12 + l; }
+
+	/**
 	 * Returns the backing store for every bound SSS scalar buffer, {@code [columns, n]},
 	 * whose rows are addressed by the {@code sss*Column} accessors.
 	 *
@@ -273,17 +286,21 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * {@link Evaluable}, so the native kernel is compiled once and reused every tick
 	 * rather than rebuilt and recompiled per dispatch.
 	 *
-	 * <p>The dispatch is compiled through the optimizing entry point
-	 * ({@link Process#optimized(java.util.function.Supplier)}) rather than a plain
-	 * {@code producer.get()}. The fused chain feeds the per-sample time-varying
-	 * {@link org.almostrealism.time.computations.MultiOrderFilter} its resample + layer-envelope
-	 * output as an uncompiled composite series. That series is read {@code filterOrder + 1} times
-	 * per output sample by the filter's convolution loop, so without optimization the whole
-	 * upstream chain is inlined and re-evaluated once per tap. Optimizing lets
-	 * {@code MultiOrderFilter} place a kernel boundary on that input (see
-	 * {@link org.almostrealism.time.computations.MultiOrderFilter#optimize(io.almostrealism.compute.ProcessContext, Process)}),
-	 * so the chain is materialized once and the convolution reads a buffer per sample. The
-	 * compiled {@link Evaluable} is still cached once per shape, so the optimize cost is paid once.</p>
+	 * <p>The dispatch is compiled as one fused kernel with a plain {@code producer.get()}, not
+	 * through the optimizing entry point. The chain needs no kernel boundary: it compiles in well
+	 * under a second, holds no reduction read by several consumers, and as one kernel it is the
+	 * fastest form measured. The per-sample time-varying
+	 * {@link org.almostrealism.time.computations.MultiOrderFilter} reads its resample and
+	 * layer-envelope input {@code filterOrder + 1} times per output sample, so that input is
+	 * recomputed per tap inside the kernel, which costs less than the alternative.
+	 * Optimizing the graph, as this dispatch once did, materializes that input
+	 * (see {@link org.almostrealism.time.computations.MultiOrderFilter#optimize(io.almostrealism.compute.ProcessContext, Process)})
+	 * but also isolates the large constant index tables the envelope and placement stages derive
+	 * from {@code integers()}, once for each consumer, and splits the deep envelope expressions
+	 * into further kernels. On Metal a 64-note, 4096-frame dispatch then took five times as long
+	 * to evaluate and its first evaluation allocated about 200 MB of constants, and an arrangement
+	 * genome compiling a renderer for every window shape it met peaked at several times the device
+	 * memory and took twice the time of the fused form.</p>
 	 *
 	 * @param layers the number of source layers (the SSS aggregation arity)
 	 * @return the compiled, reusable dispatch evaluable producing a {@code [targetLength]} window
@@ -295,10 +312,12 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 
 			sssSources = new PackedCollection[layers];
 			sssRatios = new PackedCollection[layers];
+			sssSourceOffsets = new PackedCollection[layers];
 			sssLayerEnv = new PackedCollection[layers][8];
 			for (int l = 0; l < layers; l++) {
 				sssSources[l] = new PackedCollection(n, sourceLength);
 				sssRatios[l] = sssScalars.traverse(1).get(sssRatioColumn(l));
+				sssSourceOffsets[l] = sssScalars.traverse(1).get(sssSourceOffsetColumn(l));
 				for (int p = 0; p < 8; p++) {
 					sssLayerEnv[l][p] = sssScalars.traverse(1).get(sssLayerEnvColumn(l, p));
 				}
@@ -314,9 +333,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 
 			CollectionProducer producer = buildBatchedSssChainPlacedFromScalars(
 					sssSources, sssRatios, sssLayerEnv, sssFilterAdsr, sssVolumeAdsr,
-					sssDestOffsets, sssSamplingOffsets, targetLength);
-			// Optimizing compile: materializes the per-sample FIR input once (see method javadoc).
-			sssDispatch = ((Producer<PackedCollection>) Process.optimized(producer)).get();
+					sssDestOffsets, sssSamplingOffsets, sssSourceOffsets, targetLength);
+			// One fused kernel, compiled without optimization (see method javadoc).
+			sssDispatch = producer.get();
 		}
 		return sssDispatch;
 	}
@@ -367,6 +386,18 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	/** Returns the bound per-note sampling-offset buffer for the SSS dispatch. */
 	public PackedCollection getSssSamplingOffsets() { return sssSamplingOffsets; }
 
+	/**
+	 * Returns the bound per-layer source-row start frames for the SSS dispatch: position 0 of
+	 * layer {@code l}'s row for a note holds that note's raw source frame
+	 * {@code getSssSourceOffsets()[l]} rather than frame 0. A note continuing from an earlier
+	 * window reads only the frames from about {@code samplingOffset * ratio} onward, so its row
+	 * need hold only that window of its source, and the row length (and with it the renderer
+	 * shape) does not grow with how far into the note the window lies.
+	 *
+	 * @return the per-layer start-frame buffers, each {@code [n]}
+	 */
+	public PackedCollection[] getSssSourceOffsets() { return sssSourceOffsets; }
+
 	/** Returns the number of notes per batch (the bucket size). */
 	public int getN() { return n; }
 
@@ -391,6 +422,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	/** Bound per-note sampling offsets for the percussion dispatch, {@code [n]}. */
 	private PackedCollection percSamplingOffsets;
 
+	/** Bound per-layer per-note source-row start frames for the percussion dispatch, each {@code [n]}. */
+	private PackedCollection[] percSourceOffsets;
+
 	/**
 	 * Backing store for every bound percussion scalar buffer,
 	 * {@code [getPercScalarColumns(), n]}, on the same basis as {@link #sssScalars}.
@@ -402,13 +436,13 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 
 	/**
 	 * Returns the number of scalar columns the percussion dispatch reads: one pitch ratio per
-	 * layer, then the five volume-envelope scalars, then the destination and sampling offsets.
-	 * Percussion carries no per-layer or filter envelope, so it is the strict subset of the
-	 * SSS scalar set.
+	 * layer, then the five volume-envelope scalars, then the destination and sampling offsets,
+	 * then one source-row start frame per layer. Percussion carries no per-layer or filter
+	 * envelope, so it is the strict subset of the SSS scalar set.
 	 *
 	 * @return the column count of {@link #getPercScalars()}
 	 */
-	public int getPercScalarColumns() { return percLayers + 7; }
+	public int getPercScalarColumns() { return percLayers * 2 + 7; }
 
 	/**
 	 * Returns the {@link #getPercScalars()} column holding layer {@code l}'s pitch ratios.
@@ -441,6 +475,15 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	public int percSamplingOffsetColumn() { return percLayers + 6; }
 
 	/**
+	 * Returns the {@link #getPercScalars()} column holding layer {@code l}'s per-note source-row
+	 * start frames (see {@link #getPercSourceOffsets()}).
+	 *
+	 * @param l the layer index
+	 * @return the column index
+	 */
+	public int percSourceOffsetColumn(int l) { return percLayers + 7 + l; }
+
+	/**
 	 * Returns the backing store for every bound percussion scalar buffer, {@code [columns, n]},
 	 * whose rows are addressed by the {@code perc*Column} accessors.
 	 *
@@ -463,9 +506,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 
 			percSources = new PackedCollection[layers];
 			percRatios = new PackedCollection[layers];
+			percSourceOffsets = new PackedCollection[layers];
 			for (int l = 0; l < layers; l++) {
 				percSources[l] = new PackedCollection(n, sourceLength);
 				percRatios[l] = percScalars.traverse(1).get(percRatioColumn(l));
+				percSourceOffsets[l] = percScalars.traverse(1).get(percSourceOffsetColumn(l));
 			}
 			percVolumeAdsr = new PackedCollection[5];
 			for (int p = 0; p < 5; p++) percVolumeAdsr[p] = percScalars.traverse(1).get(percVolumeAdsrColumn(p));
@@ -493,19 +538,27 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		if (wet) {
 			if (percDispatchWet == null) {
 				percDispatchWet = buildBatchedPercussionChainPlaced(percSources, percRatios,
-						percVolumeAdsr, percDestOffsets, percSamplingOffsets, targetLength).get();
+						percVolumeAdsr, percDestOffsets, percSamplingOffsets, percSourceOffsets, targetLength).get();
 			}
 			return percDispatchWet;
 		}
 		if (percDispatchDry == null) {
 			percDispatchDry = buildBatchedPercussionChainPlaced(percSources, percRatios,
-					null, percDestOffsets, percSamplingOffsets, targetLength).get();
+					null, percDestOffsets, percSamplingOffsets, percSourceOffsets, targetLength).get();
 		}
 		return percDispatchDry;
 	}
 
 	/** Returns the bound per-layer source buffers for the percussion dispatch. */
 	public PackedCollection[] getPercSources() { return percSources; }
+
+	/**
+	 * Returns the bound per-layer source-row start frames for the percussion dispatch, on the
+	 * same basis as {@link #getSssSourceOffsets()}.
+	 *
+	 * @return the per-layer start-frame buffers, each {@code [n]}
+	 */
+	public PackedCollection[] getPercSourceOffsets() { return percSourceOffsets; }
 
 	/** Compile-once batched zero of all {@link #percSources}, reused across ticks; built on first {@link #clearPercSources()}. */
 	private Runnable percSourcesClear;
@@ -570,11 +623,37 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	public CollectionProducer buildBatchedPercussionChainPlaced(PackedCollection[] sources,
 			PackedCollection[] ratios, PackedCollection[] volumeAdsr,
 			PackedCollection destOffsets, PackedCollection samplingOffsets, int windowWidth) {
+		return buildBatchedPercussionChainPlaced(sources, ratios, volumeAdsr,
+				destOffsets, samplingOffsets, null, windowWidth);
+	}
+
+	/**
+	 * Builds the batched percussion chain, as
+	 * {@link #buildBatchedPercussionChainPlaced(PackedCollection[], PackedCollection[], PackedCollection[], PackedCollection, PackedCollection, int)}
+	 * does, for source rows that each hold only a window of the note's raw source starting at
+	 * the per-layer, per-note {@code sourceOffsets} (see {@link #getPercSourceOffsets()}).
+	 *
+	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
+	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
+	 * @param volumeAdsr      volume-envelope scalars {@code [5]}, each {@code [n]}, or {@code null}
+	 *                        for the dry voicing
+	 * @param destOffsets     per-note destination offsets in frames, shape {@code [n]}
+	 * @param samplingOffsets per-note within-note sampling offsets in frames, shape {@code [n]}, or {@code null}
+	 * @param sourceOffsets   per-layer per-note raw frame at the start of each source row, each
+	 *                        shape {@code [n]}, or {@code null} when every row starts at frame 0
+	 * @param windowWidth     width of the output window in frames
+	 * @return an uncompiled {@link CollectionProducer} of shape {@code [windowWidth]}
+	 * @throws IllegalArgumentException if {@code sources} is empty
+	 */
+	public CollectionProducer buildBatchedPercussionChainPlaced(PackedCollection[] sources,
+			PackedCollection[] ratios, PackedCollection[] volumeAdsr, PackedCollection destOffsets,
+			PackedCollection samplingOffsets, PackedCollection[] sourceOffsets, int windowWidth) {
 		if (sources.length == 0) throw new IllegalArgumentException("At least one source layer is required");
 		int totalSamples = n * targetLength;
 		CollectionProducer merged = null;
 		for (int i = 0; i < sources.length; i++) {
-			CollectionProducer layer = resampleFlat(sources[i], ratios[i], samplingOffsets);
+			CollectionProducer layer = resampleFlat(sources[i], ratios[i], samplingOffsets,
+					sourceOffsets == null ? null : sourceOffsets[i]);
 			merged = (merged == null) ? layer : merged.add(layer);
 		}
 		CollectionProducer voiced = merged;
@@ -663,7 +742,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 												 PackedCollection filterCutoffs,
 												 PackedCollection volumeEnvelopes) {
 		CollectionProducer resampled2D =
-				resampleFlat(batchedSource, ratios, null).reshape(shape(n, targetLength));
+				resampleFlat(batchedSource, ratios, null, null).reshape(shape(n, targetLength));
 		CollectionProducer voiced2D = filterVolume2D(resampled2D, cp(filterCutoffs), cp(volumeEnvelopes));
 		return reduceAligned(voiced2D);
 	}
@@ -696,7 +775,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 												   PackedCollection filterCutoffs,
 												   PackedCollection volumeEnvelopes) {
 		return reduceAligned(voicedSss(sources, ratios, wrapCurves(layerEnvelopes),
-				cp(filterCutoffs), cp(volumeEnvelopes), null));
+				cp(filterCutoffs), cp(volumeEnvelopes), null, null));
 	}
 
 	/**
@@ -727,7 +806,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 														 PackedCollection destOffsets,
 														 int windowWidth) {
 		CollectionProducer voiced2D = voicedSss(sources, ratios, wrapCurves(layerEnvelopes),
-				cp(filterCutoffs), cp(volumeEnvelopes), null);
+				cp(filterCutoffs), cp(volumeEnvelopes), null, null);
 		return scatterAddFlat(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
 	}
@@ -744,6 +823,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * @param layerEnvelopes  per-layer per-note per-sample envelopes, each shape {@code [n, targetLength]}
 	 * @param filterCutoffs   post-merge per-note cutoff envelopes, shape {@code [n, targetLength]}
 	 * @param volumeEnvelopes post-merge per-note volume envelopes, shape {@code [n, targetLength]}
+	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
+	 * @param sourceOffsets   per-layer per-note raw frame at the start of each source row, each
+	 *                        shape {@code [n]}, or {@code null} when every row starts at frame 0
 	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
 	 * @throws IllegalArgumentException if {@code sources} is empty
 	 */
@@ -752,7 +834,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 										 CollectionProducer[] layerEnvelopes,
 										 CollectionProducer filterCutoffs,
 										 CollectionProducer volumeEnvelopes,
-										 PackedCollection samplingOffsets) {
+										 PackedCollection samplingOffsets,
+										 PackedCollection[] sourceOffsets) {
 		if (sources.length == 0) {
 			throw new IllegalArgumentException("At least one source layer is required");
 		}
@@ -760,7 +843,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		int totalSamples = n * targetLength;
 		CollectionProducer merged = null;
 		for (int i = 0; i < sources.length; i++) {
-			CollectionProducer layer = resampleFlat(sources[i], ratios[i], samplingOffsets)
+			CollectionProducer layer = resampleFlat(sources[i], ratios[i], samplingOffsets,
+					sourceOffsets == null ? null : sourceOffsets[i])
 					.multiply(layerEnvelopes[i].reshape(shape(totalSamples)));
 			merged = (merged == null) ? layer : merged.add(layer);
 		}
@@ -840,6 +924,39 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 																	PackedCollection destOffsets,
 																	PackedCollection samplingOffsets,
 																	int windowWidth) {
+		return buildBatchedSssChainPlacedFromScalars(sources, ratios, layerEnvParams, filterAdsr,
+				volumeAdsr, destOffsets, samplingOffsets, null, windowWidth);
+	}
+
+	/**
+	 * Offset-aware form, as
+	 * {@link #buildBatchedSssChainPlacedFromScalars(PackedCollection[], PackedCollection[], PackedCollection[][], PackedCollection[], PackedCollection[], PackedCollection, PackedCollection, int)}
+	 * builds it, for source rows that each hold only a window of the note's raw source: row
+	 * position 0 of layer {@code l} holds raw frame {@code sourceOffsets[l][note]} (see
+	 * {@link #getSssSourceOffsets()}). With {@code sourceOffsets} {@code null} every row starts
+	 * at raw frame 0.
+	 *
+	 * @param sources         per-layer flattened sources, each shape {@code [n, sourceLength]}
+	 * @param ratios          per-layer per-note pitch ratios, each shape {@code [n]}
+	 * @param layerEnvParams  per-layer ADSR scalars for {@link #buildLayerEnvelopeCurve}, {@code [layer][8]}
+	 * @param filterAdsr      filter-envelope scalars {@code [5]}, each {@code [n]}
+	 * @param volumeAdsr      volume-envelope scalars {@code [5]}, each {@code [n]}
+	 * @param destOffsets     per-note destination offsets in frames, shape {@code [n]}
+	 * @param samplingOffsets per-note within-note sampling offsets in frames, shape {@code [n]}, or {@code null}
+	 * @param sourceOffsets   per-layer per-note raw frame at the start of each source row, each
+	 *                        shape {@code [n]}, or {@code null}
+	 * @param windowWidth     width of the output window in frames
+	 * @return an uncompiled {@link CollectionProducer} of shape {@code [windowWidth]}
+	 */
+	public CollectionProducer buildBatchedSssChainPlacedFromScalars(PackedCollection[] sources,
+																	PackedCollection[] ratios,
+																	PackedCollection[][] layerEnvParams,
+																	PackedCollection[] filterAdsr,
+																	PackedCollection[] volumeAdsr,
+																	PackedCollection destOffsets,
+																	PackedCollection samplingOffsets,
+																	PackedCollection[] sourceOffsets,
+																	int windowWidth) {
 		CollectionProducer[] layerEnv2D = new CollectionProducer[sources.length];
 		for (int i = 0; i < sources.length; i++) {
 			PackedCollection[] p = layerEnvParams[i];
@@ -853,7 +970,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 				volumeAdsr[0], volumeAdsr[1], volumeAdsr[2], volumeAdsr[3], volumeAdsr[4], samplingOffsets);
 
 		CollectionProducer voiced2D = voicedSss(sources, ratios, layerEnv2D,
-				filterCutoffs2D, volumeEnv2D, samplingOffsets);
+				filterCutoffs2D, volumeEnv2D, samplingOffsets, sourceOffsets);
 		return scatterAddFlat(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
 	}
@@ -1074,10 +1191,13 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * @param ratios          per-note pitch ratios, shape {@code [n]}
 	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or
 	 *                        {@code null} to read every note from sample 0
+	 * @param sourceOffsets   per-note raw-source frame held at the start of each note's source
+	 *                        row, shape {@code [n]}, or {@code null} when every row starts at the
+	 *                        note's first raw frame (see {@link #getSssSourceOffsets()})
 	 * @return an uncompiled {@link CollectionProducer} of flat shape {@code [n * targetLength]}
 	 */
 	private CollectionProducer resampleFlat(PackedCollection source, PackedCollection ratios,
-											PackedCollection samplingOffsets) {
+											PackedCollection samplingOffsets, PackedCollection sourceOffsets) {
 		int totalSamples = n * targetLength;
 
 		CollectionProducer outIdx = integers(0, totalSamples);
@@ -1091,8 +1211,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		CollectionProducer srcPos = sampleIdx.multiply(perNoteRatio);
 		CollectionProducer fPos = floor(srcPos);
 		CollectionProducer frac = srcPos.subtract(fPos);
-		// Compute absolute source indices within the flat [N * sourceLength] buffer
+		// Absolute indices within the flat [N * sourceLength] buffer; a row may begin past raw frame 0
 		CollectionProducer sourceBaseIdx = noteIdx.multiply(c((double) sourceLength));
+		if (sourceOffsets != null) {
+			sourceBaseIdx = sourceBaseIdx.subtract(c(shape(totalSamples), cp(sourceOffsets), noteIdx));
+		}
 		CollectionProducer srcIdx0 = sourceBaseIdx.add(fPos);
 		CollectionProducer srcIdx1 = sourceBaseIdx.add(fPos.add(c(1.0)));
 		CollectionProducer flatSource = cp(source).reshape(shape(n * sourceLength));
