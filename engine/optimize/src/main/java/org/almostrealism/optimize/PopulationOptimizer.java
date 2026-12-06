@@ -645,6 +645,13 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 				executor.submit(call);
 			}
 
+			// A genome whose evaluation fails is counted and the cycle continues, so a
+			// single failure (for example one that exhausts device memory) does not
+			// discard the scores already gathered for the rest of the population. The
+			// failures are reported together once the cycle finishes (see below).
+			int failed = 0;
+			Throwable firstFailure = null;
+
 			for (int i = 0; i < count; i++) {
 				try {
 					executor.take().get();
@@ -652,13 +659,10 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 					Thread.currentThread().interrupt();
 					console().warn("Health evaluation interrupted: " + e.getMessage());
 				} catch (ExecutionException e) {
-					if (e.getCause() instanceof RuntimeException) {
-						throw (RuntimeException) e.getCause();
-					} else if (e.getCause() != null) {
-						throw new RuntimeException(e.getCause());
-					} else {
-						throw new RuntimeException(e);
-					}
+					failed++;
+					if (firstFailure == null) firstFailure = e.getCause() == null ? e : e.getCause();
+					console().warn("Health evaluation failed: "
+							+ (firstFailure.getMessage() == null ? firstFailure : firstFailure.getMessage()));
 				}
 			}
 
@@ -685,11 +689,18 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 
 			for (int i = 0; i < pop.size(); i++) {
 				Genome g = pop.getGenomes().get(i);
-				if (healthTable.get(g) >= lowestHealth) sorted.add(g);
+				// A genome whose evaluation failed has no entry here; it is not carried forward.
+				Double h = healthTable.get(g);
+				if (h != null && h >= lowestHealth) sorted.add(g);
 			}
 
 			pop.getGenomes().clear();
 			pop.getGenomes().addAll(sorted);
+
+			// The scored genomes are kept above; report the ones that could not be scored.
+			if (failed > 0) {
+				throw new PopulationEvaluationException(count, failed, firstFailure);
+			}
 		} finally {
 			if (evaluationListener != null) evaluationListener.accept(null);
 			s.shutdown();

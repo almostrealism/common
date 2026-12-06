@@ -23,6 +23,7 @@ import org.almostrealism.heredity.ProjectedGenome;
 import org.almostrealism.optimize.HealthComputation;
 import org.almostrealism.optimize.HealthScore;
 import org.almostrealism.optimize.Population;
+import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.optimize.PopulationOptimizer;
 import org.almostrealism.time.Temporal;
 import org.almostrealism.util.TestSuiteBase;
@@ -87,11 +88,14 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 		/**
 		 * {@inheritDoc}
 		 *
-		 * <p>Returns the target organism's carried fitness.</p>
+		 * <p>Returns the target organism's carried fitness, or throws when that
+		 * fitness is {@code NaN}, which the failure test uses to mark a genome
+		 * whose evaluation must fail.</p>
 		 */
 		@Override
 		public HealthScore computeHealth() {
 			double value = target.score;
+			if (Double.isNaN(value)) throw new RuntimeException("evaluation failed");
 			return () -> value;
 		}
 	}
@@ -475,6 +479,55 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 					1, sharing);
 			Assert.assertEquals("The population must still be filled to its target size",
 					4, optimizer.getPopulation().size());
+		} finally {
+			PopulationOptimizer.popSize = popSize;
+			PopulationOptimizer.maxChildren = maxChildren;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
+
+	/**
+	 * When a genome's evaluation fails, the cycle scores the rest of the population,
+	 * keeps those genomes, and reports the failure once it finishes: {@link
+	 * PopulationOptimizer#iterate()} throws a {@link PopulationEvaluationException}
+	 * carrying how many of the evaluated genomes could not be scored, and the failed
+	 * genome is not carried into the next generation.
+	 */
+	@Test(timeout = 60_000)
+	public void failedEvaluationKeepsScoredGenomesAndReportsCount() {
+		int popSize = PopulationOptimizer.popSize;
+		int maxChildren = PopulationOptimizer.maxChildren;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.popSize = 3;
+			PopulationOptimizer.maxChildren = 3;
+			PopulationOptimizer.enableBreeding = false;
+
+			ProjectedGenome a = genome(0.30, 0.1, 0.1);
+			// A NaN fitness makes ScoredHealth throw, so this genome cannot be scored.
+			ProjectedGenome failing = genome(Double.NaN, 0.1, 0.1);
+			ProjectedGenome c = genome(0.60, 0.1, 0.1);
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					optimizer(2, new ArrayList<>(List.of(a, failing, c)));
+
+			try {
+				optimizer.iterate();
+				Assert.fail("A failed evaluation must be reported as a PopulationEvaluationException");
+			} catch (PopulationEvaluationException expected) {
+				Assert.assertEquals("All three genomes must have been evaluated",
+						3, expected.getEvaluatedCount());
+				Assert.assertEquals("Exactly the one NaN genome must be counted as failed",
+						1, expected.getFailedCount());
+			}
+
+			Assert.assertEquals("Only the two scored genomes may be kept",
+					2, optimizer.getPopulation().size());
+			Assert.assertTrue("Both scored genomes must survive",
+					contains(optimizer, a) && contains(optimizer, c));
+			Assert.assertFalse("The genome that could not be scored must be dropped",
+					contains(optimizer, failing));
 		} finally {
 			PopulationOptimizer.popSize = popSize;
 			PopulationOptimizer.maxChildren = maxChildren;
