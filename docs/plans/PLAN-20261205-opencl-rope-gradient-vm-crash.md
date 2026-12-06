@@ -108,7 +108,11 @@ Grounded in the code as it stands:
    largest at `@TestDepth(1)`); none runs at the `(1,2,16,16)` shape that crashed.
    Localising by shape therefore needs **new** test methods that call the existing
    component helpers at that shape. Adding them is allowed; changing the existing
-   methods is not.
+   methods is not. The helpers are private methods of the same class, each taking
+   `(name, batchSize, heads, seqLen, ...)`. The last argument is `rotaryDim` for
+   `rotateHalfGradient`, `inputTimesCosGradient` and `rotateHalfTimesSinGradient`,
+   but `dim` for `subsetGradient` and `halfDim` for `concatGradient`. The crashing
+   shape is therefore `(1, 2, 16, 8)` for `concatGradient`, not `(1, 2, 16, 16)`.
 
    Reproduce with the same evaluation path the test uses. `ropeFormulaGradient`
    calls `TestFeatures.kernelTest(name, supply, validate, false, false, true)`, so
@@ -127,9 +131,9 @@ Grounded in the code as it stands:
    On a host where the crash reproduces, the source has to come from a run that
    does not abort. Options are a passing backend, which renders different source
    for the same tree, or a reproduction that saves the profile before it executes
-   the kernel. Otherwise the analyzer has nothing to load. A SIGABRT on OpenCL most often means an out-of-bounds
-   device access or a glibc heap abort from a mis-sized buffer in a generated
-   `subset`/`concat` gradient kernel — which is read directly off the generated
+   the kernel. Otherwise the analyzer has nothing to load. A SIGABRT on OpenCL
+   most often means an out-of-bounds device access or a glibc heap abort from a
+   mis-sized buffer in a generated `subset`/`concat` gradient kernel — which is read directly off the generated
    source and its argument bindings, not inferred from execution ordering. (A
    driver-internal fault is also possible, as Motivation explains, and would leave
    the generated source looking correct. If it does, the CI hs_err collection is
