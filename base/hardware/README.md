@@ -1193,9 +1193,9 @@ thread, and, whenever that thread took the listener first, parked the caller unt
 thread had issued the dispatch and woken it again. The executor still runs the listeners when
 the last argument is delivered later on another thread, since the caller may already be blocked,
 for a caller that arrives interrupted, and for a listener registered after a caller has already
-entered `awaitReady()`, which has no waiter left to run it. If the executor refuses listeners an
-interrupted caller hands it, they are settled as failed, so `awaitReady()` reports the refusal and
-`whenReadyFailed` handlers release what the dispatch held.
+entered `awaitReady()`, which has no waiter left to run it. If the executor refuses any of these
+hand-offs, the listeners are settled as failed, so `awaitReady()` reports the refusal instead of
+waiting forever and `whenReadyFailed` handlers release what the dispatch held.
 
 On an M1 Ultra, `SyntheticDenseTrainingTest#denseClassification` (60,000 steps of about 46
 dispatches each, many of them nested argument evaluations) ran in 40.0 seconds instead of 44.0

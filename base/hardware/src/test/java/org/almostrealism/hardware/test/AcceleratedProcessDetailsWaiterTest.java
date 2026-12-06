@@ -412,6 +412,99 @@ public class AcceleratedProcessDetailsWaiterTest {
 	}
 
 	/**
+	 * When a listener registered while a waiter is already blocked is handed to an executor that
+	 * refuses it, the listener can never run: it is settled with the refusal, so the blocked waiter
+	 * is released and reports it instead of waiting forever, and a {@code whenReadyFailed} handler
+	 * releases what the dispatch held.
+	 */
+	@Test(timeout = 30000)
+	public void refusedLateListenerReleasesBlockedWaiter() throws InterruptedException {
+		AtomicInteger refusals = new AtomicInteger();
+		Executor refusing = task -> {
+			refusals.incrementAndGet();
+			throw new RejectedExecutionException("executor shut down");
+		};
+		AcceleratedProcessDetails details = details(new Object[] { new Object() }, refusing);
+
+		AtomicReference<Throwable> reported = new AtomicReference<>();
+		Thread waiter = new Thread(() -> {
+			try {
+				details.awaitReady();
+			} catch (HardwareException e) {
+				reported.set(e.getCause());
+			}
+		}, "awaitReady waiter");
+		waiter.setDaemon(true);
+		waiter.start();
+		awaitBlocked(waiter);
+
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<Throwable> handled = new AtomicReference<>();
+		details.whenReadyFailed(handled::set);
+		details.whenReady(runs::incrementAndGet);
+
+		waiter.join(10000);
+		Assert.assertFalse("the blocked waiter must be released", waiter.isAlive());
+
+		if (runs.get() == 0) {
+			Assert.assertEquals("the late listener must be offered to the executor once", 1, refusals.get());
+			Assert.assertTrue("awaitReady should report the refusal",
+					reported.get() instanceof RejectedExecutionException);
+			Assert.assertSame("the failure handler should receive the refusal", reported.get(), handled.get());
+		} else {
+			// Synchronous hardware ran the listener on registration, so nothing was refused
+			Assert.assertEquals(1, runs.get());
+			Assert.assertEquals(0, refusals.get());
+			Assert.assertNull(reported.get());
+			Assert.assertNull(handled.get());
+		}
+	}
+
+	/**
+	 * A listener registered after {@code awaitReady} has returned, and refused by the executor,
+	 * does not throw from {@code whenReady}: the refusal settles the listener, reaches the
+	 * {@code whenReadyFailed} handler and is reported by a later {@code awaitReady}.
+	 */
+	@Test(timeout = 30000)
+	public void refusedListenerAfterWaitReturnedIsSettled() {
+		AtomicInteger refusals = new AtomicInteger();
+		Executor refusing = task -> {
+			refusals.incrementAndGet();
+			throw new RejectedExecutionException("executor shut down");
+		};
+		AcceleratedProcessDetails details = details(new Object[] { new Object() }, refusing);
+
+		AtomicInteger firstRuns = new AtomicInteger();
+		details.whenReady(firstRuns::incrementAndGet);
+		details.awaitReady();
+		Assert.assertEquals(1, firstRuns.get());
+		Assert.assertEquals("the first listener must not be offered to the executor", 0, refusals.get());
+
+		AtomicInteger laterRuns = new AtomicInteger();
+		AtomicReference<Throwable> handled = new AtomicReference<>();
+		details.whenReadyFailed(handled::set);
+		details.whenReady(laterRuns::incrementAndGet);
+
+		if (laterRuns.get() == 0) {
+			Assert.assertEquals("the later listener must be offered to the executor once", 1, refusals.get());
+			Assert.assertTrue("the failure handler should receive the refusal",
+					handled.get() instanceof RejectedExecutionException);
+
+			try {
+				details.awaitReady();
+				Assert.fail("awaitReady should report the refusal");
+			} catch (HardwareException e) {
+				Assert.assertSame(handled.get(), e.getCause());
+			}
+		} else {
+			Assert.assertEquals(1, laterRuns.get());
+			Assert.assertNull(handled.get());
+		}
+
+		Assert.assertEquals("the first listener must not run again", 1, firstRuns.get());
+	}
+
+	/**
 	 * An {@link Executor} that holds the tasks it is given until {@link #runHeld()} runs them on
 	 * the calling thread, standing in for a listener executor whose threads have not yet been
 	 * scheduled.

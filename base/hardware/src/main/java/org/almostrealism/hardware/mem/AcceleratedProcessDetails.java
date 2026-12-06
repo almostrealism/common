@@ -661,14 +661,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 		}
 
 		// Outside the monitor, which no listener may run under (see notifyListeners)
-		if (handOff) {
-			try {
-				executor.execute(this::notifyListeners);
-			} catch (RejectedExecutionException e) {
-				List<Runnable> refused = takeListeners();
-				if (!refused.isEmpty()) failListeners(refused, e);
-			}
-		}
+		if (handOff) handOffListeners();
 
 		if (pending == null) return;
 
@@ -676,6 +669,26 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 			runListeners(pending);
 		} catch (RuntimeException | Error e) {
 			// Recorded by runListeners; awaitReady reports it as it reports an executor's failure
+		}
+	}
+
+	/**
+	 * Hands the pending listeners to the {@link #executor}, which runs them unless another thread
+	 * takes them first. Must be called without holding the instance monitor.
+	 *
+	 * <p>If the executor refuses the task, the listeners can never run: nothing else is going to
+	 * take them, and a thread in {@link #awaitReady()} would wait for them forever. Any still
+	 * pending are therefore settled with the refusal (see {@link #failListeners(List, Throwable)}),
+	 * which counts the {@link #readyLatch readiness latch} down, records the refusal for
+	 * {@link #awaitReady()} to report and runs the {@link #whenReadyFailed(Consumer)} handlers.
+	 * The refusal is not rethrown: {@link #awaitReady()} is where it is reported.</p>
+	 */
+	private void handOffListeners() {
+		try {
+			executor.execute(this::notifyListeners);
+		} catch (RejectedExecutionException e) {
+			List<Runnable> refused = takeListeners();
+			if (!refused.isEmpty()) failListeners(refused, e);
 		}
 	}
 
@@ -866,7 +879,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 			notifyListeners();
 		} else if ((handOff || noWaiterToRun) && pending) {
 			// With no listener registered there is nothing to hand over: whenReady checks again
-			executor.execute(this::notifyListeners);
+			handOffListeners();
 		}
 	}
 
