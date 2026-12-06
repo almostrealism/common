@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 
 /**
@@ -248,11 +249,7 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 			cycleThread.interrupt();
 			long end = System.currentTimeMillis() + 500;
 			while (System.currentTimeMillis() < end) {
-				try {
-					Thread.sleep(Math.max(1, end - System.currentTimeMillis()));
-				} catch (InterruptedException ignored) {
-					// Keep working; the cycle must wait regardless.
-				}
+				LockSupport.parkNanos((end - System.currentTimeMillis()) * 1_000_000L);
 			}
 
 			return organism;

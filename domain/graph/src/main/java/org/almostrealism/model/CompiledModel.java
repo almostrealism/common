@@ -173,6 +173,32 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	}
 
 	/**
+	 * Creates a new compiled model whose forward pass shares transient memory under the given regime
+	 * and records no separately-held layer activations.
+	 *
+	 * @param inputs         containers of all inputs the forward pass reads (primary + auxiliary)
+	 * @param output         the collection the forward pass writes the output into
+	 * @param setup          the setup/reset operation
+	 * @param forward        the compiled forward pass operation
+	 * @param outputGradient container of the gradient with respect to the output that the backward pass reads
+	 * @param inputGradient  the collection the backward pass writes the gradient with respect to the
+	 *                       input into, or {@code null} if the model does not return it
+	 * @param backward       the compiled backward pass operation, or {@code null} without backprop
+	 * @param memorySharing  the regime sharing the forward pass's transient memory, which this model
+	 *                       releases when it is destroyed, or {@code null} if nothing is shared
+	 * @param retainedMemory the regime pinning the transient memory of passes compiled without
+	 *                       sharing, which this model releases when it is destroyed, or {@code null}
+	 */
+	protected CompiledModel(List<InputContainer> inputs, PackedCollection output,
+							Runnable setup, Runnable forward,
+							InputContainer outputGradient, PackedCollection inputGradient,
+							Runnable backward, MemorySharingRegime memorySharing,
+							MemorySharingRegime retainedMemory) {
+		this(inputs, output, setup, forward, outputGradient, inputGradient, backward,
+				memorySharing, retainedMemory, List.of());
+	}
+
+	/**
 	 * Creates a new compiled model whose forward pass shares transient memory under the given regime.
 	 *
 	 * @param inputs         containers of all inputs the forward pass reads (primary + auxiliary)

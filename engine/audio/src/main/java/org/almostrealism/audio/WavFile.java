@@ -342,6 +342,22 @@ public class WavFile implements AutoCloseable {
 	}
 
 	/**
+	 * Creates a new WavFile for writing to a file and/or stream without a {@code smpl} chunk.
+	 *
+	 * @param file        the output file, or null if writing to stream only
+	 * @param stream      the output stream to write to
+	 * @param numChannels the number of audio channels
+	 * @param numFrames   the total number of frames to write
+	 * @param validBits   the bit depth
+	 * @param sampleRate  the sample rate in Hz
+	 * @return a new WavFile ready for writing
+	 * @throws IOException if the parameters are invalid
+	 */
+	protected static WavFile newWavFile(File file, OutputStream stream, int numChannels, long numFrames, int validBits, long sampleRate) throws IOException {
+		return newWavFile(file, stream, numChannels, numFrames, validBits, sampleRate, null);
+	}
+
+	/**
 	 * Creates a new WavFile for writing to a file and/or stream.
 	 *
 	 * @param file        the output file, or null if writing to stream only
