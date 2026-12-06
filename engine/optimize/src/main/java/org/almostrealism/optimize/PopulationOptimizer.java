@@ -660,9 +660,10 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 					console().warn("Health evaluation interrupted: " + e.getMessage());
 				} catch (ExecutionException e) {
 					failed++;
-					if (firstFailure == null) firstFailure = e.getCause() == null ? e : e.getCause();
+					Throwable failure = e.getCause() == null ? e : e.getCause();
+					if (firstFailure == null) firstFailure = failure;
 					console().warn("Health evaluation failed: "
-							+ (firstFailure.getMessage() == null ? firstFailure : firstFailure.getMessage()));
+							+ (failure.getMessage() == null ? failure : failure.getMessage()));
 				}
 			}
 
