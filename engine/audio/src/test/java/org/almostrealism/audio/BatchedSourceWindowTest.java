@@ -16,12 +16,18 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.audio.filter.MultiOrderFilterEnvelopeProcessor;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Verifies that the batched SSS and percussion chains render a note from a source row that
@@ -63,33 +69,40 @@ public class BatchedSourceWindowTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120_000)
 	public void sssWindowedRowsMatchFullRows() {
-		PackedCollection[] sources = sources();
-		PackedCollection[] ratios = ratios();
-		PackedCollection[] starts = starts();
-		PackedCollection[] windowed = windowedRows(sources, starts);
-		PackedCollection destOffsets = pack(0, 100);
-		PackedCollection samplingOffsets = samplingOffsets();
+		List<Destroyable> resources = new ArrayList<>();
+		try {
+			PackedCollection[] sources = track(resources, sources());
+			PackedCollection[] ratios = track(resources, ratios());
+			PackedCollection samplingOffsets = track(resources, samplingOffsets());
+			PackedCollection[] starts = track(resources, starts(ratios, samplingOffsets));
+			PackedCollection[] windowed = track(resources, windowedRows(sources, starts));
+			PackedCollection destOffsets = track(resources, pack(0, 100));
 
-		double duration = 2.0;
-		PackedCollection[][] layerEnv = new PackedCollection[LAYERS][];
-		for (int l = 0; l < LAYERS; l++) {
-			layerEnv[l] = new PackedCollection[] {
-					pack(duration, duration), pack(0.3, 0.3), pack(0.6, 0.6), pack(1.0, 1.0),
-					pack(1.0, 1.0), pack(0.8, 0.8), pack(0.6, 0.6), pack(0.4, 0.4) };
+			double duration = 2.0;
+			PackedCollection[][] layerEnv = new PackedCollection[LAYERS][];
+			for (int l = 0; l < LAYERS; l++) {
+				layerEnv[l] = track(resources, new PackedCollection[] {
+						pack(duration, duration), pack(0.3, 0.3), pack(0.6, 0.6), pack(1.0, 1.0),
+						pack(1.0, 1.0), pack(0.8, 0.8), pack(0.6, 0.6), pack(0.4, 0.4) });
+			}
+
+			PackedCollection[] adsr = track(resources, new PackedCollection[] {
+					pack(0.01, 0.01), pack(0.05, 0.05), pack(0.7, 0.7), pack(0.1, 0.1), pack(duration, duration) });
+
+			BatchedPatternRenderer full = track(resources,
+					new BatchedPatternRenderer(NOTES, SOURCE_LENGTH, WINDOW, SAMPLE_RATE, FILTER_ORDER));
+			BatchedPatternRenderer win = track(resources,
+					new BatchedPatternRenderer(NOTES, WINDOW_ROW, WINDOW, SAMPLE_RATE, FILTER_ORDER));
+
+			PackedCollection expected = track(resources, full.buildBatchedSssChainPlacedFromScalars(sources, ratios,
+					layerEnv, adsr, adsr, destOffsets, samplingOffsets, WINDOW).get().evaluate());
+			PackedCollection actual = track(resources, win.buildBatchedSssChainPlacedFromScalars(windowed, ratios,
+					layerEnv, adsr, adsr, destOffsets, samplingOffsets, starts, WINDOW).get().evaluate());
+
+			assertSameAudible(expected, actual);
+		} finally {
+			release(resources);
 		}
-
-		PackedCollection[] adsr = {
-				pack(0.01, 0.01), pack(0.05, 0.05), pack(0.7, 0.7), pack(0.1, 0.1), pack(duration, duration) };
-
-		BatchedPatternRenderer full = new BatchedPatternRenderer(NOTES, SOURCE_LENGTH, WINDOW, SAMPLE_RATE, FILTER_ORDER);
-		BatchedPatternRenderer win = new BatchedPatternRenderer(NOTES, WINDOW_ROW, WINDOW, SAMPLE_RATE, FILTER_ORDER);
-
-		PackedCollection expected = full.buildBatchedSssChainPlacedFromScalars(sources, ratios, layerEnv,
-				adsr, adsr, destOffsets, samplingOffsets, WINDOW).get().evaluate();
-		PackedCollection actual = win.buildBatchedSssChainPlacedFromScalars(windowed, ratios, layerEnv,
-				adsr, adsr, destOffsets, samplingOffsets, starts, WINDOW).get().evaluate();
-
-		assertSameAudible(expected, actual);
 	}
 
 	/**
@@ -98,24 +111,68 @@ public class BatchedSourceWindowTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120_000)
 	public void percussionWindowedRowsMatchFullRows() {
-		PackedCollection[] sources = sources();
-		PackedCollection[] ratios = ratios();
-		PackedCollection[] starts = starts();
-		PackedCollection[] windowed = windowedRows(sources, starts);
-		PackedCollection destOffsets = pack(0, 100);
-		PackedCollection samplingOffsets = samplingOffsets();
-		PackedCollection[] adsr = {
-				pack(0.01, 0.01), pack(0.05, 0.05), pack(0.7, 0.7), pack(0.1, 0.1), pack(2.0, 2.0) };
+		List<Destroyable> resources = new ArrayList<>();
+		try {
+			PackedCollection[] sources = track(resources, sources());
+			PackedCollection[] ratios = track(resources, ratios());
+			PackedCollection samplingOffsets = track(resources, samplingOffsets());
+			PackedCollection[] starts = track(resources, starts(ratios, samplingOffsets));
+			PackedCollection[] windowed = track(resources, windowedRows(sources, starts));
+			PackedCollection destOffsets = track(resources, pack(0, 100));
+			PackedCollection[] adsr = track(resources, new PackedCollection[] {
+					pack(0.01, 0.01), pack(0.05, 0.05), pack(0.7, 0.7), pack(0.1, 0.1), pack(2.0, 2.0) });
 
-		BatchedPatternRenderer full = new BatchedPatternRenderer(NOTES, SOURCE_LENGTH, WINDOW, SAMPLE_RATE, FILTER_ORDER);
-		BatchedPatternRenderer win = new BatchedPatternRenderer(NOTES, WINDOW_ROW, WINDOW, SAMPLE_RATE, FILTER_ORDER);
+			BatchedPatternRenderer full = track(resources,
+					new BatchedPatternRenderer(NOTES, SOURCE_LENGTH, WINDOW, SAMPLE_RATE, FILTER_ORDER));
+			BatchedPatternRenderer win = track(resources,
+					new BatchedPatternRenderer(NOTES, WINDOW_ROW, WINDOW, SAMPLE_RATE, FILTER_ORDER));
 
-		PackedCollection expected = full.buildBatchedPercussionChainPlaced(sources, ratios, adsr,
-				destOffsets, samplingOffsets, WINDOW).get().evaluate();
-		PackedCollection actual = win.buildBatchedPercussionChainPlaced(windowed, ratios, adsr,
-				destOffsets, samplingOffsets, starts, WINDOW).get().evaluate();
+			PackedCollection expected = track(resources, full.buildBatchedPercussionChainPlaced(sources, ratios,
+					adsr, destOffsets, samplingOffsets, WINDOW).get().evaluate());
+			PackedCollection actual = track(resources, win.buildBatchedPercussionChainPlaced(windowed, ratios,
+					adsr, destOffsets, samplingOffsets, starts, WINDOW).get().evaluate());
 
-		assertSameAudible(expected, actual);
+			assertSameAudible(expected, actual);
+		} finally {
+			release(resources);
+		}
+	}
+
+	/**
+	 * Records a resource the calling test must destroy when it finishes.
+	 *
+	 * @param resources the calling test's resources
+	 * @param resource  the resource to record
+	 * @param <T>       the type of the resource
+	 * @return the resource, for assignment
+	 */
+	private static <T extends Destroyable> T track(List<Destroyable> resources, T resource) {
+		resources.add(resource);
+		return resource;
+	}
+
+	/**
+	 * Records every collection in an array as a resource the calling test must destroy.
+	 *
+	 * @param resources   the calling test's resources
+	 * @param collections the collections to record
+	 * @return the collections, for assignment
+	 */
+	private static PackedCollection[] track(List<Destroyable> resources, PackedCollection[] collections) {
+		resources.addAll(Arrays.asList(collections));
+		return collections;
+	}
+
+	/**
+	 * Destroys every resource a test recorded, the most recently recorded first, so that the
+	 * renderers and their outputs are released before the inputs they read.
+	 *
+	 * @param resources the resources to destroy
+	 */
+	private static void release(List<Destroyable> resources) {
+		List<Destroyable> reversed = new ArrayList<>(resources);
+		Collections.reverse(reversed);
+		Destroyable.destroy(reversed);
 	}
 
 	/**
@@ -178,11 +235,11 @@ public class BatchedSourceWindowTest extends TestSuiteBase {
 	 * first raw frame each note's window reads, {@code floor(samplingOffset * ratio) - 1}, as the
 	 * batched dispatch places it.
 	 *
+	 * @param ratios  the per-layer pitch ratios
+	 * @param offsets the per-note sampling offsets
 	 * @return the per-layer start frames
 	 */
-	private PackedCollection[] starts() {
-		PackedCollection[] ratios = ratios();
-		PackedCollection offsets = samplingOffsets();
+	private PackedCollection[] starts(PackedCollection[] ratios, PackedCollection offsets) {
 		PackedCollection[] starts = new PackedCollection[LAYERS];
 		for (int l = 0; l < LAYERS; l++) {
 			starts[l] = max(floor(cp(offsets).multiply(cp(ratios[l]))).subtract(c(1.0)), c(0.0)).evaluate();

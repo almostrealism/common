@@ -16,6 +16,7 @@
 
 package org.almostrealism.graph.model.test;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Factor;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
@@ -103,7 +104,8 @@ public class CompiledModelRepeatedForwardTest extends TestSuiteBase implements A
 				Assert.assertArrayEquals("pass " + p, expected, actual, 0.0);
 			}
 		} finally {
-			compiled.destroy();
+			Destroyable.releaseAll(List.of(compiled::destroy, ring::destroy, factors::destroy,
+					values::destroy, w1::destroy, w0::destroy));
 		}
 	}
 
@@ -153,6 +155,7 @@ public class CompiledModelRepeatedForwardTest extends TestSuiteBase implements A
 			}
 		} finally {
 			CompiledModel.enableMemorySharing = sharing;
+			Destroyable.releaseAll(List.of(x::destroy, w1::destroy, w0::destroy));
 		}
 	}
 
@@ -211,6 +214,7 @@ public class CompiledModelRepeatedForwardTest extends TestSuiteBase implements A
 		} finally {
 			if (first != null) first.destroy();
 			if (second != null) second.destroy();
+			Destroyable.releaseAll(List.of(x::destroy, w1::destroy, w0::destroy));
 		}
 	}
 }

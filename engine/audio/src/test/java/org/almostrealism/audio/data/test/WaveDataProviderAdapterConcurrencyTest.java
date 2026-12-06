@@ -145,15 +145,23 @@ public class WaveDataProviderAdapterConcurrencyTest extends TestSuiteBase {
 		for (Thread thread : threads) {
 			thread.join(5000);
 		}
-		Assert.assertTrue("threads did not finish within the timeout", finished);
+		try {
+			Assert.assertTrue("threads did not finish within the timeout", finished);
 
-		if (failure.get() != null) {
-			throw new AssertionError("a concurrent get()/evict() call failed", failure.get());
-		}
+			if (failure.get() != null) {
+				throw new AssertionError("a concurrent get()/evict() call failed", failure.get());
+			}
 
-		for (EvictableProvider provider : providers) {
-			Assert.assertNotNull("a final get() returned null", provider.get());
-			Assert.assertNotNull("a final get() returned null data", provider.get().getData());
+			for (EvictableProvider provider : providers) {
+				Assert.assertNotNull("a final get() returned null", provider.get());
+				Assert.assertNotNull("a final get() returned null data", provider.get().getData());
+			}
+		} finally {
+			for (EvictableProvider provider : providers) {
+				WaveData cached = provider.get();
+				provider.evict();
+				if (cached != null) cached.destroy();
+			}
 		}
 	}
 }

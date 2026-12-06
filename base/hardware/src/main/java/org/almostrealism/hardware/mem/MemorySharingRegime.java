@@ -125,8 +125,12 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	/**
 	 * Stops counting a regime in {@link #hidingRetainers} once it is no longer reachable, for a
 	 * regime whose owner dropped it without destroying it.
+	 *
+	 * <p>This is a backstop, not the contract: an owner must destroy what it compiles, and until it
+	 * is collected a dropped regime still blocks sharing. Fixing the owners that drop a compiled
+	 * model without destroying it is a tracked follow-up ("Find and fix owners that drop a
+	 * CompiledModel without destroy()").</p>
 	 */
-	// TODO(review): GC-based release masks the code that drops a CompiledModel without destroy(); find and fix that owner too
 	private static final Cleaner abandonedRetainers = Cleaner.create();
 
 	/** The steps of the operation, in the order they run. */
