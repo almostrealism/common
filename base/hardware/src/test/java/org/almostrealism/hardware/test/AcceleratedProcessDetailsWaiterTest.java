@@ -505,9 +505,63 @@ public class AcceleratedProcessDetailsWaiterTest {
 	}
 
 	/**
+	 * When the executor accepts a hand-off and then refuses a second one while the first is still
+	 * queued, as an executor shut down in between does, the refusal leaves the listeners to the
+	 * queued task: the dispatch is issued once that task runs, and {@code awaitReady} reports no
+	 * failure, rather than the refusal abandoning a dispatch that was still going to be issued.
+	 */
+	@Test(timeout = 30000)
+	public void refusalLeavesListenersToAcceptedHandOff() throws InterruptedException {
+		HeldExecutor executor = new HeldExecutor();
+		AcceleratedProcessDetails details = details(new Object[1], executor);
+
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<Throwable> handled = new AtomicReference<>();
+		AtomicReference<Throwable> reported = new AtomicReference<>();
+
+		details.whenReady(runs::incrementAndGet);
+		details.whenReadyFailed(handled::set);
+		details.result(0, new Object());
+
+		if (runs.get() == 1) {
+			// Synchronous hardware ran the listener on the delivering thread, so nothing was handed off
+			Assert.assertEquals(0, executor.getReceivedCount());
+			return;
+		}
+
+		Assert.assertEquals("the delivered argument should hand the listener off", 1, executor.getReceivedCount());
+		executor.refuseNew();
+
+		Thread waiter = new Thread(() -> {
+			Thread.currentThread().interrupt();
+
+			try {
+				details.awaitReady();
+			} catch (HardwareException e) {
+				reported.set(e.getCause());
+			}
+		}, "interrupted awaitReady waiter");
+		waiter.setDaemon(true);
+		waiter.start();
+		awaitBlocked(waiter);
+
+		Assert.assertEquals("the interrupted waiter's hand-off should have been refused", 1, executor.getRefusedCount());
+		Assert.assertNull("the refusal must not fail listeners an accepted hand-off will run", handled.get());
+
+		executor.runHeld();
+		waiter.join(10000);
+
+		Assert.assertFalse("the waiter should be released by the accepted hand-off", waiter.isAlive());
+		Assert.assertEquals("the dispatch should be issued exactly once", 1, runs.get());
+		Assert.assertNull("awaitReady must not report the refusal", reported.get());
+		Assert.assertNull(handled.get());
+	}
+
+	/**
 	 * An {@link Executor} that holds the tasks it is given until {@link #runHeld()} runs them on
 	 * the calling thread, standing in for a listener executor whose threads have not yet been
-	 * scheduled.
+	 * scheduled. After {@link #refuseNew()} it refuses further tasks, as a shut down executor
+	 * does, while still holding those it accepted before.
 	 */
 	private static final class HeldExecutor implements Executor {
 		/** Tasks received and not yet run. */
@@ -516,15 +570,41 @@ public class AcceleratedProcessDetailsWaiterTest {
 		/** The number of tasks received, whether or not they have been run since. */
 		private int received;
 
+		/** Whether tasks are refused from now on. */
+		private boolean refusing;
+
+		/** The number of tasks refused. */
+		private int refused;
+
 		/**
-		 * Holds {@code task} until {@link #runHeld()}.
+		 * Holds {@code task} until {@link #runHeld()}, or refuses it after {@link #refuseNew()}.
 		 *
 		 * @param task the task to hold
+		 * @throws RejectedExecutionException if this executor is refusing tasks
 		 */
 		@Override
 		public synchronized void execute(Runnable task) {
+			if (refusing) {
+				refused++;
+				throw new RejectedExecutionException("executor shut down");
+			}
+
 			held.add(task);
 			received++;
+		}
+
+		/** Refuses every task given from now on, keeping those already held. */
+		synchronized void refuseNew() {
+			refusing = true;
+		}
+
+		/**
+		 * Returns the number of tasks this executor has refused.
+		 *
+		 * @return the number of tasks refused
+		 */
+		synchronized int getRefusedCount() {
+			return refused;
 		}
 
 		/**

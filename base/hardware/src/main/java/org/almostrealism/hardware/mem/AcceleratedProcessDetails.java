@@ -126,7 +126,7 @@ import java.util.stream.Stream;
  * <pre>{@code
  * // Listeners execute via Executor
  * details.result(2, lastResult);  // Last argument
- * // -> checkReady() -> executor.execute(this::notifyListeners)
+ * // -> checkReady() -> handOffListeners() -> executor.execute(this::runQueuedNotification)
  * // -> Listeners run on executor thread pool
  * }</pre>
  *
@@ -267,6 +267,13 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * the {@link #executor} instead of leaving it pending. Guarded by {@code this}.
 	 */
 	private boolean waiterArrived;
+
+	/**
+	 * The number of hand-offs the {@link #executor} has accepted that have not yet started to run
+	 * (see {@link #handOffListeners()}). While one is queued, a refused hand-off leaves the pending
+	 * listeners to it instead of settling them as failed. Guarded by {@code this}.
+	 */
+	private int queuedNotifications;
 
 	/**
 	 * Handlers to run when the arguments can never become ready &mdash; i.e. when
@@ -682,14 +689,47 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * which counts the {@link #readyLatch readiness latch} down, records the refusal for
 	 * {@link #awaitReady()} to report and runs the {@link #whenReadyFailed(Consumer)} handlers.
 	 * The refusal is not rethrown: {@link #awaitReady()} is where it is reported.</p>
+	 *
+	 * <p>The listeners are settled that way only when no earlier hand-off the executor accepted is
+	 * still waiting to run (see {@link #queuedNotifications}). An executor can accept one task and
+	 * refuse the next while the first is still queued, as one that is shut down in between does;
+	 * the queued task will run the listeners, so failing them here would abandon a dispatch that
+	 * is still going to be issued.</p>
 	 */
 	private void handOffListeners() {
+		synchronized (this) {
+			queuedNotifications++;
+		}
+
 		try {
-			executor.execute(this::notifyListeners);
+			executor.execute(this::runQueuedNotification);
 		} catch (RejectedExecutionException e) {
-			List<Runnable> refused = takeListeners();
+			List<Runnable> refused;
+
+			synchronized (this) {
+				queuedNotifications--;
+				refused = queuedNotifications > 0 ? List.of() : takeListeners();
+			}
+
 			if (!refused.isEmpty()) failListeners(refused, e);
 		}
+	}
+
+	/**
+	 * Runs on the {@link #executor} for a hand-off it accepted (see {@link #handOffListeners()}):
+	 * records that the hand-off is no longer queued and runs the listeners still pending, taking
+	 * them under the same monitor so that a hand-off refused from now on settles exactly those this
+	 * task did not take.
+	 */
+	private void runQueuedNotification() {
+		List<Runnable> pending;
+
+		synchronized (this) {
+			queuedNotifications--;
+			pending = takeListeners();
+		}
+
+		runListeners(pending);
 	}
 
 	/**
