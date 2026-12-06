@@ -23,6 +23,7 @@ import org.almostrealism.heredity.ProjectedGenome;
 import org.almostrealism.optimize.HealthComputation;
 import org.almostrealism.optimize.HealthScore;
 import org.almostrealism.optimize.Population;
+import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.optimize.PopulationOptimizer;
 import org.almostrealism.time.Temporal;
 import org.almostrealism.util.TestSuiteBase;
@@ -591,7 +592,7 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 			try {
 				optimizer.iterate();
 				Assert.fail("A cycle with failed genomes must report the failure by throwing");
-			} catch (org.almostrealism.optimize.PopulationEvaluationException e) {
+			} catch (PopulationEvaluationException e) {
 				Assert.assertEquals("Two of the four genomes failed", 2, e.getFailedCount());
 				Assert.assertEquals("All four genomes were evaluated", 4, e.getEvaluatedCount());
 				Assert.assertNotNull("The first failure must be carried as the cause", e.getCause());
