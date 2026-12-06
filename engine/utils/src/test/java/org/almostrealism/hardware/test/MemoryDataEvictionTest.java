@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.code.Memory;
+import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -146,5 +147,32 @@ public class MemoryDataEvictionTest extends TestSuiteBase {
 		data.restore();
 		assertFalse(data.isEvicted());
 		Assert.assertNull(data.getMem());
+	}
+
+	/**
+	 * Reassigning evicted data ends the eviction, so a later restore keeps the reassigned memory
+	 * rather than replacing it with a fresh allocation.
+	 */
+	@Test(timeout = 60000)
+	public void reassignClearsEviction() {
+		PackedCollection data = new PackedCollection(shape(SIZE));
+
+		try {
+			MemoryProvider<?> provider = data.getMem().getProvider();
+			data.evict();
+			assertTrue(data.isEvicted());
+
+			Memory assigned = provider.allocate(SIZE);
+			data.reassign(assigned);
+			assertFalse(data.isEvicted());
+			Assert.assertSame(assigned, data.getMem());
+
+			data.restore();
+			Assert.assertSame(assigned, data.getMem());
+			data.fill(6.0);
+			assertEquals(6.0, data.toDouble(SIZE - 1));
+		} finally {
+			data.destroy();
+		}
 	}
 }

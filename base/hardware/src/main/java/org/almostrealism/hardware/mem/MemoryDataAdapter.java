@@ -444,7 +444,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 *
 	 * <p>Memory this data owned is deallocated or, when version caching is enabled, kept as
 	 * a version on its provider. Memory it only borrowed is neither: it is simply no longer
-	 * referenced.</p>
+	 * referenced. Reassigning data released by {@link #evict()} ends the eviction, so a later
+	 * {@link #restore()} leaves the reassigned memory in place.</p>
 	 *
 	 * @param mem the new backing memory
 	 */
@@ -453,6 +454,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		if (delegateMem != null || mem == null) {
 			throw new HardwareException("Only root memory can be reassigned");
 		}
+
+		evictedFrom = null;
 
 		if (!memOwned) {
 			init(mem);

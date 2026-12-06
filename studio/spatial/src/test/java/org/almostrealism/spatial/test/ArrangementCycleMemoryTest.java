@@ -88,10 +88,11 @@ public class ArrangementCycleMemoryTest extends TestSuiteBase implements Allocat
 		ArrangementGenerationProcess process =
 				new ArrangementGenerationProcess(networksFile.getPath());
 
-		try {
-			long baseline = settledAllocatedMemory(0, 2_000);
-			log("baselineAllocated=" + baseline);
+		long baseline = settledAllocatedMemory(0, 2_000);
+		log("baselineAllocated=" + baseline);
+		long margin = 64 * 1024;
 
+		try {
 			process.prepare(scene, 1);
 			long afterFirst = allocatedMemory();
 			long firstDelta = afterFirst - baseline;
@@ -101,7 +102,7 @@ public class ArrangementCycleMemoryTest extends TestSuiteBase implements Allocat
 			long afterSecond = allocatedMemory();
 			log("afterCycle2Allocated=" + afterSecond + " cycle2Delta=" + (afterSecond - baseline));
 
-			long margin = Math.max(firstDelta / 2, 64 * 1024);
+			margin = Math.max(firstDelta / 2, margin);
 			Assert.assertTrue("Preparing a second cycle leaked the first cycle's device memory"
 							+ " (afterCycle1=" + afterFirst + ", afterCycle2=" + afterSecond
 							+ ", margin=" + margin + ")",
@@ -111,7 +112,11 @@ public class ArrangementCycleMemoryTest extends TestSuiteBase implements Allocat
 			scene.destroy();
 		}
 
-		long afterDestroy = settledAllocatedMemory(0, 5_000);
+		long afterDestroy = settledAllocatedMemory(baseline + margin, 5_000);
 		log("afterDestroyAllocated=" + afterDestroy);
+		Assert.assertTrue("Teardown did not return device memory to the starting level"
+						+ " (baseline=" + baseline + ", afterDestroy=" + afterDestroy
+						+ ", margin=" + margin + ")",
+				afterDestroy <= baseline + margin);
 	}
 }
