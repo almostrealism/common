@@ -48,13 +48,17 @@ _AGENT_DIR = os.path.join(_REPO_ROOT, "flowtree", "runtime", "agent")
 _LINUX_DIR = os.path.join(_AGENT_DIR, "linux")
 _UNIT_NAME = "almostrealism-flowtree-agent.service"
 
-# Every script this install path adds, relative to flowtree/runtime/agent.
+# Every script the host Server deploy runs, relative to _AGENT_DIR: the
+# installers, the worker image's entrypoint and the deploy's rebuild.sh.
 _SCRIPTS = [
     "linux/install.sh",
     "linux/run.sh",
     "linux/register-unit.sh",
     "linux/smoke.sh",
     "host/install-lib.sh",
+    "macos/install.sh",
+    "entrypoint.sh",
+    "../rebuild.sh",
 ]
 
 _FAKE_SYSTEMCTL = r"""#!/bin/bash

@@ -16,6 +16,7 @@ discovers ``tools/tests``, and that job runs on a ``host_install_changed`` the
 """
 
 import os
+import re
 import unittest
 
 import yaml
@@ -83,6 +84,20 @@ class ShellcheckInCiTests(unittest.TestCase):
         # changes job must publish it or the gate silently reads empty.
         outputs = _jobs()["changes"].get("outputs", {})
         self.assertIn("host_install_changed", outputs)
+
+    def test_every_linted_script_sets_host_install_changed(self):
+        # A script ScriptHygieneTests lints but the flag does not watch would be
+        # linted only when some other change happened to trigger python-tests.
+        import test_linux_host_install as hygiene
+        filter_step = self._filter_step()
+        pathspecs = re.findall(r"'(flowtree/[^']*)'", filter_step)
+        for script in hygiene._SCRIPTS:
+            path = os.path.relpath(os.path.normpath(
+                os.path.join(hygiene._AGENT_DIR, script)), _REPO_ROOT)
+            self.assertTrue(
+                any(path == spec or (spec.endswith("/") and path.startswith(spec))
+                    for spec in pathspecs),
+                "%s is linted but does not set host_install_changed" % path)
 
 
 if __name__ == "__main__":

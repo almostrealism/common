@@ -683,6 +683,9 @@ EOF
   # The deploy workflow checks the live stack the same way after the swap.
   if [ "${status}" -eq 0 ] && printf '%s\n' "${selected[@]}" | grep -qx ar-manager; then
     local docs
+    # The find command runs inside the container, so AR_DOCS_DIR must stay
+    # unexpanded here and be resolved by the container's shell.
+    # shellcheck disable=SC2016
     docs="$("${preflight[@]}" exec -T ar-manager sh -c \
       'find "$AR_DOCS_DIR" -name "*.md" -o -name "*.html" | wc -l' 2>/dev/null | tr -d '[:space:]' || true)"
     echo "Preflight: ${docs:-0} documentation files in the new ar-manager image"
@@ -904,9 +907,9 @@ if [ "${AGENTS}" = true ] || [ "${AGENTS_ONLY}" = true ]; then
   # bind mounts resolve. Each agent gets a DISTINCT subdir (never shared)
   # — see the volume policy in flowtree/runtime/agent/docker-compose.yml.
   TRANSCRIPT_DIR_HOST="${TRANSCRIPT_DIR_HOST:-${FLOWTREE_HOST_DIR}/agent-transcripts}"
-  for sub in $(grep -oE '/agent-[A-Za-z0-9_-]+:/agent-transcripts:rw' "${AGENT_COMPOSE}" | cut -d: -f1); do
+  while IFS= read -r sub; do
     mkdir -p "${TRANSCRIPT_DIR_HOST}${sub}"
-  done
+  done < <(grep -oE '/agent-[A-Za-z0-9_-]+:/agent-transcripts:rw' "${AGENT_COMPOSE}" | cut -d: -f1)
 
   echo "Building agent pool images (cache=${USE_CACHE}); transcripts at ${TRANSCRIPT_DIR_HOST}/<agent>/..."
   docker compose -f "${AGENT_COMPOSE}" build ${NO_CACHE_FLAG} --pull
