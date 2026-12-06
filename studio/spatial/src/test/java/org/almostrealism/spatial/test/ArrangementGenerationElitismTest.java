@@ -20,6 +20,7 @@ import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.heredity.ProjectedGenome;
+import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.spatial.ArrangementGenerationProcess;
 import org.almostrealism.spatial.GenomicNetwork;
 import org.almostrealism.studio.AudioScene;
@@ -337,6 +338,52 @@ public class ArrangementGenerationElitismTest extends TestSuiteBase {
 			} catch (IOException e) {
 				throw new RuntimeException(e);
 			}
+		});
+	}
+
+	/**
+	 * A run whose cycle leaves some genomes unscored still persists the records, with
+	 * the scores the other genomes received, before reporting the failure. The cycle's
+	 * {@link PopulationEvaluationException} is raised from the optimizer's cycle hook,
+	 * so nothing renders; the run must rethrow it unchanged, and a fresh process reading
+	 * the records file must find the scored record rather than the empty list the file
+	 * held before the run.
+	 *
+	 * @throws Exception if the process cannot be prepared or run
+	 */
+	@Test(timeout = 120_000)
+	public void runPersistsScoredRecordsWhenACycleLeavesGenomesUnscored() throws Exception {
+		String networksPath = "results/process-elite-unscored.xml";
+
+		withPreparedProcess(networksPath, (process, optimizer) -> {
+			ProjectedGenome scored = new ProjectedGenome(PackedCollection.of(0.13, 0.23, 0.33));
+			GenomicNetwork scoredRecord = new GenomicNetwork(0, scored);
+			scoredRecord.setHealthScore(score("results/scored.wav"));
+			process.setNetworks(List.of(scoredRecord));
+
+			optimizer.setPopulation(new AudioScenePopulation(process.getLocalScene(),
+					new ArrayList<>(List.of(scored))));
+			optimizer.setIterationsPerRun(1);
+			PopulationEvaluationException failure = new PopulationEvaluationException(2, 1, null);
+			optimizer.setCycleListener(() -> { throw failure; });
+
+			try {
+				process.run();
+				Assert.fail("A cycle that left genomes unscored must still be reported");
+			} catch (PopulationEvaluationException e) {
+				Assert.assertSame("The cycle's own failure must be rethrown", failure, e);
+			} catch (IOException e) {
+				throw new RuntimeException(e);
+			}
+
+			ArrangementGenerationProcess reloaded = new ArrangementGenerationProcess(networksPath);
+			reloaded.loadNetworks();
+			List<GenomicNetwork> records = reloaded.getNetworks();
+			Assert.assertEquals("The scored record must have been persisted", 1, records.size());
+			Assert.assertEquals("The persisted record must be the scored genome's",
+					scored.signature(), records.get(0).getGenome().signature());
+			Assert.assertNotNull("The persisted record must keep its score",
+					records.get(0).getHealthScore());
 		});
 	}
 
