@@ -24,6 +24,7 @@ import org.almostrealism.optimize.HealthComputation;
 import org.almostrealism.optimize.HealthScore;
 import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.optimize.Population;
+import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.optimize.PopulationOptimizer;
 import org.almostrealism.time.Temporal;
 import org.almostrealism.util.TestSuiteBase;
