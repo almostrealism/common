@@ -728,13 +728,15 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 	 * keeps the collector from reclaiming an abandoned run's memory.</p>
 	 */
 	private void releaseRun() {
-		if (optimizer != null) {
-			optimizer.destroy();
-			optimizer = null;
-		}
-		if (localScene != null) {
-			localScene.destroy();
-			localScene = null;
+		AudioSceneOptimizer released = optimizer;
+		AudioScene<?> scene = localScene;
+		optimizer = null;
+		localScene = null;
+
+		try {
+			if (released != null) released.destroy();
+		} finally {
+			if (scene != null) scene.destroy();
 		}
 	}
 

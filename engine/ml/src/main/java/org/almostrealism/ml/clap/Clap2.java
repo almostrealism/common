@@ -208,11 +208,18 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * keeping it saves allocating it again at the start of the next score, at the cost of holding
 	 * it while no score runs.
 	 *
+	 * <p>Turning retention off releases the working memory retained so far, as
+	 * {@link #releaseWorkingMemory()} does, so it must not be done while a score is running.
+	 * Without that, the text tower, which only runs when a vocabulary is first embedded, would
+	 * keep its working memory for as long as every later score used a cached vocabulary.</p>
+	 *
 	 * @param retain whether to keep working memory allocated between scores
 	 * @return this model
 	 */
 	public Clap2 setRetainWorkingMemory(boolean retain) {
+		boolean release = retainWorkingMemory && !retain;
 		this.retainWorkingMemory = retain;
+		if (release) releaseWorkingMemory();
 		return this;
 	}
 

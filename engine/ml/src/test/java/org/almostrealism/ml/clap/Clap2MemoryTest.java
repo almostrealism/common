@@ -380,4 +380,51 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 			noise.destroy();
 		}
 	}
+
+	/**
+	 * Turning retention off on a model that retained its working memory releases that memory at
+	 * once, without an explicit {@link Clap2#releaseWorkingMemory()}: memory returns to the level
+	 * construction left plus the weights on the device and the tag embeddings, and stays there
+	 * across a later score whose vocabulary is already embedded, so the text tower does not run
+	 * and would otherwise never release what it retained.
+	 *
+	 * @throws IOException if a resource cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void disablingRetentionReleasesRetainedWorkingMemory() throws IOException {
+		prepare();
+		TagVocabulary vocabulary = vocabulary();
+		PackedCollection noise = noise();
+
+		StateDictionary weights = new StateDictionary(WEIGHTS);
+		Clap2 model = model(weights);
+		try {
+			long constructed = allocatedMemory();
+
+			model.setRetainWorkingMemory(true);
+			double[] retained = scores(model, noise, FIRST_SECONDS, 1, vocabulary);
+			long resident = resident(model, weights, vocabulary);
+			long held = allocatedMemory();
+
+			model.setRetainWorkingMemory(false);
+			long afterDisable = settledAllocatedMemory(held - WORKING_MEMORY, SETTLE_MILLIS);
+			log("allocatedAfterDisablingRetention=" + afterDisable + " workingMemory=" + (held - afterDisable));
+			assertTrue("turning retention off returned only " + (held - afterDisable) +
+							" bytes: " + describeAllocatedMemory(SITES),
+					held - afterDisable >= WORKING_MEMORY);
+			assertReturnedToConstructedLevel("turning retention off", constructed, resident);
+
+			double[] released = scores(model, noise, FIRST_SECONDS, 1, vocabulary);
+			assertEquals(retained.length, released.length);
+			for (int i = 0; i < retained.length; i++) {
+				assertEquals("score " + i, retained[i], released[i], 0.0);
+			}
+
+			assertReturnedToConstructedLevel("a cached-vocabulary score after turning retention off",
+					constructed, resident);
+		} finally {
+			model.destroy();
+			noise.destroy();
+		}
+	}
 }
