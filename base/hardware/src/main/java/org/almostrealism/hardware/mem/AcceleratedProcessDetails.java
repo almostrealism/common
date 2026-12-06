@@ -697,11 +697,16 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * the queued task will run the listeners, so failing them here would abandon a dispatch that
 	 * is still going to be issued.</p>
 	 *
-	 * <p>A {@link RejectedExecutionException} is treated as a refusal only when the task has not
-	 * started. An executor that runs the task on the calling thread can propagate one thrown by a
-	 * listener instead; that is a listener failure, already recorded by
-	 * {@link #runListeners(List)}, and is rethrown as any other listener failure would be, without
-	 * touching {@link #queuedNotifications}, which the started task has already decremented.</p>
+	 * <p>Whatever the executor does with the task, a failure of the listeners it runs never
+	 * reaches the caller of this method. An executor that runs the task on the calling thread
+	 * propagates such a failure out of {@code execute}; it has already been recorded by
+	 * {@link #runListeners(List)} for {@link #awaitReady()} to report, exactly as when the task
+	 * runs on an executor thread, so it is not rethrown here. That keeps a waiter whose pending
+	 * listeners are handed off on an interrupt (see {@link #runPendingListeners()}) on its path to
+	 * the wait and to {@link #awaitReady()}'s report. Nor is it treated as a refusal, even when it
+	 * is a {@link RejectedExecutionException}: the started task has already decremented
+	 * {@link #queuedNotifications}. A failure of {@code execute} itself, for a task that never
+	 * started, other than a refusal is rethrown, with the hand-off no longer counted as queued.</p>
 	 */
 	private void handOffListeners() {
 		AtomicBoolean started = new AtomicBoolean();
@@ -712,13 +717,14 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 
 		try {
 			executor.execute(() -> runQueuedNotification(started));
-		} catch (RejectedExecutionException e) {
+		} catch (RuntimeException | Error e) {
 			List<Runnable> refused;
 
 			synchronized (this) {
-				if (started.get()) throw e;
+				if (started.get()) return;
 
 				queuedNotifications--;
+				if (!(e instanceof RejectedExecutionException)) throw e;
 				refused = queuedNotifications > 0 ? List.of() : takeListeners();
 			}
 

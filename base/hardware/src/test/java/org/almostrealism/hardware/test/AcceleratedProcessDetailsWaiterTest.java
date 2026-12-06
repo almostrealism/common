@@ -412,6 +412,125 @@ public class AcceleratedProcessDetailsWaiterTest {
 	}
 
 	/**
+	 * When an interrupted waiter hands the pending listeners to an executor that runs the task on
+	 * the calling thread and a listener throws, the failure does not escape {@code awaitReady}
+	 * raw: it is reported as the {@link HardwareException} {@code awaitReady} documents, with the
+	 * listener's failure as its cause, and is not mistaken for a terminal processing failure.
+	 */
+	@Test(timeout = 30000)
+	public void inlineHandOffListenerFailureIsReportedByAwaitReady() throws InterruptedException {
+		HeldExecutor executor = new HeldExecutor();
+		executor.runInline(true);
+		AcceleratedProcessDetails details = details(new Object[] { new Object() }, executor);
+
+		IllegalStateException listenerFailure = new IllegalStateException("dispatch failed");
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<Throwable> handled = new AtomicReference<>();
+		AtomicReference<Throwable> reported = new AtomicReference<>();
+		AtomicReference<Throwable> escaped = new AtomicReference<>();
+		AtomicBoolean interruptRestored = new AtomicBoolean();
+
+		try {
+			details.whenReady(() -> {
+				runs.incrementAndGet();
+				throw listenerFailure;
+			});
+		} catch (IllegalStateException e) {
+			// Synchronous hardware runs the listener as it is registered
+		}
+
+		details.whenReadyFailed(handled::set);
+
+		Thread waiter = new Thread(() -> {
+			Thread.currentThread().interrupt();
+
+			try {
+				details.awaitReady();
+			} catch (HardwareException e) {
+				reported.set(e.getCause());
+			} catch (RuntimeException | Error e) {
+				escaped.set(e);
+			}
+
+			interruptRestored.set(Thread.currentThread().isInterrupted());
+		}, "interrupted awaitReady waiter");
+		waiter.setDaemon(true);
+		waiter.start();
+		waiter.join(10000);
+
+		Assert.assertFalse("the waiter should have returned", waiter.isAlive());
+		Assert.assertNull("the listener's failure must not escape awaitReady unwrapped", escaped.get());
+		Assert.assertEquals("the listener should run exactly once", 1, runs.get());
+		Assert.assertSame("awaitReady should report the listener's failure as its cause",
+				listenerFailure, reported.get());
+		Assert.assertNull("a listener that ran is not a processing failure", handled.get());
+		Assert.assertEquals("the interrupt should be preserved for the caller",
+				true, interruptRestored.get());
+
+		Assert.assertTrue("at most the interrupted waiter's hand-off reaches the executor",
+				executor.getReceivedCount() <= 1);
+	}
+
+	/**
+	 * When the executor fails to accept a hand-off for a reason other than a refusal, the failure
+	 * reaches the thread that delivered the argument, the listener stays pending, and the hand-off
+	 * is not left counted as queued: a later refusal therefore settles the listener, so an
+	 * interrupted waiter is released and reports that refusal instead of waiting forever for a
+	 * task that was never accepted.
+	 */
+	@Test(timeout = 30000)
+	public void failedSubmissionIsNotCountedAsQueued() throws InterruptedException {
+		AtomicInteger submissions = new AtomicInteger();
+		IllegalStateException submissionFailure = new IllegalStateException("executor broken");
+		Executor failing = task -> {
+			if (submissions.incrementAndGet() == 1) throw submissionFailure;
+			throw new RejectedExecutionException("executor shut down");
+		};
+
+		AcceleratedProcessDetails details = details(new Object[1], failing);
+		AtomicInteger runs = new AtomicInteger();
+		AtomicReference<Throwable> reported = new AtomicReference<>();
+		details.whenReady(runs::incrementAndGet);
+
+		Throwable delivered = null;
+
+		try {
+			details.result(0, new Object());
+		} catch (IllegalStateException e) {
+			delivered = e;
+		}
+
+		if (submissions.get() == 0) {
+			// Synchronous hardware ran the listener on the delivering thread, so nothing was handed off
+			Assert.assertEquals(1, runs.get());
+			return;
+		}
+
+		Assert.assertSame("the submission failure should reach the delivering thread",
+				submissionFailure, delivered);
+		Assert.assertEquals("a listener whose task was never accepted must not have run", 0, runs.get());
+
+		Thread waiter = new Thread(() -> {
+			Thread.currentThread().interrupt();
+
+			try {
+				details.awaitReady();
+			} catch (HardwareException e) {
+				reported.set(e.getCause());
+			}
+		}, "interrupted awaitReady waiter");
+		waiter.setDaemon(true);
+		waiter.start();
+		waiter.join(10000);
+
+		Assert.assertFalse("the waiter must not wait for a hand-off that was never accepted", waiter.isAlive());
+		Assert.assertEquals("the interrupted waiter's hand-off should have been attempted", 2, submissions.get());
+		Assert.assertTrue("awaitReady should report the refusal",
+				reported.get() instanceof RejectedExecutionException);
+		Assert.assertEquals(0, runs.get());
+	}
+
+	/**
 	 * When a listener registered while a waiter is already blocked is handed to an executor that
 	 * refuses it, the listener can never run: it is settled with the refusal, so the blocked waiter
 	 * is released and reports it instead of waiting forever, and a {@code whenReadyFailed} handler
@@ -579,7 +698,7 @@ public class AcceleratedProcessDetailsWaiterTest {
 		try {
 			details.result(0, new Object());
 		} catch (RejectedExecutionException e) {
-			// The listener's own failure, propagated by the inline executor or the synchronous path
+			// The listener's own failure, propagated by the synchronous path
 		}
 
 		Assert.assertEquals("the first listener should have run exactly once", 1, firstRuns.get());
