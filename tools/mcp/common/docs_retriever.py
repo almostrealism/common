@@ -146,6 +146,12 @@ INDEX_EXCLUSIONS = (
     # Plans describe intended, not actual, behaviour; indexed as documentation
     # they would plant future-tense claims as present fact.
     "docs/plans/",
+    # QA retrospective reports are disposable records of proposals (intended,
+    # not actual, behaviour), which the root CLAUDE.md classes with docs/plans/
+    # for exactly that reason. Indexed as documentation they also outrank the
+    # authoritative sources they summarise, since a dated report sits deeper in
+    # the tree than .github/CLAUDE.md and a coincidental token match wins there.
+    "docs/qa/retrospectives/",
     # The root README is not copied into the image (only the root CLAUDE.md
     # is), and the two stray working files beside it are not documentation.
     "README.md",
