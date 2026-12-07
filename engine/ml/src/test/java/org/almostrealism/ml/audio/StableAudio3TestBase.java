@@ -23,7 +23,6 @@ import org.almostrealism.util.TestSuiteBase;
 import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.List;
 import java.util.function.BiConsumer;
 
 /**
@@ -98,20 +97,6 @@ public abstract class StableAudio3TestBase extends TestSuiteBase {
 	 * @throws IOException if a weight directory cannot be read
 	 */
 	protected void withModel(double maxSeconds, BiConsumer<StableAudio3, StateDictionary> body) throws IOException {
-		withModelAndWeights(maxSeconds, (model, weights) -> body.accept(model, weights.get(3)));
-	}
-
-	/**
-	 * Builds the released model as {@link #withModel(double, BiConsumer)} does and runs
-	 * {@code body} against it and every weight set it was built from: the transformer, the
-	 * conditioner, the prompt encoder and the autoencoder weights, in that order.
-	 *
-	 * @param maxSeconds the longest duration the model generates, in seconds
-	 * @param body       what to do with the model and its weight sets
-	 * @throws IOException if a weight directory cannot be read
-	 */
-	protected void withModelAndWeights(double maxSeconds,
-									   BiConsumer<StableAudio3, List<StateDictionary>> body) throws IOException {
 		File dit = ReferenceActivations.firstExisting(DIT_DIRS, "model.model.preprocess_conv.weight");
 		File ae = ReferenceActivations.firstExisting(AE_DIRS, "bottleneck.scaling_factor");
 		File conditioner = ReferenceActivations.firstExisting(CONDITIONER_DIRS,
@@ -140,7 +125,7 @@ public abstract class StableAudio3TestBase extends TestSuiteBase {
 			aeWeights = new StateDictionary(ae.getPath());
 
 			model = StableAudio3.small(ditWeights, conditionerWeights, encoderWeights, aeWeights, maxSeconds);
-			body.accept(model, List.of(ditWeights, conditionerWeights, encoderWeights, aeWeights));
+			body.accept(model, aeWeights);
 		} finally {
 			if (model != null) {
 				model.destroy();

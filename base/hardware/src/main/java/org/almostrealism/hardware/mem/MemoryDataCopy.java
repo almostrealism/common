@@ -7,7 +7,6 @@ import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
-import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.streams.LatchSemaphore;
@@ -21,6 +20,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -398,8 +398,10 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	 * runner owns: it is allocated the first time the copy runs, rewritten by every later run,
 	 * and destroyed by {@link #destroy()}. The copy only reads it, so nothing outside the runner
 	 * refers to it, and a copy that runs on every pass of a compiled model holds one such buffer
-	 * rather than allocating a new one each pass. As with the target, runs of one compiled copy
-	 * must therefore follow one another rather than overlap.</p>
+	 * rather than allocating a new one each pass. Each run therefore requests its source only
+	 * after the copy issued by the previous run, so that a run never overwrites the buffer an
+	 * earlier copy may still be reading. Whoever compiled the copy owns this runner and destroys
+	 * it, as with any compiled operation.</p>
 	 */
 	private class Runner implements Runnable, Submittable, Destroyable, OperationInfo {
 		/** The compiled source, or {@code null} when the source is a raw {@link Supplier}. */
@@ -411,10 +413,11 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		/** Whether neither operand requires the dependency to complete before it is resolved. */
 		private final boolean ordered;
 		/** The buffer this runner owns and evaluates a computed source into, once allocated. */
-		// TODO(review): runs share this buffer; an overlapping submit not ordered behind the prior copy can overwrite it mid-read
 		private MemoryData sourceDestination;
 		/** The computed source, evaluating into {@link #sourceDestination}, once allocated. */
 		private StreamingEvaluable<? extends MemoryData> sourceInto;
+		/** The completion of the copy the previous run issued from {@link #sourceDestination}. */
+		private Semaphore previousCopy;
 
 		/**
 		 * Creates a runner for this copy.
@@ -466,17 +469,46 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			MemoryData target = targetEvaluable == null ?
 					MemoryDataCopy.this.target.get() : targetEvaluable.evaluate();
 
-			MemoryData source;
-			if (chainedSource) {
-				Delivery delivery = new Delivery();
-				((StreamingEvaluable) computedSource()).request(new Object[0], order, delivery);
-				source = delivery.awaitValue();
-				order = delivery.getCompletion();
-			} else {
-				source = sourceEvaluable == null ?
-						MemoryDataCopy.this.source.get() : sourceEvaluable.evaluate();
-			}
+			if (chainedSource) return submitComputed(target, order);
 
+			MemoryData source = sourceEvaluable == null ?
+					MemoryDataCopy.this.source.get() : sourceEvaluable.evaluate();
+			return transfer(source, target, order);
+		}
+
+		/**
+		 * Requests the computed source in order after {@code order}, and after the copy issued by
+		 * the previous run when the source is evaluated into the buffer this runner owns, so that
+		 * a run never overwrites that buffer while an earlier copy may still be reading it. Then
+		 * issues the copy in order after the source.
+		 *
+		 * @param target the resolved target
+		 * @param order  the completion the source must follow, or {@code null}
+		 * @return the completion of the copy, or {@code null} if it has already finished
+		 */
+		private synchronized Semaphore submitComputed(MemoryData target, Semaphore order) {
+			StreamingEvaluable<? extends MemoryData> source = computedSource();
+			Semaphore sourceOrder = sourceDestination == null ? order :
+					Semaphore.all(Arrays.asList(order, previousCopy));
+
+			Delivery delivery = new Delivery();
+			((StreamingEvaluable) source).request(new Object[0], sourceOrder, delivery);
+
+			Semaphore copy = transfer(delivery.awaitValue(), target, delivery.getCompletion());
+			previousCopy = sourceDestination == null ? null : copy;
+			return copy;
+		}
+
+		/**
+		 * Issues the transfer of the resolved source into the resolved target in order after
+		 * {@code order} (see the class javadoc for which transfers are completed here).
+		 *
+		 * @param source the resolved source
+		 * @param target the resolved target
+		 * @param order  the completion the transfer must follow, or {@code null}
+		 * @return the completion of the transfer, or {@code null} if it has already finished
+		 */
+		private Semaphore transfer(MemoryData source, MemoryData target, Semaphore order) {
 			if (enableVerbose) {
 				log("MemoryDataCopy[" + getMetadata().getDisplayName() + "]: Copying " + source + " (" +
 						sourcePosition + ") to " + target + " (" + targetPosition + ") [" + length + "]");
@@ -508,10 +540,10 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 
 		/**
 		 * Returns the computed source, evaluating into the buffer this runner owns, allocating
-		 * that buffer the first time it is needed (see the class javadoc). A source that does not
-		 * evaluate into a destination ({@link Evaluable#createDestination(int)} and
-		 * {@link Evaluable#into(Object)} declare {@link UnsupportedOperationException} for that),
-		 * or whose {@link Evaluable#into(Object) destination-bound form} is not itself chained in
+		 * that buffer the first time it is needed (see the class javadoc). The buffer is the
+		 * destination the source provides for an evaluation with no arguments
+		 * ({@link Evaluable#createDestinationFor(Object...)}). A source that provides none, or
+		 * whose {@link Evaluable#into(Object) destination-bound form} is not itself chained in
 		 * order after a dependency, delivers memory of its own, and is requested as it is.
 		 *
 		 * @return the dispatch-backed source, writing into {@link #sourceDestination} when it can
@@ -519,15 +551,9 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		private synchronized StreamingEvaluable<? extends MemoryData> computedSource() {
 			if (sourceInto != null) return sourceInto;
 
-			Evaluable<? extends MemoryData> into = null;
-
-			try {
-				int count = Math.toIntExact(Countable.countLong(sourceProducer));
-				sourceDestination = (MemoryData) sourceEvaluable.createDestination(count);
-				into = sourceEvaluable.into(sourceDestination);
-			} catch (UnsupportedOperationException e) {
-				into = null;
-			}
+			sourceDestination = (MemoryData) sourceEvaluable.createDestinationFor();
+			Evaluable<? extends MemoryData> into =
+					sourceDestination == null ? null : sourceEvaluable.into(sourceDestination);
 
 			if (!isChained(into)) {
 				if (sourceDestination != null) sourceDestination.destroy();
@@ -563,6 +589,7 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			if (sourceDestination != null) sourceDestination.destroy();
 			sourceDestination = null;
 			sourceInto = null;
+			previousCopy = null;
 		}
 	}
 

@@ -114,10 +114,10 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	private PackedCollection output;
 
 	/**
-	 * Further buffers this layer's forward pass records values into, beyond its own input and
-	 * output: for example the record a composed layer keeps of its auxiliary branch's output.
+	 * Further buffers this layer owns beyond its own input and output, such as the buffer a
+	 * composed layer keeps its auxiliary branch's output in; see {@link #addOwnedMemory}.
 	 */
-	private final List<PackedCollection> auxiliaryRecords = new ArrayList<>();
+	private final List<PackedCollection> ownedMemory = new ArrayList<>();
 
 	/**
 	 * Whether this layer records its output, as requested from {@link #init}. The
@@ -324,29 +324,14 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	}
 
 	/**
-	 * {@inheritDoc}
+	 * Makes this layer the owner of a buffer its forward pass uses beyond its own input and
+	 * output, such as the buffer a composed layer records its auxiliary branch's output in, so
+	 * that it is destroyed when this layer is {@link #destroy() destroyed}.
 	 *
-	 * <p>Appends the input record (while input tracking is enabled), the output record, and
-	 * every record added with {@link #addRecord(PackedCollection)}. A {@link #retainOutput()
-	 * retained} output is left out, since it is kept readable after a pass and must not be
-	 * evicted with the transient activation buffers these records are released as.</p>
+	 * @param memory the buffer this layer owns from now on
 	 */
-	@Override
-	public void appendRecords(List<PackedCollection> records) {
-		if (input != null) records.add(input);
-		if (output != null && !outputRetained) records.add(output);
-		records.addAll(auxiliaryRecords);
-	}
-
-	/**
-	 * Adds a buffer that this layer's forward pass records values into, beyond its own input
-	 * and output records. The layer then owns it: it is reported by
-	 * {@link #appendRecords(List)} and destroyed with the layer.
-	 *
-	 * @param record the buffer the forward pass records into
-	 */
-	public void addRecord(PackedCollection record) {
-		auxiliaryRecords.add(record);
+	public void addOwnedMemory(PackedCollection memory) {
+		ownedMemory.add(memory);
 	}
 
 	/**
@@ -431,14 +416,12 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 	/**
 	 * Returns the output buffer, creating it when there is none, or when the one there is has
-	 * no memory because the {@link MemorySharingRegime} it was shared under was released. An
-	 * output whose memory a compiled model {@link PackedCollection#evict() evicted} between passes
-	 * is kept, since that model restores it before its next pass.
+	 * no memory because the {@link MemorySharingRegime} it was shared under was released.
 	 *
 	 * @return the output buffer
 	 */
 	private PackedCollection output() {
-		if (output == null || (output.isDestroyed() && !output.isEvicted())) {
+		if (output == null || output.isDestroyed()) {
 			output = new PackedCollection(outputShape);
 			output.setTransient(!outputRetained);
 		}
@@ -575,7 +558,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * {@inheritDoc}
 	 *
 	 * <p>Releases all resources held by this layer, including the forward and backward cells,
-	 * the input/output tracking buffers and every other record it owns, the setup operation, and
+	 * the input/output tracking buffers and every other buffer it owns, the setup operation, and
 	 * all weight collections. An output that shares memory belongs to the
 	 * {@link MemorySharingRegime} that shares it, and is released with it rather than here.
 	 * After this call the layer is no longer usable.</p>
@@ -586,8 +569,8 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		Destroyable.destroy(backward);
 		Destroyable.destroy(input);
 		if (!isOutputShared()) Destroyable.destroy(output);
-		auxiliaryRecords.forEach(PackedCollection::destroy);
-		auxiliaryRecords.clear();
+		ownedMemory.forEach(PackedCollection::destroy);
+		ownedMemory.clear();
 		Destroyable.destroy(setup);
 
 		if (weights != null) {

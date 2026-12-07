@@ -91,6 +91,24 @@ public interface Evaluable<T> extends Computable {
 	}
 
 	/**
+	 * Allocates a destination for an evaluation with the given arguments: the memory that
+	 * {@link #evaluate(Object...)} with those arguments would allocate for its result, sized
+	 * the same way, so that {@link #into(Object)} that destination produces the same result
+	 * in memory the caller owns. A caller that evaluates on behalf of something with a lifetime
+	 * of its own, such as one invocation of a dependent operation, uses this so that the result
+	 * belongs to that owner rather than to nothing.
+	 *
+	 * <p>The default returns {@code null}, meaning this evaluable cannot say how its result
+	 * would be sized, or does not allocate one; it is then evaluated as it is.</p>
+	 *
+	 * @param args the arguments the evaluation will receive
+	 * @return the destination, or {@code null} when this evaluable provides none
+	 */
+	default Multiple<T> createDestinationFor(Object... args) {
+		return null;
+	}
+
+	/**
 	 * Evaluates this computation with no arguments.
 	 *
 	 * <p>This is a convenience method equivalent to calling

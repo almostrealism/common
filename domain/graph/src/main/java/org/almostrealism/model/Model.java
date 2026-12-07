@@ -184,17 +184,6 @@ public class Model implements Setup, Destroyable, Tracking, CodeFeatures {
 	}
 
 	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Appends the records of every block of the main sequential chain and every auxiliary input block that implements {@link Tracking}.</p>
-	 */
-	@Override
-	public void appendRecords(List<PackedCollection> records) {
-		blocks.appendRecords(records);
-		Tracking.appendRecords(inputs, records);
-	}
-
-	/**
 	 * Sets whether every layer of this model keeps an output buffer of its own when the model
 	 * is compiled for inference. By default an inference compile establishes a
 	 * {@link org.almostrealism.hardware.mem.MemorySharingRegime} for its forward pass, which

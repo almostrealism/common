@@ -391,44 +391,6 @@ public class LayerBufferReuseTest extends TestSuiteBase {
 		}
 	}
 
-	/**
-	 * {@link CompiledModel#releaseActivations()} releases the transient activation buffers of a
-	 * model compiled with sharing, but a {@link DefaultCellularLayer#retainOutput() retained} layer
-	 * output is kept readable across a pass, so it must not be released with them. After a release
-	 * the retained output still holds its values, and a later pass restores the activations and
-	 * recomputes the same result.
-	 */
-	@Test(timeout = 5 * 60000)
-	public void releaseActivationsKeepsRetainedOutput() {
-		List<PackedCollection> w = weights(new Random(48), 4, SIZE, SIZE);
-		PackedCollection x = randn(shape(SIZE), 0.0, 1.0, new Random(49)).evaluate();
-
-		List<DefaultCellularLayer> layers = new ArrayList<>();
-		Model model = chain(w, layers);
-		DefaultCellularLayer retained = layers.get(1);
-		retained.retainOutput();
-
-		CompiledModel compiled = compile(model, true);
-		try {
-			double[] modelExpected = compiled.forward(x).toArray();
-			Assert.assertFalse(retained.isOutputShared());
-			double[] layerExpected = retained.getOutput().toArray();
-
-			compiled.releaseActivations();
-
-			Assert.assertFalse("a retained output must not be evicted by releaseActivations()",
-					retained.getOutput().isEvicted());
-			Assert.assertArrayEquals("a retained output must keep its values across releaseActivations()",
-					layerExpected, retained.getOutput().toArray(), 0.0);
-
-			Assert.assertArrayEquals("a pass after releaseActivations() restores and recomputes",
-					modelExpected, compiled.forward(x).toArray(), 0.0);
-			Assert.assertArrayEquals(layerExpected, retained.getOutput().toArray(), 0.0);
-		} finally {
-			compiled.destroy();
-		}
-	}
-
 	/** Retaining a model's layer outputs compiles it without sharing memory. */
 	@Test(timeout = 5 * 60000)
 	public void retainedModelSharesNothing() {

@@ -123,18 +123,6 @@ public class StableAudio3Conditioner implements AudioAttentionConditioner, CodeF
 		return new ConditionerOutput(context, contextMask, global);
 	}
 
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>Releases the activation buffers of the compiled conditioner, which embeds the prompt
-	 * encoder, and of the encoder's own compiled form if it has one.</p>
-	 */
-	@Override
-	public void releaseWorkingMemory() {
-		compiled.releaseActivations();
-		encoder.releaseWorkingMemory();
-	}
-
 	@Override
 	public void destroy() {
 		compiled.destroy();

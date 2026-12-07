@@ -316,6 +316,18 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The destination is the output this computation's invocation would allocate for
+	 * itself with the same arguments (see {@link ProcessDetailsFactory#createOutput}).</p>
+	 */
+	@Override
+	public Multiple<T> createDestinationFor(Object... args) {
+		confirmLoad();
+		return (Multiple<T>) getDetailsFactory().createOutput(args);
+	}
+
+	/**
 	 * Performs post-compilation setup for this evaluable.
 	 *
 	 * <p>After the hardware kernel is compiled, this method identifies the output argument

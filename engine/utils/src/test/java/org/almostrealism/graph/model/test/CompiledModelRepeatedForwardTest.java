@@ -31,18 +31,10 @@ import java.util.Random;
 
 /**
  * Guards that a compiled model keeps producing correct results across many consecutive forward
- * passes, the way the real-time mixdown runner runs one compiled model buffer after buffer and the
- * way an interactive client rebuilds and swaps runners. A later forward pass must never dispatch a
- * kernel whose argument has had its memory released: neither by running buffer after buffer over
- * distinct inputs, nor by another live compiled model of the same {@link Model} releasing or being
- * destroyed.
- *
- * <p>The second case is the regression {@link #siblingCompileSurvivesReleaseAndDestroyOfAnother()}
- * reproduces: a model's activation records belong to its {@link Model}, so when a second live
- * compilation of that model releases its working memory (or is destroyed) it evicts the very
- * buffers this model's operations read, and this model's next pass dispatched with
- * {@code getMem() == null} until {@link CompiledModel#restoreActivations()} was made to restore any
- * evicted record rather than only the ones this compilation released.</p>
+ * passes, the way the real-time mixdown runner runs one compiled model buffer after buffer: a
+ * later forward pass must never dispatch a kernel whose argument has had its memory released,
+ * including a constant argument the operation carries over from one pass to the next while each
+ * pass reads a distinct input.
  */
 public class CompiledModelRepeatedForwardTest extends TestSuiteBase {
 	/** Width of the model's layers. */
@@ -105,112 +97,6 @@ public class CompiledModelRepeatedForwardTest extends TestSuiteBase {
 		} finally {
 			Destroyable.releaseAll(List.of(compiled::destroy, ring::destroy, factors::destroy,
 					values::destroy, w1::destroy, w0::destroy));
-		}
-	}
-
-	/**
-	 * Two compiled models of the same {@link Model} are live at once, as when an interactive
-	 * client rebuilds and swaps a runner while the previous one is still in use. Releasing the
-	 * working memory of one &mdash; whether through {@link CompiledModel#releaseActivations()} or
-	 * by destroying it &mdash; must not release the buffers the other's operations still read: the
-	 * second model's next forward pass must still produce the correct result rather than dispatch a
-	 * kernel with released memory.
-	 */
-	@Test(timeout = 5 * 60000)
-	public void siblingCompileSurvivesReleaseAndDestroyOfAnother() {
-		Random random = new Random(11);
-		PackedCollection w0 = randn(shape(SIZE, SIZE), 0.0, 1.0 / Math.sqrt(SIZE), random).evaluate();
-		PackedCollection w1 = randn(shape(SIZE, SIZE), 0.0, 1.0 / Math.sqrt(SIZE), random).evaluate();
-		PackedCollection x = randn(shape(SIZE), 0.0, 1.0, random).evaluate();
-
-		boolean sharing = CompiledModel.enableMemorySharing;
-		CompiledModel.enableMemorySharing = false;
-		try {
-			Model model = new Model(shape(SIZE));
-			model.add(dense(w0));
-			model.add(silu());
-			model.add(dense(w1));
-			model.add(silu());
-
-			CompiledModel first = model.compile(false);
-			CompiledModel second = model.compile(false);
-			try {
-				double[] expected = first.forward(x).toArray();
-				Assert.assertArrayEquals(expected, second.forward(x).toArray(), 0.0);
-
-				// Releasing the first model's working memory must not strand the second's
-				first.releaseActivations();
-				Assert.assertArrayEquals("a sibling pass after releaseActivations()",
-						expected, second.forward(x).toArray(), 0.0);
-
-				// Destroying the first model must not strand the second's either
-				first.destroy();
-				first = null;
-				Assert.assertArrayEquals("a sibling pass after destroy()",
-						expected, second.forward(x).toArray(), 0.0);
-			} finally {
-				if (first != null) first.destroy();
-				second.destroy();
-			}
-		} finally {
-			CompiledModel.enableMemorySharing = sharing;
-			Destroyable.releaseAll(List.of(x::destroy, w1::destroy, w0::destroy));
-		}
-	}
-
-	/**
-	 * A {@link Model} compiled with memory sharing, whose compiled model then releases its working
-	 * memory through {@link CompiledModel#releaseActivations()}, is never compiled over the records
-	 * that compilation moved onto its evicted shared blocks. While the first compilation is alive a
-	 * second compilation is refused outright, so no new compilation can be established over records
-	 * whose backing block is evicted. The first compilation still runs correctly after the release,
-	 * and once it is destroyed the model compiles again over records with their own memory and
-	 * produces the same result.
-	 */
-	@Test(timeout = 5 * 60000)
-	public void recompileAfterSharedReleaseRestoresSharedRecords() {
-		Random random = new Random(13);
-		PackedCollection w0 = randn(shape(SIZE, SIZE), 0.0, 1.0 / Math.sqrt(SIZE), random).evaluate();
-		PackedCollection w1 = randn(shape(SIZE, SIZE), 0.0, 1.0 / Math.sqrt(SIZE), random).evaluate();
-		PackedCollection x = randn(shape(SIZE), 0.0, 1.0, random).evaluate();
-
-		Model model = new Model(shape(SIZE));
-		model.add(dense(w0));
-		model.add(silu());
-		model.add(dense(w1));
-		model.add(silu());
-
-		CompiledModel first = model.compile(false);
-		CompiledModel second = null;
-		try {
-			Assert.assertNotNull("the model must be compiled with memory sharing",
-					first.getMemorySharingRegime());
-			Assert.assertTrue("the first compilation must share at least one record",
-					first.getMemorySharingRegime().getSharedCount() > 0);
-
-			double[] expected = first.forward(x).toArray();
-			first.releaseActivations();
-
-			try {
-				second = model.compile(false);
-				Assert.fail("a model must not be compiled again while its shared compilation is alive");
-			} catch (IllegalStateException e) {
-				Assert.assertTrue(e.getMessage(), e.getMessage().contains("cannot be compiled again"));
-			}
-
-			Assert.assertArrayEquals("a pass of the first compilation after its release",
-					expected, first.forward(x).toArray(), 0.0);
-
-			first.destroy();
-			first = null;
-
-			second = model.compile(false);
-			Assert.assertArrayEquals("a pass of the model compiled after the first was destroyed",
-					expected, second.forward(x).toArray(), 0.0);
-		} finally {
-			if (first != null) first.destroy();
-			if (second != null) second.destroy();
-			Destroyable.releaseAll(List.of(x::destroy, w1::destroy, w0::destroy));
 		}
 	}
 }

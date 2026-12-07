@@ -38,10 +38,7 @@ import org.almostrealism.layers.Layer;
 import org.almostrealism.layers.LayerFeatures;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Set;
 
 /**
  * An optimized, executable version of a {@link Model} that is ready for inference
@@ -147,12 +144,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	private final MemorySharingRegime retainedMemory;
 
 	/**
-	 * The buffers the model's layers record activations into during a pass, which
-	 * {@link #releaseActivations()} releases between passes; empty when none are known.
-	 */
-	private final List<PackedCollection> activations;
-
-	/**
 	 * Creates a new compiled model with all required components.
 	 * This constructor is typically called by {@link #compile(Model, boolean, boolean, OperationProfile)}.
 	 *
@@ -169,12 +160,11 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 							Runnable setup, Runnable forward,
 							InputContainer outputGradient, PackedCollection inputGradient,
 							Runnable backward) {
-		this(inputs, output, setup, forward, outputGradient, inputGradient, backward, null, null, List.of());
+		this(inputs, output, setup, forward, outputGradient, inputGradient, backward, null, null);
 	}
 
 	/**
-	 * Creates a new compiled model whose forward pass shares transient memory under the given regime
-	 * and records no separately-held layer activations.
+	 * Creates a new compiled model whose forward pass shares transient memory under the given regime.
 	 *
 	 * @param inputs         containers of all inputs the forward pass reads (primary + auxiliary)
 	 * @param output         the collection the forward pass writes the output into
@@ -194,38 +184,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 							InputContainer outputGradient, PackedCollection inputGradient,
 							Runnable backward, MemorySharingRegime memorySharing,
 							MemorySharingRegime retainedMemory) {
-		this(inputs, output, setup, forward, outputGradient, inputGradient, backward,
-				memorySharing, retainedMemory, List.of());
-	}
-
-	/**
-	 * Creates a new compiled model whose forward pass shares transient memory under the given regime.
-	 *
-	 * @param inputs         containers of all inputs the forward pass reads (primary + auxiliary)
-	 * @param output         the collection the forward pass writes the output into
-	 * @param setup          the setup/reset operation
-	 * @param forward        the compiled forward pass operation
-	 * @param outputGradient container of the gradient with respect to the output that the backward pass reads
-	 * @param inputGradient  the collection the backward pass writes the gradient with respect to the
-	 *                       input into, or {@code null} if the model does not return it
-	 * @param backward       the compiled backward pass operation, or {@code null} without backprop
-	 * @param memorySharing  the regime sharing the forward pass's transient memory, which this model
-	 *                       releases when it is destroyed, or {@code null} if nothing is shared
-	 * @param retainedMemory the regime pinning the transient memory of passes compiled without
-	 *                       sharing, which this model releases when it is destroyed, or {@code null}
-	 * @param activations    the buffers the model's layers record activations into that hold memory
-	 *                       of their own rather than share it under {@code memorySharing}, which
-	 *                       this compiled model releases between passes on request and destroys
-	 *                       with itself
-	 */
-	protected CompiledModel(List<InputContainer> inputs, PackedCollection output,
-							Runnable setup, Runnable forward,
-							InputContainer outputGradient, PackedCollection inputGradient,
-							Runnable backward, MemorySharingRegime memorySharing,
-							MemorySharingRegime retainedMemory, List<PackedCollection> activations) {
 		this.memorySharing = memorySharing;
 		this.retainedMemory = retainedMemory;
-		this.activations = activations;
 		this.inputs = inputs;
 		this.output = output;
 		this.setup = setup;
@@ -315,7 +275,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
 	public Semaphore submitForward(Semaphore dependsOn, PackedCollection input, PackedCollection... args) {
-		restoreActivations();
 		inputs.get(0).set(input);
 		for (int i = 1; i < inputs.size(); i++) {
 			int a = i - 1;
@@ -354,51 +313,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 * @return the completion of the pass, or {@code null} if nothing it issued remains in flight
 	 */
 	public Semaphore submitBackward(Semaphore dependsOn, PackedCollection gradient) {
-		restoreActivations();
 		outputGradient.set(gradient);
 		return Submittable.of(backward).submit(dependsOn);
-	}
-
-	/**
-	 * Releases the device memory of the buffers the model's layers record their activations
-	 * into, without destroying this compiled model: the compiled passes stay as they are, and
-	 * the next {@link #submitForward forward} or {@link #submitBackward backward} pass allocates
-	 * the buffers again before it is issued. Parameters, the {@link #getOutput() output} and the
-	 * inputs are untouched, so the result of the last pass can still be read.
-	 *
-	 * <p>The activations are the bulk of a model's working memory, and a pass rewrites every one
-	 * before reading it, so they are not needed between passes. A caller that runs the model
-	 * occasionally, such as a generator that is idle between requests, can call this when a pass
-	 * completes to hold only its parameters while idle, at the cost of allocating the buffers
-	 * again on the next pass. It must not be called while a pass is in flight, nor between a
-	 * forward pass and the backward pass that reads its recorded inputs.</p>
-	 *
-	 * <p>When the forward pass shares memory between its transient buffers under a
-	 * {@link MemorySharingRegime}, the shared blocks are released through the regime, which keeps
-	 * the assignment so that the same buffers are views of the same blocks once they are
-	 * allocated again; the other recorded buffers are released one by one.</p>
-	 */
-	public void releaseActivations() {
-		if (memorySharing != null) memorySharing.evict();
-		activations.forEach(PackedCollection::evict);
-	}
-
-	/**
-	 * Allocates again any activation buffer that has been {@link PackedCollection#evict() evicted}
-	 * since the last pass, so that the next pass dispatches against live memory.
-	 *
-	 * <p>This restores every evicted buffer unconditionally rather than tracking whether
-	 * <em>this</em> model released them, because a model's activation records belong to its
-	 * {@link Model}, not to one compilation of it. Another compiled model of the same {@code Model}
-	 * that releases its working memory, or is destroyed, evicts the very buffers this model's
-	 * operations read; restoring on this model's own release flag alone would leave them evicted and
-	 * the next pass would dispatch with {@code getMem() == null}. {@link PackedCollection#restore()}
-	 * and {@link MemorySharingRegime#restore()} are no-ops for memory that is not evicted, so this is
-	 * cheap when nothing was released.</p>
-	 */
-	protected void restoreActivations() {
-		if (memorySharing != null) memorySharing.restore();
-		activations.forEach(PackedCollection::restore);
 	}
 
 	/**
@@ -424,11 +340,7 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 	 *
 	 * <p>The {@link #getMemorySharingRegime() memory sharing regime}, when there is one, is
 	 * released too, and the buffers it shared are left without memory, to be replaced by their
-	 * owners when they are needed again. The other buffers the model's layers record activations
-	 * into belong to those layers, so they are not destroyed: their memory is
-	 * {@link PackedCollection#evict() evicted}, as by {@link #releaseActivations()}, and a later
-	 * compilation of the model allocates it again. A recorded buffer that another live compiled
-	 * model still {@link org.almostrealism.hardware.MemoryData#pin() pins} is left to that model.</p>
+	 * owners when they are needed again.</p>
 	 */
 	@Override
 	public void destroy() {
@@ -436,7 +348,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 		Destroyable.destroy(backward);
 		Destroyable.destroy(memorySharing);
 		Destroyable.destroy(retainedMemory);
-		activations.stream().filter(a -> !a.isPinned()).forEach(PackedCollection::evict);
 	}
 
 	/**
@@ -548,11 +459,6 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 				forward.add(cells.get(i).push(inputs.get(i)));
 			}
 
-			// A destroyed or idle earlier compile of this model may have evicted these records
-			List<PackedCollection> records = new ArrayList<>();
-			model.appendRecords(records);
-			records.forEach(PackedCollection::restore);
-
 			ParallelProcess<?, Runnable> p = forward.flatten().optimize();
 
 			if (share) {
@@ -584,14 +490,8 @@ public class CompiledModel implements Destroyable, CodeFeatures {
 			if (p instanceof OperationList) ((OperationList) p).setProfile(profile);
 			if (q instanceof OperationList) ((OperationList) q).setProfile(profile);
 
-			Set<PackedCollection> activations = Collections.newSetFromMap(new IdentityHashMap<>());
-			for (PackedCollection record : records) {
-				if (memorySharing == null || !memorySharing.isShared(record)) activations.add(record);
-			}
-
 			CompiledModel compiled = new CompiledModel(inputs, output, setup, p.get(),
-					outputGradient, gradOut, q == null ? null : q.get(), memorySharing, retainedMemory,
-					List.copyOf(activations));
+					outputGradient, gradOut, q == null ? null : q.get(), memorySharing, retainedMemory);
 			compiled.reset();
 			return compiled;
 		} catch (RuntimeException | Error e) {

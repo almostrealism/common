@@ -390,6 +390,19 @@ public class HardwareEvaluable<T> implements
 		return destination == null ? getKernel().getValue().createDestination(size) : destination.createDestination(size);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The kernel is what {@link #withDestination(MemoryBank)} evaluates into the destination,
+	 * so the kernel provides it. A {@link #setShortCircuit(Evaluable) short-circuit} replaces the
+	 * kernel with a host evaluation that does not evaluate into it, so there is none then.</p>
+	 */
+	@Override
+	public Multiple<T> createDestinationFor(Object... args) {
+		if (shortCircuit != null) return null;
+		return getKernel().getValue().createDestinationFor(args);
+	}
+
 	@Override
 	public void run() { evaluate(); }
 

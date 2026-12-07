@@ -93,9 +93,7 @@ import java.util.function.Supplier;
  * <p>A retained operation with a step that does not expose the memory it touches may refer to
  * transient buffers no regime can find, and so cannot pin. While such an operation is retained,
  * {@link #establish()} shares nothing in any regime, since any buffer it would move could be one
- * that operation still refers to. The operation is retained until the regime is destroyed, so
- * the owner of a compiled operation must destroy it: one that is dropped instead keeps memory
- * sharing off for the rest of the JVM.</p>
+ * that operation still refers to.</p>
  *
  * @author Michael Murray
  */
@@ -442,30 +440,6 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 		long total = 0;
 		for (Bytes b : blocks) total += b.getMemLength();
 		return total * elementBytes();
-	}
-
-	/**
-	 * Releases the device memory of the shared blocks this regime holds while keeping the
-	 * assignment: every buffer moved onto a block stays a view of it, and the operation that
-	 * refers to those buffers stays valid, because each block is {@link MemoryDataAdapter#evict()
-	 * evicted} rather than destroyed. Until {@link #restore()} is called the shared buffers have
-	 * no memory, so the operation must not run.
-	 *
-	 * <p>The contents of a shared block never outlive a pass, since every buffer on it is
-	 * overwritten before it is read, so nothing is lost. This is for an operation that is idle
-	 * for long periods, such as a model that generates on request, whose owner wants to hold only
-	 * its parameters between passes. No pass may be in flight.</p>
-	 */
-	public void evict() {
-		blocks.forEach(Bytes::evict);
-	}
-
-	/**
-	 * Allocates again the shared blocks released by {@link #evict()}, if any, so that the
-	 * operation may run. Blocks that were not evicted are left as they are.
-	 */
-	public void restore() {
-		blocks.forEach(Bytes::restore);
 	}
 
 	/**

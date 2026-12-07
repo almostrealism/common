@@ -177,12 +177,6 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	/** Per-provider cached copies of this memory, keyed by provider. */
 	private Map<MemoryProvider, Memory> memVersions;
 
-	/**
-	 * The provider the backing memory was released from by {@link #evict()}, which
-	 * {@link #restore()} allocates from again; {@code null} when the memory is not evicted.
-	 */
-	private MemoryProvider<?> evictedFrom;
-
 	/** Delegate memory data that owns the backing storage for this adapter. */
 	private MemoryData delegateMem;
 	/** Byte offset within the delegate at which this adapter's data begins. */
@@ -444,8 +438,7 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 	 *
 	 * <p>Memory this data owned is deallocated or, when version caching is enabled, kept as
 	 * a version on its provider. Memory it only borrowed is neither: it is simply no longer
-	 * referenced. Reassigning data released by {@link #evict()} ends the eviction, so a later
-	 * {@link #restore()} leaves the reassigned memory in place.</p>
+	 * referenced.</p>
 	 *
 	 * @param mem the new backing memory
 	 */
@@ -454,8 +447,6 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		if (delegateMem != null || mem == null) {
 			throw new HardwareException("Only root memory can be reassigned");
 		}
-
-		evictedFrom = null;
 
 		if (!memOwned) {
 			init(mem);
@@ -474,59 +465,8 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 		init(mem);
 	}
 
-	/**
-	 * Releases the backing memory while keeping this data usable: until {@link #restore()} is
-	 * called it has no memory, so any operation that reads or writes it fails as it would for
-	 * destroyed data, and once restored it is backed by fresh memory from the same provider.
-	 *
-	 * <p>This is for storage whose contents are rewritten before they are next read, such as
-	 * the buffers a compiled model records each layer's activations into: an operation bound
-	 * to this data stays valid across an evict and restore, because it resolves the memory
-	 * each time it runs, so the storage can be returned while the operation is idle without
-	 * rebuilding the operation. The contents are not preserved, and memory cached for other
-	 * providers is released as well. Evicting data whose memory is borrowed from another owner
-	 * only drops the reference, as {@link #destroy()} does. Evicting data that is already
-	 * evicted, destroyed, or a view of other data does nothing.</p>
-	 *
-	 * <p>The caller must ensure that no operation using this data is in flight.</p>
-	 */
-	public synchronized void evict() {
-		if (delegateMem != null || mem == null) return;
-
-		MemoryProvider<?> provider = mem.getProvider();
-		releaseMemory();
-		evictedFrom = provider;
-	}
-
-	/**
-	 * Allocates fresh backing memory for data released by {@link #evict()}, from the provider
-	 * it was released from. The contents of the new memory are undefined. Data that is not
-	 * evicted is left as it is.
-	 */
-	public synchronized void restore() {
-		if (evictedFrom == null) return;
-
-		init(evictedFrom.allocate(getDelegatedLength()));
-		evictedFrom = null;
-	}
-
-	/**
-	 * Returns whether the backing memory has been released by {@link #evict()} and not yet
-	 * restored.
-	 *
-	 * @return true if this data is evicted
-	 */
-	public boolean isEvicted() { return evictedFrom != null; }
-
-	/**
-	 * Releases the backing memory of this data. Destroying data that is already destroyed does
-	 * nothing, and the release is synchronized, as {@link #evict()} is, so that a buffer destroyed
-	 * concurrently from two threads never returns its memory twice.
-	 */
 	@Override
-	public synchronized void destroy() {
-		evictedFrom = null;
-
+	public void destroy() {
 		if (delegateMem != null && !delegateMem.isDestroyed()) {
 			if (mem == null) {
 				if (RAM.enableWarnings) warn("Attempting to destroy memory alias");
@@ -611,7 +551,6 @@ public abstract class MemoryDataAdapter implements MemoryData, ConsoleFeatures {
 
 		checkDelegate(target, offset);
 		releaseMemory();
-		evictedFrom = null;
 		setDelegate(target, offset, null);
 	}
 

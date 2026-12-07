@@ -48,19 +48,6 @@ import org.almostrealism.model.Model;
  *
  * <p>Classifier-free guidance is off by default, as in the released pipeline; enabling it runs the
  * conditioner a second time on the negative prompt and the transformer twice per step.</p>
- *
- * <h2>Memory</h2>
- *
- * <p>Between generations an instance holds its weights, once a generation has moved them to the
- * device, and the compiled kernels. The conditioner, the transformer and the decoder each also
- * have working memory: a buffer for every layer's activations, which at the released dimensions
- * comes to several GB for a full-length clip, most of it the decoder's, since it runs at audio
- * rate. None of it is needed between generations, so by default it is released when
- * construction and each generation complete, through {@link #releaseWorkingMemory()}, and
- * allocated again, without recompiling anything, as the next generation runs. A client that
- * generates clip after clip and prefers to keep it allocated can ask for that with
- * {@link #setRetainWorkingMemory(boolean)}, and can still release it with
- * {@link #releaseWorkingMemory()} once it becomes idle.</p>
  */
 public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable {
 
@@ -145,9 +132,6 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	/** Whether generation progress is logged. */
 	private boolean verbose = true;
 
-	/** Whether working memory is kept allocated between generations. */
-	private boolean retainWorkingMemory;
-
 	/**
 	 * Creates a generator over the given components, compiled for clips of up to
 	 * {@code maxSeconds}.
@@ -226,7 +210,6 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 		Model decoderModel = new Model(shape(BATCH, latentDim, latentLen));
 		decoderModel.add(autoencoder.decoder(BATCH, latentLen));
 		this.decoder = decoderModel.compile(false);
-		releaseWorkingMemory();
 	}
 
 	/**
@@ -371,38 +354,6 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 	public StableAudio3 setVerbose(boolean verbose) {
 		this.verbose = verbose;
 		return this;
-	}
-
-	/**
-	 * Sets whether working memory is kept allocated between generations. By default it is
-	 * released as each generation completes (see {@link #releaseWorkingMemory()}); keeping it
-	 * saves allocating it again at the start of the next generation, at the cost of holding it
-	 * while no generation runs.
-	 *
-	 * @param retain whether to keep working memory allocated between generations
-	 * @return this generator
-	 */
-	public StableAudio3 setRetainWorkingMemory(boolean retain) {
-		this.retainWorkingMemory = retain;
-		return this;
-	}
-
-	/**
-	 * Releases the working memory of the conditioner, the transformer and the decoder — the
-	 * buffers their layers record activations into — without destroying anything: the weights
-	 * and the compiled kernels are kept, and the next generation allocates the buffers again
-	 * before it runs. This is done automatically after each generation unless
-	 * {@link #setRetainWorkingMemory(boolean)} asked for the memory to be kept; a client that
-	 * asked for that calls this when it becomes idle.
-	 *
-	 * <p>The producer returned by a generation reads the decoder's output, which this does not
-	 * release, so a clip generated before this call can still be evaluated after it. It must
-	 * not be called while a generation is running.</p>
-	 */
-	public void releaseWorkingMemory() {
-		conditioner.releaseWorkingMemory();
-		transformer.releaseWorkingMemory();
-		decoder.releaseActivations();
 	}
 
 	/**
@@ -626,7 +577,6 @@ public class StableAudio3 implements CodeFeatures, ConsoleFeatures, Destroyable 
 			latent = startLatent == null ? sampler.sample(seed, context, global)
 					: sampler.sampleFrom(startLatent, strength, seed, context, global);
 			audio = decoder.forward(latent);
-			if (!retainWorkingMemory) releaseWorkingMemory();
 		} finally {
 			if (latent != null && latent != startLatent) latent.destroy();
 			if (context != null) context.destroy();

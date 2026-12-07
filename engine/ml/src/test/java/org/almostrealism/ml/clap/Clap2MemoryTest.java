@@ -87,22 +87,11 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 	private static final long ALLOCATION_MARGIN = 4L * 1024 * 1024;
 
 	/**
-	 * How far, in bytes, memory may rise above the level construction left, once the weights a
-	 * score moved to the device and the tag embeddings are accounted for, before the model counts
-	 * as holding working memory between scores. It covers the state of the compiled kernels (the
-	 * lookup tables the compiler stores for them and the constant arguments they read) and is far
-	 * below the activation buffers of the towers.
+	 * How far, in bytes, memory may remain above where it was before the model was built once it
+	 * has been destroyed: the state of the compiled kernels the compiler keeps beyond any one
+	 * model, such as the lookup tables it stores for them.
 	 */
 	private static final long COMPILED_STATE_MARGIN = 256L * 1024 * 1024;
-
-	/**
-	 * The fewest bytes that releasing the working memory of a model that retained it must
-	 * return. Layer outputs share memory under a
-	 * {@link org.almostrealism.hardware.mem.MemorySharingRegime}, so this is the shared blocks
-	 * of both towers (about 20 MB with small-v2) plus the records that keep memory of their own,
-	 * about 110 MB in all, rather than one buffer per layer as before sharing (over 1 GB).
-	 */
-	private static final long WORKING_MEMORY = 64L * 1024 * 1024;
 
 	/** How long a reading may take to settle after a score is released, in milliseconds. */
 	private static final long SETTLE_MILLIS = 5000;
@@ -191,7 +180,7 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 
 	/**
 	 * Scores a clip through {@link Clap2#score}, evaluating the producer it returns as a client
-	 * application did before {@link Clap2#scores} existed, and releases the scores and the clip.
+	 * application does, and releases the scores.
 	 *
 	 * @param model      the model
 	 * @param noise      the noise the clip is cut from
@@ -199,42 +188,11 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 	 * @param seed       which offset of the noise the clip starts at
 	 * @param vocabulary the vocabulary
 	 */
-	private void scoreThroughProducer(Clap2 model, PackedCollection noise, double seconds, long seed,
-									  TagVocabulary vocabulary) {
+	private void score(Clap2 model, PackedCollection noise, double seconds, long seed,
+					   TagVocabulary vocabulary) {
 		try (PackedCollection scores = model.score(clip(noise, seconds, seed), vocabulary).get().evaluate()) {
 			assertEquals(vocabulary.size(), scores.getShape().getTotalSize());
 		}
-	}
-
-	/**
-	 * Scores a clip through {@link Clap2#scores} and returns a copy of the scores.
-	 *
-	 * @param model      the model
-	 * @param noise      the noise the clip is cut from
-	 * @param seconds    the clip's length
-	 * @param seed       which offset of the noise the clip starts at
-	 * @param vocabulary the vocabulary
-	 * @return the scores
-	 */
-	private double[] scores(Clap2 model, PackedCollection noise, double seconds, long seed,
-							TagVocabulary vocabulary) {
-		PackedCollection scores = model.scores(clip(noise, seconds, seed), vocabulary);
-		assertEquals(vocabulary.size(), scores.getShape().getTotalSize());
-		return scores.toArray(0, vocabulary.size());
-	}
-
-	/**
-	 * The bytes a model holds that are neither working memory nor compiled state: its weights
-	 * that are on the device and the tag embeddings of the vocabulary.
-	 *
-	 * @param model      the model
-	 * @param weights    its weights
-	 * @param vocabulary the vocabulary it has embedded
-	 * @return the bytes
-	 */
-	private long resident(Clap2 model, StateDictionary weights, TagVocabulary vocabulary) {
-		return allocatedMemoryOf(weights.getAllWeights().values())
-				+ allocatedMemoryOf(List.of(model.embed(vocabulary)));
 	}
 
 	/**
@@ -252,31 +210,9 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 	}
 
 	/**
-	 * Asserts that memory has returned to the level construction left, plus the weights on the
-	 * device and the tag embeddings, within {@link #COMPILED_STATE_MARGIN}: no working memory of
-	 * either tower is held.
-	 *
-	 * @param when        what the reading follows, for the failure message
-	 * @param constructed the reading taken when construction completed
-	 * @param resident    the bytes of weights on the device and tag embeddings
-	 */
-	private void assertReturnedToConstructedLevel(String when, long constructed, long resident) {
-		long limit = constructed + resident + COMPILED_STATE_MARGIN;
-		long allocated = settledAllocatedMemory(limit, SETTLE_MILLIS);
-		log("after=" + when + " allocated=" + allocated + " constructed=" + constructed + " resident=" + resident);
-		assertTrue(when + " left " + (allocated - constructed - resident) +
-						" bytes allocated beyond construction, the weights and the tag embeddings: " +
-						describeAllocatedMemory(SITES),
-				allocated <= limit);
-	}
-
-	/**
-	 * Clips scored one after another on one model, through both {@link Clap2#scores} and the
-	 * producer {@link Clap2#score} returns, leave no more memory allocated than the first score
-	 * did, within {@link #ALLOCATION_MARGIN}, and every score returns memory to the level
-	 * construction left plus the weights on the device and the tag embeddings, within
-	 * {@link #COMPILED_STATE_MARGIN}: the towers' working memory is released as each score
-	 * completes. Destroying the model returns memory to within that margin of where it started.
+	 * Clips scored one after another on one model leave no more memory allocated than the first
+	 * score did, within {@link #ALLOCATION_MARGIN}. Destroying the model and its weights returns
+	 * memory to within {@link #COMPILED_STATE_MARGIN} of where it started.
 	 *
 	 * @throws IOException if a resource cannot be read
 	 */
@@ -290,24 +226,16 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 		StateDictionary weights = new StateDictionary(WEIGHTS);
 		Clap2 model = model(weights);
 		try {
-			long constructed = reading("allocatedAfterConstruction", 0);
+			reading("allocatedAfterConstruction", 0);
 
 			long t0 = System.currentTimeMillis();
-			scores(model, noise, FIRST_SECONDS, 1, vocabulary);
+			score(model, noise, FIRST_SECONDS, 1, vocabulary);
 			log("firstScoreMillis=" + (System.currentTimeMillis() - t0));
-			long resident = resident(model, weights, vocabulary);
-			long baseline = reading("allocatedAfterFirstScore", constructed + resident);
-			log("weightsOnDevice=" + allocatedMemoryOf(weights.getAllWeights().values())
-					+ " tagEmbeddings=" + allocatedMemoryOf(List.of(model.embed(vocabulary))));
-			assertReturnedToConstructedLevel("the first score", constructed, resident);
+			long baseline = reading("allocatedAfterFirstScore", 0);
 
 			for (int i = 0; i < CLIP_SECONDS.length; i++) {
 				long t = System.currentTimeMillis();
-				if (i % 2 == 0) {
-					scores(model, noise, CLIP_SECONDS[i], 2 + i, vocabulary);
-				} else {
-					scoreThroughProducer(model, noise, CLIP_SECONDS[i], 2 + i, vocabulary);
-				}
+				score(model, noise, CLIP_SECONDS[i], 2 + i, vocabulary);
 
 				long allocated = settledAllocatedMemory(baseline + ALLOCATION_MARGIN, SETTLE_MILLIS);
 				log("score=" + (i + 2) + " seconds=" + CLIP_SECONDS[i] + " millis=" +
@@ -318,9 +246,9 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 			}
 
 			reading("allocatedAfterRepeatedScores", baseline);
-			assertReturnedToConstructedLevel("the repeated scores", constructed, resident);
 		} finally {
 			model.destroy();
+			weights.destroy();
 		}
 
 		try {
@@ -329,101 +257,6 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 							describeAllocatedMemory(SITES),
 					destroyed <= start + COMPILED_STATE_MARGIN);
 		} finally {
-			noise.destroy();
-		}
-	}
-
-	/**
-	 * A model asked to keep its working memory between scores holds it until
-	 * {@link Clap2#releaseWorkingMemory()} is called, which returns memory to the level
-	 * construction left plus the weights on the device and the tag embeddings, without destroying
-	 * the model: the scores computed afterwards, which allocate the working memory again, are
-	 * identical to those computed with it kept.
-	 *
-	 * @throws IOException if a resource cannot be read
-	 */
-	@Test(timeout = 2400000)
-	public void releasingWorkingMemoryKeepsTheModelUsable() throws IOException {
-		prepare();
-		TagVocabulary vocabulary = vocabulary();
-		PackedCollection noise = noise();
-
-		StateDictionary weights = new StateDictionary(WEIGHTS);
-		Clap2 model = model(weights);
-		try {
-			long constructed = allocatedMemory();
-
-			model.setRetainWorkingMemory(true);
-			double[] retained = scores(model, noise, FIRST_SECONDS, 1, vocabulary);
-			long resident = resident(model, weights, vocabulary);
-			long held = allocatedMemory();
-			log("allocatedWithWorkingMemory=" + held + " residentLevel=" + (constructed + resident));
-
-			model.releaseWorkingMemory();
-			long afterRelease = settledAllocatedMemory(held - WORKING_MEMORY, SETTLE_MILLIS);
-			log("allocatedAfterRelease=" + afterRelease + " workingMemory=" + (held - afterRelease));
-			assertTrue("releasing the working memory a model retained returned only " + (held - afterRelease) +
-							" bytes: " + describeAllocatedMemory(SITES),
-					held - afterRelease >= WORKING_MEMORY);
-			assertReturnedToConstructedLevel("an explicit release", constructed, resident);
-
-			model.setRetainWorkingMemory(false);
-			double[] released = scores(model, noise, FIRST_SECONDS, 1, vocabulary);
-			assertEquals(retained.length, released.length);
-			for (int i = 0; i < retained.length; i++) {
-				assertEquals("score " + i, retained[i], released[i], 0.0);
-			}
-
-			assertReturnedToConstructedLevel("a score after an explicit release", constructed, resident);
-		} finally {
-			model.destroy();
-			noise.destroy();
-		}
-	}
-
-	/**
-	 * Turning retention off on a model that retained its working memory releases that memory at
-	 * once, without an explicit {@link Clap2#releaseWorkingMemory()}: memory returns to the level
-	 * construction left plus the weights on the device and the tag embeddings, and stays there
-	 * across a later score whose vocabulary is already embedded, so the text tower does not run
-	 * and would otherwise never release what it retained.
-	 *
-	 * @throws IOException if a resource cannot be read
-	 */
-	@Test(timeout = 2400000)
-	public void disablingRetentionReleasesRetainedWorkingMemory() throws IOException {
-		prepare();
-		TagVocabulary vocabulary = vocabulary();
-		PackedCollection noise = noise();
-
-		StateDictionary weights = new StateDictionary(WEIGHTS);
-		Clap2 model = model(weights);
-		try {
-			long constructed = allocatedMemory();
-
-			model.setRetainWorkingMemory(true);
-			double[] retained = scores(model, noise, FIRST_SECONDS, 1, vocabulary);
-			long resident = resident(model, weights, vocabulary);
-			long held = allocatedMemory();
-
-			model.setRetainWorkingMemory(false);
-			long afterDisable = settledAllocatedMemory(held - WORKING_MEMORY, SETTLE_MILLIS);
-			log("allocatedAfterDisablingRetention=" + afterDisable + " workingMemory=" + (held - afterDisable));
-			assertTrue("turning retention off returned only " + (held - afterDisable) +
-							" bytes: " + describeAllocatedMemory(SITES),
-					held - afterDisable >= WORKING_MEMORY);
-			assertReturnedToConstructedLevel("turning retention off", constructed, resident);
-
-			double[] released = scores(model, noise, FIRST_SECONDS, 1, vocabulary);
-			assertEquals(retained.length, released.length);
-			for (int i = 0; i < retained.length; i++) {
-				assertEquals("score " + i, retained[i], released[i], 0.0);
-			}
-
-			assertReturnedToConstructedLevel("a cached-vocabulary score after turning retention off",
-					constructed, resident);
-		} finally {
-			model.destroy();
 			noise.destroy();
 		}
 	}

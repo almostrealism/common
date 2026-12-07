@@ -424,17 +424,6 @@ public class T5GemmaEncoder implements AttentionFeatures, Destroyable {
 		return value;
 	}
 
-	/**
-	 * Releases the working memory of the compiled standalone encoder, the buffers its layers
-	 * record activations into, while keeping the compiled encoder and its weights; the next
-	 * {@link #forward(long[])} allocates them again. See
-	 * {@link CompiledModel#releaseActivations()}. Does nothing before the encoder is first
-	 * compiled.
-	 */
-	public void releaseWorkingMemory() {
-		if (compiled != null) compiled.releaseActivations();
-	}
-
 	@Override
 	public void destroy() {
 		weights.destroy();
