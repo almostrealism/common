@@ -51,11 +51,7 @@ public class AbstractEnvelopeProcessorTest extends TestSuiteBase {
 	 * @return an {@link #FRAMES}-element collection of alternating samples
 	 */
 	private PackedCollection alternatingInput() {
-		double[] samples = new double[FRAMES];
-		for (int i = 0; i < FRAMES; i++) {
-			samples[i] = (i % 2 == 0) ? 1.0 : -1.0;
-		}
-		return PackedCollection.of(samples);
+		return c(1.0).subtract(mod(integers(0, FRAMES), c(2.0)).multiply(2.0)).evaluate();
 	}
 
 	/**
@@ -66,11 +62,7 @@ public class AbstractEnvelopeProcessorTest extends TestSuiteBase {
 	 * @return the maximum absolute difference over all {@link #FRAMES} samples
 	 */
 	private double maxAbsDifference(PackedCollection a, PackedCollection b) {
-		double max = 0.0;
-		for (int i = 0; i < FRAMES; i++) {
-			max = Math.max(max, Math.abs(a.toDouble(i) - b.toDouble(i)));
-		}
-		return max;
+		return max(abs(cp(a).subtract(cp(b)))).evaluate().toDouble(0);
 	}
 
 	/**
@@ -111,7 +103,11 @@ public class AbstractEnvelopeProcessorTest extends TestSuiteBase {
 		processor.setRelease(0.01);
 
 		PackedCollection output = new PackedCollection(FRAMES);
-		processor.process(input, output);
+		try {
+			processor.process(input, output);
+		} finally {
+			processor.destroy();
+		}
 		return output;
 	}
 

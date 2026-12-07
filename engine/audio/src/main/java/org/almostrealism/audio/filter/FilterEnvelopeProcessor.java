@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.filter;
 
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.data.WaveData;
@@ -34,7 +35,7 @@ import org.almostrealism.hardware.mem.MemoryDataCopy;
  * @see MultiOrderFilterEnvelopeProcessor
  */
 // TODO  This should implement AudioProcessor
-public class FilterEnvelopeProcessor extends AbstractEnvelopeProcessor implements CellFeatures {
+public class FilterEnvelopeProcessor extends AbstractEnvelopeProcessor implements Destroyable, CellFeatures {
 	/** Maximum cutoff frequency in Hz that the ADSR envelope can sweep the filter to. */
 	public static double filterPeak = 20000;
 
@@ -80,5 +81,17 @@ public class FilterEnvelopeProcessor extends AbstractEnvelopeProcessor implement
 		new MemoryDataCopy("FilterEnvelopeProcessor input", input, this.input).get().run();
 		process.run();
 		new MemoryDataCopy("FilterEnvelopeProcessor output", this.output.range(shape(output.getMemLength())), output).get().run();
+	}
+
+	/**
+	 * Releases the native memory held by this processor: the input and output
+	 * buffers and the ADSR parameter collections. The processor must not be
+	 * used after this call.
+	 */
+	@Override
+	public void destroy() {
+		input.destroy();
+		output.destroy();
+		destroyParameters();
 	}
 }
