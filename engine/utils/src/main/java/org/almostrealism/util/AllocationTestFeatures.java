@@ -21,7 +21,6 @@ import io.almostrealism.code.MemoryProvider;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
-import org.almostrealism.hardware.mem.MemorySharingRegime;
 import org.junit.Assert;
 
 import java.util.ArrayList;
@@ -41,10 +40,6 @@ import java.util.stream.Collectors;
  * contexts is counted once. Readings are taken without requesting a garbage collection: memory
  * an operation allocates for its own use is expected to be released deterministically, so a
  * test that needed the collector to pass would be hiding exactly the defect it checks for.</p>
- *
- * <p>{@link #awaitAbandonedHiddenMemoryRetainers(long)} is the exception: it requests collection
- * on purpose, because it waits for other code to drop compiled operations without destroying them,
- * which only the collector can observe.</p>
  */
 public interface AllocationTestFeatures {
 
@@ -115,34 +110,6 @@ public interface AllocationTestFeatures {
 		}
 
 		return allocated;
-	}
-
-	/**
-	 * Waits until no regime that retains an operation hiding memory blocks memory sharing
-	 * ({@link MemorySharingRegime#isSharingBlockedByHiddenMemory()}), requesting garbage collection
-	 * while it waits. A test that compiles a model with memory sharing calls this first, because
-	 * earlier code in the same JVM may have dropped such a compiled model without destroying it,
-	 * and that model blocks sharing until it is collected. A regime that is still reachable keeps
-	 * blocking, and this returns {@code false} once the timeout passes.
-	 *
-	 * @param timeoutMillis the longest time to wait, in milliseconds
-	 * @return true when sharing is no longer blocked
-	 */
-	default boolean awaitAbandonedHiddenMemoryRetainers(long timeoutMillis) {
-		long deadline = System.currentTimeMillis() + timeoutMillis;
-
-		while (MemorySharingRegime.isSharingBlockedByHiddenMemory() && System.currentTimeMillis() < deadline) {
-			System.gc();
-
-			try {
-				Thread.sleep(20);
-			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
-				break;
-			}
-		}
-
-		return !MemorySharingRegime.isSharingBlockedByHiddenMemory();
 	}
 
 	/**

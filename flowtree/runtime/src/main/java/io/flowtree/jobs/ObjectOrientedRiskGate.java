@@ -66,7 +66,13 @@ class ObjectOrientedRiskGate {
         LAMBDA_ARGUMENT("lambda or method reference passed as an argument"),
 
         /** A public or protected method takes a parameter whose type the class already holds as a field. */
-        DERIVABLE_PARAMETER("public method takes a collaborator the class already holds");
+        DERIVABLE_PARAMETER("public method takes a collaborator the class already holds"),
+
+        /**
+         * The branch added a release or cleanup callback, a {@code Cleaner}, a phantom reference or
+         * a finalizer: memory freed by code handed around rather than by the destroy() of its owner.
+         */
+        RELEASE_CALLBACK("added a release callback, Cleaner or finalizer instead of an owning object");
 
         /** Human-readable description used in logs and the review prompt. */
         private final String description;
@@ -107,6 +113,18 @@ class ObjectOrientedRiskGate {
     /** Matches a call that receives a method-reference argument. */
     private static final Pattern METHOD_REF_ARG = Pattern.compile("\\w\\s*\\([^;]*[\\w.]+::\\w");
 
+    /**
+     * Matches an added line that frees memory through code handed around rather than through the
+     * destroy() of the object that owns it: a {@code Runnable} or {@code Consumer} named for a
+     * release or cleanup, a method that records or offers one, a {@code Cleaner}, a phantom
+     * reference, or a finalizer.
+     */
+    private static final Pattern RELEASE_CALLBACK = Pattern.compile(
+            "\\b(?:Runnable|Consumer<[^>]*>)>?\\s+\\w*(?i:release|cleanup|clean|dispose|free|finaliz)\\w*"
+                    + "|\\b(?:add|register|on)\\w*(?:Release|Cleanup|Disposal)\\s*\\("
+                    + "|\\badopt\\s*\\(\\s*Runnable\\b"
+                    + "|\\bCleaner\\b|\\bPhantomReference\\b|\\bvoid\\s+finalize\\s*\\(");
+
     /** Matches a public or protected method declaration and captures its parameter list. */
     private static final Pattern PUBLIC_METHOD = Pattern.compile(
             "\\b(?:public|protected)\\b[^;{(]*\\(([^)]*)\\)");
@@ -143,6 +161,7 @@ class ObjectOrientedRiskGate {
             if (LAMBDA_ARG.matcher(code).find() || METHOD_REF_ARG.matcher(code).find()) {
                 signals.add(Signal.LAMBDA_ARGUMENT);
             }
+            if (RELEASE_CALLBACK.matcher(code).find()) signals.add(Signal.RELEASE_CALLBACK);
         }
 
         if (hasDerivableParameter(added, content)) signals.add(Signal.DERIVABLE_PARAMETER);

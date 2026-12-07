@@ -210,15 +210,15 @@ import java.util.stream.Stream;
  *
  * <h2>Memory Management</h2>
  *
- * <p>A destination allocated for an argument other than the output is owned by the
- * invocation it was allocated for and destroyed when that invocation completes
- * ({@link #enableArgumentDestinationRelease}); the output's destination, which a plain
- * {@code evaluate()} returns to its caller, is tracked via {@link Heap}:</p>
+ * <p>A destination allocated for an invocation is part of the {@link AcceleratedProcessDetails}
+ * it was allocated for, which owns it and destroys it when that details instance is destroyed.
+ * The exception is an output allocated because the caller supplied none, which a plain
+ * {@code evaluate()} returns to its caller; it is tracked via {@link Heap}:</p>
  * <pre>{@code
  * // During construct():
  * MemoryData result = kernelArgEvaluables[i].createDestination(size);
- * if (i != outputArgIndex) details.addArgumentRelease(result::destroy);  // on completion
- * else Heap.addCreatedMemory(result);  // destroyed when the active stage exits
+ * if (i == outputArgIndex && output == null) Heap.addCreatedMemory(result);  // returned to the caller
+ * else details.addOwnedMemory(result);  // destroyed with the details
  * }</pre>
  *
  * @param <T> The type of array elements
@@ -273,22 +273,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 */
 	public static boolean enablePortableResults =
 			SystemUtils.isEnabled("AR_HARDWARE_PORTABLE_RESULTS").orElse(true);
-
-	/**
-	 * If true (the default), storage that holds one of an invocation's argument values and
-	 * nothing else is owned by that invocation and released once its completion chain has
-	 * fired (see {@link AcceleratedProcessDetails#releaseResources()}): a destination freshly
-	 * allocated for an argument other than the output, and the result an argument's own
-	 * evaluation allocated for the request and handed over through
-	 * {@link CompletionConsumer#adopt(Runnable)}, as is the computed source a
-	 * {@link org.almostrealism.hardware.mem.MemoryDataCopy} reads once. When disabled,
-	 * {@link AcceleratedComputationEvaluable} makes no such offer and such
-	 * storage is only registered with the active {@link Heap} stage, and without one it is
-	 * released by garbage collection, which a small Java heap performs too rarely to bound
-	 * native memory. Controlled by {@code AR_HARDWARE_ARGUMENT_DESTINATION_RELEASE}.
-	 */
-	public static boolean enableArgumentDestinationRelease =
-			SystemUtils.isEnabled("AR_HARDWARE_ARGUMENT_DESTINATION_RELEASE").orElse(true);
 
 	/** True if the count is fixed at construction time and cannot be inferred from arguments. */
 	private boolean fixedCount;
@@ -550,7 +534,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			if (kernelArgs[i] != null) continue i;
 
 			kernelArgEvaluables[i] = existing == null ? null : existing.getEvaluable(i);
-			if (kernelArgEvaluables[i] == null) {
+			boolean carried = kernelArgEvaluables[i] != null;
+			if (!carried) {
 				kernelArgEvaluables[i] = getEvaluator().getEvaluable(arguments.get(i));
 			}
 
@@ -559,7 +544,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			}
 
 			if (enableConstantCache && kernelSize > 0 && kernelArgEvaluables[i].isConstant()) {
-				kernelArgs[i] = existing == null ? null : existing.getConstant(i, kernelArgEvaluables[i]);
+				kernelArgs[i] = carried ? existing.getConstant(i) : null;
 				if (kernelArgs[i] == null) {
 					kernelArgs[i] = (MemoryData) kernelArgEvaluables[i].evaluate(args);
 				}
@@ -706,15 +691,14 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * {@link StreamingEvaluable#setDownstream}, since the same evaluable instance may be reused
 	 * (and already carry a downstream) across overlapping or repeated constructions.</p>
 	 *
-	 * <p>A sized destination allocated here for an argument other than the output holds that
-	 * argument's value for this invocation alone: nothing outside the dispatch can reach it.
-	 * It is therefore handed to the {@link AcceleratedProcessDetails}, which destroys it once
-	 * the invocation's completion chain has fired, instead of being left to an active
-	 * {@link Heap} stage or, when there is none, to garbage collection. A model that runs many
-	 * kernels per pass, each with such arguments, would otherwise hold every pass's argument
-	 * buffers until the collector happened to run. The output's destination is excluded,
-	 * because a plain {@code evaluate()} hands it back to the caller
-	 * (see {@link #enableArgumentDestinationRelease}).</p>
+	 * <p>A sized destination allocated here is part of the {@link AcceleratedProcessDetails}
+	 * built here, which owns it and destroys it when it is itself destroyed (see
+	 * {@link AcceleratedProcessDetails#addOwnedMemory(MemoryData)}): an argument's destination
+	 * holds that argument's value for this invocation alone, and an output destination
+	 * allocated while the caller supplied its own output bank is internal staging, delivered
+	 * to that bank by copy-out. The one exception is an output allocated because the caller
+	 * supplied none, which a plain {@code evaluate()} hands back to the caller; it is
+	 * registered with the active {@link Heap} stage.</p>
 	 *
 	 * <p>All working state lives in locals of this method, so overlapping
 	 * constructions (whether from another thread or from an argument evaluation
@@ -750,6 +734,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 */
 		boolean[] evaluateAhead = new boolean[arguments.size()];
 		boolean[] dispatchBacked = new boolean[arguments.size()];
+		List<MemoryData> owned = new ArrayList<>();
 
 		// See this method's javadoc: marks the indices resolved directly on the calling thread.
 		boolean[] direct = new boolean[arguments.size()];
@@ -781,9 +766,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			}
 
 			if (evaluateAhead[i]) {
-				asyncEvaluables[i] = selectAsyncEvaluable(kernelArgEvaluables[i], direct, i);
 				dispatchBacked[i] = kernelArgEvaluables[i] instanceof StreamingEvaluable &&
 						((StreamingEvaluable<?>) kernelArgEvaluables[i]).isDispatchBacked();
+
+				asyncEvaluables[i] = selectAsyncEvaluable(kernelArgEvaluables[i], direct, i);
 			}
 		}
 
@@ -804,8 +790,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		 * enablePortableResults).
 		 */
 		List<Runnable> leases = null;
-		List<MemoryData> owned = null;
-		MemoryData allocatedOutput = null;
 		boolean outputEscapes = enablePortableResults && prepared.output == null;
 
 		for (int i = 0; i < arguments.size(); i++) {
@@ -828,15 +812,12 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			if (result == null) {
 				result = (MemoryData) kernelArgEvaluables[i].createDestination(size);
 
-				// See this method's javadoc: only the output can outlive the invocation
-				if (enableArgumentDestinationRelease && i != outputArgIndex) {
-					if (owned == null) owned = new ArrayList<>();
-					owned.add(result);
-				} else {
+				// See this method's javadoc: only an output with no caller destination escapes
+				if (i == outputArgIndex && prepared.output == null) {
 					Heap.addCreatedMemory(result);
+				} else {
+					owned.add(result);
 				}
-
-				if (i == outputArgIndex && prepared.output == null) allocatedOutput = result;
 			}
 
 			Evaluable sized = kernelArgEvaluables[i].into(result);
@@ -859,11 +840,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			leases.forEach(details::addDestinationLease);
 		}
 
-		if (owned != null) {
-			owned.forEach(destination -> details.addArgumentRelease(destination::destroy));
-		}
-
-		details.setAllocatedOutput(allocatedOutput);
+		owned.forEach(details::addOwnedMemory);
 
 		/*
 		 * Set downstream on every async evaluable that is not resolved directly (see this
@@ -962,27 +939,13 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * {@link AcceleratedProcessDetails#result(int, Object, io.almostrealism.streams.Semaphore)}
 	 * and merged into the kernel dispatch's {@code dependsOn}.</p>
 	 *
-	 * <p>The argument's value is read by this one dispatch alone, so the consumer accepts
-	 * ownership when the argument's evaluation offers it (see
-	 * {@link CompletionConsumer#adopt(Runnable)}): the storage is released with the
-	 * invocation's other resources once its completion chain has fired.</p>
-	 *
 	 * @param index the argument index
 	 * @param targetDetails the specific details instance to deliver results to
 	 * @return a consumer that delivers results to the target details
 	 */
 	protected Consumer<Object> result(int index, AcceleratedProcessDetails targetDetails) {
-		return new CompletionConsumer<>() {
-			@Override
-			public void accept(Object result, Semaphore completion) {
-				targetDetails.result(index, result, completion);
-			}
-
-			@Override
-			public void adopt(Runnable release) {
-				if (index != outputArgIndex) targetDetails.addArgumentRelease(release);
-			}
-		};
+		return (CompletionConsumer<Object>)
+				(result, completion) -> targetDetails.result(index, result, completion);
 	}
 
 	/**
@@ -1070,20 +1033,20 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		}
 
 		/**
-		 * Returns the value this snapshot evaluated for a constant argument slot, if the slot was
-		 * resolved by evaluating the given evaluable. A constant does not depend on the output or
-		 * the arguments of an invocation, so a snapshot prepared for a different output or
-		 * different arguments carries it over instead of evaluating it again, which would
-		 * allocate a new copy of it on every invocation whose output changes.
+		 * Returns the value this snapshot evaluated for a constant argument slot: the value of
+		 * the slot's {@link #getEvaluable(int) evaluable}, which a snapshot carrying that
+		 * evaluable over also carries over. A constant does not depend on the output or the
+		 * arguments of an invocation, so a snapshot prepared for a different output or different
+		 * arguments reuses it instead of evaluating it again, which would allocate a new copy of
+		 * it on every invocation whose output changes.
 		 *
-		 * @param index     the argument slot
-		 * @param evaluable the evaluable the new snapshot resolves the slot with
-		 * @return the constant value, or null if this snapshot did not evaluate that evaluable
-		 *         for the slot
+		 * @param index the argument slot
+		 * @return the constant value, or null if this snapshot resolved the slot without
+		 *         evaluating its evaluable
 		 */
-		protected MemoryData getConstant(int index, Evaluable evaluable) {
+		protected MemoryData getConstant(int index) {
 			// Known limitation: a constant destroyed since it was evaluated (e.g. by a Heap stage exit) is carried over rather than re-evaluated
-			return kernelArgEvaluables[index] == evaluable ? kernelArgs[index] : null;
+			return kernelArgEvaluables[index] == null ? null : kernelArgs[index];
 		}
 	}
 

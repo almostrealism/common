@@ -180,8 +180,8 @@ public class MemoryDataEvictionTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A buffer released by two owners, as a heap stage and a consumer that adopted the release
-	 * both release an output allocated for one request, is destroyed once: the second destroy,
+	 * A buffer destroyed twice, as when two holders of the same handle both destroy it, is
+	 * destroyed once: the second destroy,
 	 * whether it runs after the first or alongside it on another thread, finds no memory to
 	 * return, throws nothing, and leaves the data destroyed.
 	 *

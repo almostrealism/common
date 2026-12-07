@@ -377,14 +377,14 @@ When preparing kernel arguments that need sized destination buffers, `ProcessDet
 gives each freshly allocated buffer an owner:
 
 - A destination for an argument other than the output is read by that one invocation alone, so it is
-  handed to the invocation's `AcceleratedProcessDetails` and destroyed once the invocation's completion
-  chain has fired (`AcceleratedProcessDetails.releaseResources()`), whether or not a heap is active.
-- The output's destination may be handed back to the caller of `evaluate()`, so it is registered with
-  the active stage via `Heap.addCreatedMemory(result)` and freed when the enclosing stage exits.
-
-Setting `AR_HARDWARE_ARGUMENT_DESTINATION_RELEASE=disabled` returns argument destinations to the
-stage as well. Without an active heap they are then released only by garbage collection, which a
-small Java heap performs too rarely to bound native memory across repeated forward passes.
+  part of the invocation's `AcceleratedProcessDetails` (`addOwnedMemory`), which owns it and destroys it
+  in its own `destroy()`. The details are destroyed once the invocation's completion chain has settled,
+  whether or not a heap is active.
+- An output destination allocated while the caller supplied its own output bank is internal staging,
+  copied out to that bank, and is owned by the `AcceleratedProcessDetails` the same way.
+- An output allocated because the caller supplied none is handed back to the caller of `evaluate()`,
+  so it is registered with the active stage via `Heap.addCreatedMemory(result)` and freed when the
+  enclosing stage exits.
 
 ### getDefaultDelegate() Pattern
 

@@ -6,6 +6,8 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Countable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.streams.LatchSemaphore;
@@ -391,8 +393,15 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	 * only move the wait onto a callback thread and add hand-offs between threads, which costs more
 	 * than the wait it replaces. Such a copy is completed where it is issued, once the work it
 	 * depends on has finished, and reports no outstanding completion.</p>
+	 *
+	 * <p>A computed source (a dispatch-backed one, as above) is evaluated into a buffer this
+	 * runner owns: it is allocated the first time the copy runs, rewritten by every later run,
+	 * and destroyed by {@link #destroy()}. The copy only reads it, so nothing outside the runner
+	 * refers to it, and a copy that runs on every pass of a compiled model holds one such buffer
+	 * rather than allocating a new one each pass. As with the target, runs of one compiled copy
+	 * must therefore follow one another rather than overlap.</p>
 	 */
-	private class Runner implements Runnable, Submittable, OperationInfo {
+	private class Runner implements Runnable, Submittable, Destroyable, OperationInfo {
 		/** The compiled source, or {@code null} when the source is a raw {@link Supplier}. */
 		private final Evaluable<? extends MemoryData> sourceEvaluable;
 		/** The compiled target, or {@code null} when the target is a raw {@link Supplier}. */
@@ -401,6 +410,11 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		private final boolean chainedSource;
 		/** Whether neither operand requires the dependency to complete before it is resolved. */
 		private final boolean ordered;
+		/** The buffer this runner owns and evaluates a computed source into, once allocated. */
+		// TODO(review): runs share this buffer; an overlapping submit not ordered behind the prior copy can overwrite it mid-read
+		private MemoryData sourceDestination;
+		/** The computed source, evaluating into {@link #sourceDestination}, once allocated. */
+		private StreamingEvaluable<? extends MemoryData> sourceInto;
 
 		/**
 		 * Creates a runner for this copy.
@@ -412,9 +426,7 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 					   Evaluable<? extends MemoryData> targetEvaluable) {
 			this.sourceEvaluable = sourceEvaluable;
 			this.targetEvaluable = targetEvaluable;
-			this.chainedSource = !(sourceEvaluable instanceof FixedEvaluable) &&
-					sourceEvaluable instanceof StreamingEvaluable &&
-					((StreamingEvaluable<?>) sourceEvaluable).isDispatchBacked();
+			this.chainedSource = isChained(sourceEvaluable);
 			this.ordered = fixedOperands || (targetEvaluable instanceof FixedEvaluable &&
 					(sourceEvaluable instanceof FixedEvaluable || chainedSource));
 		}
@@ -455,13 +467,11 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 					MemoryDataCopy.this.target.get() : targetEvaluable.evaluate();
 
 			MemoryData source;
-			Runnable release = null;
 			if (chainedSource) {
 				Delivery delivery = new Delivery();
-				((StreamingEvaluable) sourceEvaluable).request(new Object[0], order, delivery);
+				((StreamingEvaluable) computedSource()).request(new Object[0], order, delivery);
 				source = delivery.awaitValue();
 				order = delivery.getCompletion();
-				release = delivery.getRelease();
 			} else {
 				source = sourceEvaluable == null ?
 						MemoryDataCopy.this.source.get() : sourceEvaluable.evaluate();
@@ -488,23 +498,71 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			if (context == null) {
 				// Unmanaged memory (plain JVM heap, for example); host-mediated transfer
 				target.setFrom(targetPosition, source, sourcePosition, length);
-				if (release != null) release.run();
 				return null;
 			}
 
-			Semaphore done = context.copy(
+			return context.copy(
 					new Bytes(length, source, sourcePosition),
 					new Bytes(length, target, targetPosition), order);
+		}
 
-			if (release != null) {
-				if (done == null) {
-					release.run();
-				} else {
-					done.whenSettled(release);
-				}
+		/**
+		 * Returns the computed source, evaluating into the buffer this runner owns, allocating
+		 * that buffer the first time it is needed (see the class javadoc). A source that does not
+		 * evaluate into a destination ({@link Evaluable#createDestination(int)} and
+		 * {@link Evaluable#into(Object)} declare {@link UnsupportedOperationException} for that),
+		 * or whose {@link Evaluable#into(Object) destination-bound form} is not itself chained in
+		 * order after a dependency, delivers memory of its own, and is requested as it is.
+		 *
+		 * @return the dispatch-backed source, writing into {@link #sourceDestination} when it can
+		 */
+		private synchronized StreamingEvaluable<? extends MemoryData> computedSource() {
+			if (sourceInto != null) return sourceInto;
+
+			Evaluable<? extends MemoryData> into = null;
+
+			try {
+				int count = Math.toIntExact(Countable.countLong(sourceProducer));
+				sourceDestination = (MemoryData) sourceEvaluable.createDestination(count);
+				into = sourceEvaluable.into(sourceDestination);
+			} catch (UnsupportedOperationException e) {
+				into = null;
 			}
 
-			return done;
+			if (!isChained(into)) {
+				if (sourceDestination != null) sourceDestination.destroy();
+				sourceDestination = null;
+				into = sourceEvaluable;
+			}
+
+			sourceInto = (StreamingEvaluable<? extends MemoryData>) into;
+			return sourceInto;
+		}
+
+		/**
+		 * Returns true when the given evaluable is requested in order after a dependency rather
+		 * than evaluated once that dependency has completed: a {@link StreamingEvaluable} that
+		 * {@link StreamingEvaluable#isDispatchBacked() honors the dependency}, and that is not a
+		 * {@link FixedEvaluable}, whose value is available without waiting for anything.
+		 *
+		 * @param evaluable the compiled source, or {@code null}
+		 * @return whether the source is chained after the dependency
+		 */
+		private boolean isChained(Evaluable<? extends MemoryData> evaluable) {
+			return !(evaluable instanceof FixedEvaluable) &&
+					evaluable instanceof StreamingEvaluable &&
+					((StreamingEvaluable<?>) evaluable).isDispatchBacked();
+		}
+
+		/**
+		 * Destroys the buffer this runner owns for a computed source, if it was allocated. The
+		 * source's compiled evaluable belongs to it, not to this runner, and is left as it is.
+		 */
+		@Override
+		public synchronized void destroy() {
+			if (sourceDestination != null) sourceDestination.destroy();
+			sourceDestination = null;
+			sourceInto = null;
 		}
 	}
 
@@ -521,12 +579,6 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	 * flush: such a request is delivered from {@link Semaphore#onComplete(Runnable)}, whose
 	 * callback thread calls {@link Semaphore#waitFor()} on the completion it follows, and a
 	 * batching backend's completion commits its open command buffer there.</p>
-	 *
-	 * <p>The copy reads the source once and keeps nothing, so it accepts ownership of a result
-	 * the source allocated for this request alone (see {@link CompletionConsumer#adopt(Runnable)}),
-	 * and the {@link Runner} releases it once the copy has completed. Without this, a layer
-	 * that records its output through a copy on every forward pass would leave one such result
-	 * per pass to the garbage collector.</p>
 	 */
 	private static final class Delivery implements CompletionConsumer<MemoryData> {
 		/** Released once the result has been delivered. */
@@ -535,21 +587,6 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		private MemoryData value;
 		/** The completion of the work producing the result, or {@code null} if it has finished. */
 		private Semaphore completion;
-		/** Frees the result's storage when the source handed over its ownership, or {@code null}. */
-		private Runnable release;
-
-		@Override
-		public void adopt(Runnable release) {
-			this.release = release;
-		}
-
-		/**
-		 * Returns the release of the delivered result's storage, valid once
-		 * {@link #awaitValue()} has returned.
-		 *
-		 * @return the release, or {@code null} when the source kept ownership of its result
-		 */
-		private Runnable getRelease() { return release; }
 
 		@Override
 		public void accept(MemoryData value, Semaphore completion) {

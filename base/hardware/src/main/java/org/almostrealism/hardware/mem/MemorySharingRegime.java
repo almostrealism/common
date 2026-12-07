@@ -22,7 +22,6 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
 
-import java.lang.ref.Cleaner;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -94,12 +93,9 @@ import java.util.function.Supplier;
  * <p>A retained operation with a step that does not expose the memory it touches may refer to
  * transient buffers no regime can find, and so cannot pin. While such an operation is retained,
  * {@link #establish()} shares nothing in any regime, since any buffer it would move could be one
- * that operation still refers to. The operation is retained until the regime is destroyed or,
- * when its owner abandons it without destroying it, until the regime is no longer reachable: an
- * owner that can no longer reach the regime can no longer reach the compiled operation it owns
- * alongside it either, so that operation can never run again. Without this, one compiled model
- * that is dropped rather than destroyed would stop memory sharing for every later model in the
- * JVM ({@link #isSharingBlockedByHiddenMemory()}).</p>
+ * that operation still refers to. The operation is retained until the regime is destroyed, so
+ * the owner of a compiled operation must destroy it: one that is dropped instead keeps memory
+ * sharing off for the rest of the JVM.</p>
  *
  * @author Michael Murray
  */
@@ -121,17 +117,6 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 * touch").</p>
 	 */
 	private static int hidingRetainers;
-
-	/**
-	 * Stops counting a regime in {@link #hidingRetainers} once it is no longer reachable, for a
-	 * regime whose owner dropped it without destroying it.
-	 *
-	 * <p>This is a backstop, not the contract: an owner must destroy what it compiles, and until it
-	 * is collected a dropped regime still blocks sharing. Fixing the owners that drop a compiled
-	 * model without destroying it is a tracked follow-up ("Find and fix owners that drop a
-	 * CompiledModel without destroy()").</p>
-	 */
-	private static final Cleaner abandonedRetainers = Cleaner.create();
 
 	/** The steps of the operation, in the order they run. */
 	private final List<ExecutionStep> steps;
@@ -155,11 +140,10 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	private String fallbackReason;
 
 	/**
-	 * The count this regime holds in {@link #hidingRetainers} while it retains an operation that
-	 * hides memory, or {@code null} when it holds none. It is released when the regime is
-	 * destroyed, or by {@link #abandonedRetainers} once the regime is no longer reachable.
+	 * Whether this regime retains an operation that hides memory, and is counted in
+	 * {@link #hidingRetainers} until it is destroyed.
 	 */
-	private HiddenMemoryRetention hiddenMemory;
+	private boolean retainsHiddenMemory;
 
 	/**
 	 * Creates a regime for the given operation, listing its steps without compiling or running
@@ -300,10 +284,9 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 		if (steps.stream().anyMatch(step -> !step.isResolvable())) {
 			synchronized (hidingRetainersLock) {
-				if (hiddenMemory == null) {
-					hiddenMemory = new HiddenMemoryRetention();
+				if (!retainsHiddenMemory) {
+					retainsHiddenMemory = true;
 					hidingRetainers++;
-					abandonedRetainers.register(this, hiddenMemory);
 					registered = true;
 				}
 			}
@@ -330,9 +313,9 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 */
 	private void releaseHiddenMemory() {
 		synchronized (hidingRetainersLock) {
-			if (hiddenMemory != null) {
-				hiddenMemory.run();
-				hiddenMemory = null;
+			if (retainsHiddenMemory) {
+				retainsHiddenMemory = false;
+				hidingRetainers--;
 			}
 		}
 	}
@@ -344,23 +327,7 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 	 * @return true while this regime retains memory it cannot see
 	 */
 	public boolean isRetainingHiddenMemory() {
-		synchronized (hidingRetainersLock) {
-			return hiddenMemory != null;
-		}
-	}
-
-	/**
-	 * Returns whether {@link #establish()} would currently share nothing in any regime because a
-	 * live regime retains an operation with a step that does not expose the memory it touches.
-	 * A regime that was dropped without being destroyed stops counting once it has been
-	 * garbage collected.
-	 *
-	 * @return true while some retained operation hides memory
-	 */
-	public static boolean isSharingBlockedByHiddenMemory() {
-		synchronized (hidingRetainersLock) {
-			return hidingRetainers > 0;
-		}
+		return retainsHiddenMemory;
 	}
 
 	/** Removes every {@link MemoryData#pin() pin} this regime placed. */
@@ -584,28 +551,6 @@ public class MemorySharingRegime implements Destroyable, ConsoleFeatures {
 
 		blocks.forEach(Bytes::destroy);
 		blocks.clear();
-	}
-
-	/**
-	 * One count in {@link #hidingRetainers}, held by a regime that retains an operation hiding
-	 * memory. Running it removes the count, once: either the regime is destroyed, or the regime
-	 * became unreachable and {@link #abandonedRetainers} runs it. It refers to no regime, so it
-	 * does not keep one reachable.
-	 */
-	private static final class HiddenMemoryRetention implements Runnable {
-		/** Whether the count is still held. */
-		private boolean counted = true;
-
-		/** Removes the count from {@link #hidingRetainers}, if it is still held. */
-		@Override
-		public void run() {
-			synchronized (hidingRetainersLock) {
-				if (counted) {
-					counted = false;
-					hidingRetainers--;
-				}
-			}
-		}
 	}
 
 	/** A transient buffer the steps touch, with the interval over which it is live. */

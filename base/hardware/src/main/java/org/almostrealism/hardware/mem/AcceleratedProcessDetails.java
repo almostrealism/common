@@ -175,7 +175,7 @@ import java.util.stream.Stream;
  * @see MemoryReplacementManager
  * @see OperationList
  */
-public class AcceleratedProcessDetails implements ConsoleFeatures {
+public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 
 	/** Original unprocessed arguments, potentially containing nulls for async results. */
 	private Object[] originalArguments;
@@ -275,17 +275,11 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	private List<Runnable> destinationLeases;
 
 	/**
-	 * Releases for storage that holds one of this invocation's argument values and nothing
-	 * else (see {@link #addArgumentRelease(Runnable)}), run by {@link #releaseArguments()}
-	 * once the invocation's full completion chain has fired.
+	 * Memory that is part of this invocation: destinations allocated for it that nothing outside
+	 * it refers to (see {@link #addOwnedMemory(MemoryData)}). This instance owns it and
+	 * {@link #destroy() destroys} it when it is itself destroyed.
 	 */
-	private List<Runnable> argumentReleases;
-
-	/**
-	 * The output buffer allocated for this invocation alone because no destination was
-	 * supplied, or {@code null}; see {@link #getAllocatedOutput()}.
-	 */
-	private MemoryData allocatedOutput;
+	private List<MemoryData> ownedMemory;
 
 	/**
 	 * Creates a new process details instance with the specified configuration.
@@ -448,105 +442,80 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	}
 
 	/**
-	 * Records the release of storage that holds one of this invocation's argument values and
-	 * is read by nothing but this dispatch &mdash; a destination allocated for the argument
-	 * when the invocation was constructed, or the result of an argument's own evaluation whose
-	 * ownership that evaluation handed over (see
-	 * {@link io.almostrealism.concurrent.CompletionConsumer#adopt(Runnable)}). The release runs
-	 * once the invocation's completion chain has fired, rather than when the garbage collector
-	 * happens to reclaim the storage.
+	 * Makes the given memory part of this invocation, so that it is destroyed when this
+	 * instance is {@link #destroy() destroyed}. It is for a destination allocated for this
+	 * invocation that nothing outside it refers to: the destination of an argument, which holds
+	 * that argument's value for this dispatch alone, or a staging output that is copied out to
+	 * the caller's own output bank. An output handed back to the caller is never added, since
+	 * the caller may still read it after completion.
 	 *
-	 * <p>Without this, storage allocated outside a {@link Heap} stage is released only by
-	 * garbage collection; a small Java heap collects rarely, so a model whose every forward
-	 * pass allocates such storage accumulates native memory far beyond what one pass needs.</p>
-	 *
-	 * @param release frees the argument's storage; never the dispatch's output, which a
-	 *                caller may still read after completion
+	 * @param memory memory this invocation owns from now on
 	 */
-	public synchronized void addArgumentRelease(Runnable release) {
-		if (argumentReleases == null) {
-			argumentReleases = new ArrayList<>();
+	public synchronized void addOwnedMemory(MemoryData memory) {
+		if (ownedMemory == null) {
+			ownedMemory = new ArrayList<>();
 		}
 
-		argumentReleases.add(release);
+		ownedMemory.add(memory);
 	}
 
 	/**
-	 * Returns true when this invocation holds argument storage that must be released once
-	 * its completion chain has fired.
+	 * Returns true when this invocation owns memory (see {@link #addOwnedMemory(MemoryData)}).
 	 *
-	 * @return true when {@link #addArgumentRelease(Runnable)} has been called
+	 * @return true when there is owned memory that {@link #destroy()} will destroy
 	 */
-	public synchronized boolean hasArgumentReleases() {
-		return argumentReleases != null && !argumentReleases.isEmpty();
+	public synchronized boolean hasOwnedMemory() {
+		return ownedMemory != null && !ownedMemory.isEmpty();
 	}
-
-	/**
-	 * Records that the output of this invocation was allocated for it alone, because no
-	 * destination was supplied, so that whoever receives the result may be offered ownership
-	 * of it.
-	 *
-	 * @param allocatedOutput the freshly allocated output buffer
-	 */
-	public void setAllocatedOutput(MemoryData allocatedOutput) {
-		this.allocatedOutput = allocatedOutput;
-	}
-
-	/**
-	 * Returns the output buffer allocated for this invocation alone because no destination
-	 * was supplied. Nothing but the receiver of this invocation's result refers to it, so that
-	 * receiver may be offered its release (see
-	 * {@link io.almostrealism.concurrent.CompletionConsumer#adopt(Runnable)}).
-	 *
-	 * @return the allocated output, or {@code null} when the output was supplied by the caller
-	 *         or came from a reuse slot
-	 */
-	public MemoryData getAllocatedOutput() { return allocatedOutput; }
 
 	/**
 	 * Returns true when this invocation holds anything that must be released once its
-	 * completion chain has fired: leased destination buffers, argument storage read by it
-	 * alone, or temporary replacement buffers created for its arguments.
+	 * completion chain has fired: leased destination buffers, memory it owns, or temporary
+	 * replacement buffers created for its arguments.
 	 *
-	 * @return true when {@link #releaseResources()} has something to release
+	 * @return true when {@link #destroy()} has something to release
 	 */
 	public boolean hasResources() {
-		return hasDestinationLeases() || hasArgumentReleases() || !isEmpty();
+		return hasDestinationLeases() || hasOwnedMemory() || !isEmpty();
 	}
 
 	/**
-	 * Releases everything this invocation holds for the duration of its completion chain:
-	 * the leased destination buffers ({@link #releaseDestinationLeases()}), the argument
-	 * storage read by it alone ({@link #releaseArguments()}) and the
+	 * Releases the leased destination buffers ({@link #releaseDestinationLeases()}) and the
 	 * temporary buffers its arguments were replaced with
 	 * ({@link MemoryReplacementManager#releaseTemporaries()}). The same condition applies as
 	 * for {@link #releaseDestinationLeases()}: call only once the completion from
 	 * {@link #getSemaphore()} has fired.
 	 *
-	 * <p>Every phase is always attempted: destination-lease callbacks are arbitrary
+	 * <p>Both phases are always attempted: destination-lease callbacks are arbitrary
 	 * {@link Runnable}s and may throw, but a failure returning a lease must not leave the
-	 * other buffers unreleased (nor vice versa). The first failure from any phase is rethrown
-	 * once all have run, with any later ones attached to it as suppressed.</p>
+	 * temporary replacement buffers unreleased (nor vice versa). The first failure from either
+	 * phase is rethrown once both have run, with any later ones attached to it as suppressed.</p>
 	 */
 	public void releaseResources() {
 		Destroyable.releaseAll(List.<Runnable>of(this::releaseDestinationLeases,
-				this::releaseArguments, replacementManager::releaseTemporaries));
+				replacementManager::releaseTemporaries));
 	}
 
 	/**
-	 * Runs every release recorded by {@link #addArgumentRelease(Runnable)}, exactly once.
-	 * Safe to call only when nothing can still read or write that storage, which is when the
-	 * completion from {@link #getSemaphore()} has fired.
+	 * Destroys this invocation: everything {@link #releaseResources()} releases, and the memory
+	 * it owns ({@link #addOwnedMemory(MemoryData)}). Call only once the completion from
+	 * {@link #getSemaphore()} has fired, since nothing may read or write that memory after.
+	 * Destroying an instance that was already destroyed releases nothing further.
 	 */
-	public void releaseArguments() {
-		List<Runnable> releases;
+	@Override
+	public void destroy() {
+		List<MemoryData> memory;
 
 		synchronized (this) {
-			releases = argumentReleases;
-			argumentReleases = null;
+			memory = ownedMemory;
+			ownedMemory = null;
 		}
 
-		Destroyable.releaseAll(releases);
+		try {
+			releaseResources();
+		} finally {
+			if (memory != null) memory.forEach(MemoryData::destroy);
+		}
 	}
 
 	/**
@@ -570,7 +539,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 		if (inflight != null) inflight.waitForSettled(failure);
 
 		try {
-			releaseResources();
+			destroy();
 		} catch (RuntimeException | Error releaseFailure) {
 			if (releaseFailure != failure) failure.addSuppressed(releaseFailure);
 		}

@@ -22,7 +22,6 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
-import org.almostrealism.util.AllocationTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -45,7 +44,7 @@ import java.util.Random;
  * {@code getMem() == null} until {@link CompiledModel#restoreActivations()} was made to restore any
  * evicted record rather than only the ones this compilation released.</p>
  */
-public class CompiledModelRepeatedForwardTest extends TestSuiteBase implements AllocationTestFeatures {
+public class CompiledModelRepeatedForwardTest extends TestSuiteBase {
 	/** Width of the model's layers. */
 	private static final int SIZE = 64;
 
@@ -180,9 +179,6 @@ public class CompiledModelRepeatedForwardTest extends TestSuiteBase implements A
 		model.add(silu());
 		model.add(dense(w1));
 		model.add(silu());
-
-		Assert.assertTrue("a live compiled operation that hides memory blocks memory sharing",
-				awaitAbandonedHiddenMemoryRetainers(30000));
 
 		CompiledModel first = model.compile(false);
 		CompiledModel second = null;

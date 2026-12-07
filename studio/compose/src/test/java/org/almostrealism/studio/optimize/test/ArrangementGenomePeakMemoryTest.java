@@ -155,7 +155,6 @@ public class ArrangementGenomePeakMemoryTest extends AudioSceneTestBase implemen
 			population = new AudioScenePopulation(scene, genomes);
 			population.init(genomes.get(0), health.getOutput(), null, health.getBatchSize());
 
-			System.gc();
 			base = settledAllocatedMemory(0, 1_000);
 			log("afterInitAllocatedMb=" + mb(base));
 			sampler.start();

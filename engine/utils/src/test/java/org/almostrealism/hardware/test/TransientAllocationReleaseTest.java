@@ -16,6 +16,7 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.lifecycle.Destroyable;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemoryDataCopy;
@@ -30,8 +31,9 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * Storage that an operation allocates only to pass a value from one step to the next is
- * released when the step reading it completes, rather than left for the garbage collector.
+ * Storage that an operation allocates only to pass a value from one step to the next is owned
+ * by an object &mdash; the invocation it was allocated for, or the compiled operation that reads
+ * it &mdash; and destroyed with that object, rather than left for the garbage collector.
  *
  * <p>Repeating such an operation must therefore leave the native memory held by the backends
  * where its first run left it. Memory is read without requesting a garbage collection, because
@@ -41,9 +43,6 @@ import java.util.Random;
  * keeps for its own use are part of the baseline.</p>
  */
 public class TransientAllocationReleaseTest extends TestSuiteBase implements AllocationTestFeatures {
-	/** Elements in each buffer: large enough that one leaked buffer per run is unmistakable. */
-	private static final int SIZE = 1 << 18;
-
 	/** Width of the layers of the compiled model. */
 	private static final int WIDTH = 2048;
 
@@ -54,24 +53,37 @@ public class TransientAllocationReleaseTest extends TestSuiteBase implements All
 	private static final long SETTLE_MILLIS = 5000;
 
 	/**
-	 * A copy whose source is a computation evaluates that computation into a buffer it reads
-	 * once; the buffer is released when the copy completes.
+	 * A compiled copy whose source is a computation owns the buffer it evaluates that
+	 * computation into: repeated runs reuse that one buffer instead of allocating a new one per
+	 * run, and destroying the compiled copy frees it.
 	 */
 	@Test(timeout = 120000)
-	public void computedCopySourceIsReleased() {
-		PackedCollection src = new PackedCollection(SIZE);
-		PackedCollection dst = new PackedCollection(SIZE);
+	public void computedCopySourceIsOwnedByTheCopy() {
+		int size = 1 << 18;
+		long bufferBytes = (long) size * Double.BYTES;
+		PackedCollection src = new PackedCollection(size);
+		PackedCollection dst = new PackedCollection(size);
+		Runnable copy = null;
 
 		try {
 			src.fill(1.0);
+			long beforeCopy = allocatedMemory();
 
 			OperationList list = new OperationList("Computed copy source", false);
-			list.add(new MemoryDataCopy("source plus one to dst", cp(src).add(1.0), p(dst), SIZE));
-			Runnable copy = list.get();
+			list.add(new MemoryDataCopy("source plus one to dst", cp(src).add(1.0), p(dst), size));
+			copy = list.get();
 
-			assertRepeatable(copy);
-			assertEquals(2.0, dst.toDouble(SIZE - 1));
+			assertRepeatable(copy, bufferBytes);
+			assertEquals(2.0, dst.toDouble(size - 1));
+
+			Destroyable.destroy(copy);
+			copy = null;
+
+			long destroyed = settledAllocatedMemory(beforeCopy + bufferBytes / 2, SETTLE_MILLIS);
+			assertTrue("destroying the compiled copy left " + (destroyed - beforeCopy) + " bytes: " +
+					describeAllocatedMemory(5), destroyed <= beforeCopy + bufferBytes / 2);
 		} finally {
+			Destroyable.destroy(copy);
 			src.destroy();
 			dst.destroy();
 		}
@@ -174,17 +186,6 @@ public class TransientAllocationReleaseTest extends TestSuiteBase implements All
 			input.destroy();
 			weights.destroy();
 		}
-	}
-
-	/**
-	 * Runs {@code operation} once to establish the baseline, then {@link #RUNS} more times,
-	 * asserting that the allocated memory never settles more than one {@link #SIZE} buffer
-	 * above the baseline.
-	 *
-	 * @param operation the operation to repeat
-	 */
-	private void assertRepeatable(Runnable operation) {
-		assertRepeatable(operation, (long) SIZE * Double.BYTES);
 	}
 
 	/**

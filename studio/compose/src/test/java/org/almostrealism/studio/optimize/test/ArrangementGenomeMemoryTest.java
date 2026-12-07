@@ -49,9 +49,9 @@ import java.util.List;
  * shape has a compiled batched pattern renderer holding hundreds of megabytes of device memory.
  * Those renderers used to be kept until the last scene was destroyed, so a cycle grew by a
  * gigabyte or more per genome until the memory provider's cap was reached, and no garbage
- * collection could release them. The allocation is read after each genome once a collection
- * has run, so that it measures the memory the cycle still holds rather than memory already
- * released and awaiting collection. The memory held after the last genome must not exceed the
+ * collection could release them. The allocation is read after each genome without requesting
+ * a collection, so that memory left for the collector rather than destroyed by its owner counts
+ * as held. The memory held after the last genome must not exceed the
  * most held after any warm-up genome. It is not expected to be the same after every genome:
  * the recently compiled computations, and the constants they evaluated, stay reachable through
  * the bounded cache of compiled instructions until it evicts them, so the reading moves up and
@@ -145,13 +145,14 @@ public class ArrangementGenomeMemoryTest extends AudioSceneTestBase implements A
 	}
 
 	/**
-	 * Returns the memory still allocated once a garbage collection has run and the releases it
-	 * caused have completed, which is the memory the cycle still holds.
+	 * Returns the memory still allocated once pending releases have completed, which is the
+	 * memory the cycle still holds. No garbage collection is requested: memory the cycle
+	 * allocates is released by the destroy() of the object that owns it, so a reading that
+	 * needed the collector would be hiding memory nothing owns.
 	 *
-	 * @return the allocated bytes after a collection
+	 * @return the allocated bytes
 	 */
 	private long heldMemory() {
-		System.gc();
 		return settledAllocatedMemory(0, 1_000);
 	}
 }
