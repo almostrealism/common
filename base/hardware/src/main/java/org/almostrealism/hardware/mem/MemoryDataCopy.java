@@ -544,24 +544,29 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		 * destination the source provides for an evaluation with no arguments
 		 * ({@link Evaluable#createDestinationFor(Object...)}). A source that provides none, or
 		 * whose {@link Evaluable#into(Object) destination-bound form} is not itself chained in
-		 * order after a dependency, delivers memory of its own, and is requested as it is.
+		 * order after a dependency, delivers memory of its own, and is requested as it is. If
+		 * binding the source to the buffer fails, the buffer is destroyed before the failure
+		 * propagates.
 		 *
 		 * @return the dispatch-backed source, writing into {@link #sourceDestination} when it can
 		 */
 		private synchronized StreamingEvaluable<? extends MemoryData> computedSource() {
 			if (sourceInto != null) return sourceInto;
 
-			sourceDestination = (MemoryData) sourceEvaluable.createDestinationFor();
-			Evaluable<? extends MemoryData> into =
-					sourceDestination == null ? null : sourceEvaluable.into(sourceDestination);
+			MemoryData destination = (MemoryData) sourceEvaluable.createDestinationFor();
+			Evaluable<? extends MemoryData> into = null;
 
-			if (!isChained(into)) {
-				if (sourceDestination != null) sourceDestination.destroy();
-				sourceDestination = null;
-				into = sourceEvaluable;
+			try {
+				if (destination != null) into = sourceEvaluable.into(destination);
+			} finally {
+				if (destination != null && !isChained(into)) {
+					destination.destroy();
+					destination = null;
+				}
 			}
 
-			sourceInto = (StreamingEvaluable<? extends MemoryData>) into;
+			sourceDestination = destination;
+			sourceInto = (StreamingEvaluable<? extends MemoryData>) (destination == null ? sourceEvaluable : into);
 			return sourceInto;
 		}
 
@@ -581,11 +586,13 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		}
 
 		/**
-		 * Destroys the buffer this runner owns for a computed source, if it was allocated. The
-		 * source's compiled evaluable belongs to it, not to this runner, and is left as it is.
+		 * Destroys the buffer this runner owns for a computed source, if it was allocated, once
+		 * the copy the last run issued from it has completed, since that copy reads the buffer.
+		 * The source's compiled evaluable belongs to it, not to this runner, and is left as it is.
 		 */
 		@Override
 		public synchronized void destroy() {
+			if (previousCopy != null) previousCopy.waitForUninterruptibly();
 			if (sourceDestination != null) sourceDestination.destroy();
 			sourceDestination = null;
 			sourceInto = null;

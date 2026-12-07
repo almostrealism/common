@@ -210,15 +210,16 @@ import java.util.stream.Stream;
  *
  * <h2>Memory Management</h2>
  *
- * <p>A destination allocated for an invocation is part of the {@link AcceleratedProcessDetails}
- * it was allocated for, which owns it and destroys it when that details instance is destroyed.
+ * <p>A temporary destination for an invocation is created by the {@link AcceleratedProcessDetails}
+ * of that invocation, which owns it and destroys it when that details instance is destroyed.
  * The exception is an output allocated because the caller supplied none, which a plain
  * {@code evaluate()} returns to its caller; it is tracked via {@link Heap}:</p>
  * <pre>{@code
  * // During construct():
- * MemoryData result = kernelArgEvaluables[i].createDestination(size);
- * if (i == outputArgIndex && output == null) Heap.addCreatedMemory(result);  // returned to the caller
- * else details.addOwnedMemory(result);  // destroyed with the details
+ * if (i == outputArgIndex && output == null)  // returned to the caller
+ *     result = Heap.addCreatedMemory(kernelArgEvaluables[i].createDestination(size));
+ * else  // created by, and destroyed with, the details
+ *     result = details.createTemporaryDestination(kernelArgEvaluables[i], size);
  * }</pre>
  *
  * @param <T> The type of array elements
@@ -597,7 +598,7 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * @return the allocated output, or {@code null} when the invocation would not allocate one:
 	 *         this process has no output, or its output is bound to memory that already exists
 	 */
-	public MemoryData createOutput(Object args[]) {
+	MemoryData createOutput(Object args[]) {
 		if (outputArgIndex < 0 || arguments.get(outputArgIndex) == null) return null;
 		if (arguments.get(outputArgIndex).getProducerArgumentReference() != null) return null;
 
@@ -736,13 +737,16 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * {@link StreamingEvaluable#setDownstream}, since the same evaluable instance may be reused
 	 * (and already carry a downstream) across overlapping or repeated constructions.</p>
 	 *
-	 * <p>A destination allocated here is part of the {@link AcceleratedProcessDetails}
-	 * built here, which owns it and destroys it when it is itself destroyed (see
-	 * {@link AcceleratedProcessDetails#addOwnedMemory(MemoryData)}). That includes the result of
-	 * an argument evaluated ahead of dispatch: rather than letting that evaluation allocate a
-	 * result nothing owns, it is evaluated into the destination its evaluable provides for the
-	 * invocation's arguments ({@link Evaluable#createDestinationFor(Object...)}), when it provides
-	 * one. An argument's destination
+	 * <p>The {@link AcceleratedProcessDetails} for the invocation is created before any argument
+	 * is bound (it holds the argument array by reference), so that every temporary destination
+	 * the invocation needs is created by the details themselves
+	 * ({@link AcceleratedProcessDetails#createTemporaryDestination(Evaluable, int)}), which own it
+	 * and destroy it when they are destroyed; nothing hands the details memory to own. That
+	 * includes the result of an argument evaluated ahead of dispatch: rather than letting that
+	 * evaluation allocate a result nothing owns, the details create the destination its evaluable
+	 * provides for the invocation's arguments
+	 * ({@link AcceleratedProcessDetails#createTemporaryDestinationFor(Evaluable, Object[])}),
+	 * when it provides one, and the argument is evaluated into it. An argument's destination
 	 * holds that argument's value for this invocation alone, and an output destination
 	 * allocated while the caller supplied its own output bank is internal staging, delivered
 	 * to that bank by copy-out. The one exception is an output allocated because the caller
@@ -752,7 +756,10 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * <p>All working state lives in locals of this method, so overlapping
 	 * constructions (whether from another thread or from an argument evaluation
 	 * that reenters this factory) each operate on their own state and deliver
-	 * results to their own {@link AcceleratedProcessDetails}.</p>
+	 * results to their own {@link AcceleratedProcessDetails}. For the same reason the
+	 * {@link StreamingEvaluable}s requested here are created fresh for each construction, so that
+	 * each delivers to the details produced by it; a reused one would refuse a second
+	 * downstream consumer.</p>
 	 *
 	 * @param prepared the argument snapshot to construct from
 	 * @param dependsOn completion that dispatch-backed argument evaluations must chain
@@ -767,23 +774,17 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			if (prepared.kernelArgs[i] != null) kernelArgs[i] = prepared.kernelArgs[i];
 		}
 
-		/*
-		 * Fresh StreamingEvaluable instances are created for each construction,
-		 * so that each has a downstream consumer pointing at the specific
-		 * AcceleratedProcessDetails produced here. A reused StreamingEvaluable
-		 * would throw UnsupportedOperationException when trying to set a
-		 * different downstream consumer.
-		 */
+		// Fresh per construction, so each delivers to the details built here (see this method's javadoc)
 		StreamingEvaluable asyncEvaluables[] = new StreamingEvaluable[arguments.size()];
+		int size = Math.toIntExact(prepared.kernelSize);
 
-		/*
-		 * First pass: determine which arguments need async evaluation and create
-		 * their StreamingEvaluable instances. We don't set downstream yet because
-		 * we need to create the AcceleratedProcessDetails first.
-		 */
+		// The details exist first, so that they create their own temporary destinations
+		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
+											outputArgIndex, outputOffset, replacements.get(), executor);
+
+		// First pass: determine which arguments are evaluated ahead of dispatch
 		boolean[] evaluateAhead = new boolean[arguments.size()];
 		boolean[] dispatchBacked = new boolean[arguments.size()];
-		List<MemoryData> owned = new ArrayList<>();
 
 		// See this method's javadoc: marks the indices resolved directly on the calling thread.
 		boolean[] direct = new boolean[arguments.size()];
@@ -818,11 +819,8 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				Evaluable evaluable = kernelArgEvaluables[i];
 
 				// See this method's javadoc: the argument's result is evaluated into memory this invocation owns
-				MemoryData destination = (MemoryData) evaluable.createDestinationFor(prepared.args);
-				if (destination != null) {
-					owned.add(destination);
-					evaluable = evaluable.into(destination);
-				}
+				MemoryData destination = details.createTemporaryDestinationFor(evaluable, prepared.args);
+				if (destination != null) evaluable = evaluable.into(destination);
 
 				dispatchBacked[i] = evaluable instanceof StreamingEvaluable &&
 						((StreamingEvaluable<?>) evaluable).isDispatchBacked();
@@ -830,8 +828,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				asyncEvaluables[i] = selectAsyncEvaluable(evaluable, direct, i);
 			}
 		}
-
-		int size = Math.toIntExact(prepared.kernelSize);
 
 		/*
 		 * Second pass: create async evaluables for kernel arguments that need
@@ -867,15 +863,11 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 				}
 			}
 
-			if (result == null) {
-				result = (MemoryData) kernelArgEvaluables[i].createDestination(size);
-
+			if (result == null && i == outputArgIndex && prepared.output == null) {
 				// See this method's javadoc: only an output with no caller destination escapes
-				if (i == outputArgIndex && prepared.output == null) {
-					Heap.addCreatedMemory(result);
-				} else {
-					owned.add(result);
-				}
+				result = Heap.addCreatedMemory((MemoryData) kernelArgEvaluables[i].createDestination(size));
+			} else if (result == null) {
+				result = details.createTemporaryDestination(kernelArgEvaluables[i], size);
 			}
 
 			Evaluable sized = kernelArgEvaluables[i].into(result);
@@ -886,19 +878,9 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 			dispatchBacked[i] = true;
 		}
 
-		/*
-		 * Create AcceleratedProcessDetails BEFORE setting downstream on async evaluables.
-		 * This ensures that the downstream lambdas capture the specific details instance
-		 * produced by this construction.
-		 */
-		AcceleratedProcessDetails details = new AcceleratedProcessDetails(kernelArgs, size,
-											outputArgIndex, outputOffset, replacements.get(), executor);
-
 		if (leases != null) {
 			leases.forEach(details::addDestinationLease);
 		}
-
-		owned.forEach(details::addOwnedMemory);
 
 		/*
 		 * Set downstream on every async evaluable that is not resolved directly (see this

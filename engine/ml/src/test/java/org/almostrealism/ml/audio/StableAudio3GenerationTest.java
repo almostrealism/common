@@ -186,15 +186,16 @@ public class StableAudio3GenerationTest extends StableAudio3TestBase implements 
 	 *
 	 * <p>Known issue: this does not hold yet. On Metal, about 580 MB remains after the model and
 	 * its weights are destroyed. About 150 MB of that is the JVM-wide kernel lookup cache, which
-	 * the margin allows for. The rest is memory owned by the layers of the transformer's and the
-	 * decoder's {@link org.almostrealism.model.Model}s, chiefly the auxiliary input buffers
-	 * {@code LayerRoutingFeatures.compose} creates. Nothing destroys those models:
-	 * {@link StableAudio3#destroy()} destroys only the compiled models. It cannot simply destroy
-	 * the {@code Model}s too, because {@code DefaultCellularLayer.destroy()} also destroys the
-	 * weight collections a layer was built with, which belong to the caller's
+	 * the margin allows for. The rest belongs to the transformer's and the decoder's
+	 * {@link org.almostrealism.model.Model}s, chiefly the auxiliary input buffers
+	 * {@code LayerRoutingFeatures.compose} creates, which no object owns yet. Nothing destroys
+	 * those models either: {@link StableAudio3#destroy()} destroys only the compiled models, and it
+	 * cannot simply destroy the {@code Model}s too, because {@code DefaultCellularLayer.destroy()}
+	 * also destroys the weight collections a layer was built with, which belong to the caller's
 	 * {@link org.almostrealism.ml.StateDictionary}. The memory is left behind once per model
 	 * instance, not once per generation ({@link #repeatedGenerationsDoNotAccumulateDeviceMemory()}
-	 * covers that). Fixing it requires layers to stop destroying weights they do not own.</p>
+	 * covers that). Fixing it requires the composed layer to create and own its auxiliary buffer,
+	 * and layers to stop destroying weights they do not own.</p>
 	 *
 	 * @throws IOException if a weight directory cannot be read
 	 */

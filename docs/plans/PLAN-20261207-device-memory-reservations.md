@@ -53,10 +53,21 @@ The rule the purge established is the foundation of everything below:
 > owner's lifetime ends, it is destroyed by whatever owns *it*. No callback, cleaner or collector is
 > part of that chain.
 
+> **An object owns only the memory it creates.** There is never a method, public or otherwise
+> general purpose, that hands an object existing memory to own ("add owned memory", "adopt",
+> "you own this now"). Such a method lets any caller attach any reservation to any object, which
+> severs the reservation from the object it actually belongs to, and every shortcut then routes
+> its leaks through it. Ownership follows creation: an object that needs memory creates it, through
+> a method named for exactly what it creates, and records it privately. A second version of this
+> branch made exactly this mistake (`addOwnedMemory` on `AcceleratedProcessDetails` and on
+> `DefaultCellularLayer`), and it was rejected for the same reason as the callbacks.
+
 The rule is applied in these places today:
 
-- `AcceleratedProcessDetails` is now `Destroyable`. It owns the destinations the factory allocates
-  for one invocation (`addOwnedMemory`) and is destroyed when that invocation's completion settles.
+- `AcceleratedProcessDetails` is now `Destroyable`. It creates the temporary destinations of its
+  invocation itself (`createTemporaryDestination`, `createTemporaryDestinationFor`), owns them, and
+  is destroyed when that invocation's completion settles. `ProcessDetailsFactory.construct` creates
+  the details before binding any argument, so that it never has memory to hand them.
 - `MemoryDataCopy`'s compiled runner owns one reusable buffer for a computed source.
 - `MemoryDataAdapter.evict()`/`restore()` and `MemorySharingRegime.evict()`/`restore()` let an owner
   give back the memory of a buffer whose contents do not have to survive. The `MemoryData` object
@@ -177,8 +188,9 @@ what each buffer is for, and the runtime chooses where it lives and when it goes
 
 ### 2.6 Invariants for every step on the way
 
-1. Every reservation has exactly one owning object. Ownership moves only by an explicit, typed hand
-   over (a result returned to a caller), never by a callback.
+1. Every reservation has exactly one owning object: the object that created it. No method hands an
+   object existing memory to own, and no callback releases memory. The one transfer is a result an
+   evaluation returns to its caller, who then owns it as the caller of any constructor would.
 2. An owner's lifetime is bounded by its own owner's lifetime. The chain ends at something the
    application holds (a model, a scene, a population) or at an invocation, whose lifetime is
    bounded by its completion.
@@ -258,9 +270,10 @@ leaves about 583 MB on Metal, not 6 GB:
   transformer and the decoder.
 - The rest is spread across smaller sites, conditioner tables among them.
 
-This is per instance, not per generation, and master behaves the same way. The composed layer now
-owns its auxiliary input (`DefaultCellularLayer.addOwnedMemory`), but nothing destroys these
-`Model`s. The owners (`StableAudio3`, `DiffusionTransformer`) cannot simply call `Model.destroy()`:
+This is per instance, not per generation, and master behaves the same way. The auxiliary input is
+created by `LayerRoutingFeatures.compose` and owned by nothing; the fix is for the composed layer to
+create it itself, not for `compose` to hand it to the layer. Nothing destroys these `Model`s
+either. The owners (`StableAudio3`, `DiffusionTransformer`) cannot simply call `Model.destroy()`:
 `DefaultCellularLayer.destroy()` also destroys the weight collections it was constructed with, and
 those belong to the caller's `StateDictionary`. Fixing this needs layers to stop destroying weights
 they do not own. That is the **Parameter** role of §2.1, so it fits the roles branch.

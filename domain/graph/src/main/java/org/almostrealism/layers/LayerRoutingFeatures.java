@@ -516,7 +516,6 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 		if (requirements.length > 0) layer.setComputeRequirements(List.of(requirements));
 
 		layer.init(inputShape, Layer.ioTracking, true);
-		if (auxInput != null) layer.addOwnedMemory(auxInput);
 
 		String mainName = name + " main";
 		BackPropagationCell mainBackward = new BackPropagationCell(mainName,

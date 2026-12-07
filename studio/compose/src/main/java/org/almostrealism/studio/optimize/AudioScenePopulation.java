@@ -279,6 +279,7 @@ public class AudioScenePopulation implements Population<PackedCollection, Tempor
 	 */
 	@Override
 	public void disableGenome() {
+		boolean evaluated = currentGenome != null;
 		this.currentGenome = null;
 
 		try {
@@ -286,7 +287,8 @@ public class AudioScenePopulation implements Population<PackedCollection, Tempor
 				temporal.reset();
 			}
 		} finally {
-			BatchedPatternLayerRenderer.clearCompiledRenderers();
+			// Only an evaluation that ended built renderers; this is also called with no genome active
+			if (evaluated) BatchedPatternLayerRenderer.clearCompiledRenderers();
 		}
 	}
 

@@ -29,7 +29,6 @@ import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.mem.MemorySharingRegime;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Supplier;
@@ -112,12 +111,6 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * {@link MemorySharingRegime} may share its memory with other transient memory.
 	 */
 	private PackedCollection output;
-
-	/**
-	 * Further buffers this layer owns beyond its own input and output, such as the buffer a
-	 * composed layer keeps its auxiliary branch's output in; see {@link #addOwnedMemory}.
-	 */
-	private final List<PackedCollection> ownedMemory = new ArrayList<>();
 
 	/**
 	 * Whether this layer records its output, as requested from {@link #init}. The
@@ -321,17 +314,6 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 			this.input.destroy();
 			this.input = null;
 		}
-	}
-
-	/**
-	 * Makes this layer the owner of a buffer its forward pass uses beyond its own input and
-	 * output, such as the buffer a composed layer records its auxiliary branch's output in, so
-	 * that it is destroyed when this layer is {@link #destroy() destroyed}.
-	 *
-	 * @param memory the buffer this layer owns from now on
-	 */
-	public void addOwnedMemory(PackedCollection memory) {
-		ownedMemory.add(memory);
 	}
 
 	/**
@@ -558,9 +540,9 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * {@inheritDoc}
 	 *
 	 * <p>Releases all resources held by this layer, including the forward and backward cells,
-	 * the input/output tracking buffers and every other buffer it owns, the setup operation, and
-	 * all weight collections. An output that shares memory belongs to the
-	 * {@link MemorySharingRegime} that shares it, and is released with it rather than here.
+	 * the input/output tracking buffers, the setup operation, and all weight collections.
+	 * An output that shares memory belongs to the {@link MemorySharingRegime} that shares it,
+	 * and is released with it rather than here.
 	 * After this call the layer is no longer usable.</p>
 	 */
 	@Override
@@ -569,8 +551,6 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		Destroyable.destroy(backward);
 		Destroyable.destroy(input);
 		if (!isOutputShared()) Destroyable.destroy(output);
-		ownedMemory.forEach(PackedCollection::destroy);
-		ownedMemory.clear();
 		Destroyable.destroy(setup);
 
 		if (weights != null) {

@@ -20,6 +20,7 @@ import io.almostrealism.concurrent.DefaultLatchSemaphore;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
@@ -275,11 +276,11 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	private List<Runnable> destinationLeases;
 
 	/**
-	 * Memory that is part of this invocation: destinations allocated for it that nothing outside
-	 * it refers to (see {@link #addOwnedMemory(MemoryData)}). This instance owns it and
-	 * {@link #destroy() destroys} it when it is itself destroyed.
+	 * The temporary destinations this invocation created for its arguments (see
+	 * {@link #createTemporaryDestination(Evaluable, int)}). Only this instance creates them, it
+	 * owns them, and it {@link #destroy() destroys} them when it is itself destroyed.
 	 */
-	private List<MemoryData> ownedMemory;
+	private List<MemoryData> temporaryDestinations;
 
 	/**
 	 * Creates a new process details instance with the specified configuration.
@@ -442,41 +443,70 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
-	 * Makes the given memory part of this invocation, so that it is destroyed when this
-	 * instance is {@link #destroy() destroyed}. It is for a destination allocated for this
-	 * invocation that nothing outside it refers to: the destination of an argument, which holds
-	 * that argument's value for this dispatch alone, or a staging output that is copied out to
-	 * the caller's own output bank. An output handed back to the caller is never added, since
-	 * the caller may still read it after completion.
+	 * Creates a temporary destination of {@code size} elements for one of this invocation's
+	 * arguments, with {@link Evaluable#createDestination(int)}. The destination holds the
+	 * argument's value for this dispatch alone, or is a staging output that is copied out to the
+	 * caller's own output bank, so nothing outside this invocation refers to it: this instance
+	 * creates it, owns it, and destroys it when it is itself {@link #destroy() destroyed}. An
+	 * output handed back to the caller of an evaluation is not created here, since the caller may
+	 * still read it after completion.
 	 *
-	 * @param memory memory this invocation owns from now on
+	 * @param evaluable the argument's evaluable, which allocates the destination
+	 * @param size      the number of elements the destination holds
+	 * @return the destination, to bind as the argument's memory
 	 */
-	public synchronized void addOwnedMemory(MemoryData memory) {
-		if (ownedMemory == null) {
-			ownedMemory = new ArrayList<>();
-		}
-
-		ownedMemory.add(memory);
+	public MemoryData createTemporaryDestination(Evaluable<?> evaluable, int size) {
+		return recordTemporaryDestination((MemoryData) evaluable.createDestination(size));
 	}
 
 	/**
-	 * Returns true when this invocation owns memory (see {@link #addOwnedMemory(MemoryData)}).
+	 * Creates a temporary destination for the result of an argument that is evaluated ahead of
+	 * this invocation's dispatch, with {@link Evaluable#createDestinationFor(Object...)}: the
+	 * memory the evaluation would otherwise allocate for itself. As with
+	 * {@link #createTemporaryDestination(Evaluable, int)}, this instance creates it, owns it, and
+	 * destroys it when it is itself destroyed.
 	 *
-	 * @return true when there is owned memory that {@link #destroy()} will destroy
+	 * @param evaluable the argument's evaluable, which allocates the destination
+	 * @param args      the arguments the evaluation receives
+	 * @return the destination, or {@code null} when the evaluable provides none
 	 */
-	public synchronized boolean hasOwnedMemory() {
-		return ownedMemory != null && !ownedMemory.isEmpty();
+	public MemoryData createTemporaryDestinationFor(Evaluable<?> evaluable, Object[] args) {
+		return recordTemporaryDestination((MemoryData) evaluable.createDestinationFor(args));
+	}
+
+	/**
+	 * Records a destination one of the {@code createTemporaryDestination} methods just created,
+	 * so that {@link #destroy()} destroys it.
+	 *
+	 * @param destination the destination just created, or {@code null}
+	 * @return {@code destination}
+	 */
+	private synchronized MemoryData recordTemporaryDestination(MemoryData destination) {
+		if (destination == null) return null;
+		if (temporaryDestinations == null) temporaryDestinations = new ArrayList<>();
+		temporaryDestinations.add(destination);
+		return destination;
+	}
+
+	/**
+	 * Returns true when this invocation has created temporary destinations that
+	 * {@link #destroy()} will destroy.
+	 *
+	 * @return whether there are temporary destinations
+	 */
+	private synchronized boolean hasTemporaryDestinations() {
+		return temporaryDestinations != null && !temporaryDestinations.isEmpty();
 	}
 
 	/**
 	 * Returns true when this invocation holds anything that must be released once its
-	 * completion chain has fired: leased destination buffers, memory it owns, or temporary
-	 * replacement buffers created for its arguments.
+	 * completion chain has fired: leased destination buffers, temporary destinations it
+	 * created, or temporary replacement buffers created for its arguments.
 	 *
 	 * @return true when {@link #destroy()} has something to release
 	 */
 	public boolean hasResources() {
-		return hasDestinationLeases() || hasOwnedMemory() || !isEmpty();
+		return hasDestinationLeases() || hasTemporaryDestinations() || !isEmpty();
 	}
 
 	/**
@@ -497,18 +527,19 @@ public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 	}
 
 	/**
-	 * Destroys this invocation: everything {@link #releaseResources()} releases, and the memory
-	 * it owns ({@link #addOwnedMemory(MemoryData)}). Call only once the completion from
-	 * {@link #getSemaphore()} has fired, since nothing may read or write that memory after.
-	 * Destroying an instance that was already destroyed releases nothing further.
+	 * Destroys this invocation: everything {@link #releaseResources()} releases, and the
+	 * temporary destinations it created ({@link #createTemporaryDestination(Evaluable, int)}).
+	 * Call only once the completion from {@link #getSemaphore()} has fired, since nothing may read
+	 * or write that memory after. Destroying an instance that was already destroyed releases
+	 * nothing further.
 	 */
 	@Override
 	public void destroy() {
 		List<MemoryData> memory;
 
 		synchronized (this) {
-			memory = ownedMemory;
-			ownedMemory = null;
+			memory = temporaryDestinations;
+			temporaryDestinations = null;
 		}
 
 		try {
