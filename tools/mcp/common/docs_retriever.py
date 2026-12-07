@@ -13,6 +13,7 @@ from a container image rather than a checkout, which is what ``AR_DOCS_DIR``
 below exists for.
 """
 
+import fnmatch
 import os
 import re
 from pathlib import Path
@@ -139,19 +140,24 @@ STANDALONE_HTML_ROOTS = [
 # is markdown or HTML is indexed, so a new document is searchable the moment
 # it is added — the hand-kept allowlist this replaced let the Dockerfile copy
 # documents the index never read. An entry ending in "/" excludes a directory
-# (relative to the corpus root); any other entry is one exact file.
+# (relative to the corpus root); an entry containing a shell wildcard ("*" or
+# "?") excludes every path matching it (fnmatch, where "/" is not special);
+# any other entry is one exact file.
 # tools/mcp/manager/test_dockerfile_packaging.py checks that every *.md and
 # *.html in the repository is either indexed or named here.
 INDEX_EXCLUSIONS = (
     # Plans describe intended, not actual, behaviour; indexed as documentation
     # they would plant future-tense claims as present fact.
     "docs/plans/",
-    # QA retrospective reports are disposable records of proposals (intended,
-    # not actual, behaviour), which the root CLAUDE.md classes with docs/plans/
-    # for exactly that reason. Indexed as documentation they also outrank the
-    # authoritative sources they summarise, since a dated report sits deeper in
-    # the tree than .github/CLAUDE.md and a coincidental token match wins there.
-    "docs/qa/retrospectives/",
+    # The dated QA retrospective reports are disposable records of proposals
+    # (intended, not actual, behaviour), which the root CLAUDE.md classes with
+    # docs/plans/ for exactly that reason. Indexed as documentation they also
+    # outrank the authoritative sources they summarise, since a dated report
+    # sits deeper in the tree than .github/CLAUDE.md and a coincidental token
+    # match wins there. Only the reports are excluded, not the directory: the
+    # README beside them is the durable documentation of the retrospective
+    # workflow and stays searchable.
+    "docs/qa/retrospectives/RETRO-*.md",
     # The root README is not copied into the image (only the root CLAUDE.md
     # is), and the two stray working files beside it are not documentation.
     "README.md",
@@ -186,6 +192,8 @@ def is_indexed(rel_path: str) -> bool:
         return False
     for entry in INDEX_EXCLUSIONS:
         if entry.endswith("/") and rel_path.startswith(entry):
+            return False
+        if ("*" in entry or "?" in entry) and fnmatch.fnmatch(rel_path, entry):
             return False
         if rel_path == entry:
             return False
