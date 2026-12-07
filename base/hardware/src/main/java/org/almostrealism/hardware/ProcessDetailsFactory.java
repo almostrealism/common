@@ -817,8 +817,6 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 
 			if (evaluateAhead[i]) {
 				Evaluable evaluable = kernelArgEvaluables[i];
-
-				// See this method's javadoc: the argument's result is evaluated into memory this invocation owns
 				MemoryData destination = details.createTemporaryDestinationFor(evaluable, prepared.args);
 				if (destination != null) evaluable = evaluable.into(destination);
 
