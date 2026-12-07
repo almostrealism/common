@@ -23,6 +23,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.function.BiFunction;
+
 /**
  * Pins the behavior shared through {@link org.almostrealism.audio.filter.AbstractEnvelopeProcessor}
  * by both {@link FilterEnvelopeProcessor} and {@link MultiOrderFilterEnvelopeProcessor}: that the
@@ -82,8 +84,11 @@ public class AbstractEnvelopeProcessorTest extends TestSuiteBase {
 		processor.setRelease(0.01);
 
 		PackedCollection output = new PackedCollection(FRAMES);
-		processor.process(input, output);
-		processor.destroy();
+		try {
+			processor.process(input, output);
+		} finally {
+			processor.destroy();
+		}
 		return output;
 	}
 
@@ -112,21 +117,42 @@ public class AbstractEnvelopeProcessorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Runs the given processor helper with a high and a low sustain level (the high one twice),
+	 * asserts that identical configurations agree and that changing sustain changes the output,
+	 * and releases every collection it allocated.
+	 *
+	 * @param run processes an input with a given sustain level and returns the output
+	 */
+	private void assertSettersDriveEnvelope(BiFunction<PackedCollection, Double, PackedCollection> run) {
+		PackedCollection input = alternatingInput();
+		PackedCollection sustainHigh = null;
+		PackedCollection sustainHighAgain = null;
+		PackedCollection sustainLow = null;
+
+		try {
+			sustainHigh = run.apply(input, 0.7);
+			sustainHighAgain = run.apply(input, 0.7);
+			sustainLow = run.apply(input, 0.1);
+
+			Assert.assertEquals("Identical ADSR configuration must be deterministic",
+					0.0, maxAbsDifference(sustainHigh, sustainHighAgain), 1e-9);
+			Assert.assertTrue("Changing sustain must change the output",
+					maxAbsDifference(sustainHigh, sustainLow) > 1e-6);
+		} finally {
+			input.destroy();
+			if (sustainHigh != null) sustainHigh.destroy();
+			if (sustainHighAgain != null) sustainHighAgain.destroy();
+			if (sustainLow != null) sustainLow.destroy();
+		}
+	}
+
+	/**
 	 * Verifies that {@link MultiOrderFilterEnvelopeProcessor} is deterministic for a fixed
 	 * configuration and that changing the sustain level changes its output.
 	 */
 	@Test(timeout = 180000)
 	public void multiOrderSettersDriveEnvelope() {
-		PackedCollection input = alternatingInput();
-
-		PackedCollection sustainHigh = runMultiOrder(input, 0.7);
-		PackedCollection sustainHighAgain = runMultiOrder(input, 0.7);
-		PackedCollection sustainLow = runMultiOrder(input, 0.1);
-
-		Assert.assertEquals("Identical ADSR configuration must be deterministic",
-				0.0, maxAbsDifference(sustainHigh, sustainHighAgain), 1e-9);
-		Assert.assertTrue("Changing sustain must change the output",
-				maxAbsDifference(sustainHigh, sustainLow) > 1e-6);
+		assertSettersDriveEnvelope(this::runMultiOrder);
 	}
 
 	/**
@@ -135,15 +161,6 @@ public class AbstractEnvelopeProcessorTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 180000)
 	public void filterEnvelopeSettersDriveEnvelope() {
-		PackedCollection input = alternatingInput();
-
-		PackedCollection sustainHigh = runFilterEnvelope(input, 0.7);
-		PackedCollection sustainHighAgain = runFilterEnvelope(input, 0.7);
-		PackedCollection sustainLow = runFilterEnvelope(input, 0.1);
-
-		Assert.assertEquals("Identical ADSR configuration must be deterministic",
-				0.0, maxAbsDifference(sustainHigh, sustainHighAgain), 1e-9);
-		Assert.assertTrue("Changing sustain must change the output",
-				maxAbsDifference(sustainHigh, sustainLow) > 1e-6);
+		assertSettersDriveEnvelope(this::runFilterEnvelope);
 	}
 }

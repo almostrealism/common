@@ -85,11 +85,12 @@ public class FilterEnvelopeProcessor extends AbstractEnvelopeProcessor implement
 
 	/**
 	 * Releases the native memory held by this processor: the input and output
-	 * buffers and the ADSR parameter collections. The processor must not be
-	 * used after this call.
+	 * buffers, the clock's time and reset state, and the ADSR parameter
+	 * collections. The processor must not be used after this call.
 	 */
 	@Override
 	public void destroy() {
+		clock.destroy();
 		input.destroy();
 		output.destroy();
 		destroyParameters();
