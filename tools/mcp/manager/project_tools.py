@@ -276,6 +276,7 @@ def project_commit_plan(
     path: str = "",
     branch: str = "",
     commit_message: str = "",
+    plans_dir: str = "",
 ) -> dict:
     """Commit a plan document to a branch via the GitHub Contents API.
 
@@ -285,16 +286,19 @@ def project_commit_plan(
 
     If no path is provided, it defaults to the workstream's configured
     ``planningDocument``. If the workstream has none either, one is
-    auto-generated as ``docs/plans/PLAN-YYYYMMDD-<slug>.md``. When the
-    workstream had no ``planningDocument`` configured, a successful commit
-    also sets it to the resolved path, so ``project_read_plan`` and
-    ``project_verify_branch`` find the document without a separate
-    ``workstream_update_config`` call.
+    auto-generated as ``<plans_dir>/PLAN-YYYYMMDD-<slug>.md`` (``plans_dir``
+    defaults to ``docs/plans``). When the workstream had no
+    ``planningDocument`` configured, a successful commit also sets it to the
+    resolved path, so ``project_read_plan`` and ``project_verify_branch`` find
+    the document without a separate ``workstream_update_config`` call.
 
-    A plan under ``docs/plans/`` must start with the lifecycle front matter
+    A plan under the plan directory must start with the lifecycle front matter
     (status, created, closed, tracker) described in ``docs/plans/CLAUDE.md``.
     Content without it gets a ``status: proposed`` header dated today;
-    content with a malformed header is refused.
+    content with a malformed header is refused. The plan directory is
+    ``docs/plans`` — this repository's own layout — unless ``plans_dir`` names
+    a different one, which lets a consumer repository whose plans live
+    elsewhere get the same header management for its own directory.
 
     Args:
         workstream_id: Workstream with repo_url (from workstream_list).
@@ -304,6 +308,11 @@ def project_commit_plan(
             also unset.
         branch: Branch to commit to (default: workstream's defaultBranch).
         commit_message: Git commit message (auto-generated if omitted).
+        plans_dir: Directory that holds lifecycle-managed plans. Defaults to
+            empty, meaning this repository's ``docs/plans``. A consumer whose
+            plans live in a different directory passes it here so the
+            auto-generated path lands there and the lifecycle header is
+            applied and validated for that directory.
 
     Returns:
         Dictionary with commit SHA and file path on success.
@@ -314,7 +323,7 @@ def project_commit_plan(
         return err
     err = server._check_short_strings(
         workstream_id=workstream_id, path=path, branch=branch,
-        commit_message=commit_message,
+        commit_message=commit_message, plans_dir=plans_dir,
     )
     if err:
         return err
@@ -372,6 +381,11 @@ def project_commit_plan(
             "next_steps": ["Provide the branch parameter explicitly"],
         }
 
+    # The plan directory defaults to this repository's docs/plans; a consumer
+    # whose plans live elsewhere supplies its own, so the same lifecycle
+    # header management applies there.
+    effective_plans_dir = plans_dir.strip("/") or plan_front_matter.PLANS_DIR
+
     # Default to the workstream's configured planning document; only
     # auto-generate a new path when the workstream has neither.
     had_planning_document = bool(ws.get("planningDocument"))
@@ -385,7 +399,7 @@ def project_commit_plan(
             .replace("_", "-")
             .lower()[:40]
         )
-        path = f"docs/plans/PLAN-{date_str}-{slug}.md"
+        path = f"{effective_plans_dir}/PLAN-{date_str}-{slug}.md"
 
     # Path traversal protection
     normalized = server.os.path.normpath(path)
@@ -401,9 +415,9 @@ def project_commit_plan(
                 "error": f"Invalid path: cannot target '{prefix}' directory",
             }
 
-    # A plan carries the lifecycle header the docs/plans sweep reads: one is
+    # A plan carries the lifecycle header the plan sweep reads: one is
     # added when the content has none, and a malformed one is refused.
-    if plan_front_matter.is_plan_path(normalized):
+    if plan_front_matter.is_plan_path(normalized, effective_plans_dir):
         today = server.datetime.now(server.timezone.utc).date()
         content, problems = plan_front_matter.with_header(content, today)
         if problems:

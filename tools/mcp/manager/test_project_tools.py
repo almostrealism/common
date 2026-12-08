@@ -361,6 +361,40 @@ class TestProjectCommitPlan(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual(self._committed_text(mock_gh), "# Log\n")
 
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_github_request")
+    def test_custom_plans_dir_gets_lifecycle_header(self, mock_gh, mock_find):
+        """A plan under a consumer-supplied plans_dir gets the same header a
+        docs/plans plan would — the directory is the only thing that changes."""
+        _grant_all_scopes()
+        mock_find.return_value = {
+            "repoUrl": "https://github.com/org/repo",
+            "defaultBranch": "feature/x",
+        }
+        mock_gh.side_effect = [{}, {"content": {"sha": "new"}, "commit": {"sha": "c"}}]
+        result = server.project_commit_plan(
+            workstream_id="ws-test", content="# Plan\nDo stuff",
+            path="planning/PLAN-x.md", plans_dir="planning")
+        self.assertTrue(result["ok"])
+        text = self._committed_text(mock_gh)
+        self.assertTrue(text.startswith("---\nstatus: proposed\ncreated: "), text)
+        self.assertIn("\nclosed: \ntracker: []\n---\n\n# Plan\nDo stuff", text)
+
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_github_request")
+    def test_custom_plans_dir_auto_path_lands_there(self, mock_gh, mock_find):
+        """An auto-generated path uses the supplied plans_dir, not docs/plans."""
+        _grant_all_scopes()
+        mock_find.return_value = {
+            "repoUrl": "https://github.com/org/repo",
+            "defaultBranch": "feature/my-plan",
+        }
+        mock_gh.side_effect = [{}, {"content": {"sha": "new"}, "commit": {"sha": "abc"}}]
+        result = server.project_commit_plan(
+            workstream_id="ws-test", content="# Plan", plans_dir="planning")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["path"].startswith("planning/PLAN-"), result["path"])
+
 class TestProjectReadPlan(unittest.TestCase):
 
     @patch.object(server, "github_read_file")
