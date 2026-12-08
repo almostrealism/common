@@ -17,9 +17,11 @@
 package org.almostrealism.studio.discovery.test;
 
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.studio.discovery.PrototypeDiscovery;
 import org.almostrealism.studio.persistence.AudioLibraryPersistence;
+import org.almostrealism.studio.persistence.LibraryDestination;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.util.TestSuiteBase;
@@ -173,24 +175,36 @@ public class PrototypeDiscoveryRunTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Verifies that a library that loads no featured samples makes {@code run()} warn and
-	 * stop before building a graph.
+	 * Verifies that a persisted library whose records all lack feature data makes
+	 * {@code run()} load them, filter every one out, warn, and stop before building a graph.
+	 *
+	 * <p>The records are written directly as a protobuf batch, because
+	 * {@link AudioLibraryPersistence#saveLibrary(AudioLibrary, String)} omits incomplete
+	 * details and would leave nothing on disk, which only exercises the empty-library path.</p>
 	 */
 	@Test(timeout = 90000)
 	public void runWarnsWhenNoFeaturedSamples() throws Exception {
-		AudioLibrary library = new AudioLibrary(tempDir, SAMPLE_RATE);
-		try {
-			library.include(withoutFeatures("empty-1"));
-			library.include(withoutFeatures("empty-2"));
-			String prefix = new File(tempDir, "nofeatures").getAbsolutePath();
-			AudioLibraryPersistence.saveLibrary(library, prefix);
+		String prefix = new File(tempDir, "nofeatures").getAbsolutePath();
+		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
+		for (String id : List.of("empty-1", "empty-2")) {
+			data.putInfo(id, AudioLibraryPersistence.encode(withoutFeatures(id), false));
+		}
+		new LibraryDestination(prefix).save(data.build());
 
-			new PrototypeDiscovery(prefix, null, 5, false).run();
-		} finally {
-			library.stop();
+		List<Audio.AudioLibraryData> persisted = new LibraryDestination(prefix).load();
+		Assert.assertEquals("one batch file should be persisted", 1, persisted.size());
+		Assert.assertEquals("both records should be persisted",
+				2, persisted.get(0).getInfoCount());
+		for (Audio.WaveDetailData record : persisted.get(0).getInfoMap().values()) {
+			Assert.assertNull("persisted records should decode without feature data",
+					AudioLibraryPersistence.decode(record).getFeatureData());
 		}
 
+		new PrototypeDiscovery(prefix, null, 5, false).run();
+
 		String output = output();
+		Assert.assertTrue("run() should report that no featured samples were loaded",
+				output.contains("Loaded 0 samples with pre-computed features"));
 		Assert.assertTrue("run() should warn that no featured samples were found",
 				output.contains("No samples with features found"));
 		Assert.assertFalse("run() should not reach the prototypes banner",
