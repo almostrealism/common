@@ -752,9 +752,12 @@ for the collection case, adding the shape members a `CollectionProducer` must an
 
 Notes on the declarations:
 
-- `DelegatedProducer` is not itself a `CollectionProducer`; `DelegatedCollectionProducer` is the
-  member of this family that satisfies the collection contract, and it does so by forwarding
-  `getShape` to the wrapped producer unchanged and refusing `traverse`/`reshape`.
+- `DelegatedProducer` is not itself a collection producer; `DelegatedCollectionProducer` is the
+  member of this family that answers the collection shape contract. It implements
+  `CollectionProducerBase` — the base interface `CollectionProducer` extends, not the full
+  `CollectionProducer` — forwarding `getShape` to the wrapped producer unchanged and refusing
+  `traverse`/`reshape`. A `DelegatedCollectionProducer` is therefore not substitutable where a
+  `CollectionProducer` is required.
 - `compute/algebra` (`ar-algebra`) depends on `base/hardware` (`ar-hardware`), so a type in
   `compute/algebra` extending `DelegatedProducer` follows an edge that already exists;
   `DelegatedCollectionProducer` lives in `compute/algebra` itself, so extending *it* crosses no
@@ -769,9 +772,11 @@ Notes on the declarations:
   than `delegate(...)`), `prepareMetadata`, `getMetadata`, `getChildren`, `get` — so a reader of
   one is not pointed at the other even though both express "a producer that fronts another and
   relabels it". It is **not** aligned in this round because the relationship is not a
-  behavior-preserving member rename. `InputStub` is an autodiff leaf: it implements
-  `CollectionProducer` and `ParallelProcess` (which `DelegatedProducer` does not and
-  `DelegatedCollectionProducer` only partly does), and it deliberately diverges from the family on
+  behavior-preserving member rename. `InputStub` is an autodiff leaf: it implements the full
+  `CollectionProducer` interface and `ParallelProcess`, where the family stops short of both —
+  `DelegatedProducer` implements neither, and `DelegatedCollectionProducer` implements only
+  `CollectionProducerBase` (the base that `CollectionProducer` extends), not `CollectionProducer`
+  or `ParallelProcess`. It also deliberately diverges from the family on
   the very members a specialization would inherit — its `getShape()` resets the wrapped shape to
   traversal axis 0 so a local-partial identity indexes by absolute position (the fix for a
   composite-operand Jacobian defect), where `DelegatedCollectionProducer.getShape()` returns the
