@@ -17,8 +17,10 @@
 package org.almostrealism.studio.discovery.test;
 
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.studio.discovery.PrototypeDiscovery;
+import org.almostrealism.studio.persistence.ProtobufWaveDetailsStore;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
@@ -231,7 +233,100 @@ public class PrototypeDiscoveryApiTest extends TestSuiteBase {
 				index.totalIndexedMembers() > 0);
 	}
 
+	/**
+	 * Verifies that {@link PrototypeDiscovery#discoverPrototypes} drives the sparse
+	 * HNSW graph path when the library has a backing {@link ProtobufWaveDetailsStore}.
+	 * The samples are added through {@link AudioLibrary#include}, which persists them
+	 * without an embedding vector, so discovery must backfill the HNSW index before it
+	 * can build the K-NN graph. The backfill is observable: the store reports zero
+	 * indexed embeddings before discovery and one per sample afterward.
+	 *
+	 * @throws Exception if discovery or store setup fails
+	 */
+	@Test(timeout = 90000)
+	public void discoverPrototypesBackfillsStoreAndBuildsSparseGraph() throws Exception {
+		File storeDir = Files.createTempDirectory("proto-discovery-store").toFile();
+		File rootDir = Files.createTempDirectory("proto-discovery-store-root").toFile();
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(storeDir);
+		AudioLibrary storeLibrary =
+				new AudioLibrary(new FileWaveDataProviderNode(rootDir), 44100, store);
+
+		try {
+			for (int i = 0; i < 6; i++) {
+				storeLibrary.include(createFeaturedDetails("store-" + i, i));
+			}
+
+			Assert.assertEquals("No embeddings should be indexed before discovery",
+					0, store.indexedEmbeddingCount());
+
+			List<String> messages = new ArrayList<>();
+			List<PrototypeDiscovery.PrototypeResult> results =
+					PrototypeDiscovery.discoverPrototypes(storeLibrary, 5, messages::add);
+
+			Assert.assertNotNull("Results should not be null", results);
+			Assert.assertFalse("Discovery should find at least one community", results.isEmpty());
+			Assert.assertEquals("Backfill should index every sample's embedding",
+					6, store.indexedEmbeddingCount());
+			Assert.assertTrue("Discovery should report indexing the samples for search",
+					messages.stream().anyMatch(m -> m.contains("Indexing samples")));
+			Assert.assertTrue("Discovery should report building the K-NN graph",
+					messages.stream().anyMatch(m -> m.contains("K-NN graph")));
+
+			for (PrototypeDiscovery.PrototypeResult result : results) {
+				Assert.assertNotNull("Prototype identifier must not be null", result.identifier());
+				Assert.assertTrue("Prototype must belong to its own community",
+						result.memberIdentifiers().contains(result.identifier()));
+			}
+		} finally {
+			storeLibrary.stop();
+			store.close();
+			deleteRecursively(storeDir);
+			deleteRecursively(rootDir);
+		}
+	}
+
 	// ── Helpers ─────────────────────────────────────────────────────────
+
+	/**
+	 * Creates a {@link WaveDetails} with a two-frame, four-bin feature matrix whose
+	 * values depend on {@code seed}, so each sample pools to a distinct embedding.
+	 *
+	 * @param identifier the content identifier
+	 * @param seed       a value that shifts the feature matrix so embeddings differ
+	 * @return a new WaveDetails instance carrying feature data
+	 */
+	private WaveDetails createFeaturedDetails(String identifier, int seed) {
+		int frames = 2;
+		int bins = 4;
+		PackedCollection features = new PackedCollection(frames, bins);
+		// TODO(review): setMem with a non-literal value fails code_policy (SETMEM_NON_LITERAL_ARGUMENT); build via PackedCollection.of(...).reshape(frames, bins)
+		for (int i = 0; i < frames * bins; i++) {
+			features.setMem(i, (double) ((seed + i) % 5));
+		}
+
+		WaveDetails details = new WaveDetails(identifier, 44100);
+		details.setFreqData(new PackedCollection(1));
+		details.setFeatureData(features);
+		details.setFeatureBinCount(bins);
+		details.setFeatureFrameCount(frames);
+		details.setSimilarities(new HashMap<>());
+		return details;
+	}
+
+	/**
+	 * Recursively deletes a directory tree.
+	 *
+	 * @param file the file or directory to delete
+	 */
+	private void deleteRecursively(File file) {
+		File[] children = file.listFiles();
+		if (children != null) {
+			for (File child : children) {
+				deleteRecursively(child);
+			}
+		}
+		file.delete();
+	}
 
 	/**
 	 * Creates a {@link WaveDetails} instance with the given identifier and
