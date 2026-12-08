@@ -131,9 +131,10 @@ findings to it rather than fixing or re-cataloguing them:
 
 - A finding about a **cryptographic algorithm, key type, key size, or transport protocol
   choice** is filed as a tracker task (titled `Security:` like the rest, carrying "post-quantum"
-  so the owner can route it) and raised to the owner with `send_alert`, not fixed in a
-  `qa/security-` PR. Do not assume the post-quantum workstream's branch or plan already exists:
-  the tracker task plus the owner alert is the destination, and the owner routes it onward.
+  so the owner can route it) and raised to the owner with `send_alert` (recipients `michael`,
+  severity `WARNING`), not fixed in a `qa/security-` PR. Do not assume the post-quantum
+  workstream's branch or plan already exists: the tracker task plus the owner alert is the
+  destination, and the owner routes it onward.
 - A finding about **how a secret or key is handled in our code** — written to a log, passed on a
   command line, committed to the tree, checked without authorization — stays with this round,
   because it is a code-handling weakness independent of which primitive is used.
@@ -176,6 +177,10 @@ finding:
 
 @include ${TEST_RUNNER_FRAGMENT}
 
-Your committed changes will be opened as a pull request automatically. In your summary, give
-the area you reviewed, the finding (or the honest account of a sound area), the regression test
-and what it asserts, and anything you filed as a tracker task with its id.
+Your committed changes will be opened as a pull request automatically, so your summary becomes
+part of the public record on the public route. In your summary, give the area you reviewed, the
+finding (or the honest account of a sound area), the regression test and what it asserts, and
+note that you filed a tracker task — but include its id only where the visibility policy above
+permits it in this record. On the public route the task id stays out of the summary, as it does
+out of the PR description and commit message; the id belongs in the owner-private alert, and the
+task names the pull request rather than the summary naming the task.

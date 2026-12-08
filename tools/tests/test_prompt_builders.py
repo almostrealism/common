@@ -1214,6 +1214,57 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("do not commit a fix for such", public)
         self.assertIn("leave the working tree clean so no public PR is created", public)
 
+    def test_security_send_alert_handoffs_name_a_recipient(self):
+        """Every `send_alert` hand-off must name a recipient handle.
+
+        `send_alert` requires a non-empty `recipients` argument and fails
+        without one, so a hand-off that only names the tool leaves a finding
+        unable to reach the owner. Each place the security prompts call
+        `send_alert` — the crypto hand-off in the round template and the
+        high-impact disclosure in both findings fragments — names `michael`
+        (the handle the master-fix alert already uses) and a severity, so the
+        call always has a deliverable recipient.
+        """
+        for name in ("security-review.txt", "security-findings-public.txt",
+                     "security-findings-private.txt"):
+            with self.subTest(prompt=name):
+                text = _read(os.path.join(_PROMPT_DIR, name))
+                self.assertIn("send_alert", text)
+                self.assertIn("recipients `michael`", text)
+                self.assertIn("severity `WARNING`", text)
+
+    def test_security_review_summary_keeps_task_ids_off_the_public_record(self):
+        """The round's closing summary must follow the visibility policy.
+
+        The round's committed changes open a public PR and its summary becomes
+        part of that public record, so the closing instruction must not tell the
+        round to report the filed tracker task "with its id" unconditionally —
+        the public findings fragment forbids a private task id in the public
+        record. The summary now gates the id on the visibility policy and keeps
+        it out of the public route.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        self.assertNotIn("filed as a tracker task with its id", text)
+        self.assertIn("include its id only where the visibility policy above", text)
+        self.assertIn("the task id stays out of the summary", text)
+
+    def test_security_private_fragment_item_three_heading_matches_its_body(self):
+        """The private fragment's third rule must describe its own body.
+
+        The heading once promised a channel rule ("not owner-private") while the
+        body stated only the cross-repository boundary, leaving a private
+        consumer a disjointed instruction. The rule now carries both — keep
+        detail out of non-private channels until the fix is deployed, and never
+        cross between repositories — under a heading that names both.
+        """
+        private = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "security-findings-private.txt")).split())
+        self.assertIn("Keep detail out of non-private channels, and never cross between "
+                      "repositories", private)
+        self.assertIn("not owner-private until the fix is deployed", private)
+        self.assertIn("never read, quote, or count anything that belongs to another "
+                      "repository", private)
+
 
 if __name__ == "__main__":
     unittest.main()
