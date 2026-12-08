@@ -1056,6 +1056,87 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertNotRegex(text, r"PR #\d+")
         self.assertNotIn("docs/plans/", text)
 
+    def test_security_review_renders_through_the_qa_round_builder(self):
+        """The security round passes its template by path to the generic qa-round
+        builder, so it is not among the fixed-shape builders above. Rendered
+        exactly as qa-round.yaml renders a caller template — this checkout as the
+        caller root, with the findings fragment selected through TEMPLATE_VARS the
+        way the security-qa caller passes it — it must come out with the round's
+        branch and base substituted, its @include lines (the findings fragment and
+        the test-runner fragment) expanded, and no placeholder left in it."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/security-20261208-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/security-review.txt",
+            "TEMPLATE_VARS": '{"SECURITY_FINDINGS_FRAGMENT": "security-findings-public.txt"}',
+        })
+        env.pop("LEADS_FILE", None)
+        result = subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertNotIn("@include", text)
+        self.assertIn('"qa/security-20261208-000000" (created from master)', text)
+        # The findings fragment was expanded in place of its @include line.
+        self.assertIn("The detail lives in a tracker task", text)
+        # The test-runner fragment was expanded too.
+        self.assertIn("MCP test runner", text)
+
+    def test_security_review_states_its_scope_and_prohibitions(self):
+        """The round's contract lives in its template: an honest, plain framing
+        (no claim of special authorization, no persona), a graceful-decline path
+        that is a first-class outcome, fixes-and-regression-tests not exploits,
+        proportionality to the real deployment, one bounded area per run chosen by
+        rotation, the crypto hand-off to the post-quantum workstream, and the
+        shared prohibitions (no new modules, no pom edits, no weakened tests).
+        The findings-visibility policy is embedded by reference to a fragment
+        selected through a variable, so the policy is data rather than a prompt
+        rewrite."""
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        for phrase in ("defensive", "You are not attacking anyone's system",
+                       "no role-play, no persona",
+                       "Working within what is sanctioned",
+                       "outside what you can help with",
+                       "fixes and regression tests, not exploits",
+                       "Do not write working exploit code",
+                       "Proportionality", "One area per run",
+                       "Choose the area least recently covered",
+                       "file, not fix",
+                       "memory_recall", "tracker_search_tasks",
+                       "Crypto hand-off", "post-quantum workstream",
+                       "Do not create a Maven module, modify any `pom.xml`",
+                       "Do not weaken, disable, or narrow an existing test",
+                       "This repository is public"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        # The findings policy is an @include of a variable-selected fragment, not
+        # inlined, so the owner can tune the policy without rewriting the prompt.
+        self.assertIn("@include ${SECURITY_FINDINGS_FRAGMENT}", text)
+        self.assertNotRegex(text, r"PR #\d+")
+        self.assertNotIn("docs/plans/", text)
+
+    def test_security_findings_fragments_state_the_visibility_policy(self):
+        """The public fragment (this repository's default) keeps operational
+        detail off the public record — in a private tracker task — gates the route
+        by severity, and bars finding detail from a public channel before the fix
+        is deployed. The private variant lets a private consumer describe a
+        finding in its own non-public record while still giving a high-impact,
+        externally reachable finding a controlled disclosure. Both are real
+        fragment files the builder can @include (no '/' in the name)."""
+        public = _read(os.path.join(_PROMPT_DIR, "security-findings-public.txt"))
+        self.assertIn("public", public)
+        self.assertIn("tracker_create_task", public)
+        self.assertIn("Severity gates the route", public)
+        self.assertIn("Never in a public channel before the fix is deployed", public)
+        private = _read(os.path.join(_PROMPT_DIR, "security-findings-private.txt"))
+        self.assertIn("This repository is private", private)
+        self.assertIn("controlled disclosure", private)
+        self.assertIn("tracker_create_task", private)
+
 
 if __name__ == "__main__":
     unittest.main()

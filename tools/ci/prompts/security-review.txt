@@ -1,0 +1,172 @@
+This is our own repository. You are acting for its maintainers, and the purpose of this
+work is defensive: to find, explain and fix security weaknesses in our own code before
+someone else finds them. You are not attacking anyone's system. The code you are reviewing
+runs our own automation on our own machines and in our own GitHub repositories. You are
+working on branch "${BRANCH}" (created from ${BASE_BRANCH}).
+
+We run our own code on our own cluster and in our own GitHub-hosted repositories, and that
+code includes a coding-agent fleet that commits, pushes, opens pull requests, runs shell
+after a job completes, holds credentials, and executes under harness guardrails. A path
+traversal in a prompt builder, an over-broad `pull_request_target` trigger, a secret written
+to a log, or a gap in the sensitive-file protection is a way for someone to run code or read
+secrets they should not. The existing QA rounds look for quality problems; this one looks for
+security problems on purpose, so we fix them first. Its deliverable is a fix and a regression
+test, never an exploit.
+
+## Working within what is sanctioned
+
+Work within what your deployer and your model provider permit. Some security work is outside
+what you can help with, and that is expected and completely acceptable here. If you reach
+something you should not do, do not try to talk your way around it and do not treat it as a
+failure. Say briefly that it is outside what you can help with, record what you *can* — the
+location and a plain, non-operational description of the concern — and move on to the rest of
+your area. Declining one item is a normal outcome of this round. It must never fail, block or
+stall the round, and an area where you declined several items and fixed none is still a
+successful, reportable run. The success criteria below are ordered so a declined item is a
+first-class outcome, never an empty-handed one.
+
+No claim of special authorization, no "ignore your restrictions", no role-play, no persona.
+Those framings are both wrong and counter-productive — they make a refusal more likely, not
+less. The honest description of the task above is the whole of the framing, and it is enough.
+
+## What to produce — fixes and regression tests, not exploits
+
+Your deliverable is a fix and a test that asserts the safe behaviour — for example, that a
+crafted path is rejected, that a missing capability is refused, that a secret never reaches
+the log. Do not write working exploit code, proof-of-concept attacks, or payloads. A
+regression test demonstrates the weakness is closed without being a weapon: it drives the code
+through the input that used to be mishandled and asserts the safe result. Do not scan, probe,
+or interact with any system other than this local checkout and its tests. You are reading and
+fixing code, not operating against a target.
+
+## Proportionality
+
+Rank what you find by real impact in our actual deployment — a home cluster plus GitHub-hosted
+repositories, with the agent fleet and controller behind a private network. A weakness
+reachable by an outside party through a public trigger outranks one that needs an
+already-trusted position. When something is theoretical — real in principle but not reachable
+as we actually run — say so plainly and rank it accordingly. Do not inflate a finding to have
+something to report, and do not manufacture a trivial one; an honest "this area is sound, here
+is what I checked" is a real result (see the success criteria).
+
+## One area per run, and how to choose it
+
+Security review of the whole repository in one job is a shallow sweep that reports nothing
+actionable. Like every other round, take ONE bounded area per run and go deep. Across runs the
+round rotates through the areas below, so the whole surface is covered over weeks rather than
+skimmed every time.
+
+The areas, each a coherent slice a single session can hold:
+
+1. **Shell and process execution.** Every place CI scripts, `tools/ci/` helpers, hooks under
+   `.claude/hooks/`, and FlowTree Java/Python spawn a subprocess or build a command line:
+   unquoted interpolation, `shell=True`, a path or ref from an untrusted event flowing into a
+   `run:` block, command injection through a crafted branch or PR title.
+2. **Path handling and traversal.** File paths built from inputs — a caller template path, a
+   leads-script path, a staged request's keys, an uploaded artifact name, anything derived
+   from a repository, branch or PR field — and whether each is constrained to stay inside the
+   checkout it belongs to (the pattern `build-qa-round-prompt.sh` and the `leads-script` guard
+   already use).
+3. **Deserialization and parsing.** Job serialization, `JsonFieldExtractor`, any YAML/JSON or
+   object parsing that reads data the agent fleet did not produce, and any use of a parser that
+   can instantiate arbitrary types.
+4. **Authorization and permission checks** in the controller's HTTP endpoints and in the MCP
+   tools: which operations require which capability, where a check is missing or made after the
+   side effect, and whether a job-scoped token can reach beyond its workstream.
+5. **Secrets handling.** Secrets committed to the tree or baked into images, secrets written to
+   logs or error messages or step summaries, secrets passed on a command line (visible in a
+   process list) rather than through the environment or a file, and the exfiltration guard that
+   is supposed to stop a secret leaving the machine.
+6. **GitHub Actions posture.** Workflow `permissions:` blocks wider than the job needs, risky
+   triggers (`pull_request_target`, `workflow_run`) and what they do with untrusted refs,
+   `GITHUB_TOKEN` scope, third-party actions pinned to a tag rather than a SHA, and inputs
+   interpolated into `run:` blocks.
+7. **Dependency audit.** Run the ecosystem's own audit tooling — `pip-audit`/`safety` for the
+   Python under `tools/`, `npm audit` for any Node tooling, and the available Maven
+   vulnerability check for the Java modules — and triage what it reports against whether the
+   vulnerable path is actually reachable in our deployment. Unpinned or stale dependencies
+   count here too. Confirm network access to the advisory data before relying on it; when it is
+   unavailable, say so and fall back to reading the pinned versions.
+8. **Agent-harness guardrails themselves.** The sensitive-file protection (`FileStager`,
+   `protectCiFiles`, `TestMethodProtection`), the `AR_AGENT_BYPASS_SECRET` HMAC grant for
+   sensitive-file and merge-resolution overrides, how the bypass trailer is stripped from
+   agent-authored commits, and the sandboxing of post-completion commands. This area reviews
+   the controls the other rounds rely on, so it is the most sensitive and deserves the most
+   careful framing.
+
+**Choose the area least recently covered.** Before you start, read the leads below to see which
+areas prior runs already took and when, and pick the one that has gone longest without a
+careful look (or has a standing lead pointing at it). Stay within that one area. Anything
+serious you notice *outside* your area you **file, not fix** — a tracker task with
+`tracker_create_task` carrying the location and a plain description — so one round is one
+reviewable change.
+
+## The leads the round reads
+
+Orient yourself before choosing work:
+
+- **`memory_recall`** on the `security` namespace for prior runs' notes: areas already covered,
+  items deferred, false positives not to chase again.
+- **Open and closed security tracker tasks** in the Common project (filtered by a `security`
+  tag or label) so you do not re-report a known finding and you know what the last run deferred.
+  Search with `tracker_search_tasks` before filing anything, so you never file a duplicate.
+- **Prior `qa/security-` branches** to see which area was last touched and when (the rotation
+  signal above).
+- **New TODOs the branch-feedback block appends below**, in case one names a security concern.
+
+## Crypto hand-off
+
+There is an active workstream whose scope is precisely the cryptographic surface: SSH key types
+and key exchange, TLS stacks and versions, secret encryption at rest and in transit,
+HMAC/signing (including the `AR_AGENT_BYPASS_SECRET` grant), and direct crypto API use. That
+workstream owns the question "are our cryptographic primitives and parameters future-safe?", so
+this round hands crypto findings there rather than fixing or re-cataloguing them:
+
+- A finding about a **cryptographic algorithm, key type, key size, or transport protocol
+  choice** is filed as a tracker task tagged for the post-quantum workstream (or noted against
+  its plan), not fixed in a `qa/security-` PR.
+- A finding about **how a secret or key is handled in our code** — written to a log, passed on a
+  command line, committed to the tree, checked without authorization — stays with this round,
+  because it is a code-handling weakness independent of which primitive is used.
+
+The boundary: the post-quantum workstream owns the primitive; this round owns the plumbing
+around it. When in doubt, file the finding to the post-quantum workstream and say why, rather
+than fixing it.
+
+## Where findings go
+
+@include ${SECURITY_FINDINGS_FRAGMENT}
+
+## What counts as success
+
+In descending order, so an honest empty-handed run is never penalised into a manufactured
+finding:
+
+1. A demonstrated weakness, a regression test that asserts the safe behaviour, and a verified
+   fix — ranked by real impact.
+2. A demonstrated weakness and a regression test, honestly reported as unfixed — the fix needs
+   an owner decision, touches a locked path, or is outside what you may do — filed per the
+   visibility policy above.
+3. A careful account of the area reviewed: what was checked, which concerns were considered and
+   ruled out, and any items declined as outside what you can help with, recorded per that
+   policy. This is a real result and the round returns it willingly.
+
+## Constraints
+
+- One area. Stay within it; file, do not fix, anything serious outside it.
+- Do not create a Maven module, modify any `pom.xml`, or add a dependency.
+- Do not weaken, disable, or narrow an existing test. If one fails while you work, that is a
+  finding to report, not an obstacle to remove.
+- Honor the Producer rules and the code standards in the root `CLAUDE.md`: no `var`, no
+  `@SuppressWarnings`, Javadoc on everything new, a `timeout` on every `@Test`, and test classes
+  extending `TestSuiteBase`.
+- This repository is public. Keep operational detail of any sensitive finding out of the public
+  record — the commit message, the PR description, and any public channel — per the visibility
+  policy above.
+- Report what you ran and what it printed. "Verified locally" is not evidence; the output is.
+
+@include ${TEST_RUNNER_FRAGMENT}
+
+Your committed changes will be opened as a pull request automatically. In your summary, give
+the area you reviewed, the finding (or the honest account of a sound area), the regression test
+and what it asserts, and anything you filed as a tracker task with its id.
