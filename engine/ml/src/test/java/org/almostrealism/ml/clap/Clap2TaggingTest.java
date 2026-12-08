@@ -698,30 +698,35 @@ public class Clap2TaggingTest extends TestSuiteBase {
 		try {
 			List<String> tags = List.of("A deep kick drum hits.", "A piano plays notes.", "A bell rings.");
 			TagVocabulary vocabulary = TagVocabulary.of(tags);
-			PackedCollection low = clip(WINDOW + WINDOW / 3, 110, 220);
-			PackedCollection high = clip(WINDOW / 2, 3100, 6700);
+			try (PackedCollection low = clip(WINDOW + WINDOW / 3, 110, 220);
+				 PackedCollection high = clip(WINDOW / 2, 3100, 6700)) {
+				PackedCollection lowScores = model.scores(low, vocabulary);
+				double[] lowActual = lowScores.toArray(0, tags.size());
+				double[] lowExpected;
+				try (PackedCollection reference = model.score(low, vocabulary).evaluate()) {
+					lowExpected = reference.toArray(0, tags.size());
+				}
 
-			// TODO(review): the score(...).evaluate() results and the two clips below are never destroyed
-			PackedCollection lowScores = model.scores(low, vocabulary);
-			double[] lowActual = lowScores.toArray(0, tags.size());
-			double[] lowExpected = model.score(low, vocabulary).evaluate().toArray(0, tags.size());
+				PackedCollection highScores = model.scores(high, vocabulary);
+				double[] highActual = highScores.toArray(0, tags.size());
+				double[] highExpected;
+				try (PackedCollection reference = model.score(high, vocabulary).evaluate()) {
+					highExpected = reference.toArray(0, tags.size());
+				}
 
-			PackedCollection highScores = model.scores(high, vocabulary);
-			double[] highActual = highScores.toArray(0, tags.size());
-			double[] highExpected = model.score(high, vocabulary).evaluate().toArray(0, tags.size());
+				assertTrue("both clips are written to the same model-owned buffer", lowScores == highScores);
+				assertEquals(tags.size(), lowScores.getShape().getTotalSize());
+				for (int t = 0; t < tags.size(); t++) {
+					assertEquals("first clip score " + t, lowExpected[t], lowActual[t], 1e-5);
+					assertEquals("second clip score " + t, highExpected[t], highActual[t], 1e-5);
+				}
 
-			assertTrue("both clips are written to the same model-owned buffer", lowScores == highScores);
-			assertEquals(tags.size(), lowScores.getShape().getTotalSize());
-			for (int t = 0; t < tags.size(); t++) {
-				assertEquals("first clip score " + t, lowExpected[t], lowActual[t], 1e-5);
-				assertEquals("second clip score " + t, highExpected[t], highActual[t], 1e-5);
+				double difference = 0;
+				for (int t = 0; t < tags.size(); t++) {
+					difference = Math.max(difference, Math.abs(lowActual[t] - highActual[t]));
+				}
+				assertTrue("the second clip must not be scored with the first clip's embedding", difference > 1e-3);
 			}
-
-			double difference = 0;
-			for (int t = 0; t < tags.size(); t++) {
-				difference = Math.max(difference, Math.abs(lowActual[t] - highActual[t]));
-			}
-			assertTrue("the second clip must not be scored with the first clip's embedding", difference > 1e-3);
 		} finally {
 			model.destroy();
 			weights.destroy();
@@ -743,15 +748,20 @@ public class Clap2TaggingTest extends TestSuiteBase {
 			model.embed(vocabulary);
 			assertTrue("embedding alone compiles no comparison", model.compiledComparison(vocabulary) == null);
 
-			PackedCollection first = model.scores(clip(WINDOW, 220, 440), vocabulary);
+			PackedCollection first;
+			try (PackedCollection waveform = clip(WINDOW, 220, 440)) {
+				first = model.scores(waveform, vocabulary);
+			}
 			Runnable comparison = model.compiledComparison(vocabulary);
 			assertTrue("the first score compiles the comparison", comparison != null);
 
 			for (int i = 0; i < 3; i++) {
-				PackedCollection next = model.scores(clip(WINDOW + i * WINDOW / 4, 300 + 200 * i, 5000), vocabulary);
-				assertTrue("score " + i + " reuses the compiled comparison",
-						comparison == model.compiledComparison(vocabulary));
-				assertTrue("score " + i + " reuses the scores buffer", first == next);
+				try (PackedCollection waveform = clip(WINDOW + i * WINDOW / 4, 300 + 200 * i, 5000)) {
+					PackedCollection next = model.scores(waveform, vocabulary);
+					assertTrue("score " + i + " reuses the compiled comparison",
+							comparison == model.compiledComparison(vocabulary));
+					assertTrue("score " + i + " reuses the scores buffer", first == next);
+				}
 			}
 		} finally {
 			model.destroy();
@@ -772,9 +782,8 @@ public class Clap2TaggingTest extends TestSuiteBase {
 		StateDictionary weights = new Clap2WeightFixture().weights(53);
 		Clap2 model = new Clap2(weights, probeTokenizer(), TEXT_LENGTH, WINDOW);
 		boolean destroyed = false;
-		try {
+		try (PackedCollection waveform = clip(WINDOW, 220, 1760)) {
 			TagVocabulary vocabulary = TagVocabulary.of(List.of("A deep kick drum hits.", "A bell rings."));
-			PackedCollection waveform = clip(WINDOW, 220, 1760);
 			PackedCollection scores = model.scores(waveform, vocabulary);
 			PackedCollection embeddings = model.embed(vocabulary);
 			double[] expected = scores.toArray(0, 2);
