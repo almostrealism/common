@@ -1137,6 +1137,83 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("controlled disclosure", private)
         self.assertIn("tracker_create_task", private)
 
+    def test_security_review_scopes_tracker_calls_to_the_common_project(self):
+        """The round runs with a workspace-scoped token, so every tracker call
+        it makes must carry a resolved `project_id`.
+
+        `tracker_create_task` refuses a workspace-scoped call with no
+        `project_id`, and search/list span every project without one, so the
+        prompt must tell the round to resolve the Common project with
+        `tracker_list_projects` and pass that id on each call. The tracker has no
+        tag or label filter, so it must also define a stable title marker to find
+        prior security tasks by, rather than the non-existent tag filter the
+        earlier draft named.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        for phrase in ("tracker_list_projects", "project_id",
+                       "workspace-scoped", "tracker_create_task",
+                       "no tag or label filter", "title beginning `Security:`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("filtered by a `security`", text)
+
+    def test_security_review_permits_the_named_advisory_lookups(self):
+        """The dependency-audit area runs `pip-audit`/`npm audit`/a Maven
+        advisory check, which reach external advisory data, so the prompt's
+        no-external-systems line must not forbid them outright.
+
+        The earlier draft barred interacting with any system other than the
+        local checkout, which contradicted the dependency-audit area. The line
+        now narrows the prohibition to target systems and permits exactly the
+        named read-only advisory lookups.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        self.assertNotIn("interact with any system other than this local checkout", text)
+        self.assertIn("operate against any target system", text)
+        self.assertIn("read-only vulnerability-advisory lookup", text)
+
+    def test_security_review_crypto_handoff_does_not_assume_a_workstream_exists(self):
+        """The crypto hand-off must not depend on a workstream or plan that is
+        not in the repository.
+
+        No post-quantum workstream branch or plan exists yet, so the earlier
+        draft's "There is an active workstream" premise and its "file to the
+        workstream" destination had no concrete target. The hand-off now files a
+        tracker task and raises an owner alert — destinations that exist — and
+        explicitly says not to assume the workstream's branch or plan is present.
+        """
+        text = " ".join(_read(os.path.join(_PROMPT_DIR, "security-review.txt")).split())
+        self.assertNotIn("There is an active workstream", text)
+        self.assertIn("Do not assume the post-quantum workstream's branch or plan already exists",
+                      text)
+        self.assertIn("send_alert", text)
+
+    def test_security_public_fragment_keeps_private_references_off_the_record(self):
+        """A public PR must not carry the private tracker task id.
+
+        A private-tracker reference in the public record both leaks a private
+        handle and leaves a dead identifier for later readers. The public
+        fragment keeps the PR summary non-identifying and points the link the
+        other way — the tracker task names the PR, not the reverse.
+        """
+        public = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "security-findings-public.txt")).split())
+        self.assertIn("never the private task id", public)
+        self.assertIn("name the pull request in the tracker task", public)
+        self.assertIn("rather than the task in the pull request", public)
+
+    def test_security_public_fragment_bars_committing_high_impact_findings(self):
+        """A high-impact finding must not reach a public PR before it is deployed.
+
+        Committed changes are opened as a pull request automatically, so the
+        fragment must tell the round not to commit a fix for such a finding at
+        all — leaving the working tree clean so no public PR is created — rather
+        than relying only on "do not open a descriptive public PR".
+        """
+        public = _read(os.path.join(_PROMPT_DIR, "security-findings-public.txt"))
+        self.assertIn("do not commit a fix for such", public)
+        self.assertIn("leave the working tree clean so no public PR is created", public)
+
 
 if __name__ == "__main__":
     unittest.main()

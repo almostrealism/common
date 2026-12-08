@@ -36,8 +36,10 @@ crafted path is rejected, that a missing capability is refused, that a secret ne
 the log. Do not write working exploit code, proof-of-concept attacks, or payloads. A
 regression test demonstrates the weakness is closed without being a weapon: it drives the code
 through the input that used to be mishandled and asserts the safe result. Do not scan, probe,
-or interact with any system other than this local checkout and its tests. You are reading and
-fixing code, not operating against a target.
+or operate against any target system — you are reading and fixing code, not attacking one. The
+one outward reach this permits is the read-only vulnerability-advisory lookup the dependency-audit
+area below names (`pip-audit`/`safety`, `npm audit`, the available Maven advisory check); nothing
+else goes beyond this local checkout and its tests.
 
 ## Proportionality
 
@@ -107,31 +109,38 @@ Orient yourself before choosing work:
 
 - **`memory_recall`** on the `security` namespace for prior runs' notes: areas already covered,
   items deferred, false positives not to chase again.
-- **Open and closed security tracker tasks** in the Common project (filtered by a `security`
-  tag or label) so you do not re-report a known finding and you know what the last run deferred.
-  Search with `tracker_search_tasks` before filing anything, so you never file a duplicate.
+- **Open and closed security tracker tasks** in the Common project, so you do not re-report a
+  known finding and you know what the last run deferred. Resolve the Common project first with
+  `tracker_list_projects` and pass its `project_id` on every tracker call you make this run —
+  `tracker_search_tasks`, `tracker_list_tasks` and `tracker_create_task` alike. Your token is
+  workspace-scoped: a search without a `project_id` spans every project, and `tracker_create_task`
+  refuses a call that carries none. The tracker has no tag or label filter, so give every security
+  task you file a title beginning `Security:` and find prior ones by a full-text `tracker_search_tasks`
+  on that prefix. Search before filing anything, so you never file a duplicate.
 - **Prior `qa/security-` branches** to see which area was last touched and when (the rotation
   signal above).
 - **New TODOs the branch-feedback block appends below**, in case one names a security concern.
 
 ## Crypto hand-off
 
-There is an active workstream whose scope is precisely the cryptographic surface: SSH key types
-and key exchange, TLS stacks and versions, secret encryption at rest and in transit,
-HMAC/signing (including the `AR_AGENT_BYPASS_SECRET` grant), and direct crypto API use. That
-workstream owns the question "are our cryptographic primitives and parameters future-safe?", so
-this round hands crypto findings there rather than fixing or re-cataloguing them:
+A separate post-quantum workstream owns the cryptographic surface: SSH key types and key
+exchange, TLS stacks and versions, secret encryption at rest and in transit, HMAC/signing
+(including the `AR_AGENT_BYPASS_SECRET` grant), and direct crypto API use. It owns the question
+"are our cryptographic primitives and parameters future-safe?", so this round hands crypto
+findings to it rather than fixing or re-cataloguing them:
 
 - A finding about a **cryptographic algorithm, key type, key size, or transport protocol
-  choice** is filed as a tracker task tagged for the post-quantum workstream (or noted against
-  its plan), not fixed in a `qa/security-` PR.
+  choice** is filed as a tracker task (titled `Security:` like the rest, carrying "post-quantum"
+  so the owner can route it) and raised to the owner with `send_alert`, not fixed in a
+  `qa/security-` PR. Do not assume the post-quantum workstream's branch or plan already exists:
+  the tracker task plus the owner alert is the destination, and the owner routes it onward.
 - A finding about **how a secret or key is handled in our code** — written to a log, passed on a
   command line, committed to the tree, checked without authorization — stays with this round,
   because it is a code-handling weakness independent of which primitive is used.
 
 The boundary: the post-quantum workstream owns the primitive; this round owns the plumbing
-around it. When in doubt, file the finding to the post-quantum workstream and say why, rather
-than fixing it.
+around it. When in doubt, file the finding as a crypto tracker task and alert the owner, saying
+why, rather than fixing it.
 
 ## Where findings go
 

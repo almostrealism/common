@@ -7,18 +7,23 @@ proportionate, and the proportionality gates where a finding goes.
 1. **The detail lives in a tracker task, not the public record.** Write each finding up in a
    tracker task in the Common project (which is not public) with `tracker_create_task`: the
    location, the concern, the reasoning, and the test. The PR description and commit message
-   carry only a terse, non-operational summary ("harden path handling in the prompt builder")
-   and a reference to the task id — never a step-by-step description of how to abuse the
-   weakness. Search `tracker_search_tasks` first so you do not file a duplicate.
+   carry only a terse, non-operational summary ("harden path handling in the prompt builder") —
+   never a step-by-step description of how to abuse the weakness, and never the private task id:
+   a private-tracker reference does not belong in the public record, and a bare task id is a dead
+   handle to the next reader. Point the link the other way — name the pull request in the tracker
+   task (a durable, public reference) rather than the task in the pull request. Search
+   `tracker_search_tasks` first so you do not file a duplicate.
 
 2. **Severity gates the route.** For a **low or theoretical** finding, fix it in a normal
    public PR with a terse description — the exposure is minimal and the fix is the point. For a
    **high-impact, externally reachable** finding, a public PR that advertises the hole before it
-   is merged and deployed is itself the risk: do **not** open a descriptive public PR. File the
-   finding privately (a tracker task plus an alert to the owner with `send_alert`) and leave the
-   fix to a person, or to a follow-up on a private branch, so disclosure and deployment are
-   controlled. The graceful-decline path covers the case where a finding is too sensitive to
-   describe in the open at all.
+   is merged and deployed is itself the risk: do **not** open a descriptive public PR. Your
+   committed changes are opened as a pull request automatically, so do not commit a fix for such
+   a finding on this branch at all — leave the working tree clean so no public PR is created.
+   File the finding privately instead (a tracker task plus an alert to the owner with
+   `send_alert`) and leave the fix to a person, or to a follow-up on a private branch, so
+   disclosure and deployment are controlled. The graceful-decline path covers the case where a
+   finding is too sensitive to describe in the open at all.
 
 3. **Never in a public channel before the fix is deployed.** No finding detail in Slack channels
    that are not owner-private, in PR comments, or in the step summary.
