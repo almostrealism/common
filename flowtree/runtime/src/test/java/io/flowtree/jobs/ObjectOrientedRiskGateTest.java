@@ -133,4 +133,30 @@ public class ObjectOrientedRiskGateTest extends TestSuiteBase {
 				List.of("        // this used to do (Foo) x instanceof checks"), null);
 		assertFalse(signals.contains(Signal.INSTANCEOF_OR_CAST));
 	}
+
+	/**
+	 * Memory freed by a callback handed around, a {@code Cleaner} or a finalizer fires
+	 * {@link Signal#RELEASE_CALLBACK}; destroying memory an object owns, from its own destroy(), does not.
+	 */
+	@Test(timeout = 30000)
+	public void releaseCallbackFires() {
+		for (String line : List.of(
+				"    private List<Runnable> argumentReleases;",
+				"    public synchronized void addArgumentRelease(Runnable release) {",
+				"        default void adopt(Runnable release) { }",
+				"    private static final Cleaner abandonedRetainers = Cleaner.create();",
+				"        PhantomReference<Object> ref = new PhantomReference<>(owner, queue);",
+				"    protected void finalize() {",
+				"        Consumer<MemoryData> cleanup = MemoryData::destroy;")) {
+			assertTrue(line, gate.evaluate("Thing", false, List.of(line), null).contains(Signal.RELEASE_CALLBACK));
+		}
+
+		for (String line : List.of(
+				"        if (memory != null) memory.forEach(MemoryData::destroy);",
+				"    public void destroy() {",
+				"    private final Runnable assignment;",
+				"        Runnable forward = list.get();")) {
+			assertFalse(line, gate.evaluate("Thing", false, List.of(line), null).contains(Signal.RELEASE_CALLBACK));
+		}
+	}
 }

@@ -31,7 +31,10 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Verifies that a failure during argument preparation does not permanently
@@ -48,6 +51,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * from an argument slot with neither a resolved {@link
  * org.almostrealism.hardware.MemoryData} nor an {@link Evaluable} on every
  * subsequent invocation.</p>
+ *
+ * <p>It also verifies what a rebuilt argument snapshot carries over from the
+ * previous one: the argument evaluables and the values of constant arguments,
+ * which do not depend on the output an invocation writes.</p>
  */
 public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements TestFeatures {
 	/**
@@ -112,6 +119,81 @@ public class ProcessDetailsFactoryRecoveryTest extends TestSuiteBase implements 
 		} finally {
 			factory.setEvaluator(original);
 		}
+	}
+
+	/**
+	 * Preparing an operation for a different output, as an operation evaluated into a new
+	 * destination every time is, neither obtains its argument evaluables again nor evaluates its
+	 * constant arguments again: both are independent of the output, and evaluating a constant
+	 * again allocates a new copy of it on every such invocation. The arguments are reported as
+	 * constants by a counting evaluator, so that the evaluations are observable.
+	 */
+	@Test(timeout = 120000)
+	public void newOutputReusesArgumentEvaluablesAndConstants() {
+		int size = 8;
+		PackedCollection a = new PackedCollection(shape(size));
+		PackedCollection b = new PackedCollection(shape(size));
+		a.fill(2.0);
+		b.fill(3.0);
+
+		Evaluable<PackedCollection> ev = add(traverseEach(p(a)), traverseEach(p(b))).get();
+		ev.evaluate().destroy();
+
+		ProcessDetailsFactory<?> factory = kernel(ev).getDetailsFactory();
+		ProcessArgumentEvaluator original = factory.getEvaluator();
+		AtomicInteger lookups = new AtomicInteger();
+		AtomicInteger evaluations = new AtomicInteger();
+		List<PackedCollection> outputs = new ArrayList<>();
+
+		try {
+			factory.setEvaluator(new ProcessArgumentEvaluator() {
+				@Override
+				public <V> Evaluable<? extends Multiple<V>> getEvaluable(ArrayVariable<V> argument) {
+					lookups.incrementAndGet();
+					Evaluable<? extends Multiple<V>> evaluable = original.getEvaluable(argument);
+					return new Evaluable<Multiple<V>>() {
+						@Override
+						public Multiple<V> evaluate(Object... args) {
+							evaluations.incrementAndGet();
+							return evaluable.evaluate(args);
+						}
+
+						@Override
+						public boolean isConstant() { return true; }
+					};
+				}
+			});
+
+			factory.init(output(outputs, size), new Object[0]);
+			int firstLookups = lookups.get();
+			int firstEvaluations = evaluations.get();
+			assertTrue("the operation reads no argument through its evaluator", firstEvaluations > 0);
+
+			for (int i = 0; i < 4; i++) {
+				factory.init(output(outputs, size), new Object[0]);
+			}
+
+			assertEquals(firstLookups, lookups.get());
+			assertEquals(firstEvaluations, evaluations.get());
+		} finally {
+			factory.setEvaluator(original);
+			outputs.forEach(PackedCollection::destroy);
+			a.destroy();
+			b.destroy();
+		}
+	}
+
+	/**
+	 * Creates an output for one preparation and records it for release.
+	 *
+	 * @param outputs the outputs created so far, which the caller destroys
+	 * @param size    the number of elements
+	 * @return the new output
+	 */
+	private PackedCollection output(List<PackedCollection> outputs, int size) {
+		PackedCollection output = new PackedCollection(shape(size));
+		outputs.add(output);
+		return output;
 	}
 
 	/**

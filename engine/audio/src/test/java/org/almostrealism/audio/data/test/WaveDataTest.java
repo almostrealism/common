@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.WavFile;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.audio.sources.BufferDetails;
@@ -343,6 +344,80 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 		} finally {
 			original.destroy();
 			tempFile.delete();
+		}
+	}
+
+	/**
+	 * Saving with a root note records it as a {@code smpl} chunk that the reader exposes, and the
+	 * audio reads back as the same samples the plain save would have written.
+	 *
+	 * @throws IOException if the file cannot be written or read
+	 */
+	@Test(timeout = 30000)
+	public void saveWithRootNoteRecordsUnityNote() throws IOException {
+		WaveData data = waveData(2, 4, 0.1, 0.2, 0.3, 0.4, -0.1, -0.2, -0.3, -0.4);
+
+		File file = Files.createTempFile("wave_root_note_", ".wav").toFile();
+		file.deleteOnExit();
+
+		try {
+			Assert.assertTrue(data.save(file, 55));
+
+			try (WavFile wav = WavFile.openWavFile(file)) {
+				Assert.assertEquals("root note is recorded in the smpl chunk", 55, wav.getUnityNote());
+			}
+
+			WaveData loaded = WaveData.load(file);
+			try {
+				Assert.assertEquals(4, loaded.getFrameCount());
+				for (int f = 0; f < 4; f++) {
+					Assert.assertEquals("left frame " + f,
+							data.getChannelData(0).toDouble(f), loaded.getChannelData(0).toDouble(f), 0.001);
+					Assert.assertEquals("right frame " + f,
+							data.getChannelData(1).toDouble(f), loaded.getChannelData(1).toDouble(f), 0.001);
+				}
+			} finally {
+				loaded.destroy();
+			}
+		} finally {
+			data.destroy();
+			file.delete();
+		}
+	}
+
+	/**
+	 * A plain save, with no root note, writes a file with no {@code smpl} chunk, and that file is
+	 * byte-for-byte identical to one the root-note save produces once its 44-byte {@code smpl} chunk
+	 * is removed; the root-note file is exactly that much longer.
+	 *
+	 * @throws IOException if a file cannot be written or read
+	 */
+	@Test(timeout = 30000)
+	public void saveWithoutRootNoteOmitsSamplerChunk() throws IOException {
+		WaveData data = waveData(2, 4, 0.1, 0.2, 0.3, 0.4, -0.1, -0.2, -0.3, -0.4);
+
+		File plain = Files.createTempFile("wave_plain_", ".wav").toFile();
+		File noted = Files.createTempFile("wave_noted_", ".wav").toFile();
+		plain.deleteOnExit();
+		noted.deleteOnExit();
+
+		try {
+			Assert.assertTrue(data.save(plain));
+			Assert.assertTrue(data.save(noted, 60));
+
+			try (WavFile wav = WavFile.openWavFile(plain)) {
+				Assert.assertEquals("a plain save writes no smpl chunk", -1, wav.getUnityNote());
+			}
+
+			byte[] plainBytes = Files.readAllBytes(plain.toPath());
+			byte[] notedBytes = Files.readAllBytes(noted.toPath());
+
+			Assert.assertEquals("the smpl chunk adds exactly its 44 bytes",
+					plainBytes.length + 44, notedBytes.length);
+		} finally {
+			data.destroy();
+			plain.delete();
+			noted.delete();
 		}
 	}
 

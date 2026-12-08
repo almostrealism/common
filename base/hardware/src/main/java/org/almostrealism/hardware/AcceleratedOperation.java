@@ -990,12 +990,12 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				}
 
 				if (process.hasResources()) {
-					// whenSettled also fires on the failure path, so a failed dispatch still frees
-					// its leases and temporaries; MetalSemaphore overrides it to attach passively.
+					// The details are destroyed once their completion settles, failed or not, since
+					// nothing reads their memory after; MetalSemaphore attaches whenSettled passively.
 					if (completion == null) {
-						process.releaseResources();
+						process.destroy();
 					} else {
-						completion.whenSettled(process::releaseResources);
+						completion.whenSettled(process::destroy);
 					}
 				}
 

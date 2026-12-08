@@ -542,6 +542,18 @@ public abstract class HardwareMemoryProvider<T extends RAM> extends AbstractMemo
 	}
 
 	/**
+	 * Returns the bytes held by the blocks this provider currently has allocated and not yet
+	 * released: the same blocks {@link #describeAllocations(int)} reports. Providers that keep
+	 * a running counter of their reservations report that counter instead, which agrees with
+	 * this total once every release has been processed.
+	 *
+	 * @return the allocated bytes
+	 */
+	public long getAllocatedMemory() {
+		return allocated.values().stream().mapToLong(NativeRef::getSize).sum();
+	}
+
+	/**
 	 * Describes the blocks this provider currently holds, grouped by the stack trace
 	 * recorded when each was allocated and ordered by the bytes each site holds, largest
 	 * first. Allocation sites are recorded only when {@link RAM#allocationTraceFrames}

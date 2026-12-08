@@ -29,8 +29,8 @@ import org.almostrealism.hardware.ctx.ContextSpecific;
 import org.almostrealism.hardware.ctx.DefaultContextSpecific;
 import org.almostrealism.time.computations.Interpolate;
 
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Abstract base class for WaveDataProvider implementations with caching and interpolation.
@@ -57,7 +57,7 @@ public abstract class WaveDataProviderAdapter implements WaveDataProvider, CodeF
 	private static final ContextSpecific<Evaluable<PackedCollection>> interpolate;
 
 	static {
-		loaded = new HashMap<>();
+		loaded = new ConcurrentHashMap<>();
 		interpolate = new DefaultContextSpecific<>(() ->
 				new Interpolate(
 						new PassThroughProducer<>(Ops.o().shape(1), 0),
@@ -138,16 +138,30 @@ public abstract class WaveDataProviderAdapter implements WaveDataProvider, CodeF
 		return dest.traverse(1);
 	}
 
+	/**
+	 * Returns the cached {@link WaveData} for this provider's key, loading it on first
+	 * access.
+	 *
+	 * <p>The entry is obtained from the shared cache exactly once per call via
+	 * {@link Map#computeIfAbsent}, which creates and initialises the
+	 * {@link ContextSpecific} atomically so no two threads can build or {@link
+	 * ContextSpecific#init() init} competing entries for the same key. The entry is held
+	 * in a local reference before {@link ContextSpecific#getValue()} is read from it, so a
+	 * concurrent {@link #clearKey(String)} that removes the mapping cannot turn this into a
+	 * null lookup: the call still returns the value this thread loaded (or reloads through
+	 * the entry's validity predicate).</p>
+	 *
+	 * @return the loaded audio data for the current context
+	 */
 	@Override
 	public WaveData get() {
-		if (loaded.get(getKey()) == null) {
-			DefaultContextSpecific<WaveData> specific = new DefaultContextSpecific<>(this::load);
-			specific.setValid(w -> w.getData() != null && !w.getData().isDestroyed());
+		ContextSpecific<WaveData> specific = loaded.computeIfAbsent(getKey(), key -> {
+			DefaultContextSpecific<WaveData> created = new DefaultContextSpecific<>(this::load);
+			created.setValid(w -> w.getData() != null && !w.getData().isDestroyed());
+			created.init();
+			return created;
+		});
 
-			loaded.put(getKey(), specific);
-			loaded.get(getKey()).init();
-		}
-
-		return loaded.get(getKey()).getValue();
+		return specific.getValue();
 	}
 }
