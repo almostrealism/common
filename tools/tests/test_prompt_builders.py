@@ -1265,6 +1265,25 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("goes only in the owner-private tracker task or alert, never the "
                       "public record", text)
 
+    def test_security_review_writes_the_memory_its_rotation_reads(self):
+        """The round must store the ``security`` memory it later recalls.
+
+        The rotation rule reads ``memory_recall`` on the ``security`` namespace
+        to pick the least recently covered area. Without an instruction to
+        write that note, the namespace stays empty and every run sees no prior
+        coverage. The prompt must name the same namespace on both sides, ask
+        for the note even when nothing was committed (a high-impact finding
+        leaves the tree clean), and keep it non-operational.
+        """
+        text = " ".join(_read(os.path.join(_PROMPT_DIR, "security-review.txt")).split())
+        self.assertIn("`memory_recall`** on the `security` namespace", text)
+        self.assertIn("store one memory with `memory_store` (namespace `security`", text)
+        self.assertIn("write it even when you committed nothing", text)
+        self.assertIn("never a way to exploit it", text)
+        recall = text.index("`memory_recall`** on the `security` namespace")
+        store = text.index("store one memory with `memory_store`")
+        self.assertLess(recall, store)
+
     def test_security_private_fragment_item_three_heading_matches_its_body(self):
         """The private fragment's third rule must describe its own body.
 

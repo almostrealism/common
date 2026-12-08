@@ -161,6 +161,12 @@ finding:
    ruled out, and any items declined as outside what you can help with, recorded per that
    policy. This is a real result and the round returns it willingly.
 
+Whichever outcome you reach, before you finish store one memory with `memory_store` (namespace
+`security`, tag `security-qa`) naming the area you reviewed, what you checked, what you deferred
+or declined, and any false positive the next run should not chase. This is the note the next
+run's `memory_recall` reads to choose its area, so write it even when you committed nothing.
+Keep it non-operational — the location and a plain description, never a way to exploit it.
+
 ## Constraints
 
 - One area. Stay within it; file, do not fix, anything serious outside it.
