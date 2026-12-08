@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-05
 closed:
 tracker: [6fb02eb7-7b87-4bc9-aa57-a3fce249dbc8]
@@ -231,6 +231,41 @@ crash has recurred on every master run that reached the lane since it was filed
   priority of both this task and the CI crash-report follow-up. A `ci/...`
   change that collects the abort evidence could land quickly and turn an
   investigation without evidence into one that has it.
+
+## Implementation progress (2026-12-08)
+
+- **New evidence from the fleet.** The `test-cl (1)` console logs carry the glibc
+  abort message the plan was missing: `free(): invalid pointer` (run 47978866939) and
+  `free(): invalid next size (fast)` (run 47607036343), each followed by `Aborted`,
+  0.9–1.3 s into `ropeFormulaGradientRealistic`. Neither prints a HotSpot fatal-error
+  header. That is host heap corruption — something wrote past the end of a small
+  host allocation — and not a JVM-handled signal in the driver.
+- **Step 1, reproduction.** On macOS the whole `RotaryEmbeddingGradientTests` class
+  passes under `native`, `cl`, `mtl` and `native,cl` with the lane's flags
+  (`FP32`, `AR_HARDWARE_MEMORY_SCALE=7`). macOS's allocator does not abort on a small
+  overrun, so a host-side overrun can be silent there. New component tests at the
+  crashing shape (`rotateHalfGradientRealistic`, `inputTimesCosGradientRealistic`,
+  `rotateHalfTimesSinGradientRealistic`, `subsetGradientRealistic`,
+  `concatGradientRealistic`) let the next lane run show which sub-operation aborts.
+- **Step 2, the generated kernels.** The five OpenCL kernels for the Realistic delta
+  were read from the saved profile (`ar-profile-analyzer`'s `load_profile` failed,
+  so the XML was read directly) and every buffer index was evaluated over the whole
+  work range. All indices are in bounds. The assignment kernel runs 1024 work items,
+  each with 256 unrolled stores (Large: 2048 × 128). The delta's output shape counts
+  1024 items, and `Assignment` adapts its `memLength` to that count, so the unroll is
+  expected. New tests `ropeFormulaGradient{Tiny,Large,Realistic}Values` check every
+  Jacobian element against the closed form. They pass on Apple OpenCL, native and
+  Metal, so the expression tree and its rendering are correct.
+- **Step 3, a host overrun fixed.** `NativeMemoryProvider.setMem(RAM, …, Memory, …)`
+  passed a copy from a CL or CUDA buffer to the registered bulk writer, which reads
+  straight into the native destination's raw address with no bound. A copy longer
+  than the destination silently overwrote the neighbouring heap
+  (`CrossProviderMemoryCopyTest.clToNativePastEndIsRejected` fails without the
+  check). The range is now checked first (`RAM.checkRange`). The RoPE tests on macOS
+  never trip the check, so it is not yet shown to be this crash's cause.
+- **Open.** The fix has to be confirmed on the ROCm lane. If the lane still aborts,
+  or now fails with the range exception, its log names the offending transfer. If
+  neither happens, the CI crash-report follow-up (task d0e24cf4) is next.
 
 ## Estimated complexity
 

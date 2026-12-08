@@ -144,6 +144,38 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Checks every element of the RoPE Jacobian at minimal scale against its closed form.
+	 */
+	@Test(timeout = 120000)
+	public void ropeFormulaGradientTinyValues() throws IOException {
+		ropeFormulaGradient("ropeTinyValues", 1, 1, 4, 8, true);
+	}
+
+	/**
+	 * Checks every element of the RoPE Jacobian against its closed form at
+	 * batch=1, heads=2, seqLen=16, rotaryDim=16, the configuration of
+	 * {@link #ropeFormulaGradientRealistic()}, so that a kernel addressing memory
+	 * outside its buffers fails here on every backend rather than only on one
+	 * whose allocator aborts on the overrun.
+	 */
+	@Test(timeout = 600000)
+	@TestDepth(3)
+	public void ropeFormulaGradientRealisticValues() throws IOException {
+		ropeFormulaGradient("ropeRealisticValues", 1, 2, 16, 16, true);
+	}
+
+	/**
+	 * Checks every element of the RoPE Jacobian against its closed form at
+	 * batch=1, heads=4, seqLen=8, rotaryDim=16, the configuration of
+	 * {@link #ropeFormulaGradientLarge()}.
+	 */
+	@Test(timeout = 600000)
+	@TestDepth(3)
+	public void ropeFormulaGradientLargeValues() throws IOException {
+		ropeFormulaGradient("ropeLargeValues", 1, 4, 8, 16, true);
+	}
+
+	/**
 	 * Measures the gradient of the full RoPE formula for the given configuration.
 	 *
 	 * @param name      profile label
@@ -155,6 +187,31 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 	 */
 	private void ropeFormulaGradient(String name, int batchSize, int heads, int seqLen, int rotaryDim)
 			throws IOException {
+		ropeFormulaGradient(name, batchSize, heads, seqLen, rotaryDim, false);
+	}
+
+	/**
+	 * Measures the gradient of the full RoPE formula for the given configuration, optionally
+	 * checking every element of the Jacobian against its closed form.
+	 *
+	 * <p>The Jacobian of {@code input * cos(f) + rotateHalf(input) * sin(f)} with respect to
+	 * {@code input} has, in the row of output element {@code i} (feature {@code d}, position
+	 * {@code s}), {@code cos(f[s, d])} on the diagonal and {@code -sin(f[s, d])} in column
+	 * {@code i + rotaryDim / 2} when {@code d} is in the first half, or {@code sin(f[s, d])} in
+	 * column {@code i - rotaryDim / 2} when it is in the second half. Every other element is
+	 * zero. A kernel that reads or writes outside its buffers produces wrong values here even on
+	 * a backend whose allocator does not abort on the overrun.</p>
+	 *
+	 * @param name           profile label
+	 * @param batchSize      batch size
+	 * @param heads          number of attention heads
+	 * @param seqLen         sequence length
+	 * @param rotaryDim      rotary embedding dimension
+	 * @param validateValues whether to check every Jacobian element, not only its size
+	 * @throws IOException if the profile cannot be saved
+	 */
+	private void ropeFormulaGradient(String name, int batchSize, int heads, int seqLen, int rotaryDim,
+									 boolean validateValues) throws IOException {
 		log("Testing RoPE gradient: batch=" + batchSize + ", heads=" + heads +
 				", seqLen=" + seqLen + ", rotaryDim=" + rotaryDim);
 
@@ -180,10 +237,39 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 			int inputSize = batchSize * heads * seqLen * rotaryDim;
 			log("Expected: (" + outputSize + ", " + inputSize + ")");
 			assertEquals(outputSize * inputSize, output.getMemLength());
+
+			if (validateValues) {
+				assertRopeJacobian(output.toArray(), freqs.toArray(), outputSize, seqLen, rotaryDim);
+			}
 		}, false, false, true);
 
 		profile.save("results/" + name + ".xml");
 		log("Profile saved to results/" + name + ".xml");
+	}
+
+	/**
+	 * Asserts that a computed RoPE Jacobian matches its closed form, element by element.
+	 *
+	 * @param jacobian  the computed Jacobian, row-major with one row per output element
+	 * @param freqs     the frequencies, of shape {@code (seqLen, rotaryDim)}
+	 * @param size      the number of input (and output) elements
+	 * @param seqLen    sequence length
+	 * @param rotaryDim rotary embedding dimension
+	 */
+	private void assertRopeJacobian(double[] jacobian, double[] freqs, int size, int seqLen, int rotaryDim) {
+		int halfDim = rotaryDim / 2;
+
+		for (int row = 0; row < size; row++) {
+			int d = row % rotaryDim;
+			double angle = freqs[((row / rotaryDim) % seqLen) * rotaryDim + d];
+			int rotatedColumn = d < halfDim ? row + halfDim : row - halfDim;
+			double rotatedValue = d < halfDim ? -Math.sin(angle) : Math.sin(angle);
+
+			for (int col = 0; col < size; col++) {
+				double expected = col == row ? Math.cos(angle) : col == rotatedColumn ? rotatedValue : 0.0;
+				assertEquals("Jacobian[" + row + ", " + col + "]", expected, jacobian[row * size + col], 1e-4);
+			}
+		}
 	}
 
 	// =========================================================================
@@ -207,6 +293,16 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 	@TestDepth(1)
 	public void rotateHalfGradientMedium() throws IOException {
 		rotateHalfGradient("rotateHalfMedium", 1, 4, 8, 16);
+	}
+
+	/**
+	 * Gradient of the rotateHalf operation at the configuration of
+	 * {@link #ropeFormulaGradientRealistic()} (batch=1, heads=2, seqLen=16, rotaryDim=16).
+	 */
+	@Test(timeout = 300000)
+	@TestDepth(2)
+	public void rotateHalfGradientRealistic() throws IOException {
+		rotateHalfGradient("rotateHalfRealistic", 1, 2, 16, 16);
 	}
 
 	/**
@@ -254,6 +350,16 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 	@TestDepth(1)
 	public void inputTimesCosGradientMedium() throws IOException {
 		inputTimesCosGradient("inputCosGradMedium", 1, 4, 16, 32);
+	}
+
+	/**
+	 * Gradient of {@code input * cos(freqs)} at the configuration of
+	 * {@link #ropeFormulaGradientRealistic()} (batch=1, heads=2, seqLen=16, rotaryDim=16).
+	 */
+	@Test(timeout = 300000)
+	@TestDepth(2)
+	public void inputTimesCosGradientRealistic() throws IOException {
+		inputTimesCosGradient("inputCosGradRealistic", 1, 2, 16, 16);
 	}
 
 	/**
@@ -309,6 +415,16 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 	@TestDepth(1)
 	public void rotateHalfTimesSinGradientMedium() throws IOException {
 		rotateHalfTimesSinGradient("rotateHalfSinGradMedium", 1, 2, 8, 16);
+	}
+
+	/**
+	 * Gradient of {@code rotateHalf(input) * sin(freqs)} at the configuration of
+	 * {@link #ropeFormulaGradientRealistic()} (batch=1, heads=2, seqLen=16, rotaryDim=16).
+	 */
+	@Test(timeout = 300000)
+	@TestDepth(2)
+	public void rotateHalfTimesSinGradientRealistic() throws IOException {
+		rotateHalfTimesSinGradient("rotateHalfSinGradRealistic", 1, 2, 16, 16);
 	}
 
 	/**
@@ -372,6 +488,16 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 	}
 
 	/**
+	 * Gradient of a subset at the configuration of
+	 * {@link #ropeFormulaGradientRealistic()} (batch=1, heads=2, seqLen=16, dim=16).
+	 */
+	@Test(timeout = 300000)
+	@TestDepth(2)
+	public void subsetGradientRealistic() throws IOException {
+		subsetGradient("subsetGradRealistic", 1, 2, 16, 16);
+	}
+
+	/**
 	 * Measures the gradient of a subset (slice) operation for the given configuration.
 	 *
 	 * @param name      profile label
@@ -418,6 +544,16 @@ public class RotaryEmbeddingGradientTests extends TestSuiteBase {
 	@TestDepth(1)
 	public void concatGradientMedium() throws IOException {
 		concatGradient("concatGradMedium", 1, 4, 8, 8);
+	}
+
+	/**
+	 * Gradient of a concatenation at the configuration of
+	 * {@link #ropeFormulaGradientRealistic()}: two halves of (1, 2, 16, 8) into (1, 2, 16, 16).
+	 */
+	@Test(timeout = 300000)
+	@TestDepth(2)
+	public void concatGradientRealistic() throws IOException {
+		concatGradient("concatGradRealistic", 1, 2, 16, 8);
 	}
 
 	/**
