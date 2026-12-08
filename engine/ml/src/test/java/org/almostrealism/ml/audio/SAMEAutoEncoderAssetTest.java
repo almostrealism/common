@@ -212,6 +212,77 @@ public class SAMEAutoEncoderAssetTest extends SAMEResamplingTestBase {
 	}
 
 	/**
+	 * An encoder latent projection whose weight does not hold {@code latent * width} values is
+	 * rejected before the layer is built, naming the key and the required shape, and so is one whose
+	 * weight is missing.
+	 */
+	@Test(timeout = 60000)
+	public void encoderRejectsMisshapenProjection() {
+		assertProjectionRejected(withProjectionWeight(ENCODER_PROJECTION, shape(LATENT + 1, 4)),
+				true, ENCODER_PROJECTION);
+		assertProjectionRejected(withProjectionWeight(ENCODER_PROJECTION, null), true, ENCODER_PROJECTION);
+	}
+
+	/**
+	 * A decoder latent projection whose weight does not hold {@code width * latent} values is
+	 * rejected before the layer is built, naming the key and the required shape, and so is one whose
+	 * weight is missing.
+	 */
+	@Test(timeout = 60000)
+	public void decoderRejectsMisshapenProjection() {
+		assertProjectionRejected(withProjectionWeight(DECODER_PROJECTION, shape(4, LATENT + 1)),
+				false, DECODER_PROJECTION);
+		assertProjectionRejected(withProjectionWeight(DECODER_PROJECTION, null), false, DECODER_PROJECTION);
+	}
+
+	/**
+	 * Asserts that building the encoder or the decoder over {@code weights} throws an
+	 * {@link IllegalArgumentException} whose message names {@code key} and the required shape.
+	 *
+	 * @param weights the weights, with a defective projection under {@code key}
+	 * @param encoder whether to build the encoder (otherwise the decoder)
+	 * @param key     the weight key prefix of the defective projection
+	 */
+	private void assertProjectionRejected(StateDictionary weights, boolean encoder, String key) {
+		SAMEAutoEncoder autoencoder = fixture.autoencoder(weights);
+		int width = fixture.config(encoder).getOutChannels();
+		String required = encoder ? "[" + LATENT + ", " + width + "]"
+				: "[" + fixture.config(false).getInChannels() + ", " + LATENT + "]";
+
+		try {
+			if (encoder) {
+				autoencoder.encoder(1, SAMPLES);
+			} else {
+				autoencoder.decoder(1, LATENT_LEN);
+			}
+		} catch (IllegalArgumentException e) {
+			assertEquals(key + ".weight must have shape " + required, e.getMessage());
+			return;
+		}
+
+		throw new AssertionError((encoder ? "encoder" : "decoder") + " must reject the projection under " + key);
+	}
+
+	/**
+	 * A copy of the fixture's weights whose projection weight under {@code key} is replaced by a
+	 * zero-filled collection of {@code shape}, or removed when {@code shape} is null.
+	 *
+	 * @param key   the weight key prefix of the projection
+	 * @param shape the replacement weight shape, or null to remove the weight
+	 * @return the modified weights
+	 */
+	private StateDictionary withProjectionWeight(String key, TraversalPolicy shape) {
+		Map<String, PackedCollection> entries = new HashMap<>(fixture.weights().getAllWeights());
+		if (shape == null) {
+			entries.remove(key + ".weight");
+		} else {
+			entries.put(key + ".weight", new PackedCollection(shape));
+		}
+
+		return new StateDictionary(entries);
+	}
+
+	/**
 	 * The Java assembly of the encoder, as {@code SAMEAutoEncoder.encoder} built it before its stage
 	 * order moved into the {@code same_autoencoder.pdsl} asset.
 	 *
