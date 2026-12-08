@@ -173,7 +173,11 @@ finding:
 - This repository is public. Keep operational detail of any sensitive finding out of the public
   record — the commit message, the PR description, and any public channel — per the visibility
   policy above.
-- Report what you ran and what it printed. "Verified locally" is not evidence; the output is.
+- Report what you ran and what it printed, routing that evidence by the visibility policy above:
+  non-sensitive output belongs in the public summary, but command output that reveals a sensitive
+  path or finding detail — a dependency-audit report, a guardrail probe — goes only in the
+  owner-private tracker task or alert, never the public record. "Verified locally" is not
+  evidence; the output is.
 
 @include ${TEST_RUNNER_FRAGMENT}
 

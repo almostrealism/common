@@ -1248,6 +1248,23 @@ class PromptBuilderTests(unittest.TestCase):
         self.assertIn("include its id only where the visibility policy above", text)
         self.assertIn("the task id stays out of the summary", text)
 
+    def test_security_review_routes_command_output_by_visibility(self):
+        """The "report what you ran" line must defer to the visibility policy.
+
+        The round's summary becomes the public PR description, so a blanket
+        instruction to report what each command printed can leak a sensitive
+        path or finding detail (a dependency-audit report, a guardrail probe)
+        into the public record. The line now routes that evidence by the
+        visibility policy: non-sensitive output in the public summary, sensitive
+        output only through the owner-private tracker task or alert.
+        """
+        text = " ".join(_read(os.path.join(_PROMPT_DIR, "security-review.txt")).split())
+        self.assertNotRegex(
+            text, r"Report what you ran and what it printed\.\s+\"Verified locally\"")
+        self.assertIn("routing that evidence by the visibility policy above", text)
+        self.assertIn("goes only in the owner-private tracker task or alert, never the "
+                      "public record", text)
+
     def test_security_private_fragment_item_three_heading_matches_its_body(self):
         """The private fragment's third rule must describe its own body.
 
