@@ -429,7 +429,8 @@ def project_commit_plan(
                     "Fix the header: status is one of "
                     + ", ".join(plan_front_matter.STATUSES)
                     + "; created is an ISO date; closed is an ISO date set exactly "
-                    "when status is completed or abandoned; tracker is a list of "
+                    "when status is " + " or ".join(plan_front_matter.CLOSED_STATUSES)
+                    + "; tracker is a list of "
                     "task ids. Or omit the header to have a 'proposed' one added",
                 ],
             }

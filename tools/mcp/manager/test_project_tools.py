@@ -23,6 +23,7 @@ from manager_test_support import (  # noqa: E402
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
 )
 from inference import Synthesis  # noqa: E402
+import plan_front_matter  # noqa: E402
 
 
 class TestProjectCreateBranch(unittest.TestCase):
@@ -433,6 +434,9 @@ class TestProjectCommitPlan(unittest.TestCase):
         self.assertNotIn("docs/plans", guidance)
         self.assertIn("in-progress", guidance)
         self.assertIn("closed is an ISO date", guidance)
+        self.assertIn(
+            "when status is " + " or ".join(plan_front_matter.CLOSED_STATUSES),
+            guidance)
         mock_gh.assert_not_called()
 
 
