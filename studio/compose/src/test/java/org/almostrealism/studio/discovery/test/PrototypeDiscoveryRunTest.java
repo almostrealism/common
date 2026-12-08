@@ -343,13 +343,9 @@ public class PrototypeDiscoveryRunTest extends TestSuiteBase {
 	 */
 	private WaveDetails withoutSimilarities(String identifier) {
 		WaveDetails details = new WaveDetails(identifier, SAMPLE_RATE);
-		PackedCollection features = new PackedCollection(2, 2);
 		double base = Math.abs(identifier.hashCode()) % 7;
-		// TODO(review): setMem with a non-literal value fails code_policy (SETMEM_NON_LITERAL_ARGUMENT); build via PackedCollection.of(base, base + 1.0, ...).reshape(2, 2)
-		features.setMem(0, base);
-		features.setMem(1, base + 1.0);
-		features.setMem(2, base + 2.0);
-		features.setMem(3, base + 3.0);
+		PackedCollection features = PackedCollection.of(
+				base, base + 1.0, base + 2.0, base + 3.0).reshape(2, 2);
 		details.setFreqData(new PackedCollection(1));
 		details.setFeatureData(features);
 		details.setSimilarities(new HashMap<>());

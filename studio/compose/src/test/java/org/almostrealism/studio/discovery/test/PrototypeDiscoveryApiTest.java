@@ -298,11 +298,15 @@ public class PrototypeDiscoveryApiTest extends TestSuiteBase {
 	private WaveDetails createFeaturedDetails(String identifier, int seed) {
 		int frames = 2;
 		int bins = 4;
-		PackedCollection features = new PackedCollection(frames, bins);
-		// TODO(review): setMem with a non-literal value fails code_policy (SETMEM_NON_LITERAL_ARGUMENT); build via PackedCollection.of(...).reshape(frames, bins)
-		for (int i = 0; i < frames * bins; i++) {
-			features.setMem(i, (double) ((seed + i) % 5));
-		}
+		PackedCollection features = PackedCollection.of(
+				(double) (seed),
+				(double) (seed + 1),
+				(double) (seed + 2),
+				(double) (seed + 3),
+				(double) (seed + 4),
+				(double) (seed + 5),
+				(double) (seed + 6),
+				(double) (seed + 7)).reshape(frames, bins);
 
 		WaveDetails details = new WaveDetails(identifier, 44100);
 		details.setFreqData(new PackedCollection(1));
