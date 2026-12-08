@@ -22,6 +22,7 @@ import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Countable;
 import io.almostrealism.scope.Repeated;
@@ -187,6 +188,17 @@ public class Loop extends OperationComputationAdapter<Void> implements Expressio
 
 		return Collections.emptyList();
 	}
+
+	/**
+	 * Returns no destinations, incomplete when the atom is not a {@link Process}: the generated
+	 * scope then touches the atom's memory, but the atom is not one of the
+	 * {@link #getChildren() children}, so no walk of the process tree finds it. When the atom is
+	 * a child, whether the memory beneath it is complete is a question for the atom.
+	 *
+	 * @return an empty collection, complete when the atom is part of the process tree
+	 */
+	@Override
+	public ProcessCollection getDestinations() { return ProcessCollection.empty(atom instanceof Process); }
 
 	@Override
 	public ParallelProcess<Process<?, ?>, Runnable> generate(List<Process<?, ?>> children) {

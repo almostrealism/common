@@ -7,7 +7,7 @@ name: "Plan Ready"
 # manual dispatch takes.
 #
 # It is triggered only by workflow_call. This repository calls it from
-# ready-plan.yaml; another repository calls it the same way from a workflow of
+# pr-target-ready-plan.yaml; another repository calls it the same way from a workflow of
 # its own:
 #
 #   on:

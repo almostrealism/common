@@ -17,6 +17,7 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.uml.Multiple;
@@ -40,6 +41,13 @@ import java.util.function.Function;
  *
  * <p>Only an existing collection may be set: it is read without regard to the work an operation is
  * ordered after, so its contents must not change until every operation issued with it has completed.</p>
+ *
+ * <p>The collection set belongs to the caller, not to the graph the container is part of, so the
+ * container reports no {@link #getDestinations() destinations} and an analysis of the memory that
+ * graph touches does not look for it. That holds only because memory a graph declares
+ * {@link org.almostrealism.hardware.MemoryData#isTransient() transient}, which an analysis may
+ * reassign to another buffer of the graph between passes, cannot be set: such memory is the graph's
+ * own, and a read of it through a container would be invisible to the analysis.</p>
  *
  * <pre>{@code
  * CollectionContainer input = container(shape(3));
@@ -77,10 +85,16 @@ public class CollectionContainer extends DynamicCollectionProducer {
 	 * rather than read as if it had the container's shape, which would only hide the defect that
 	 * produced it and fail, if at all, deeper in the graph.</p>
 	 *
+	 * <p>A collection that is, or is a view of, {@link org.almostrealism.hardware.MemoryData#isTransient()
+	 * transient} memory is rejected too: its contents do not outlive the pass that wrote them, and an
+	 * analysis that shares memory among the buffers of a graph cannot see a read of it through a
+	 * container (see {@link #getDestinations()}).</p>
+	 *
 	 * @param collection the collection to bind, which may be {@code null} if no operation using
 	 *                   this container is issued before another is set
 	 * @throws IllegalArgumentException if the shape of {@code collection} differs from the shape
-	 *                                  of this container, ignoring the traversal axis
+	 *                                  of this container, ignoring the traversal axis, or if
+	 *                                  {@code collection} is backed by transient memory
 	 */
 	public void set(PackedCollection collection) {
 		if (collection != null && !collection.getShape().equalsIgnoreAxis(getShape())) {
@@ -88,8 +102,25 @@ public class CollectionContainer extends DynamicCollectionProducer {
 					" but received " + collection.getShape());
 		}
 
+		if (collection != null && collection.getTransientBuffer() != null) {
+			throw new IllegalArgumentException("Collection is backed by transient memory, " +
+					"whose contents do not outlive the pass of the graph that owns it");
+		}
+
 		this.collection = collection;
 	}
+
+	/**
+	 * Returns no destinations, complete: the memory a container reads is the collection its
+	 * caller sets between passes, which the caller owns. It is not memory that the graph the
+	 * container is part of allocates, so an analysis that assigns memory to the graph's own
+	 * buffers has nothing to find here. {@link #set(PackedCollection)} enforces this by refusing
+	 * a collection backed by transient memory, the only memory such an analysis reassigns.
+	 *
+	 * @return an empty, complete collection
+	 */
+	@Override
+	public ProcessCollection getDestinations() { return ProcessCollection.empty(true); }
 
 	/**
 	 * Returns a function of the collection that is set, ignoring the evaluation's arguments.

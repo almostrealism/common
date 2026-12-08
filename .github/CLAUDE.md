@@ -2172,8 +2172,8 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   `dispatch-workflow` (`verify-completion.yaml`) and `approvers` (empty — the
   caller passes its own `PLAN_APPROVERS`). It is the exception noted above: it
   checks out nothing, runs no framework script and holds no controller secret.
-  This repository's `ready-plan.yaml` is its `pull_request_target` caller; see
-  "What the `Plan Ready` workflow does" below.
+  This repository's `pr-target-ready-plan.yaml` is its `pull_request_target`
+  caller; see "What the `Plan Ready` workflow does" below.
 
 `tools/tests/test_reusable_workflows.py` pins the trust rule for the first five,
 and runs the release, plan-detection and docs-only steps for real; it pins
@@ -2190,7 +2190,7 @@ their checks still apply to the steps that run.
 It starts implementation when the owner approves a plan by marking its pull
 request **ready for review**. It is a reusable workflow
 (`.github/workflows/plan-ready.yaml`, `workflow_call`) with a thin caller:
-`.github/workflows/ready-plan.yaml` is this repository's
+`.github/workflows/pr-target-ready-plan.yaml` is this repository's
 `pull_request_target` caller, and another repository calls `plan-ready.yaml`
 the same way to get its own plans implemented on ready-for-review (see "The
 other reusable workflows" above). The caller owns the trigger, the per-head
@@ -2211,7 +2211,7 @@ keeps its ordinary meaning (work under review); such a PR is not a draft and not
 docs-only, so this workflow does nothing with it.
 
 **The caller must stay in its own file, for the same reason `Cancel Merged PR
-Runs` does.** The caller (`ready-plan.yaml`) is triggered by
+Runs` does.** The caller (`pr-target-ready-plan.yaml`) is triggered by
 `pull_request_target` (`types: [ready_for_review]`, base `master`), which grants
 a writable token in the base-repository context, so GitHub runs the base
 branch's copy of the caller and the `plan-ready.yaml` it names — the PR's branch
@@ -2273,7 +2273,7 @@ not.
 ### The `PLAN_APPROVERS` repository variable
 
 A space-, comma- or newline-separated list of GitHub logins allowed to approve a
-plan by marking its draft PR ready for review. The caller (`ready-plan.yaml`)
+plan by marking its draft PR ready for review. The caller (`pr-target-ready-plan.yaml`)
 passes it to `plan-ready.yaml` as the `approvers` input, which dispatches the
 implementation workflow only for a sender in the list. It is a
 repository **variable**, not a workflow value, so the allowlist changes without a
@@ -2281,9 +2281,39 @@ commit and is never present on a fork. **Unset means no one can approve this
 way** — the transition then dispatches nothing, which is the intended
 fail-closed default, not a misconfiguration to "fix" by dropping the check.
 
+### The `pr-target-*.yaml` naming convention
+
+Every workflow triggered by `pull_request_target` is named `pr-target-*.yaml`.
+Today that is exactly three: `pr-target-register-workstream.yaml`,
+`pr-target-ready-plan.yaml` and `pr-target-cancel-merged-pr-runs.yaml`.
+
+The convention exists because of how GitHub governs this trigger on a **public**
+repository. The default Actions event policy blocks `pull_request_target`, and
+the owner re-enables it with a single event-policy entry restricted to trusted
+actors. That entry's target field takes **one** path pattern, not a list, so
+every `pull_request_target` workflow has to share a prefix for one pattern to
+reach all of them — `.github/workflows/pr-target-*.yaml`. The shared prefix lets
+that one pattern cover exactly these workflows and nothing else, so every other
+workflow stays unrestricted.
+
+Two rules keep the pattern exact as workflows change:
+
+- a workflow that **gains** a `pull_request_target` trigger must be renamed to
+  the `pr-target-` prefix (with `git mv`, to keep history);
+- a workflow **without** that trigger must not use the prefix.
+
+`tools/tests/test_pr_target_workflow_naming.py` enforces both directions, so a
+new or retriggered workflow fails the test rather than silently falling outside
+(or inside) the owner's policy pattern. Reusable workflows triggered only by
+`workflow_call` — such as `plan-ready.yaml`, which `pr-target-ready-plan.yaml`
+calls — are **not** renamed: they carry no `pull_request_target` trigger of
+their own, and their file paths are a public interface that downstream
+repositories reference with
+`uses: almostrealism/common/.github/workflows/<file>@master`.
+
 ### What the `Cancel Merged PR Runs` workflow does
 
-Lives in `.github/workflows/cancel-merged-pr-runs.yaml`. When a PR is merged it
+Lives in `.github/workflows/pr-target-cancel-merged-pr-runs.yaml`. When a PR is merged it
 cancels that PR's still-running "Build and Test" runs, via
 `tools/ci/cancel-merged-pr-runs.sh`. Merging is already a decision that the
 checks passed, and the merge commit's own master pipeline re-runs them; the
@@ -2322,7 +2352,7 @@ or a workstream that names no repository, is never enough.
 
 ### What the `Register Workstream` workflow does
 
-Lives in `.github/workflows/register-workstream.yaml`. It registers a pull
+Lives in `.github/workflows/pr-target-register-workstream.yaml`. It registers a pull
 request's head branch as a FlowTree workstream on `pull_request_target`
 (`opened`, `reopened`, `synchronize`, base `master`), by running
 `tools/ci/register-workstream.sh`.

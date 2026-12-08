@@ -454,7 +454,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 					name, inputShape, outputShape,
 					weights.toArray(PackedCollection[]::new)));
 
-		backwardCell.setForwardInput(layer.getInput());
+		backwardCell.setForwardInput(layer::getInput);
 		return layer;
 	}
 

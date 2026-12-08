@@ -22,7 +22,6 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationComputationAdapter;
@@ -59,7 +58,7 @@ public class SilenceDurationComputation extends OperationComputationAdapter<Pack
 
 	@Override
 	public Scope<Void> getScope(KernelStructureContext context) {
-		HybridScope<Void> scope = new HybridScope<>(this);
+		Scope<Void> scope = createScope(Scope::new);
 
 		Expression<Double> value = getArgument(2).valueAt(0);
 		Expression<Double> min = getArgument(1).valueAt(0);
