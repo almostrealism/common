@@ -183,16 +183,26 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 	 * application does, and releases the scores.
 	 *
 	 * @param model      the model
-	 * @param noise      the noise the clip is cut from
-	 * @param seconds    the clip's length
-	 * @param seed       which offset of the noise the clip starts at
+	 * @param clip       the clip
 	 * @param vocabulary the vocabulary
 	 */
-	private void score(Clap2 model, PackedCollection noise, double seconds, long seed,
-					   TagVocabulary vocabulary) {
-		try (PackedCollection scores = model.score(clip(noise, seconds, seed), vocabulary).get().evaluate()) {
+	private void score(Clap2 model, PackedCollection clip, TagVocabulary vocabulary) {
+		try (PackedCollection scores = model.score(clip, vocabulary).get().evaluate()) {
 			assertEquals(vocabulary.size(), scores.getShape().getTotalSize());
 		}
+	}
+
+	/**
+	 * Scores a clip through {@link Clap2#scores}, whose result the model owns and keeps.
+	 *
+	 * @param model      the model
+	 * @param clip       the clip
+	 * @param vocabulary the vocabulary
+	 */
+	private void compiledScores(Clap2 model, PackedCollection clip, TagVocabulary vocabulary) {
+		PackedCollection scores = model.scores(clip, vocabulary);
+		assertEquals(vocabulary.size(), scores.getShape().getTotalSize());
+		assertTrue("the scores are finite", Double.isFinite(scores.toDouble(0)));
 	}
 
 	/**
@@ -210,14 +220,41 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 	}
 
 	/**
-	 * Clips scored one after another on one model leave no more memory allocated than the first
-	 * score did, within {@link #ALLOCATION_MARGIN}. Destroying the model and its weights returns
-	 * memory to within {@link #COMPILED_STATE_MARGIN} of where it started.
+	 * Clips scored one after another on one model through {@link Clap2#score} leave no more memory
+	 * allocated than the first score did, within {@link #ALLOCATION_MARGIN}. Destroying the model
+	 * and its weights returns memory to within {@link #COMPILED_STATE_MARGIN} of where it started.
 	 *
 	 * @throws IOException if a resource cannot be read
 	 */
 	@Test(timeout = 2400000)
 	public void repeatedScoresDoNotAccumulateDeviceMemory() throws IOException {
+		assertRepeatedScoresDoNotAccumulate(this::score);
+	}
+
+	/**
+	 * Clips scored one after another on one model through {@link Clap2#scores}, whose comparison is
+	 * compiled once for the vocabulary, leave no more memory allocated than the first score did,
+	 * within {@link #ALLOCATION_MARGIN}; destroying the model releases the comparison, its scores
+	 * buffer and everything else, to within {@link #COMPILED_STATE_MARGIN} of where it started.
+	 *
+	 * @throws IOException if a resource cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void repeatedCompiledScoresDoNotAccumulateDeviceMemory() throws IOException {
+		assertRepeatedScoresDoNotAccumulate(this::compiledScores);
+	}
+
+	/**
+	 * Builds a model, scores {@link #FIRST_SECONDS} and then every length of {@link #CLIP_SECONDS}
+	 * against one vocabulary, and asserts that no score after the first leaves more than
+	 * {@link #ALLOCATION_MARGIN} more memory allocated than the first did, and that destroying the
+	 * model and its weights returns memory to within {@link #COMPILED_STATE_MARGIN} of where it
+	 * started.
+	 *
+	 * @param scoring how a clip is scored against the vocabulary
+	 * @throws IOException if a resource cannot be read
+	 */
+	private void assertRepeatedScoresDoNotAccumulate(ClipScoring scoring) throws IOException {
 		prepare();
 		TagVocabulary vocabulary = vocabulary();
 		PackedCollection noise = noise();
@@ -229,13 +266,13 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 			reading("allocatedAfterConstruction", 0);
 
 			long t0 = System.currentTimeMillis();
-			score(model, noise, FIRST_SECONDS, 1, vocabulary);
+			scoring.score(model, clip(noise, FIRST_SECONDS, 1), vocabulary);
 			log("firstScoreMillis=" + (System.currentTimeMillis() - t0));
 			long baseline = reading("allocatedAfterFirstScore", 0);
 
 			for (int i = 0; i < CLIP_SECONDS.length; i++) {
 				long t = System.currentTimeMillis();
-				score(model, noise, CLIP_SECONDS[i], 2 + i, vocabulary);
+				scoring.score(model, clip(noise, CLIP_SECONDS[i], 2 + i), vocabulary);
 
 				long allocated = settledAllocatedMemory(baseline + ALLOCATION_MARGIN, SETTLE_MILLIS);
 				log("score=" + (i + 2) + " seconds=" + CLIP_SECONDS[i] + " millis=" +
@@ -259,5 +296,17 @@ public class Clap2MemoryTest extends TestSuiteBase implements AllocationTestFeat
 		} finally {
 			noise.destroy();
 		}
+	}
+
+	/** One way of scoring a clip against a vocabulary. */
+	private interface ClipScoring {
+		/**
+		 * Scores a clip.
+		 *
+		 * @param model      the model
+		 * @param clip       the clip
+		 * @param vocabulary the vocabulary
+		 */
+		void score(Clap2 model, PackedCollection clip, TagVocabulary vocabulary);
 	}
 }
