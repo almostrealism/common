@@ -328,6 +328,18 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Answered by the {@link ProcessDetailsFactory}, which sizes this evaluable's
+	 * invocations.</p>
+	 */
+	@Override
+	public boolean acceptsDestination(Object destination, Object... args) {
+		confirmLoad();
+		return getDetailsFactory().acceptsOutput(destination, args);
+	}
+
+	/**
 	 * Performs post-compilation setup for this evaluable.
 	 *
 	 * <p>After the hardware kernel is compiled, this method identifies the output argument

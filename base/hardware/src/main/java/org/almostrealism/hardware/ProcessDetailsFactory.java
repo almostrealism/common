@@ -594,9 +594,19 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 	 * invocation instead lets the caller own the result, which an invocation that allocates its
 	 * own output can only hand back with nothing to destroy it.
 	 *
+	 * <p>Supplying an output is not always equivalent to letting the process allocate one: with
+	 * an output, a {@link #isFixedCount() fixed-count} process infers its kernel size from the
+	 * batch its arguments carry and validates the output against it ({@link #inferKernelSize}),
+	 * whereas without one it simply runs its declared count. An argument evaluated ahead of
+	 * dispatch receives the arguments of the enclosing invocation, which need not satisfy that
+	 * inference. The output is therefore returned only when {@link #acceptsOutput} holds for it;
+	 * otherwise it is destroyed here and nothing is returned, so the invocation behaves as it
+	 * does with no output.</p>
+	 *
 	 * @param args the positional arguments of the invocation
-	 * @return the allocated output, or {@code null} when the invocation would not allocate one:
-	 *         this process has no output, or its output is bound to memory that already exists
+	 * @return the allocated output, or {@code null} when the invocation would not allocate one
+	 *         the same way: this process has no output, its output is bound to memory that
+	 *         already exists, or supplying the output would change how the invocation is sized
 	 */
 	MemoryData createOutput(Object args[]) {
 		if (outputArgIndex < 0 || arguments.get(outputArgIndex) == null) return null;
@@ -605,10 +615,43 @@ public class ProcessDetailsFactory<T> implements Factory<AcceleratedProcessDetai
 		Evaluable evaluable = getEvaluator().getEvaluable(arguments.get(outputArgIndex));
 		if (evaluable == null || evaluable instanceof FixedEvaluable) return null;
 
-		long size = inferKernelSize(null, args);
-		if (size < 0) size = getCount();
+		MemoryData output = (MemoryData) evaluable.createDestination(Math.toIntExact(ownKernelSize(args)));
+		if (acceptsOutput(output, args)) return output;
 
-		return (MemoryData) evaluable.createDestination(Math.toIntExact(size));
+		output.destroy();
+		return null;
+	}
+
+	/**
+	 * Returns the kernel size an invocation with the given arguments and no supplied output runs.
+	 *
+	 * @param args the positional arguments of the invocation
+	 * @return the kernel size
+	 */
+	private long ownKernelSize(Object args[]) {
+		long size = inferKernelSize(null, args);
+		return size < 0 ? getCount() : size;
+	}
+
+	/**
+	 * Returns true when an invocation of this process into the given output, with the given
+	 * arguments, runs the kernel size it runs with no output ({@link #createOutput}): when
+	 * {@link #inferKernelSize} accepts the output and arrives at that size. An output that does
+	 * not match the batch the arguments carry, or arguments whose supplied size cannot be
+	 * batched, are rejected by that inference, and the answer is then {@code false}.
+	 *
+	 * @param output the output, as the invocation would receive it
+	 * @param args   the positional arguments of the invocation
+	 * @return whether the invocation into {@code output} is sized as it is without one
+	 */
+	boolean acceptsOutput(Object output, Object args[]) {
+		if (!(output instanceof MemoryBank)) return false;
+
+		try {
+			return inferKernelSize((MemoryBank) output, args) == ownKernelSize(args);
+		} catch (IllegalArgumentException e) {
+			return false;
+		}
 	}
 
 	/**
