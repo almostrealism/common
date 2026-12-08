@@ -395,6 +395,47 @@ class TestProjectCommitPlan(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertTrue(result["path"].startswith("planning/PLAN-"), result["path"])
 
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_github_request")
+    def test_root_plans_dir_auto_path_gets_lifecycle_header(self, mock_gh, mock_find):
+        """A plans_dir of "." puts the auto-generated plan at the repository
+        root, with no "./" prefix, and still applies the lifecycle header."""
+        _grant_all_scopes()
+        mock_find.return_value = {
+            "repoUrl": "https://github.com/org/repo",
+            "defaultBranch": "feature/my-plan",
+        }
+        mock_gh.side_effect = [{}, {"content": {"sha": "new"}, "commit": {"sha": "abc"}}]
+        result = server.project_commit_plan(
+            workstream_id="ws-test", content="# Plan", plans_dir=".")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["path"].startswith("PLAN-"), result["path"])
+        text = self._committed_text(mock_gh)
+        self.assertTrue(text.startswith("---\nstatus: proposed\ncreated: "), text)
+
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_github_request")
+    def test_malformed_header_guidance_names_no_repository_path(self, mock_gh, mock_find):
+        """The repair guidance for a refused header describes the fields
+        itself rather than pointing at a document a consumer may not have."""
+        _grant_all_scopes()
+        mock_find.return_value = {
+            "repoUrl": "https://github.com/org/repo",
+            "defaultBranch": "feature/x",
+        }
+        content = "---\nstatus: completed\ncreated: 2026-10-01\nclosed:\ntracker: []\n---\n"
+        result = server.project_commit_plan(
+            workstream_id="ws-test", content=content,
+            path="planning/PLAN-x.md", plans_dir="planning")
+        self.assertFalse(result["ok"])
+        self.assertIn("requires a closed date", result["error"])
+        guidance = " ".join(result["next_steps"])
+        self.assertNotIn("docs/plans", guidance)
+        self.assertIn("in-progress", guidance)
+        self.assertIn("closed is an ISO date", guidance)
+        mock_gh.assert_not_called()
+
+
 class TestProjectReadPlan(unittest.TestCase):
 
     @patch.object(server, "github_read_file")

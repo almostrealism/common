@@ -399,7 +399,8 @@ def project_commit_plan(
             .replace("_", "-")
             .lower()[:40]
         )
-        path = f"{effective_plans_dir}/PLAN-{date_str}-{slug}.md"
+        path = server.os.path.normpath(server.os.path.join(
+            effective_plans_dir, f"PLAN-{date_str}-{slug}.md"))
 
     # Path traversal protection
     normalized = server.os.path.normpath(path)
@@ -425,8 +426,11 @@ def project_commit_plan(
                 "ok": False,
                 "error": "Invalid plan front matter: " + "; ".join(problems),
                 "next_steps": [
-                    "Fix the header (status, created, closed, tracker) as described "
-                    "in docs/plans/CLAUDE.md, or omit it to have a 'proposed' header added",
+                    "Fix the header: status is one of "
+                    + ", ".join(plan_front_matter.STATUSES)
+                    + "; created is an ISO date; closed is an ISO date set exactly "
+                    "when status is completed or abandoned; tracker is a list of "
+                    "task ids. Or omit the header to have a 'proposed' one added",
                 ],
             }
 

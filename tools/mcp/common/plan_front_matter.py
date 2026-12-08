@@ -53,13 +53,22 @@ def is_plan_path(path: str, plans_dir: str = PLANS_DIR) -> bool:
     whose plans live in a different directory passes its own value so the same
     rules — the ``.md`` requirement, the top-level :data:`EXEMPT_NAMES`, and the
     release-version-directory exemption — apply there. A trailing slash is
-    tolerated.
+    tolerated, and ``.`` names the repository root, in which case every
+    relative Markdown path that stays inside the repository is a candidate.
     """
     plans_dir = posixpath.normpath(plans_dir)
     normalized = posixpath.normpath(path)
-    if not normalized.startswith(plans_dir + "/") or not normalized.endswith(".md"):
+    if not normalized.endswith(".md"):
         return False
-    parts = normalized[len(plans_dir) + 1:].split("/")
+    if plans_dir == ".":
+        if posixpath.isabs(normalized) or normalized.split("/")[0] == "..":
+            return False
+        relative = normalized
+    elif normalized.startswith(plans_dir + "/"):
+        relative = normalized[len(plans_dir) + 1:]
+    else:
+        return False
+    parts = relative.split("/")
     if len(parts) == 1 and parts[0] in EXEMPT_NAMES:
         return False
     return not (len(parts) > 1 and _VERSION_DIR.match(parts[0]))
