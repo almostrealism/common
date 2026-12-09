@@ -239,8 +239,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	/**
 	 * Re-times audio that already spans at least one analysis frame, trimming the result towards
 	 * the stretched length of the original (unpadded) source when {@code work} was padded. The
-	 * returned {@link WaveData} never shares memory with {@code work}, and every per-channel
-	 * intermediate that is copied into a multi-channel result is released after the copy.
+	 * returned {@link WaveData} owns a fresh buffer that never shares memory with {@code work} or
+	 * with any per-channel intermediate, and every such intermediate is released once it has been
+	 * copied into that buffer.
 	 *
 	 * @param sourceFrames the frame count of the original source, before any padding
 	 * @param work         the source audio, padded to at least {@code fftSize} frames
@@ -270,12 +271,8 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		TraversalPolicy channelShape = shape(outLength);
-		if (channels == 1) {
-			PackedCollection reconstructed = stretchChannel(work, 0, fftSize, analysisHop, synthesisHop, numFrames);
-			return new WaveData(reconstructed.range(channelShape, 0), sampleRate);
-		}
-
-		PackedCollection output = new PackedCollection(shape(channels, outLength));
+		PackedCollection output =
+				new PackedCollection(channels == 1 ? channelShape : shape(channels, outLength));
 		for (int ch = 0; ch < channels; ch++) {
 			PackedCollection reconstructed = stretchChannel(work, ch, fftSize, analysisHop, synthesisHop, numFrames);
 			c(reconstructed.range(channelShape, 0))

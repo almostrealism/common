@@ -459,6 +459,31 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * A mono clip shorter than one analysis frame takes the padded path whose stretched intermediate
+	 * is longer than the trimmed output. The result must be a fresh owned buffer, not a shorter view
+	 * aliasing that intermediate, so the caller's source survives unchanged and the result is live,
+	 * mono, the requested length, and finite.
+	 */
+	@Test(timeout = 120000)
+	public void shortMonoInputReleasesOnlyIntermediates() {
+		int length = 500;
+		WaveData source = tone(440.0, length);
+		PackedCollection data = source.getData();
+		double[] before = data.toArray(0, length);
+
+		WaveData stretched = timeStretch(source, 2.0);
+
+		Assert.assertFalse(data.isDestroyed());
+		Assert.assertArrayEquals(before, data.toArray(0, length), 0.0);
+
+		Assert.assertEquals(1, stretched.getChannelCount());
+		Assert.assertEquals(2 * length, stretched.getFrameCount());
+		Assert.assertFalse(stretched.getData().isDestroyed());
+		assertNoNaN(stretched.getChannelData(0), 2 * length);
+		assertTrue(rms(stretched.getChannelData(0), 0, 2 * length) > 0.0);
+	}
+
+	/**
 	 * Ratios that cannot be represented by an integer synthesis hop or an integer resampling rate
 	 * are rejected rather than silently clamped to a different stretch or shift.
 	 */
@@ -471,12 +496,31 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 		// the synthesis hop exceeds the int range
 		assertRejects(() -> timeStretch(source, 1e10));
 		// a hop that fits in an int but exceeds half of any default frame size the overlap can reach
-		// TODO(review): the stretched-length overflow check in stretchPadded is no longer reached here
 		assertRejects(() -> timeStretch(source, 2e6));
 		// sampleRate / alpha exceeds the int range
 		assertRejects(() -> pitchShiftRatio(source, 1e-6));
 		// sampleRate / alpha rounds to zero, which would previously have been clamped to one
 		assertRejects(() -> pitchShiftRatio(source, 1e6));
+	}
+
+	/**
+	 * The stretched-length overflow guard in {@code stretchPadded} rejects settings whose
+	 * reconstructed length would exceed the integer buffer range, before any buffer is allocated or
+	 * STFT graph is built. The default overloads cannot reach this guard because they cap the
+	 * synthesis hop at half a {@value TimeStretchFeatures#DEFAULT_FFT_SIZE}-sample frame; a large
+	 * frame size with full overlap drives the hop and frame count high enough to overflow {@code int}
+	 * for a source of only a few hundred thousand frames, so explicit settings are used here.
+	 */
+	@Test(timeout = 60000)
+	public void stretchedLengthOverflowIsRejected() {
+		int fftSize = 65536;
+		int overlap = fftSize;
+		int frames = 131072;
+		WaveData source = new WaveData(new PackedCollection(shape(frames)), SAMPLE_RATE);
+
+		// analysisHop 1, synthesisHop 32768 (= fftSize / 2): (numFrames - 1) * synthesisHop + fftSize
+		// overflows int, so the guard throws before the STFT graph is built or evaluated
+		assertRejects(() -> timeStretch(source, (double) (fftSize / 2), fftSize, overlap));
 	}
 
 	/**
