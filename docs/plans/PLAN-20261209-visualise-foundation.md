@@ -276,8 +276,10 @@ a small API so an app never reaches past it (release plan: "replaceable without 
   `setGroups/setNodes/setEdges(data)` (builds one `InstancedMesh` per glyph `kind`, per-instance
   colour + scale attributes for highlight/dim); `onPick(cb)` (a GPU id-colour pick pass rendered
   off-screen, not raycasting per pointer move); `flyTo(id)` (animated orbit move, replaced by a cut
-  under `prefers-reduced-motion`); `setFocus(id, depth)` (focus+context: highlight neighbourhood,
-  dim the rest, draw edges only for the focused neighbourhood); a label layer with level-of-detail
+  under `prefers-reduced-motion`); `setFocus(id, ids)` (focus+context: enlarge `id`, keep the `ids`
+  neighbourhood bright, dim the rest, draw edges only for the focused neighbourhood — the chrome
+  resolves `ids` from the envelope, by neighbourhood depth for a node or subtree for a group); a
+  label layer with level-of-detail
   (labels only for near/focused nodes, capped per frame). Orbit controls come from the vendored
   `OrbitControls.js`. If WebGL2 is unavailable, `createViewer` returns a null renderer and reports
   it, and the 2D chrome keeps working (D13).
