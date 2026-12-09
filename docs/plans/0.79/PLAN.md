@@ -21,6 +21,8 @@ planning; this plan covers Common's own objectives only.
   instead of filing a duplicate.
 - **Decisions taken from recommendations** collects every open question this plan answered with
   its own recommendation, so the owner can overrule any of them in review.
+- **[Open questions](#open-questions)** lists the points the plan does not settle, for the
+  owner to decide.
 
 ## Objectives
 
@@ -114,8 +116,9 @@ hook can proceed in parallel: the envelope they share is fixed by this plan
     named in the concept map is renamed.
   - Serving `docs/` and opening the shell's demo page renders the whole exported graph instanced;
     clicking a glyph fills the details panel; the search box finds `PackedCollection`.
-  - An export made with an uncommitted edit in the tree records `generated.dirty: true`, and the
-    shell then links source to the default branch and shows the staleness banner (D14).
+  - An export made with an uncommitted edit to a tracked file records `generated.dirty: true`,
+    and so does an export made with a new, untracked Java type file in the tree. In both cases
+    the shell links source to the default branch and shows the staleness banner (D14).
 
 #### 1.2 Concept explorer v1
 
@@ -152,6 +155,9 @@ hook can proceed in parallel: the envelope they share is fixed by this plan
   - The existing PDSL tests pass unchanged (an untraced load behaves exactly as today).
   - Running the entry point on one bundled layer and one bundled model writes trace files that
     validate against the schema.
+  - The trace's `generated` block carries `commit`, `dirty` and `published`, computed by the
+    same rule as the concept-graph export ([Shared data format](#shared-data-format)). The
+    envelope is shared, so the PDSL visualiser's source links depend on these fields too.
 
 #### 1.4 PDSL visualiser v1
 
@@ -234,9 +240,17 @@ shell's search, breadcrumb trail, details panel and legend work on either.
   hosted repository at `generated.commit`. That link resolves only when the commit has been
   pushed and the exported files match it, which is not true of an export made from a local
   checkout with an unpushed commit or uncommitted changes. So the generator also records
-  `generated.dirty` (uncommitted changes to tracked files) and `generated.published` (whether
+  `generated.dirty` and `generated.published`. `generated.dirty` is true whenever the exported
+  input is not exactly the committed tree: a modified or deleted tracked file, and also an
+  untracked file under the scanned roots. The concept-graph exporter builds on
+  `snapshot_index.py`, which walks the filesystem rather than git's index, so a new Java file
+  that is not yet committed enters the graph. Checking tracked files alone would mark that
+  export clean and link it to a commit that lacks the type, so the check uses
+  `git status --porcelain --untracked-files=all` over the scanned roots. That command does not
+  report files git ignores, and the walk skips only its own fixed list of directories, so the
+  exporter also leaves git-ignored paths out of the scan. `generated.published` records whether
   `generated.commit` is an ancestor of the remote default branch, read from the local
-  remote-tracking ref, with no network call). When the commit is published and the tree is
+  remote-tracking ref, with no network call. When the commit is published and the tree is
   clean, links point at `generated.commit`. Otherwise they point at the default branch, and the
   app shows a banner saying source links may not match the exported code (D14). Local file links
   are not offered in Stage 1: they resolve only when the repository root — not just `docs/` — is
@@ -543,6 +557,45 @@ lines. The language is documented in `docs/internals/pdsl-language.md`.
   - `FeedForwardAssetTest` (`feed_forward.pdsl`);
   - `PdslTutorialExamplesTest`;
   - `PdslNestedLayerShapeTest`.
+- **Related plan already in progress:** [PDSL for Research and Education](../PDSL_FOR_RESEARCH_AND_EDUCATION.md)
+  (`status: in-progress`) proposes overlapping PDSL tooling, none of it built yet:
+  - its design principle 7 and "Form follows the picture" idea 5 call for a data-flow diagram
+    generated from the parsed program, and for rejecting constructs the diagram cannot show;
+  - its Phase 2 proposes `pdsl shapes` (the shape at every line, without running the model) and
+    `pdsl check` (parse, binding and shape errors with positions, threading line and column
+    through `PdslParseException` and the interpreter's error sites);
+  - its Phase 2 runner is a `main` class in `engine/ml`, not in `ar-tools`.
+
+  Item 1.3's parse-node spans and recorded shapes are the data those tools need, and item 1.4's
+  built-graph plane is a form of that diagram. See [Open questions](#open-questions).
+
+---
+
+## Open questions
+
+These are points a reviewer raised or this plan's review found that the plan does not settle.
+The owner decides each one; none of them blocks filing the Stage 1 tasks as written.
+
+1. **What counts as "published"?** D14 treats a commit as published only when it is an ancestor
+   of the remote default branch. A commit pushed to a feature branch (for example the head of an
+   open pull request) therefore counts as unpublished, and its export links to the default
+   branch with a staleness banner, even though a hosted link to that commit would resolve. The
+   alternative is "reachable from any remote-tracking ref". That links more exports precisely,
+   but the link breaks if the branch is later deleted without being merged, for example after a
+   squash merge.
+2. **One provenance rule in two languages.** The concept-graph exporter (Python, item 1.1) and
+   the trace entry point (Java, item 1.3) must both compute `dirty` and `published` the same way.
+   That is two implementations of one rule, and they can drift. Alternatives: a shared
+   specification in the schema directory with a check in `scripts/check-visualisation-data.py`
+   that both agree on the same tree, or a trace that records only `commit` and leaves `dirty`
+   and `published` for the sample-trace script (item 1.4) to stamp.
+3. **Coordination with the PDSL research plan.** Item 1.3 adds end positions to parse nodes and
+   records shapes per block. That plan's `pdsl check` and `pdsl shapes` need the same positions
+   and shapes. Should item 1.3 be specified so those tools can reuse `PdslTrace`, so the
+   positions are added once? Should its diagram principle ("make the diagram the check") be
+   met by the PDSL visualiser, or kept separate? The two entry points also differ in placement
+   (`ar-tools` here, `engine/ml` there). Settle the placement before either is built, so PDSL
+   tooling does not end up split across two modules.
 
 ---
 
