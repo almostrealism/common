@@ -109,16 +109,19 @@ class TestDemoWiring(unittest.TestCase):
         for path in imports:
             self.assertTrue((_SHARED / path).is_file(), path)
 
-    def test_instanced_material_enables_vertex_colours(self):
-        """``setColorAt`` populates ``instanceColor``, but the vendored three.js
-        fragment shader multiplies it into the surface only when the material
-        enables vertex colours (``USE_COLOR``); without that flag every glyph
-        renders the material's default colour, so layer colouring and focus
-        dimming are lost. The instanced glyph material must set it."""
+    def test_instanced_material_colours_through_instance_colour(self):
+        """Per-instance colour is carried by ``setColorAt`` (``instanceColor``),
+        which the vendored three.js fragment shader applies whenever
+        ``instanceColor`` exists (its fragment ``USE_COLOR`` define is
+        ``vertexColors||instancingColor||batchingColor``). The material must NOT
+        set ``vertexColors: true``: the glyph geometries carry no per-vertex
+        ``color`` attribute, so enabling it makes the vertex shader multiply by an
+        absent attribute (WebGL default ``(0,0,0)``) and render every glyph black."""
         viewer = (_SHARED / "viewer.js").read_text(encoding="utf-8")
+        self.assertIn("setColorAt", viewer, "per-instance colour mechanism missing")
         material = re.search(r"new THREE\.MeshStandardMaterial\(\{[^}]*\}\)", viewer)
         self.assertIsNotNone(material, "instanced glyph material not found")
-        self.assertIn("vertexColors: true", material.group(0))
+        self.assertNotIn("vertexColors", material.group(0))
 
     def test_orbit_controls_import_their_sibling_module_build(self):
         controls = (_SHARED / "vendor/three/OrbitControls.min.js").read_text(encoding="utf-8")

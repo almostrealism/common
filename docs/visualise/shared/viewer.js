@@ -148,9 +148,10 @@ export function createViewer(canvas, options = {}) {
     const matrix = new THREE.Matrix4();
     for (const [kind, nodes] of byKind) {
       const geometry = GLYPHS[kind].make();
-      // TODO(review): vertexColors:true may render glyphs black; the vertex shader multiplies by an absent color attribute, while instanceColor already colours them.
-      const material = new THREE.MeshStandardMaterial({
-        roughness: 0.55, metalness: 0.05, vertexColors: true });
+      // Per-instance colour comes from setColorAt (instanceColor); leave vertexColors
+      // off, as the glyphs have no per-vertex color attribute and enabling it would
+      // multiply the surface by an absent attribute (0,0,0) and render them black.
+      const material = new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0.05 });
       const mesh = new THREE.InstancedMesh(geometry, material, nodes.length);
       const pick = new THREE.InstancedMesh(geometry, pickMaterial, nodes.length);
       const ids = new Float32Array(nodes.length);
