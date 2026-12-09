@@ -699,6 +699,8 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 
 					failed++;
 					if (firstCause == null) firstCause = cause;
+					console().warn("Health evaluation failed: "
+							+ (cause.getMessage() == null ? cause : cause.getMessage()));
 				}
 			}
 
