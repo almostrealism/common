@@ -299,6 +299,9 @@ public class SamplePackArchive implements ConsoleFeatures {
 	 * past the directory bytes, or does not carry the central-header signature — is
 	 * a truncated or corrupt archive and is rejected rather than silently returning
 	 * the records read so far, so the importer never expands a partial archive.
+	 * A directory whose bytes are not fully consumed by the declared records is
+	 * rejected too: an understated count would otherwise hide later records that
+	 * {@link ZipFile#getEntry} still sees but that were never safety-classified.
 	 *
 	 * @param central      the central-directory bytes
 	 * @param totalEntries the count the archive declares
@@ -339,6 +342,10 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 			entries.add(new ArchiveEntry(name, compressedSize, size, unixMode, encrypted));
 			p += 46 + nameLength + extraLength + commentLength;
+		}
+
+		if (p != central.length) {
+			throw new IOException("Central directory holds more records than declared: " + archive);
 		}
 
 		return entries;
@@ -780,17 +787,36 @@ public class SamplePackArchive implements ConsoleFeatures {
 		 * bytes (and re-indexed under them) before it is trusted, so a file that no
 		 * longer holds the content never makes an entry {@link Reason#ALREADY_PRESENT}.</p>
 		 *
+		 * <p>The library tree canonicalizes links, so an index entry can name a file
+		 * outside the library root. Such a file is never read or trusted as a dedup
+		 * hit: the entry is placed inside the library instead.</p>
+		 *
 		 * @param identity the content identifier
 		 * @return the known file, or {@code null}
 		 */
 		private Path knownFile(String identity) {
 			File indexed = library.indexedFileFor(identity);
-			if (indexed != null && indexed.isFile()) {
+			if (indexed != null && indexed.isFile() && isWithinLibrary(indexed.toPath())) {
 				FileWaveDataProvider.forgetIdentifier(indexed.toString());
 				if (identity.equals(library.indexFile(indexed))) return indexed.toPath();
 			}
 
 			return placedByIdentity.get(identity);
+		}
+
+		/**
+		 * Returns whether a file's real path, following any links, lies inside the
+		 * library root. A file whose real path cannot be read is treated as outside.
+		 *
+		 * @param file the file to check
+		 * @return true if the file resolves to a location inside the library root
+		 */
+		private boolean isWithinLibrary(Path file) {
+			try {
+				return file.toRealPath().startsWith(libraryRoot.toRealPath());
+			} catch (IOException e) {
+				return false;
+			}
 		}
 
 		/**

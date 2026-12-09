@@ -737,6 +737,86 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A central directory that declares fewer records than it holds is rejected,
+	 * because the records past the declared count would stay visible to
+	 * {@link java.util.zip.ZipFile} without ever being safety-classified.
+	 *
+	 * @throws Exception if the fixture cannot be built
+	 */
+	@Test(timeout = 180000)
+	public void centralDirectoryMoreRecordsThanDeclaredRejected() throws Exception {
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.wav", wavBytes(0.1, FRAMES));
+		entries.put("Pack/b.wav", wavBytes(0.2, FRAMES));
+		Path archive = newArchive("long", entries, StandardCharsets.UTF_8);
+		Assert.assertEquals("the unmodified archive lists both records",
+				2, new SamplePackArchive(archive).entries().size());
+
+		byte[] bytes = Files.readAllBytes(archive);
+		int eocd = bytes.length - 22;
+		while (eocd >= 0 && !isEndOfCentralDirectoryAt(bytes, eocd)) eocd--;
+		putU16(bytes, eocd + 8, 1);
+		putU16(bytes, eocd + 10, 1);
+		Files.write(archive, bytes);
+
+		IOException thrown = null;
+		try {
+			new SamplePackArchive(archive).entries();
+		} catch (IOException e) {
+			thrown = e;
+		}
+		Assert.assertNotNull("a directory holding records past its declared count must be rejected", thrown);
+	}
+
+	/**
+	 * An index entry that resolves, through a symlinked directory under the library
+	 * root, to a file outside the library is not trusted as a dedup hit: the archive
+	 * entry carrying the same content is imported inside the library instead of
+	 * being reported as already present.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void indexedFileOutsideLibraryNotTrusted() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			byte[] content = wavBytes(0.4, FRAMES);
+			Path outsideDir = Files.createTempDirectory("outside-lib");
+			Path outsideFile = outsideDir.resolve("external.wav");
+			Files.write(outsideFile, content);
+
+			try {
+				Files.createSymbolicLink(root.toPath().resolve("linked"), outsideDir);
+			} catch (UnsupportedOperationException e) {
+				return;
+			}
+
+			String identity = DigestUtils.md5Hex(content);
+			library.indexFiles();
+			File indexed = library.indexedFileFor(identity);
+			Assert.assertNotNull("the library indexes the file behind the symlink", indexed);
+			Assert.assertFalse("the indexed path lies outside the library root",
+					indexed.getCanonicalFile().toPath().startsWith(root.getCanonicalFile().toPath()));
+
+			Path archive = newArchive("outside", singleEntry("Pack/k1.wav", content), StandardCharsets.UTF_8);
+			Path dest = root.toPath().resolve("incoming");
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+			report.analysis().join();
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertFalse("an outside file must not be reported as already present",
+					hasReason(report.skipped(), Reason.ALREADY_PRESENT));
+			Assert.assertEquals(1, report.imported().size());
+			Assert.assertArrayEquals(content, Files.readAllBytes(dest.resolve("Pack/k1.wav")));
+			Assert.assertArrayEquals("the outside file is untouched", content, Files.readAllBytes(outsideFile));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
 	 * A directory entry marked as a symbolic link is rejected as {@link Reason#SYMLINK}
 	 * rather than silently skipped as a directory, while a good entry still imports.
 	 *
