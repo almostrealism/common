@@ -83,7 +83,7 @@ public class TransformerConfig {
 		this.vocabSize = Math.abs(vocabSize);
 		this.seqLen = buffer.getInt();
 		this.sharedWeights = vocabSize > 0;
-		this.headSize = headCount > 0 ? dim / headCount : 0;
+		this.headSize = derivedHeadSize(dim, headCount);
 		validate();
 	}
 
@@ -105,7 +105,7 @@ public class TransformerConfig {
 	protected TransformerConfig(int dim, int hiddenDim, int layerCount, int headCount,
 								int kvHeadCount, int vocabSize, int seqLen, boolean sharedWeights) {
 		this(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights,
-				headCount > 0 ? dim / headCount : 0);
+				derivedHeadSize(dim, headCount));
 	}
 
 	/**
@@ -121,10 +121,10 @@ public class TransformerConfig {
 	 * @param vocabSize     vocabulary size (positive)
 	 * @param seqLen        maximum sequence length
 	 * @param sharedWeights whether embedding and output weights are shared
-	 * @param headSize      size of each attention head
+	 * @param headSize      size of each attention head (positive); need not divide {@code dim},
+	 *                      since the attention width may differ from the residual width
 	 * @throws IllegalArgumentException if any size other than {@code layerCount} is not positive,
-	 *                                  if {@code layerCount} is negative, or if {@code headCount}
-	 *                                  does not divide {@code dim}
+	 *                                  or if {@code layerCount} is negative
 	 */
 	protected TransformerConfig(int dim, int hiddenDim, int layerCount, int headCount,
 								int kvHeadCount, int vocabSize, int seqLen, boolean sharedWeights,
@@ -142,11 +142,34 @@ public class TransformerConfig {
 	}
 
 	/**
-	 * Rejects sizes no transformer can have.
+	 * Derives the head size of a model that does not give one explicitly: an even division of
+	 * {@code dim} among {@code headCount} heads. Returns {@code 0} when either size is not
+	 * positive, leaving {@link #validate()} to report that.
+	 *
+	 * @param dim       transformer embedding dimension
+	 * @param headCount number of query attention heads
+	 * @return {@code dim / headCount}, or {@code 0} if either argument is not positive
+	 * @throws IllegalArgumentException if {@code headCount} does not divide {@code dim}
+	 */
+	private static int derivedHeadSize(int dim, int headCount) {
+		if (dim <= 0 || headCount <= 0) {
+			return 0;
+		}
+
+		if (dim % headCount != 0) {
+			throw new IllegalArgumentException("dim " + dim + " is not divisible by " + headCount + " heads");
+		}
+
+		return dim / headCount;
+	}
+
+	/**
+	 * Rejects sizes no transformer can have. The head size need not divide {@link #dim}; a model
+	 * whose attention width differs from its residual stream gives one that does not, and only the
+	 * derived head size (see {@link #derivedHeadSize(int, int)}) requires that division.
 	 *
 	 * @throws IllegalArgumentException if any size other than {@link #layerCount} is not positive,
-	 *                                  if {@link #layerCount} is negative, or if {@link #headCount}
-	 *                                  does not divide {@link #dim}
+	 *                                  or if {@link #layerCount} is negative
 	 */
 	private void validate() {
 		if (dim <= 0 || hiddenDim <= 0 || headCount <= 0 || kvHeadCount <= 0 || vocabSize <= 0 || seqLen <= 0) {
@@ -157,10 +180,6 @@ public class TransformerConfig {
 
 		if (layerCount < 0) {
 			throw new IllegalArgumentException("layerCount must not be negative, not " + layerCount);
-		}
-
-		if (dim % headCount != 0) {
-			throw new IllegalArgumentException("dim " + dim + " is not divisible by " + headCount + " heads");
 		}
 
 		if (headSize <= 0) {

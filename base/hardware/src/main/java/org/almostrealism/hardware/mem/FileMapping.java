@@ -204,7 +204,7 @@ public class FileMapping {
 	public ByteBuffer range(long offset, long length) {
 		MappedByteBuffer[] current = mapped();
 
-		if (offset < 0 || length < 0 || offset + length > size) {
+		if (offset < 0 || length < 0 || offset > size || length > size - offset) {
 			throw new IndexOutOfBoundsException("Range of " + length + " bytes at " + offset +
 					" is outside " + file + ", which is " + size + " bytes");
 		}

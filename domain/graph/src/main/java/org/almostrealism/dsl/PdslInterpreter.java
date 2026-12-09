@@ -735,7 +735,6 @@ public class PdslInterpreter {
 	 */
 	private void interpretMixture(PdslNode.MixtureStatement mixture,
 								  SequentialBlock block, Environment env) {
-		// TODO(review): this file is past the 1500-line recommendation; move statement lowering into a collaborator.
 		Object group = evaluateExpression(mixture.getGroup(), env);
 		if (!(group instanceof WeightGroup) || ((WeightGroup) group).members().isEmpty()) {
 			throw new PdslParseException("mixture chooses among the members of a group of weights, "
