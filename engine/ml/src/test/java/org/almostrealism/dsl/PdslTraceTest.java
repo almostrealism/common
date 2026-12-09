@@ -200,6 +200,38 @@ public class PdslTraceTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A statement that appends several blocks is described as a whole: a {@code for} loop whose body
+	 * widens {@code [1,DIM]} to {@code [1,HIDDEN]} and narrows back records the loop's input shape
+	 * from its first appended block ({@code [1,DIM]}), not from its last ({@code [1,HIDDEN]}), and
+	 * its output shape and representative block from its last.
+	 */
+	@Test(timeout = 120000)
+	public void multiBlockStatementShapesSpanFirstToLast() {
+		Map<String, Object> args = new HashMap<>();
+		args.put("w_up", zeros(HIDDEN, DIM));
+		args.put("w_down", zeros(DIM, HIDDEN));
+
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
+		Block built = loader.buildLayer(loader.parseResource(TRACE_FIXTURES), "looped_projection",
+				shape(1, DIM), args);
+
+		Assert.assertEquals("one top-level record for the loop", 1, trace.getBuilt().size());
+		PdslTrace.BlockRecord loop = trace.getBuilt().get(0);
+		Assert.assertTrue("record belongs to the for statement", loop.getNode() instanceof PdslNode.ForStatement);
+		Assert.assertEquals("one child per body statement", 2, loop.getChildren().size());
+
+		assertShape(shape(1, DIM), loop.getInputShape());
+		assertShape(shape(1, DIM), loop.getOutputShape());
+		assertShape(shape(1, HIDDEN), loop.getChildren().get(0).getOutputShape());
+		assertShape(shape(1, HIDDEN), loop.getChildren().get(1).getInputShape());
+
+		List<Block> blocks = ((SequentialBlock) built).getBlocks();
+		Assert.assertSame("representative block is the last block the loop appended",
+				blocks.get(blocks.size() - 1), loop.getBlock());
+	}
+
 	/** Records a traced build of {@code swiglu_ffn} and returns the trace. */
 	private PdslTrace traceSwiglu() {
 		PdslTrace trace = new PdslTrace();

@@ -182,9 +182,7 @@ public class PdslTrace {
 		if (added.isEmpty() && frame.children.isEmpty() && frame.weights.isEmpty()) {
 			return;
 		}
-		Block representative = added.isEmpty() ? null : added.get(added.size() - 1);
-		BlockRecord record = new BlockRecord(statement, representative, frame.weights, frame.children);
-		sink().add(record);
+		sink().add(new BlockRecord(statement, added, frame.weights, frame.children));
 	}
 
 	/**
@@ -533,15 +531,20 @@ public class PdslTrace {
 	 * One built block attributed to the statement that produced it, holding the block and its parse
 	 * node by reference so a consumer can ask the node for its span and read the block's shapes
 	 * without the trace duplicating either.
+	 *
+	 * <p>A statement may append several blocks (a {@code for} or {@code stack} loop appends its body
+	 * once per iteration). The record then describes the statement as a whole: its input shape is
+	 * that of the first block it appended, its output shape that of the last, and the last block is
+	 * the representative {@link #getBlock() block}.</p>
 	 */
 	public static final class BlockRecord {
 		/** The statement node that produced this block. */
 		private final PdslNode.Statement node;
 		/** The representative block, or {@code null} when the statement added none (e.g. a plain {@code let}). */
 		private final Block block;
-		/** The block's input shape, or {@code null} when there is no block. */
+		/** The input shape of the first block the statement appended, or {@code null} when there is none. */
 		private final TraversalPolicy inputShape;
-		/** The block's output shape, or {@code null} when there is no block. */
+		/** The output shape of the last block the statement appended, or {@code null} when there is none. */
 		private final TraversalPolicy outputShape;
 		/** The weight/parameter shapes resolved for the statement. */
 		private final List<TraversalPolicy> weightShapes;
@@ -550,15 +553,15 @@ public class PdslTrace {
 
 		/**
 		 * @param node    the producing statement node
-		 * @param block   the representative block, or {@code null}
+		 * @param added   the blocks the statement appended, in order (possibly empty)
 		 * @param weights the weight/parameter shapes resolved for the statement
 		 * @param children the nested child records
 		 */
-		BlockRecord(PdslNode.Statement node, Block block,
+		BlockRecord(PdslNode.Statement node, List<Block> added,
 					List<TraversalPolicy> weights, List<BlockRecord> children) {
 			this.node = node;
-			this.block = block;
-			this.inputShape = block == null ? null : block.getInputShape();
+			this.block = added.isEmpty() ? null : added.get(added.size() - 1);
+			this.inputShape = added.isEmpty() ? null : added.get(0).getInputShape();
 			this.outputShape = block == null ? null : block.getOutputShape();
 			this.weightShapes = Collections.unmodifiableList(new ArrayList<>(weights));
 			this.children = Collections.unmodifiableList(new ArrayList<>(children));
@@ -570,10 +573,10 @@ public class PdslTrace {
 		/** Returns the representative block, or {@code null}. */
 		public Block getBlock() { return block; }
 
-		/** Returns the block's input shape, or {@code null}. */
+		/** Returns the statement's input shape (that of its first appended block), or {@code null}. */
 		public TraversalPolicy getInputShape() { return inputShape; }
 
-		/** Returns the block's output shape, or {@code null}. */
+		/** Returns the statement's output shape (that of its last appended block), or {@code null}. */
 		public TraversalPolicy getOutputShape() { return outputShape; }
 
 		/** Returns the weight/parameter shapes resolved for the statement. */

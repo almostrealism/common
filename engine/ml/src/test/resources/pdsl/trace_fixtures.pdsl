@@ -30,3 +30,11 @@ layer looped(w: weight) {
         relu()
     }
 }
+
+/** A for loop whose body widens then narrows: the loop's input differs from its last block's. */
+layer looped_projection(w_up: weight, w_down: weight) {
+    for i in 0..1 {
+        dense(w_up)
+        dense(w_down)
+    }
+}
