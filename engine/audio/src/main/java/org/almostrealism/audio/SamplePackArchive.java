@@ -452,6 +452,15 @@ public class SamplePackArchive implements ConsoleFeatures {
 		 * supported entries, rolling back and reporting {@link Outcome#ABORTED} on
 		 * any archive-level problem.
 		 *
+		 * <p>Once the destination has been prepared (and possibly created by this
+		 * import), every later failure rolls back first. An {@link IOException} while
+		 * reading the catalogue or opening the archive, or a runtime failure while
+		 * committing already-placed files, therefore removes the files and the
+		 * destination this import created before the exception propagates, so a
+		 * failure never leaves a half-imported pack behind. The exceptions the API
+		 * documents — an unreadable archive or destination — are preserved: they are
+		 * rethrown after the rollback rather than turned into a report.</p>
+		 *
 		 * @return the import report
 		 * @throws IOException if the archive cannot be opened or the destination
 		 *                     cannot be prepared
@@ -459,39 +468,44 @@ public class SamplePackArchive implements ConsoleFeatures {
 		private PackImportReport run() throws IOException {
 			prepareDestination();
 
-			List<ArchiveEntry> catalogue = entries();
-			if (catalogue.size() > limits.maxEntries()) {
-				rollback();
-				return aborted(Reason.ENTRY_LIMIT, getPackName());
-			}
-
-			Set<String> duplicates = duplicateNames(catalogue);
-			List<Planned> toStream = classify(catalogue, duplicates);
-
-			long declaredTotal = 0;
-			for (Planned planned : toStream) declaredTotal += Math.max(0, planned.entry().size());
-
-			if (declaredTotal > limits.maxExpandedBytes()
-					|| declaredTotal > Files.getFileStore(destinationReal).getUsableSpace()) {
-				rollback();
-				return aborted(Reason.SIZE_LIMIT, getPackName());
-			}
-
-			library.indexFiles();
-
-			try (ZipFile zip = new ZipFile(archive.toFile(), IBM437)) {
-				staging = Files.createTempDirectory(destinationReal, ".pack-import-");
-
-				for (Planned planned : toStream) {
-					streamEntry(zip, planned);
+			try {
+				List<ArchiveEntry> catalogue = entries();
+				if (catalogue.size() > limits.maxEntries()) {
+					rollback();
+					return aborted(Reason.ENTRY_LIMIT, getPackName());
 				}
 
-				return commit();
-			} catch (PackImportAbort abort) {
+				Set<String> duplicates = duplicateNames(catalogue);
+				List<Planned> toStream = classify(catalogue, duplicates);
+
+				long declaredTotal = 0;
+				for (Planned planned : toStream) declaredTotal += Math.max(0, planned.entry().size());
+
+				if (declaredTotal > limits.maxExpandedBytes()
+						|| declaredTotal > Files.getFileStore(destinationReal).getUsableSpace()) {
+					rollback();
+					return aborted(Reason.SIZE_LIMIT, getPackName());
+				}
+
+				library.indexFiles();
+
+				try (ZipFile zip = new ZipFile(archive.toFile(), IBM437)) {
+					staging = Files.createTempDirectory(destinationReal, ".pack-import-");
+
+					for (Planned planned : toStream) {
+						streamEntry(zip, planned);
+					}
+
+					return commit();
+				} catch (PackImportAbort abort) {
+					rollback();
+					return aborted(abort.reason, abort.entryName);
+				} finally {
+					deleteStaging();
+				}
+			} catch (IOException | RuntimeException e) {
 				rollback();
-				return aborted(abort.reason, abort.entryName);
-			} finally {
-				deleteStaging();
+				throw e;
 			}
 		}
 

@@ -747,6 +747,71 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A failure after the destination has been prepared — here an archive that is
+	 * not a readable ZIP, which fails as the catalogue is read — rolls back the
+	 * destination this import created and rethrows the documented
+	 * {@link IOException}, so no empty destination is left behind.
+	 *
+	 * @throws Exception if the fixture cannot be built
+	 */
+	@Test(timeout = 180000)
+	public void unreadableArchiveRollsBackCreatedDestination() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path notZip = Files.createTempDirectory("not-a-zip").resolve("bad.zip");
+			Files.write(notZip, "this is not a zip archive".getBytes(StandardCharsets.UTF_8));
+			Path dest = root.toPath().resolve("incoming");
+
+			IOException thrown = null;
+			try {
+				new SamplePackArchive(notZip).importInto(library, dest);
+			} catch (IOException e) {
+				thrown = e;
+			}
+
+			Assert.assertNotNull("an unreadable archive must throw IOException", thrown);
+			Assert.assertFalse("a destination created before the failure must be rolled back",
+					Files.exists(dest));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A failure after preparation leaves a destination the import did not create in
+	 * place: rollback removes only what this import created, so a pre-existing
+	 * destination survives an unreadable archive.
+	 *
+	 * @throws Exception if the fixture cannot be built
+	 */
+	@Test(timeout = 180000)
+	public void unreadableArchiveLeavesPreexistingDestination() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path dest = root.toPath().resolve("incoming");
+			Files.createDirectories(dest);
+
+			Path notZip = Files.createTempDirectory("not-a-zip").resolve("bad.zip");
+			Files.write(notZip, "this is not a zip archive".getBytes(StandardCharsets.UTF_8));
+
+			IOException thrown = null;
+			try {
+				new SamplePackArchive(notZip).importInto(library, dest);
+			} catch (IOException e) {
+				thrown = e;
+			}
+
+			Assert.assertNotNull("an unreadable archive must throw IOException", thrown);
+			Assert.assertTrue("a destination the import did not create must be left in place",
+					Files.exists(dest));
+		} finally {
+			library.stop(5);
+		}
+	}
+
 	// ── Fixtures ──────────────────────────────────────────────────────
 
 	/** Creates a fresh temporary directory to serve as a library root. */
