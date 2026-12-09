@@ -227,9 +227,10 @@ breadcrumb then names its module.
 - **Gaps as missing-link markers.** Each `payload.families[].gaps[]` entry carries `text`, the
   `types` it concerns, and an `anchor` into `docs/internals/concept-map.md`. The matching `gap`
   edges are already in `envelope.edges`. When a family is selected, the concept panel lists its
-  gaps as buttons; selecting a gap focuses its `types` (`viewer.setFocus(null, gap.types)`) so the
-  **dashed** `gap` line between them is shown (addition S2), and the panel shows the gap's full
-  `text` and a link to its map anchor. A gap on a single type (an unmet contract, no second
+  gaps as buttons; selecting a gap focuses its `types` (`viewer.setFocus(null, gap.types)`) and
+  ensures that gap's `gap` edge is in the drawn edge set so the **dashed** `gap` line between them
+  is shown (addition S2; see R9 for why selection must include the edge rather than relying on the
+  relationship toggle), and the panel shows the gap's full `text` and a link to its map anchor. A gap on a single type (an unmet contract, no second
   endpoint) has no edge to draw; it is shown as a labelled marker on that type and its text in the
   panel. The foundation's `conceptEntries(envelope, id)` already surfaces, on any focused type, the
   gaps that concern it, so a gap is reachable both from its family and from a member type.
@@ -331,11 +332,14 @@ does — the automated tests cover wiring and pure logic, and the pixels are a d
 step. Tests go in `tools/mcp/common/test_visualise_explorer.py`, run narrowly (e.g. `python3 -m
 pytest tools/mcp/common/test_visualise_explorer.py`):
 
-- **Page smoke checks** (no browser): assert `explorer/index.html` imports the vendored three.js
-  path through the shell, imports `../shared/envelope.js`, `../shared/viewer.js`,
-  `../shared/chrome.js` and the local `concepts.js`, and declares the chrome element ids the shell
-  wires to (`search`, `results`, `breadcrumb`, `back`, `forward`, `details`, `legend`, `live`,
-  canvas, label layer) plus the start-panel and toggle elements.
+- **Page smoke checks** (no browser): assert `explorer/index.html` imports the shared shell
+  modules by relative path (`../shared/envelope.js`, `../shared/viewer.js`, `../shared/chrome.js`)
+  and the local `concepts.js`, references the shared `../shared/chrome.css`, and declares the
+  chrome element ids the shell wires to (`search`, `results`, `breadcrumb`, `back`, `forward`,
+  `details`, `legend`, `live`, canvas, label layer) plus the start-panel and toggle elements. This
+  mirrors the foundation's `test_demo_imports_the_shell_and_loads_the_export`, which checks the
+  page's shell-module and stylesheet imports; the vendored three.js chain is imported by
+  `viewer.js` (not the page) and is already covered by the foundation's own viewer test.
 - **Unit tests for `concepts.js` under Node** (the foundation's `test_visualise_demo.py` already
   runs `envelope.js` under Node, so the harness exists): over a small fixture envelope, assert the
   entry-point list is built from `payload.spine`/`families`/`layers`; that a spine row resolves to
@@ -386,3 +390,4 @@ All land as one harness commit, but as distinct logical phases, each testable be
 | R6 | **URL state for a concept depends on stable row/family ids.** `?concept=spine:<rowId>` needs a stable identifier for a spine row. | Use the spine row's own `id` (the first named type's node id, already in `payload.spine[].id`) or its index when `id` is null; use `family.number` for a family and `family.number.gapIndex` for a gap. All are stable across exports. Encode/decode is unit-tested (C6, Tests). |
 | R7 | **Shell additions must not break the parallel PDSL work or the shell demo.** S1–S3 touch shared files. | All three are additive and default to current behaviour: `frame` is new, `edgeStyle` defaults to the current solid grey except for `gap`, `onSelect` is an optional no-op when unset. The foundation's `demo.html` and its tests must still pass (phase 1 gate). The envelope's shared shape is untouched, so the PDSL workstream is unaffected. |
 | R8 | **`docs/visualise/` does not exist on this branch.** The foundation (PR #1269) is unmerged, so the explorer's imports resolve only once it lands. | This is a branch-ordering fact, not a design risk: item 1.2 is blocked by 1.1. Implement against the foundation branch's shell; the explorer merges after, or on a branch that includes the foundation. The plan names the exact shell APIs so implementation does not depend on the foundation being present in this working tree. |
+| R9 | **A selected gap's dashed line depends on gap edges being in the drawn edge set, which the default toggle excludes.** The viewer's `applyFocus` draws only edges already in `state.edges` (last set via `setEdges`) whose endpoints are both in focus. The relationship toggle (C5) defines *inheritance only* — the stated default (Deep links) — as `extends`/`implements` with no `gap` edges. So selecting a gap and calling `setFocus(null, gap.types)` (C4) would highlight the types but draw no dashed line, because the `gap` edge is not in `state.edges` under the default. | Make a gap's dashed line independent of the extends/implements toggle: when a gap is selected, the explorer sets the drawn edge set to include that gap's `gap` edge (for example `viewer.setEdges(inheritanceEdges ∪ {thisGapEdge})`, or temporarily raising the toggle to *all*) before `setFocus(null, gap.types)`. Equivalently, treat the toggle as governing only `extends`/`implements` and always include the selected gap's edge. The gap-edge filter and this interaction are part of `concepts.js`'s relationship-edge logic and are unit-tested (Tests). Decide which framing the toggle takes (does *inheritance only* suppress a deliberately-selected gap, or not?) during implementation; both honour "gaps are dashed and labelled". |
