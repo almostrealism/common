@@ -51,12 +51,13 @@ The decisions that shape everything below, each expanded later:
   (which presupposes the computed one still exists), and it preserves the machine
   estimate for later disagreement inspection and re-estimation. See §3.
 - **D2 — Key tonic and mode are proto enums, not strings or a key signature.** A tonic
-  is one of twelve pitch classes; a mode is major/minor (extensible). Enums are the
-  established style in `audio.proto` (`KeySignatureEvent.mode`, `PitchSystem`,
-  `TransformKind`). A chroma-based estimate yields a pitch class directly, so we store a
-  pitch class — not a `sharps_flats` key signature (which conflates relative keys and
-  assumes diatonic spelling). "No key" is the **absence** of the key value, not a
-  sentinel. See §4.
+  is one of twelve pitch classes; a mode is major/minor (extensible). Enums with an
+  explicit `*_UNSPECIFIED = 0` zero value are the established style in `audio.proto`
+  (`AdsrEnvelopeData.Mode`, `PitchSystem`, `TransformKind`). A chroma-based estimate
+  yields a pitch class directly, so we store a pitch class — not a `sharps_flats` key
+  signature (as in the existing MIDI `KeySignatureEvent`, whose `mode` is an `int32`
+  flag), which conflates relative keys and assumes diatonic spelling. "No key" is the
+  **absence** of the key value, not a sentinel. See §4.
 - **D3 — BPM is a `double`.** Tempo estimates are fractional (e.g. 120.5), matching the
   other `double` rates on the record (`freq_sample_rate`). The MIDI `SetTempoEvent.bpm`
   `int32` is a different concept (an authored tempo event) and is not reused.
@@ -92,9 +93,16 @@ The decisions that shape everything below, each expanded later:
   - proto: `optional double rank = 20;`
   - encode: `if (details.getRank() != null) data.setRank(details.getRank());`
   - decode: `if (data.hasRank()) details.setRank(data.getRank());`
-- **`ProtobufWaveDetailsStore`** (`studio/compose/.../persistence/`) is the production
-  store; `put`/`get` call `AudioLibraryPersistence.encode`/`decode`. The deprecated
-  `AudioLibraryPersistence` batch path uses the same two methods.
+- **`ProtobufWaveDetailsStore`** (`studio/compose/.../persistence/`, package
+  `org.almostrealism.studio.persistence`) is the production store; `put`/`get` call the
+  static `AudioLibraryPersistence.encode`/`decode`. Note the **whole**
+  `AudioLibraryPersistence` class carries `@Deprecated` — its Javadoc directs new code to
+  `ProtobufWaveDetailsStore` and retains the class for reading legacy batch files and for
+  `AudioLibraryMigration`. The deprecation is of the class's *batch-file API*, not of the
+  static `encode`/`decode` converters: the non-deprecated store delegates straight to them,
+  so they remain the single `WaveDetails`↔`WaveDetailData` conversion point and are the
+  correct place to add the new fields (see the open question in §11 about their eventual
+  home).
 - **`WaveDetailsFactory.forExisting(WaveDetails)`** is the background analysis pass. It
   already guards re-analysis by presence (`getFeatures(modelId) == null`,
   `getTags(version) == null`) and mutates the record in place. The key/tempo estimator
@@ -156,7 +164,7 @@ message WaveDetailData {
 
   // Instrument/type classification with provenance. Additive; ignored by
   // earlier releases.
-  optional InstrumentType instrument = 24;
+  optional InstrumentEstimate instrument = 24;
 
   // Estimated and/or user-corrected musical key. Additive.
   optional KeyEstimate key = 25;
@@ -180,7 +188,10 @@ cleanly.
 ```proto
 // Instrument/type classification. Holds the machine estimate and, independently,
 // any user correction; re-analysis writes only `computed` and never `user`.
-message InstrumentType {
+// Named `InstrumentEstimate` (not `InstrumentType`) so the wrapper/value split
+// mirrors key and tempo: KeyEstimate wraps MusicalKey, TempoEstimate wraps
+// TempoValue, InstrumentEstimate wraps InstrumentClassification.
+message InstrumentEstimate {
   optional InstrumentClassification computed = 1;
   optional InstrumentClassification user = 2;
 }
@@ -241,8 +252,9 @@ message MusicalKey {
 ```
 
 The enums are **nested** in `MusicalKey` so `MusicalKey.Tonic` / `MusicalKey.Mode` read
-unambiguously and do not crowd the package namespace (there is already a `Scale`/`Mode`
-vocabulary in `org.almostrealism.audio.tone`).
+unambiguously and do not crowd the namespace. The project already carries scale/mode
+concepts in `org.almostrealism.audio.tone` (the `Scale` type and `WesternScales.major()`/
+`minor()` factories), so a bare top-level `Mode` or `Tonic` would invite confusion.
 
 ### 4.4 Tempo
 
@@ -280,7 +292,7 @@ message SampleOrigin {
 | message | new field(s) | numbers |
 |---|---|---|
 | `WaveDetailData` | `instrument`, `key`, `tempo`, `origin` | 24, 25, 26, 27 |
-| new messages | `InstrumentType`, `InstrumentClassification`, `KeyEstimate`, `MusicalKey` (+ nested `Tonic`, `Mode`), `TempoEstimate`, `TempoValue`, `SampleOrigin` | own numbering from 1 |
+| new messages | `InstrumentEstimate`, `InstrumentClassification`, `KeyEstimate`, `MusicalKey` (+ nested `Tonic`, `Mode`), `TempoEstimate`, `TempoValue`, `SampleOrigin` | own numbering from 1 |
 
 No existing field numbers change; `reserved 1` stays.
 
@@ -291,12 +303,13 @@ No existing field numbers change; `reserved 1` stays.
 New immutable value types in `org.almostrealism.audio.data`, mirroring `WaveTags` /
 `TagModelVersion` (records with validating canonical constructors where a range matters):
 
-<!-- TODO(review): naming clash — the proto `InstrumentType` (§4.2) is the two-slot
-     wrapper, but this Java `InstrumentType` record has the shape of the proto
-     `InstrumentClassification`. Key/tempo keep the layers distinct (proto
-     `KeyEstimate`/`TempoEstimate` vs Java `MusicalKey`/`Tempo`); align instrument the
-     same way before implementing. -->
-- `record InstrumentType(String label, Double confidence, String classifierIdentifier)`
+The Java value type for the single instrument/type label is `InstrumentClassification`
+(the same name as the proto single-label message), so the wrapper/value split is 1:1 with
+key and tempo: proto `KeyEstimate`→Java `MusicalKey`, proto `TempoEstimate`→Java `Tempo`,
+proto `InstrumentEstimate`→Java `InstrumentClassification`. The proto two-slot wrapper is
+never surfaced as a Java type; `encode`/`decode` map each slot to the value type.
+
+- `record InstrumentClassification(String label, Double confidence, String classifierIdentifier)`
   — `confidence`/`classifierIdentifier` nullable (unset for a user correction).
 - `record MusicalKey(Tonic tonic, Mode mode, Double confidence)` with nested
   `enum Tonic { UNKNOWN, C, C_SHARP, … B }` and `enum Mode { UNKNOWN, MAJOR, MINOR }`.
@@ -308,10 +321,10 @@ On `WaveDetails`, store six nullable fields plus origin, following the `rank` pa
 (nullable reference = "absent"):
 
 ```java
-private InstrumentType computedInstrument, instrumentOverride;
-private MusicalKey      computedKey,        keyOverride;
-private Tempo           computedTempo,      tempoOverride;
-private SampleOrigin    origin;
+private InstrumentClassification computedInstrument, instrumentOverride;
+private MusicalKey               computedKey,        keyOverride;
+private Tempo                    computedTempo,      tempoOverride;
+private SampleOrigin             origin;
 ```
 
 Accessors, following the existing get/set/`has`/resolve conventions on `WaveDetails`
@@ -345,7 +358,7 @@ resolution logic lives on `WaveDetails` because it reads that record's own slots
 ### 6.1 The one path that must change: `AudioLibraryPersistence.encode`/`decode`
 
 Add, alongside the `rank` lines, symmetric guarded encode/decode for each new field,
-plus private `encodeInstrumentType`/`decodeInstrumentType` (and key/tempo/origin
+plus private `encodeInstrumentEstimate`/`decodeInstrumentEstimate` (and key/tempo/origin
 equivalents) that map between the Java value types and the proto messages — the same
 shape as the existing `encodeFeatureSet`/`decodeFeatureSet`, `encodeTagSet`/`decodeTagSet`
 helpers. Sketch:
@@ -353,14 +366,14 @@ helpers. Sketch:
 ```java
 // encode
 if (details.getComputedInstrument() != null || details.getInstrumentOverride() != null)
-    data.setInstrument(encodeInstrumentType(details));          // writes present slots only
+    data.setInstrument(encodeInstrumentEstimate(details));      // writes present slots only
 if (details.getComputedKey() != null || details.getKeyOverride() != null)
     data.setKey(encodeKeyEstimate(details));
 // ... tempo ...
 if (details.getOrigin() != null) data.setOrigin(encodeOrigin(details.getOrigin()));
 
 // decode
-if (data.hasInstrument()) decodeInstrumentType(data.getInstrument(), details);
+if (data.hasInstrument()) decodeInstrumentEstimate(data.getInstrument(), details);
 if (data.hasKey())        decodeKeyEstimate(data.getKey(), details);
 // ... tempo ...
 if (data.hasOrigin())     details.setOrigin(decodeOrigin(data.getOrigin()));
@@ -448,7 +461,7 @@ complete in order, not separate commits:
 1. **Proto + generated model.** Add the messages, enums and `WaveDetailData` fields 24–27
    to `audio.proto`; rebuild so the generated `Audio` class is available
    (`mvn -q -pl studio/compose -am generate-sources` / `install -DskipTests`).
-2. **Java value types + `WaveDetails` accessors.** Add `InstrumentType`, `MusicalKey`
+2. **Java value types + `WaveDetails` accessors.** Add `InstrumentClassification`, `MusicalKey`
    (+ `Tonic`/`Mode`), `Tempo`, `SampleOrigin`, and the computed/override/resolved
    accessors with Javadoc.
 3. **Serialization.** Extend `AudioLibraryPersistence.encode`/`decode` with the guarded
@@ -533,3 +546,10 @@ around those two files — do not edit them for this task.
    the idempotent re-import contract means a second import of the same content should not
    create a conflicting second origin. A repeated `SampleOrigin` can be added additively if
    a real multi-origin need appears.
+7. **The `encode`/`decode` converter lives on a `@Deprecated` class — move it or leave it?**
+   *Recommended: leave it here for this task.* The static `encode`/`decode` methods are not
+   themselves superseded (the non-deprecated `ProtobufWaveDetailsStore` delegates to them),
+   so adding the new fields there is correct and low-risk. Relocating the converter into
+   `ProtobufWaveDetailsStore` (or a non-deprecated home) and updating the delegation is a
+   separate refactor that touches unrelated paths (`AudioLibraryMigration`, the batch
+   reader) and should be its own task rather than riding on this additive migration.
