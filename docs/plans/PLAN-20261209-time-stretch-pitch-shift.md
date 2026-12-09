@@ -33,8 +33,8 @@ The decisions this plan commits to:
    graph rather than a hand-written sample loop. See
    [Method selection](#method-selection-and-why).
 
-2. **Pitch-shift = time-stretch by `1/α` then resample by `α`**, where
-   `α = 2^(s/12)`. This reuses the time-stretch core and the existing
+2. **Pitch-shift = time-stretch by `α` then resample back to the original length**,
+   where `α = 2^(s/12)`. This reuses the time-stretch core and the existing
    `WaveData`-level linear resampler, so pitch-shift is almost entirely composition.
    A direct frequency-domain pitch-shift (spectral-bin remapping) is a documented
    open question with a recommended answer of *no* for v1. See
@@ -151,18 +151,15 @@ stated envelope-spread bound.
 
 For a shift of `s` semitones, `α = 2^(s/12)`:
 
-1. Time-stretch the signal by `1/α` (duration becomes `input / α`), pitch unchanged.
-2. Resample the stretched signal by `α` — play it back at a rate that both restores
-   the original duration and multiplies every frequency by `α`.
+1. Time-stretch the signal by `α` (duration becomes `input × α`), pitch unchanged.
+2. Resample the stretched signal back to the original length — decimate it by `α`,
+   which both restores the original duration and multiplies every frequency by `α`.
 
-<!-- TODO(review): pitch-shift decomposition direction appears inverted. For s>0
-     (alpha=2^(s/12)>1, shift UP) the standard recipe is stretch by alpha (LONGER)
-     then resample to the original length (decimate by alpha), which multiplies
-     frequency by alpha. As written -- stretch by 1/alpha (shorter) then resample to
-     restore duration (lengthen by alpha) -- the net frequency change is division by
-     alpha, i.e. a DOWNWARD shift. Risk 2 below already states the correct model
-     ("shifting up means stretching then downsampling"). Reconcile decision 2, these
-     steps, and the API-design bullet with risk 2 before implementing. -->
+For an upward shift (`s > 0`, `α > 1`) step 1 lengthens the signal and step 2 is a
+downsampling that folds it back to the input length; for a downward shift (`s < 0`,
+`α < 1`) step 1 shortens it and step 2 is an upsampling. In both directions the net
+is a frequency multiply by `α` at the original duration — consistent with risk 2's
+"shifting up means stretching then downsampling".
 
 Net effect: duration preserved, every partial multiplied by `α` (`s` semitones).
 This reuses the time-stretch core unchanged and the existing linear
@@ -240,7 +237,8 @@ decision; the contract is:
   channel-by-channel with a **shared** analysis so stereo phase relationships are
   preserved.
 - **Pitch-shift by semitones.** Fractional semitones allowed; implemented as
-  stretch-by-`1/α` then resample-by-`α` (`α = 2^(s/12)`), duration preserved.
+  stretch-by-`α` then resample back to the original length (`α = 2^(s/12)`),
+  duration preserved.
 - Convenience: pitch-shift also expressible as a frequency ratio (`α`) for callers
   who think in cents/ratios rather than semitones; semitones is the primary form the
   task names.
