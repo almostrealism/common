@@ -144,6 +144,7 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 *
 	 * @return Allocated memory in bytes
 	 */
+	@Override
 	public long getAllocatedMemory() { return memoryUsed.get(); }
 
 	/**
