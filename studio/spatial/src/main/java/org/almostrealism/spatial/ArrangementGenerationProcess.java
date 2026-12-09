@@ -23,6 +23,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.studio.AudioScene;
 import org.almostrealism.studio.health.AudioHealthScore;
 import org.almostrealism.studio.notes.SceneAudioNode;
@@ -487,13 +488,29 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 	 * that order would overwrite the health-ordered population file, and the next run
 	 * would carry whichever genome came first rather than the best one.</p>
 	 *
+	 * <p>A cycle that finishes with some genomes left unscored reports it with a
+	 * {@link PopulationEvaluationException}. The scores the other genomes received are
+	 * persisted all the same, before that exception is rethrown, so the networks the
+	 * cycle did score are kept rather than lost with the failure.</p>
+	 *
 	 * @throws IOException if the records cannot be persisted
+	 * @throws PopulationEvaluationException once the records are persisted, when the
+	 *         last cycle run could not score every genome
 	 */
 	public void run() throws IOException {
-		optimizer.run();
+		PopulationEvaluationException unscored = null;
+
+		try {
+			optimizer.run();
+		} catch (PopulationEvaluationException e) {
+			unscored = e;
+		}
+
 		refreshNetworks();
 		saveNetworks();
 		loadNetworks();
+
+		if (unscored != null) throw unscored;
 	}
 
 	/**
