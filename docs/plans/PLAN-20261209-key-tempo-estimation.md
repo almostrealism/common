@@ -11,7 +11,9 @@ Plans tracker task **c0cda806-7518-45b3-8170-fde141fc2b3b**, *"Estimate musical 
 tempo per sample in the library's background analysis"*, in the release this repository's
 `master` is building (see the root `pom.xml`). Writing the results into the sample record is
 blocked by task **402150fe-7dde-4787-90a0-fe1dd33e5142** (the record fields, planned in
-parallel on `project/sample-metadata-model`).
+parallel in `docs/plans/PLAN-20261209-sample-metadata-model.md` on
+`project/sample-metadata-model`; that plan is also still `proposed`). Where the two plans
+disagree, see "Writing into the record" and the open questions.
 
 ## Outcome
 
@@ -30,7 +32,7 @@ estimator version changes, and they never replace a value a person has set.
 
 | Question | Decision |
 |---|---|
-| Key method | Chroma from a Hann STFT (8192/4096 at the factory rate), folded by a constant chroma filter-bank matrix, correlated against 24 rotated **Krumhansl–Kessler** profiles. |
+| Key method | Chroma from a Hann STFT (8192/4096 at the factory rate), folded by a constant chroma filter-bank matrix over 100 Hz–5 kHz (floor calibrated in commit 2), correlated against 24 rotated **Krumhansl–Kessler** profiles. |
 | Key confidence | `clamp(r1, 0, 1) * clamp((r1 - r2) / 0.10, 0, 1)`. `r1` is the best profile correlation and `r2` the best correlation of any other key. Below a calibrated floor (initially 0.20) the result is *no key*. |
 | Tempo method | A log-mel spectral-flux onset-strength envelope (2048/512 STFT, about 86 envelope frames per second), then an FFT autocorrelation, a harmonic-enhanced lag score, a log-normal tempo prior centred on 120 BPM, and a loop-length snap. |
 | Octave errors | Candidates from 30 to 300 BPM, scored with the harmonic enhancement and the prior, then folded into the reporting range `[60, 200)`. Loops whose length is a whole number of bars snap to the exact BPM that length implies. |
@@ -98,8 +100,11 @@ frequency data was considered and rejected for the reasons above.
 - Reductions exist (`max`, `indexOfMax`, `sum`), as do `rectify` and `matmul`.
   **Autocorrelation does not exist anywhere in the codebase.**
 - STFT, mel and FFT tests live in `engine/utils/src/test/java/org/almostrealism/time/test/`
-  (`STFTComputationTest`, `MelFilterBankTest`, `LogMelSpectrogramTest`,
-  `FourierTransformTests`).
+  (`STFTComputationTest`, `MelFilterBankTest`, `LogMelSpectrogramTest`), with
+  `FourierTransformTests` one package over in `org.almostrealism.time.computations.test`.
+- The `stft` overload that takes `numFrames` fixes the frame count, but the gathered
+  frame positions still index the signal producer, so the signal's own length is part of
+  the compiled shape. The fixed-size blocks below fix both.
 
 ### How analysis cost is managed today
 
@@ -120,17 +125,28 @@ frequency data was considered and rejected for the reasons above.
 
 1. **Input.** Mono mixdown (mean of channels) of the `WaveData` the factory already holds,
    at the factory rate (44.1 kHz by default), limited to the analysis cap (below).
-2. **Spectrum.** `stft(8192, 4096, HANN, …)` gives 5.4 Hz bins at 44.1 kHz, enough to
-   separate semitones down to about 65 Hz (C2). Magnitudes come from `powerSpectrum`
-   followed by `sqrt`. Each frame's magnitude is log-compressed (`log(1 + 100·|X|)`) so a
-   single loud partial does not dominate.
-   <!-- TODO(review): 5.4 Hz bins only resolve semitones above ~90 Hz (C2 spacing is 3.9 Hz); revisit the 65 Hz band floor. -->
+2. **Spectrum.** `stft(8192, 4096, HANN, …)` gives 5.38 Hz bins at 44.1 kHz. Adjacent
+   semitones are `f·(2^(1/12) − 1) ≈ 0.059·f` apart, so they are one bin apart only above
+   about 90 Hz (F♯2), and the Hann main lobe (four bins, about 21.5 Hz wide) keeps a single
+   partial from landing in one pitch class until they are about two bins apart, near
+   180 Hz (F♯3). At C2 (65 Hz) the spacing is 3.9 Hz, less than one bin, and one partial's
+   lobe spans about five semitones. Magnitudes come from `powerSpectrum` followed by
+   `sqrt`. Each frame's magnitude is log-compressed (`log(1 + 100·|X|)`) so a single loud
+   partial does not dominate.
 3. **Chroma.** A constant `[12, fftSize/2 + 1]` chroma filter-bank matrix is applied by
-   `matmul`, the same structure as `melFilterBank`. Each bin between 65 Hz and 5 kHz is
-   weighted toward its nearest pitch class by a triangular kernel one semitone wide,
-   relative to A4 = 440 Hz. Bins outside that band get zero weight, which keeps both the
-   sub-bass rumble and cymbal noise out of the chroma. Frame chroma is summed over time,
-   weighted by frame energy, into one 12-vector per sample.
+   `matmul`, the same structure as `melFilterBank`. Each bin between `fMin` and 5 kHz is
+   weighted toward the pitch classes either side of it by a triangular kernel with a
+   half-width of one semitone, relative to A4 = 440 Hz, so the two weights of every bin
+   sum to one. Bins outside that band get zero weight, which keeps both the sub-bass
+   rumble and cymbal noise out of the chroma. Frame chroma is summed over time, weighted
+   by frame energy, into one 12-vector per sample.
+
+   `fMin` starts at **100 Hz**, not at C2 (65 Hz): below about 90 Hz the bins cannot
+   separate semitones (step 2), and admitting them smears bass notes across neighbouring
+   pitch classes. Bass pitch information above 100 Hz still arrives through the
+   harmonics of low notes. Commit 2 calibrates `fMin` between 100 and 200 Hz on the
+   bass-heavy variants of the synthetic key set (see the open questions for the
+   alternatives if the bass-only material misses its target).
 4. **Profiles.** The **Krumhansl–Kessler** probe-tone profiles, which are published,
    widely replicated and the usual baseline for template matching:
    - major: `6.35 2.23 3.48 2.33 4.38 4.09 2.52 5.19 2.39 3.66 2.29 2.88`
@@ -155,7 +171,10 @@ frequency data was considered and rejected for the reasons above.
    `δ` and the no-key floor are calibrated on the evaluation set in commit 2, and their
    final values are recorded in the estimator's javadoc.
 7. **No key.** The result is *no key* when any of these holds:
-   - the sample is silent (`WaveDetails.isSilent()`, or chroma energy below a floor);
+   - the sample is silent: the summed chroma energy is below a floor. `WaveDetails.isSilent()`
+     cannot be used for this: only `WaveDetailsOutputLine` (recorded output) and the
+     persistence decoder set it, so a library sample analysed by `WaveDetailsFactory`
+     always reports `false`;
    - `r1 < 0.5`, meaning the chroma is not tonal;
    - `confidence < 0.20`.
 
@@ -169,9 +188,11 @@ frequency data was considered and rejected for the reasons above.
    average about 0.5 s long) and rectify again. The result is an envelope at about
    86 frames per second. This is the standard log-mel spectral flux. It responds to
    percussive and tonal note onsets alike, which matters for melodic loops with no drums.
-2. **Autocorrelation.** The envelope is zero-padded to a fixed power of two (8192 frames,
-   which covers the 60 s cap). Then `ifft(|fft(e)|²)` (Wiener–Khinchin) gives the
-   autocorrelation. It is normalised by the overlap count at each lag (an unbiased
+2. **Autocorrelation.** The envelope is zero-padded to a fixed power of two (8192 frames;
+   the 60 s cap is about 5170 envelope frames). 8192 is less than twice that, so the FFT
+   result is circular, but the wrap-around only reaches lags above 8192 − 5170 ≈ 3020
+   frames, far beyond the longest lag scored (`2L` at 30 BPM, about 345 frames). Then
+   `ifft(|fft(e)|²)` (Wiener–Khinchin) gives the autocorrelation. It is normalised by the overlap count at each lag (an unbiased
    estimate) and by the zero-lag value. Commit 1 adds this to `SpectralFeatures` as
    `autocorrelation(signal)`, because it is general signal processing.
 3. **Candidate scoring.** Over lags corresponding to 30–300 BPM, compute
@@ -229,12 +250,15 @@ The signals are synthesized with producers (`sin` of an index producer, sums and
 envelopes), not Java loops, from a shared test-support interface in `engine/audio` test
 sources (for example `MusicalSignalFeatures`). Every signal has an exact ground truth.
 
-**Key set (tonal), 24 keys × 6 variants = 144 signals.**
+**Key set (tonal), 24 keys × 7 variants = 168 signals.**
 
 - Sine and additive (six harmonics) I–IV–V–I cadences.
 - Ascending and descending scale runs, natural and harmonic minor.
 - Variants detuned by ±20 cents, with pink noise at 20 dB SNR, and mixed with a
   synthetic drum loop at equal RMS.
+- A bass-heavy variant: the cadence with its roots doubled in the C1–C3 range at a
+  higher level than the chord tones. It is the material the `fMin` calibration in
+  "The key method", step 3, is judged on.
 
 **Key set (atonal), 40 signals.** These must give no key or confidence below 0.2:
 
@@ -320,9 +344,12 @@ to confirm.
 compile new kernels for nearly every sample, and compilation costs seconds, not
 milliseconds. **Decision:** each estimator processes the audio in **fixed-size blocks**:
 
-- key: 32 STFT frames per block, about 3 s;
-- tempo: 256 STFT frames per block, about 3 s, with consecutive blocks overlapping by one
-  FFT length so the envelope is continuous.
+- key: 32 STFT frames per block. Each block reads `31·4096 + 8192 = 135168` samples and
+  advances by `32·4096 = 131072` (2.97 s at 44.1 kHz).
+- tempo: 256 STFT frames per block. Each block reads `255·512 + 2048 = 132608` samples
+  and advances by `256·512 = 131072`, so consecutive blocks share `fftSize − hop = 1536`
+  input samples and their frames continue one hop grid without a gap or a repeat. The
+  first-order difference at a block boundary uses the previous block's last mel frame.
 
 The last block is zero-padded, and the autocorrelation always runs at 8192. The
 evaluables are compiled once per process and cached, as `WaveDetailsFactory.cosineCalc`
@@ -332,9 +359,9 @@ boundary.
 
 ### Cap
 
-At most the first 60 s of a sample are analysed (at most 20 blocks). Longer files are rare
-in a sample library and do not change their key and tempo partway in the common case. A
-centred window instead of the first 60 s is an open question.
+At most the first 60 s of a sample are analysed (2 646 000 samples at 44.1 kHz, so at
+most 21 blocks per estimator). Longer files are rare in a sample library and do not
+change their key and tempo partway in the common case. A centred window instead of the first 60 s is an open question.
 
 ### Measurement (commit 4)
 
@@ -362,33 +389,51 @@ already current are not recomputed: `forExisting` checks each kind separately.
 
 ### Field design to consume
 
-402150fe is being planned in parallel. At the time of writing, its plan does not exist on
-`project/sample-metadata-model` yet. Its task specifies optional fields on `WaveDetails`
-and `WaveDetailData`:
+402150fe is planned in `docs/plans/PLAN-20261209-sample-metadata-model.md` on
+`project/sample-metadata-model` (status `proposed`, not merged). That plan proposes:
 
-- musical key: tonic, mode and confidence;
-- tempo: BPM and confidence;
-- a user-correction override that takes precedence and that re-analysis never overwrites.
+- **two slots per attribute** (its decision D1): a *computed* slot the background analysis
+  writes and a *user* override slot only a person writes, with a resolved accessor that
+  prefers the override;
+- proto wrapper messages `KeyEstimate { computed, user }` and `TempoEstimate { computed,
+  user }` holding `MusicalKey` (nested `Tonic` pitch-class enum, `Mode` enum with
+  `MAJOR`/`MINOR`, optional `confidence`) and `TempoValue` (`double bpm`, optional
+  `confidence`), as `WaveDetailData` fields 25 and 26;
+- Java value records `MusicalKey(Tonic, Mode, Double confidence)` and
+  `Tempo(double bpm, Double confidence)` in `org.almostrealism.audio.data`, and on
+  `WaveDetails` the accessors `setComputedKey`/`getKeyOverride`/`getKey`/`isKeyUserSet`
+  and the tempo equivalents;
+- "no key" as the **absence** of the value (its open question 4).
 
-This plan relies on exactly that, plus three requirements that must be checked against the
-402150fe plan as soon as it exists:
+This plan raised three requirements on that design. Checked against the 402150fe plan as
+it stands:
 
-1. **Computed and user values are distinguishable.** Either there are separate computed
-   and user slots, or there is one slot with a source flag. The estimator writes only the
-   computed slot and never reads a user value as its own.
-2. **"Analysed, none found" is representable.** Without it, every one-shot and drum hit
-   stays "missing a key" and is re-queued at every launch. That is the same failure the
-   tag minimum-length padding exists to prevent. The recommended representation is an
-   estimator-version string stored per record (or per field), written even when the
-   result is *none*.
-3. **The estimator version is stored.** An improved estimator can then re-estimate old
-   computed values without touching user values.
+1. **Computed and user values are distinguishable — met.** D1's separate slots are the
+   stronger of the two shapes this plan allowed. The estimator calls only
+   `setComputedKey`/`setComputedTempo`.
+2. **"Analysed, none found" is representable — not met.** Absence means both "not yet
+   analysed" and "analysed, no key", so without a further field every one-shot and drum
+   hit stays "missing a key" and is re-queued at every launch. That is the same failure
+   the tag minimum-length padding exists to prevent. The 402150fe plan itself notes that
+   absence cannot distinguish "analysed, found atonal" from "not analysed" and defers it.
+3. **The estimator version is stored — not met.** The 402150fe plan has no
+   estimator-version field, so an improved estimator cannot tell which computed values
+   are stale.
 
-If 402150fe defines its own value types (for example a key and tempo record), the
-estimators return those types. If it does not, the estimators' `KeyEstimate` and
-`TempoEstimate` records from commits 2 and 3 are offered as the field types. Commit 6
-starts by reconciling names against the merged 402150fe code. The design above does not
-change.
+Both gaps close with one additive field: a musical-analysis version string (for example
+`"key1+tempo1"`) on `WaveDetailData` and `WaveDetails`, written whenever estimation runs,
+including when the result is *none*. *Recommendation:* add it to the 402150fe plan before
+that plan is approved. If it is not adopted there, commit 6 adds it additively, at the
+next free field number, the same way `freq_layout_version` (field 23) was added.
+
+**Types.** The estimators return the 402150fe value types, `MusicalKey` and `Tempo`;
+`MusicalKey.Tonic` is also the pitch-class representation this plan needs, which
+`WesternChromatic` (it carries an octave) is not. This plan therefore adds no
+`KeyEstimate`/`TempoEstimate` Java records of its own once 402150fe lands: those names are
+already the proto wrapper messages there, and a second, differently shaped `KeyEstimate`
+would be confusing. Commits 2 and 3 can land before 402150fe, so until then they need a
+result type of their own; see the open question on estimator result types. Commit 6
+starts by reconciling names against the merged 402150fe code.
 
 ### Versioning and re-analysis
 
@@ -402,7 +447,9 @@ change.
 ### Respecting a user override
 
 - A field with a user value is never estimated. No work is spent on it, and there is no
-  write path near it.
+  write path near it. (The 402150fe plan argues for keeping the machine estimate beside a
+  correction so the two can be compared; skipping estimation leaves the computed slot as
+  it was when the user corrected it. See the open questions.)
 - The estimator's write method sets only the computed value and the version.
 - Tests assert that a user value survives (a) `forExisting`, (b) a version bump with a
   refresh, and (c) a store round-trip.
@@ -424,10 +471,10 @@ change.
   - `KeyEstimator` and `TempoEstimator`. These are genuine analysers: they own their
     parameters and their cached compiled evaluables, and each is constructed with a sample
     rate.
-  - `KeyEstimate` and `TempoEstimate` records, unless 402150fe supplies the types.
-
-  Pitch class and mode reuse `tone` concepts where they fit. `WesternChromatic` carries an
-  octave, so a pitch-class representation is settled with 402150fe.
+  - no value records of its own once 402150fe lands: the estimators return its
+    `MusicalKey` and `Tempo` (see "Field design to consume"). Its `MusicalKey.Tonic` is the
+    pitch-class representation; `WesternChromatic` carries an octave and is not used for
+    it.
 - `WaveDetailsFactory`: an optional `keyEstimator` and `tempoEstimator`, with
   getters and setters mirroring `featureProvider` and `tagProvider` (null disables), and
   the estimate-if-needed step in `forExisting`.
@@ -461,9 +508,10 @@ what matters: **1–4 do not depend on 402150fe and land first. 5–6 wait for i
 
 1. **Spectral primitives** (`compute/time`): `chromaFilterBank`, `onsetStrength` and
    `autocorrelation` on `SpectralFeatures`, with the three `engine/utils` tests.
-2. **Key estimation** (`engine/audio`): `KeyProfile`, `KeyEstimate`, `KeyEstimator`, the
-   synthetic signal test support, and `KeyEstimatorTest`. Calibrates `δ` and the floors.
-3. **Tempo estimation** (`engine/audio`): `TempoEstimate`, `TempoEstimator`, and
+2. **Key estimation** (`engine/audio`): `KeyProfile`, `KeyEstimator` and its result type
+   (see the open question on result types), the synthetic signal test support, and
+   `KeyEstimatorTest`. Calibrates `δ`, `fMin` and the floors.
+3. **Tempo estimation** (`engine/audio`): `TempoEstimator` and its result type, and
    `TempoEstimatorTest`. Calibrates the confidence floor and the prior.
 4. **Evaluation and cost**: `KeyTempoCostBenchmark` with its measured numbers;
    `engine/audio/docs/KEY_TEMPO_ESTIMATION.md` (method, targets, measured cost and
@@ -487,11 +535,37 @@ what matters: **1–4 do not depend on 402150fe and land first. 5–6 wait for i
 
 Each item ends with a recommended answer.
 
-- **402150fe's design may lack "analysed, none" or an estimator version.** Without them,
-  one-shots re-analyse forever and estimators can never be improved in place.
-  *Recommendation:* raise both with the 402150fe plan now. If they are not adopted there,
-  commit 6 adds an estimator-version field to the record additively, the same way
-  `freq_layout_version` was added.
+- **402150fe's plan lacks "analysed, none" and an estimator version.** Checked against
+  `PLAN-20261209-sample-metadata-model.md`: it represents "no key" by absence and stores
+  no estimator version. Without them, one-shots re-analyse forever and estimators can
+  never be improved in place. *Recommendation:* add one musical-analysis version field to
+  the 402150fe plan before it is approved. If it is not adopted there, commit 6 adds it
+  additively, the same way `freq_layout_version` was added.
+- **Estimator result types before 402150fe lands.** Commits 2 and 3 are meant to land
+  before 402150fe, but the return types they should end with (`MusicalKey`, `Tempo`) are
+  402150fe deliverables. Options: (a) land 402150fe's value records first and use them
+  from the start; (b) give the estimators provisional package-private result types and
+  convert in commit 6; (c) keep the original plan's public `KeyEstimate`/`TempoEstimate`
+  records, which clash in name with 402150fe's proto wrapper messages of different
+  shape. *Recommendation:* (a) if 402150fe is approved at about the same time, otherwise
+  (b). Not (c).
+- **Skip estimation for user-set fields, or keep the computed slot current?** This plan
+  skips estimation of a field that has a user value. The 402150fe plan's rationale for two
+  slots includes keeping the machine estimate so a better estimator can re-estimate it and
+  a client can show where estimator and person disagree; skipping leaves that slot frozen
+  at whatever it held when the person corrected it. *Recommendation:* skip in version 1
+  (no cost spent on values nobody reads), and revisit if a client wants the comparison.
+  Either way, the estimator never writes the user slot.
+- **Chroma band floor.** The original draft put `fMin` at 65 Hz on the claim that
+  5.4 Hz bins separate semitones there; they do not below about 90 Hz (see "The key
+  method", step 2), so `fMin` now starts at 100 Hz. If bass-only material (bass loops
+  with no chords) then misses its target, the alternatives are a 16384-point STFT for the
+  low band only (2.7 Hz bins, separating semitones from about 45 Hz) or a constant-Q
+  transform, both of which add cost and kernels. *Recommendation:* start at 100 Hz and
+  add a low-band transform only on evidence from the evaluation set.
+- **Commit 5 does not need to wait for 402150fe.** The extraction changes no behaviour
+  and touches no record field. *Recommendation:* allow it to land whenever it is ready;
+  it is ordered after 402150fe in the breakdown only because commit 6 is its consumer.
 - **Which key profiles?** *Recommendation:* ship Krumhansl–Kessler. Switch to Temperley
   only if it beats Krumhansl–Kessler on the evaluation set by at least 3 points of the
   MIREX weighted score. Profiles tuned for electronic dance music are left for a later,
@@ -501,12 +575,14 @@ Each item ends with a recommended answer.
   Document it in `KEY_TEMPO_ESTIMATION.md`, and let clients show low-confidence keys as
   suggestions.
 - **Single-pitch one-shots** (808s, sustained notes) have a clear tonic and no mode.
-  *Recommendation:* report *no key* in version 1. If 402150fe allows a tonic without a
-  mode, adding that later is a small, separately versioned change.
-- **Tuning offset.** Material detuned by more than about 40 cents mis-folds.
-  *Recommendation:* no tuning estimation in version 1, because the triangular kernel
-  tolerates ±30 cents. Add a chroma-peak tuning estimate only if the real-sample tier
-  shows misses from detuning.
+  *Recommendation:* report *no key* in version 1. The 402150fe plan's `MusicalKey.Mode`
+  has a `MODE_UNSPECIFIED` value, so a tonic without a mode is representable, and adding
+  it later is a small, separately versioned change.
+- **Tuning offset.** With the one-semitone half-width kernel, a partial 30 cents sharp
+  still puts 70% of its weight in the right pitch class, and the majority flips to the
+  neighbour past 50 cents. *Recommendation:* no tuning estimation in version 1, because
+  the ±20-cent variants exercise the tolerated range. Add a chroma-peak tuning estimate
+  only if the real-sample tier shows misses from detuning.
 - **Triplet and compound meters** (6/8, 12/8) can pick ×1.5 or ×⅔ of the tempo, which the
   octave folding does not cover. *Recommendation:* count ⅓ and ×3 as Accuracy 2 (as
   above), report the duple reading, and document the limitation. Bar-length snapping
