@@ -112,6 +112,44 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A failure in the commit phase (here a library that cannot index a placed
+	 * file) does not abort an already-extracted pack: the import completes, the
+	 * placed files remain on disk rather than being rolled back, and the library is
+	 * left holding no index entry for a file that was deleted.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void commitIndexingFailureDoesNotRollBackPlacedPack() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100) {
+			@Override
+			public String indexFile(File file) {
+				throw new RuntimeException("indexing unavailable");
+			}
+		};
+		try {
+			Map<String, byte[]> entries = new LinkedHashMap<>();
+			entries.put("Pack/k1.wav", wavBytes(0.1, FRAMES));
+			entries.put("Pack/k2.wav", wavBytes(0.2, FRAMES));
+
+			Path archive = newArchive("commitfail", entries, StandardCharsets.UTF_8);
+			Path dest = root.toPath().resolve("incoming");
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals("a commit-phase indexing failure must not abort the extracted pack",
+					Outcome.COMPLETED, report.outcome());
+			Assert.assertEquals(2, report.imported().size());
+			Assert.assertTrue("placed files survive a commit-phase failure",
+					Files.isRegularFile(dest.resolve("Pack/k1.wav")));
+			Assert.assertTrue(Files.isRegularFile(dest.resolve("Pack/k2.wav")));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
 	 * Zip-slip, absolute, drive-prefix, backslash-escape and symlink entries are
 	 * each rejected with their specific reason, nothing is written outside the
 	 * destination, and a good entry alongside them still imports.
@@ -611,6 +649,36 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			thrown = e;
 		}
 		Assert.assertNotNull("a record whose extra field overruns the directory must be rejected", thrown);
+	}
+
+	/**
+	 * A central directory that declares more records than it actually holds is
+	 * rejected as malformed rather than silently returning the records read so far,
+	 * so a truncated archive can never be expanded as a partial pack.
+	 *
+	 * @throws Exception if the fixture cannot be built
+	 */
+	@Test(timeout = 180000)
+	public void centralDirectoryFewerRecordsThanDeclaredRejected() throws Exception {
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.wav", wavBytes(0.1, FRAMES));
+		entries.put("Pack/b.wav", wavBytes(0.2, FRAMES));
+		Path archive = newArchive("short", entries, StandardCharsets.UTF_8);
+
+		byte[] bytes = Files.readAllBytes(archive);
+		int eocd = bytes.length - 22;
+		while (eocd >= 0 && !isEndOfCentralDirectoryAt(bytes, eocd)) eocd--;
+		putU16(bytes, eocd + 8, 3);
+		putU16(bytes, eocd + 10, 3);
+		Files.write(archive, bytes);
+
+		IOException thrown = null;
+		try {
+			new SamplePackArchive(archive).entries();
+		} catch (IOException e) {
+			thrown = e;
+		}
+		Assert.assertNotNull("a directory declaring more records than it holds must be rejected", thrown);
 	}
 
 	/**

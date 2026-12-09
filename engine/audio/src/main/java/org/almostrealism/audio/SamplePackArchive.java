@@ -294,14 +294,17 @@ public class SamplePackArchive implements ConsoleFeatures {
 	}
 
 	/**
-	 * Parses the central-directory headers into entries, stopping at the declared
-	 * count or the first byte that is not a central header.
+	 * Parses exactly the declared number of central-directory headers into entries.
+	 * A directory that holds fewer records than it declares — the next header runs
+	 * past the directory bytes, or does not carry the central-header signature — is
+	 * a truncated or corrupt archive and is rejected rather than silently returning
+	 * the records read so far, so the importer never expands a partial archive.
 	 *
 	 * @param central      the central-directory bytes
 	 * @param totalEntries the count the archive declares
-	 * @return the entries
-	 * @throws IOException if a header runs past the directory or a name cannot be
-	 *                     decoded
+	 * @return the entries, exactly {@code totalEntries} of them
+	 * @throws IOException if a header runs past the directory, a record is missing,
+	 *                     or a name cannot be decoded
 	 */
 	private List<ArchiveEntry> parseCentralHeaders(byte[] central, long totalEntries) throws IOException {
 		ByteBuffer cb = ByteBuffer.wrap(central).order(ByteOrder.LITTLE_ENDIAN);
@@ -309,8 +312,9 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 		int p = 0;
 		for (long index = 0; index < totalEntries; index++) {
-			if (p + 46 > central.length) break;
-			if ((cb.getInt(p) & 0xFFFFFFFFL) != CENTRAL_HEADER) break;
+			if (p + 46 > central.length || (cb.getInt(p) & 0xFFFFFFFFL) != CENTRAL_HEADER) {
+				throw new IOException("Malformed central directory: " + archive);
+			}
 
 			int versionMadeBy = cb.getShort(p + 4) & 0xFFFF;
 			int host = (versionMadeBy >>> 8) & 0xFF;
@@ -453,13 +457,16 @@ public class SamplePackArchive implements ConsoleFeatures {
 		 * any archive-level problem.
 		 *
 		 * <p>Once the destination has been prepared (and possibly created by this
-		 * import), every later failure rolls back first. An {@link IOException} while
-		 * reading the catalogue or opening the archive, or a runtime failure while
-		 * committing already-placed files, therefore removes the files and the
+		 * import), every later failure during extraction rolls back first. An
+		 * {@link IOException} while reading the catalogue or opening the archive, or
+		 * a failure while streaming an entry, therefore removes the files and the
 		 * destination this import created before the exception propagates, so a
 		 * failure never leaves a half-imported pack behind. The exceptions the API
 		 * documents — an unreadable archive or destination — are preserved: they are
-		 * rethrown after the rollback rather than turned into a report.</p>
+		 * rethrown after the rollback rather than turned into a report. The commit
+		 * phase ({@link #commit()}) runs only once extraction has succeeded and is
+		 * best-effort, so it never throws and a placed pack is never rolled back by a
+		 * library-side indexing or analysis hiccup.</p>
 		 *
 		 * @return the import report
 		 * @throws IOException if the archive cannot be opened or the destination
@@ -824,14 +831,27 @@ public class SamplePackArchive implements ConsoleFeatures {
 		 * imported and already-present sample for analysis, recovering an analysis
 		 * failure so the returned promise still completes.
 		 *
+		 * <p>By the time this runs the pack has been extracted safely into the
+		 * library tree, so it is best-effort and never throws: a failure to index or
+		 * to submit analysis for one file is logged and skipped, because the file is
+		 * in place and a later {@link AudioLibrary#refresh()} indexes and analyses it
+		 * anyway. This is what keeps a transient library-side failure from reaching
+		 * {@link #run()}'s rollback and deleting an already-extracted pack, and it
+		 * ensures the library only ever holds index entries and analysis for files
+		 * that remain on disk.</p>
+		 *
 		 * @return the completed report
 		 */
 		private PackImportReport commit() {
 			for (Entry entry : imported) {
-				String libraryId = library.indexFile(entry.file().toFile());
-				if (libraryId != null && !libraryId.equals(entry.identifier())) {
-					warn("Indexed identifier " + libraryId + " for " + entry.file()
-							+ " differs from streamed digest " + entry.identifier());
+				try {
+					String libraryId = library.indexFile(entry.file().toFile());
+					if (libraryId != null && !libraryId.equals(entry.identifier())) {
+						warn("Indexed identifier " + libraryId + " for " + entry.file()
+								+ " differs from streamed digest " + entry.identifier());
+					}
+				} catch (RuntimeException e) {
+					warn("Could not index " + entry.file() + "; a later refresh will index it", e);
 				}
 			}
 
@@ -845,11 +865,15 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 			List<CompletableFuture<Void>> chains = new ArrayList<>();
 			for (Path target : analysisTargets) {
-				chains.add(library.getDetailsForFile(target.toString(), false)
-						.handle((details, error) -> {
-							if (error != null) warn("Analysis failed for " + target, error);
-							return (Void) null;
-						}));
+				try {
+					chains.add(library.getDetailsForFile(target.toString(), false)
+							.handle((details, error) -> {
+								if (error != null) warn("Analysis failed for " + target, error);
+								return (Void) null;
+							}));
+				} catch (RuntimeException e) {
+					warn("Could not submit analysis for " + target + "; a later refresh will analyse it", e);
+				}
 			}
 
 			CompletableFuture<Void> analysis =
