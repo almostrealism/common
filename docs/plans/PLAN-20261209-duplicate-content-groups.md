@@ -44,9 +44,10 @@ file, so these all count as different content and are out of scope:
    analysis records, not files. `ContentIndex.fileFor` already answers "gone" by
    checking `isFile()` at read time. The group query follows the same contract. It
    drops members that no longer exist, and drops a group once fewer than two members
-   remain. An explicit `ContentIndex.forget(File)` is added as well, for a caller that
-   deletes a file through the library and wants the index updated before the next
-   `refresh()`.
+   remain. An explicit `ContentIndex.forget(File)` is added as well, so a future removal
+   surface (open question 3) can update the index before the next `refresh()` rather than
+   wait for the stale entry to be filtered out at read time. No caller reaches it through
+   `AudioLibrary` in this change; it is exercised directly in `ContentIndexTest`.
 5. **The generation counter keeps its current meaning.** `getGeneration()` tells derived
    data (for example `AudioLayerGroupLibrary`'s claimed and pitch caches) that the
    identifier→file resolution moved on. Adding a second path for an identifier that is
@@ -157,11 +158,15 @@ public ContentGroups getContentGroups() { return fileIndex; }
   per-path cache in `FileWaveDataProvider`.
 - **Memory:** the new data is one `File` reference per path, which is the same order as
   the existing `primary` map. Unique files can share a singleton list.
-- **Time:** `duplicateGroups()` is O(paths in multi-member groups), plus one `stat` per
-  such path for the existence check. Unique files are never stat'ed. `put` and `forget`
-  copy the snapshot, as `put` does today. That is O(n) per single-file add, the same
-  cost the index already accepts.
-  <!-- TODO(review): O(paths in multi-member groups) holds only if the snapshot keeps the multi-member identifiers apart; scanning `paths` is O(identifiers). -->
+- **Time:** `duplicateGroups()` scans the `paths` map to find the identifiers with two
+  or more members, which is O(identifiers), then does one `stat` per member of those
+  multi-member groups for the existence check. Unique files are never stat'ed. If that
+  O(identifiers) scan ever proves too costly, the `Snapshot` can carry a precomputed set
+  of the multi-member identifiers, maintained by the builder, `put` and `forget`, which
+  brings the query to O(paths in multi-member groups); that set is not proposed now,
+  because the scan reads only references and hashes nothing. `put` and `forget` copy the
+  snapshot, as `put` does today. That is O(n) per single-file add, the same cost the
+  index already accepts.
 - **Rebuild:** the builder adds one list append per provider to the existing walk.
 
 ## Tests
@@ -194,9 +199,10 @@ identifier is a hash of the bytes, so these need not be valid WAVs, as
   and the snare is in no group.
 - **Add:** `indexFile` of a third identical file adds it to the group. `indexFile` of a
   new identical pair under a new name creates a second group.
-- **Remove:** deleting a copy and calling `forget` shrinks or dissolves the group.
-  Deleting without `forget` hides it as well, and `indexFiles()` agrees.
-  <!-- TODO(review): AudioLibrary exposes only read-only ContentGroups and no unindexFile (open question 3), so this test cannot reach forget through the library; resolve which surface calls forget. -->
+- **Remove:** deleting a copy on disk hides it from the group at read time, and
+  `indexFiles()` agrees after a rebuild. The library exposes no removal surface in this
+  change (open question 3), so this test does not call `forget`; `forget` is exercised
+  directly in `ContentIndexTest.forgetPromotesTheNextPrimary` instead.
 
 - **Read-only:** after the query, every file is still present, byte for byte.
 
