@@ -50,6 +50,7 @@ them in review and the affected items change with it.
 | D11 | Weights when tracing a PDSL document? | **Zero-filled at bound shapes** from a small JSON binding file: the visualiser shows structure and shapes, not values. | Require real weights. |
 | D12 | Which PDSL extensions does the trace entry point load? | **Those on the `ar-tools` class path** (the `PdslExtension` services, including `ar-ml`'s attention primitives). Documents needing explicitly registered primitives from higher modules are a later stage. | Move the entry point to a higher module. |
 | D13 | Browser support | **Current desktop Chrome, Firefox and Safari with WebGL2.** No WebGL1 fallback; the 2D navigation still works when WebGL is unavailable. | Add a WebGL1 path. |
+| D14 | Where do source links point when the export came from an unpushed or modified checkout? | **The default branch, with a visible staleness banner**; links use `generated.commit` only when it is published and the tree was clean (see [Shared data format](#shared-data-format)). | Serve the repository root and link to local files, so links always match the checkout. |
 
 ---
 
@@ -113,6 +114,8 @@ hook can proceed in parallel: the envelope they share is fixed by this plan
     named in the concept map is renamed.
   - Serving `docs/` and opening the shell's demo page renders the whole exported graph instanced;
     clicking a glyph fills the details panel; the search box finds `PackedCollection`.
+  - An export made with an uncommitted edit in the tree records `generated.dirty: true`, and the
+    shell then links source to the default branch and shows the staleness banner (D14).
 
 #### 1.2 Concept explorer v1
 
@@ -213,7 +216,8 @@ shell's search, breadcrumb trail, details panel and legend work on either.
 {
   "schema": "almostrealism-visualise",
   "kind": "concept-graph | pdsl-trace",
-  "generated": { "commit": "<sha>", "at": "<ISO time>", "by": "<generator>" },
+  "generated": { "commit": "<sha>", "dirty": false, "published": true,
+                 "at": "<ISO time>", "by": "<generator>" },
   "groups": [ { "id": "...", "label": "...", "kind": "layer|module|package|stage|...", "parent": "..." } ],
   "nodes":  [ { "id": "...", "label": "...", "kind": "...", "group": "...",
                 "position": [x, y, z], "attrs": { },
@@ -227,10 +231,17 @@ shell's search, breadcrumb trail, details panel and legend work on either.
 - Ids are stable across runs (a type's id is its qualified name; a trace item's id is its stage
   plus its path in that stage), so a link or a saved view survives regeneration.
 - Source links are repository-relative paths and lines. The app turns them into a link to the
-  hosted repository at `generated.commit`; this always resolves. A local checkout resolves them
-  only when the repository root — not just `docs/` — is served, which the Stage 1 launch command
-  ([Build, serve and currency](#build-serve-and-currency)) does not do, so local runs default to
-  the hosted links.
+  hosted repository at `generated.commit`. That link resolves only when the commit has been
+  pushed and the exported files match it, which is not true of an export made from a local
+  checkout with an unpushed commit or uncommitted changes. So the generator also records
+  `generated.dirty` (uncommitted changes to tracked files) and `generated.published` (whether
+  `generated.commit` is an ancestor of the remote default branch, read from the local
+  remote-tracking ref, with no network call). When the commit is published and the tree is
+  clean, links point at `generated.commit`. Otherwise they point at the default branch, and the
+  app shows a banner saying source links may not match the exported code (D14). Local file links
+  are not offered in Stage 1: they resolve only when the repository root — not just `docs/` — is
+  served, which the Stage 1 launch command
+  ([Build, serve and currency](#build-serve-and-currency)) does not do.
 - `concept-graph` payload: the spine, the alignment families with their members and gaps (gap
   text, the types it concerns, and its anchor in `docs/internals/concept-map.md`), and the
   per-layer concept-map entries.
