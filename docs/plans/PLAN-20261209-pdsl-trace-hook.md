@@ -59,6 +59,13 @@ facts that shape the design:
   registrar. `parse(String)` runs `new PdslLexer(source).tokenize()` then `new PdslParser(tokens).parse()`.
   `buildLayer`/`buildModel`/`evaluateConfig`/`evaluateDataDef` each delegate to a fresh interpreter.
   This is the seam the trace attaches to.
+- **Classpath resources are parsed once per JVM.** `parseResource(path)` goes through the private
+  `parseSingleResource`, which memoizes each resource's `Program` in the static `RESOURCE_CACHE`
+  (`computeIfAbsent(..., resource -> parse(readResource(resource)))`). On a cache hit `parse(String)`
+  is **not called at all**. A resource that declares `import`s is then assembled by `mergeResources`
+  into a new `Program` whose definitions come from several documents. Both facts shape §3: a hook
+  placed only in `parse(String)` records nothing for a resource some earlier load already parsed,
+  and a merged program has more than one source document.
 - **`PdslToken`** (`PdslToken.java`) carries `type`, `value`, 1-based `line`, 1-based `column`. It has
   **no** end offset.
 - **`PdslNode`** (`PdslNode.java`) base class carries `final int line, column` (the **start** only),
@@ -71,11 +78,18 @@ facts that shape the design:
   its span.
 - **`PdslInterpreter`** (`PdslInterpreter.java`) sorts definitions into `layerDefs`, `modelDefs`,
   `configDefs`, `dataDefs`, `stateDefs`. `buildLayer(def, …)` creates a `SequentialBlock` and calls
-  `interpretBody(body, block, env)`, which loops `interpretStatement(stmt, block, env)`;
-  `interpretModelBody(body, model, env)` does the model-level equivalent. `interpretStatement` and its
-  helpers (`interpretBranch`, `interpretProduct`, …) add child blocks to the target through
-  `addToBlock`/`addToModel`. Nested statements (`product`, `branch`, `accum`, …) recurse into new
-  `SequentialBlock`s. This is the single choke point where statements become blocks.
+  `interpretBody(body, block, env)`, which loops `interpretStatement(stmt, block, env)`.
+  `interpretModelBody(body, model, env)` is **not** a wrapper around `interpretStatement`: it has its
+  own dispatch over the four statement kinds a model body allows (expression, `let`, `for`, `stack`)
+  and adds results through `addToModel`. `interpretStatement` and its helpers (`interpretBranch`,
+  `interpretProduct`, …) add child blocks to the target through `addToBlock`. Nested statements
+  (`product`, `branch`, `accum`, …) recurse into new `SequentialBlock`s; `for` and `stack` re-enter
+  `interpretBody`/`interpretModelBody` once per iteration or member. A `let` bound to an inline block
+  (`let x = { … }`) calls `block.branch()`, which appends a `BranchBlock` to the target — so a `let`
+  can add a block. A call to another PDSL `layer` goes through `callUserLayer`, which either builds the
+  callee immediately or (when the callee declares no input shape) returns a factory that `addToBlock`
+  applies; either way the callee's own `buildLayer` → `interpretBody` runs inside the caller's
+  statement. The two body loops together are the choke point where statements become blocks.
 - **`SequentialBlock.getBlocks()`** and **`Model.getBlocks()`** expose the child block list;
   `Block.getInputShape()`/`getOutputShape()` give shapes; `Block.describe()` is a string summary.
 - **`Model.compile(…)`** delegates to `CompiledModel.compile`, which builds setup, forward and
@@ -86,6 +100,12 @@ facts that shape the design:
 - **Hooks today:** only the primitive registrar. There is no listener, trace, or JSON/graph export of
   a block or model. `PdslExtension.discover()` loads services via `ServiceLoader`; `ar-ml`'s
   `AttentionPrimitives` is the only provider.
+- **No visualisation directory yet.** `docs/visualise/` (schema and data directories) does not exist
+  on master, and `.gitignore` has no entry for `docs/visualise/data/`. Both are expected from the
+  shared-foundation workstream (see Dependencies).
+- **No JSON Schema validator on any class path.** No `pom.xml` in the repository declares a JSON
+  Schema validation library; `ar-tools` has `jackson-databind`, which parses JSON but does not
+  validate it against a schema. See open question 9.
 
 **Coordination.** Open PR #1264 (`qa/pdsl-20261208-122801`) moves the SAME autoencoder's stage order
 into audio PDSL assets: it touches `engine/ml/.../audio/same_autoencoder.pdsl`, `.../audio/patch_transform.pdsl`,
@@ -127,8 +147,8 @@ Shape of the type (names indicative, to be finalised in review):
   node for its span and the block for its shapes without the trace duplicating either.
 
 `PdslTrace` carries the serialisation of its own stages to the `pdsl-trace` payload as a method on the
-type (not an external exporter): a `PackedCollection` that can produce MIDI events has a
-`toMidiEvents()` method, and by the same rule the trace owns the method that renders its stages. The
+type (not an external exporter): `PatternSystemManager`, which can produce MIDI events, owns its
+`toMidiEvents(...)` method, and by the same rule the trace owns the method that renders its stages. The
 entry point in `ar-tools` wraps that payload in the shared envelope (the envelope is not a
 `domain/graph` concern).
 
@@ -171,15 +191,30 @@ off" guarantee, which concerns the trace's stage lists.
 - `parse(String)` (when `trace != null`) records the **source** and **tokens** stages from the lexer
   output and the **parse** stage from the `Program`. The token list is already in hand between
   `tokenize()` and `parse()`.
+- **Resource loads.** Because `parseSingleResource` skips `parse(String)` on a `RESOURCE_CACHE` hit
+  (see Current state), a traced loader must not take the cached path: when `trace != null`,
+  `parseSingleResource` parses the resource text afresh through `parse(String)` and does **not**
+  store the result in the cache (the untraced path is unchanged). Parsing is a pure function of the
+  text, so the fresh `Program` equals the cached one structurally, and the trace's block→node links
+  then point at the nodes of the program actually built. For a resource with `import`s, the source
+  and tokens stages hold **one document per resource** (labelled by its normalised path), and each
+  parse-node record names the document its span belongs to — a span alone is ambiguous across files.
 - `newInterpreter(program)` passes the trace to the interpreter it constructs. `PdslInterpreter` gains
   an optional `PdslTrace` field (null by default).
 - `PdslInterpreter`, when it has a trace, records the **interpreted** stage once its definition maps
   and the build's `ProgramScope`/`Environment` bindings are populated, and records the **built** stage
   as it builds:
-  - `interpretBody`/`interpretModelBody` wrap each `interpretStatement(stmt, …)` call by snapshotting
-    `block.getBlocks()` size (or `model.getBlocks()` size) before and after, attributing the blocks
-    added in that window to `stmt`'s node (T5). Recursion into nested bodies records the nested
-    `BlockRecord`s under their parent.
+  - `interpretBody` wraps each `interpretStatement(stmt, …)` call, and `interpretModelBody` wraps the
+    handling of each statement in its own loop (it does not call `interpretStatement`), by
+    snapshotting `block.getBlocks()` size (or `model.getBlocks()` size) before and after, attributing
+    the blocks added in that window to `stmt`'s node (T5). Recursion into nested bodies — including a
+    called user `layer`, whose `buildLayer` runs inside the caller's statement — records the nested
+    `BlockRecord`s under their parent, which needs the trace to keep a stack of the record currently
+    being filled (pushed on entry to a body, popped on exit). A `for`/`stack` statement re-enters the
+    body loop on the **same** target block, so its window and its inner statements' windows both see
+    the same new children. The innermost statement is the block's `node` (the schema's `node` is a
+    single reference); the enclosing `for`/`stack` node is recorded on the block as its iteration
+    context (loop variable value or stack member), not as a second owner.
   - Each `BlockRecord` reads `getInputShape()`/`getOutputShape()` off the block, and the weight/
     parameter shapes from the arguments and `WeightRef` resolutions the interpreter performed for that
     statement (shapes are known there; see the open question on enumerating weights off a built block).
@@ -231,7 +266,9 @@ Behaviour:
   `kind: "pdsl-trace"`, the `generated` stamp (commit, time, generator name), and the envelope's
   `nodes`/`edges`/`groups` derived from the stages (one group per stage; `becomes` edges linking each
   item to what it became in the next stage).
-- Output path defaults to `docs/visualise/data/` (git-ignored, D6) or an explicit `--out`.
+- Output path defaults to `docs/visualise/data/` (to be git-ignored, D6) or an explicit `--out`.
+  Neither the directory nor its `.gitignore` entry exists on master today; if the shared-foundation
+  work has not added them when this lands, this work adds the `.gitignore` entry itself.
 
 The entry point owns the JSON binding parsing and the envelope wrapping; `PdslTrace` owns only its own
 payload (§1).
@@ -247,8 +284,8 @@ the envelope. The payload is:
   "document": { "label": "feed_forward.pdsl", "text": "…" },
   "stages": [
     { "id": "source",      "label": "Source" },
-    { "id": "tokens",      "label": "Tokens",      "items": [ { "id": "tok/0", "type": "LAYER", "value": "layer", "span": [34,1,34,6] } ] },
-    { "id": "parse",       "label": "Parse tree",  "items": [ { "id": "parse/swiglu_ffn", "kind": "LayerDef", "label": "swiglu_ffn", "span": [34,1,39,1] } ] },
+    { "id": "tokens",      "label": "Tokens",      "items": [ { "id": "tok/0", "type": "LAYER", "value": "layer", "span": [30,1,30,6] } ] },
+    { "id": "parse",       "label": "Parse tree",  "items": [ { "id": "parse/swiglu_ffn", "kind": "LayerDef", "label": "swiglu_ffn", "span": [30,1,37,2] } ] },
     { "id": "interpreted", "label": "Interpreted", "items": [ { "id": "def/layer/swiglu_ffn", "kind": "layer" }, { "id": "bind/w1", "kind": "weight", "shape": [8,4] } ] },
     { "id": "built",       "label": "Built blocks","items": [ { "id": "block/0", "label": "rmsnorm", "inputShape": [1,4], "outputShape": [1,4], "weights": [[4]], "node": "parse/…", "children": [] } ] },
     { "id": "compiled",    "label": "Compiled",    "items": [ { "id": "op/forward", "label": "forward", "children": [] } ] }
@@ -288,11 +325,14 @@ the parser in `domain/graph` without a new module dependency, which is out of sc
   The parser under test is in `domain/graph`, but the test itself lives in `engine/ml` for the module
   reason given at the head of this section.
 
-- **Schema validation of two bundled documents** (`ar-tools` or `engine/ml`): run the entry point on
+- **Schema validation of two bundled documents** (`ar-tools`, beside `ProfileAnalyzerCLITest` — it
+  runs `PdslTraceCommand`, which lives in `ar-tools`, and `ar-ml` does not depend on `ar-tools`, so
+  this test cannot live in `engine/ml`): run the entry point on
   one bundled **layer** (`feed_forward.pdsl` / `swiglu_ffn`) and one bundled **model** (a small
   transformer/LM model asset not touched by PR #1264), and validate each emitted `pdsl-trace.json`
   against the payload schema (and the shared envelope schema once available). Uses zero-filled weights
-  from a bundled binding file.
+  from a bundled binding file. How the validation is performed is open (question 9): no JSON Schema
+  validator is on any class path today.
 - The existing PDSL suite is run unchanged as the behavioural-equivalence backstop.
 
 Run these narrowly: `PdslLoaderTest`, the new trace test, `FeedForwardAssetTest`, and the parser test —
@@ -311,13 +351,15 @@ the tree:
 3. **The launch entry point in `ar-tools`.** `PdslTraceCommand` with `main`, JSON binding parsing,
    zero-filled weight allocation, model compilation, and envelope wrapping around the trace's payload.
 4. **The `pdsl-trace` payload schema** in `docs/visualise/schema/`, referencing the shared envelope.
-5. **Tests in `engine/ml`** (equivalence, stage presence, span coverage) and the two-document schema
-   validation, plus a bundled binding file.
+5. **Tests in `engine/ml`** (equivalence, stage presence, span coverage, parser spans) and the
+   two-document schema validation in `ar-tools`, plus a bundled binding file.
 
 ## Success criteria
 
 - `swiglu_ffn` traced: every stage present; every built block links to a parse node whose span covers
   its statement; traced shapes equal untraced shapes. (Acceptance from release plan §1.3.)
+- The same holds when `feed_forward.pdsl` was already in `RESOURCE_CACHE` before the traced load
+  (the source, tokens and parse stages are still present).
 - An untraced build produces identical blocks and shapes to master; the existing PDSL tests pass
   unchanged.
 - The entry point on one bundled layer and one bundled model writes `pdsl-trace.json` files that
@@ -346,18 +388,25 @@ Each is listed with a recommended answer.
    rather than reflecting them off the built block. The `built` stage then reports, per block, the
    shapes that fed it. If a block-level accessor is wanted later, that is a separate `Block`/`Tracking`
    enhancement, out of scope here.
-2. **Block↔statement attribution for statements that add nothing or add many.** A `let` adds no block;
-   a `product`/`accum` adds one composite with nested children. *Recommendation:* the before/after
-   child-count diff handles both — zero new children means the statement maps to no block (recorded as
-   such), and the one composite's children are recorded by recursion. Verify against `swiglu_ffn`,
-   whose `product(...)` is exactly this case.
+2. **Block↔statement attribution for statements that add nothing or add many.** A `let` bound to an
+   ordinary expression adds no block; a `let` bound to an inline block adds a `BranchBlock` through
+   `block.branch()`; a `product`/`accum` adds one composite with nested children; a `for`/`stack` adds
+   one block per iteration or member. *Recommendation:* the before/after child-count diff handles all
+   of these — zero new children means the statement maps to no block (recorded as such), the inline
+   `let`'s `BranchBlock` is attributed to the `let`, and a composite's children are recorded by
+   recursion. Verify against `swiglu_ffn`, whose `product(...)` is the composite case; the test
+   fixture should also cover an inline-block `let` and a `for`, which `swiglu_ffn` does not contain.
 3. **Attaching a trace to a reused/cached loader.** A `PdslTrace` records one run; a loader reused
    across runs with a single trace would conflate them. *Recommendation:* make the trace a
    constructor-injected per-run field (T2); the entry point builds a dedicated loader per trace.
    Document that a traced loader is single-run.
 4. **`RESOURCE_CACHE` and end positions.** The parse cache shares one `Program` across builds. End
    positions are set once at parse time and are immutable thereafter, so cache sharing is safe. *No
-   change needed;* a test parses a cached resource twice and asserts identical spans.
+   change needed;* a test parses a cached resource twice and asserts identical spans. The cache does
+   matter to the trace itself: a cache hit never reaches `parse(String)`, which is why §3 has a traced
+   loader parse resources afresh. The equivalence test should therefore load `feed_forward.pdsl` as a
+   resource **after** an untraced load of it has populated the cache, so it fails if the bypass is
+   missing.
 5. **Compiled stage cost and backend.** Compiling a model allocates real operations even with
    zero-filled weights, and some assets are large. *Recommendation:* keep the compiled stage opt-in at
    the entry point (compile only when asked), default the model fixture to a small asset, and run the
@@ -374,3 +423,19 @@ Each is listed with a recommended answer.
 8. **`InlineBlock` synthetic-node spans.** Parser-synthesised `InlineBlock`s have only a start.
    *Recommendation:* they keep start-as-end (the default), which the design explicitly accepts; the
    span-coverage test asserts coverage for the author-written statements, not the synthetic nodes.
+9. **How the schema-validation test validates.** No module declares a JSON Schema validator, and
+   agents may not add dependencies. The options are: (a) the project owner adds a validator
+   dependency to `ar-tools` (test scope) before this work starts; (b) the test checks the emitted
+   JSON's structure with `jackson-databind` against the fields the schema requires, and the schema
+   file is validated separately (for example by a Python check in CI); (c) defer real validation to
+   the visualiser workstream. *Recommendation:* (a) if the owner is willing, since the success
+   criterion says "validate against the payload schema"; otherwise (b), with the success criterion
+   reworded to match what the test actually checks. This needs a decision before implementation.
+10. **Nested user-layer calls and the trace stack.** A statement that calls another PDSL `layer`
+    builds the callee inside that statement (immediately, or when `addToBlock` applies the returned
+    factory), and the callee's statements run their own body loop. *Recommendation:* the trace keeps
+    a stack of the `BlockRecord` being filled, so the callee's records nest under the calling
+    statement's block. `swiglu_ffn` does not exercise this — `rmsnorm`, `dense` and `silu` are
+    built-ins (`PdslBuiltins`), not PDSL layers — so the span-coverage test needs a second small
+    fixture in which one `layer` calls another, and asserts the callee's blocks nest beneath the
+    calling statement with spans inside the callee's definition.
