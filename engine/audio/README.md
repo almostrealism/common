@@ -565,8 +565,10 @@ such as per-frame recompilation, rather than promising a specific speed, since t
 depends on the hardware lane.
 
 The phase-propagation scan is a lower-triangular matrix multiply, so it is quadratic in the frame
-count and per-second cost grows for very long inputs; whole-song offline processing at a flat
-per-second cost needs a non-quadratic scan or block-wise processing (tracked follow-up). The
+count and per-second cost grows for very long inputs; the transient-onset segment lookup does the
+same running-maximum over frames with a second frame-by-frame matrix, so it is quadratic in both
+time and memory as well. Whole-song offline processing at a flat per-second cost needs a
+non-quadratic scan or block-wise processing for both (tracked follow-up). The
 resample used by pitch-shift is linear with no anti-aliasing, so an upward shift (which downsamples)
 can fold content above the target Nyquist frequency; a higher-quality resampler is a tracked
 follow-up.

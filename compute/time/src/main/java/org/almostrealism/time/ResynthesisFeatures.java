@@ -219,6 +219,12 @@ public interface ResynthesisFeatures extends TemporalFeatures {
 	 * every frame has a segment start. The segment start is the running maximum of the onset frame
 	 * indices, computed per frame with a triangular selection so the whole step stays in the graph.
 	 *
+	 * <p>The triangular selection materialises a {@code numFrames * numFrames} candidate matrix, so
+	 * this scan is quadratic in the frame count in both time and memory, like the
+	 * {@link MatrixFeatures#cumulativeRowSum cumulativeRowSum} phase propagation it accompanies. For
+	 * the few hundred frames of a few seconds of audio this is inexpensive, but very long inputs need
+	 * a segmented running-maximum scan (a tracked follow-up).</p>
+	 *
 	 * @param mag           the per-frame magnitudes, shaped {@code [numFrames, fftSize]}
 	 * @param previousIndex the flat index of each element's previous-frame counterpart
 	 * @param numFrames     the number of frames
