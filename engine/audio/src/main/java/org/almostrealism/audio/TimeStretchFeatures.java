@@ -170,9 +170,13 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * {@link WaveData} at the source sample rate. The stretch factor is {@code synthesisHop /
 	 * analysisHop} and a source of at least one analysis frame yields
 	 * {@code (numFrames-1)*synthesisHop + fftSize} frames. A source shorter than one analysis frame
-	 * is zero-padded to one frame for analysis, and the result is trimmed back to the stretched
-	 * length of the original source, {@code round(frames * synthesisHop / analysisHop)} (at least
-	 * one), so the padding does not change the output duration.
+	 * is zero-padded to one frame for analysis, and the result is trimmed back towards the stretched
+	 * length of the original source, {@code round(frames * synthesisHop / analysisHop)} (clamped to
+	 * {@code [1, fftSize]}). A single analysis frame gives the phase vocoder nothing to re-time, so
+	 * such a sub-frame source has its length adjusted but its content reconstructed at the original
+	 * timing (a stretch truncates or zero-extends rather than re-timing the spectrum); an upward
+	 * stretch whose requested length exceeds {@code fftSize} is capped at {@code fftSize}. This is a
+	 * known limitation for clips shorter than {@code fftSize}.
 	 *
 	 * @param source       the audio to re-time
 	 * @param fftSize      the STFT frame size
@@ -195,7 +199,6 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		int outLength = (int) synthesized;
-		// TODO(review): a one-frame padded input is trimmed or zero-extended, not re-timed; content is not stretched
 		if (padded) {
 			long requested = Math.round(source.getFrameCount() * (double) synthesisHop / analysisHop);
 			outLength = (int) Math.max(1, Math.min(synthesized, requested));
