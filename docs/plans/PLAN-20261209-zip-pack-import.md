@@ -108,10 +108,14 @@ The decisions, each expanded later:
   blocking per-file analysis (§5).
 - **No ZIP handling exists** in `engine/audio` or `studio`. `ar-audio` depends on `ar-utils`,
   commons-codec and junit, so the JDK is the only ZIP reader available.
-- **Open PR #1256** edits `engine/audio/.../audio/WavFile.java` (MIDI unity note in a `smpl` chunk)
-  and `engine/audio/.../audio/data/WaveData.java`. **This plan edits neither file.** Tests call the
-  existing `WavFile.newWavFile(…)` / `WaveData.save` API to write fixture WAVs. They only call it,
-  so a rebase over #1256 cannot conflict.
+- **The `smpl`-chunk sampler-metadata work is already on master**, and this branch already carries
+  it: the MIDI unity-note write in `engine/audio/.../audio/WavFile.java` and
+  `engine/audio/.../audio/data/WaveData.java`. It added `SamplerInfo` overloads —
+  `WavFile.newWavFile(…, SamplerInfo)`, `WaveData.save(File, int rootNote)` and
+  `WaveData.save(File, WavFile.SamplerInfo)` — alongside the plain signatures. **This plan edits
+  neither file.** Tests call the plain `WavFile.newWavFile(file, numChannels, numFrames, validBits,
+  sampleRate)` / `WaveData.save(File)` API, which is unchanged, to write fixture WAVs. They only
+  call it, so there is no conflict with that work.
 
 ---
 
@@ -632,8 +636,9 @@ test_classes:["SamplePackArchiveTest","ArchiveEntryTest"]`.
   *Recommended:* keep it minimal (EOCD, ZIP64 locator, central headers). On any structural
   inconsistency throw rather than guess, and cross-check each catalogue name against
   `ZipFile.getEntry(name) != null`. A name present in only one of them is `CORRUPT_ENTRY`.
-- **R8: PR #1256.** No shared files (§2). If it merges first, fixture writing may gain an optional
-  unity-note argument, but the tests use the existing signatures.
+- **R8: the merged `smpl`-chunk sampler-metadata work.** No shared files (§2). It is already on
+  master and on this branch; it only added `SamplerInfo` overloads, so the plain
+  `newWavFile`/`save` signatures the fixtures use are unchanged. No action needed.
 
 ---
 
