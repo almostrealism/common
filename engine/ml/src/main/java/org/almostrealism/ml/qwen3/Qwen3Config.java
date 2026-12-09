@@ -1,6 +1,7 @@
 package org.almostrealism.ml.qwen3;
 
 import org.almostrealism.ml.TransformerConfig;
+import org.almostrealism.model.WeightGroup;
 
 import java.nio.ByteBuffer;
 import java.util.Map;
@@ -107,6 +108,48 @@ public class Qwen3Config extends TransformerConfig {
 	                   boolean sharedWeights, double ropeTheta) {
 		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights);
 		this.ropeTheta = ropeTheta;
+	}
+
+	/**
+	 * Create Qwen3Config with a head size that is given rather than derived from {@code dim}.
+	 *
+	 * @param dim           width of the residual stream
+	 * @param hiddenDim     width of the feed-forward network's hidden layer
+	 * @param layerCount    number of decoder layers
+	 * @param headCount     number of query heads
+	 * @param kvHeadCount   number of key/value heads
+	 * @param vocabSize     vocabulary size
+	 * @param seqLen        number of positions the key and value caches hold
+	 * @param sharedWeights whether the output projection is the embedding table
+	 * @param ropeTheta     base frequency of the rotary embedding
+	 * @param headSize      size of each attention head
+	 */
+	protected Qwen3Config(int dim, int hiddenDim, int layerCount, int headCount,
+						  int kvHeadCount, int vocabSize, int seqLen,
+						  boolean sharedWeights, double ropeTheta, int headSize) {
+		super(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights, headSize);
+		this.ropeTheta = ropeTheta;
+	}
+
+	/**
+	 * Returns the name of the PDSL model, under {@code /pdsl/}, that computes this configuration
+	 * over the given checkpoint: {@code qwen3} for a checkpoint with QK-norm weights and
+	 * {@code qwen2} (Qwen2 and Qwen2.5) for one without. Both read the output projection from the
+	 * embedding table.
+	 *
+	 * @param weights the checkpoint
+	 * @return the model's name, which is also its file name without the extension
+	 * @throws UnsupportedOperationException if this configuration has an output projection of its
+	 *                                       own, which neither model reads
+	 */
+	public String pdslModel(WeightGroup weights) {
+		if (!sharedWeights) {
+			throw new UnsupportedOperationException("The Qwen model files read the output projection"
+					+ " from the embedding table; a checkpoint with a separate lm_head.weight needs a"
+					+ " model file that names it");
+		}
+
+		return weights.containsKey("model.layers.0.self_attn.q_norm.weight") ? "qwen3" : "qwen2";
 	}
 
 	/**

@@ -733,7 +733,10 @@ pre-norm transformer layer. `sequence_attention.pdsl`, `sdpa.pdsl` and
 feed-forward networks. `resampling_transformer.pdsl` is one layer of a learned-resampling
 transformer: differential attention within each attention chunk and a gated feed-forward, both
 normalized with `dynamic_tanh`. `qwen2.pdsl`, `qwen3.pdsl` and `t5gemma_encoder.pdsl` are whole
-models and encoders. `causal_lm.pdsl` is the small language model the platform trains from scratch,
+models and encoders. `qwen3_moe.pdsl` is the Qwen3 mixture-of-experts decoder (the text decoder of
+the Qwen3-Omni models). Each of its layers is `transformer_qk_norm_mixture`, which uses `mixture`
+to route each token to the chosen experts' `swiglu` networks, and its attention is wider than its
+residual stream. `causal_lm.pdsl` is the small language model the platform trains from scratch,
 in both of its forward passes: the full window it trains with, from token ids through `embedding` to
 `log_softmax` log-probabilities, and the single position it decodes with through key/value caches.
 `midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec and mixdown assets.

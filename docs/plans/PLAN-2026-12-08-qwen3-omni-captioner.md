@@ -57,6 +57,15 @@ tags the platform already computes.
    loaded from the sharded checkpoint, checked against reference logits for a short prompt.
    Multimodal rotary positions reduce to ordinary positions for text-only input, so text
    generation can be validated before audio is wired in.
+   Done so far:
+   - The attention layers no longer assume the stream is heads × head_size wide.
+   - `transformer_qk_norm_mixture` and `swiglu` added.
+   - `Qwen3MoeConfig` with an explicit head size; `Qwen3` picks the model file through
+     `Qwen3Config.pdslModel`.
+   - Synthetic check: identical experts must reproduce `qwen3.pdsl`.
+   - `engine/ml/scripts/qwen3_moe_reference.py`, a numpy transcription of the decoder over the
+     memory-mapped shards. It continues "The capital of France is" with " Paris. True".
+     `Qwen3OmniDecoderTest` compares the framework's top logits with it at every position.
 3. **The audio encoder and mel front end**: 128-bin log-mel (the FFT is in `compute/time`),
    the convolutional downsampler, windowed attention layers, and the projection into the
    decoder's embedding space; then the multimodal rotary positions for audio tokens.

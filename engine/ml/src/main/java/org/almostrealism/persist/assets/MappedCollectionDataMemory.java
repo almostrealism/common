@@ -18,6 +18,8 @@ package org.almostrealism.persist.assets;
 
 import org.almostrealism.hardware.mem.FileMapping;
 
+import java.nio.ByteBuffer;
+
 /**
  * Read-only memory backed by collection data still in the file it was written
  * to.
@@ -43,6 +45,12 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 	private FileMapping mapping;
 
 	/**
+	 * The values' bytes within the mapping, position 0 being the first value's;
+	 * {@code null} once destroyed.
+	 */
+	private ByteBuffer values;
+
+	/**
 	 * Creates memory over the values the given reference locates.
 	 *
 	 * @param provider  the managing provider
@@ -55,6 +63,7 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 		super(provider);
 		this.reference = reference;
 		this.mapping = mapping;
+		this.values = mapping.range(reference.getValueOffset(), reference.getValueLength());
 	}
 
 	/** Returns where the values are, and what they are. */
@@ -65,7 +74,7 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 
 	@Override
 	protected double valueAt(int index) {
-		FileMapping current = mapping;
+		ByteBuffer current = values;
 
 		if (current == null) {
 			throw new IllegalStateException("Memory has been destroyed");
@@ -76,7 +85,7 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 					" outside 0.." + (reference.getCount() - 1));
 		}
 
-		return reference.valueAt(current.buffer(), index);
+		return reference.valueAt(current, index);
 	}
 
 	/**
@@ -87,6 +96,7 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 	protected void destroy() {
 		FileMapping released = mapping;
 		mapping = null;
+		values = null;
 		if (released != null) released.release();
 	}
 }

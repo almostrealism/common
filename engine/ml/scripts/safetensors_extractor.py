@@ -143,6 +143,64 @@ def _upcast(array):
     return array
 
 
+class SafetensorsCheckpoint:
+    """A sharded ``.safetensors`` checkpoint read one tensor at a time.
+
+    ``load_safetensors`` reads a whole file through the ``safetensors``
+    package. A checkpoint of tens of gigabytes is better read only as far as a
+    computation needs it, and a reference computation should not depend on a
+    package beyond numpy, so this reader parses the format itself: each file
+    starts with an 8-byte little-endian header length and a JSON header giving
+    every tensor's dtype, shape and byte range after the header. The files are
+    memory-mapped, so a tensor costs nothing until it is read.
+
+    ``directory`` is a checkpoint directory: every ``.safetensors`` file in it
+    is a shard, and each tensor name must belong to exactly one of them.
+    """
+
+    _DTYPES = {"F32": np.float32, "F16": np.float16, "BF16": np.uint16,
+               "I64": np.int64, "I32": np.int32, "I16": np.int16, "I8": np.int8,
+               "U8": np.uint8, "BOOL": np.bool_}
+
+    def __init__(self, directory):
+        import json
+        self._tensors = {}
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".safetensors"):
+                continue
+            path = os.path.join(directory, name)
+            with open(path, "rb") as handle:
+                length = struct.unpack("<Q", handle.read(8))[0]
+                header = json.loads(handle.read(length))
+            data = np.memmap(path, dtype=np.uint8, mode="r", offset=8 + length)
+            for key, entry in header.items():
+                if key == "__metadata__":
+                    continue
+                if key in self._tensors:
+                    raise ValueError(f"{key} is defined by more than one shard")
+                self._tensors[key] = (data, entry)
+
+    def keys(self):
+        """Return the name of every tensor in the checkpoint."""
+        return self._tensors.keys()
+
+    def tensor(self, key):
+        """Read one tensor, with every floating type upcast to ``float32``.
+
+        ``bfloat16`` is the upper half of a ``float32``, so it is widened by
+        shifting its 16 bits into the high half of a 32-bit word.
+        """
+        data, entry = self._tensors[key]
+        begin, end = entry["data_offsets"]
+        dtype = entry["dtype"]
+        values = data[begin:end].view(self._DTYPES[dtype])
+        if dtype == "BF16":
+            values = (values.astype(np.uint32) << 16).view(np.float32)
+        elif values.dtype.kind == "f":
+            values = values.astype(np.float32)
+        return values.reshape(entry["shape"])
+
+
 # ---------------------------------------------------------------------------
 # Remapping
 # ---------------------------------------------------------------------------

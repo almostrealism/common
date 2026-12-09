@@ -319,11 +319,12 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	}
 
 	/**
-	 * Build the transformer from its PDSL model file: {@code /pdsl/qwen3.pdsl} for a checkpoint
-	 * with QK-norm weights, {@code /pdsl/qwen2.pdsl} (Qwen2 and Qwen2.5) otherwise. The file
+	 * Build the transformer from the PDSL model file the configuration
+	 * {@link Qwen3Config#pdslModel names}: {@code /pdsl/qwen3.pdsl} for a checkpoint with QK-norm
+	 * weights, {@code /pdsl/qwen2.pdsl} (Qwen2 and Qwen2.5) for one without, and
+	 * {@code /pdsl/qwen3_moe.pdsl} for a {@link Qwen3MoeConfig mixture of experts}. The file
 	 * describes everything from the token's embedding to the vocabulary logits: every decoder
-	 * layer, the final RMSNorm and the output projection, which reuses the embedding table. This
-	 * method binds the checkpoint, the configuration and the position, compiles the result, and
+	 * layer, the final RMSNorm and the output projection. This method binds the checkpoint, the configuration and the position, compiles the result, and
 	 * looks up each token's embedding row as the model's input.
 	 *
 	 * <p>The position and compiled transformer created here belong to this instance, which
@@ -334,11 +335,7 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 	 * @return Autoregressive model ready for inference
 	 */
 	protected AutoregressiveModel<Integer> model(OperationProfile profile, ComputeRequirement... requirements) {
-		if (!config.sharedWeights) {
-			throw new UnsupportedOperationException("The Qwen model files read the output projection"
-					+ " from the embedding table; a checkpoint with a separate lm_head.weight needs a"
-					+ " model file that names it");
-		}
+		String modelName = config.pdslModel(stateDict);
 
 		// Placeholder for the index of the current step (position in sequence)
 		this.position = new PackedCollection(1);
@@ -349,9 +346,6 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		args.put("settings", config.toPdslSettings());
 		args.put("position", p(position));
 
-		// Qwen3 normalizes each query and key head (QK-norm); Qwen2 and Qwen2.5 do not, and
-		// have projection biases instead. Each architecture is one model file.
-		String modelName = stateDict.containsKey("model.layers.0.self_attn.q_norm.weight") ? "qwen3" : "qwen2";
 		PdslLoader loader = new PdslLoader();
 		Model transformer = loader.buildModel(loader.parseResource("/pdsl/" + modelName + ".pdsl"),
 				modelName, shape(1, config.dim), stateDict, args, requirements);

@@ -37,6 +37,13 @@
  * rotation can reach any position, which it can when freq_cis is bound to the inverse
  * frequencies rather than a seq_len-row table (see rotate_heads).
  *
+ * Width: the shapes in this file are written for a model whose residual stream is as wide as its
+ * attention, dim = heads * head_size. Not every model is (a Qwen3 mixture-of-experts decoder has
+ * a 2048-wide stream and 32 heads of 128). For those, the query projection dense(wq) and
+ * everything up to wo, and every cache row, are heads * head_size wide, while the input and the
+ * output of dense(wo) are the stream's width. The attention layers therefore declare no input
+ * shape: a caller builds them for the stream it has, and wo sets the width of what they return.
+ *
  * Grouped-query attention: the caches hold one key and one value per QUERY head, so a
  * model with kv_heads < heads duplicates each KV head for the heads / kv_heads query heads
  * it serves before the cache write (repeat_each). With kv_heads == heads that stage passes
@@ -121,7 +128,7 @@ layer attention(heads: int, kv_heads: int, head_size: int,
                 wq: weight, wk: weight, wv: weight, wo: weight,
                 bq: weight, bk: weight, bv: weight,
                 freq_cis: weight, position: scalar, epsilon: float,
-                key_cache: weight, value_cache: weight) -> [1, heads * head_size] {
+                key_cache: weight, value_cache: weight) {
     rmsnorm(rms_att_weight, epsilon)
 
     branch keys {
@@ -141,7 +148,6 @@ layer attention(heads: int, kv_heads: int, head_size: int,
     rotate_heads(heads, head_size, freq_cis, position)
     attend(heads, head_size, position, key_cache, value_cache)
     dense(wo)
-    reshape([1, heads * head_size])
 }
 
 /**
@@ -165,7 +171,7 @@ layer attention_qk_norm(heads: int, kv_heads: int, head_size: int,
                         bq: weight, bk: weight, bv: weight,
                         qk_norm_q: weight, qk_norm_k: weight,
                         freq_cis: weight, position: scalar, epsilon: float,
-                        key_cache: weight, value_cache: weight) -> [1, heads * head_size] {
+                        key_cache: weight, value_cache: weight) {
     rmsnorm(rms_att_weight, epsilon)
 
     branch keys {
@@ -187,7 +193,6 @@ layer attention_qk_norm(heads: int, kv_heads: int, head_size: int,
     rotate_heads(heads, head_size, freq_cis, position)
     attend(heads, head_size, position, key_cache, value_cache)
     dense(wo)
-    reshape([1, heads * head_size])
 }
 
 /**
@@ -207,7 +212,7 @@ layer attention_mra(heads: int, kv_heads: int, head_size: int,
                     wq: weight, wk: weight, wv: weight, wo: weight,
                     q_head_groups: rope_groups, kv_head_groups: rope_groups,
                     position: scalar, epsilon: float,
-                    key_cache: weight, value_cache: weight) -> [1, heads * head_size] {
+                    key_cache: weight, value_cache: weight) {
     rmsnorm(rms_att_weight, epsilon)
 
     branch keys {
@@ -227,5 +232,4 @@ layer attention_mra(heads: int, kv_heads: int, head_size: int,
     rotate_head_groups(heads, head_size, q_head_groups)
     attend(heads, head_size, position, key_cache, value_cache)
     dense(wo)
-    reshape([1, heads * head_size])
 }

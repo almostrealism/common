@@ -58,7 +58,10 @@ public class TransformerConfig {
 	/** Whether the token embedding table is shared with the classifier. */
 	public final boolean sharedWeights;
 
-	/** Size of each attention head ({@code dim / headCount}). */
+	/**
+	 * Size of each attention head: {@code dim / headCount} unless the model gives it, as a model
+	 * whose attention is wider or narrower than its residual stream does.
+	 */
 	public final int headSize;
 
 	/**
@@ -80,8 +83,8 @@ public class TransformerConfig {
 		this.vocabSize = Math.abs(vocabSize);
 		this.seqLen = buffer.getInt();
 		this.sharedWeights = vocabSize > 0;
+		this.headSize = headCount > 0 ? dim / headCount : 0;
 		validate();
-		this.headSize = dim / headCount;
 	}
 
 	/**
@@ -101,6 +104,31 @@ public class TransformerConfig {
 	 */
 	protected TransformerConfig(int dim, int hiddenDim, int layerCount, int headCount,
 								int kvHeadCount, int vocabSize, int seqLen, boolean sharedWeights) {
+		this(dim, hiddenDim, layerCount, headCount, kvHeadCount, vocabSize, seqLen, sharedWeights,
+				headCount > 0 ? dim / headCount : 0);
+	}
+
+	/**
+	 * Constructs and validates a configuration whose head size is given rather than derived from
+	 * {@code dim}, for a model whose attention width {@code headCount * headSize} differs from the
+	 * width of its residual stream.
+	 *
+	 * @param dim           transformer embedding dimension
+	 * @param hiddenDim     FFN hidden layer dimension
+	 * @param layerCount    number of transformer layers
+	 * @param headCount     number of query attention heads
+	 * @param kvHeadCount   number of key/value attention heads
+	 * @param vocabSize     vocabulary size (positive)
+	 * @param seqLen        maximum sequence length
+	 * @param sharedWeights whether embedding and output weights are shared
+	 * @param headSize      size of each attention head
+	 * @throws IllegalArgumentException if any size other than {@code layerCount} is not positive,
+	 *                                  if {@code layerCount} is negative, or if {@code headCount}
+	 *                                  does not divide {@code dim}
+	 */
+	protected TransformerConfig(int dim, int hiddenDim, int layerCount, int headCount,
+								int kvHeadCount, int vocabSize, int seqLen, boolean sharedWeights,
+								int headSize) {
 		this.dim = dim;
 		this.hiddenDim = hiddenDim;
 		this.layerCount = layerCount;
@@ -109,8 +137,8 @@ public class TransformerConfig {
 		this.vocabSize = vocabSize;
 		this.seqLen = seqLen;
 		this.sharedWeights = sharedWeights;
+		this.headSize = headSize;
 		validate();
-		this.headSize = dim / headCount;
 	}
 
 	/**
@@ -133,6 +161,10 @@ public class TransformerConfig {
 
 		if (dim % headCount != 0) {
 			throw new IllegalArgumentException("dim " + dim + " is not divisible by " + headCount + " heads");
+		}
+
+		if (headSize <= 0) {
+			throw new IllegalArgumentException("headSize must be positive, not " + headSize);
 		}
 	}
 

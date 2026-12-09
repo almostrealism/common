@@ -326,6 +326,31 @@ def test_bf16_upcast_to_fp32(tmp_path):
     np.testing.assert_array_equal(loaded["t"], values)
 
 
+def test_checkpoint_reads_each_tensor_of_every_shard(tmp_path):
+    first = np.array([[1.5, -2.0], [0.0, 3.0], [0.5, 4.0]], dtype=np.float32)
+    second = np.array([-0.25, 8.0], dtype=np.float32)
+    _write_safetensors_bf16(str(tmp_path / "model-1.safetensors"), {"a.weight": first})
+    _write_safetensors_bf16(str(tmp_path / "model-2.safetensors"), {"b.weight": second})
+    (tmp_path / "config.json").write_text("{}")
+
+    checkpoint = core.SafetensorsCheckpoint(str(tmp_path))
+
+    assert sorted(checkpoint.keys()) == ["a.weight", "b.weight"]
+    a = checkpoint.tensor("a.weight")
+    assert a.dtype == np.float32 and a.shape == (3, 2)
+    np.testing.assert_array_equal(a, first)
+    np.testing.assert_array_equal(checkpoint.tensor("b.weight"), second)
+
+
+def test_checkpoint_rejects_a_tensor_in_two_shards(tmp_path):
+    values = np.array([1.0, 2.0], dtype=np.float32)
+    _write_safetensors_bf16(str(tmp_path / "model-1.safetensors"), {"t": values})
+    _write_safetensors_bf16(str(tmp_path / "model-2.safetensors"), {"t": values})
+
+    with pytest.raises(ValueError, match="more than one shard"):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
 def test_fp16_upcast_to_fp32(tmp_path):
     values = np.array([1.25, -0.5, 2.0], dtype=np.float16)
     st_path = str(tmp_path / "fp16.safetensors")
