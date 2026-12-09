@@ -163,6 +163,32 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An explicit head size is accepted, and passes {@link Qwen3Config#validate()} on the loading
+	 * path, even when the residual width is not divisible by the head count. This is the case the
+	 * explicit-head-size configuration exists for: a mixture-of-experts decoder whose attention
+	 * width differs from its residual stream.
+	 */
+	@Test(timeout = 60000)
+	public void explicitHeadSizeAllowsResidualWidthNotDivisibleByHeads() {
+		Qwen3MoeConfig config = new Qwen3MoeConfig(18, 6, 1, 4, 2, 8, 50, 32, 1e6, 4, 2, true, 1e-6);
+		Assert.assertEquals(8, config.headSize);
+		Assert.assertEquals(18, config.dim);
+		Assert.assertNotEquals(0, config.dim % config.headCount);
+		config.validate();
+	}
+
+	/** A derived head size still requires the residual width to divide evenly among the heads. */
+	@Test(timeout = 60000)
+	public void derivedHeadSizeRejectsResidualWidthNotDivisibleByHeads() {
+		try {
+			new Qwen3Config(18, 54, 2, 4, 2, 100, 16);
+			Assert.fail("a residual width not divisible by the head count was accepted with a derived head size");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("not divisible"));
+		}
+	}
+
+	/**
 	 * Builds a mixture-of-experts checkpoint from a dense one: the attention and norms are the
 	 * dense checkpoint's, every expert of a layer holds that layer's dense feed-forward weights, each
 	 * layer has a random router, and the output projection is the embedding table. The tensors other
