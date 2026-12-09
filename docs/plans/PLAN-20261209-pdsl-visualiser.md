@@ -413,10 +413,26 @@ This is foundation work: the schema, `repoLink` and the banner are shared by bot
 belongs on #1269 (or a follow-up to it), not in the PDSL app. Once it lands:
 - `PdslTraceCommand` gains `--dirty` and `--published` (valueless flags, A6), written into
   `generated`. The Java command does not run git itself.
-- `generate-pdsl-samples.py` computes them as the release plan says: `git status --porcelain` for
-  tracked files, and `git merge-base --is-ancestor <commit> origin/<default>` against the local
-  remote-tracking ref, with no network call.
+- `generate-pdsl-samples.py` computes them by the release plan's rule ("Shared data format"):
+  - `dirty` is true when the traced input is not exactly the committed tree. That includes an
+    untracked file, not only a modified or deleted tracked one, so the check is
+    `git status --porcelain --untracked-files=all`. It runs over the documents a sample reads
+    (`engine/ml/src/main/resources/pdsl/` and `docs/visualise/pdsl/samples/`), because node
+    `source` links point only into those documents. An untracked `.pdsl` file that a sample
+    reads would otherwise be exported as clean.
+  - `published` is `git merge-base --is-ancestor <commit> origin/<default>` against the local
+    remote-tracking ref, with no network call. The release plan's open question 1 (does a commit
+    reachable only from a feature branch count as published?) may change this rule. Whatever it
+    settles applies here unchanged.
 - The PDSL app gets the banner and link behaviour from the shell, and adds nothing of its own.
+
+**Conflict with item 1.3's acceptance.** The release plan's item 1.3 (the trace hook, #1273) now
+also requires the trace's `generated` block to carry `commit`, `dirty` and `published`, computed by
+the same rule as the concept-graph export. While the foundation schema forbids `dirty` and
+`published`, #1273 cannot meet that criterion and also write files that validate. A1 therefore
+writes only `commit` for now. This also differs from item 1.3 as written, which has the trace
+entry point compute the flags rather than the sample script; that choice is the release plan's
+open question 2, discussed next. Raise both points on #1273 together with A1.
 
 Keeping git out of the Java command is one of the alternatives the release plan leaves open in its
 open question 2 ("one provenance rule in two languages"): the trace records only `commit`, and the
@@ -638,7 +654,7 @@ Durable files (code, javadoc, READMEs) describe behaviour and never cite this pl
 
 | # | Risk / question | Recommended answer |
 |---|---|---|
-| R1 | **Dependency timing.** #1269 and #1273 are unmerged, and A1 is a defect in #1273. As of this review, no comment on #1273 raises A1. | Raise A1 on PR #1273 now, so it merges conformant. Start implementation when both are on master. If they are not, merge both branches into this one (only `.gitignore` overlaps). |
+| R1 | **Dependency timing.** #1269 and #1273 are unmerged, and A1 is a defect in #1273. As of this review, no comment on #1273 raises A1. The release plan's item 1.3 acceptance now also asks for `dirty`/`published` in the trace, which the foundation schema rejects (see [Source links and D14](#source-links-and-d14)). | Raise A1 on PR #1273 now, so it merges conformant, and note there that its `dirty`/`published` criterion waits on the foundation schema and on the release plan's open question 2. Start implementation when both are on master. If they are not, merge both branches into this one (only `.gitignore` overlaps). |
 | R2 | **Operation attribution (A6) may not be reliable.** Optimisation can merge kernels across layers. Operation-list names come from `DefaultCellularLayer` (`"<name> Layer (Forward)"`), and no interface exposes a block's name, so a name-based match would need a cast to a concrete class, which the design rules forbid. | Phase 1 inspects the real `swiglu_ffn` profile tree. If attribution can be made by structure (the order of the model's forward operation-list children against the leaf built records), use it. Wherever it cannot, mark operations `attributed: false` and link them only to the compiled root. The acceptance's "operations it compiled to" is then met for every operation that is attributed, and the panel says so honestly for the rest. If no structural rule works, propose a block-name accessor on an interface as a separate task instead of casting. |
 | R3 | **"Its interpreted statement".** The interpreter records definitions and bindings, not per-statement artefacts. The statement's interpreted result *is* its built record. | The interpreted-plane highlight for a statement is its enclosing definition plus the bindings it reads (`reads` edges), and the built record carries the statement's result. Do not add a per-statement interpreted record for the first version. |
 | R4 | **Imported documents.** `toPayload` renders only the first document and flattens all tokens and parse items, so any sample with an `import` mis-places spans. | Keep the samples import-free (V6). Show a warning banner when `documentCount > 1` (A4). Per-document attribution is task 8aa94dc5; a `llama2` sample (which also needs A7's object bindings for `settings`) follows it. |
