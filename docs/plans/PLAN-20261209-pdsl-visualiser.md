@@ -10,8 +10,11 @@ tracker: [849f7861-abde-4d2f-8cc4-45e62dee2411]
 **Tracker task:** 849f7861-abde-4d2f-8cc4-45e62dee2411. This is Stage 1 item 1.4 of the Common 0.79
 objective "Concept visualisation for developer comprehension". The release plan is
 `docs/plans/0.79/PLAN.md` on `plan/common-0.79` (PR #1260). Its sections "1.4 PDSL visualiser v1",
-"PDSL visualiser design", "Scale and performance" and "Accessibility", and its decisions D1–D13, are
-settled; this plan builds on them and does not reopen them.
+"PDSL visualiser design", "Scale and performance" and "Accessibility", and its decisions D1–D14, are
+settled; this plan builds on them and does not reopen them. D14 (source links from an unpushed or
+modified checkout) was added to the release plan after this plan's first draft. How this plan
+follows it, and the gap it exposes in the foundation, are in
+[Source links and D14](#source-links-and-d14).
 
 The task is blocked by two pieces that are still unmerged. This plan is written against their code
 as it stands on their branches:
@@ -50,7 +53,7 @@ step (D2). Trace data is generated on demand into the git-ignored `docs/visualis
 
 ## Decisions
 
-The release plan's D1–D13 stand. The decisions below are this plan's own, taken below the release
+The release plan's D1–D14 stand. The decisions below are this plan's own, taken below the release
 plan's level. Overrule any of them in review and the affected phase changes with it.
 
 | # | Question | Decision | Why |
@@ -58,8 +61,8 @@ plan's level. Overrule any of them in review and the affected phase changes with
 | V1 | Where are trace positions computed? | **In the exporter, in Java**: a new `PdslTraceEnvelope` type in `tools` (`org.almostrealism.ui`) builds the envelope's groups, nodes, edges and positions from a `PdslTrace`. `PdslTraceCommand` constructs it and writes it. | D9 puts layout in the exporter, so the browser only renders. A developer running the launch command directly must get a file the viewer loads; a Python post-pass would leave that file unloadable. `PdslTraceEnvelope` *is* the envelope of one trace. It replaces the private `collectGraph`/`addNode` helpers now in `PdslTraceCommand`. It is not a helper class. |
 | V2 | How are the planes laid out? | **Source-aligned for the front three planes, flow-aligned for the built plane, outline for the compiled plane.** See [Spatial layout](#spatial-layout). | Parse nodes and interpreted definitions sit directly behind the text they came from, so threads from source to parse run straight back along Z. The built graph is about data flow, not text, so it gets its own left-to-right flow layout. |
 | V3 | What does a click in the source panel select? | The **smallest parse item** whose span covers the caret. Tokens are selectable from the 3-D view and the outline, but not from a source click. | A token carries no meaning of its own; the statement or expression it belongs to does. The release plan's "smallest item covering it" is read over the parse stage, which is what makes the `product(...)` acceptance land on the product statement. |
-| V4 | What is "highlighted" on a selection? | The item's **lineage**: everything reachable along `becomes` edges forward and backward, plus `reads` edges from the bindings it uses. It is drawn bright, with its threads; the rest is dimmed. | A selection's meaning is its history through the pipeline. The shell's default focus, the N-hop neighbourhood, would pull in unrelated siblings through `contains` edges. |
-| V5 | How does the app use the shell? | Through the shell's public API only, with **small additive options** (S1–S6 below) on `viewer.js` and `chrome.js`. Existing callers (`demo.html`, the concept explorer) are unchanged by default. | The release plan allows touching `docs/visualise/shared/` for shared-component fixes. An app must never reach past the shell into three.js. |
+| V4 | What is "highlighted" on a selection? | The item's **lineage**, computed in `trace.js` as follows. Let *S* be the selected item plus its `contains` descendants. The lineage is *S*; every item reachable from *S* by following `becomes` edges **forward only**; every item reachable from *S* by following them **backward only**; the interpreted definition of the parse definition that encloses any parse member; and every binding with a `reads` edge into a parse member. The two walks never change direction, so a statement does not pull in its siblings through a shared ancestor. The lineage is drawn bright, with its threads, and the rest is dimmed. | A selection's meaning is its history through the pipeline. The shell's default focus, the N-hop neighbourhood, would pull in unrelated siblings through `contains` edges. A walk that may reverse direction would do the same through the definition, which every statement of a layer shares. |
+| V5 | How does the app use the shell? | Through the shell's public API only, with **small additive options** (S1–S6 below) on `viewer.js` and `chrome.js`. Existing callers (`docs/visualise/shared/demo.html`, the concept explorer) are unchanged by default. | The release plan allows touching `docs/visualise/shared/` for shared-component fixes. An app must never reach past the shell into three.js. |
 | V6 | What do the samples cover? | `swiglu_ffn` (from `feed_forward.pdsl`, compiled through a one-layer model), one **model** sample with no `import`, and one **parse-error** sample. The model sample and the error sample are documents committed under `docs/visualise/pdsl/samples/`. | `PdslTrace.toPayload` renders a single document. Every bundled model in `engine/ml` imports another document (`llama2.pdsl` imports `transformer.pdsl`), so its spans would point into text the panel does not show. Imported documents wait for per-document attribution (task 8aa94dc5). |
 | V7 | How are compiled operations linked to built blocks? | By **order-preserving attribution recorded by the exporter** (addition A6). An operation that cannot be attributed is shown as *unattributed*, never guessed. | No interface exposes a block-to-operation mapping, and layer names repeat (`LayerFeatures.dense` names every dense layer `"dense <size>"`), so matching names alone would mislink. |
 | V8 | Where does the app's non-DOM logic live? | In `docs/visualise/pdsl/trace.js`, a DOM-free ES module that runs under Node. | It can then be tested without a browser, as `envelope.js` is in the foundation. |
@@ -72,27 +75,42 @@ plan's level. Overrule any of them in review and the affected phase changes with
   top-level keys, and an `[x, y, z]` `position` on every node. `new Envelope(data)` indexes the
   data: `get`, `isNode`, `ancestors`, `nodesUnder`, `edgesOf(id, kinds)`,
   `neighbourhood(id, depth)` and `search`. `loadEnvelope(url)` fetches and wraps.
-- `viewer.js`: `createViewer(canvas, {labelLayer, colourOf})` returns `setGroups`, `setNodes`,
-  `setEdges`, `onPick`, `flyTo(id)`, `setFocus(id, ids)`, `clearFocus` and `dispose`.
+- `viewer.js`: `createViewer(canvas, {labelLayer, colourOf})` returns `available`, `reason`,
+  `setGroups`, `setNodes`, `setEdges`, `onPick`, `flyTo(id)`, `setFocus(id, ids)`, `clearFocus`
+  and `dispose`.
   - There is one `InstancedMesh` per glyph kind, and a GPU id-colour pick pass.
   - `GLYPHS` is a fixed table keyed by the concept-graph kinds; an unknown kind draws as a cube.
   - Every instance has uniform scale 1, or 1.8 when focused.
   - Edges are drawn only between ids in the focus set, all in one colour.
   - Labels are drawn only for the focus set, capped at 40.
   - Camera moves become cuts under `prefers-reduced-motion`.
-  - Without WebGL2 it returns an inert viewer.
+  - Without WebGL2 it returns an inert viewer with `available: false` and a `reason` string.
 - `chrome.js`: `createChrome(parts, envelope, viewer, {repoUrl, depth})` provides search, a
   breadcrumb, back/forward, a details panel, a legend/minimap and an `aria-live` region.
-  - It returns `{select}`.
+  - It returns `{select}`. It also exports `repoLink(base, commit, path, line)` and
+    `conceptEntries`.
+  - The legend imports `GLYPHS` and `LAYER_COLOURS` directly from `viewer.js`, not from the viewer
+    instance.
   - The details body is concept-specific: package, supertypes and subtypes over
     `extends`/`implements`, and concept-map entries.
-  - Focus on selection is `envelope.neighbourhood(id, depth)`.
+  - Focus on selecting a node is `envelope.neighbourhood(id, depth)`. Selecting a group focuses
+    `envelope.nodesUnder(id)`.
+  - `repoLink` links at `generated.commit`, falling back to `master` only when the commit is
+    `unknown`. It does not implement D14 (see [Source links and D14](#source-links-and-d14)).
+- `envelope.schema.json`: the envelope `kind` is an enum of `concept-graph` and `pdsl-trace`.
+  `generated` requires exactly `{commit, at, by}`, with `additionalProperties: false`, and
+  `commit` must match `^([0-9a-f]{7,40}|unknown)$`. A node requires `source`, which may be `null`.
+  The edge `kind` is an open string.
 - `visualise_schema.py`: `validate_envelope` selects `<kind>.schema.json`, so a `pdsl-trace`
-  envelope needs **`pdsl-trace.schema.json`**. It implements only a keyword subset and rejects
-  anything else. `envelope_integrity` checks id uniqueness and edge ends.
+  envelope needs **`pdsl-trace.schema.json`**. Until that file exists, every `pdsl-trace`
+  envelope is reported as "no schema for kind 'pdsl-trace'". It implements only a keyword subset
+  (`$ref`, `type`, `const`, `enum`, `required`, `properties`, `additionalProperties`, `items`,
+  `prefixItems`, `minItems`, `maxItems`, `minLength`, `pattern`, `minimum`, `allOf`, `anyOf`) and
+  raises `UnsupportedKeyword` on anything else. `envelope_integrity` checks id uniqueness, group
+  parents and edge ends.
 - `docs/visualise/payloads/README.md` already names `../schema/pdsl-trace.schema.json` as the
   `pdsl-trace` schema.
-- Launch: `python3 -m http.server --directory docs 8000`.
+- Launch: `python3 -m http.server --directory docs 8000` (`docs/visualise/README.md`).
 
 ### The trace (PR #1273)
 
@@ -128,6 +146,9 @@ plan's level. Overrule any of them in review and the affected phase changes with
     the hardware, so generated source is captured.
   - A bindings file maps a name to `{"shape": [...]}` (a zero-filled weight), a number or a
     boolean.
+  - `parseOptions` reads every `--name` as taking the next argument as its value, so there are no
+    valueless flags today. A bare `--compile` followed by `--input 1,4` would read `--input` as
+    the value of `compile` and drop `1,4`.
   - It is launched as `mvn -q exec:java -pl tools -Dexec.mainClass=org.almostrealism.ui.PdslTraceCommand -Dexec.args="..."`,
     the same way as `ProfileAnalyzerCLI` in `docs/internals/profiling.md`.
 - **The envelope it writes does not match the foundation's envelope** (`PdslTraceCommand.envelope`):
@@ -140,11 +161,23 @@ plan's level. Overrule any of them in review and the affected phase changes with
   | nodes | `{id, group, label}` | also `kind`, `position`, `attrs`, `docs` and `source`; `checkEnvelope` throws "has no [x, y, z] position" |
   | edges | `{from, to, relation}` | `kind` instead of `relation`; `additionalProperties: false` |
   | payload schema | `pdsl-trace-payload.schema.json`, payload only | `pdsl-trace.schema.json`, `allOf` the envelope |
+  | edges written | `becomes` from each parse *definition* whose span contains a built record's span, and `contains` from a built record to its children | (no constraint beyond the field names) |
 
   Today, **no trace file the command writes can be opened by the shell.** Fixing this is addition A1.
 - On a parse error, `trace()` throws and nothing is written. `PdslParseException` has no structured
-  position. The parser's `error()` puts "at line N, column M" in the message text only, and the
-  lexer and the interpreter format their own messages.
+  position. The parser's `error()` puts "at line N, column M" in the message text only. The
+  lexer's two throws use "at N:M", and the interpreter formats its own messages. The interpreter
+  also throws `PdslParseException` for interpretation failures (for example, every check in #1275's
+  `interpretMixture`), so the exception type does not say which stage failed.
+- **Expression spans are incomplete.** `PdslParser.span(node)` sets a node's end from the last
+  token consumed, but only the node a production returns is wrapped:
+  - In a left-associative chain (`a + b + c`) or a postfix chain (`x.f.g`, `m.proj(y)[0]`), the
+    inner nodes are never passed to `span()`, so their end equals their start.
+  - A `BinaryOp` starts at its operator token and a `Subscript` at its `[`, so even the outer
+    node's span does not cover its left operand.
+
+  Today only definition spans and statement spans are read, so nothing notices. A3 reads every
+  expression span, and depends on a node's span covering its children's.
 - A real sample could not be generated in this planning session: the job's guard forbids a second
   checkout, and this branch does not yet contain #1273. The payload above is read from
   `PdslTrace.toPayload`, `PdslTraceCommand` and the assertions in `PdslTraceTest` and
@@ -162,12 +195,12 @@ The two branches touch disjoint files except `.gitignore`, where both add the sa
 
 | # | Addition | Branch | Detail |
 |---|---|---|---|
-| A1 | **Envelope conformance** | **`project/pdsl-trace-hook` (PR #1273), before it merges.** It is a defect against #1273's own acceptance ("writes trace files that validate against the schema"). It moves to this branch only if #1273 merges without it. | Write `schema: "almostrealism-visualise"`; `generated: {commit, at, by}`, with `commit` taken from a new `--commit <sha>` option (default `"unknown"`) and `by: "PdslTraceCommand"`; groups with `kind: "stage"` and `parent: null`; nodes with every required field (`position` may be `[0,0,0]` until A2 lands); edges with `kind`. Rename `pdsl-trace-payload.schema.json` to `pdsl-trace.schema.json`: an `allOf` of `envelope.schema.json` that constrains `kind` to `pdsl-trace` and puts the current payload definition under `properties.payload`, staying within the `visualise_schema.py` keyword subset. |
-| A2 | **`PdslTraceEnvelope` with layout and typed edges** (V1) | This branch | A new class in `tools` (`org.almostrealism.ui`), constructed from a `PdslTrace` (and its payload map). It owns groups, nodes, edges and the deterministic positions of [Spatial layout](#spatial-layout). It replaces `PdslTraceCommand.collectGraph`/`addNode`/`spanContains`. Edge kinds: `becomes` (stage *k* → stage *k+1*), `contains` (parent → child within a stage), `flows` (data flow in the built plane) and `reads` (binding → the parse items that name it). Node `attrs` carry what the details panel shows: span, shapes, weights, statement kind, iteration index, `hasSource`. Node `source` is `{path, line}` when a new `--source-path` option gives the document's repository-relative path. |
-| A3 | **Statement- and expression-level parse items** | This branch; this *is* follow-up task 7a04eaa4, which should be moved into this release and closed by this work | `PdslTrace.toPayload` recurses from each definition into its parameters, statements, inline blocks and expressions. Each item is `{id, kind, label, span, children}`, with ids by path: `parse/<def>/<stmtIndex>/<childIndex>…`. The definition-level id `parse/<def>` is unchanged. Labels: the function name for a `FunctionCall`, the identifier for an `Identifier`/`WeightRef`, the keyword for a statement. The release plan's design requires this ("the expression nodes under them"), and so does the `product(...)` acceptance. |
+| A1 | **Envelope conformance** | **`project/pdsl-trace-hook` (PR #1273), before it merges.** It is a defect against #1273's own acceptance ("writes trace files that validate against the schema"). It moves to this branch only if #1273 merges without it. | Write `schema: "almostrealism-visualise"`; `generated: {commit, at, by}`, with `commit` taken from a new `--commit <sha>` option (default `"unknown"`) and `by: "PdslTraceCommand"`; groups with `kind: "stage"` and `parent: null`; nodes with every required field (`position` may be `[0,0,0]` until A2 lands, and `source` is `null` until A2 lands); edges with `kind`. `generated.at` must be UTC (`Instant.now().toString()` already is). `dirty`/`published` (D14) are not written while the foundation schema forbids them; see [Source links and D14](#source-links-and-d14). Rename `pdsl-trace-payload.schema.json` to `pdsl-trace.schema.json`: an `allOf` of `envelope.schema.json` that constrains `kind` to `pdsl-trace` and puts the current payload definition under `properties.payload`, staying within the `visualise_schema.py` keyword subset. |
+| A2 | **`PdslTraceEnvelope` with layout and typed edges** (V1) | This branch | A new class in `tools` (`org.almostrealism.ui`), constructed from a `PdslTrace` (and its payload map). It owns groups, nodes, edges and the deterministic positions of [Spatial layout](#spatial-layout). It replaces `PdslTraceCommand.collectGraph`/`addNode`/`spanContains`. Edge kinds: `becomes`, `contains` (parent → child within a stage), `flows` (data flow in the built plane) and `reads` (binding → the parse items that name it). The `becomes` edges are exactly these:<br>• token → the smallest parse item covering it;<br>• parse definition → interpreted definition;<br>• parse statement → the built record whose `node` span equals the statement's span;<br>• built record → each operation attributed to it (A6).<br>The parse → built edge skips the interpreted plane, because the interpreter keeps no per-statement record (R3). It replaces today's edge from the enclosing parse *definition* to every built record. Node `attrs` carry what the details panel shows: span, shapes, weights, statement kind, iteration index, `hasSource`. Node `source` is `{path, line}` when a new `--source-path` option gives the document's repository-relative path, and `null` otherwise (the field is required). |
+| A3 | **Statement- and expression-level parse items** | This branch; this *is* follow-up task 7a04eaa4, which should be moved into this release and closed by this work | `PdslTrace.toPayload` recurses from each definition into its parameters, statements, inline blocks and expressions. Each item is `{id, kind, label, span, children}`. Ids are paths: `parse/<def>/<stmtIndex>/<childIndex>…` for statements and what they contain, and `parse/<def>/param/<name>` for parameters. Parameters therefore never shift statement indices, and `parse/swiglu_ffn/1` is the product statement. The definition-level id `parse/<def>` is unchanged. **Spans first:** `PdslParser` must give every expression node a span that covers its children (see [What exists today](#the-trace-pr-1273)). That means spanning the inner nodes of left-associative and postfix chains, and starting `BinaryOp` and `Subscript` at their left operand rather than at the operator or `[`. Moving a node's start also moves the `getLine()`/`getColumn()` that error messages read. Choose between that and a separate span start, and check `PdslParserSpanTest` for anything that depends on the current start. Labels: the function name for a `FunctionCall`, the identifier for an `Identifier`/`WeightRef`, the keyword for a statement. The release plan's design requires this ("the expression nodes under them"), and so does the `product(...)` acceptance. |
 | A4 | **Spans on interpreted definitions; a document count** | This branch | The definition item gains `span` (`DefinitionRecord.getNode()` is already held). Bindings gain `param`, the span of the entry definition's `Parameter` of that name, when one exists. The payload gains `documentCount` (`documents.size()`), so the app can warn when a trace spans imported documents whose spans it cannot place (until task 8aa94dc5). |
-| A5 | **Trace through a parse or interpretation error** | This branch | `PdslParseException` gains optional `line`/`column` fields, set by `PdslParser.error()` and the lexer's two throws, with the message unchanged. `PdslTrace.recordError(stage, message, line, column)` records the failure. `toPayload` emits `error: {stage, message, span}` and only the stages reached. `PdslTraceCommand` catches the failure, writes the envelope anyway, logs the error, and exits **2** ("trace written; the document failed"), which is distinct from 1 (bad arguments or I/O). The payload schema gains the optional `error` object. An interpreter error with no position carries the span of the statement being interpreted (the innermost open trace frame). |
-| A6 | **Compile a layer; attribute operations to blocks** (V7) | This branch | `--compile` with `--kind layer` wraps the built block in a one-block `Model` at the input shape and compiles it exactly as the model path does (one shared method; no second compile path). This is needed because the acceptance asks for the operations `swiglu_ffn` (a layer) compiled to. Attribution: the exporter walks the profile's operation tree in pre-order alongside the leaf built records in build order, and assigns each operation subtree to the next record it matches. The matching rule is fixed in phase 1 from a real `swiglu_ffn` profile (see R2). An unmatched subtree gets `attrs.attributed: false` and no `becomes` edge. |
+| A5 | **Trace through a parse or interpretation error** | This branch | `PdslParseException` gains optional `line`/`column` fields, set by `PdslParser.error()` and the lexer's two throws, with the message unchanged. `PdslTrace.recordError(stage, message, line, column)` records the failure. The stage comes from the phase in which the failure was caught (lexing and parsing in `PdslLoader.parse`, interpretation and building in `buildLayer`/`buildModel`, compiling in the command), never from the exception type, because the interpreter throws `PdslParseException` too. `toPayload` emits `error: {stage, message, span}` and only the stages reached. `PdslTraceCommand` catches the failure, writes the envelope anyway, logs the error, and exits **2** ("trace written; the document failed"), which is distinct from 1 (bad arguments or I/O). The payload schema gains the optional `error` object. An interpreter error with no position carries the span of the statement being interpreted (the innermost open trace frame). |
+| A6 | **Compile a layer; attribute operations to blocks** (V7) | This branch | `parseOptions` learns valueless flags: a `--name` followed by another `--name`, or by nothing, is `true`. Without this, `--compile --input 1,4` misparses. `--compile` with `--kind layer` wraps the built block in a one-block `Model` at the input shape and compiles it exactly as the model path does (one shared method; no second compile path). This is needed because the acceptance asks for the operations `swiglu_ffn` (a layer) compiled to. Attribution: the exporter walks the profile's operation tree in pre-order alongside the leaf built records in build order, and assigns each operation subtree to the next record it matches. The matching rule is fixed in phase 1 from a real `swiglu_ffn` profile (see R2). An unmatched subtree gets `attrs.attributed: false` and no `becomes` edge. |
 | A7 | **Object bindings** | This branch | In the bindings file, a JSON object without `"shape"` binds a `Map` of its converted fields. `PdslInterpreter.evaluateFieldAccess` already reads a `Map`, which is how a `settings.dim`-style config parameter is supplied. This lets later samples (and developers' own documents) bind config-style parameters. |
 
 ### Shell side (`docs/visualise/shared/`, this branch)
@@ -177,11 +210,11 @@ Every addition is an option or a new method. Defaults keep today's behaviour, so
 
 | # | Addition | Detail |
 |---|---|---|
-| S1 | `createViewer(canvas, {glyphs})` | An app-supplied glyph table merged over `GLYPHS`, so trace kinds get their own shapes instead of the cube fallback. The legend reads the merged table. |
+| S1 | `createViewer(canvas, {glyphs})` | An app-supplied glyph table merged over `GLYPHS`, so trace kinds get their own shapes instead of the cube fallback. The legend reads the merged table. The chrome imports `GLYPHS` from the module today, so the viewer must expose the merged table (for example as `viewer.glyphs`, and on the inert viewer too) and the legend must read it from there. |
 | S2 | `createViewer(canvas, {sizeOf})` | `sizeOf(node) → [sx, sy, sz]`, a non-uniform per-instance scale; focus multiplies it. This sizes built boxes by output shape. |
 | S3 | `createViewer(canvas, {edgeStyle})` | `edgeStyle(kind) → {colour, dashed}`, so threads are drawn per kind and colour is never the only carrier (dashed `becomes`, solid `flows`). |
 | S4 | `viewer.setRegions(regions)` | Translucent, outlined boxes (`{id, label, min, max, kind}`), drawn under the glyphs and not pickable. Used for stage planes, for nested built containers, and for the summary plane of a far stage (LOD). |
-| S5 | `createChrome(..., {focusOf, details, groupColour})` | `focusOf(id) → Set` replaces `neighbourhood(id, depth)` (V4). `details(id) → Node \| null` replaces the default details body when it returns a node. `groupColour(group)` colours the legend/minimap (stages instead of layers). |
+| S5 | `createChrome(..., {focusOf, details, groupColour})` | `focusOf(id) → Set` replaces `neighbourhood(id, depth)` for nodes (V4); a group selection (a stage plane) keeps `nodesUnder(id)`. `details(id) → Node \| null` replaces the default details body when it returns a node. `groupColour(group)` colours the legend/minimap (stages instead of layers). |
 | S6 | `chrome.onSelect(handler)` | Called after every selection from any source (pick, search, history), so the app can sync the source panel, stepper, outline and URL. |
 
 ## Producing and loading a trace
@@ -217,6 +250,8 @@ command writes `docs/visualise/data/pdsl-trace.json`, which the visualiser can o
   above.
 - The error sample must exit the command with 2 (A5). Any other result fails the script.
 - `--only <name>` regenerates one sample.
+- `--dry-run` prints the command line for each sample and runs nothing (used by
+  `test_generate_pdsl_samples.py`).
 
 | Sample | Document | Entry | Notes |
 |---|---|---|---|
@@ -258,11 +293,15 @@ the same place (D9).
 | 3 | `built` | **Data flow, left to right.** Top-level records run along `x` in build order. A container record (product, branch, concat/accum blocks, `let` inline branch, mixture) stacks its parallel paths along `y`; loop iterations (for, stack) continue along `x`. A container is drawn as a region (S4) enclosing its children, plus an entry glyph at its left edge. A box's size (S2) shows its output shape: height `1 + log₂(last axis)`, depth `1 + log₂(product of the other axes)`, fixed width. The exact shape is in the label and the details panel. | box |
 | 4 | `compiled` | **Operation outline.** Pre-order index *i* at `y = −i·1.2`; tree depth *d* at `x = d·3`. | operation: cube; operation with generated source: dodecahedron |
 
-- **Between planes.** `becomes` threads run token → smallest covering parse item → interpreted
-  definition (and its bindings, through `reads`) → the built record whose `node` span equals the
-  parse statement's span → the attributed operations (A6). Planes 0–2 share line positions, so the
-  front threads are nearly straight along −Z. The built and compiled planes are not text-aligned,
-  so their threads are diagonal. This is accepted; the stepper frames one plane at a time.
+- **Between planes.** `becomes` threads are the four kinds listed under A2:
+  - token → smallest covering parse item;
+  - parse definition → interpreted definition (bindings join separately, through `reads` edges
+    into the parse items that name them);
+  - parse statement → the built record whose `node` span equals the statement's span;
+  - built record → its attributed operations (A6).
+
+  Planes 0–2 share line positions, so the front threads are nearly straight along −Z. The built
+  and compiled planes are not text-aligned, so their threads are diagonal. This is accepted; the stepper frames one plane at a time.
 - **Plane frames.** Each plane is a region (S4) titled with its stage label, so the 3-D view always
   says where you are.
 - **Paths inside a container.** `PdslTrace` records a container's children flattened in build
@@ -322,10 +361,16 @@ the same place (D9).
 - **Acceptance walk-through (`swiglu_ffn`).**
   1. A click on `product` (line 32) selects the parse item for the `ProductStatement` spanning
      lines 32–35.
-  2. Its lineage holds the `product` token, the interpreted definition `def/layer/swiglu_ffn` and
-     the bindings `bind/w1` and `bind/w3` (through `reads` edges from the identifiers inside the
-     span), the built record `block/1` (`outputShape [1, 8]`) with its child records, and the
-     operations attributed to `block/1` and its children.
+  2. Its lineage (V4) holds:
+     - the tokens inside the span, including `product`;
+     - the interpreted definition `def/layer/swiglu_ffn`, as the definition that encloses it;
+     - the bindings `bind/w1` and `bind/w3`, through `reads` edges into the identifiers inside the
+       span;
+     - the built record `block/1` (`outputShape [1, 8]`), reached through the `becomes` edges of
+       the statement and of the inline-block statements under it, with its child records;
+     - the operations attributed to `block/1` and its children.
+
+     It does not hold `block/0`, `block/2` or `bind/w2`.
   3. All of these are highlighted in the 3-D view and in the source panel, and the details panel
      shows the product statement.
 
@@ -343,8 +388,35 @@ item's stage, kind, label and id, then by stage:
 | compiled | operation name, whether it is attributed (and to which block), and for each generated source: the `code` in a `<pre>` (collapsed beyond 60 lines, expandable) with its argument names/keys. A "no generated source was recorded" line for grouping nodes. |
 | error | the message, stage and position, with a button that moves the source caret there |
 
-When the panel is given a `source` (A2) and the page is served from a checkout, it also links to the
-document in the hosted repository at `generated.commit`, using the shell's `repoLink`.
+When the item's node has a `source` (A2), the panel also links to the document in the hosted
+repository through the shell's `repoLink`, following D14 as described in
+[Source links and D14](#source-links-and-d14).
+
+## Source links and D14
+
+D14 says a source link points at `generated.commit` only when that commit is published (an
+ancestor of the remote default branch) and the export was taken from a clean tree. Otherwise it
+points at the default branch, and the app shows a banner saying the links may not match the
+exported code. The release plan's envelope carries this as `generated.dirty` and
+`generated.published`.
+
+The foundation on PR #1269 does not implement D14 yet:
+- `envelope.schema.json` allows only `{commit, at, by}` under `generated`
+  (`additionalProperties: false`), so an envelope carrying `dirty`/`published` fails validation;
+- `repoLink` links at `generated.commit` whenever it is not `unknown`;
+- there is no staleness banner.
+
+This is foundation work: the schema, `repoLink` and the banner are shared by both apps, so the fix
+belongs on #1269 (or a follow-up to it), not in the PDSL app. Once it lands:
+- `PdslTraceCommand` gains `--dirty` and `--published` (valueless flags, A6), written into
+  `generated`. The Java command does not run git itself.
+- `generate-pdsl-samples.py` computes them as the release plan says: `git status --porcelain` for
+  tracked files, and `git merge-base --is-ancestor <commit> origin/<default>` against the local
+  remote-tracking ref, with no network call.
+- The PDSL app gets the banner and link behaviour from the shell, and adds nothing of its own.
+
+If the foundation has not done this by the time phase 1 starts, the trace omits `dirty`/`published`
+and the links behave as `repoLink` does today. That is recorded as open question R12.
 
 ## Errors
 
@@ -392,14 +464,16 @@ Every task can be done with the 2-D elements alone; the 3-D view follows them.
   - a token cursor in the source panel;
   - the shell's search, back/forward and breadcrumb.
   - Every control shows a visible focus ring (`chrome.css`).
-- **Announcements** through the shell's `aria-live` region: "Selected built block `product`,
-  output [1, 8], stage Built blocks, 3 children, 6 operations". Stage changes and load results are
+- **Announcements** through the shell's `aria-live` region, for example "Selected built block
+  ProductStatement, output [1, 8], stage Built blocks, 3 children, N operations". The label is the
+  record's own: a statement that is not a function call is labelled with its statement class. Stage changes and load results are
   announced too.
 - **Not by colour alone.** Glyph shape encodes kind (S1); `becomes` threads are dashed and `flows`
   solid (S3); the error mark is an underline plus ⚠; lineage marks in the source differ by outline
   as well as fill.
 - **Motion:** `flyTo` already cuts under `prefers-reduced-motion`.
-- **Without WebGL2:** the shell returns an inert viewer and the page says so. The source panel,
+- **Without WebGL2:** the shell returns an inert viewer (`available: false`), and the page shows its
+  `reason`. The source panel,
   stepper, outline and details are a complete surface on their own (this is acceptance 2).
 - **Themes:** `pdsl.css` uses the shell's custom properties, so light and dark themes keep their
   contrast.
@@ -493,11 +567,11 @@ No change is needed in this plan's design. A mixture sample can be added once #1
 
 | Test | Where | Asserts |
 |---|---|---|
-| `PdslTraceCommandTest` (extend) | `tools/src/test/java/org/almostrealism/ui/test/` | **A1:** the envelope has the marker, `generated.{commit,at,by}`, and every required group/node/edge field. **A2:** positions are deterministic (two traces → identical positions); every `becomes` edge joins adjacent stages; every built record has a `becomes` edge from a parse item with an equal span. **A5:** a broken document writes an envelope with `payload.error.span` at the broken token, and `run` returns 2. **A6:** `--kind layer --compile` on `swiglu_ffn` carries a compiled stage, and at least one operation is attributed to `block/1` or its children. **A7:** an object binding reaches a field access. |
+| `PdslTraceCommandTest` (extend) | `tools/src/test/java/org/almostrealism/ui/test/` | **A1:** the envelope has the marker, `generated.{commit,at,by}`, and every required group/node/edge field. **A2:** positions are deterministic (two traces → identical positions); every `becomes` edge is one of the four kinds listed under A2; every built record has a `becomes` edge from a parse statement with an equal span; no `becomes` edge runs from a parse definition to a built record. **A6 flags:** `--compile --input 1,4` parses `compile` as true and `input` as `1,4`. **A5:** a broken document writes an envelope with `payload.error.span` at the broken token, and `run` returns 2. **A6:** `--kind layer --compile` on `swiglu_ffn` carries a compiled stage, and at least one operation is attributed to `block/1` or its children. **A7:** an object binding reaches a field access. |
 | `PdslTraceTest` (extend) | `engine/ml/src/test/java/org/almostrealism/dsl/` | **A3:** `swiglu_ffn`'s parse stage has a `ProductStatement` item whose span equals `block/1`'s `node`, plus two `InlineBlock` children. **A4:** interpreted definitions carry spans, and `documentCount == 1`. The existing untraced-equals-traced assertion still holds. |
-| `PdslParserSpanTest` (extend) | `engine/ml/src/test/java/org/almostrealism/dsl/` | `PdslParseException` carries `line`/`column` for a missing `)`, and its message is unchanged. |
+| `PdslParserSpanTest` (extend) | `engine/ml/src/test/java/org/almostrealism/dsl/` | `PdslParseException` carries `line`/`column` for a missing `)`, and its message is unchanged. **A3 spans:** in `a + b + c`, `x.f.g` and `m[0]`, every expression node's span covers the spans of its children, and no inner node has an empty span. |
 | `test_visualise_schema` cases (extend `test_export_concept_graph.py` or add `test_pdsl_trace_schema.py`) | `tools/mcp/common/` | `pdsl-trace.schema.json` loads within the supported keyword subset. A committed small fixture envelope (`tools/mcp/common/fixtures/pdsl-trace-swiglu.json`, written by hand to the A1–A6 shape) validates, and a copy with a broken edge fails `envelope_integrity`. |
-| `test_pdsl_visualiser.py` (new) | `tools/mcp/common/` | **Wiring:** `index.html` imports `../shared/envelope.js`, `viewer.js`, `chrome.js` and the app modules. **Under Node, when `node` is available:** `trace.js` loads the fixture; `smallestCovering("parse", 32, 5)` returns the product statement; its lineage contains the five expected ids from the walk-through; the stage order matches `payload.stages`; an error fixture yields its error and the reached stages. |
+| `test_pdsl_visualiser.py` (new) | `tools/mcp/common/` | **Wiring:** `index.html` imports `../shared/envelope.js`, `viewer.js`, `chrome.js` and the app modules. **Under Node, when `node` is available:** `trace.js` loads the fixture; `smallestCovering("parse", 32, 5)` returns the product statement; its lineage contains the ids named in the walk-through and none of `block/0`, `block/2` or `bind/w2`; the stage order matches `payload.stages`; an error fixture yields its error and the reached stages. |
 | `test_generate_pdsl_samples.py` (new) | `tools/mcp/common/` | Every `samples.json` entry names a bindings file that exists and an entry that the document declares (a regex over `layer\|model <name>(`). `--dry-run` prints the expected `mvn exec:java` command lines. Exit 2 when the build is absent. |
 | Shell regression | `tools/mcp/common/test_visualise_demo.py` (unchanged) | Must still pass after S1–S6: the defaults are unchanged. |
 
@@ -555,7 +629,7 @@ Durable files (code, javadoc, READMEs) describe behaviour and never cite this pl
 
 | # | Risk / question | Recommended answer |
 |---|---|---|
-| R1 | **Dependency timing.** #1269 and #1273 are unmerged, and A1 is a defect in #1273. | Raise A1 on PR #1273 now, so it merges conformant. Start implementation when both are on master. If they are not, merge both branches into this one (only `.gitignore` overlaps). |
+| R1 | **Dependency timing.** #1269 and #1273 are unmerged, and A1 is a defect in #1273. As of this review, no comment on #1273 raises A1. | Raise A1 on PR #1273 now, so it merges conformant. Start implementation when both are on master. If they are not, merge both branches into this one (only `.gitignore` overlaps). |
 | R2 | **Operation attribution (A6) may not be reliable.** Optimisation can merge kernels across layers. Operation-list names come from `DefaultCellularLayer` (`"<name> Layer (Forward)"`), and no interface exposes a block's name, so a name-based match would need a cast to a concrete class, which the design rules forbid. | Phase 1 inspects the real `swiglu_ffn` profile tree. If attribution can be made by structure (the order of the model's forward operation-list children against the leaf built records), use it. Wherever it cannot, mark operations `attributed: false` and link them only to the compiled root. The acceptance's "operations it compiled to" is then met for every operation that is attributed, and the panel says so honestly for the rest. If no structural rule works, propose a block-name accessor on an interface as a separate task instead of casting. |
 | R3 | **"Its interpreted statement".** The interpreter records definitions and bindings, not per-statement artefacts. The statement's interpreted result *is* its built record. | The interpreted-plane highlight for a statement is its enclosing definition plus the bindings it reads (`reads` edges), and the built record carries the statement's result. Do not add a per-statement interpreted record for the first version. |
 | R4 | **Imported documents.** `toPayload` renders only the first document and flattens all tokens and parse items, so any sample with an `import` mis-places spans. | Keep the samples import-free (V6). Show a warning banner when `documentCount > 1` (A4). Per-document attribution is task 8aa94dc5; a `llama2` sample (which also needs A7's object bindings for `settings`) follows it. |
@@ -566,3 +640,5 @@ Durable files (code, javadoc, READMEs) describe behaviour and never cite this pl
 | R9 | **`for each channel`** is not represented faithfully by the trace's frame recorder (documented in `PdslTrace`). | Out of scope. The visualiser shows whatever records exist, and the README notes the limitation. |
 | R10 | **Rendering is not testable headlessly.** | Automate the wiring and everything in `trace.js` under Node. Keep the three manual acceptance steps in the README, and do a headless-Chrome check before review. Never claim a visual pass that was not observed. |
 | R11 | **Exit code 2 for an error trace** could be mistaken for failure by callers. | It is documented in the command's usage text and handled explicitly by `generate-pdsl-samples.py`. A trace file is always written when the exit code is 0 or 2. |
+| R12 | **D14 is not in the foundation.** The release plan's `generated.dirty`/`published` and the staleness banner are absent from #1269: its schema rejects both fields, and `repoLink` trusts any commit but `unknown`. Without them, a trace generated from an unpushed commit links to code that does not exist on the host. | Fix it in the foundation (follow-up task 62c5b039, or on #1269 before it merges) rather than in the PDSL app; see [Source links and D14](#source-links-and-d14). The PDSL work adds only the two command flags and the sample-script git checks once the schema accepts them. Until then, the samples script can pass `--commit unknown` for a dirty or unpublished tree, so links fall back to `master` at the cost of the banner. |
+| R13 | **Expression spans need a parser change** (A3). Inner chain nodes have no end, and `BinaryOp`/`Subscript` spans do not cover their left operand. The change touches `PdslParser` in `domain/graph`, which #1275 also edits. | Make the span change on this branch with its own test, after #1273 and #1275 have merged. Expect a small merge in `PdslParser`, where #1275 adds `parseMixtureStatement`. If it proves invasive, fall back for the first version to definition and statement items only, plus `FunctionCall` items, whose spans are complete. `smallestCovering` then lands on the statement, which still meets the `product(...)` acceptance. |
