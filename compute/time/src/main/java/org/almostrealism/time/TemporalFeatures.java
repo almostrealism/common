@@ -1277,7 +1277,7 @@ public interface TemporalFeatures extends SpectralFeatures {
 		return log(max(mel, c(1e-10))).multiply(c(10.0 / Math.log(10.0)));
 	}
 
-	// TODO(review): this file is past the 1500-line recommendation; split the spectrogram family out
+	// Past the 1500-line recommendation; tracked as "Split the spectrogram family out of TemporalFeatures"
 	/**
 	 * Computes a log-mel spectral-flux onset-strength envelope: the standard onset detector for
 	 * music, which responds to percussive and tonal note onsets alike. The signal's

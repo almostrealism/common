@@ -93,6 +93,20 @@ public class ChromaFilterBankTest extends TestSuiteBase implements SpectralFeatu
 	}
 
 	/**
+	 * A band reaching down to 0 Hz is rejected, since it would admit the DC bin, which has no pitch
+	 * class; a positive {@code fMin} below the first bin is accepted and leaves the DC row empty.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsABandThatAdmitsTheDcBin() {
+		assertRejected(FFT_SIZE, 0.0, F_MAX);
+		assertRejected(FFT_SIZE, -F_MIN, F_MAX);
+
+		PackedCollection bank = chromaFilterBank(1024, 1024, 0.5, 400).evaluate();
+		assertEquals("DC bin", 0.0, chromaRowSum(bank, 0), 1e-9);
+		assertEquals("first bin above DC", 1.0, chromaRowSum(bank, 1), 1e-5);
+	}
+
+	/**
 	 * Asserts that building a chroma filter bank with the given arguments is rejected.
 	 *
 	 * @param fftSize the FFT size

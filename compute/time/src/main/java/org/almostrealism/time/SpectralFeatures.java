@@ -455,19 +455,24 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * away. The two non-zero weights of every bin therefore sum to one. The band is inclusive: a bin
 	 * at exactly {@code fMin} or {@code fMax} is kept, and bins strictly below {@code fMin} or
 	 * strictly above {@code fMax} are given zero weight, which keeps sub-bass rumble and high noise
-	 * out of the chromagram.</p>
+	 * out of the chromagram. {@code fMin} must be positive: the DC bin at 0 Hz has no pitch and
+	 * so no pitch class, and admitting it would give it an arbitrary one.</p>
 	 *
 	 * @param fftSize    the FFT size, giving {@code fftSize / 2 + 1} frequency bins (need not be a
 	 *                   power of two here, but the spectrum it folds will have been produced by one)
 	 * @param sampleRate the sample rate in Hz
-	 * @param fMin       the lowest frequency admitted to the chromagram, in Hz
+	 * @param fMin       the lowest frequency admitted to the chromagram, in Hz; must be positive
 	 * @param fMax       the highest frequency admitted to the chromagram, in Hz
 	 * @return the chroma filter bank, shape {@code [numFreqBins, 12]}
-	 * @throws IllegalArgumentException if {@code fftSize} is not positive or the band is empty
+	 * @throws IllegalArgumentException if {@code fftSize} or {@code fMin} is not positive, or the
+	 *                                  band is empty
 	 */
 	default CollectionProducer chromaFilterBank(int fftSize, int sampleRate, double fMin, double fMax) {
 		if (fftSize <= 0) {
 			throw new IllegalArgumentException("FFT size must be positive: " + fftSize);
+		}
+		if (!(fMin > 0)) {
+			throw new IllegalArgumentException("Chroma band must exclude the DC bin, fMin must be positive: " + fMin);
 		}
 		if (!(fMax > fMin)) {
 			throw new IllegalArgumentException("Chroma band is empty: fMin " + fMin + ", fMax " + fMax);
