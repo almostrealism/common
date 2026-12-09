@@ -722,6 +722,11 @@ public class PdslInterpreter {
 	 * the same input and their outputs are summed. The members' tensors are stacked once, on first
 	 * use, and shared by every slot.</p>
 	 *
+	 * <p>The routing state and the stacked tensors exist only to serve this mixture and are captured
+	 * by its graph rather than held as layer weights. Once the mixture is built the routing stage
+	 * owns them and releases them when the model is destroyed; if building it fails, they are
+	 * released before the failure propagates, since no model will ever own them.</p>
+	 *
 	 * @param mixture the mixture statement
 	 * @param block   the block being built
 	 * @param env     the scope the statement appears in
@@ -730,6 +735,7 @@ public class PdslInterpreter {
 	 */
 	private void interpretMixture(PdslNode.MixtureStatement mixture,
 								  SequentialBlock block, Environment env) {
+		// TODO(review): this file is past the 1500-line recommendation; move statement lowering into a collaborator.
 		Object group = evaluateExpression(mixture.getGroup(), env);
 		if (!(group instanceof WeightGroup) || ((WeightGroup) group).members().isEmpty()) {
 			throw new PdslParseException("mixture chooses among the members of a group of weights, "
@@ -753,27 +759,31 @@ public class PdslInterpreter {
 		TraversalPolicy inputShape = block.getOutputShape();
 		PackedCollection chosen = new PackedCollection(router.getK());
 		PackedCollection gates = new PackedCollection(router.getK());
-		DefaultBlock routing = router.routing(inputShape, chosen, gates);
-		block.add(routing);
-
 		Map<String, PackedCollection> stacks = new HashMap<>();
-		List<Block> slots = new ArrayList<>();
-		for (int slot = 0; slot < router.getK(); slot++) {
-			Environment slotEnv = new Environment(env);
-			slotEnv.set(mixture.getName(),
-					new PdslRoutedMember(experts, stacks, chosen.range(new TraversalPolicy(1), slot)));
-			SequentialBlock member = new SequentialBlock(inputShape);
-			interpretBody(mixture.getBody(), member, slotEnv);
-			member.add(router.gate(member.getOutputShape(), gates, slot));
-			slots.add(member);
-		}
-		block.accum(slots);
+		try {
+			DefaultBlock routing = router.routing(inputShape, chosen, gates);
 
-		// The routing state and the stacked expert weights are allocated only to serve this
-		// mixture and are captured by its graph rather than held as layer weights, so the routing
-		// stage owns them and releases them when the model is destroyed.
-		routing.owning(chosen, gates);
-		stacks.values().forEach(routing::owning);
+			List<Block> slots = new ArrayList<>();
+			for (int slot = 0; slot < router.getK(); slot++) {
+				Environment slotEnv = new Environment(env);
+				slotEnv.set(mixture.getName(),
+						new PdslRoutedMember(experts, stacks, chosen.range(new TraversalPolicy(1), slot)));
+				SequentialBlock member = new SequentialBlock(inputShape);
+				interpretBody(mixture.getBody(), member, slotEnv);
+				member.add(router.gate(member.getOutputShape(), gates, slot));
+				slots.add(member);
+			}
+
+			block.add(routing);
+			block.accum(slots);
+			routing.owning(chosen, gates);
+			stacks.values().forEach(routing::owning);
+		} catch (RuntimeException e) {
+			chosen.destroy();
+			gates.destroy();
+			stacks.values().forEach(PackedCollection::destroy);
+			throw e;
+		}
 	}
 
 	/**

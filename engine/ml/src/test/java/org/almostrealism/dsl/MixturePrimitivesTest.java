@@ -87,6 +87,71 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * An input whose width differs from the router's is rejected when the layer is built, and the
+	 * routing primitive's own error reaches the caller unchanged through the mixture's cleanup of
+	 * the routing state it had already allocated.
+	 */
+	@Test(timeout = 60000)
+	public void routerWidthMustMatchInput() {
+		Random random = new Random(20);
+		Map<String, Object> args = new HashMap<>();
+		args.put("router", new PackedCollection(shape(EXPERTS, DIM)).randnFill(random));
+		args.put("experts", new StateDictionary(experts(random)));
+		args.put("k", 2);
+		args.put("renormalize", true);
+
+		PdslLoader loader = new PdslLoader();
+		try {
+			loader.buildLayer(loader.parseResource(FIXTURE), "gated_experts", shape(1, DIM + 1), args);
+			Assert.fail("an input of width " + (DIM + 1) + " was routed by a router of width " + DIM);
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("cannot route"));
+		}
+	}
+
+	/**
+	 * A mixture body that names a weight the members do not hold fails after an earlier field has
+	 * already been stacked. The failure reaches the caller as the parse error describing the missing
+	 * weight, and the caller's expert weights, which the released stack only copied, survive it.
+	 */
+	@Test(timeout = 60000)
+	public void missingMemberWeightFailsAfterStacking() {
+		Random random = new Random(21);
+		Map<String, PackedCollection> experts = experts(random);
+		PackedCollection anExpert = experts.get("0.gate_proj.weight");
+		Map<String, Object> args = new HashMap<>();
+		args.put("router", new PackedCollection(shape(EXPERTS, DIM)).randnFill(random));
+		args.put("experts", new StateDictionary(experts));
+
+		String source = "layer broken(router: weight, experts: checkpoint) {\n"
+				+ "    mixture experts as e by top_k_router(router, 2, true) {\n"
+				+ "        dense(e.gate_proj.weight)\n"
+				+ "        dense(e.missing_proj.weight)\n"
+				+ "    }\n"
+				+ "}\n";
+		PdslLoader loader = new PdslLoader();
+		try {
+			loader.buildLayer(loader.parse(source), "broken", shape(1, DIM), args);
+			Assert.fail("a mixture naming a weight its members do not hold was built");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("missing_proj"));
+		}
+		Assert.assertFalse("expert weights survive the failed build", anExpert.isDestroyed());
+	}
+
+	/** A dense layer whose weight producer is not a matrix is rejected before any layer is built. */
+	@Test(timeout = 60000)
+	public void denseRejectsNonMatrixWeightProducer() {
+		PackedCollection vector = new PackedCollection(shape(DIM)).randnFill(new Random(22));
+		try {
+			dense(cp(vector));
+			Assert.fail("a one-dimensional weight producer was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("[nodes, size]"));
+		}
+	}
+
 	/** A router that is not two-dimensional is rejected by the routing primitive. */
 	@Test(timeout = 60000)
 	public void routerMustBeTwoDimensional() {

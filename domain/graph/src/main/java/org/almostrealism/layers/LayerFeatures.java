@@ -991,6 +991,10 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default Function<TraversalPolicy, CellularLayer> dense(Producer<PackedCollection> weights,
 														   ComputeRequirement... requirements) {
 		TraversalPolicy weightShape = shape(weights);
+		if (weightShape.getDimensions() != 2) {
+			throw new IllegalArgumentException("A dense weight must be [nodes, size], not " + weightShape);
+		}
+
 		return inputShape -> {
 			TraversalPolicy outputShape = inputShape
 					.replaceDimension(inputShape.getDimensions() - 1, weightShape.length(0));
