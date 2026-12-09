@@ -355,12 +355,73 @@ This is acceptable: the keyed data is derived, recomputable feature data (the
 cost of the loss is recomputation on the next launch of the newer application),
 while the legacy unkeyed slot the old release understands survives intact.
 
+## Importing Sample Packs
+
+A ZIP archive of samples — a sample pack — is imported through `SamplePackArchive`,
+which expands the archive into a destination directory inside the library, places
+every supported audio file, indexes it by content and queues it for analysis
+through the library's existing path. The archive is never stored as a library item.
+
+```java
+SamplePackArchive archive = new SamplePackArchive(Paths.get("/downloads/MyPack.zip"));
+PackImportReport report = archive.importInto(library, Paths.get("Packs/MyPack"));
+report.analysis().join(); // optional: wait for the queued analysis to finish
+```
+
+A relative destination is resolved against the library root; an absolute one is
+used as given, and in both cases it must lie inside the library root or the call
+throws `IllegalArgumentException`. The archive's own folder structure is kept
+exactly — no level is added or stripped.
+
+### The report
+
+`PackImportReport` records the fate of every entry, split into three lists, plus
+an `analysis` future that completes once the imported and already-present samples
+have been analysed:
+
+- `imported` — entries placed as new files (`reason == null`, with `file` and
+  `identifier` set).
+- `skipped` — `UNSUPPORTED_FORMAT` (not a `.wav`), `METADATA` (`__MACOSX`,
+  `.DS_Store`, AppleDouble, `Thumbs.db`, `desktop.ini`), and `ALREADY_PRESENT`
+  (content already in the library or earlier in this archive — `file` points at
+  the existing file).
+- `rejected` — `UNSAFE_PATH`, `ABSOLUTE_PATH`, `SYMLINK`, `DUPLICATE_ENTRY`,
+  `PATH_CONFLICT`, `UNREADABLE_AUDIO`, `CORRUPT_ENTRY`, and on an abort the entry
+  at which it stopped.
+
+The `outcome` is `COMPLETED` when every entry was examined on its own merits, or
+`ABORTED` when an archive-level problem (a limit, a destination I/O failure, or
+interruption) rolled the whole import back. On `ABORTED`, `imported` is empty
+because the placed files were removed, while `skipped` and `rejected` still
+describe what was examined before the abort.
+
+### Safety and limits
+
+Entry paths are checked for zip-slip, absolute names and pre-existing symlinks in
+the destination; symbolic-link, encrypted and duplicate-name entries are rejected
+from the archive's central directory before any data is read; and `ArchiveLimits`
+bounds the import. `ArchiveLimits.DEFAULT` allows 10 000 entries, 8 GiB expanded
+in total, 2 GiB per entry and a 100:1 compression ratio; derive a variant with the
+`with…` copies and pass it to `importInto`. A limit breach aborts and rolls back.
+
+### Re-import is idempotent
+
+Every entry is identified by the MD5 of its bytes — the library's own content
+identifier — as it streams. Content already in the library, or earlier in the same
+archive, is skipped as `ALREADY_PRESENT` and no file is written. Re-importing the
+same archive, into the same destination or another, therefore places nothing new
+and adds no records; the report points each entry at the existing file.
+
 ## File Organization
 
 ```
 audio/
 ├── src/main/java/org/almostrealism/audio/
 │   ├── AudioLibrary.java              # Main library class
+│   ├── SamplePackArchive.java         # ZIP sample-pack import
+│   ├── ArchiveEntry.java              # One archive entry + path safety
+│   ├── ArchiveLimits.java             # Import safety bounds
+│   ├── PackImportReport.java          # Import result
 │   ├── data/
 │   │   ├── WaveDataProvider.java      # Provider interface
 │   │   ├── FileWaveDataProvider.java  # File-based provider

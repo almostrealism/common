@@ -1,9 +1,16 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-09
 closed:
 tracker: [a51e22b8-dac4-4318-8d38-de51c2a04637]
 ---
+
+> **Implementation status.** Phases 1–3 (shared predicates, the archive catalogue
+> and safety rules, and import without origins) and phase 5 (documentation) are
+> implemented and tested in `engine/audio`. Phase 4 (recording the origin) remains
+> outstanding because it depends on the `SampleOrigin` metadata model, which is not
+> yet on this branch; it adds a `SampleOrigin` overload and changes no existing
+> signature, so it can land once that migration merges.
 
 # ZIP-aware import of sample-pack archives into the audio library
 

@@ -145,6 +145,23 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 	}
 
 	/**
+	 * Forgets any cached content identifier for the given path, so the next
+	 * {@link #getIdentifier()} for a provider at that path recomputes the MD5 from
+	 * the file's current bytes.
+	 *
+	 * <p>The path-keyed identifier cache is otherwise never invalidated, so a path
+	 * rewritten with different content in the same JVM would report its old
+	 * identity. Code that writes new content to a path a provider may already have
+	 * hashed (sample-pack import placing a file) calls this first. It is on this
+	 * type because this type owns the cache.</p>
+	 *
+	 * @param path the file path to forget; a null path is ignored
+	 */
+	public static void forgetIdentifier(String path) {
+		if (path != null) identifiers.remove(path);
+	}
+
+	/**
 	 * Returns whether this file can be read, honoring the
 	 * {@link WaveDataProvider#isReadable()} contract that a readable provider
 	 * reports a positive sample rate. A file already recorded as corrupt after a
