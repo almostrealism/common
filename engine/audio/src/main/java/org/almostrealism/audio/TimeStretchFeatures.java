@@ -148,20 +148,27 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		WaveData stretched = timeStretch(source, alpha);
+		try {
+			int channels = source.getChannelCount();
+			int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, (int) targetRate);
 
-		int channels = source.getChannelCount();
-		int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, (int) targetRate);
+			// resample allocates a fresh buffer only when the rate actually changes; at an
+			// identity rate it returns an alias of stretched, which must not be destroyed here
+			boolean resamples = (int) targetRate != sampleRate;
+			TraversalPolicy channelShape = shape(outFrames);
+			PackedCollection output =
+					new PackedCollection(channels == 1 ? channelShape : shape(channels, outFrames));
 
-		if (channels == 1) {
-			return new WaveData(stretched.resample(0, (int) targetRate).getData().reshape(shape(outFrames)), sampleRate);
+			for (int ch = 0; ch < channels; ch++) {
+				WaveData resampled = stretched.resample(ch, (int) targetRate);
+				c(resampled.getData().reshape(channelShape))
+						.into(output.range(channelShape.traverseEach(), ch * outFrames)).evaluate();
+				if (resamples) resampled.destroy();
+			}
+			return new WaveData(output, sampleRate);
+		} finally {
+			stretched.destroy();
 		}
-
-		PackedCollection output = new PackedCollection(shape(channels, outFrames));
-		for (int ch = 0; ch < channels; ch++) {
-			PackedCollection resampled = stretched.resample(ch, (int) targetRate).getData().reshape(shape(outFrames));
-			c(resampled).into(output.range(shape(outFrames).traverseEach(), ch * outFrames)).evaluate();
-		}
-		return new WaveData(output, sampleRate);
 	}
 
 	/**

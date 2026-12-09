@@ -125,6 +125,46 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * An identity pitch-shift (ratio 1.0) resamples at the source rate, which makes
+	 * {@link WaveData#resample} return an alias of the stretched intermediate rather than a fresh
+	 * buffer. The result must still hold valid, finite audio at the original frequency for both mono
+	 * and stereo: this guards that releasing the intermediate does not corrupt an output that was
+	 * copied out of that alias.
+	 */
+	@Test(timeout = 300000)
+	public void pitchShiftIdentityPreservesSignal() {
+		double frequency = 440.0;
+		int length = 22050;
+		WaveData mono = tone(frequency, length);
+
+		WaveData shifted = pitchShiftRatio(mono, 1.0);
+		int frames = shifted.getFrameCount();
+		Assert.assertEquals(1, shifted.getChannelCount());
+		Assert.assertFalse(shifted.getData().isDestroyed());
+		assertNoNaN(shifted.getData(), frames);
+		double measured = measureFrequency(shifted.getData(), 1024, frames - 1024) * SAMPLE_RATE;
+		assertCents("mono identity", frequency, measured, 30.0);
+
+		double leftFrequency = 330.0;
+		double rightFrequency = 550.0;
+		PackedCollection data = new PackedCollection(shape(2, length));
+		sin(integers(0, length).multiply(2.0 * Math.PI * leftFrequency / SAMPLE_RATE))
+				.into(data.range(shape(length).traverseEach(), 0)).evaluate();
+		sin(integers(0, length).multiply(2.0 * Math.PI * rightFrequency / SAMPLE_RATE))
+				.into(data.range(shape(length).traverseEach(), length)).evaluate();
+		WaveData stereo = new WaveData(data, SAMPLE_RATE);
+
+		WaveData stereoShifted = pitchShiftRatio(stereo, 1.0);
+		int stereoFrames = stereoShifted.getFrameCount();
+		Assert.assertEquals(2, stereoShifted.getChannelCount());
+		Assert.assertFalse(stereoShifted.getData().isDestroyed());
+		double left = measureFrequency(stereoShifted.getChannelData(0), 1024, stereoFrames - 1024) * SAMPLE_RATE;
+		double right = measureFrequency(stereoShifted.getChannelData(1), 1024, stereoFrames - 1024) * SAMPLE_RATE;
+		assertCents("stereo identity left", leftFrequency, left, 30.0);
+		assertCents("stereo identity right", rightFrequency, right, 30.0);
+	}
+
+	/**
 	 * Each channel of a stereo signal is stretched coherently: a left/right pair at different
 	 * frequencies keeps both frequencies, and the result stays two channels.
 	 */
