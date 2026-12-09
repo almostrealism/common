@@ -276,6 +276,44 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
+	 * Returns the positions of the {@code k} largest values of a vector, largest first, as a
+	 * {@code [k]} collection.
+	 *
+	 * <p>The selection is made by rank rather than by repeated searches, so its expression does
+	 * not grow with {@code k}. The rank of position {@code i} is the number of positions that
+	 * beat it: those holding a larger value, and those holding an equal value at an earlier
+	 * position, so every position has a distinct rank and ties go to the earlier position. Slot
+	 * {@code s} of the result is the one position whose rank is {@code s}. The comparisons form
+	 * a {@code [size, size]} grid, which is small for the routing decisions this serves (a few
+	 * hundred candidates).</p>
+	 *
+	 * @param input the values to choose from, read as one vector of their total size
+	 * @param k     how many positions to choose, at least one and at most the vector's size
+	 * @return the producer of the {@code k} chosen positions
+	 * @throws IllegalArgumentException if {@code k} is out of range
+	 */
+	default CollectionProducer indicesOfLargest(Producer<PackedCollection> input, int k) {
+		int size = shape(input).getTotalSize();
+		if (k < 1 || k > size) {
+			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
+		}
+
+		CollectionProducer positions = integers(0, size).traverse(0);
+		CollectionProducer other = repeat(size, reshape(shape(size), input)).traverse(0);
+		CollectionProducer own = other.transpose();
+		CollectionProducer otherPosition = repeat(size, positions).traverse(0);
+		CollectionProducer ownPosition = otherPosition.transpose();
+		CollectionProducer earlier = greaterThan(ownPosition, otherPosition, c(1.0), c(0.0));
+		CollectionProducer beats = greaterThan(other, own, c(1.0), c(0.0))
+				.add(equals(other, own, earlier, c(0.0)));
+		CollectionProducer rank = beats.traverse(1).sum().reshape(shape(size));
+
+		CollectionProducer slot = repeat(size, integers(0, k).traverse(0)).traverse(0).transpose();
+		CollectionProducer chosen = equals(repeat(k, rank), slot, repeat(k, positions), c(0.0));
+		return chosen.traverse(1).sum().reshape(shape(k));
+	}
+
+	/**
 	 * Concatenates the given producers along axis 0.
 	 *
 	 * @param producers the producers to concatenate

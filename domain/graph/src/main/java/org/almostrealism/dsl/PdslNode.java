@@ -610,6 +610,60 @@ public abstract class PdslNode {
 		public List<Statement> getBody() { return body; }
 	}
 
+	/**
+	 * A sparse mixture: {@code mixture group as name by router { body }}.
+	 *
+	 * <p>The body describes one member of the group, reading that member's weights through
+	 * {@code name}, exactly as the body of a {@code stack} does. Where a {@code stack} applies every
+	 * member in turn, a {@code mixture} applies only the members the router chooses for the input,
+	 * side by side, and sums their outputs weighted by the router's gates. Which members those are
+	 * is decided when the model runs, so the body is written once and never names a member.</p>
+	 */
+	public static class MixtureStatement extends Statement {
+		/** The weight group whose members are the mixture's experts. */
+		private final Expression group;
+
+		/** The name the body reads its member's weights through. */
+		private final String name;
+
+		/** The router that chooses members and weighs their outputs. */
+		private final Expression router;
+
+		/** Statements describing one member. */
+		private final List<Statement> body;
+
+		/**
+		 * Constructs a mixture statement.
+		 *
+		 * @param group  The weight group expression
+		 * @param name   The member name
+		 * @param router The router expression
+		 * @param body   The body describing one member
+		 * @param line   Source line number
+		 * @param column Source column number
+		 */
+		public MixtureStatement(Expression group, String name, Expression router,
+								List<Statement> body, int line, int column) {
+			super(line, column);
+			this.group = group;
+			this.name = name;
+			this.router = router;
+			this.body = body;
+		}
+
+		/** Returns the weight group expression. */
+		public Expression getGroup() { return group; }
+
+		/** Returns the name the body reads its member's weights through. */
+		public String getName() { return name; }
+
+		/** Returns the router expression. */
+		public Expression getRouter() { return router; }
+
+		/** Returns the body describing one member. */
+		public List<Statement> getBody() { return body; }
+	}
+
 	/** For-loop: {@code for i in start..end { body }}. */
 	public static class ForStatement extends Statement {
 		/** Loop variable name. */

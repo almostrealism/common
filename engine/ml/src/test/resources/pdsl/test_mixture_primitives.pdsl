@@ -1,0 +1,17 @@
+/**
+ * Fixture for the mixture statement: the gated feed-forward of a mixture-of-experts transformer,
+ * with each input routed to the k experts the router scores highest.
+ *
+ * Arguments:
+ *   router       the router weights, [experts, dim]
+ *   experts      a group with one member per expert, each holding gate_proj, up_proj and
+ *                down_proj weights
+ *   k            how many experts each input is routed to
+ *   renormalize  whether the gates are normalized over the chosen experts only
+ */
+layer gated_experts(router: weight, experts: checkpoint, k: int, renormalize: bool) {
+    mixture experts as e by top_k_router(router, k, renormalize) {
+        product({ dense(e.gate_proj.weight); silu() }, { dense(e.up_proj.weight) })
+        dense(e.down_proj.weight)
+    }
+}

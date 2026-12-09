@@ -16,6 +16,7 @@
 
 package org.almostrealism.model;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.List;
@@ -85,4 +86,40 @@ public interface WeightGroup {
 	 * @return the weight count
 	 */
 	int size();
+
+	/**
+	 * Returns the weight named {@code key} of every member of this group, in
+	 * {@link #members()} order, as one collection with a new leading axis: member {@code i}'s
+	 * tensor is row {@code i}. This is the layout a computation needs to choose among the members
+	 * at run time, by gathering a row with a computed index, which separate tensors cannot offer.
+	 *
+	 * <p>The result is a new allocation holding a copy of every member's tensor. Each copy is
+	 * one bulk move of a member's memory, made once when the layout is built.</p>
+	 *
+	 * @param key the name of the weight within each member, such as {@code gate_proj.weight}
+	 * @return a collection of shape {@code [members, ...]}, where {@code ...} is the shape every
+	 *         member's weight has
+	 * @throws IllegalArgumentException if this group has no members, a member has no weight named
+	 *                                  {@code key}, or the members' weights differ in shape
+	 */
+	default PackedCollection stacked(String key) {
+		List<String> members = members();
+		if (members.isEmpty()) {
+			throw new IllegalArgumentException("Cannot stack " + key + " over a group with no members");
+		}
+
+		TraversalPolicy memberShape = group(members.get(0)).require(key).getShape();
+		PackedCollection stacked = new PackedCollection(memberShape.prependDimension(members.size()));
+		int memberSize = memberShape.getTotalSize();
+		for (int i = 0; i < members.size(); i++) {
+			PackedCollection weight = group(members.get(i)).require(key);
+			if (!weight.getShape().equalsIgnoreAxis(memberShape)) {
+				throw new IllegalArgumentException("Cannot stack " + key + ": member "
+						+ members.get(i) + " has shape " + weight.getShape()
+						+ " where member " + members.get(0) + " has " + memberShape);
+			}
+			stacked.setFrom(i * memberSize, weight);
+		}
+		return stacked;
+	}
 }

@@ -30,6 +30,7 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.model.AccumulationBlock;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.ConcatenationBlock;
+import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.SequentialBlock;
 
 import java.util.Collections;
@@ -247,6 +248,68 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 			accum.setComputeRequirements(List.of(requirements));
 		}
 		return accum;
+	}
+
+	/**
+	 * Creates the routing stage of a sparse mixture of experts: it passes its input through
+	 * unchanged and, as it does, records which {@code k} members of the mixture the input is sent
+	 * to and how much each one's output counts. The stages after it read that decision from
+	 * {@code chosen} and {@code gates}, which is how a decision made from the input can select the
+	 * weights later stages compute with.
+	 *
+	 * <p>The router scores every member with {@code router @ input}. The chosen members are the
+	 * {@code k} highest scores, highest first ({@link #indicesOfLargest(Producer, int)}). Their gates
+	 * are the softmax probabilities of their scores: over every member when {@code renormalize} is
+	 * {@code false}, and over the chosen members alone when it is {@code true}, which is the
+	 * softmax-then-renormalize of a top-k router computed directly. Ranking the scores rather than
+	 * their probabilities chooses the same members, since the softmax preserves order.</p>
+	 *
+	 * <p>The stage routes one input row per run, so it serves a model that processes one position at
+	 * a time. It is inference only: the backward pass is empty, as for any stage that records state,
+	 * so the router weights receive no gradient through it.</p>
+	 *
+	 * @param inputShape   the input shape, whose total size is the router's input width
+	 * @param router       the router weights, {@code [members, width]}
+	 * @param k            how many members each input is routed to
+	 * @param renormalize  whether the gates are normalized over the chosen members only
+	 * @param chosen       receives the chosen members' positions, {@code [k]}
+	 * @param gates        receives the chosen members' gates, {@code [k]}
+	 * @return the routing stage
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	default Block topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
+							  boolean renormalize, PackedCollection chosen, PackedCollection gates) {
+		int members = router.getShape().length(0);
+		int width = router.getShape().length(1);
+		if (inputShape.getTotalSize() != width) {
+			throw new IllegalArgumentException("A router of width " + width
+					+ " cannot route an input of shape " + inputShape);
+		} else if (chosen.getShape().getTotalSize() != k || gates.getShape().getTotalSize() != k) {
+			throw new IllegalArgumentException("The routing state must hold " + k + " entries, not "
+					+ chosen.getShape() + " and " + gates.getShape());
+		}
+
+		Cell<PackedCollection> forward = Cell.of((in, next) -> {
+			CollectionProducer scores = matmul(p(router), reshape(shape(width), in))
+					.reshape(shape(members)).traverse(0);
+			CollectionProducer positions = indicesOfLargest(scores, k);
+			CollectionProducer top = rows(shape(k, 1), reshape(shape(members, 1), scores), positions)
+					.reshape(shape(k)).traverse(0);
+			CollectionProducer highest = max(scores);
+			CollectionProducer weights = top.subtract(repeat(k, highest).reshape(shape(k))).exp().traverse(0);
+			CollectionProducer pool = renormalize ? weights
+					: scores.subtract(repeat(members, highest).reshape(shape(members))).exp().traverse(0);
+
+			OperationList ops = new OperationList("top-" + k + " routing");
+			ops.add(into("routing positions", positions, p(chosen), false));
+			ops.add(into("routing gates",
+					weights.divide(repeat(k, pool.sum()).reshape(shape(k))), p(gates), false));
+			ops.add(next.push(in));
+			return ops;
+		});
+		Cell<PackedCollection> backward = Cell.of((in, next) -> new OperationList("top-" + k + " routing backward"));
+		return new DefaultBlock(inputShape, inputShape, forward, backward);
 	}
 
 	/**

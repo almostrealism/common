@@ -1,0 +1,219 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.dsl;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.Block;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Random;
+
+/**
+ * Tests the {@code mixture} statement and the {@code top_k_router} built-in on the gated
+ * feed-forward of a mixture-of-experts transformer. The output of the built layer is compared with
+ * the same computation done on the host: every expert's output computed in full, the router's
+ * softmax and top-k selection made directly, and the chosen experts' outputs summed with their
+ * gates.
+ */
+public class MixturePrimitivesTest extends TestSuiteBase {
+
+	/** Classpath location of the fixture. */
+	private static final String FIXTURE = "/pdsl/test_mixture_primitives.pdsl";
+
+	/** Width of the input and output. */
+	private static final int DIM = 8;
+
+	/** Width of each expert's hidden layer. */
+	private static final int HIDDEN = 5;
+
+	/** Number of experts. */
+	private static final int EXPERTS = 6;
+
+	/** Agreement required with the double-precision host computation. */
+	private static final double TOLERANCE = 1e-4;
+
+	/** Two of six experts, with the gates renormalized over the chosen two. */
+	@Test(timeout = 180000)
+	public void renormalizedTopTwoMatchesHost() {
+		assertMatchesHost(2, true, new Random(11));
+	}
+
+	/** Two of six experts, with the gates left as probabilities over all six. */
+	@Test(timeout = 180000)
+	public void unnormalizedTopTwoMatchesHost() {
+		assertMatchesHost(2, false, new Random(12));
+	}
+
+	/** Every expert chosen: with renormalized gates this is the dense softmax-weighted mixture. */
+	@Test(timeout = 180000)
+	public void everyExpertMatchesHost() {
+		assertMatchesHost(EXPERTS, true, new Random(13));
+	}
+
+	/** A router whose expert count differs from the group's is rejected when the layer is built. */
+	@Test(timeout = 60000)
+	public void routerAndGroupMustAgree() {
+		Random random = new Random(14);
+		Map<String, PackedCollection> experts = experts(random);
+		PackedCollection router = new PackedCollection(shape(EXPERTS + 1, DIM)).randnFill(random);
+		try {
+			build(router, experts, 2, true);
+			Assert.fail("a router over " + (EXPERTS + 1) + " experts was accepted for " + EXPERTS);
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("chooses among"));
+		}
+	}
+
+	/**
+	 * Builds the fixture for random weights, runs one input through it and compares the output
+	 * with the host computation.
+	 *
+	 * @param k           how many experts the input is routed to
+	 * @param renormalize whether the gates are normalized over the chosen experts only
+	 * @param random      the generator of the weights and input
+	 */
+	private void assertMatchesHost(int k, boolean renormalize, Random random) {
+		Map<String, PackedCollection> experts = experts(random);
+		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(random);
+		PackedCollection input = new PackedCollection(shape(1, DIM)).randnFill(random);
+
+		double[] expected = hostMixture(router, experts, input.toArray(), k, renormalize);
+
+		Model model = new Model(shape(1, DIM));
+		model.add(build(router, experts, k, renormalize));
+		try (CompiledModel compiled = model.compile(false)) {
+			double[] actual = compiled.forward(input).toArray();
+			Assert.assertEquals("output size", DIM, actual.length);
+			for (int i = 0; i < DIM; i++) {
+				Assert.assertEquals("element " + i, expected[i], actual[i], TOLERANCE);
+			}
+		}
+	}
+
+	/**
+	 * Builds the fixture's {@code gated_experts} layer.
+	 *
+	 * @param router      the router weights
+	 * @param experts     the experts' weights, named as a checkpoint names them
+	 * @param k           how many experts each input is routed to
+	 * @param renormalize whether the gates are normalized over the chosen experts only
+	 * @return the layer
+	 */
+	private Block build(PackedCollection router, Map<String, PackedCollection> experts,
+						int k, boolean renormalize) {
+		Map<String, Object> args = new HashMap<>();
+		args.put("router", router);
+		args.put("experts", new StateDictionary(experts));
+		args.put("k", k);
+		args.put("renormalize", renormalize);
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(FIXTURE), "gated_experts", shape(1, DIM), args);
+	}
+
+	/**
+	 * Creates random expert weights named as a checkpoint names the experts of one layer:
+	 * {@code <expert>.gate_proj.weight} and so on.
+	 *
+	 * @param random the generator of the weights
+	 * @return the weights by name
+	 */
+	private Map<String, PackedCollection> experts(Random random) {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		for (int e = 0; e < EXPERTS; e++) {
+			weights.put(e + ".gate_proj.weight", new PackedCollection(shape(HIDDEN, DIM)).randnFill(random));
+			weights.put(e + ".up_proj.weight", new PackedCollection(shape(HIDDEN, DIM)).randnFill(random));
+			weights.put(e + ".down_proj.weight", new PackedCollection(shape(DIM, HIDDEN)).randnFill(random));
+		}
+		return weights;
+	}
+
+	/**
+	 * Computes the mixture on the host: router softmax, top-k by score (ties to the lower index),
+	 * gates normalized over the chosen experts or over all of them, and the gated sum of the chosen
+	 * experts' {@code down(silu(gate(x)) * up(x))}.
+	 *
+	 * @param router      the router weights
+	 * @param experts     the experts' weights
+	 * @param x           the input
+	 * @param k           how many experts are chosen
+	 * @param renormalize whether the gates are normalized over the chosen experts only
+	 * @return the expected output
+	 */
+	private double[] hostMixture(PackedCollection router, Map<String, PackedCollection> experts,
+								 double[] x, int k, boolean renormalize) {
+		double[] scores = multiply(router.toArray(), x, EXPERTS, DIM);
+		double max = Double.NEGATIVE_INFINITY;
+		for (double s : scores) max = Math.max(max, s);
+		double[] p = new double[EXPERTS];
+		double total = 0;
+		for (int e = 0; e < EXPERTS; e++) {
+			p[e] = Math.exp(scores[e] - max);
+			total += p[e];
+		}
+
+		boolean[] taken = new boolean[EXPERTS];
+		int[] chosen = new int[k];
+		double chosenTotal = 0;
+		for (int s = 0; s < k; s++) {
+			int best = -1;
+			for (int e = 0; e < EXPERTS; e++) {
+				if (!taken[e] && (best < 0 || scores[e] > scores[best])) best = e;
+			}
+			taken[best] = true;
+			chosen[s] = best;
+			chosenTotal += p[best];
+		}
+
+		double[] out = new double[DIM];
+		for (int e : chosen) {
+			double gate = p[e] / (renormalize ? chosenTotal : total);
+			double[] g = multiply(experts.get(e + ".gate_proj.weight").toArray(), x, HIDDEN, DIM);
+			double[] u = multiply(experts.get(e + ".up_proj.weight").toArray(), x, HIDDEN, DIM);
+			double[] h = new double[HIDDEN];
+			for (int i = 0; i < HIDDEN; i++) {
+				h[i] = g[i] / (1 + Math.exp(-g[i])) * u[i];
+			}
+			double[] y = multiply(experts.get(e + ".down_proj.weight").toArray(), h, DIM, HIDDEN);
+			for (int i = 0; i < DIM; i++) out[i] += gate * y[i];
+		}
+		return out;
+	}
+
+	/**
+	 * Multiplies a row-major {@code [rows, cols]} matrix by a vector on the host.
+	 *
+	 * @param m    the matrix values
+	 * @param v    the vector
+	 * @param rows the matrix's rows
+	 * @param cols the matrix's columns
+	 * @return the product
+	 */
+	private double[] multiply(double[] m, double[] v, int rows, int cols) {
+		double[] out = new double[rows];
+		for (int r = 0; r < rows; r++) {
+			for (int c = 0; c < cols; c++) out[r] += m[r * cols + c] * v[c];
+		}
+		return out;
+	}
+}

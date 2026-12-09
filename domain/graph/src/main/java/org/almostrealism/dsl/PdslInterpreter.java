@@ -650,6 +650,8 @@ public class PdslInterpreter {
 			interpretConcatBlocks((PdslNode.ConcatBlocksStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.ForEachChannelStatement) {
 			interpretForEachChannel((PdslNode.ForEachChannelStatement) stmt, block, env);
+		} else if (stmt instanceof PdslNode.MixtureStatement) {
+			interpretMixture((PdslNode.MixtureStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.ForStatement) {
 			PdslNode.ForStatement forStmt = (PdslNode.ForStatement) stmt;
 			int start = toInt(evaluateExpression(forStmt.getStart(), env));
@@ -707,6 +709,63 @@ public class PdslInterpreter {
 			scopes.add(memberEnv);
 		}
 		return scopes;
+	}
+
+	/**
+	 * Interprets a {@code mixture group as name by router { body }} statement.
+	 *
+	 * <p>The router's stage is appended first: it passes the input on unchanged and records which
+	 * members the input goes to and with what gates. The body is then built once per slot of the
+	 * router (its {@code k}), each time with {@code name} bound to a {@link PdslRoutedMember} that
+	 * reads the member recorded for that slot, and followed by that slot's gate. The slots receive
+	 * the same input and their outputs are summed. The members' tensors are stacked once, on first
+	 * use, and shared by every slot.</p>
+	 *
+	 * @param mixture the mixture statement
+	 * @param block   the block being built
+	 * @param env     the scope the statement appears in
+	 * @throws PdslParseException if the group is not a non-empty weight group, the router is not a
+	 *                            router, or the two disagree on the number of members
+	 */
+	private void interpretMixture(PdslNode.MixtureStatement mixture,
+								  SequentialBlock block, Environment env) {
+		Object group = evaluateExpression(mixture.getGroup(), env);
+		if (!(group instanceof WeightGroup) || ((WeightGroup) group).members().isEmpty()) {
+			throw new PdslParseException("mixture chooses among the members of a group of weights, "
+					+ "such as block.mlp.experts, at line " + mixture.getLine());
+		}
+
+		Object value = evaluateExpression(mixture.getRouter(), env);
+		if (!(value instanceof PdslRouter)) {
+			throw new PdslParseException("mixture needs a router, such as top_k_router(...), after "
+					+ "'by' at line " + mixture.getLine());
+		}
+
+		WeightGroup experts = (WeightGroup) group;
+		PdslRouter router = (PdslRouter) value;
+		if (experts.members().size() != router.getMembers()) {
+			throw new PdslParseException("The router chooses among " + router.getMembers()
+					+ " members but the mixture has " + experts.members().size()
+					+ " at line " + mixture.getLine());
+		}
+
+		TraversalPolicy inputShape = block.getOutputShape();
+		PackedCollection chosen = new PackedCollection(router.getK());
+		PackedCollection gates = new PackedCollection(router.getK());
+		block.add(router.routing(inputShape, chosen, gates));
+
+		Map<String, PackedCollection> stacks = new HashMap<>();
+		List<Block> slots = new ArrayList<>();
+		for (int slot = 0; slot < router.getK(); slot++) {
+			Environment slotEnv = new Environment(env);
+			slotEnv.set(mixture.getName(),
+					new PdslRoutedMember(experts, stacks, chosen.range(new TraversalPolicy(1), slot)));
+			SequentialBlock member = new SequentialBlock(inputShape);
+			interpretBody(mixture.getBody(), member, slotEnv);
+			member.add(router.gate(member.getOutputShape(), gates, slot));
+			slots.add(member);
+		}
+		block.accum(slots);
 	}
 
 	/**
@@ -1035,6 +1094,9 @@ public class PdslInterpreter {
 	private Object evaluateFieldAccess(PdslNode.FieldAccess access,
 									   Environment env) {
 		Object obj = evaluateExpression(access.getObject(), env);
+		if (obj instanceof PdslRoutedMember) {
+			return ((PdslRoutedMember) obj).field(access.getField());
+		}
 		if (obj instanceof WeightGroup) {
 			// A path into a checkpoint: weights.model.norm.weight is the tensor of that name,
 			// and weights.model.layers is the group of everything under it.

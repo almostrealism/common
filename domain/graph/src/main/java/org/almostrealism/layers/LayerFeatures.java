@@ -976,6 +976,32 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
+	 * Creates a dense layer factory whose weight matrix is the value of a producer, with no
+	 * bias: the layer computes {@code weights @ input} with whatever matrix the producer yields
+	 * when the layer runs. The matrix is an operand, not a parameter of the layer, so it is not
+	 * registered as a weight and receives no gradient; the input's gradient passes as for any
+	 * dense layer.
+	 *
+	 * @param weights      the producer of the weight matrix, of shape {@code [nodes, size]}
+	 * @param requirements optional compute requirements
+	 * @return a function that creates the dense layer for any input shape
+	 * @throws IllegalArgumentException if the weight matrix is not 2-D or its size does not match
+	 *                                  the input
+	 */
+	default Function<TraversalPolicy, CellularLayer> dense(Producer<PackedCollection> weights,
+														   ComputeRequirement... requirements) {
+		TraversalPolicy weightShape = shape(weights);
+		return inputShape -> {
+			TraversalPolicy outputShape = inputShape
+					.replaceDimension(inputShape.getDimensions() - 1, weightShape.length(0));
+			return layer("dense " + weightShape.length(1), inputShape.traverseEach(),
+					outputShape.traverseEach(),
+					denseOperator(inputShape, weightShape, weights, null),
+					List.of(), requirements);
+		};
+	}
+
+	/**
 	 * Creates a dense layer, optionally allocating a bias collection.
 	 *
 	 * @param inputShape   the expected input shape
@@ -1063,7 +1089,28 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	default Factor<PackedCollection> denseOperator(TraversalPolicy inputShape,
 												   PackedCollection weights,
 												   PackedCollection biases) {
-		TraversalPolicy weightShape = weights.getShape();
+		return denseOperator(inputShape, weights.getShape(), p(weights), biases);
+	}
+
+	/**
+	 * Builds the forward operator of a dense layer whose weight matrix is the value of a
+	 * producer rather than a stored collection: {@code weights @ input + bias}, with the
+	 * same shapes, flattening and bias handling as
+	 * {@link #denseOperator(TraversalPolicy, PackedCollection, PackedCollection)}. The
+	 * matrix may be computed when the operator runs, for example gathered from a stacked
+	 * tensor by an index the same forward pass chose.
+	 *
+	 * @param inputShape  the expected input shape, whose last dimension is the input size
+	 * @param weightShape the shape of the weight matrix, {@code [nodes, size]}
+	 * @param weights     the producer of the weight matrix
+	 * @param biases      the bias vector of shape {@code [nodes]}, or {@code null} for no bias
+	 * @return the dense operator
+	 * @throws IllegalArgumentException if the weight matrix is not 2-D or the size does not match the input
+	 */
+	default Factor<PackedCollection> denseOperator(TraversalPolicy inputShape,
+												   TraversalPolicy weightShape,
+												   Producer<PackedCollection> weights,
+												   PackedCollection biases) {
 		if (weightShape.getDimensions() != 2) {
 			throw new IllegalArgumentException();
 		}
@@ -1086,8 +1133,8 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 			// A size-one feature projects as the outer product input @ weightsᵀ (see javadoc).
 			// The weight is a [nodes, 1] column, so reshaping it to [1, nodes] is its transpose.
 			CollectionProducer result = size == 1
-					? matmul(reshape(shape(rows, 1), input), reshape(shape(1, nodes), p(weights)))
-					: matmul(p(weights), reshape(flat, input));
+					? matmul(reshape(shape(rows, 1), input), reshape(shape(1, nodes), weights))
+					: matmul(weights, reshape(flat, input));
 			if (biases != null) {
 				// The bias is viewed as one [nodes] item, so it repeats whole whatever traversal it carries.
 				result = result.add(repeat(rows, reshape(shape(nodes), p(biases))).reshape(result.getShape()));

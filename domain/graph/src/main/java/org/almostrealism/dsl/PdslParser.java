@@ -387,8 +387,33 @@ public class PdslParser {
 			case CONCAT_BLOCKS: return parseConcatBlocksStatement();
 			case FOR: return parseForStatement();
 			case STACK: return parseStackStatement();
+			case MIXTURE: return parseMixtureStatement();
 			default: return parseExpressionStatement();
 		}
+	}
+
+	/**
+	 * Parses a {@code mixture group as name by router { body }} statement. {@code by} is a
+	 * contextual word, recognized by its text in this position, as {@code each} is after
+	 * {@code for}, so it remains an ordinary identifier everywhere else.
+	 *
+	 * @return The parsed mixture statement node
+	 */
+	private PdslNode.MixtureStatement parseMixtureStatement() {
+		PdslToken kw = consume(PdslToken.Type.MIXTURE);
+		PdslNode.Expression group = parseExpression();
+		consume(PdslToken.Type.AS);
+		String name = consume(PdslToken.Type.IDENTIFIER).getValue();
+		PdslToken by = consume(PdslToken.Type.IDENTIFIER);
+		if (!"by".equals(by.getValue())) {
+			throw new PdslParseException("Expected 'by' and a router after 'mixture ... as "
+					+ name + "', found '" + by.getValue() + "' at line " + by.getLine());
+		}
+		PdslNode.Expression router = parseExpression();
+		consume(PdslToken.Type.LBRACE);
+		List<PdslNode.Statement> body = parseBody();
+		consume(PdslToken.Type.RBRACE);
+		return new PdslNode.MixtureStatement(group, name, router, body, kw.getLine(), kw.getColumn());
 	}
 
 	/**

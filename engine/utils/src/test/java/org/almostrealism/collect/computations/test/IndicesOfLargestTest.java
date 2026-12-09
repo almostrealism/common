@@ -1,0 +1,95 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.collect.computations.test;
+
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+/**
+ * Tests {@code CollectionFeatures.indicesOfLargest}: the positions of the largest values of a
+ * vector, largest first, with ties going to the earlier position.
+ */
+public class IndicesOfLargestTest extends TestSuiteBase {
+
+	/** The chosen positions are those of the largest values, in descending order of value. */
+	@Test(timeout = 60000)
+	public void choosesTheLargestInDescendingOrder() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		PackedCollection chosen = indicesOfLargest(cp(values), 3).evaluate();
+		assertPositions(chosen, 4, 1, 3);
+	}
+
+	/** Equal values are chosen in position order, and no position is chosen twice. */
+	@Test(timeout = 60000)
+	public void tiesGoToTheEarlierPosition() {
+		PackedCollection values = pack(0.5, 0.2, 0.5, 0.5, 0.1);
+		PackedCollection chosen = indicesOfLargest(cp(values), 4).evaluate();
+		assertPositions(chosen, 0, 2, 3, 1);
+	}
+
+	/** Choosing every position orders the whole vector; a larger vector checks against a sort on the host. */
+	@Test(timeout = 60000)
+	public void ordersARandomVector() {
+		int size = 128;
+		int k = 8;
+		PackedCollection values = new PackedCollection(shape(size)).randnFill();
+		PackedCollection chosen = indicesOfLargest(cp(values), k).evaluate();
+
+		double[] host = values.toArray();
+		boolean[] taken = new boolean[size];
+		int[] expected = new int[k];
+		for (int s = 0; s < k; s++) {
+			int best = -1;
+			for (int i = 0; i < size; i++) {
+				if (!taken[i] && (best < 0 || host[i] > host[best])) best = i;
+			}
+			taken[best] = true;
+			expected[s] = best;
+		}
+		assertPositions(chosen, expected);
+	}
+
+	/** A request for no positions, or for more positions than there are values, is rejected. */
+	@Test(timeout = 60000)
+	public void rejectsAnOutOfRangeCount() {
+		PackedCollection values = pack(1.0, 2.0);
+		for (int k : new int[] { 0, 3 }) {
+			try {
+				indicesOfLargest(cp(values), k);
+				Assert.fail("choosing " + k + " of 2 values was accepted");
+			} catch (IllegalArgumentException expected) {
+				log("rejected k=" + k + ": " + expected.getMessage());
+			}
+		}
+	}
+
+	/**
+	 * Asserts the chosen positions, in order.
+	 *
+	 * @param chosen   the evaluated selection
+	 * @param expected the positions it should hold
+	 */
+	private void assertPositions(PackedCollection chosen, int... expected) {
+		Assert.assertEquals(expected.length, chosen.getShape().getTotalSize());
+		double[] actual = chosen.toArray();
+		for (int s = 0; s < expected.length; s++) {
+			Assert.assertEquals("slot " + s, expected[s], actual[s], 0.0);
+		}
+	}
+}
