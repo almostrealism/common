@@ -1,0 +1,187 @@
+/* The 2-D chrome of the visualisation apps: light and dark themes, high contrast, visible focus. */
+:root {
+  --bg: #f7f8fa;
+  --panel: #ffffff;
+  --text: #16181d;
+  --muted: #4a505c;
+  --border: #c9ced8;
+  --accent: #0a58ca;
+  --focus: #b45309;
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101216;
+    --panel: #1a1d23;
+    --text: #eef0f4;
+    --muted: #b4bac6;
+    --border: #3a404b;
+    --accent: #7cb4ff;
+    --focus: #fbbf24;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  display: grid;
+  grid-template-rows: auto 1fr;
+  grid-template-columns: 1fr minmax(18rem, 26rem);
+  height: 100vh;
+}
+
+header {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  padding: 0.5rem 1rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+header h1 { font-size: 1.05rem; margin: 0 1rem 0 0; }
+
+.search { position: relative; }
+
+.search input {
+  width: 22rem;
+  max-width: 60vw;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.search ul {
+  position: absolute;
+  z-index: 10;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  width: 32rem;
+  max-width: 90vw;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.search ul:empty { display: none; }
+
+.breadcrumb ol {
+  display: flex;
+  flex-wrap: wrap;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.breadcrumb li + li::before { content: "›"; padding: 0 0.4rem; color: var(--muted); }
+
+main { position: relative; overflow: hidden; }
+
+#viewer-canvas { width: 100%; height: 100%; display: block; }
+
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+
+.viewer-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-size: 12px;
+  padding: 0 0.25rem;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--panel) 85%, transparent);
+  color: var(--text);
+  border-radius: 3px;
+}
+
+.viewer-label--focus { font-weight: 700; border: 1px solid var(--focus); }
+
+.notice {
+  position: absolute;
+  inset: auto 1rem 1rem 1rem;
+  padding: 0.75rem;
+  background: var(--panel);
+  border: 1px solid var(--focus);
+}
+
+.notice:empty { display: none; }
+
+aside {
+  overflow-y: auto;
+  padding: 0.75rem 1rem;
+  background: var(--panel);
+  border-left: 1px solid var(--border);
+}
+
+aside h2 { font-size: 1.1rem; margin: 0.25rem 0 0.5rem; word-break: break-word; }
+
+aside h3 { font-size: 0.9rem; margin: 0.9rem 0 0.25rem; color: var(--muted); }
+
+aside ul { margin: 0; padding-left: 1.1rem; }
+
+dl { display: grid; grid-template-columns: auto 1fr; gap: 0.15rem 0.75rem; margin: 0; }
+
+dt { color: var(--muted); }
+
+dd { margin: 0; word-break: break-all; }
+
+a { color: var(--accent); }
+
+.chrome-link {
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  border: 0;
+  padding: 0.1rem 0.2rem;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.search .chrome-link { display: block; width: 100%; text-decoration: none; padding: 0.3rem 0.5rem; }
+
+.search small { color: var(--muted); }
+
+button { font: inherit; }
+
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.legend-kinds, .legend-minimap { list-style: none; padding-left: 0; }
+
+.legend-glyph {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.4em;
+  vertical-align: -0.1em;
+  background: var(--muted);
+}
+
+.legend-glyph--sphere { border-radius: 50%; }
+.legend-glyph--octahedron { transform: rotate(45deg) scale(0.8); }
+.legend-glyph--tetrahedron { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.legend-glyph--cylinder { border-radius: 30% / 15%; width: 0.6em; }
+.legend-glyph--ring { background: none; border: 0.2em solid var(--muted); border-radius: 50%; }
+.legend-glyph--dodecahedron { clip-path: polygon(50% 0, 100% 38%, 82% 100%, 18% 100%, 0 38%); }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (max-width: 800px) {
+  body { grid-template-columns: 1fr; grid-template-rows: auto 60vh auto; }
+  aside { border-left: 0; border-top: 1px solid var(--border); }
+}

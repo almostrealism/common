@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-09
-closed:
+closed: 2026-12-09
 tracker: [b1931f50-749c-4fb8-ad5e-bd22604f2ac6]
 ---
 
@@ -9,8 +9,9 @@ tracker: [b1931f50-749c-4fb8-ad5e-bd22604f2ac6]
 
 **Tracker task:** b1931f50-749c-4fb8-ad5e-bd22604f2ac6 — "Concept visualisation foundation:
 shared viewer shell, data envelope and concept-graph export". This is Stage 1 item 1.1 of the
-Common 0.79 objective "Concept visualisation for developer comprehension" (release plan
-`docs/plans/0.79/PLAN.md`, on `plan/common-0.79` / PR #1260). Two web apps build on this
+Common 0.79 objective "Concept visualisation for developer comprehension". The release plan
+that took decisions D1–D13 lives on the `plan/common-0.79` branch (PR #1260), not on this
+branch; the decisions this work depends on are restated where they are used below. Two web apps build on this
 foundation — a concept explorer (item 1.2) and a PDSL processing visualiser (item 1.4) — so
 everything delivered here must serve both. A parallel workstream (task 0fde4aab, item 1.3) is
 planning the PDSL trace hook, which emits a `pdsl-trace` payload in the *same* envelope defined
@@ -46,7 +47,7 @@ plan's level, are:
 | P2 | How does `snapshot_index.py` grow to carry package/kind/supertypes without breaking its consult role? | A new per-type `type_facts` map keyed by qualified name, added alongside the existing `types` map; `types` and every existing field keep their current shape, and `INDEX_VERSION` bumps to 4. | The index is read by ar-manager at request time; the existing readers must keep working. Adding a parallel map is additive and lets `declares_type`/`type_paths` stay exactly as they are. |
 | P3 | Does the exporter read `concept-map.md` (Part II) through `concept_map.py` or a new parser? | Extend `concept_map.py` with a second parser class `AlignmentMap` for `docs/internals/concept-map.md` (Part I spine + layer table, Part II families/members/gaps), kept separate from the existing `ConceptMap` that parses `consult-concept-map.md`. | The two documents have different formats and different jobs (consult retrieval vs human orientation). One module can own both parsers; one class cannot. |
 | P4 | How is the layout made stable across runs? | Positions are a pure function of stable ids and the layer/module/package tree, computed with a deterministic, seed-free radial/stratified placement — no RNG, no force simulation, no wall-clock. | D9 requires same input → same positions so a type stays where the developer last saw it. |
-| P5 | Which three.js version and how is it vendored? | The current three.js **r170** ES module build (`three.module.min.js`) plus `OrbitControls.js`, committed under `docs/visualise/shared/vendor/three/` with the upstream `LICENSE` (MIT) beside them and a `VENDORING.md` recording version, source URL and SHA-256. | D1/D2: a vendored static ES module, no bundler. Pin the version in a file, never in code. |
+| P5 | Which three.js version and how is it vendored? | three.js **r170**, the release vendored by this work: the ES module build (`three.module.min.js`) plus the minified `OrbitControls.min.js`, committed under `docs/visualise/shared/vendor/three/` with the upstream `LICENSE` (MIT) beside them. `VENDORING.md` is the **sole authoritative record** of the version, source URLs and SHA-256s; no other file (this plan included, once merged) is the source of truth. | D1/D2: a vendored static ES module, no bundler. Pin the version in a file, never in code. |
 | P6 | How are generated classes handled? | `org.almostrealism.generated.*` (the ~10,000 files in `base/hardware`) collapse to a single aggregate node carrying a `count` attribute; they never enter `nodes` individually. | D10. Keeps the graph at ~1,700 type nodes. |
 
 ## Files and modules
@@ -62,7 +63,7 @@ docs/visualise/
   shared/
     vendor/three/
       three.module.min.js           vendored three.js r170 ES module build
-      OrbitControls.js              vendored addon
+      OrbitControls.min.js          vendored addon (minified build, import patched to the sibling)
       LICENSE                       upstream MIT licence
       VENDORING.md                  version, URL, SHA-256, update procedure
     viewer.js                       scene/camera/picking/instancing API (the shell)
@@ -76,9 +77,11 @@ scripts/
   check-visualisation-data.py       regenerate + schema-validate; non-zero on drift
 tools/mcp/common/
   graph_layout.py                   deterministic layout (P1, P4)
+  concept_graph.py                  build_concept_graph(): the envelope in memory (shared by export and check)
   visualise_schema.py               loads/validates envelopes against the JSON Schema (shared by exporter and check)
   test_graph_layout.py              pytest: determinism, bounds, no overlap
   test_export_concept_graph.py      pytest: the exporter end to end on a tiny fixture tree
+  test_visualise_demo.py            pytest: demo wiring + envelope.js under Node
 ```
 
 ### Changed
@@ -183,10 +186,13 @@ only the type name. The extension:
    `qualified_names()` iterator. The existing `types`, `declares_type`, `type_paths`,
    `external_types` and every consult path are unchanged — this is purely additive.
 
-Nested types: the current regex already finds nested declarations; `type_facts` records them with
-the enclosing package and keeps the outer-plus-inner simple name where the file makes it
-unambiguous. Where a nested type's supertypes cannot be resolved, the exporter leaves the edge out
-rather than guessing (recorded as a dropped-edge count, see Upkeep).
+Nested types: `type_facts` is built by a nesting-aware scan, not the single-line regex alone. The
+file's comments and string/char literals are blanked (offsets kept), each declaration is matched
+with its modifiers, and a stack of enclosing type bodies is kept by brace depth, so a nested type
+is keyed `package.Outer.Inner` (with `outer` recorded) and two nested types sharing a simple name
+under different outer types stay distinct. A type declared inside a method body is keyed under the
+type whose body holds the method. Where a nested type's supertypes cannot be resolved, the exporter
+leaves the edge out rather than guessing (recorded as a dropped-edge count, see Upkeep).
 
 ### `concept_map.py` (P3)
 
@@ -208,10 +214,12 @@ node ids via the index's `type_facts` (qualified name), which is also what the u
 ### `export-concept-graph.py`
 
 1. `index = SnapshotIndex(build(repo_root, roots=LAYERED_MODULE_SRC_ROOTS))`, where the roots are
-   the `src/main/java` trees of `base` → `studio` (enumerated from the module map, generated
-   package excluded at walk time or collapsed at node time).
+   the `src/main/java` trees of `base` → `studio`. Generated declarations are **retained** in the
+   index (so their number is known) and collapsed only while nodes are built (step 3).
 2. Build groups: one per layer, module, package. Module parent is its layer; package parent is its
-   module. Layer builds-on order comes from `AlignmentMap`.
+   module. Layer builds-on order comes from `AlignmentMap`. A package group's id carries its module
+   (`package:engine/ml/org.almostrealism.ml`), because one Java package can be split across modules
+   and a group has one parent.
 3. Build nodes from `index.type_facts()`: one per hand-written type, `kind` from the index,
    `group` = its package, `source` = `{path, line}`. Collapse `org.almostrealism.generated.*` into
    one `aggregate` node with `attrs.count`.
@@ -220,27 +228,38 @@ node ids via the index's `type_facts` (qualified name), which is also what the u
    match); emit `extends`/`implements` edges to resolved targets only. Add `gap` edges from
    `AlignmentMap` gaps between the types they concern.
 5. Attach the `concept-graph` payload (`spine`, `families`, `layers`) with member ids resolved.
-6. Compute positions with `graph_layout.layout(groups, nodes)` (below) and write them into
+6. Compute positions with `graph_layout.layout(groups, nodes, depends_on)` (below), `depends_on`
+   being each module's `ar-*` dependencies read from its `pom.xml`, and write them into
    `nodes[].position`.
 7. Stamp `generated` (`commit` from `git rev-parse HEAD` when in a checkout, else `"unknown"`;
-   `at` from the current UTC time; `by` = the script name) and write
-   `docs/visualise/data/concept-graph.json`. Validate against the schema before writing (shared
-   `visualise_schema.py`), failing loudly if the export does not satisfy its own schema.
+   `at` from the current UTC time; `by` = the script name).
+
+Steps 1–7 are `concept_graph.build_concept_graph(root) -> dict`, which returns the envelope **in
+memory** and writes nothing. The export script validates it (shared `visualise_schema.py`), failing
+loudly if the export does not satisfy its own schema, and writes it to
+`docs/visualise/data/concept-graph.json` or `--out PATH`. The upkeep check calls the same function
+and validates the in-memory result, so it neither mutates the ignored working tree nor reads a
+stale file.
 
 ## The deterministic layout algorithm (`graph_layout.py`, P4)
 
-A pure function `layout(groups, nodes) -> {node_id: [x, y, z]}`, deterministic and seed-free:
+A pure function `layout(groups, nodes, depends_on=None) -> {node_id: [x, y, z]}`, deterministic and
+seed-free. `depends_on` maps a module group id to the module group ids it depends on; it is the
+only input to the dependency nudge, so the rule below is implementable from the declared inputs:
 
 - **Y (vertical) = layer tier.** The six layers stack bottom-to-top in builds-on order
   (`base` at `y=0`, `studio`/`extern` at the top), mirroring Part I's layer diagram. Each layer
   occupies a fixed Y band.
 - **Within a layer, modules are placed on a circle** (or a stable grid) ordered by module id, so a
-  module keeps its angular slot across runs. A module is nudged toward the modules it depends on,
-  but by a *fixed* offset derived from the dependency set, never by iterative relaxation.
-- **Within a module, packages are sub-clusters**; within a package, type glyphs are placed on a
-  deterministic phyllotaxis/golden-angle spiral indexed by the type's sorted position. Index →
-  angle/radius is a closed-form function, so adding a type shifts only the tail, and a type's
-  position is a pure function of `(package, sorted-index, count)`.
+  module keeps its angular slot across runs. A module is nudged toward the modules it depends on
+  (from `depends_on`) by a *fixed* distance in the direction of their ring slots' mean, computed
+  once in closed form, never by iterative relaxation.
+- **Within a module, packages are sub-clusters** on a golden-angle spiral indexed by the package's
+  sorted position; within a package, type glyphs are placed on a 3-D golden spiral indexed by the
+  type's sorted position. Index → angle/radius is a closed-form function that does **not** depend
+  on the package's size, so a type's position is a pure function of `(package, sorted-index)`:
+  adding a type moves only the types that sort after it in the same package, and adding a node
+  anywhere else moves nothing.
 - **No RNG, no `Math.random`, no wall-clock, no force simulation.** Same input → same output (the
   determinism test asserts byte-identical positions across two runs and stability of an existing
   node's position when an unrelated node is added).
@@ -372,9 +391,32 @@ testable before the next:
 | R1 | **`layout.py`/`test_layout.py` name clash.** `tools/mcp/common/test_layout.py` already exists but tests *module-name collisions*, not graph layout; the dir is a flat module namespace (no package for tests). A `layout.py` + `test_layout.py` would collide and confuse. | Name the module `graph_layout.py` and its test `test_graph_layout.py` (P1). Confirmed by reading the existing file. |
 | R2 | **Regex supertype extraction is imperfect** (generics with nested `<>`, multi-line `implements` lists, annotations between modifiers and keyword). | Parse the declaration up to the first `{`/`;`, strip balanced `<...>`, split the `implements` list on commas. Resolve names best-effort; drop (and count) edges that don't resolve rather than emit wrong ones. A full Java parser is out of scope for a Python, build-free exporter. |
 | R3 | **Supertype name resolution ambiguity** (same simple name in two packages). | Resolve in order: same package → a name imported by the declaring file (`external_types` is global, so read the file's own imports in the exporter) → a unique global `type_facts` match; otherwise drop the edge and count it. The check reports the dropped count. |
-| R4 | **three.js r170 may be superseded before merge.** | Pin whatever is current at implementation time in `VENDORING.md`; the exact number lives only in that record file. The shell uses only `InstancedMesh`, raycaster/pick and `OrbitControls`, which are stable across recent majors. |
+| R4 | **three.js r170 may be superseded before merge.** | r170 is what was vendored; a later update changes the files and `VENDORING.md` together, following its update procedure, and `VENDORING.md` stays the only authoritative version record. The shell uses only `InstancedMesh`, `ShaderMaterial` id-colour picking and `OrbitControls`, which are stable across recent majors. |
 | R5 | **`concept-map.md` Part II is prose-with-tables and may not parse cleanly** for every family (notes, unclear-gaps). | `AlignmentMap` extracts what is structured (the member table's first/third columns, the `### Gaps` bullets' backticked types) and treats free prose as the gap's `text`. Families it cannot parse are reported by the check, not silently dropped. Tested against the real document in phase 1. |
 | R6 | **Demo "renders / picking fills the panel" is not automatable headlessly** without a WebGL context. | Automate the wiring (imports present, `envelope.js` parses a fixture under Node); document the visual acceptance as a manual step in `README.md`. Do not fake a pass. |
 | R7 | **Envelope drift vs the parallel PDSL workstream (0fde4aab).** | This plan fixes the shared envelope and commits not to change it after landing; PDSL adds only `pdsl-trace.schema.json` via `allOf`. The `edges[].kind` and `groups[].kind` sets are open, so PDSL adds `becomes`/`flows`/`stage` without a schema change here. |
 | R8 | **Index size** — adding `type_facts` roughly doubles the per-type data in the image's snapshot index, read by ar-manager. | `type_facts` is compact (simple strings) and only ~1,700 hand-written types; generated classes are excluded. Acceptable; measured in phase 1 if the written index grows unexpectedly. |
 | R9 | **CI wiring temptation.** The check is useful in CI, but CI files are locked to `ci/` branches. | Leave it unwired here; file/track L2 as a `ci/` follow-up (it is already in the release plan's later stages). Do not touch `.github/` or `tools/ci/` on this branch. |
+
+## Implementation notes
+
+Where the delivered work differs in detail from the text above, and why:
+
+- **Schema validation needs no installed package.** `jsonschema` is not available to the build-free
+  tooling, so `visualise_schema.py` implements the Draft 2020-12 subset the two schemas use and
+  rejects any other keyword loudly rather than half-checking it. Uniqueness of ids and resolution of
+  `group`/`parent`/edge ends, which JSON Schema cannot express, are checked by `envelope_integrity`.
+- **`OrbitControls.min.js`, not `OrbitControls.js`.** The repository's comment-length check applies
+  to every committed `.js` file, vendored ones included, and the addon's unminified source carries
+  long comments, so the CDN's minified build is vendored (like the core module) and its one import
+  specifier is patched to the sibling file. `VENDORING.md` records both hashes.
+- **Package group ids carry their module** (`package:engine/ml/org.almostrealism.ml`): several Java
+  packages are split across modules, and a group has exactly one parent.
+- **Payload additions:** spine rows carry `ids` (every type a row names) beside `id`; anchors and
+  `ref`s are repository-relative; `payload.dropped_edges` records the external and unresolved
+  supertype counts the check reports.
+- **Rendering was verified in a browser.** Headless Chrome loading `demo.html` from `file://`
+  rendered the six tiers, the details panel, breadcrumb, focus dimming and neighbourhood edges for
+  `?select=org.almostrealism.collect.PackedCollection`, and synthetic clicks through the id-colour
+  pick pass returned valid node ids. The automated smoke test still covers only the wiring and
+  `envelope.js` under Node; the README keeps the manual check for future changes to the shell.
