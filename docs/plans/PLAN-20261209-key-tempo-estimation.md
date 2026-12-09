@@ -133,8 +133,9 @@ frequency data was considered and rejected for the reasons above.
    lobe spans about five semitones. Magnitudes come from `powerSpectrum` followed by
    `sqrt`. Each frame's magnitude is log-compressed (`log(1 + 100·|X|)`) so a single loud
    partial does not dominate.
-3. **Chroma.** A constant `[12, fftSize/2 + 1]` chroma filter-bank matrix is applied by
-   `matmul`, the same structure as `melFilterBank`. Each bin between `fMin` and 5 kHz is
+3. **Chroma.** A constant `[fftSize/2 + 1, 12]` chroma filter-bank matrix is applied by
+   `matmul` to the `[frames, fftSize/2 + 1]` spectrum, the same orientation as
+   `htkMelFilterbank`. Each bin from `fMin` to 5 kHz inclusive is
    weighted toward the pitch classes either side of it by a triangular kernel with a
    half-width of one semitone, relative to A4 = 440 Hz, so the two weights of every bin
    sum to one. Bins outside that band get zero weight, which keeps both the sub-bass
@@ -545,8 +546,9 @@ validator.
 The harness lands each session as one commit, so these are logical phases. The order is
 what matters: **1–4 do not depend on 402150fe and land first. 5–6 wait for it.**
 
-1. **Spectral primitives** (`compute/time`): `chromaFilterBank`, `onsetStrength` and
-   `autocorrelation` on `SpectralFeatures`, with the three `engine/utils` tests.
+1. **Spectral primitives** (`compute/time`): `chromaFilterBank` and `autocorrelation` on
+   `SpectralFeatures`, and `onsetStrength` on `TemporalFeatures`, with the three
+   `engine/utils` tests.
 2. **Key estimation** (`engine/audio`): `KeyProfile`, `KeyEstimator` and its result type
    (see the open question on result types), the synthetic signal test support, and
    `KeyEstimatorTest`. Calibrates `δ`, `fMin` and the floors.

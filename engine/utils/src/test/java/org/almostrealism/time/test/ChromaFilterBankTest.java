@@ -23,6 +23,8 @@ import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import static org.junit.Assert.fail;
+
 /**
  * Tests for {@link SpectralFeatures#chromaFilterBank}: a pure tone lands in its pitch class (0 = C),
  * the two non-zero weights of every in-band bin sum to one, and bins outside the band are zero.
@@ -54,18 +56,69 @@ public class ChromaFilterBankTest extends TestSuiteBase implements SpectralFeatu
 		double binHz = (double) SAMPLE_RATE / FFT_SIZE;
 
 		for (int k = 0; k < bins; k++) {
-			double rowSum = 0;
-			for (int pc = 0; pc < 12; pc++) {
-				rowSum += bank.toDouble(k * 12 + pc);
-			}
-
+			double rowSum = chromaRowSum(bank, k);
 			double f = k * binHz;
-			if (f > F_MIN && f < F_MAX) {
+			if (f >= F_MIN && f <= F_MAX) {
 				assertEquals("bin " + k, 1.0, rowSum, 1e-5);
 			} else {
 				assertEquals("bin " + k, 0.0, rowSum, 1e-9);
 			}
 		}
+	}
+
+	/**
+	 * The band is inclusive: with one-hertz bins, the bins at exactly {@code fMin} and {@code fMax}
+	 * keep their unit weight while the bins immediately outside them are zero.
+	 */
+	@Test(timeout = 60000)
+	public void bandEdgesAreInclusive() {
+		int fftSize = 1024;
+		int sampleRate = 1024;
+		int lowBin = 100;
+		int highBin = 400;
+		PackedCollection bank = chromaFilterBank(fftSize, sampleRate, lowBin, highBin).evaluate();
+
+		assertEquals("bin below fMin", 0.0, chromaRowSum(bank, lowBin - 1), 1e-9);
+		assertEquals("bin at fMin", 1.0, chromaRowSum(bank, lowBin), 1e-5);
+		assertEquals("bin at fMax", 1.0, chromaRowSum(bank, highBin), 1e-5);
+		assertEquals("bin above fMax", 0.0, chromaRowSum(bank, highBin + 1), 1e-9);
+	}
+
+	/** An empty or inverted band, and a non-positive FFT size, are rejected. */
+	@Test(timeout = 60000)
+	public void rejectsAnEmptyBandOrNonPositiveSize() {
+		assertRejected(FFT_SIZE, F_MAX, F_MIN);
+		assertRejected(FFT_SIZE, F_MIN, F_MIN);
+		assertRejected(0, F_MIN, F_MAX);
+	}
+
+	/**
+	 * Asserts that building a chroma filter bank with the given arguments is rejected.
+	 *
+	 * @param fftSize the FFT size
+	 * @param fMin    the lowest frequency of the band, in Hz
+	 * @param fMax    the highest frequency of the band, in Hz
+	 */
+	private void assertRejected(int fftSize, double fMin, double fMax) {
+		try {
+			chromaFilterBank(fftSize, SAMPLE_RATE, fMin, fMax);
+			fail("chromaFilterBank should reject fftSize " + fftSize + ", band " + fMin + " to " + fMax);
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
+	}
+
+	/**
+	 * Sums the twelve pitch-class weights of one row of a chroma filter bank.
+	 *
+	 * @param bank the evaluated filter bank, shape {@code [numFreqBins, 12]}
+	 * @param bin  the frequency bin whose row is summed
+	 * @return the total weight the bin contributes to the chromagram
+	 */
+	private static double chromaRowSum(PackedCollection bank, int bin) {
+		double sum = 0;
+		for (int pc = 0; pc < 12; pc++) sum += bank.toDouble(bin * 12 + pc);
+		return sum;
 	}
 
 	/** Frequencies outside the band contribute nothing to the chromagram. */

@@ -1277,6 +1277,7 @@ public interface TemporalFeatures extends SpectralFeatures {
 		return log(max(mel, c(1e-10))).multiply(c(10.0 / Math.log(10.0)));
 	}
 
+	// TODO(review): this file is past the 1500-line recommendation; split the spectrogram family out
 	/**
 	 * Computes a log-mel spectral-flux onset-strength envelope: the standard onset detector for
 	 * music, which responds to percussive and tonal note onsets alike. The signal's
@@ -1289,7 +1290,7 @@ public interface TemporalFeatures extends SpectralFeatures {
 	 * <p>This is domain-agnostic beyond music: the same flux detects the onset of any event that
 	 * raises spectral energy. The adaptive normalization an individual tempo or onset estimator
 	 * applies on top of it (subtracting a local mean, thresholding) is left to that estimator, which
-	 * owns those parameters; this method is the shared, parameter-free flux the plan builds on.</p>
+	 * owns those parameters; this method is the shared, parameter-free flux those estimators build on.</p>
 	 *
 	 * @param fftSize     the FFT and window size (a power of 2)
 	 * @param hopSize     the number of samples between frame centers

@@ -452,9 +452,10 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * weighted into the two pitch classes either side of it by a triangular kernel of half-width one
 	 * semitone: a bin whose continuous pitch class is a circular distance {@code d < 1} from an
 	 * integer class contributes {@code 1 - d} to it, and nothing to classes a full semitone or more
-	 * away. The two non-zero weights of every bin therefore sum to one. Bins below {@code fMin} or
-	 * above {@code fMax} are given zero weight, which keeps sub-bass rumble and high noise out of the
-	 * chromagram.</p>
+	 * away. The two non-zero weights of every bin therefore sum to one. The band is inclusive: a bin
+	 * at exactly {@code fMin} or {@code fMax} is kept, and bins strictly below {@code fMin} or
+	 * strictly above {@code fMax} are given zero weight, which keeps sub-bass rumble and high noise
+	 * out of the chromagram.</p>
 	 *
 	 * @param fftSize    the FFT size, giving {@code fftSize / 2 + 1} frequency bins (need not be a
 	 *                   power of two here, but the spectrum it folds will have been produced by one)
@@ -490,8 +491,8 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 		CollectionProducer circular = min(distance, c((double) pitchClasses).subtract(distance));
 		CollectionProducer weight = max(c(1.0).subtract(circular), c(0.0));
 
-		CollectionProducer mask = greaterThan(frequency, c(fMin), c(1.0), c(0.0))
-				.multiply(greaterThan(c(fMax), frequency, c(1.0), c(0.0)));
+		CollectionProducer mask = greaterThanOrEqual(frequency, c(fMin))
+				.multiply(lessThanOrEqual(frequency, c(fMax)));
 		return mask.multiply(weight).reshape(shape(numFreqBins, pitchClasses));
 	}
 
