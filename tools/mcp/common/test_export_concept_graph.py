@@ -211,6 +211,13 @@ class TestExport(_Fixture):
             self.assertEqual([d for d in nodes[other]["docs"]
                               if d["label"].endswith("concept map")], [], other)
 
+    def test_a_stale_qualified_name_does_not_fall_back_to_a_simple_match(self):
+        self._write("docs/internals/concept-map.md",
+                    _MAP.replace("**`Circle` and `Shape` disagree**",
+                                 "**`org.fixture.gone.Circle` and `Shape` disagree**"))
+        gap = self._export()["payload"]["families"][0]["gaps"][0]
+        self.assertEqual(gap["types"], ["org.fixture.core.Shape"])
+
     def test_a_concept_name_shared_by_two_top_level_types_resolves_to_nothing(self):
         self._write("base/core/src/main/java/org/fixture/core/Circle.java",
                     "package org.fixture.core;\npublic class Circle { }\n")

@@ -162,6 +162,36 @@ class TestEnvelopeUnderNode(unittest.TestCase):
         self.assertEqual(out["repoLink"], "https://example.org/r/blob/abc1234/a/B.java#L7")
         self.assertEqual([c["path"] for c in out["concepts"]], ["m.md#f", "m.md#gaps"])
 
+    def test_nodes_under_terminates_on_a_cyclic_group_tree(self):
+        runner = os.path.join(self.tmp, "cycle.mjs")
+        with open(runner, "w") as handle:
+            handle.write(_CYCLE_RUNNER)
+        result = subprocess.run([_NODE, runner, _SHARED.as_uri()],
+                                capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.strip().splitlines()[-1]),
+                         ["n.A", "n.B"])
+
+
+_CYCLE_RUNNER = """
+const shared = process.argv[2];
+const { Envelope } = await import(shared + '/envelope.js');
+const envelope = new Envelope({
+  schema: 'almostrealism-visualise', kind: 'concept-graph',
+  generated: { commit: 'x', at: 'x', by: 'x' },
+  groups: [
+    { id: 'g:A', label: 'A', kind: 'group', parent: 'g:B' },
+    { id: 'g:B', label: 'B', kind: 'group', parent: 'g:A' },
+  ],
+  nodes: [
+    { id: 'n.A', label: 'A', kind: 'class', group: 'g:A', position: [0, 0, 0] },
+    { id: 'n.B', label: 'B', kind: 'class', group: 'g:B', position: [0, 0, 0] },
+  ],
+  edges: [], payload: {},
+});
+console.log(JSON.stringify(envelope.nodesUnder('g:A').sort()));
+"""
+
 
 if __name__ == "__main__":
     unittest.main()

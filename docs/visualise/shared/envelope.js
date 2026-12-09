@@ -121,9 +121,12 @@ export class Envelope {
    */
   nodesUnder(groupId) {
     const found = [];
+    const seen = new Set();
     const pending = [groupId];
     while (pending.length) {
       const current = pending.pop();
+      if (seen.has(current)) continue;
+      seen.add(current);
       found.push(...(this.members.get(current) ?? []));
       pending.push(...(this.children.get(current) ?? []));
     }

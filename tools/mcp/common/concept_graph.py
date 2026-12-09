@@ -189,10 +189,18 @@ class _Resolver:
         qualified, else the unique type with that simple name, preferring
         those under ``prefer_path`` when several share it, then top-level types
         over nested ones. A name still shared by several types is ambiguous
-        and denotes nothing (``None``), as an ambiguous supertype does."""
+        and denotes nothing (``None``), as an ambiguous supertype does.
+
+        A qualified name (one carrying a package) denotes only its exact match:
+        a stale ``org.old.Circle`` whose exact fact is absent stays unresolved
+        rather than collapsing to its simple name and resolving to an unrelated
+        ``Circle`` in another package. The simple-name search runs only for an
+        unqualified name, the only form that names a type by its bare name."""
         if name in self.facts:
             return name
-        matches = self.by_simple.get(name.rsplit(".", 1)[-1], [])
+        if "." in name:
+            return None
+        matches = self.by_simple.get(name, [])
         if prefer_path and len(matches) > 1:
             narrowed = [q for q in matches if self.facts[q]["path"].startswith(prefer_path)]
             matches = narrowed or matches
