@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-09
-closed:
+closed: 2026-12-09
 tracker: [402150fe-7dde-4787-90a0-fe1dd33e5142]
 ---
 
@@ -602,3 +602,12 @@ around those two files — do not edit them for this task.
    analysis from writing the override (e.g. by exposing only `withComputed(...)` to the
    estimator). The implementer should settle this before writing §5, since it changes
    every accessor name the sibling tasks will call.
+
+   *Settled at implementation: both.* The generic holder exists as the immutable record
+   `OverridableValue<T>` (`resolved()`, `isUserSet()`, `isEmpty()`, `withComputed()`,
+   `withOverride()`), so the precedence rule lives and is tested in one place, and
+   `WaveDetails` stores one holder per attribute. `WaveDetails` still exposes every §5
+   accessor name (`setComputedKey`, `getKeyOverride`, `getKey`, `isKeyUserSet`, ...) as a
+   one-line delegate, plus `getKeyValue()`/`getTempoValue()`/`getInstrumentValue()`
+   returning the holder, so the sibling tasks call the names this plan promised and the
+   estimator still has no path to the override slot.

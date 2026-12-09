@@ -19,6 +19,11 @@ package org.almostrealism.studio.persistence;
 import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
+import org.almostrealism.audio.data.InstrumentClassification;
+import org.almostrealism.audio.data.MusicalKey;
+import org.almostrealism.audio.data.OverridableValue;
+import org.almostrealism.audio.data.SampleOrigin;
+import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.TagModelVersion;
@@ -792,6 +797,10 @@ public class AudioLibraryPersistence {
 		}
 		if (details.getIdentifier() != null) data.setIdentifier(details.getIdentifier());
 		if (details.getRank() != null) data.setRank(details.getRank());
+		if (!details.getInstrumentValue().isEmpty()) data.setInstrument(encodeInstrument(details.getInstrumentValue()));
+		if (!details.getKeyValue().isEmpty()) data.setKey(encodeKey(details.getKeyValue()));
+		if (!details.getTempoValue().isEmpty()) data.setTempo(encodeTempo(details.getTempoValue()));
+		if (details.hasOrigin()) data.setOrigin(encodeOrigin(details.getOrigin()));
 		if (audioPrecision != null) {
 			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
 		}
@@ -887,8 +896,169 @@ public class AudioLibraryPersistence {
 			details.putTags(decodeTagSet(tagSet));
 		}
 		if (data.hasRank()) details.setRank(data.getRank());
+		if (data.hasInstrument()) {
+			Audio.InstrumentEstimate instrument = data.getInstrument();
+			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
+			if (instrument.hasUser()) details.setInstrumentOverride(decodeInstrument(instrument.getUser()));
+		}
+		if (data.hasKey()) {
+			Audio.KeyEstimate key = data.getKey();
+			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
+			if (key.hasUser()) details.setKeyOverride(decodeKey(key.getUser()));
+		}
+		if (data.hasTempo()) {
+			Audio.TempoEstimate tempo = data.getTempo();
+			if (tempo.hasComputed()) details.setComputedTempo(decodeTempo(tempo.getComputed()));
+			if (tempo.hasUser()) details.setTempoOverride(decodeTempo(tempo.getUser()));
+		}
+		if (data.hasOrigin()) details.setOrigin(decodeOrigin(data.getOrigin()));
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
 		return details;
+	}
+
+	/**
+	 * Encodes the populated slots of an instrument/type classification.
+	 *
+	 * @param value the computed and override slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots
+	 */
+	private static Audio.InstrumentEstimate encodeInstrument(OverridableValue<InstrumentClassification> value) {
+		Audio.InstrumentEstimate.Builder out = Audio.InstrumentEstimate.newBuilder();
+		if (value.computed() != null) out.setComputed(encodeInstrument(value.computed()));
+		if (value.override() != null) out.setUser(encodeInstrument(value.override()));
+		return out.build();
+	}
+
+	/**
+	 * Encodes one instrument/type label, omitting the unset confidence and classifier.
+	 *
+	 * @param classification the classification to encode
+	 * @return the encoded classification
+	 */
+	private static Audio.InstrumentClassification encodeInstrument(InstrumentClassification classification) {
+		Audio.InstrumentClassification.Builder out = Audio.InstrumentClassification.newBuilder()
+				.setLabel(classification.label());
+		if (classification.confidence() != null) out.setConfidence(classification.confidence());
+		if (classification.classifierIdentifier() != null) {
+			out.setClassifierIdentifier(classification.classifierIdentifier());
+		}
+		return out.build();
+	}
+
+	/**
+	 * Decodes one instrument/type label; absent optional fields decode to {@code null}.
+	 *
+	 * @param data the protobuf classification
+	 * @return the decoded classification
+	 */
+	private static InstrumentClassification decodeInstrument(Audio.InstrumentClassification data) {
+		return new InstrumentClassification(data.getLabel(),
+				data.hasConfidence() ? data.getConfidence() : null,
+				data.hasClassifierIdentifier() ? data.getClassifierIdentifier() : null);
+	}
+
+	/**
+	 * Encodes the populated slots of a musical key.
+	 *
+	 * @param value the computed and override slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots
+	 */
+	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value) {
+		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder();
+		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
+		if (value.override() != null) out.setUser(encodeKey(value.override()));
+		return out.build();
+	}
+
+	/**
+	 * Encodes one musical key. The Java enum constants are declared in the order of
+	 * the protobuf enum numbers, with {@code UNKNOWN} at the zero value.
+	 *
+	 * @param key the key to encode
+	 * @return the encoded key
+	 */
+	private static Audio.MusicalKey encodeKey(MusicalKey key) {
+		Audio.MusicalKey.Builder out = Audio.MusicalKey.newBuilder()
+				.setTonicValue(key.tonic().ordinal())
+				.setModeValue(key.mode().ordinal());
+		if (key.confidence() != null) out.setConfidence(key.confidence());
+		return out.build();
+	}
+
+	/**
+	 * Decodes one musical key. An unset enum decodes to {@code UNKNOWN}, as does a
+	 * value written by a later release that this release does not recognise.
+	 *
+	 * @param data the protobuf key
+	 * @return the decoded key
+	 */
+	private static MusicalKey decodeKey(Audio.MusicalKey data) {
+		return new MusicalKey(
+				MusicalKey.Tonic.forNumber(data.getTonicValue()),
+				MusicalKey.Mode.forNumber(data.getModeValue()),
+				data.hasConfidence() ? data.getConfidence() : null);
+	}
+
+	/**
+	 * Encodes the populated slots of a tempo.
+	 *
+	 * @param value the computed and override slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots
+	 */
+	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value) {
+		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder();
+		if (value.computed() != null) out.setComputed(encodeTempo(value.computed()));
+		if (value.override() != null) out.setUser(encodeTempo(value.override()));
+		return out.build();
+	}
+
+	/**
+	 * Encodes one tempo, omitting an unset confidence.
+	 *
+	 * @param tempo the tempo to encode
+	 * @return the encoded tempo
+	 */
+	private static Audio.TempoValue encodeTempo(Tempo tempo) {
+		Audio.TempoValue.Builder out = Audio.TempoValue.newBuilder().setBpm(tempo.bpm());
+		if (tempo.confidence() != null) out.setConfidence(tempo.confidence());
+		return out.build();
+	}
+
+	/**
+	 * Decodes one tempo; an absent confidence decodes to {@code null}.
+	 *
+	 * @param data the protobuf tempo
+	 * @return the decoded tempo
+	 */
+	private static Tempo decodeTempo(Audio.TempoValue data) {
+		return new Tempo(data.getBpm(), data.hasConfidence() ? data.getConfidence() : null);
+	}
+
+	/**
+	 * Encodes an origin verbatim, omitting only the components that are {@code null}.
+	 *
+	 * @param origin the origin to encode
+	 * @return the encoded origin
+	 */
+	private static Audio.SampleOrigin encodeOrigin(SampleOrigin origin) {
+		Audio.SampleOrigin.Builder out = Audio.SampleOrigin.newBuilder();
+		if (origin.sourceName() != null) out.setSourceName(origin.sourceName());
+		if (origin.packName() != null) out.setPackName(origin.packName());
+		if (origin.sourceUrl() != null) out.setSourceUrl(origin.sourceUrl());
+		return out.build();
+	}
+
+	/**
+	 * Decodes an origin verbatim; absent components decode to {@code null}.
+	 *
+	 * @param data the protobuf origin
+	 * @return the decoded origin
+	 */
+	private static SampleOrigin decodeOrigin(Audio.SampleOrigin data) {
+		return new SampleOrigin(
+				data.hasSourceName() ? data.getSourceName() : null,
+				data.hasPackName() ? data.getPackName() : null,
+				data.hasSourceUrl() ? data.getSourceUrl() : null);
 	}
 
 	/**
