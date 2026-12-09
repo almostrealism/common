@@ -188,9 +188,15 @@ public record PackImportReport(String packName, Path destination, Outcome outcom
     `rejected` still describe what was examined before the abort, so a caller can show why it
     stopped.
   - `analysis` completes once every imported or already-present sample has been analysed, and (from
-    phase 4) its origin recorded. It completes exceptionally only if attaching an origin fails. A
-    sample whose analysis fails is reported through the library's existing error listener, as a
-    refresh would report it. Callers that do not care can ignore the future. Tests join it.
+    phase 4) its origin recorded. It completes exceptionally only if attaching an origin fails.
+    Analysis failures need explicit handling to keep that promise: `getDetailsForFile` returns a
+    future that **completes exceptionally** when no details could be computed (an unreadable file
+    gives `IllegalStateException("No details could be computed for …")`), and
+    `CompletableFuture.allOf` fails if any input fails. Each per-entry chain therefore ends in
+    `.exceptionally(…)` (or `handle`), which logs the failure with `warn` and completes normally.
+    `computeDetails` has already logged the failure by then, and passes it to the library's error
+    listener unless it was an `IOException` reading a file. Callers that do not care can ignore the
+    future. Tests join it.
   - Directory entries are not reported. They are created as needed (§4).
 
 - **Limits.** `ArchiveLimits` is a record with defaults and `with…` copies (§7.3):
@@ -306,9 +312,14 @@ is refused. The rules are applied in this order:
    `toRealPath()` must `startsWith(destinationReal)`. This defeats a symlink that **already
    exists** inside the destination (for example `destination/Drums -> /etc`), which the lexical
    checks cannot see. A failure is `UNSAFE_PATH`.
-7. **Never follow a link when writing.** The final move uses `Files.move(staged, target)` without
-   `REPLACE_EXISTING`, so an existing target, including a dangling symlink, fails and is never
-   followed (§7.6). Staging files are opened with `CREATE_NEW`.
+7. **Never follow a link when writing.** The final move uses `Files.move(staged, target)` with
+   **no copy options**: neither `REPLACE_EXISTING` nor `ATOMIC_MOVE`. Without options, the JDK
+   checks the target without following links and throws `FileAlreadyExistsException` when
+   anything exists there, including a dangling symlink, so the link is never followed (§7.6).
+   `ATOMIC_MOVE` must **not** be added. The `Files.move` javadoc says that with `ATOMIC_MOVE` it is
+   implementation specific whether an existing target is replaced, and on Linux and macOS the
+   JDK's atomic move is a plain `rename(2)`, which silently replaces the target. That would break
+   the no-overwrite rule. Staging files are opened with `CREATE_NEW`.
 
 `destinationReal` is `destination.toRealPath()`, taken once after the destination is created. The
 library root is compared with real paths too (§3).
@@ -368,8 +379,9 @@ archive's own state, so this is not a utility class (CLAUDE.md placement rules).
 ### 7.2 Staging
 
 - The staging directory is `<destinationReal>/.pack-import-<random>/`. Staging inside the
-  destination puts it on the same file system, so the final `Files.move` can be
-  `ATOMIC_MOVE`. A file that is half written is never visible under its final name.
+  destination puts it on the same file system, so the final `Files.move` (with no options, §6.1
+  step 7) is a rename rather than a copy. A file that is half written is never visible under its
+  final name.
 - Staged files are named `<n>.part`. The tree's supported-format predicate (D7) never accepts
   `.part`, so a `refresh()` that runs during an import never analyses a staged file.
 - The staging directory is deleted in a `finally` block on every outcome. If the JVM dies, a
@@ -382,13 +394,18 @@ archive's own state, so this is not a utility class (CLAUDE.md placement rules).
 | Limit | Default | Enforced |
 |---|---|---|
 | `maxEntries` | 10 000 | Before `ZipFile` is opened, from the End of Central Directory count, and again from the actual record count. Over the limit: abort with `ENTRY_LIMIT`, before anything is written. |
-| `maxExpandedBytes` | 8 GiB | Up front against the sum of declared sizes. Then **authoritatively** against the running count of bytes actually written. Crossing it stops the copy at the limit: abort with `SIZE_LIMIT`. |
+| `maxExpandedBytes` | 8 GiB | Up front against the sum of declared sizes of the entries that will be streamed (see below). Then **authoritatively** against the running count of bytes actually written. Crossing it stops the copy at the limit: abort with `SIZE_LIMIT`. |
 | `maxEntryBytes` | 2 GiB | Per entry, while writing. A RIFF WAV cannot exceed 4 GiB, and a single 2 GiB sample is already far beyond any real pack. Crossing it: abort with `SIZE_LIMIT`. |
 | `maxCompressionRatio` | 100 | Per entry, as written bytes over compressed size, checked only once the entry has passed 1 MiB written, because tiny or silent files can legitimately compress very well. PCM audio compresses about 1.1 to 2×. Crossing it: abort with `RATIO_LIMIT`. |
 
-<!-- TODO(review): say the up-front declared-size and free-space sums cover only entries that will be expanded, not metadata or unsupported ones (§7.4, §7.5). -->
-
-- **Free space.** Up front, if the declared total exceeds the destination file store's
+- **What the up-front sums cover.** Both up-front checks (`maxExpandedBytes` and free space) add up
+  the declared sizes of only the entries that will be streamed: supported, not metadata (§7.4),
+  not unsupported (§7.5), and not rejected by the catalogue rules (symlink, encrypted, duplicate
+  name, or a path refused by §6.1). Entries that are never written cannot cause a `SIZE_LIMIT`
+  abort, so a pack that ships a large MP3 or PDF next to small WAVs still imports. Declared sizes
+  can be wrong in either direction, so the running count of bytes actually written stays the
+  authoritative check. It counts the same entries.
+- **Free space.** Up front, if that declared total exceeds the destination file store's
   `getUsableSpace()`, the import aborts with `SIZE_LIMIT` before writing. An actual
   `IOException` from a full disk while writing aborts with `IO_FAILURE`.
 - **How a caller sets limits.** `ArchiveLimits.DEFAULT.withMaxExpandedBytes(32L << 30)` and so on,
@@ -411,8 +428,12 @@ not on what gets imported.
 - `FileWaveDataProviderNode` gains `public static boolean isSupported(String fileName)`. Its body is
   the extension test `get()` does today, rewritten as a case-insensitive `endsWith(".wav")`, which
   also fixes the throw on names shorter than four characters. `get()` calls it. The tree and the
-  importer now share one definition. Adding a format later (AIFF, FLAC) means changing one method,
-  and the import picks it up.
+  importer now share one definition. **This changes what the tree accepts**, so phase 1 must say
+  so: today's test is "the last four characters contain `wav` or `WAV`". It accepts `a.wave` and
+  a dotless `kickwav`, and it rejects mixed case such as `a.Wav`. The new predicate does the
+  opposite in each of those cases. A library holding such names will see them appear in or drop
+  out of the tree after the change (open question Q9). Adding a format later (AIFF, FLAC) means
+  changing one method, and the import picks it up.
 - An entry that is not metadata and not supported is `UNSUPPORTED_FORMAT`. It is skipped, named in
   the report, and **not expanded**. That covers non-WAV audio, documents, presets, MIDI and nested
   ZIPs. Nested archives are not expanded recursively (Q4).
@@ -436,7 +457,8 @@ not on what gets imported.
 4. Dedup by identity (§8): if the identity is already known, record `ALREADY_PRESENT`, delete the
    `.part`, and continue.
 5. Place: `createDirectories(parent)` and the real-path check (§6.1 step 6), then
-   `Files.move(part, target, ATOMIC_MOVE)` **without** `REPLACE_EXISTING`. If the target exists:
+   `Files.move(part, target)` with **no** copy options (§6.1 step 7). If the target exists
+   (`FileAlreadyExistsException`):
    when it holds the same identity, record `ALREADY_PRESENT` (re-import); otherwise record
    `PATH_CONFLICT`, leave the existing file untouched, and delete the `.part`.
 6. Record the placed file and its identity in this import's local `identity -> Path` map, and in
@@ -469,10 +491,15 @@ offer a strict mode for this.
 
 - At the start of phase A, `library.indexFiles()` runs once. It is one walk of the tree, and it
   reuses identifiers already cached by path. From then on each lookup is
-  `library.indexedFileFor(identity)`, which is an index read with no walk per entry. When the index
-  is already present and current (`getIndexedFileCount() >= 0`), the walk is skipped. A stale entry
-  costs nothing, because `ContentIndex.fileFor` checks that the file exists.
-  <!-- TODO(review): getIndexedFileCount() >= 0 means an index exists, not that it is current; skipping indexFiles() can miss content added since and place a duplicate. -->
+  `library.indexedFileFor(identity)`, which is an index read with no walk per entry. The walk is
+  **never skipped**. `getIndexedFileCount()` returns `-1` only when there is no index, so a value
+  `>= 0` says an index exists, not that it is current: `indexFiles()` documents "Build it again
+  after the tree changes", and `ContentIndex.put` (reached through `indexFile`) creates a one-entry
+  index when none existed. Skipping the walk on a non-negative count would miss content added to
+  the tree since the last build and place a duplicate copy of it. A stale entry costs nothing,
+  because `ContentIndex.fileFor` checks that the file exists. The cost of the walk is reading every
+  file once for its MD5 the first time a path is seen in this JVM; later walks reuse the cached
+  identifiers (§2).
 - An identity is "known" when **either** the library index resolves it to an existing file, **or**
   an earlier entry in this archive already placed it (the local map). The second case handles a
   pack that ships the same sample twice: the first copy is imported and the second is
@@ -519,11 +546,15 @@ Classes go in `engine/audio/src/test/java/org/almostrealism/audio/`.
    directory (skipped on platforms where `Files.createSymbolicLink` throws
    `UnsupportedOperationException`, a capability check and not an environment gate). An entry
    `Drums/x.wav` is rejected as `UNSAFE_PATH`, and the sibling directory stays empty.
-4. **Oversized at the limit.** With `ArchiveLimits.DEFAULT.withMaxExpandedBytes(64 * 1024)`, an
-   archive whose entries total about 200 KiB: assert `ABORTED`, `SIZE_LIMIT` on the crossing entry,
+4. **Oversized at the limit.** Every entry in these cases is named `….wav`, because only supported
+   entries are streamed and counted (§7.3). With
+   `ArchiveLimits.DEFAULT.withMaxExpandedBytes(64 * 1024)`, an archive whose WAV entries total
+   about 200 KiB: assert `ABORTED`, `SIZE_LIMIT` on the crossing entry,
    no files left under `dest`, the destination removed if this import created it, and no new
    identifier in the library. Variants: `withMaxEntries(3)` with 5 entries aborts with
-   `ENTRY_LIMIT` before any write. An 8 MiB all-zeros entry aborts with `RATIO_LIMIT`. A patched
+   `ENTRY_LIMIT` before any write. An 8 MiB all-zeros `.wav` entry aborts with `RATIO_LIMIT`.
+   A large `.mp3` entry declared above the limit next to small WAVs does **not** abort, because
+   it is never streamed (§7.3). A patched
    central directory that **understates** an entry's size still aborts at the real limit, which
    shows that written bytes are counted rather than declared ones.
 5. **Metadata.** `__MACOSX/Pack/._k1.wav`, `Pack/.DS_Store`, `Pack/Thumbs.db` next to a real WAV.
@@ -580,7 +611,13 @@ test_classes:["SamplePackArchiveTest","ArchiveEntryTest"]`.
   `REPLACE_EXISTING` and identity dedup keep the files consistent. Two imports may both place the
   same new content at different paths, because each one's local map is private. *Recommended:*
   document `importInto` as safe but not deduplicated across concurrent calls into one library. A
-  caller that imports in parallel serialises the calls.
+  caller that imports in parallel serialises the calls. One narrow window remains: `Files.move`
+  without options checks the target and then renames, so two processes that place different content
+  at the same path at the same moment could both pass the check, and the later rename would replace
+  the earlier file. Within one JVM, serialised calls close this. A move that cannot replace even
+  under that race would need a hard link (`Files.createLink(target, staged)` then delete the staged
+  file), which some file systems that hold sample libraries (FAT32, exFAT) do not support. The plan
+  does not use it.
 - **R6: Unicode normalisation.** macOS may store NFD names, so a re-import of an archive with NFC
   names could look for a path spelled differently. Identity dedup still prevents a duplicate (the
   content is found under its existing path). Only `PATH_CONFLICT` reporting could differ.
@@ -654,3 +691,20 @@ build validator (`checkstyle`, `code_policy`, `test_timeouts`, `duplicate_code`)
 - **Q8: Are the default limits right?** *Recommended: 10 000 entries, 8 GiB total, 2 GiB per entry,
   100:1 ratio.* They sit well above large commercial packs and well below a disk-filling bomb. The
   values are named on `ArchiveLimits.DEFAULT`, so changing one is a single edit.
+- **Q9: Is the tree's narrower support test acceptable?** `isSupported` as a case-insensitive
+  `endsWith(".wav")` stops the tree from listing `*.wave` and dotless names ending in `wav`, and
+  starts listing mixed-case `*.Wav` (§7.5). *Recommended: accept it.* It is the intended meaning of
+  the old test, and samples outside it are rare. The alternative keeps the old substring rule
+  unchanged inside `isSupported` (and only adds a length guard), so the tree's behaviour does not
+  move at all. The importer then shares whichever rule is chosen. Decide before phase 1.
+- **Q10: What if the metadata plan changes before it lands?** This plan depends on
+  `PLAN-20261209-sample-metadata-model.md`, which is itself still `proposed` on its own branch.
+  Phase 4 assumes its `SampleOrigin(sourceName, packName, sourceUrl)` record in
+  `org.almostrealism.audio.data` and `WaveDetails.getOrigin()/setOrigin()/hasOrigin()`, plus its
+  "one optional origin" answer. *Recommended:* re-read that plan, or the merged code, before
+  starting phase 4. Phases 1 to 3 do not depend on it. Phase 4 also relies on the metadata work
+  keeping the origin when an existing record is re-analysed. Its §6.2 ("copy/merge paths") says
+  `WaveDetailsFactory.forExisting` mutates the existing record in place, so the origin survives.
+  If that stops being true, a later re-analysis for a new feature model would drop the origin this
+  import recorded. Phase 4's tests should pin it: record an origin, force a re-analysis, and
+  assert the origin is still there.
