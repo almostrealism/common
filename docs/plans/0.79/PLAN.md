@@ -581,8 +581,9 @@ The owner decides each one; none of them blocks filing the Stage 1 tasks as writ
    open pull request) therefore counts as unpublished, and its export links to the default
    branch with a staleness banner, even though a hosted link to that commit would resolve. The
    alternative is "reachable from any remote-tracking ref". That links more exports precisely,
-   but the link breaks if the branch is later deleted without being merged, for example after a
-   squash merge.
+   but the commit is then kept alive only by a branch or pull request: after a squash merge or a
+   branch deletion, the hosted link keeps resolving only while the host retains the pull
+   request's refs, and a commit that was pushed but never opened as a pull request can vanish.
 2. **One provenance rule in two languages.** The concept-graph exporter (Python, item 1.1) and
    the trace entry point (Java, item 1.3) must both compute `dirty` and `published` the same way.
    That is two implementations of one rule, and they can drift. Alternatives: a shared
