@@ -35,7 +35,19 @@ public abstract class PdslNode {
 	private final int column;
 
 	/**
-	 * Constructs a node with source location information.
+	 * One-based source line where this node's span ends. Defaults to {@link #line} so a node whose
+	 * end is never set reports a zero-width span at its start rather than a wrong one. It is pure
+	 * additive metadata — the AST's node types, fields, values and nesting are unaffected by it — so
+	 * recording it does not change any parse result.
+	 */
+	private int endLine;
+
+	/** One-based source column just past the last character of this node's span; defaults to {@link #column}. */
+	private int endColumn;
+
+	/**
+	 * Constructs a node with source location information. The span end defaults to the start until
+	 * {@link #spanTo(PdslToken)} widens it to the last token the node's production consumed.
 	 *
 	 * @param line   one-based source line number
 	 * @param column one-based source column number
@@ -43,6 +55,8 @@ public abstract class PdslNode {
 	protected PdslNode(int line, int column) {
 		this.line = line;
 		this.column = column;
+		this.endLine = line;
+		this.endColumn = column;
 	}
 
 	/** Source line number for error reporting. */
@@ -50,6 +64,26 @@ public abstract class PdslNode {
 
 	/** Source column number for error reporting. */
 	public int getColumn() { return column; }
+
+	/** One-based line where this node's source span ends; the start line until {@link #spanTo} widens it. */
+	public int getEndLine() { return endLine; }
+
+	/** One-based column just past the last character of this node's span; the start column until {@link #spanTo} widens it. */
+	public int getEndColumn() { return endColumn; }
+
+	/**
+	 * Widens this node's span to end at {@code last}, the final token its production consumed. The
+	 * end column is {@code last}'s column plus its value length, so the span covers the whole token.
+	 * Called by {@link PdslParser} after a node is constructed; it adds metadata only and never
+	 * alters the node's value, so a tree built with it is structurally identical to one built
+	 * without it.
+	 *
+	 * @param last the last token consumed for this node's production
+	 */
+	void spanTo(PdslToken last) {
+		this.endLine = last.getLine();
+		this.endColumn = last.getColumn() + last.getValue().length();
+	}
 
 	// ---- Top-level structures ----
 

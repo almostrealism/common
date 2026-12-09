@@ -1,0 +1,110 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.dsl;
+
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.List;
+
+/**
+ * Tests the end positions {@link PdslParser} records on {@link PdslNode}s: that they add nothing to
+ * a node's value (the parse tree is structurally what it was before the span recording) and that a
+ * node's span covers the tokens of its production.
+ */
+public class PdslParserSpanTest extends TestSuiteBase {
+
+	/** The bundled SwiGLU feed-forward asset. */
+	private static final String FEED_FORWARD_ASSET = "/pdsl/feed_forward.pdsl";
+
+	/**
+	 * The {@code swiglu_ffn} layer parses to the same tree it always has — five parameters and three
+	 * body statements, in order {@code rmsnorm}, {@code product}, {@code dense} — so the end
+	 * positions are pure additive metadata that leave the node values untouched.
+	 */
+	@Test(timeout = 60000)
+	public void treeStructureUnchangedBySpans() {
+		PdslNode.LayerDef swiglu = swigluDef();
+
+		Assert.assertEquals("five parameters", 5, swiglu.getParameters().size());
+		List<PdslNode.Statement> body = swiglu.getBody();
+		Assert.assertEquals("three body statements", 3, body.size());
+
+		Assert.assertEquals("rmsnorm", functionName(body.get(0)));
+		Assert.assertTrue("product statement", body.get(1) instanceof PdslNode.ProductStatement);
+		Assert.assertEquals("dense", functionName(body.get(2)));
+
+		PdslNode.ProductStatement product = (PdslNode.ProductStatement) body.get(1);
+		Assert.assertTrue("product left is an inline block",
+				product.getLeft() instanceof PdslNode.InlineBlock);
+		Assert.assertTrue("product right is an inline block",
+				product.getRight() instanceof PdslNode.InlineBlock);
+	}
+
+	/**
+	 * The {@code swiglu_ffn} definition's span covers every one of its body statements, and the
+	 * {@code product} statement's span covers both of its inline-block branches: a node's span
+	 * covers the tokens of its production.
+	 */
+	@Test(timeout = 60000)
+	public void spansCoverProductions() {
+		PdslNode.LayerDef swiglu = swigluDef();
+
+		Assert.assertTrue("definition span ends after it starts",
+				position(swiglu.getEndLine(), swiglu.getEndColumn())
+						> position(swiglu.getLine(), swiglu.getColumn()));
+
+		for (PdslNode.Statement stmt : swiglu.getBody()) {
+			assertCovers(swiglu, stmt);
+		}
+
+		PdslNode.ProductStatement product = (PdslNode.ProductStatement) swiglu.getBody().get(1);
+		assertCovers(product, product.getLeft());
+		assertCovers(product, product.getRight());
+	}
+
+	/** Parses the asset and returns its {@code swiglu_ffn} layer definition. */
+	private PdslNode.LayerDef swigluDef() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parse(loader.readResource(FEED_FORWARD_ASSET));
+		return (PdslNode.LayerDef) program.getDefinitions().stream()
+				.filter(d -> d.getName().equals("swiglu_ffn")).findFirst().orElseThrow();
+	}
+
+	/** Returns the called function name of an expression statement. */
+	private static String functionName(PdslNode.Statement stmt) {
+		PdslNode.Expression expr = ((PdslNode.ExpressionStatement) stmt).getExpression();
+		return ((PdslNode.FunctionCall) expr).getName();
+	}
+
+	/** Asserts {@code inner}'s span lies within {@code outer}'s span. */
+	private static void assertCovers(PdslNode outer, PdslNode inner) {
+		Assert.assertTrue("[" + inner.getLine() + ":" + inner.getColumn() + "-"
+						+ inner.getEndLine() + ":" + inner.getEndColumn() + "] within ["
+						+ outer.getLine() + ":" + outer.getColumn() + "-"
+						+ outer.getEndLine() + ":" + outer.getEndColumn() + "]",
+				position(outer.getLine(), outer.getColumn()) <= position(inner.getLine(), inner.getColumn())
+						&& position(inner.getEndLine(), inner.getEndColumn())
+								<= position(outer.getEndLine(), outer.getEndColumn()));
+	}
+
+	/** Packs a line and column into one comparable position. */
+	private static long position(int line, int column) {
+		return line * 1_000_000L + column;
+	}
+}

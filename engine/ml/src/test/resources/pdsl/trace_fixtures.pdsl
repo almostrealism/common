@@ -1,0 +1,32 @@
+/**
+ * Small PDSL layers exercising the trace recorder's block-to-node linkage on constructs that
+ * swiglu_ffn does not contain: a layer that calls another PDSL layer (so the callee's blocks nest
+ * beneath the calling statement, with spans inside the callee's definition), an inline-block
+ * {@code let} (which appends a branch), and a {@code for} loop (which builds its body once per
+ * iteration on the same target block). Used only by the trace tests.
+ */
+
+/** A one-stage projection another layer calls. */
+layer inner_proj(w: weight) {
+    dense(w)
+}
+
+/** Calls inner_proj, then activates: the nested user-layer case. */
+layer caller(w: weight) {
+    inner_proj(w)
+    relu()
+}
+
+/** An inline-block let (appends a branch) followed by an activation. */
+layer with_let(w: weight) {
+    let side = branch { dense(w) }
+    relu()
+}
+
+/** A for loop that builds its body twice on the same block. */
+layer looped(w: weight) {
+    dense(w)
+    for i in 0..2 {
+        relu()
+    }
+}

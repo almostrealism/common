@@ -73,6 +73,10 @@ flowtree/runtime/controller/.env
 flowtreedb**
 graphpersistdb**
 
+# Generated visualisation data (pdsl-trace.json and the like); the schema under
+# docs/visualise/schema/ is tracked, the generated data under docs/visualise/data/ is not
+docs/visualise/data/
+
 # Agent session captures written beside a job working directory
 .flowtree/
 *.iml

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pdsl-visualise/pdsl-trace-payload",
+  "title": "PDSL trace payload",
+  "description": "The payload object of a shared visualisation envelope whose kind is \"pdsl-trace\". It records how one .pdsl document became a Block or Model: its source, tokens, parse tree with source spans, interpreted definitions and bindings, the built blocks linked to the parse nodes that produced them, and (for a compiled model) the compiled operation tree. The envelope shell (schema, kind, generated, groups, nodes, edges) is owned by the shared-foundation schema and versioned by its own schema field; this fragment describes only the payload. A span is [startLine, startColumn, endLine, endColumn], one-based, with the end column one past the last character.",
+  "type": "object",
+  "required": ["stages"],
+  "properties": {
+    "document": {
+      "type": "object",
+      "description": "The first source document processed in the run.",
+      "required": ["label", "text"],
+      "properties": {
+        "label": { "type": ["string", "null"], "description": "The document's resource path or file name." },
+        "text": { "type": "string", "description": "The document source text." }
+      }
+    },
+    "stages": {
+      "type": "array",
+      "description": "The processing stages, in pipeline order: source, tokens, parse, interpreted, built, and (for a compiled model) compiled.",
+      "items": { "$ref": "#/$defs/stage" }
+    }
+  },
+  "$defs": {
+    "span": {
+      "type": "array",
+      "description": "A source span [startLine, startColumn, endLine, endColumn], one-based.",
+      "items": { "type": "integer" },
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "shape": {
+      "type": "array",
+      "description": "A tensor shape as its per-axis lengths.",
+      "items": { "type": "integer" }
+    },
+    "stage": {
+      "type": "object",
+      "required": ["id", "label"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": ["source", "tokens", "parse", "interpreted", "built", "compiled"]
+        },
+        "label": { "type": "string" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/item" } }
+      }
+    },
+    "item": {
+      "type": "object",
+      "description": "One item of a stage. The fields present depend on the stage: tokens carry type/value/span; parse items kind/label/span; interpreted items kind and (for a bound weight/producer) shape; built items label/inputShape/outputShape/weights/node/children; compiled items label/children.",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "description": "An identifier stable across runs: the stage plus the item's path within it." },
+        "type": { "type": "string", "description": "A token's type (tokens stage)." },
+        "value": { "type": "string", "description": "A token's textual value (tokens stage)." },
+        "kind": { "type": "string", "description": "A parse node's node type, or an interpreted definition/binding kind." },
+        "label": { "type": "string", "description": "A human-readable label." },
+        "span": { "$ref": "#/$defs/span" },
+        "shape": { "$ref": "#/$defs/shape" },
+        "inputShape": { "$ref": "#/$defs/shape" },
+        "outputShape": { "$ref": "#/$defs/shape" },
+        "weights": {
+          "type": "array",
+          "description": "The weight/parameter shapes resolved for a built block's statement.",
+          "items": { "$ref": "#/$defs/shape" }
+        },
+        "node": { "$ref": "#/$defs/span", "description": "The source span of the statement that produced a built block." },
+        "children": {
+          "type": "array",
+          "description": "The nested items a built block or compiled operation contains.",
+          "items": { "$ref": "#/$defs/item" }
+        }
+      }
+    }
+  }
+}
