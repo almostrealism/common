@@ -140,10 +140,13 @@ for on instrument/type).
 Why this over a single slot carrying a `source ∈ {COMPUTED, USER}` enum:
 
 - **Structural safety.** The estimator writes `setComputedKey(...)` unconditionally and
-  idempotently; it has no API that can touch the override. The guarantee does not depend
-  on every future writer remembering to check a flag before writing. The single-slot
-  alternative makes "never overwrite" a convention (read `source`, skip if `USER`) that
-  a careless caller can break, which is exactly the risk the task calls out.
+  idempotently; that write path (`withComputed`) replaces only the computed slot and
+  structurally cannot reach the override, so re-analysis can never destroy a user value.
+  The guarantee does not depend on every future writer remembering to check a flag before
+  writing. Setting the override is a separate, explicit operation (`setKeyOverride`), the
+  deliberate user-write boundary — not something re-analysis invokes. The single-slot
+  alternative instead makes "never overwrite" a convention (read `source`, skip if `USER`)
+  that a careless re-analysis pass can break, which is exactly the risk the task calls out.
 - **The machine estimate is retained** after a human corrects, so a later, better model
   can re-estimate the computed slot without destroying the correction, and a UI can show
   where estimator and human disagree.
@@ -491,7 +494,7 @@ build validator (`checkstyle`, `code_policy`, `test_timeouts`, `duplicate_code`)
 
 ## 9. Interaction with open PR #1256
 
-PR #1256 edits `engine/audio/.../audio/data/WavFile.java` and
+PR #1256 edits `engine/audio/.../audio/WavFile.java` and
 `engine/audio/.../audio/data/WaveData.java`. This plan touches **neither**:
 
 - The proto and serialization changes are in `studio/compose`.

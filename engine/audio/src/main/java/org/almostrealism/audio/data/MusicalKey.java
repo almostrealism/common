@@ -40,72 +40,119 @@ public record MusicalKey(Tonic tonic, Mode mode, Double confidence) {
 
 	/**
 	 * The twelve pitch classes, plus {@link #UNKNOWN} for an unspecified tonic.
-	 * Enharmonic equivalents share one value. The declaration order is the
-	 * persisted encoding (the ordinal is the stored number, {@code UNKNOWN} at
-	 * zero), so new constants are only ever appended.
+	 * Enharmonic equivalents share one value. Each constant carries the explicit
+	 * number it is persisted under ({@code UNKNOWN} at zero), independent of its
+	 * declaration order, so constants may be reordered and a new one inserted
+	 * anywhere as long as it takes an unused number.
 	 */
 	public enum Tonic {
 		/** The tonic is not specified. */
-		UNKNOWN,
+		UNKNOWN(0),
 		/** C. */
-		C,
+		C(1),
 		/** C sharp / D flat. */
-		C_SHARP,
+		C_SHARP(2),
 		/** D. */
-		D,
+		D(3),
 		/** D sharp / E flat. */
-		D_SHARP,
+		D_SHARP(4),
 		/** E. */
-		E,
+		E(5),
 		/** F. */
-		F,
+		F(6),
 		/** F sharp / G flat. */
-		F_SHARP,
+		F_SHARP(7),
 		/** G. */
-		G,
+		G(8),
 		/** G sharp / A flat. */
-		G_SHARP,
+		G_SHARP(9),
 		/** A. */
-		A,
+		A(10),
 		/** A sharp / B flat. */
-		A_SHARP,
+		A_SHARP(11),
 		/** B. */
-		B;
+		B(12);
+
+		/** The stable number this tonic is persisted under. */
+		private final int number;
 
 		/**
-		 * Returns the tonic stored under the given persisted number (its ordinal).
+		 * Creates a tonic bound to its stable persisted number.
+		 *
+		 * @param number the persisted number
+		 */
+		Tonic(int number) {
+			this.number = number;
+		}
+
+		/**
+		 * Returns the stable number this tonic is persisted under.
+		 *
+		 * @return the persisted number
+		 */
+		public int getNumber() {
+			return number;
+		}
+
+		/**
+		 * Returns the tonic stored under the given persisted number.
 		 *
 		 * @param number the persisted number
 		 * @return the tonic, or {@link #UNKNOWN} for a number this release does not recognise
 		 */
 		public static Tonic forNumber(int number) {
-			Tonic[] values = values();
-			return number >= 0 && number < values.length ? values[number] : UNKNOWN;
+			for (Tonic tonic : values()) {
+				if (tonic.number == number) return tonic;
+			}
+			return UNKNOWN;
 		}
 	}
 
 	/**
-	 * The mode of a key. Only major and minor today; further modes can be
-	 * appended without disturbing existing data; as with {@link Tonic}, the
-	 * ordinal is the persisted number.
+	 * The mode of a key. Only major and minor today; as with {@link Tonic}, each
+	 * constant carries the explicit number it is persisted under, so further modes
+	 * can be added without disturbing existing data.
 	 */
 	public enum Mode {
 		/** The mode is not specified. */
-		UNKNOWN,
+		UNKNOWN(0),
 		/** Major. */
-		MAJOR,
+		MAJOR(1),
 		/** Minor. */
-		MINOR;
+		MINOR(2);
+
+		/** The stable number this mode is persisted under. */
+		private final int number;
 
 		/**
-		 * Returns the mode stored under the given persisted number (its ordinal).
+		 * Creates a mode bound to its stable persisted number.
+		 *
+		 * @param number the persisted number
+		 */
+		Mode(int number) {
+			this.number = number;
+		}
+
+		/**
+		 * Returns the stable number this mode is persisted under.
+		 *
+		 * @return the persisted number
+		 */
+		public int getNumber() {
+			return number;
+		}
+
+		/**
+		 * Returns the mode stored under the given persisted number.
 		 *
 		 * @param number the persisted number
 		 * @return the mode, or {@link #UNKNOWN} for a number this release does not recognise
 		 */
 		public static Mode forNumber(int number) {
-			Mode[] values = values();
-			return number >= 0 && number < values.length ? values[number] : UNKNOWN;
+			for (Mode mode : values()) {
+				if (mode.number == number) return mode;
+			}
+			return UNKNOWN;
 		}
 	}
 

@@ -971,16 +971,17 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
-	 * Encodes one musical key. The Java enum constants are declared in the order of
-	 * the protobuf enum numbers, with {@code UNKNOWN} at the zero value.
+	 * Encodes one musical key. Each Java tonic and mode carries the stable number it
+	 * is persisted under, matching the protobuf enum numbers, with {@code UNKNOWN} at
+	 * the zero value.
 	 *
 	 * @param key the key to encode
 	 * @return the encoded key
 	 */
 	private static Audio.MusicalKey encodeKey(MusicalKey key) {
 		Audio.MusicalKey.Builder out = Audio.MusicalKey.newBuilder()
-				.setTonicValue(key.tonic().ordinal())
-				.setModeValue(key.mode().ordinal());
+				.setTonicValue(key.tonic().getNumber())
+				.setModeValue(key.mode().getNumber());
 		if (key.confidence() != null) out.setConfidence(key.confidence());
 		return out.build();
 	}

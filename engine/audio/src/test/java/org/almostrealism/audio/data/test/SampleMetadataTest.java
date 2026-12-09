@@ -159,6 +159,32 @@ public class SampleMetadataTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Each tonic and mode carries a stable persisted number that is round-tripped by
+	 * {@code forNumber}, independent of declaration order, and an unrecognised number
+	 * decodes to {@code UNKNOWN} rather than throwing or returning the wrong constant.
+	 */
+	@Test(timeout = 10000)
+	public void enumNumbersAreStableAndRoundTrip() {
+		Assert.assertEquals(0, MusicalKey.Tonic.UNKNOWN.getNumber());
+		Assert.assertEquals(1, MusicalKey.Tonic.C.getNumber());
+		Assert.assertEquals(12, MusicalKey.Tonic.B.getNumber());
+		Assert.assertEquals(0, MusicalKey.Mode.UNKNOWN.getNumber());
+		Assert.assertEquals(1, MusicalKey.Mode.MAJOR.getNumber());
+		Assert.assertEquals(2, MusicalKey.Mode.MINOR.getNumber());
+
+		for (MusicalKey.Tonic tonic : MusicalKey.Tonic.values()) {
+			Assert.assertEquals(tonic, MusicalKey.Tonic.forNumber(tonic.getNumber()));
+		}
+		for (MusicalKey.Mode mode : MusicalKey.Mode.values()) {
+			Assert.assertEquals(mode, MusicalKey.Mode.forNumber(mode.getNumber()));
+		}
+
+		Assert.assertEquals(MusicalKey.Tonic.UNKNOWN, MusicalKey.Tonic.forNumber(13));
+		Assert.assertEquals(MusicalKey.Tonic.UNKNOWN, MusicalKey.Tonic.forNumber(-1));
+		Assert.assertEquals(MusicalKey.Mode.UNKNOWN, MusicalKey.Mode.forNumber(99));
+	}
+
+	/**
 	 * A key requires a tonic and a mode ("unknown" is an explicit constant), and an
 	 * instrument classification requires a label.
 	 */
