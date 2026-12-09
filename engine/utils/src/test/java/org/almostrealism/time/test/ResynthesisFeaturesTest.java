@@ -16,13 +16,17 @@
 
 package org.almostrealism.time.test;
 
+import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.ResynthesisFeatures;
 import org.almostrealism.time.computations.WindowComputation;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
+
+import java.io.IOException;
 
 /**
  * Tests for {@link ResynthesisFeatures#istft}, the COLA-normalised inverse STFT. Each test asserts
@@ -93,6 +97,13 @@ public class ResynthesisFeaturesTest extends TestSuiteBase implements Resynthesi
 	 * spectrogram without changing the signal: the magnitudes are untouched and the propagated
 	 * synthesis phase advances exactly as the analysis phase did, so {@code stft -> phaseVocoder ->
 	 * istft} reconstructs the input in the interior just as the plain inverse STFT does.
+	 *
+	 * <p>The reconstruction is required to match within 2% of the sine's full-scale amplitude at
+	 * every sample. The bound is absolute rather than relative to each sample, because the vocoder
+	 * re-synthesises from an accumulated phase that grows by hundreds of radians per frame in the
+	 * upper bins: on a single-precision backend that phase carries an absolute rounding error near
+	 * {@code 1e-3}, which is a negligible fraction of full scale but an arbitrarily large fraction of
+	 * a sample close to a zero crossing.</p>
 	 */
 	@Test(timeout = 120000)
 	public void testPhaseVocoderUnityRatioIsIdentity() {
@@ -112,7 +123,57 @@ public class ResynthesisFeaturesTest extends TestSuiteBase implements Resynthesi
 		for (int i = fftSize; i < signalLength - fftSize; i++) {
 			double value = recon.toDouble(i);
 			assertTrue("NaN/Inf at " + i, Double.isFinite(value));
-			assertSimilar("sample " + i, signal.toDouble(i), value, 2e-2);
+			assertEquals("sample " + i, signal.toDouble(i), value, 2e-2);
+		}
+	}
+
+	/**
+	 * Spectral bins that are exactly zero have a phase of {@code atan2(0, 0)}, which must be finite
+	 * (zero) on every backend: a single non-finite phase is carried by the frame-axis cumulative sum
+	 * into every frame of its bin and from there into the whole overlap-added output. A silent
+	 * input, whose every bin is zero, must therefore stretch to finite silence, and a sine with a
+	 * silent tail must stretch to a finite signal. The run is profiled to {@code results/} so the
+	 * generated phase kernel can be inspected with ar-profile-analyzer.
+	 *
+	 * @throws IOException if the profile cannot be saved
+	 */
+	@Test(timeout = 180000)
+	public void testZeroBinsStayFinite() throws IOException {
+		int fftSize = 1024;
+		int analysisHop = 256;
+		int synthesisHop = 384;
+		int numFrames = 12;
+		int signalLength = (numFrames - 1) * analysisHop + fftSize;
+		int toneLength = signalLength / 2;
+
+		PackedCollection silence = new PackedCollection(shape(signalLength));
+		PackedCollection toneThenSilence = new PackedCollection(shape(signalLength));
+		sin(integers(0, toneLength).multiply(2.0 * Math.PI / 60.0))
+				.into(toneThenSilence.range(shape(toneLength).traverseEach(), 0)).evaluate();
+
+		OperationProfileNode profile = new OperationProfileNode("ResynthesisFeaturesTest.testZeroBinsStayFinite");
+		Hardware.getLocalHardware().assignProfile(profile);
+
+		try {
+			for (PackedCollection signal : new PackedCollection[] { silence, toneThenSilence }) {
+				CollectionProducer frames = stft(fftSize, analysisHop, WindowComputation.Type.HANN, cp(signal));
+				PackedCollection recon = istft(phaseVocoder(frames, analysisHop, synthesisHop),
+						WindowComputation.Type.HANN, synthesisHop).evaluate();
+
+				int length = recon.getShape().getTotalSize();
+				assertEquals((numFrames - 1) * synthesisHop + fftSize, length);
+				for (int i = 0; i < length; i++) {
+					assertTrue("NaN/Inf at " + i, Double.isFinite(recon.toDouble(i)));
+				}
+
+				if (signal == silence) {
+					for (int i = 0; i < length; i++) {
+						assertEquals(0.0, recon.toDouble(i), 1e-9);
+					}
+				}
+			}
+		} finally {
+			profile.save("results/ResynthesisFeaturesTest.testZeroBinsStayFinite.xml");
 		}
 	}
 

@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -81,8 +82,10 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * @param overlap the STFT overlap factor; the analysis hop is {@code fftSize / overlap}
 	 * @return a new {@link WaveData} of the stretched audio at the source sample rate
 	 * @throws IllegalArgumentException if {@code ratio} is not positive and finite, {@code fftSize}
-	 *                                  is not a positive power of two, or {@code overlap} does not
-	 *                                  divide {@code fftSize}
+	 *                                  is not a positive power of two, {@code overlap} does not
+	 *                                  divide {@code fftSize}, {@code ratio * fftSize / overlap}
+	 *                                  does not round to a positive integer synthesis hop, or the
+	 *                                  stretched audio would exceed the integer buffer range
 	 */
 	default WaveData timeStretch(WaveData source, double ratio, int fftSize, int overlap) {
 		if (!(ratio > 0) || !Double.isFinite(ratio)) {
@@ -96,8 +99,12 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		int analysisHop = fftSize / overlap;
-		int synthesisHop = Math.max(1, (int) Math.round(analysisHop * ratio));
-		return stretch(source, fftSize, analysisHop, synthesisHop);
+		long synthesisHop = Math.round(analysisHop * ratio);
+		if (synthesisHop < 1 || synthesisHop > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Time-stretch ratio " + ratio +
+					" cannot be represented by an integer synthesis hop for analysis hop " + analysisHop);
+		}
+		return stretch(source, fftSize, analysisHop, (int) synthesisHop);
 	}
 
 	/**
@@ -107,7 +114,8 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * @param source    the audio to shift
 	 * @param semitones the shift in semitones (fractional allowed; negative shifts down)
 	 * @return a new {@link WaveData} of the pitch-shifted audio at the source sample rate
-	 * @throws IllegalArgumentException if {@code semitones} is not finite
+	 * @throws IllegalArgumentException if {@code semitones} is not finite, or the resulting ratio is
+	 *                                  rejected by {@link #pitchShiftRatio}
 	 */
 	default WaveData pitchShift(WaveData source, double semitones) {
 		if (!Double.isFinite(semitones)) {
@@ -123,7 +131,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * @param source the audio to shift
 	 * @param alpha  the frequency ratio; must be positive and finite
 	 * @return a new {@link WaveData} of the pitch-shifted audio at the source sample rate
-	 * @throws IllegalArgumentException if {@code alpha} is not positive and finite
+	 * @throws IllegalArgumentException if {@code alpha} is not positive and finite, or if
+	 *                                  {@code sampleRate / alpha} does not round to a positive
+	 *                                  {@code int} resampling rate
 	 */
 	default WaveData pitchShiftRatio(WaveData source, double alpha) {
 		if (!(alpha > 0) || !Double.isFinite(alpha)) {
@@ -131,19 +141,24 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		}
 
 		int sampleRate = source.getSampleRate();
+		long targetRate = Math.round(sampleRate / alpha);
+		if (targetRate < 1 || targetRate > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Pitch-shift ratio " + alpha +
+					" gives a resampling rate outside the integer range for sample rate " + sampleRate);
+		}
+
 		WaveData stretched = timeStretch(source, alpha);
-		int targetRate = Math.max(1, (int) Math.round(sampleRate / alpha));
 
 		int channels = source.getChannelCount();
-		int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, targetRate);
+		int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, (int) targetRate);
 
 		if (channels == 1) {
-			return new WaveData(stretched.resample(0, targetRate).getData().reshape(shape(outFrames)), sampleRate);
+			return new WaveData(stretched.resample(0, (int) targetRate).getData().reshape(shape(outFrames)), sampleRate);
 		}
 
 		PackedCollection output = new PackedCollection(shape(channels, outFrames));
 		for (int ch = 0; ch < channels; ch++) {
-			PackedCollection resampled = stretched.resample(ch, targetRate).getData().reshape(shape(outFrames));
+			PackedCollection resampled = stretched.resample(ch, (int) targetRate).getData().reshape(shape(outFrames));
 			c(resampled).into(output.range(shape(outFrames).traverseEach(), ch * outFrames)).evaluate();
 		}
 		return new WaveData(output, sampleRate);
@@ -153,29 +168,50 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * Builds and evaluates the per-channel {@code stft -> phaseVocoder -> istft} pipeline that both
 	 * {@link #timeStretch} and {@link #pitchShift} use, assembling the reconstructed channels into a
 	 * {@link WaveData} at the source sample rate. The stretch factor is {@code synthesisHop /
-	 * analysisHop}; a source shorter than one analysis frame is zero-padded to one frame.
+	 * analysisHop} and a source of at least one analysis frame yields
+	 * {@code (numFrames-1)*synthesisHop + fftSize} frames. A source shorter than one analysis frame
+	 * is zero-padded to one frame for analysis, and the result is trimmed back to the stretched
+	 * length of the original source, {@code round(frames * synthesisHop / analysisHop)} (at least
+	 * one), so the padding does not change the output duration.
 	 *
 	 * @param source       the audio to re-time
 	 * @param fftSize      the STFT frame size
 	 * @param analysisHop  the analysis hop, in samples
 	 * @param synthesisHop the synthesis hop, in samples
 	 * @return the re-timed audio at the source sample rate
+	 * @throws IllegalArgumentException if the stretched length exceeds the integer range
 	 */
 	private WaveData stretch(WaveData source, int fftSize, int analysisHop, int synthesisHop) {
-		WaveData work = source.getFrameCount() < fftSize ? source.padTo(fftSize) : source;
+		boolean padded = source.getFrameCount() < fftSize;
+		WaveData work = padded ? source.padTo(fftSize) : source;
 		int sampleRate = work.getSampleRate();
 		int channels = work.getChannelCount();
 		int numFrames = TemporalFeatures.computeNumFrames(work.getFrameCount(), fftSize, analysisHop);
-		int outLength = (numFrames - 1) * synthesisHop + fftSize;
 
+		long synthesized = (numFrames - 1) * (long) synthesisHop + fftSize;
+		if (synthesized * channels > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException("Stretched length " + synthesized + " x " + channels +
+					" channels exceeds the supported buffer size");
+		}
+
+		int outLength = (int) synthesized;
+		// TODO(review): a one-frame padded input is trimmed or zero-extended, not re-timed; content is not stretched
+		if (padded) {
+			long requested = Math.round(source.getFrameCount() * (double) synthesisHop / analysisHop);
+			outLength = (int) Math.max(1, Math.min(synthesized, requested));
+		}
+
+		TraversalPolicy channelShape = shape(outLength);
 		if (channels == 1) {
-			return new WaveData(stretchChannel(work, 0, fftSize, analysisHop, synthesisHop, numFrames), sampleRate);
+			PackedCollection reconstructed = stretchChannel(work, 0, fftSize, analysisHop, synthesisHop, numFrames);
+			return new WaveData(reconstructed.range(channelShape, 0), sampleRate);
 		}
 
 		PackedCollection output = new PackedCollection(shape(channels, outLength));
 		for (int ch = 0; ch < channels; ch++) {
 			PackedCollection reconstructed = stretchChannel(work, ch, fftSize, analysisHop, synthesisHop, numFrames);
-			c(reconstructed).into(output.range(shape(outLength).traverseEach(), ch * outLength)).evaluate();
+			c(reconstructed.range(channelShape, 0))
+					.into(output.range(channelShape.traverseEach(), ch * outLength)).evaluate();
 		}
 		return new WaveData(output, sampleRate);
 	}

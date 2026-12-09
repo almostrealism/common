@@ -272,6 +272,48 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * Padding a clip shorter than one analysis frame does not change its output duration: the
+	 * stretched result is trimmed back to {@code round(frames * synthesisHop / analysisHop)}, and a
+	 * pitch-shift of the same short clip keeps its original length.
+	 */
+	@Test(timeout = 120000)
+	public void shortInputKeepsRequestedDuration() {
+		int length = 500;
+		WaveData source = tone(440.0, length);
+
+		WaveData doubled = timeStretch(source, 2.0);
+		Assert.assertEquals(2 * length, doubled.getFrameCount());
+		assertNoNaN(doubled.getData(), doubled.getFrameCount());
+
+		WaveData halved = timeStretch(source, 0.5);
+		Assert.assertEquals(length / 2, halved.getFrameCount());
+
+		WaveData shifted = pitchShift(source, 7.0);
+		assertTrue("frames " + shifted.getFrameCount(), Math.abs(shifted.getFrameCount() - length) <= 2);
+		assertNoNaN(shifted.getData(), shifted.getFrameCount());
+	}
+
+	/**
+	 * Ratios that cannot be represented by an integer synthesis hop or an integer resampling rate
+	 * are rejected rather than silently clamped to a different stretch or shift.
+	 */
+	@Test(timeout = 60000)
+	public void unrepresentableRatiosAreRejected() {
+		WaveData source = tone(440.0, 4096);
+
+		// 512 * 1e-4 rounds to a zero hop, which would previously have been clamped to one sample
+		assertRejects(() -> timeStretch(source, 1e-4));
+		// the synthesis hop exceeds the int range
+		assertRejects(() -> timeStretch(source, 1e10));
+		// a hop that fits in an int but whose stretched length overflows the buffer range
+		assertRejects(() -> timeStretch(source, 2e6));
+		// sampleRate / alpha exceeds the int range
+		assertRejects(() -> pitchShiftRatio(source, 1e-6));
+		// sampleRate / alpha rounds to zero, which would previously have been clamped to one
+		assertRejects(() -> pitchShiftRatio(source, 1e6));
+	}
+
+	/**
 	 * Invalid arguments are rejected with a clear exception rather than producing a silent wrong
 	 * result.
 	 */
