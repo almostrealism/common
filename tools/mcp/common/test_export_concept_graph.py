@@ -198,6 +198,19 @@ class TestExport(_Fixture):
         gap = self._export()["payload"]["families"][0]["gaps"][0]
         self.assertEqual(gap["types"], ["org.fixture.round.Circle", "org.fixture.core.Shape"])
 
+    def test_layer_map_links_only_the_type_the_map_names(self):
+        self._write("base/core/src/main/java/org/fixture/core/Holder.java",
+                    "package org.fixture.core;\n\npublic class Holder {\n"
+                    "    public static class Shape { }\n}\n")
+        self._write("compute/round/src/main/java/org/fixture/round/Shape.java",
+                    "package org.fixture.round;\npublic class Shape { }\n")
+        nodes = {n["id"]: n for n in self._export()["nodes"]}
+        link = {"label": "base concept map", "path": "base/concept-map.md#spine"}
+        self.assertIn(link, nodes["org.fixture.core.Shape"]["docs"])
+        for other in ("org.fixture.core.Holder.Shape", "org.fixture.round.Shape"):
+            self.assertEqual([d for d in nodes[other]["docs"]
+                              if d["label"].endswith("concept map")], [], other)
+
     def test_a_concept_name_shared_by_two_top_level_types_resolves_to_nothing(self):
         self._write("base/core/src/main/java/org/fixture/core/Circle.java",
                     "package org.fixture.core;\npublic class Circle { }\n")

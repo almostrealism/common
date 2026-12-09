@@ -213,14 +213,19 @@ def _module_of(path: str, modules: list) -> Optional[str]:
 def _docs_for(qualified: str, fact: dict, module: str, root: str,
               layer_docs: dict, family_docs: dict) -> list:
     """The documentation links of a type node: its module README, the
-    per-layer map section naming it, and the concept-map families it is in."""
+    per-layer map section naming it, and the concept-map families it is in.
+
+    ``layer_docs`` maps a qualified name to the ``(layer, anchor)`` of the
+    per-layer map section that names the type, so a type that merely shares a
+    simple name with a mapped one gets no link; ``family_docs`` maps a
+    qualified name to ``(label, anchor)`` pairs."""
     docs: list = []
     readme = f"{module}/README.md"
     if os.path.isfile(os.path.join(root, readme)):
         docs.append({"label": f"{module} README", "path": readme})
-    anchor = layer_docs.get(fact["simple"])
-    if anchor:
-        docs.append({"label": f"{module.split('/')[0]} concept map", "path": anchor})
+    if qualified in layer_docs:
+        layer, anchor = layer_docs[qualified]
+        docs.append({"label": f"{layer} concept map", "path": anchor})
     for label, path in family_docs.get(qualified, []):
         docs.append({"label": label, "path": path})
     return docs
@@ -274,9 +279,11 @@ def build_concept_graph(root: str, commit: Optional[str] = None,
 
     layer_docs: dict = {}
     if alignment is not None:
-        for entries in alignment.layer_maps.values():
+        for layer, entries in alignment.layer_maps.items():
             for entry in entries:
-                layer_docs.setdefault(entry.type.rsplit(".", 1)[-1], entry.anchor)
+                qualified = resolver.concept(entry.type, f"{layer}/")
+                if qualified is not None:
+                    layer_docs.setdefault(qualified, (layer, entry.anchor))
     family_docs: dict = {}
     families_payload: list = []
     map_dir = os.path.dirname(alignment.path) if alignment is not None else ""
