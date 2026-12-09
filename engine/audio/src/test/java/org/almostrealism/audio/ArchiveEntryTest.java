@@ -120,4 +120,17 @@ public class ArchiveEntryTest extends TestSuiteBase {
 		Assert.assertTrue(entry("Pack/Kicks/").isDirectory());
 		Assert.assertFalse(entry("Pack/Kicks/k1.wav").isDirectory());
 	}
+
+	/**
+	 * Either declared size at the {@code 0xffffffff} sentinel marks the entry as
+	 * requiring ZIP64, while ordinary sizes do not.
+	 */
+	@Test(timeout = 60000)
+	public void zip64SentinelRecognised() {
+		Assert.assertFalse(new ArchiveEntry("k.wav", 10, 20, REGULAR_MODE, false).requiresZip64());
+		Assert.assertTrue("sentinel uncompressed size requires ZIP64",
+				new ArchiveEntry("k.wav", 10, 0xFFFFFFFFL, REGULAR_MODE, false).requiresZip64());
+		Assert.assertTrue("sentinel compressed size requires ZIP64",
+				new ArchiveEntry("k.wav", 0xFFFFFFFFL, 20, REGULAR_MODE, false).requiresZip64());
+	}
 }

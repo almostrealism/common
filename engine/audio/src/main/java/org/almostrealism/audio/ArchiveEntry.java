@@ -46,6 +46,9 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	/** The unix mode value, under {@link #S_IFMT}, that marks a symbolic link. */
 	private static final int S_IFLNK = 0120000;
 
+	/** The 32-bit sentinel a central-directory size field holds when the real value lives in a ZIP64 extra field. */
+	private static final long ZIP64_SIZE_SENTINEL = 0xFFFFFFFFL;
+
 	/**
 	 * Returns whether this entry names a directory rather than a file. Directory
 	 * entries are never materialised on their own; parents are created on demand
@@ -66,6 +69,19 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	 */
 	public boolean isSymlink() {
 		return (unixMode & S_IFMT) == S_IFLNK;
+	}
+
+	/**
+	 * Returns whether either declared size is the ZIP64 sentinel, meaning the real
+	 * compressed or uncompressed size lives in a ZIP64 extra field rather than in
+	 * the central-directory record. The importer rejects such an entry because the
+	 * declared sizes it reads then understate the entry and cannot be trusted for
+	 * the up-front size and compression-ratio bounds.
+	 *
+	 * @return true if a declared size field holds the {@code 0xffffffff} sentinel
+	 */
+	public boolean requiresZip64() {
+		return size == ZIP64_SIZE_SENTINEL || compressedSize == ZIP64_SIZE_SENTINEL;
 	}
 
 	/**

@@ -250,6 +250,10 @@ public class SamplePackArchive implements ConsoleFeatures {
 			}
 		}
 
+		if (centralOffset < 0 || centralSize < 0 || centralOffset > length
+				|| centralSize > length - centralOffset) {
+			throw new IOException("Central directory lies outside the archive: " + archive);
+		}
 		if (centralSize > Integer.MAX_VALUE) {
 			throw new IOException("Central directory too large: " + archive);
 		}
@@ -318,7 +322,8 @@ public class SamplePackArchive implements ConsoleFeatures {
 			int commentLength = cb.getShort(p + 32) & 0xFFFF;
 			long externalAttributes = cb.getInt(p + 38) & 0xFFFFFFFFL;
 
-			if (p + 46 + nameLength > central.length) {
+			long recordEnd = (long) p + 46 + nameLength + extraLength + commentLength;
+			if (recordEnd > central.length) {
 				throw new IOException("Malformed central directory: " + archive);
 			}
 
@@ -526,9 +531,11 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 			long cutoff = System.currentTimeMillis() - STALE_STAGING_MILLIS;
 			for (File child : children) {
+				Path childPath = child.toPath();
+				if (Files.isSymbolicLink(childPath)) continue;
 				if (child.isDirectory() && child.getName().startsWith(".pack-import-")
 						&& child.lastModified() < cutoff) {
-					deleteRecursively(child.toPath());
+					deleteRecursively(childPath);
 				}
 			}
 		}
@@ -550,10 +557,15 @@ public class SamplePackArchive implements ConsoleFeatures {
 		}
 
 		/**
-		 * Classifies every entry, recording directory entries as nothing, metadata
-		 * and unsupported entries as skipped, and symlink, encrypted, duplicate or
-		 * path-unsafe entries as rejected, and returns the supported entries that
-		 * will be streamed with their resolved targets.
+		 * Classifies every entry: symbolic links are rejected first (before the
+		 * directory skip, so a directory symlink is rejected rather than ignored),
+		 * then directory entries are recorded as nothing, metadata and unsupported
+		 * entries as skipped, and encrypted, duplicate, ZIP64-sized or path-unsafe
+		 * entries as rejected, returning the supported entries that will be streamed
+		 * with their resolved targets. An entry whose declared sizes need ZIP64
+		 * (a size field at the {@code 0xffffffff} sentinel) is rejected as
+		 * {@link Reason#CORRUPT_ENTRY}, because the central directory then understates
+		 * its size and the up-front size and ratio bounds cannot be trusted for it.
 		 *
 		 * @param catalogue  the archive's entries
 		 * @param duplicates the duplicated names
@@ -563,18 +575,22 @@ public class SamplePackArchive implements ConsoleFeatures {
 			List<Planned> toStream = new ArrayList<>();
 
 			for (ArchiveEntry entry : catalogue) {
+				if (entry.isSymlink()) {
+					rejected.add(new Entry(entry.name(), Reason.SYMLINK, null, null));
+					continue;
+				}
 				if (entry.isDirectory()) continue;
 
 				if (entry.isMetadata()) {
 					skipped.add(new Entry(entry.name(), Reason.METADATA, null, null));
 				} else if (!entry.isSupported()) {
 					skipped.add(new Entry(entry.name(), Reason.UNSUPPORTED_FORMAT, null, null));
-				} else if (entry.isSymlink()) {
-					rejected.add(new Entry(entry.name(), Reason.SYMLINK, null, null));
 				} else if (entry.encrypted()) {
 					rejected.add(new Entry(entry.name(), Reason.CORRUPT_ENTRY, null, null));
 				} else if (duplicates.contains(entry.name())) {
 					rejected.add(new Entry(entry.name(), Reason.DUPLICATE_ENTRY, null, null));
+				} else if (entry.requiresZip64()) {
+					rejected.add(new Entry(entry.name(), Reason.CORRUPT_ENTRY, null, null));
 				} else {
 					ArchiveEntry.Resolution resolution = entry.resolveWithin(destinationReal);
 					if (resolution.isRejected()) {
@@ -675,6 +691,12 @@ public class SamplePackArchive implements ConsoleFeatures {
 		private void place(ArchiveEntry entry, Path part, Path target, String identity) {
 			try {
 				Path parent = target.getParent();
+				if (!ancestorWithinDestination(parent)) {
+					deleteQuietly(part);
+					rejected.add(new Entry(entry.name(), Reason.UNSAFE_PATH, null, null));
+					return;
+				}
+
 				createDirectoriesTracking(parent);
 
 				if (!parent.toRealPath().startsWith(destinationReal)) {
@@ -738,6 +760,26 @@ public class SamplePackArchive implements ConsoleFeatures {
 			File indexed = library.indexedFileFor(identity);
 			if (indexed != null && indexed.isFile()) return indexed.toPath();
 			return placedByIdentity.get(identity);
+		}
+
+		/**
+		 * Returns whether the nearest existing ancestor of a path resolves, following
+		 * any links, to a location inside the destination. This is checked before any
+		 * directory is created so that a pre-existing symlink in the destination (for
+		 * example {@code destination/Drums -> /outside}) cannot cause a descendant
+		 * directory to be created through it outside the library and then only
+		 * discovered after the fact.
+		 *
+		 * @param dir the directory whose ancestry to check
+		 * @return true if the nearest existing ancestor lies within the destination
+		 * @throws IOException if a real path cannot be read
+		 */
+		private boolean ancestorWithinDestination(Path dir) throws IOException {
+			Path existing = dir;
+			while (existing != null && !Files.exists(existing)) {
+				existing = existing.getParent();
+			}
+			return existing != null && existing.toRealPath().startsWith(destinationReal);
 		}
 
 		/**
@@ -870,11 +912,17 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 		/**
 		 * Deletes a directory tree, warning rather than failing on any file it
-		 * cannot remove.
+		 * cannot remove. A symbolic link is removed as a link and never descended
+		 * into, so a link whose target is outside the library can never cause files
+		 * outside it to be deleted.
 		 *
 		 * @param root the directory to delete
 		 */
 		private void deleteRecursively(Path root) {
+			if (Files.isSymbolicLink(root)) {
+				deleteQuietly(root);
+				return;
+			}
 			File[] children = root.toFile().listFiles();
 			if (children != null) {
 				for (File child : children) deleteRecursively(child.toPath());

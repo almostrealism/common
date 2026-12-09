@@ -34,6 +34,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -557,6 +558,193 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 		List<ArchiveEntry> dupCatalogue = new SamplePackArchive(duplicated).entries();
 		Assert.assertEquals("duplicate name appears twice in the catalogue", 2,
 				dupCatalogue.stream().filter(e -> e.name().equals("Pack/same.wav")).count());
+	}
+
+	/**
+	 * A central directory whose declared size runs past the end of the archive is
+	 * rejected rather than driving a huge allocation keyed on the untrusted size.
+	 *
+	 * @throws Exception if the fixture cannot be built
+	 */
+	@Test(timeout = 180000)
+	public void centralDirectoryBeyondArchiveRejected() throws Exception {
+		Path archive = newArchive("huge", singleEntry("Pack/k.wav", wavBytes(0.1, FRAMES)),
+				StandardCharsets.UTF_8);
+		byte[] bytes = Files.readAllBytes(archive);
+		int eocd = bytes.length - 22;
+		while (eocd >= 0 && !isEndOfCentralDirectoryAt(bytes, eocd)) eocd--;
+		putU32(bytes, eocd + 12, 0x7FFFFFF0L);
+		Files.write(archive, bytes);
+
+		IOException thrown = null;
+		try {
+			new SamplePackArchive(archive).entries();
+		} catch (IOException e) {
+			thrown = e;
+		}
+		Assert.assertNotNull("a central directory larger than the archive must be rejected", thrown);
+	}
+
+	/**
+	 * A central-directory record whose extra field runs past the directory is
+	 * rejected as malformed instead of silently truncating the catalogue.
+	 *
+	 * @throws Exception if the fixture cannot be built
+	 */
+	@Test(timeout = 180000)
+	public void truncatedCentralRecordRejected() throws Exception {
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("Pack/a.wav", wavBytes(0.1, FRAMES));
+		entries.put("Pack/b.wav", wavBytes(0.2, FRAMES));
+		Path archive = newArchive("trunc", entries, StandardCharsets.UTF_8);
+
+		byte[] bytes = Files.readAllBytes(archive);
+		int header = 0;
+		while (header + 46 <= bytes.length && !isCentralHeaderAt(bytes, header)) header++;
+		putU16(bytes, header + 30, 0xFFFF);
+		Files.write(archive, bytes);
+
+		IOException thrown = null;
+		try {
+			new SamplePackArchive(archive).entries();
+		} catch (IOException e) {
+			thrown = e;
+		}
+		Assert.assertNotNull("a record whose extra field overruns the directory must be rejected", thrown);
+	}
+
+	/**
+	 * A directory entry marked as a symbolic link is rejected as {@link Reason#SYMLINK}
+	 * rather than silently skipped as a directory, while a good entry still imports.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void directorySymlinkRejected() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Map<String, byte[]> entries = new LinkedHashMap<>();
+			entries.put("Pack/linkdir/", new byte[0]);
+			entries.put("Pack/k.wav", wavBytes(0.1, FRAMES));
+			Path archive = newArchive("dirlink", entries, StandardCharsets.UTF_8);
+			patchCentralHeader(archive, "Pack/linkdir/", null, 3, null, SYMLINK_EXTERNAL_ATTRIBUTES);
+			Path dest = root.toPath().resolve("incoming");
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertTrue("a directory symlink is rejected, not skipped",
+					hasReason(report.rejected(), Reason.SYMLINK));
+			Assert.assertEquals(1, report.imported().size());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A supported entry whose declared size is the ZIP64 sentinel is rejected as
+	 * {@link Reason#CORRUPT_ENTRY}, because its real size lives in a ZIP64 extra
+	 * field and the central-directory size cannot be trusted; a good entry beside
+	 * it still imports.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void zip64SizedEntryRejected() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Map<String, byte[]> entries = new LinkedHashMap<>();
+			entries.put("Pack/big.wav", wavBytes(0.1, FRAMES));
+			entries.put("Pack/ok.wav", wavBytes(0.2, FRAMES));
+			Path archive = newArchive("zip64", entries, StandardCharsets.UTF_8);
+			patchCentralHeader(archive, "Pack/big.wav", null, null, 0xFFFFFFFFL, null);
+			Path dest = root.toPath().resolve("incoming");
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertTrue("a ZIP64-sized entry is rejected", hasReason(report.rejected(), Reason.CORRUPT_ENTRY));
+			Assert.assertEquals(1, report.imported().size());
+			Assert.assertEquals("ok.wav", report.imported().get(0).name().substring(
+					report.imported().get(0).name().lastIndexOf('/') + 1));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A stale {@code .pack-import-*} entry that is a symbolic link to an external
+	 * directory is removed as a link, never descended into, so files outside the
+	 * library are not deleted by stale-staging cleanup.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void staleStagingSymlinkNotFollowed() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path dest = root.toPath().resolve("incoming");
+			Files.createDirectories(dest);
+			Path outside = Files.createTempDirectory("stale-staging-target");
+			Path outsideFile = outside.resolve("keep.wav");
+			Files.write(outsideFile, wavBytes(0.9, FRAMES));
+
+			Path link = dest.resolve(".pack-import-stale");
+			try {
+				Files.createSymbolicLink(link, outside);
+			} catch (UnsupportedOperationException e) {
+				return;
+			}
+			Files.setLastModifiedTime(outside, FileTime.fromMillis(0));
+
+			Path archive = newArchive("stale", singleEntry("Pack/k.wav", wavBytes(0.1, FRAMES)),
+					StandardCharsets.UTF_8);
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertTrue("stale-staging cleanup must not delete through a symlink",
+					Files.exists(outsideFile));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A descendant directory is never created through a pre-existing destination
+	 * symlink: an entry under {@code Drums/}, where {@code Drums} is a symlink to an
+	 * external directory, is rejected as unsafe and no directory is created outside.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void symlinkSubdirectoryInDestinationRejected() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path dest = root.toPath().resolve("incoming");
+			Files.createDirectories(dest);
+			Path outside = Files.createTempDirectory("pack-symlink-subdir-target");
+
+			try {
+				Files.createSymbolicLink(dest.resolve("Drums"), outside);
+			} catch (UnsupportedOperationException e) {
+				return;
+			}
+
+			Path archive = newArchive("symsub", singleEntry("Drums/sub/x.wav", wavBytes(0.1, FRAMES)),
+					StandardCharsets.UTF_8);
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertTrue(hasReason(report.rejected(), Reason.UNSAFE_PATH));
+			Assert.assertFalse("no directory may be created through the symlink",
+					Files.exists(outside.resolve("sub")));
+			Assert.assertTrue(report.imported().isEmpty());
+		} finally {
+			library.stop(5);
+		}
 	}
 
 	// ── Fixtures ──────────────────────────────────────────────────────
