@@ -62,15 +62,38 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 
 	/**
 	 * Time-stretches audio by a ratio using the default STFT settings: the output duration is
-	 * {@code ratio} times the input duration, at the same sample rate and pitch.
+	 * {@code ratio} times the input duration, at the same sample rate and pitch. The frame size is
+	 * {@link #DEFAULT_FFT_SIZE} and the overlap is {@link #DEFAULT_OVERLAP}, doubled as needed when a
+	 * large ratio needs more overlap to keep every output sample covered by at least two synthesis
+	 * frames.
 	 *
 	 * @param source the audio to stretch
 	 * @param ratio  the duration ratio ({@code 2.0} is twice as long / half tempo); must be positive
 	 * @return a new {@link WaveData} of the stretched audio at the source sample rate
-	 * @throws IllegalArgumentException if {@code ratio} is not positive and finite
+	 * @throws IllegalArgumentException if {@code ratio} is not positive and finite, or is too large
+	 *                                  for any overlap of the default frame size to cover
 	 */
 	default WaveData timeStretch(WaveData source, double ratio) {
-		return timeStretch(source, ratio, DEFAULT_FFT_SIZE, DEFAULT_OVERLAP);
+		return timeStretch(source, ratio, DEFAULT_FFT_SIZE, coveringOverlap(DEFAULT_FFT_SIZE, ratio));
+	}
+
+	/**
+	 * Returns the smallest overlap, starting at {@link #DEFAULT_OVERLAP} and doubling, for which a
+	 * stretch by {@code ratio} gives a synthesis hop of at most {@code fftSize / 2}, the largest hop
+	 * {@link #timeStretch(WaveData, double, int, int)} accepts. A ratio too large for any overlap
+	 * up to {@code fftSize} (or one that is not positive and finite) yields an overlap that
+	 * {@code timeStretch} rejects, so the error is reported there with the offending settings.
+	 *
+	 * @param fftSize the STFT frame size (a power of two)
+	 * @param ratio   the duration ratio
+	 * @return the overlap factor to use for {@code ratio}
+	 */
+	private int coveringOverlap(int fftSize, double ratio) {
+		int overlap = DEFAULT_OVERLAP;
+		while (overlap < fftSize && Math.round((fftSize / overlap) * ratio) > fftSize / 2) {
+			overlap *= 2;
+		}
+		return overlap;
 	}
 
 	/**
@@ -84,8 +107,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * @throws IllegalArgumentException if {@code ratio} is not positive and finite, {@code fftSize}
 	 *                                  is not a positive power of two, {@code overlap} does not
 	 *                                  divide {@code fftSize}, {@code ratio * fftSize / overlap}
-	 *                                  does not round to a positive integer synthesis hop, or the
-	 *                                  stretched audio would exceed the integer buffer range
+	 *                                  does not round to a positive integer synthesis hop of at most
+	 *                                  {@code fftSize / 2}, or the stretched audio would exceed the
+	 *                                  integer buffer range
 	 */
 	default WaveData timeStretch(WaveData source, double ratio, int fftSize, int overlap) {
 		if (!(ratio > 0) || !Double.isFinite(ratio)) {
@@ -103,6 +127,11 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		if (synthesisHop < 1 || synthesisHop > Integer.MAX_VALUE) {
 			throw new IllegalArgumentException("Time-stretch ratio " + ratio +
 					" cannot be represented by an integer synthesis hop for analysis hop " + analysisHop);
+		}
+		if (synthesisHop > fftSize / 2) {
+			throw new IllegalArgumentException("Time-stretch ratio " + ratio + " gives synthesis hop " +
+					synthesisHop + ", more than half of FFT size " + fftSize +
+					"; increase the overlap so synthesis frames cover every output sample");
 		}
 		return stretch(source, fftSize, analysisHop, (int) synthesisHop);
 	}
@@ -128,6 +157,11 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * Pitch-shifts audio by a frequency ratio (for callers who think in ratios or cents rather than
 	 * semitones): the pitch is multiplied by {@code alpha} while the duration is preserved.
 	 *
+	 * <p>The result has exactly the source's frame count. The intermediate stretch has the
+	 * frame-quantised length {@code (numFrames-1)*synthesisHop + fftSize} rather than
+	 * {@code alpha} times the source length, so its resampled form is cropped, or zero-extended at
+	 * the end, to the source length.</p>
+	 *
 	 * @param source the audio to shift
 	 * @param alpha  the frequency ratio; must be positive and finite
 	 * @return a new {@link WaveData} of the pitch-shifted audio at the source sample rate
@@ -150,19 +184,21 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 		WaveData stretched = timeStretch(source, alpha);
 		try {
 			int channels = source.getChannelCount();
+			int frames = source.getFrameCount();
 			int outFrames = WaveData.resampledFrameCount(stretched.getFrameCount(), sampleRate, (int) targetRate);
+			int copy = Math.min(outFrames, frames);
 
 			// resample allocates a fresh buffer only when the rate actually changes; at an
 			// identity rate it returns an alias of stretched, which must not be destroyed here
 			boolean resamples = (int) targetRate != sampleRate;
-			TraversalPolicy channelShape = shape(outFrames);
+			TraversalPolicy channelShape = shape(frames);
 			PackedCollection output =
-					new PackedCollection(channels == 1 ? channelShape : shape(channels, outFrames));
+					new PackedCollection(channels == 1 ? channelShape : shape(channels, frames));
 
 			for (int ch = 0; ch < channels; ch++) {
 				WaveData resampled = stretched.resample(ch, (int) targetRate);
-				c(resampled.getData().reshape(channelShape))
-						.into(output.range(channelShape.traverseEach(), ch * outFrames)).evaluate();
+				pad(channelShape, c(resampled.getData().range(shape(copy), 0)), 0)
+						.into(output.range(channelShape.traverseEach(), ch * frames)).evaluate();
 				if (resamples) resampled.destroy();
 			}
 			return new WaveData(output, sampleRate);

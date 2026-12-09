@@ -247,6 +247,100 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * A large stretch through the default settings stays continuous. At ratio 4 the default 4x
+	 * overlap would make the synthesis hop equal to the FFT size, leaving the zero-valued Hann
+	 * endpoints as periodic dropouts; the default overload must instead raise the overlap. A
+	 * dropout in a 440 Hz sine shows up as a sample-to-sample jump far above the sine's own
+	 * maximum slope of {@code 2 * pi * 440 / 44100}, about 0.063 per sample at unit amplitude.
+	 */
+	@Test(timeout = 300000)
+	public void largeDefaultStretchHasNoDropouts() {
+		double frequency = 440.0;
+		int length = 22050;
+		WaveData source = tone(frequency, length);
+		double inputFrequency = measureFrequency(source.getData(), 0, length);
+
+		WaveData stretched = timeStretch(source, 4.0);
+		PackedCollection data = stretched.getData();
+		int frames = stretched.getFrameCount();
+		assertNoNaN(data, frames);
+		assertTrue("frames " + frames, frames > 3 * length);
+
+		int start = 2048;
+		int end = frames - 2048;
+		double maxJump = 0.0;
+		double previous = data.toDouble(start);
+		for (int i = start + 1; i < end; i++) {
+			double value = data.toDouble(i);
+			maxJump = Math.max(maxJump, Math.abs(value - previous));
+			previous = value;
+		}
+		assertTrue("max sample-to-sample jump " + maxJump, maxJump < 0.25);
+		assertTrue("rms " + rms(data, start, end), rms(data, start, end) > 0.3);
+		assertCents("ratio 4.0", inputFrequency, measureFrequency(data, start, end), 35.0);
+	}
+
+	/**
+	 * Explicit STFT settings whose synthesis hop would exceed half the FFT size are rejected: such a
+	 * hop leaves output samples covered only by the near-zero ends of a single window (or by none
+	 * at all once the hop exceeds the window), so the stretch would be filled with gaps. The
+	 * boundary hop of exactly half the FFT size is accepted.
+	 */
+	@Test(timeout = 120000)
+	public void synthesisHopBeyondHalfWindowIsRejected() {
+		WaveData source = tone(440.0, 8192);
+
+		// hop 512 * 4 = 2048, equal to the FFT size
+		assertRejects(() -> timeStretch(source, 4.0, 2048, 4));
+		// hop 512 * 2.5 = 1280, between half the FFT size and the FFT size
+		assertRejects(() -> timeStretch(source, 2.5, 2048, 4));
+		// hop 512 * 8 = 4096, larger than the window
+		assertRejects(() -> timeStretch(source, 8.0, 2048, 4));
+		// a ratio too large for any overlap of the default frame size
+		assertRejects(() -> timeStretch(source, 2000.0));
+
+		WaveData boundary = timeStretch(source, 2.0, 2048, 4);
+		int numFrames = TemporalFeatures.computeNumFrames(8192, 2048, 512);
+		Assert.assertEquals((numFrames - 1) * 1024 + 2048, boundary.getFrameCount());
+	}
+
+	/**
+	 * Pitch-shift returns exactly the source's frame count for large shifts in both directions and
+	 * for stereo, even though the intermediate stretch is frame-quantised: with 2048/512 framing a
+	 * 22050-frame source resamples to 24064 frames at {@code alpha = 0.5} and 20480 frames at
+	 * {@code alpha = 4}, so the result must be cropped or zero-extended to the source length.
+	 */
+	@Test(timeout = 300000)
+	public void pitchShiftKeepsExactSourceLength() {
+		double frequency = 440.0;
+		int length = 22050;
+		WaveData source = tone(frequency, length);
+
+		for (double semitones : new double[] { -12.0, 24.0 }) {
+			WaveData shifted = pitchShift(source, semitones);
+			Assert.assertEquals("semitones " + semitones, length, shifted.getFrameCount());
+			assertNoNaN(shifted.getData(), length);
+
+			double expected = frequency * Math.pow(2.0, semitones / 12.0);
+			double measured = measureFrequency(shifted.getData(), 1024, length - 4096) * SAMPLE_RATE;
+			assertCents("semitones " + semitones, expected, measured, 50.0);
+		}
+
+		PackedCollection data = new PackedCollection(shape(2, length));
+		sin(integers(0, length).multiply(2.0 * Math.PI * 330.0 / SAMPLE_RATE))
+				.into(data.range(shape(length).traverseEach(), 0)).evaluate();
+		sin(integers(0, length).multiply(2.0 * Math.PI * 550.0 / SAMPLE_RATE))
+				.into(data.range(shape(length).traverseEach(), length)).evaluate();
+		WaveData stereoShifted = pitchShift(new WaveData(data, SAMPLE_RATE), -12.0);
+		Assert.assertEquals(2, stereoShifted.getChannelCount());
+		Assert.assertEquals(length, stereoShifted.getFrameCount());
+		double left = measureFrequency(stereoShifted.getChannelData(0), 1024, length - 4096) * SAMPLE_RATE;
+		double right = measureFrequency(stereoShifted.getChannelData(1), 1024, length - 4096) * SAMPLE_RATE;
+		assertCents("stereo left", 165.0, left, 50.0);
+		assertCents("stereo right", 275.0, right, 50.0);
+	}
+
+	/**
 	 * Time-stretching a click train keeps its transients temporally resolvable: the output has the
 	 * same number of impulse peaks as the input, and their spacing scales by the ratio. This is the
 	 * property that justifies choosing a method that does not merge or lose percussive onsets; the
@@ -376,7 +470,8 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 		assertRejects(() -> timeStretch(source, 1e-4));
 		// the synthesis hop exceeds the int range
 		assertRejects(() -> timeStretch(source, 1e10));
-		// a hop that fits in an int but whose stretched length overflows the buffer range
+		// a hop that fits in an int but exceeds half of any default frame size the overlap can reach
+		// TODO(review): the stretched-length overflow check in stretchPadded is no longer reached here
 		assertRejects(() -> timeStretch(source, 2e6));
 		// sampleRate / alpha exceeds the int range
 		assertRejects(() -> pitchShiftRatio(source, 1e-6));

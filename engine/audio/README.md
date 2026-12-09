@@ -535,8 +535,12 @@ Both are built on the domain-agnostic phase-vocoder core in the time module
 ([`ResynthesisFeatures`](../../compute/time/README.md)): each channel is analysed with an STFT,
 re-phased by `phaseVocoder` for the target hop ratio (propagating the instantaneous-frequency
 phase so pitch is preserved), and resynthesised by a COLA-normalised inverse STFT (`istft`). The
-STFT frame size and overlap default to 2048 and 4x and are overridable; a larger overlap keeps the
-synthesis frames overlapping at extreme stretch ratios.
+STFT frame size and overlap default to 2048 and 4x and are overridable. The synthesis hop
+(`ratio × fftSize / overlap`) must be at most half the frame size, so every output sample is covered
+by at least two synthesis windows; explicit settings that break this are rejected, and the default
+overload doubles the overlap as needed for large ratios (8x at a ratio of 4). Pitch-shift returns
+exactly the source's frame count: the frame-quantised intermediate stretch is resampled and then
+cropped or zero-extended to the source length.
 
 ### Quality on tonal vs percussive material
 
