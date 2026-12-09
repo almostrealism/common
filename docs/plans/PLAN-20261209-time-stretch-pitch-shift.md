@@ -34,8 +34,10 @@ The decisions this plan commits to:
    [Method selection](#method-selection-and-why).
 
 2. **Pitch-shift = time-stretch by `α` then resample back to the original length**,
-   where `α = 2^(s/12)`. This reuses the time-stretch core and the existing
-   `WaveData`-level linear resampler, so pitch-shift is almost entirely composition.
+   where `α = 2^(s/12)`. This reuses the time-stretch core and the linear resampling
+   that `WaveData.resample` already does, so pitch-shift is almost entirely composition.
+   `resample` keeps the duration and changes the rate, and it evaluates internally; the
+   pitch-shift section explains how the step reuses it.
    A direct frequency-domain pitch-shift (spectral-bin remapping) is a documented
    open question with a recommended answer of *no* for v1. See
    [Pitch-shift](#pitch-shift-stretch-plus-resample).
@@ -56,7 +58,7 @@ The decisions this plan commits to:
    semitones, `WaveData` in / `WaveData` out — lives in `engine/audio`. See
    [Placement](#placement-and-computation-style).
 
-5. **Avoid the files the open audio PRs touch.** #1256 (`promo/0.42-videos`) modifies
+5. **Avoid the files the open audio PRs touch.** #1256 modifies
    `engine/audio/.../data/WaveData.java` and `WavFile.java`; #1257 modifies
    `audio/synth/VoiceAllocator.java`; #1258 modifies the `audio/filter` envelope
    processors. The implementation introduces **new files only** and must not edit
@@ -93,8 +95,9 @@ Confirmed by reading the source; cite by stable identifiers, not line numbers.
 | Window functions | `WindowComputation` + `TemporalFeatures.window(type, size)` | `CollectionProducer` | HANN, HANN_PERIODIC, HAMMING, BLACKMAN, BARTLETT, FLATTOP. |
 | Phase unwrap | `PhaseUnwrapComputation` + `TemporalFeatures.unwrapPhase` | `CollectionProducer` | Principal-argument correction for phase continuity. |
 | Complex helpers | `SpectralFeatures` (`fftAxis`, `fftn`, `ifft2d`, `toComplex`), `complexFromParts`, `magnitude`, `phase` | `CollectionProducer` | Complex grid is `[..., 2]` = `(re, im)`. |
-| Fractional-position read | `Interpolate` (`org.almostrealism.time.computations`) | `CollectionProducer` | Linear interpolation at fractional indices. |
-| Resample | `WaveData.resample(channel, sampleRate)` | `CollectionProducer` under a host method | **Linear interpolation, no anti-aliasing**; `resampledFrameCount` helper. |
+| Fractional-position read | `Interpolate` (`org.almostrealism.time.computations`), via `TemporalFeatures.interpolate(...)` | `CollectionProducer` | Linear interpolation at fractional indices. |
+| Prefix accumulation (scan) | `PrefixAccumulationComputation` + `CumulativeProductComputation`, exposed as `AggregationFeatures.cumulativeProduct(input, pad)` (`compute/algebra`) | `CollectionProducer`, one kernel | **Product only, and over the whole flattened collection** (`traverseEach`): there is no cumulative *sum*, no per-axis form, and each output element loops over every input element, so the cost is quadratic in the collection size. See [the scan gap](#the-phase-propagation-scan-is-not-there-yet). |
+| Resample | `WaveData.resample(channel, sampleRate)` | host method that builds a gather/lerp graph and **evaluates it itself** | **Linear interpolation, no anti-aliasing**; one channel at a time; integer target rate; returns a new mono `WaveData` at the *target* rate (it is a rate conversion that keeps duration). `resampledFrameCount` helper. |
 | Audio container | `WaveData` (`engine/audio/.../data`) | host class holding a `PackedCollection` | `getData`, `getSampleRate`, `getChannelCount`, `getFrameCount`, `getDuration`, `getChannelData`, `range`, `padTo`, `peakDbfs`. |
 | Magnitude→audio (NOT a general ISTFT) | `FrequencyToAudioConverter` (`engine/audio/.../data`) | host loop + `CollectionProducer` ops | Random phase, private uncorrected overlap-add; see below. |
 
@@ -102,13 +105,45 @@ Confirmed by reading the source; cite by stable identifiers, not line numbers.
 is the principal gap this task fills.
 
 The phase-vocoder phase propagation is the only genuinely sequential step, and it is
-a **cumulative sum of instantaneous frequency along the frame axis** — expressible as
-a framework prefix-sum/scan rather than a Java loop. Everything else (analysis,
+a **cumulative sum of instantaneous frequency along the frame axis**. It can be written
+as a framework scan instead of a Java loop, but that scan does not exist yet (see the
+next subsection). Everything else (analysis,
 magnitude/phase, principal-argument wrapping, peak detection for phase locking,
 synthesis-spectrum reconstruction, batched inverse FFT, normalised OLA) is
 element-wise or batched and compiles to kernels directly. This is what makes the
 phase vocoder, not WSOLA, the natural fit for an orchestration-not-execution
 codebase.
+
+### The phase-propagation scan is not there yet
+
+The framework's only scan is `PrefixAccumulationComputation`. Its single subclass is
+`CumulativeProductComputation`, reached through `AggregationFeatures.cumulativeProduct`.
+The phase vocoder cannot use it as it stands:
+
+- **Wrong operation.** It multiplies. Phase propagation needs a sum, so a cumulative-sum
+  subclass (`identity` 0, `combine` add) is new code.
+- **No axis.** The scan runs over the whole flattened collection. The analysis frames
+  are `[numFrames, bins]`, and every bin needs its own scan along the frame axis. A
+  flattened scan would carry phase from the last frame of one bin into the first frame
+  of the next. A per-axis form (stride `bins`, `numFrames` steps) is also new code.
+- **Quadratic cost.** Each output element's kernel thread loops over every element of
+  the collection, contributing the identity for positions outside its prefix. Restricted to one axis, the work is `numFrames² × bins`. With a 512-sample
+  hop at 44.1 kHz (about 86 frames per second), 1 s of audio costs about 7.6 M steps,
+  which is fine. A 3-minute track has about 15 500 frames and would cost about 2.5 × 10¹¹
+  steps, which is not. Whole-buffer offline processing of song-length material therefore
+  needs either a scan whose cost is not quadratic or block-wise processing that carries
+  the accumulated phase between blocks.
+- **Resets.** The transient hop reset sets the synthesis phase back to the analysis phase
+  at onset frames. That makes the propagation a *segmented* scan, where each onset starts
+  a new segment, rather than one plain cumulative sum. The scan has to support this, for
+  example by having the term at an onset frame cancel the running total, or by keeping a
+  per-frame reset mask.
+
+The per-axis cumulative sum is a general aggregation, not a time-domain one. Its natural
+home is `compute/algebra`, next to `cumulativeProduct` in `AggregationFeatures`, and not
+`compute/time`. That puts one more file outside the placement split in
+[decision 4](#outcome-and-decisions-read-this-first). Phase 2 of the
+[commit breakdown](#commit-breakdown) includes it.
 
 ## Method selection and why
 
@@ -162,10 +197,27 @@ is a frequency multiply by `α` at the original duration — consistent with ris
 "shifting up means stretching then downsampling".
 
 Net effect: duration preserved, every partial multiplied by `α` (`s` semitones).
-This reuses the time-stretch core unchanged and the existing linear
-`WaveData.resample`. The resample step's output frame count is chosen so the final
-duration equals the input duration exactly (within one sample), using
-`resampledFrameCount` as the reference for the arithmetic.
+This reuses the time-stretch core unchanged. The resample step's output frame count is
+chosen so the final duration equals the input duration exactly (within one sample),
+using `resampledFrameCount` as the reference for the arithmetic.
+
+**How the resample step uses existing code.** `WaveData.resample(channel, sampleRate)`
+converts the sample rate and keeps the duration. Pitch-shift needs the opposite: keep the
+sample rate and change the duration. The step can still reuse it. Treat the stretched
+signal as a `WaveData` at rate `sr`, call `resample(channel, round(sr / α))`, then wrap the
+returned samples as a `WaveData` at the original `sr`. Rounding the target rate to an
+integer moves the shift by well under 0.1 cent at 44.1 kHz, which is negligible. However:
+
+- `resample` handles one channel and returns mono, so stereo means one call per channel
+  and then re-interleaving the channels.
+- `resample` calls `evaluate()` inside itself, so its output cannot be part of the same
+  graph as the stretch. Building the
+  stretch, resample and channel recombination as one graph (as
+  [Placement](#placement-and-computation-style) intends) needs the producer-level
+  linear read, `TemporalFeatures.interpolate(...)` or the same floor/fraction gather
+  `resample` uses. Calling `resample` itself adds a second evaluation boundary per channel.
+
+Either option is valid for v1. The implementer should pick one and state the choice.
 
 **Direct spectral pitch-shift** (shifting/scaling bins in the STFT frames and
 re-synthesising at the original hop) avoids the second resample and its aliasing, but
@@ -282,8 +334,9 @@ decision; the contract is:
 - **`engine/audio`** gets the ratio/semitone `WaveData` API. It is audio-domain
   (`WaveData`, sample rate, channels), so it belongs in the audio module, expressed as
   a features mixin consistent with `SamplingFeatures`/`EnvelopeFeatures`. It builds a
-  `CollectionProducer` graph from the `compute/time` core and the existing resampler
-  and evaluates at the host boundary (the method is a pipeline boundary, so a single
+  `CollectionProducer` graph from the `compute/time` core and a producer-level linear
+  read (see [Pitch-shift](#pitch-shift-stretch-plus-resample); `WaveData.resample`
+  evaluates on its own and cannot be put inside the graph) and evaluates at the host boundary (the method is a pipeline boundary, so a single
   `evaluate()`/`Process.optimized` there is correct). It does **not** touch
   `WaveData.java` (PR #1256).
 
@@ -342,6 +395,11 @@ signal properties (never weakened to pass). Both primitives tested on mono and s
   reported separately). Stereo ≈ 2× the mono cost.
 - Measured with an `OperationProfile` so the figure is reproducible via
   `ar-profile-analyzer`, at ratios `{0.5, 1.0, 1.5, 2.0}` and shifts `{±7, ±12}`.
+- **Scaling with input length.** A 1-second measurement cannot show cost that grows
+  faster than linearly. The [phase-propagation scan](#the-phase-propagation-scan-is-not-there-yet)
+  is quadratic in frame count if it is built directly on the existing scan. Also time a
+  long input (for example 60 s of mono), and require the per-second cost to stay within
+  about 2× of the 1-second figure.
 - The number is a **floor to defend**, not a promise of a specific speed: it exists so
   a future regression (e.g. accidental per-frame recompilation like the one the batched
   STFT was written to avoid) is caught. If the first implementation misses it, the plan
@@ -350,16 +408,23 @@ signal properties (never weakened to pass). Both primitives tested on mono and s
 
 ## Risks and open questions (each with a recommended answer)
 
-1. **Phase propagation as a frame-axis scan may be awkward or slow to express.**
-   *Recommended answer:* implement it as a prefix-sum over instantaneous frequency
-   along the frame axis first; if that does not compile well, fall back to the
+1. **Phase propagation as a frame-axis scan may be awkward or slow to express.** The
+   scan has to be built: there is no cumulative sum, no per-axis scan and no segmented
+   reset, and the existing scan's cost is quadratic (see
+   [the scan gap](#the-phase-propagation-scan-is-not-there-yet)).
+   *Recommended answer:* add a per-axis cumulative sum next to `cumulativeProduct`
+   and use it for the prefix-sum over instantaneous frequency
+   along the frame axis first; if that does not compile well or does not scale with
+   input length, fall back to the
    `FrequencyToAudioConverter` per-frame pattern (fixed buffers, one op reused per
    frame) with the phase accumulator carried in a fixed-position buffer. Either way the
    element-wise work stays in the graph; the risk is only to batching, and the
    performance target is the guard.
 
-2. **Linear `WaveData.resample` aliases on downward pitch shifts.** Shifting up means
-   stretching then downsampling, which folds content above Nyquist.
+2. **Linear resampling aliases on upward pitch shifts.** Shifting up means
+   stretching then downsampling, which folds content above Nyquist. A downward shift
+   upsamples, which does not alias; it only applies the mild low-pass of linear
+   interpolation.
    *Recommended answer:* accept linear resample for v1 (the task does not require a
    high-quality resampler), document the aliasing, and **file a follow-up** for an
    anti-aliased (windowed-sinc/polyphase) resampler. Reconsider only if test 2's cents
@@ -398,6 +463,33 @@ signal properties (never weakened to pass). Both primitives tested on mono and s
    output length that makes final duration match input duration to within one sample,
    and assert the one-sample duration tolerance in test 3.
 
+## Open questions from review
+
+These came up when the plan was checked against the code. They are for the approver to
+decide; the review did not change the plan's intent to settle them.
+
+1. **The "no clipping" criterion in test 4 may not be achievable as written.** A phase
+   vocoder changes the phase relationships between partials, which changes the crest
+   factor. A full-scale input can therefore come out with peaks above 1.0 even when the
+   COLA normalisation is exact. Bounding that would take the blanket peak rescale this
+   plan rejects. *Suggestion:* drive the broadband case at a stated headroom (for example
+   −6 dBFS), and assert that the output RMS stays within a tolerance of the input RMS
+   instead of asserting a `[-1, 1]` peak on full-scale input.
+2. **Scope grows by one shared primitive.** The phase-vocoder core depends on a per-axis,
+   resettable, non-quadratic cumulative sum in `compute/algebra`, which the original
+   decisions did not list. Approving the plan approves that primitive too. The
+   alternative is the per-frame host-loop fallback in risk 1, which is simpler but
+   abandons the "whole path batched" goal behind choosing the phase vocoder over WSOLA.
+   If the approver expects the fallback, the WSOLA comparison should be revisited,
+   because sequential host-side phase propagation weakens the framework-fit argument
+   against WSOLA.
+3. **"Shared analysis" for stereo is not defined.** The API section says stereo is
+   stretched "with a **shared** analysis so stereo phase relationships are preserved".
+   This could mean one onset/reset decision for both channels (cheap, and enough to keep
+   transients aligned), or full phase locking of one channel to the other, as in
+   mid/side or a reference-channel phase vocoder (more work). The implementer needs to
+   know which. *Suggestion:* shared onset detection and shared peak regions in v1.
+
 ## Commit breakdown
 
 The harness commits the whole working tree as one commit, so these are **logical
@@ -412,7 +504,11 @@ The phases below describe the implementation work a later branch performs:
   that round-trip `stft` → inverse and assert overlap regions have no amplitude ripple
   (the direct remedy for the `FrequencyToAudioConverter` OLA gap, built as reusable
   code).
-- **Phase 2: phase-vocoder spectral core (`compute/time`).** Instantaneous-frequency
+- **Phase 2: phase-vocoder spectral core (`compute/time`).** First, a per-axis cumulative
+  sum next to `cumulativeProduct` in `compute/algebra` that supports segment resets and
+  does not cost quadratic time (see
+  [the scan gap](#the-phase-propagation-scan-is-not-there-yet)), with its own unit tests.
+  Then instantaneous-frequency
   phase propagation (frame-axis scan), identity phase locking, transient hop reset —
   all as `CollectionProducer` factories, with tests on synthetic spectra (a stretched
   sine keeps its frequency at the spectral level).
