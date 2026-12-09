@@ -185,6 +185,9 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * stretch whose requested length exceeds {@code fftSize} is capped at {@code fftSize}. This is a
 	 * known limitation for clips shorter than {@code fftSize}.
 	 *
+	 * <p>The padded copy of a sub-frame source is released once the result has been reconstructed
+	 * (see {@link WaveData#withMinimumFrames}); the caller's source is never released.</p>
+	 *
 	 * @param source       the audio to re-time
 	 * @param fftSize      the STFT frame size
 	 * @param analysisHop  the analysis hop, in samples
@@ -193,8 +196,27 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 	 * @throws IllegalArgumentException if the stretched length exceeds the integer range
 	 */
 	private WaveData stretch(WaveData source, int fftSize, int analysisHop, int synthesisHop) {
-		boolean padded = source.getFrameCount() < fftSize;
-		WaveData work = padded ? source.padTo(fftSize) : source;
+		return source.withMinimumFrames(fftSize, work ->
+				stretchPadded(source.getFrameCount(), work, fftSize, analysisHop, synthesisHop));
+	}
+
+	/**
+	 * Re-times audio that already spans at least one analysis frame, trimming the result towards
+	 * the stretched length of the original (unpadded) source when {@code work} was padded. The
+	 * returned {@link WaveData} never shares memory with {@code work}, and every per-channel
+	 * intermediate that is copied into a multi-channel result is released after the copy.
+	 *
+	 * @param sourceFrames the frame count of the original source, before any padding
+	 * @param work         the source audio, padded to at least {@code fftSize} frames
+	 * @param fftSize      the STFT frame size
+	 * @param analysisHop  the analysis hop, in samples
+	 * @param synthesisHop the synthesis hop, in samples
+	 * @return the re-timed audio at the source sample rate
+	 * @throws IllegalArgumentException if the stretched length exceeds the integer range
+	 */
+	private WaveData stretchPadded(int sourceFrames, WaveData work, int fftSize,
+								   int analysisHop, int synthesisHop) {
+		boolean padded = sourceFrames < work.getFrameCount();
 		int sampleRate = work.getSampleRate();
 		int channels = work.getChannelCount();
 		int numFrames = TemporalFeatures.computeNumFrames(work.getFrameCount(), fftSize, analysisHop);
@@ -207,7 +229,7 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 
 		int outLength = (int) synthesized;
 		if (padded) {
-			long requested = Math.round(source.getFrameCount() * (double) synthesisHop / analysisHop);
+			long requested = Math.round(sourceFrames * (double) synthesisHop / analysisHop);
 			outLength = (int) Math.max(1, Math.min(synthesized, requested));
 		}
 
@@ -222,6 +244,7 @@ public interface TimeStretchFeatures extends ResynthesisFeatures {
 			PackedCollection reconstructed = stretchChannel(work, ch, fftSize, analysisHop, synthesisHop, numFrames);
 			c(reconstructed.range(channelShape, 0))
 					.into(output.range(channelShape.traverseEach(), ch * outLength)).evaluate();
+			reconstructed.destroy();
 		}
 		return new WaveData(output, sampleRate);
 	}

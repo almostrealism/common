@@ -334,6 +334,37 @@ public class TimeStretchFeaturesTest extends TestSuiteBase implements TimeStretc
 	}
 
 	/**
+	 * A stereo clip shorter than one analysis frame takes the path that releases both the padded
+	 * analysis copy and each channel's reconstructed intermediate. The caller's source must survive
+	 * unchanged, and the result must be live, two channels of the requested length, and finite.
+	 */
+	@Test(timeout = 120000)
+	public void shortStereoInputReleasesOnlyIntermediates() {
+		int length = 500;
+		PackedCollection data = new PackedCollection(shape(2, length));
+		sin(integers(0, length).multiply(2.0 * Math.PI * 440.0 / SAMPLE_RATE))
+				.into(data.range(shape(length).traverseEach(), 0)).evaluate();
+		sin(integers(0, length).multiply(2.0 * Math.PI * 660.0 / SAMPLE_RATE))
+				.into(data.range(shape(length).traverseEach(), length)).evaluate();
+		WaveData source = new WaveData(data, SAMPLE_RATE);
+		double[] before = data.toArray(0, 2 * length);
+
+		WaveData stretched = timeStretch(source, 2.0);
+
+		Assert.assertFalse(data.isDestroyed());
+		Assert.assertNotNull(source.getData());
+		Assert.assertArrayEquals(before, data.toArray(0, 2 * length), 0.0);
+
+		Assert.assertEquals(2, stretched.getChannelCount());
+		Assert.assertEquals(2 * length, stretched.getFrameCount());
+		Assert.assertFalse(stretched.getData().isDestroyed());
+		assertNoNaN(stretched.getChannelData(0), 2 * length);
+		assertNoNaN(stretched.getChannelData(1), 2 * length);
+		assertTrue(rms(stretched.getChannelData(0), 0, 2 * length) > 0.0);
+		assertTrue(rms(stretched.getChannelData(1), 0, 2 * length) > 0.0);
+	}
+
+	/**
 	 * Ratios that cannot be represented by an integer synthesis hop or an integer resampling rate
 	 * are rejected rather than silently clamped to a different stretch or shift.
 	 */
