@@ -42,7 +42,7 @@ affected work changes with it.
 | T1 | `PdslTrace` lives in `domain/graph`, package `org.almostrealism.dsl`, beside the pipeline it observes (D4). | It is part of the language core, not a tool. The launch entry point — and only it — lives in `ar-tools`. |
 | T2 | A trace is attached to a `PdslLoader` through constructor injection, alongside the existing `Consumer<PdslInterpreter>` registrar. | Matches the existing non-static seam. A trace records one run, so a loader built for a trace is a per-run object; constructor injection avoids mutable mid-build state. Alternative: a `trace(...)` attach method — rejected, it invites attaching a trace to a shared/cached loader. |
 | T3 | The trace is a passive recorder: the loader and interpreter call into it at stage boundaries only when a trace is present (`trace != null`), and every call is an observation of an already-built artefact. | Guarantees non-invasiveness mechanically: there is no code path where the trace's presence changes a built result. |
-| T4 | Parse nodes gain an **end** position (end line, end column) in addition to the start they carry today. The parser records it from the last token it consumed for the node. | Required so a built block can be linked to the source *span* of its statement. Adding end positions does not change any parse *result* (the AST's definitions, statements, expressions and their values are untouched); it only adds metadata. See [End positions](#2-end-positions-on-parse-nodes). |
+| T4 | Parse nodes gain an **end** position (end line, end column) in addition to the start they carry today. The parser records it from the last token it consumed for the node. | Required so a built block can be linked to the source *span* of its statement. Adding end positions does not change any parse *result* (the AST's definitions, statements, expressions and their values are untouched); it only adds metadata. See §2 (End positions on parse nodes). |
 | T5 | Block→node linkage is recorded by the interpreter diffing the target block's children before and after each statement it interprets, attributing the newly added child blocks to that statement's node. No field is added to `Block`. | `Block` is an interface with many implementations; adding a "source node" member to it would bind a general type to a PDSL-specific concern. The diff seam sits at the single point where statements become blocks (`interpretBody`/`interpretModelBody`) and recurses naturally for nested blocks. |
 | T6 | Weights are **zero-filled at bound shapes** from a small JSON binding file; the trace records structure and shapes, never values (D11). | The visualiser shows shape and structure. Real checkpoints are neither needed nor wanted at the entry point. |
 | T7 | The entry point loads the `PdslExtension` services on the `ar-tools` class path (which includes `ar-ml`'s attention primitives) and compiles on the default backend (D12). | The trace records structure only, so no backend choice changes what is shown. Documents that need primitives registered explicitly from a higher module are a later stage. |
@@ -155,7 +155,7 @@ Add an end position to the `PdslNode` base class without changing any parse resu
 
 **Why this does not change parse results.** The AST's node types, their fields, their values and their
 nesting are untouched; `equals`/identity of nodes is unaffected (nodes compare by identity today). End
-positions are pure additive metadata. The parser test (§6) asserts the tree built for a fixture is
+positions are pure additive metadata. The parser test (§7) asserts the tree built for a fixture is
 structurally identical with and without the span-recording path exercised, and that spans, where set,
 cover the production's tokens.
 
@@ -187,7 +187,7 @@ off" guarantee, which concerns the trace's stage lists.
   the pipeline runs its existing path untouched.
 
 **Verifying zero cost when off.** Three ways, in order of strength:
-1. The equivalence test (§6) builds `swiglu_ffn` with and without a trace and asserts the two builds
+1. The equivalence test (§7) builds `swiglu_ffn` with and without a trace and asserts the two builds
    produce the same block structure and the same input/output shapes — the observable guarantee.
 2. The existing PDSL suite (`PdslLoaderTest`, `FeedForwardAssetTest`, `PdslTutorialExamplesTest`,
    `PdslNestedLayerShapeTest`) passes unchanged, proving an untraced load is behaviourally identical.
@@ -264,9 +264,13 @@ the envelope. The payload is:
   `compiled`.
 - The schema is versioned by the envelope's `schema` field, never by a number in a file name (D5).
 
-### 7. Tests (`engine/ml`, next to `PdslLoaderTest`; plus the parser test in `domain/graph`)
+### 7. Tests (`engine/ml`, next to `PdslLoaderTest`)
 
-All tests extend `TestSuiteBase` and carry a `timeout`.
+All tests extend `TestSuiteBase` and carry a `timeout`. They all live in `engine/ml`
+(`ar-ml`), which is the lowest module that depends on both `ar-graph` (for `PdslParser`/
+`PdslNode`/`PdslLoader`) and `ar-utils` (for `TestSuiteBase`). `domain/graph` itself has no
+`src/test` tree and does not depend on `ar-utils`, so a `TestSuiteBase` test cannot live beside
+the parser in `domain/graph` without a new module dependency, which is out of scope here.
 
 - **Traced-vs-untraced equivalence** (`engine/ml`, next to `PdslLoaderTest`/`FeedForwardAssetTest`):
   trace `feed_forward.pdsl`'s `swiglu_ffn` with bound weight shapes, and build the same layer with no
@@ -278,10 +282,11 @@ All tests extend `TestSuiteBase` and carry a `timeout`.
   `product(...)` blocks to the `product` statement and its `InlineBlock` branches); and that the built
   shapes equal those of the untraced build (`[1,dim]` in, `[1,dim]` out, `[1,hidden_dim]` at the gated
   product).
-- **Parser span test** (`domain/graph`, next to the existing parser/`PdslLoaderTest` coverage): build a
-  fixture's `Program`, assert the tree is structurally identical to the pre-change tree (end positions
-  add nothing to node values), and assert spans cover their productions.
-  <!-- TODO(review): PdslLoaderTest is in engine/ml, not domain/graph; domain/graph has no test dir and no ar-utils dep, so a test extending TestSuiteBase is not reachable there. Reconsider placing the parser span test in engine/ml (or confirm a domain/graph test home exists) at implementation time. -->
+- **Parser span test** (`engine/ml`, next to `PdslLoaderTest`): build a fixture's `Program` through
+  `PdslParser` (directly, or via `PdslLoader.parse`), assert the tree is structurally identical to the
+  pre-change tree (end positions add nothing to node values), and assert spans cover their productions.
+  The parser under test is in `domain/graph`, but the test itself lives in `engine/ml` for the module
+  reason given at the head of this section.
 
 - **Schema validation of two bundled documents** (`ar-tools` or `engine/ml`): run the entry point on
   one bundled **layer** (`feed_forward.pdsl` / `swiglu_ffn`) and one bundled **model** (a small
