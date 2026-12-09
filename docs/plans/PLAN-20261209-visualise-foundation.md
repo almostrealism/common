@@ -148,7 +148,8 @@ after it lands; the PDSL work adds only a `pdsl-trace.schema.json` and reuses th
 ```jsonc
 "payload": {
   "spine":    [ { "id": "...", "concept": "Producer<T>", "where": "base/relation",
-                  "role": "spine", "ref": "docs/internals/..." } ],
+                  "what": "A described computation — the recipe, not the result.",
+                  "ref": "docs/internals/..." } ],
   "families": [ { "number": 1, "name": "Spatial functions", "anchor": "concept-map.md#1-...",
                   "members": [ "org.almostrealism.algebra.Differentiable", ... ],
                   "gaps": [ { "text": "...", "types": [ ... ], "anchor": "concept-map.md#..." } ] } ],
