@@ -17,6 +17,7 @@
 package org.almostrealism.dsl;
 
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.graph.Cell;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
@@ -119,6 +120,53 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 		routing.destroy();
 		Assert.assertTrue("chosen released", chosen.isDestroyed());
 		Assert.assertTrue("gates released", gates.isDestroyed());
+	}
+
+	/**
+	 * The routing stage passes its input through unchanged in the forward pass, so its backward pass
+	 * passes the incoming gradient through unchanged to the preceding stages. A model with a layer
+	 * before a mixture therefore still trains that layer, rather than receiving no gradient.
+	 */
+	@Test(timeout = 60000)
+	public void routingStageForwardsTheGradient() {
+		Random random = new Random(18);
+		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(random);
+		PackedCollection chosen = new PackedCollection(shape(2));
+		PackedCollection gates = new PackedCollection(shape(2));
+		PackedCollection gradient = new PackedCollection(shape(1, DIM)).randnFill(random);
+
+		DefaultBlock routing = topKRouting(shape(1, DIM), router, 2, true, chosen, gates);
+		Cell.CaptureReceptor<PackedCollection> upstream = new Cell.CaptureReceptor<>();
+		routing.getBackward().setReceptor(upstream);
+		routing.getBackward().push(p(gradient)).get().run();
+
+		Assert.assertNotNull("the routing backward pass dropped the gradient", upstream.getReceipt());
+		double[] forwarded = upstream.getReceipt().evaluate().toArray();
+		double[] expected = gradient.toArray();
+		Assert.assertEquals("gradient size", DIM, forwarded.length);
+		for (int i = 0; i < DIM; i++) {
+			Assert.assertEquals("gradient element " + i, expected[i], forwarded[i], TOLERANCE);
+		}
+	}
+
+	/**
+	 * Stacking a weight that a member holds in a different shape is rejected before any stacked
+	 * tensor is allocated, so a malformed checkpoint fails cleanly rather than leaking the partially
+	 * built stack.
+	 */
+	@Test(timeout = 60000)
+	public void stackingRejectsMismatchedMembers() {
+		Random random = new Random(19);
+		Map<String, PackedCollection> experts = experts(random);
+		experts.put("3.gate_proj.weight", new PackedCollection(shape(HIDDEN + 1, DIM)).randnFill(random));
+
+		StateDictionary group = new StateDictionary(experts);
+		try {
+			group.stacked("gate_proj.weight");
+			Assert.fail("a member with a mismatched shape was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("Cannot stack"));
+		}
 	}
 
 	/**

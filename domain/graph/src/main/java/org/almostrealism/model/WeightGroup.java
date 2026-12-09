@@ -19,6 +19,7 @@ package org.almostrealism.model;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -109,8 +110,7 @@ public interface WeightGroup {
 		}
 
 		TraversalPolicy memberShape = group(members.get(0)).require(key).getShape();
-		PackedCollection stacked = new PackedCollection(memberShape.prependDimension(members.size()));
-		int memberSize = memberShape.getTotalSize();
+		List<PackedCollection> weights = new ArrayList<>(members.size());
 		for (int i = 0; i < members.size(); i++) {
 			PackedCollection weight = group(members.get(i)).require(key);
 			if (!weight.getShape().equalsIgnoreAxis(memberShape)) {
@@ -118,7 +118,13 @@ public interface WeightGroup {
 						+ members.get(i) + " has shape " + weight.getShape()
 						+ " where member " + members.get(0) + " has " + memberShape);
 			}
-			stacked.setFrom(i * memberSize, weight);
+			weights.add(weight);
+		}
+
+		PackedCollection stacked = new PackedCollection(memberShape.prependDimension(members.size()));
+		int memberSize = memberShape.getTotalSize();
+		for (int i = 0; i < weights.size(); i++) {
+			stacked.setFrom(i * memberSize, weights.get(i));
 		}
 		return stacked;
 	}
