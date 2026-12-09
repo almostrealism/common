@@ -215,7 +215,7 @@ public class PdslLexer {
 			advance();
 		}
 		if (pos < source.length()) advance(); // skip closing quote
-		return new PdslToken(PdslToken.Type.STRING, sb.toString(), startLine, startCol);
+		return new PdslToken(PdslToken.Type.STRING, sb.toString(), startLine, startCol, line, column);
 	}
 
 	/**

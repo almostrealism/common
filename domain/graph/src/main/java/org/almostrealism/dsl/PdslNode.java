@@ -73,16 +73,16 @@ public abstract class PdslNode {
 
 	/**
 	 * Widens this node's span to end at {@code last}, the final token its production consumed. The
-	 * end column is {@code last}'s column plus its value length, so the span covers the whole token.
-	 * Called by {@link PdslParser} after a node is constructed; it adds metadata only and never
-	 * alters the node's value, so a tree built with it is structurally identical to one built
-	 * without it.
+	 * end is the token's own end position, which covers the whole lexeme even when the token's value
+	 * is narrower than its source text (a string literal drops its quotes and may unescape). Called
+	 * by {@link PdslParser} after a node is constructed; it adds metadata only and never alters the
+	 * node's value, so a tree built with it is structurally identical to one built without it.
 	 *
 	 * @param last the last token consumed for this node's production
 	 */
 	void spanTo(PdslToken last) {
-		this.endLine = last.getLine();
-		this.endColumn = last.getColumn() + last.getValue().length();
+		this.endLine = last.getEndLine();
+		this.endColumn = last.getEndColumn();
 	}
 
 	// ---- Top-level structures ----

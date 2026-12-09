@@ -20,10 +20,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.profile.OperationSource;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.dsl.PdslNode;
 import org.almostrealism.dsl.PdslTrace;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.io.Console;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -58,8 +60,11 @@ import java.util.Map;
  * </pre>
  *
  * <p>{@code --document} is a {@code .pdsl} file path or an absolute classpath resource (one that
- * begins with {@code /}), whose imports are resolved. {@code --kind} is {@code layer} or
- * {@code model}; a model is compiled on the default backend with an {@link OperationProfile}, so
+ * begins with {@code /}), whose imports are resolved. A path that names an existing file on the
+ * host filesystem is read from disk even when it is absolute, so an absolute file path works as a
+ * {@code --document}; a leading {@code /} is treated as a classpath resource only when no such file
+ * exists. {@code --kind} is {@code layer} or
+ * {@code model}; a model is compiled on the default backend with an {@link OperationProfileNode}, so
  * the compiled stage carries the operation tree and its generated source. {@code --bindings} is a
  * JSON object mapping each argument name to either a shape ({@code {"shape": [8,4]}}, allocated as
  * a zero-filled weight) or a scalar number. The binding file carries structure, not checkpoints:
@@ -139,15 +144,23 @@ public class PdslTraceCommand {
 											 TraversalPolicy inputShape, Map<String, Object> args) {
 		PdslTrace trace = new PdslTrace();
 		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
-		if (!document.startsWith("/")) trace.setPendingLabel(new File(document).getName());
-		PdslNode.Program program = document.startsWith("/")
+		File file = new File(document);
+		boolean classpath = document.startsWith("/") && !file.isFile();
+		if (!classpath) trace.setPendingLabel(file.getName());
+		PdslNode.Program program = classpath
 				? loader.parseResource(document)
 				: parseFile(loader, document);
 
 		if ("model".equals(kind)) {
 			Model model = loader.buildModel(program, entry, inputShape, args);
 			OperationProfileNode profile = new OperationProfileNode(entry);
-			CompiledModel compiled = model.compile(false, profile);
+			Hardware.getLocalHardware().assignProfile(profile);
+			CompiledModel compiled;
+			try {
+				compiled = model.compile(false, profile);
+			} finally {
+				Hardware.getLocalHardware().clearProfile();
+			}
 			compiled.destroy();
 			trace.recordCompiled(new PdslTrace.CompiledStage(compiledItems(profile)));
 		} else if ("layer".equals(kind)) {
@@ -278,29 +291,61 @@ public class PdslTraceCommand {
 		return ((Number) span.get(index)).longValue();
 	}
 
-	/** Renders a profiled operation tree to plain JSON items, recursing into its children. */
+	/**
+	 * Renders a profiled operation tree to plain JSON items, recursing into its children. The
+	 * generated source the profile recorded for each operation ({@code root.getOperationSources()},
+	 * keyed by operation key) is attached to the item whose node carries that key, so the compiled
+	 * stage carries the operation tree together with its generated kernel source and argument
+	 * metadata, as the command's contract promises.
+	 */
 	private static List<Object> compiledItems(OperationProfileNode root) {
+		Map<String, List<OperationSource>> sources = root.getOperationSources();
 		List<Object> items = new ArrayList<>();
-		items.add(compiledItem(root, "op"));
+		items.add(compiledItem(root, "op", sources));
 		return items;
 	}
 
-	/** Renders one operation node, recursing into its children. */
-	private static Map<String, Object> compiledItem(OperationProfileNode node, String id) {
+	/** Renders one operation node with its generated source, recursing into its children. */
+	private static Map<String, Object> compiledItem(OperationProfileNode node, String id,
+													Map<String, List<OperationSource>> sources) {
 		Map<String, Object> item = new LinkedHashMap<>();
 		item.put("id", id);
 		item.put("label", node.getName());
+		List<Object> operationSources = operationSources(node, sources);
+		if (!operationSources.isEmpty()) item.put("source", operationSources);
 		List<Object> children = new ArrayList<>();
 		Collection<OperationProfileNode> childNodes = node.getChildren();
 		int i = 0;
 		if (childNodes != null) {
 			for (OperationProfileNode child : childNodes) {
-				children.add(compiledItem(child, id + "/" + i));
+				children.add(compiledItem(child, id + "/" + i, sources));
 				i++;
 			}
 		}
 		item.put("children", children);
 		return item;
+	}
+
+	/**
+	 * Renders the generated source recorded for {@code node} — the operations compiled under its
+	 * key — to plain JSON, each carrying its code and the keys and names of the arguments bound into
+	 * it. Returns an empty list when the profile recorded no source for the node (a grouping node, or
+	 * a backend that emitted none).
+	 */
+	private static List<Object> operationSources(OperationProfileNode node,
+												  Map<String, List<OperationSource>> sources) {
+		List<Object> rendered = new ArrayList<>();
+		if (sources == null) return rendered;
+		List<OperationSource> recorded = sources.get(node.getKey());
+		if (recorded == null) return rendered;
+		for (OperationSource source : recorded) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("code", source.getSource());
+			item.put("argumentKeys", new ArrayList<Object>(source.getArgumentKeys()));
+			item.put("argumentNames", new ArrayList<Object>(source.getArgumentNames()));
+			rendered.add(item);
+		}
+		return rendered;
 	}
 
 	/** Reads the binding JSON file into an argument map of zero-filled weights and scalars. */

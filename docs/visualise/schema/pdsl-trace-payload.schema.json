@@ -48,7 +48,7 @@
     },
     "item": {
       "type": "object",
-      "description": "One item of a stage. The fields present depend on the stage: tokens carry type/value/span; parse items kind/label/span; interpreted items kind and (for a bound weight/producer) shape; built items label/inputShape/outputShape/weights/node/children; compiled items label/children.",
+      "description": "One item of a stage. The fields present depend on the stage: tokens carry type/value/span; parse items kind/label/span; interpreted items kind and (for a bound weight/producer) shape; built items label/inputShape/outputShape/weights/node/children; compiled items label/children and (when the profile recorded it) the generated source.",
       "required": ["id"],
       "properties": {
         "id": { "type": "string", "description": "An identifier stable across runs: the stage plus the item's path within it." },
@@ -66,11 +66,26 @@
           "items": { "$ref": "#/$defs/shape" }
         },
         "node": { "$ref": "#/$defs/span", "description": "The source span of the statement that produced a built block." },
+        "source": {
+          "type": "array",
+          "description": "The generated kernel source of a compiled operation, when the profile recorded it.",
+          "items": { "$ref": "#/$defs/operationSource" }
+        },
         "children": {
           "type": "array",
           "description": "The nested items a built block or compiled operation contains.",
           "items": { "$ref": "#/$defs/item" }
         }
+      }
+    },
+    "operationSource": {
+      "type": "object",
+      "description": "One generated operation source compiled for a node: its code and the keys and names of the arguments bound into it.",
+      "required": ["code"],
+      "properties": {
+        "code": { "type": "string", "description": "The generated kernel source." },
+        "argumentKeys": { "type": "array", "items": { "type": "string" }, "description": "The keys of the arguments bound into the operation." },
+        "argumentNames": { "type": "array", "items": { "type": "string" }, "description": "The names of the arguments bound into the operation." }
       }
     }
   }

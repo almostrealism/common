@@ -78,6 +78,25 @@ public class PdslParserSpanTest extends TestSuiteBase {
 		assertCovers(product, product.getRight());
 	}
 
+	/**
+	 * A string literal's token span covers its quotes. The lexer stores the unescaped value without
+	 * its delimiters, so a span taken from the value length would stop short; the token exposes its
+	 * true end position, which {@link PdslNode#spanTo} and the token stage both read.
+	 */
+	@Test(timeout = 60000)
+	public void stringTokenSpanCoversQuotes() {
+		List<PdslToken> tokens = new PdslLexer("import \"a/b.pdsl\"").tokenize();
+		PdslToken string = tokens.stream().filter(t -> t.getType() == PdslToken.Type.STRING)
+				.findFirst().orElseThrow();
+
+		Assert.assertEquals("string value has no quotes", "a/b.pdsl", string.getValue());
+		Assert.assertEquals("span starts at the opening quote", 8, string.getColumn());
+		Assert.assertEquals("span ends one past the closing quote, covering both quotes",
+				string.getColumn() + string.getValue().length() + 2, string.getEndColumn());
+		Assert.assertEquals("a single-line string stays on its line",
+				string.getLine(), string.getEndLine());
+	}
+
 	/** Parses the asset and returns its {@code swiglu_ffn} layer definition. */
 	private PdslNode.LayerDef swigluDef() {
 		PdslLoader loader = new PdslLoader();

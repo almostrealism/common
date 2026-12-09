@@ -20,6 +20,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ui.PdslTraceCommand;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -84,6 +85,7 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 		JsonNode root = MAPPER.valueToTree(envelope);
 		assertEnvelope(root);
 		Assert.assertTrue("a model trace includes the compiled stage", hasStage(root, "compiled"));
+		assertCompiledSource(stage(root, "compiled"));
 
 		Path bindings = Files.createTempFile("tiny_mlp_bindings", ".json");
 		Path out = Files.createTempFile("pdsl-trace", ".json");
@@ -101,6 +103,38 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 
 		Files.deleteIfExists(bindings);
 		Files.deleteIfExists(out);
+	}
+
+	/**
+	 * An absolute path that names an existing file is read from disk, not mistaken for a classpath
+	 * resource: the command traces a {@code .pdsl} written to an absolute temp-file path and labels
+	 * the document by its file name.
+	 */
+	@Test(timeout = 120000)
+	public void tracesAbsoluteFilePath() throws IOException {
+		Path file = Files.createTempFile("feed_forward", ".pdsl");
+		Files.write(file, new PdslLoader().readResource("/pdsl/feed_forward.pdsl")
+				.getBytes(StandardCharsets.UTF_8));
+		try {
+			Assert.assertTrue("temp path is absolute", file.isAbsolute());
+
+			Map<String, Object> args = new HashMap<>();
+			args.put("norm_weights", zeros(4));
+			args.put("w1", zeros(8, 4));
+			args.put("w2", zeros(4, 8));
+			args.put("w3", zeros(8, 4));
+			args.put("epsilon", 1e-5);
+
+			Map<String, Object> envelope = PdslTraceCommand.trace(
+					file.toString(), "swiglu_ffn", "layer", new TraversalPolicy(1, 4), args);
+			JsonNode root = MAPPER.valueToTree(envelope);
+			assertEnvelope(root);
+			Assert.assertEquals("document labelled by file name, not resource path",
+					file.getFileName().toString(),
+					root.path("payload").path("document").path("label").asText());
+		} finally {
+			Files.deleteIfExists(file);
+		}
 	}
 
 	/** The payload schema fragment is valid JSON and declares the item definition the payload uses. */
@@ -139,6 +173,35 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 			Assert.assertTrue("built item has id", item.hasNonNull("id"));
 			Assert.assertEquals("node span has four coordinates", 4, item.path("node").size());
 			Assert.assertTrue("built item has children array", item.path("children").isArray());
+		}
+	}
+
+	/**
+	 * Asserts the compiled stage carries generated source: at least one operation in the tree has a
+	 * {@code source} array whose entries each carry a non-empty {@code code}, and every {@code source}
+	 * entry anywhere in the tree is well-formed.
+	 */
+	private static void assertCompiledSource(JsonNode compiled) {
+		boolean[] sawSource = { false };
+		for (JsonNode item : compiled.path("items")) {
+			assertCompiledSource(item, sawSource);
+		}
+		Assert.assertTrue("compiled stage carries generated source", sawSource[0]);
+	}
+
+	/** Recursively validates {@code source} entries of a compiled item and its children. */
+	private static void assertCompiledSource(JsonNode item, boolean[] sawSource) {
+		if (item.has("source")) {
+			Assert.assertTrue("source is an array", item.path("source").isArray());
+			for (JsonNode source : item.path("source")) {
+				Assert.assertTrue("source entry has code", source.path("code").isTextual());
+				if (!source.path("code").asText().isEmpty()) sawSource[0] = true;
+				Assert.assertTrue("argumentKeys is an array", source.path("argumentKeys").isArray());
+				Assert.assertTrue("argumentNames is an array", source.path("argumentNames").isArray());
+			}
+		}
+		for (JsonNode child : item.path("children")) {
+			assertCompiledSource(child, sawSource);
 		}
 	}
 

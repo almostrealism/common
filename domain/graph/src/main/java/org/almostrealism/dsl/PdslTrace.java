@@ -247,11 +247,17 @@ public class PdslTrace {
 	 * the envelope (schema, kind, generated stamp, nodes, edges, groups) is not a language-core
 	 * concern and is added by the caller.
 	 *
+	 * <p>This rendering describes a single-document load: {@code document} is the first (and, for a
+	 * load that resolves no {@code import}s, the only) source document, and the tokens and parse
+	 * items of every recorded document are flattened into one {@code tokens} and one {@code parse}
+	 * stage with no per-document attribution. A load that resolves imports records several documents;
+	 * attributing each token and parse item to the document it came from (and emitting every
+	 * document's text) is tracked as follow-up work, not supported here.</p>
+	 *
 	 * @return the payload as a map of plain JSON values
 	 */
 	public Map<String, Object> toPayload() {
 		Map<String, Object> payload = new LinkedHashMap<>();
-		// TODO(review): a multi-document (imports) load flattens tokens/parse items and keeps only the first document; attribute each to its document
 		if (!documents.isEmpty()) {
 			SourceDocument doc = documents.get(0);
 			Map<String, Object> document = new LinkedHashMap<>();
@@ -271,7 +277,7 @@ public class PdslTrace {
 			item.put("type", token.getType().name());
 			item.put("value", token.getValue());
 			item.put("span", span(token.getLine(), token.getColumn(),
-					token.getLine(), token.getColumn() + token.getValue().length()));
+					token.getEndLine(), token.getEndColumn()));
 			tokenItems.add(item);
 		}
 		stages.add(stage("tokens", "Tokens", tokenItems));
@@ -415,6 +421,10 @@ public class PdslTrace {
 		private final int line;
 		/** The token's one-based start column. */
 		private final int column;
+		/** The token's one-based end line. */
+		private final int endLine;
+		/** The token's one-based end column, one past the last character of its lexeme. */
+		private final int endColumn;
 
 		/**
 		 * @param token the lexer token this record observes
@@ -424,6 +434,8 @@ public class PdslTrace {
 			this.value = token.getValue();
 			this.line = token.getLine();
 			this.column = token.getColumn();
+			this.endLine = token.getEndLine();
+			this.endColumn = token.getEndColumn();
 		}
 
 		/** Returns the token type. */
@@ -437,6 +449,12 @@ public class PdslTrace {
 
 		/** Returns the one-based start column. */
 		public int getColumn() { return column; }
+
+		/** Returns the one-based end line. */
+		public int getEndLine() { return endLine; }
+
+		/** Returns the one-based end column, one past the last character of the lexeme. */
+		public int getEndColumn() { return endColumn; }
 	}
 
 	/** One sorted definition: its kind, name and defining node. */
