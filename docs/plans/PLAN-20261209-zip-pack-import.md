@@ -251,6 +251,16 @@ in `org.almostrealism.audio.data`, with `WaveDetails.getOrigin()`, `setOrigin(Sa
 origin per sample". The origin is recorded verbatim, with no validation and no licence assertion.
 This plan only writes it.
 
+**Where "durable" happens.** `SampleOrigin` and the `WaveDetails` accessors live in `engine/audio`,
+but `WaveDetailData` is declared in `studio/compose/src/main/proto/audio.proto`. It is encoded by
+`AudioLibraryPersistence` and stored through `ProtobufWaveDetailsStore`, both in `studio/compose`.
+`ar-audio` depends on neither. `AudioLibrary.persist(details)` hands the record to whatever
+`WaveDetailsStore` the library was built with. With no store, which is the case for the
+`new AudioLibrary(root, sampleRate)` that `engine/audio` tests use, it only refreshes the
+in-memory cache. So an origin survives a reload only through the compose-side store, and pinning
+that round-trip is the job of the metadata plan's persistence tests, not of this plan's tests.
+This plan's tests check the in-memory record (§9).
+
 ### 5.2 How it is written
 
 1. At the start of `importInto`, the effective origin is built once: `new SampleOrigin(
@@ -263,7 +273,8 @@ This plan only writes it.
    on the recovered future, skipping `record` when there are no details. Because the recovery sits
    before `record`, an origin-attach failure is not swallowed and reaches `report.analysis()`.
 3. `record` sets the origin only when `!details.hasOrigin()`, and then calls
-   `library.persist(details)` so the change survives a reload. This is the same call
+   `library.persist(details)`, which writes it to the library's store when it has one, so the
+   change survives a reload (§5.1). This is the same call
    `WaveFeatureCleanup` uses after changing a record in place.
 4. `report.analysis()` is `CompletableFuture.allOf(...)` over those chains.
 
@@ -591,7 +602,10 @@ otherwise `FileWaveDataProviderNodeTest`): `isSupported("a.wav")`, `("A.WAV")`, 
 
 Phase 4 adds, to `SamplePackArchiveTest`: **origin first-wins** (a record that already has an origin
 keeps it after a second pack ships the same sample), **origin repaired on re-import** (clear the
-origin, re-import, and it is recorded), and **caller pack-name override**.
+origin, re-import, and it is recorded), and **caller pack-name override**. These run against a
+store-less `AudioLibrary` in `engine/audio`, so they check the in-memory record (§5.1). A test that
+the origin survives a reload through `ProtobufWaveDetailsStore` belongs in `studio/compose`. Add it
+there only if the metadata plan's own round-trip tests do not already cover `origin`.
 
 Run narrowly, for example `mcp__ar-test-runner__start_test_run module:"engine/audio"
 test_classes:["SamplePackArchiveTest","ArchiveEntryTest"]`.
