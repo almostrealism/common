@@ -22,6 +22,7 @@ import org.almostrealism.audio.PackImportReport.Reason;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.util.TestSuiteBase;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.Assert;
 import org.junit.Test;
 
@@ -32,14 +33,16 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
@@ -495,6 +498,58 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A library file whose content identifier was cached and that has since been
+	 * rewritten in place no longer holds that content, so an archive entry carrying
+	 * the old content is imported rather than reported as already present through
+	 * the stale index, and the index is corrected to the file's current identity.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void rewrittenLibraryFileDoesNotMaskEntry() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			byte[] original = wavBytes(0.3, FRAMES);
+			byte[] replacement = wavBytes(0.7, FRAMES);
+			Path existing = root.toPath().resolve("existing.wav");
+			Files.write(existing, original);
+
+			String originalIdentity = DigestUtils.md5Hex(original);
+			library.indexFiles();
+			File cached = library.indexedFileFor(originalIdentity);
+			Assert.assertNotNull("the library has indexed the original content", cached);
+
+			Files.write(existing, replacement);
+			library.indexFiles();
+			Assert.assertNotNull("the identifier cache is stale before the import",
+					library.indexedFileFor(originalIdentity));
+
+			Path archive = newArchive("rewritten", singleEntry("Pack/k1.wav", original), StandardCharsets.UTF_8);
+			Path dest = root.toPath().resolve("incoming");
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+			report.analysis().join();
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertEquals("the old content is imported, not masked", 1, report.imported().size());
+			Assert.assertFalse(hasReason(report.skipped(), Reason.ALREADY_PRESENT));
+
+			Path placed = dest.resolve("Pack/k1.wav");
+			Assert.assertArrayEquals(original, Files.readAllBytes(placed));
+			Assert.assertArrayEquals("the rewritten file is untouched", replacement, Files.readAllBytes(existing));
+			Assert.assertEquals("the old identity now resolves to the imported file",
+					placed.toFile().getCanonicalFile(),
+					library.indexedFileFor(originalIdentity).getCanonicalFile());
+			Assert.assertEquals("the rewritten file is indexed under its current identity",
+					existing.toFile().getCanonicalFile(),
+					library.indexedFileFor(DigestUtils.md5Hex(replacement)).getCanonicalFile());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
 	 * A file already at an entry's destination path holding different content is
 	 * rejected as a path conflict, and its bytes are left unchanged.
 	 *
@@ -727,7 +782,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			entries.put("Pack/big.wav", wavBytes(0.1, FRAMES));
 			entries.put("Pack/ok.wav", wavBytes(0.2, FRAMES));
 			Path archive = newArchive("zip64", entries, StandardCharsets.UTF_8);
-			patchCentralHeader(archive, "Pack/big.wav", null, null, 0xFFFFFFFFL, null);
+			Files.write(archive, withZip64SizeExtra(Files.readAllBytes(archive), "Pack/big.wav"));
 			Path dest = root.toPath().resolve("incoming");
 
 			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
@@ -969,6 +1024,8 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 
 	/**
 	 * Counts files under a directory whose name contains the given fragment.
+	 * Subtrees the process may not list (the system temporary directory holds
+	 * some on macOS) are skipped rather than failing the walk.
 	 *
 	 * @param dir      the directory (may not exist)
 	 * @param fragment the name fragment
@@ -977,9 +1034,27 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	 */
 	private static long countMatching(Path dir, String fragment) throws IOException {
 		if (!Files.exists(dir)) return 0;
-		try (Stream<Path> walk = Files.walk(dir)) {
-			return walk.filter(p -> p.getFileName().toString().contains(fragment)).count();
-		}
+
+		long[] count = new long[1];
+		Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+			@Override
+			public FileVisitResult preVisitDirectory(Path d, BasicFileAttributes attrs) {
+				if (d.getFileName() != null && d.getFileName().toString().contains(fragment)) count[0]++;
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+				if (file.getFileName().toString().contains(fragment)) count[0]++;
+				return FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public FileVisitResult visitFileFailed(Path file, IOException e) {
+				return FileVisitResult.CONTINUE;
+			}
+		});
+		return count[0];
 	}
 
 	/**
@@ -1048,6 +1123,52 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 		putU16(out, eocd + 8, u16(out, eocd + 8) + 1);
 		putU16(out, eocd + 10, u16(out, eocd + 10) + 1);
 		putU32(out, eocd + 12, u32(out, eocd + 12) + recordLength);
+		return out;
+	}
+
+	/**
+	 * Rewrites the named entry's central-directory record as a well-formed ZIP64
+	 * record: its uncompressed size becomes the 32-bit sentinel and the real size
+	 * moves into an appended ZIP64 extended-information extra field, with the
+	 * end-of-central-directory size fixed to match. A sentinel without that extra
+	 * field is malformed and is refused outright by stricter JDK archive readers.
+	 *
+	 * @param original the archive bytes
+	 * @param name     the entry name to rewrite
+	 * @return the archive bytes with the rewritten record
+	 */
+	private static byte[] withZip64SizeExtra(byte[] original, String name) {
+		int header = 0;
+		while (header + 46 <= original.length) {
+			if (isCentralHeaderAt(original, header)
+					&& name.equals(new String(original, header + 46, u16(original, header + 28), StandardCharsets.UTF_8))) {
+				break;
+			}
+			header++;
+		}
+
+		int nameLength = u16(original, header + 28);
+		int extraLength = u16(original, header + 30);
+		int extraEnd = header + 46 + nameLength + extraLength;
+		long realSize = u32(original, header + 24);
+
+		byte[] field = new byte[12];
+		putU16(field, 0, 0x0001);
+		putU16(field, 2, 8);
+		putU32(field, 4, realSize);
+		putU32(field, 8, 0);
+
+		byte[] out = new byte[original.length + field.length];
+		System.arraycopy(original, 0, out, 0, extraEnd);
+		System.arraycopy(field, 0, out, extraEnd, field.length);
+		System.arraycopy(original, extraEnd, out, extraEnd + field.length, original.length - extraEnd);
+
+		putU32(out, header + 24, 0xFFFFFFFFL);
+		putU16(out, header + 30, extraLength + field.length);
+
+		int eocd = out.length - 22;
+		while (eocd >= 0 && !isEndOfCentralDirectoryAt(out, eocd)) eocd--;
+		putU32(out, eocd + 12, u32(out, eocd + 12) + field.length);
 		return out;
 	}
 

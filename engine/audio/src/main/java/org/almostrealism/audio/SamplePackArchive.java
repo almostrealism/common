@@ -774,12 +774,22 @@ public class SamplePackArchive implements ConsoleFeatures {
 		 * existing library file, or one placed earlier in this import. A stored
 		 * record whose file is gone is not known, so the content is placed again.
 		 *
+		 * <p>The library index is built from {@link FileWaveDataProvider}'s
+		 * path-keyed identifier cache, which a file rewritten in place since it was
+		 * cached leaves stale. An indexed hit is therefore re-hashed from its current
+		 * bytes (and re-indexed under them) before it is trusted, so a file that no
+		 * longer holds the content never makes an entry {@link Reason#ALREADY_PRESENT}.</p>
+		 *
 		 * @param identity the content identifier
 		 * @return the known file, or {@code null}
 		 */
 		private Path knownFile(String identity) {
 			File indexed = library.indexedFileFor(identity);
-			if (indexed != null && indexed.isFile()) return indexed.toPath();
+			if (indexed != null && indexed.isFile()) {
+				FileWaveDataProvider.forgetIdentifier(indexed.toString());
+				if (identity.equals(library.indexFile(indexed))) return indexed.toPath();
+			}
+
 			return placedByIdentity.get(identity);
 		}
 
