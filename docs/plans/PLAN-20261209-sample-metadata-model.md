@@ -328,7 +328,8 @@ private SampleOrigin             origin;
 ```
 
 Accessors, following the existing get/set/`has`/resolve conventions on `WaveDetails`
-(e.g. `getRank()`/`setRank()`/`hasRank()`, and `view()`-style resolution for features):
+(e.g. `getRank()`/`setRank()`/`hasRank()`, and the way the public feature getters resolve
+through the private `view()` method):
 
 - **Computed slot** (written by analysis):
   `getComputedInstrument()/setComputedInstrument(...)`,
@@ -446,6 +447,12 @@ provenance tests (`TagProvenanceTest`, `FeatureProvenanceTest`,
 8. **Origin recorded verbatim:** a `SampleOrigin` with awkward values (empty strings, a
    URL, unicode) round-trips byte-for-byte; absent sub-fields stay absent.
 
+The existing tests named above live in
+`studio/compose/src/test/java/org/almostrealism/studio/persistence/test/` (with
+`PreviousReleaseStore` under its `support/` subpackage). Tests 1–8 go in a **new** class
+there, `SampleMetadataPersistenceTest`; test 4 and the in-memory half of test 5 need no
+store and can instead sit in an `engine/audio` test beside the value types.
+
 Run narrowly, e.g.
 `mcp__ar-test-runner__start_test_run module:"studio/compose"
 test_classes:["WaveDetailsRankTest","SampleMetadataPersistenceTest"]`, plus any new
@@ -469,8 +476,9 @@ complete in order, not separate commits:
 4. **Tests.** Add the round-trip, absent, old-record, override-precedence,
    store-persistence, channel-copy and origin tests (§7).
 5. **Docs.** Update `engine/audio/docs/AUDIO_LIBRARY.md` (the schema and provenance
-   sections) to describe the new fields and the computed/override contract; mark this
-   plan `completed`.
+   sections) to describe the new fields, the computed/override contract, and the
+   downgrade caveat of R6 (an older release re-saving a record drops overrides and
+   origin); mark this plan `completed`.
 
 Validate before finishing: targeted tests (§7), `mvn clean install -DskipTests`, and the
 build validator (`checkstyle`, `code_policy`, `test_timeouts`, `duplicate_code`).
@@ -512,6 +520,26 @@ around those two files — do not edit them for this task.
 - **R5 — Scope creep from the siblings.** Estimation (`c0cda806`) and import (`a51e22b8`)
   must not leak into this task. *Mitigation:* this task ends at the record + store; it
   adds no estimator, no classifier and no import boundary, only the fields they write.
+- **R6 — An older release re-saving a record silently drops the overrides and origin.**
+  `encode` builds a fresh `WaveDetailData` from the in-memory `WaveDetails`, so a release
+  that predates these fields parses and ignores them on read, and then *omits* them when
+  it re-saves that record (for example after its own background analysis touches it).
+  The same loss was accepted when `feature_sets = 21` was added (see the "Feature
+  provenance and backward compatibility" section of `AUDIO_LIBRARY.md`), because keyed
+  features are derived, recomputable data. That reasoning does **not**
+  carry over here: the computed slots are recomputable, but a **user override** and an
+  **origin** are not — they are lost for good. "Additive and ignored by earlier releases"
+  (§4.1) is therefore true for reading but not for round-tripping. *Mitigation:* none in
+  this plan's scope; the owner should decide whether a downgrade window matters (see §11,
+  question 8). Within a single release the risk is absent, because every write path goes
+  through the new `encode` (§6).
+- **R7 — `WaveDetails` size and structural duplication.** `WaveDetails.java` is already
+  about 1150 lines; §5 adds three structurally identical families of
+  computed/override/resolved/predicate accessors plus origin, each with Javadoc — roughly
+  15 public methods — which brings the file close to the ~1500-line recommendation and
+  produces exactly the kind of repeated blocks the `duplicate_code` check flags.
+  `AudioLibraryPersistence` (about 990 lines) gains three near-identical encode/decode
+  helper pairs. *Mitigation:* see §11, question 9.
 
 ---
 
@@ -553,3 +581,20 @@ around those two files — do not edit them for this task.
    `ProtobufWaveDetailsStore` (or a non-deprecated home) and updating the delegation is a
    separate refactor that touches unrelated paths (`AudioLibraryMigration`, the batch
    reader) and should be its own task rather than riding on this additive migration.
+8. **Does losing overrides/origin on a downgrade-and-resave matter (R6)?**
+   *Recommended: accept it, and say so in `AUDIO_LIBRARY.md`.* Downgrades are rare, and
+   preventing the loss would need either old releases to preserve unknown fields
+   (impossible retroactively) or a store-level guard against an older writer, which is
+   new infrastructure well beyond this task. If the owner considers user corrections too
+   valuable to risk, that guard should be its own task, decided before this one lands.
+9. **Three hand-written accessor families, or one generic two-slot holder (R7)?**
+   *Not decided by this plan; flagged for the owner.* The §5 shape is explicit and mirrors
+   `rank`, but repeats the same computed/override/resolve/predicate logic three times on
+   `WaveDetails` and three times in the converter. A small generic immutable value type
+   (holding a computed and an override `T`, with `resolved()` and `isUserSet()`) would put
+   the precedence rule in one place, test it once, and shrink `WaveDetails` to one
+   accessor per attribute — at the cost of a slightly less direct call site
+   (`getKey().resolved()` rather than `getKey()`) and a generic type that must still keep
+   analysis from writing the override (e.g. by exposing only `withComputed(...)` to the
+   estimator). The implementer should settle this before writing §5, since it changes
+   every accessor name the sibling tasks will call.
