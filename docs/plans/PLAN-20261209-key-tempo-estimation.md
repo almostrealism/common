@@ -39,7 +39,7 @@ estimator version changes, and they never replace a value a person has set.
 | One-shots | Under 2 s, or fewer than four beat periods at the winning tempo, or fewer than four detected onsets: *no tempo*. |
 | Where it runs | `WaveDetailsFactory.forExisting`, after frequency data and before features, on a mono mixdown of the audio the factory already loaded. |
 | Kernel shapes | Fixed-size analysis blocks, so each estimator compiles a constant number of kernels per process, whatever the sample length. Analysis is capped at 60 s per sample. |
-| Placement | General spectral primitives (chroma filter bank, onset strength, autocorrelation) go in `compute/time` `SpectralFeatures`. Key profiles and the two estimators go in `engine/audio`. Store wiring goes in `studio/compose` only if 402150fe leaves any to do. |
+| Placement | Grid-level spectral primitives (chroma filter bank, autocorrelation) go in `compute/time` `SpectralFeatures`; the onset-strength envelope goes in `TemporalFeatures` (it builds on `stft`/`logMelSpectrogram`, which live there). Key profiles and the two estimators go in `engine/audio`. Store wiring goes in `studio/compose` only if 402150fe leaves any to do. |
 | Order | Primitives, estimators, the evaluation set and the cost benchmark land first and do not depend on 402150fe. The write into the record, versioning and override handling come after it. |
 | User override | The estimator writes only the *computed* slot. A field with a user value is not estimated at all. |
 
@@ -204,7 +204,7 @@ frequency data was considered and rejected for the reasons above.
 4. **Octave folding.** The winning tempo is folded by factors of 2 into the reporting
    range `[60, 200)`. When the harmonic score of the doubled or halved candidate is within
    10% of the winner, the prior decides.
-5. **Loop snap.** When the sample is longer than four beats and its duration is within 2%
+5. **Loop snap.** When the sample is at least four beats long and its duration is within 2%
    of an integer number of 4/4 bars at the estimate, the tempo is replaced by the exact
    value that duration implies, `bars·4·60 / duration`, and the confidence is raised. A
    loop is almost always cut to whole bars. This is the strongest cue a sample library
@@ -294,8 +294,14 @@ are documented, not hidden:
   project) goes under `engine/audio/src/test/resources/key-tempo/`. A `manifest.csv`
   lists for each clip: file, expected tonic and mode (or `none`), expected BPM (or
   `none`), whether the clip is a loop, the licence, and a provenance note. A test runs
-  them in CI. If the clips are not supplied, this tier is not built. The missing resource
-  is reported in the PR and on the task. It is never turned into a skipped test.
+  them in CI. The test class is always present and always runs: it reads the manifest and
+  asserts each listed clip against its target. When the resource directory is empty (no
+  clips supplied), the test finds nothing to assert, logs that the committed tier is absent,
+  and the absence is reported in the PR and on the task. It is never a JUnit skip/assume, it
+  never fails the build merely because clips are absent, and — crucially — when clips *are*
+  present it never silences a miss: every listed clip is asserted. This is the single
+  mechanism; the later recommendation ("ship the documented tier regardless, do not gate any
+  test on clip presence") describes the same behaviour.
 - **Documented, developer-run tier.** `engine/audio/docs/KEY_TEMPO_ESTIMATION.md` is a
   durable document describing the method, the targets, the measured cost and the
   real-sample expectations. It includes a table of how the estimators behave on
@@ -313,7 +319,8 @@ are documented, not hidden:
 | Synthetic atonal | no key, or confidence < 0.2 | ≥ 95%; no result with confidence ≥ 0.5 |
 | Synthetic tempo | Accuracy 1 (within ±2% of truth) | ≥ 95% |
 | Synthetic tempo | Accuracy 2 (±2% of truth × {½, ⅓, 1, 2, 3}) | ≥ 99% |
-| Synthetic tempo | **octave-error rate** (Accuracy 2 correct, Accuracy 1 wrong) | ≤ 4% overall; ≤ 1% on whole-bar loops |
+| Synthetic tempo | **octave-error rate** (estimate is ½× or 2× the truth within ±2%) | ≤ 4% overall; ≤ 1% on whole-bar loops |
+| Synthetic tempo | triplet/compound-factor rate (estimate is ⅓× or 3× the truth within ±2%) | reported separately; not counted as an octave error |
 | Synthetic none | no tempo | 100% for one-shots under 2 s; ≥ 95% for pads and noise |
 | Real, committed tier | key exact / MIREX weighted | ≥ 70% / ≥ 0.80 |
 | Real, committed tier | tempo Accuracy 1 / octave-error rate | ≥ 85% / ≤ 10% |
@@ -420,11 +427,14 @@ it stands:
    estimator-version field, so an improved estimator cannot tell which computed values
    are stale.
 
-Both gaps close with one additive field: a musical-analysis version string (for example
-`"key1+tempo1"`) on `WaveDetailData` and `WaveDetails`, written whenever estimation runs,
-including when the result is *none*. *Recommendation:* add it to the 402150fe plan before
-that plan is approved. If it is not adopted there, commit 6 adds it additively, at the
-next free field number, the same way `freq_layout_version` (field 23) was added.
+Both gaps close with two additive fields: a **key-estimator version** and a
+**tempo-estimator version** string (for example `"key1"` and `"tempo1"`) on `WaveDetailData`
+and `WaveDetails`, each written whenever its own estimation runs, including when the result
+is *none*. The versions are per attribute rather than one combined string so that a key
+override with a computed tempo (or the reverse) cannot mark the un-estimated attribute as
+current; see "Versioning and re-analysis". *Recommendation:* add both to the 402150fe plan
+before that plan is approved. If not adopted there, commit 6 adds them additively, at the
+next free field numbers, the same way `freq_layout_version` (field 23) was added.
 
 **Types.** The estimators return the 402150fe value types, `MusicalKey` and `Tempo`;
 `MusicalKey.Tonic` is also the pitch-class representation this plan needs, which
@@ -437,12 +447,27 @@ starts by reconciling names against the merged 402150fe code.
 
 ### Versioning and re-analysis
 
-- `WaveDetailsFactory` exposes a musical-analysis version (for example `"key1+tempo1"`) when
-  estimation is enabled. In `forExisting`, a record is estimated when its stored version
-  differs from the current version and no user value is present for that field.
-- The version joins the library's completeness decision and validation key, beside the
-  feature model and the tag version. A relaunch with the same version skips the scan. A new
-  version re-queues only the records whose stored version differs.
+Key and tempo are estimated independently, so freshness is tracked **per attribute**, not
+by one record-wide string. A single version cannot represent the state correctly: if a
+record has a key override but a computed tempo, a record-wide version advanced by the tempo
+run would mark the (absent or stale) computed key as current, and later clearing the key
+override would leave `forExisting` seeing the current version and skipping key estimation
+forever. Two markers avoid that:
+
+- `WaveDetailsFactory` exposes a **key-estimator version** and a **tempo-estimator version**
+  separately (for example `"key1"` and `"tempo1"`). In `forExisting`, the key is estimated
+  when the record's stored *key* version differs from the current key version and no user
+  key is present; the tempo is estimated under the same rule against the *tempo* version and
+  the user tempo. Each attribute's computed slot and its stored version always advance
+  together.
+- Because estimation skips a field that currently has a user value, removing a user override
+  must force a re-estimate of that field: the version stored for a field is cleared (or set
+  to a sentinel) whenever its user value is cleared, so the next `forExisting` sees a stale
+  version and recomputes the computed slot. The write path that clears an override owns this.
+- Both versions join the library's completeness decision and validation key, beside the
+  feature model and the tag version. A relaunch with both versions unchanged skips the scan.
+  Bumping one version re-queues only the records whose stored version for that attribute
+  differs, and estimates only that attribute.
 
 ### Respecting a user override
 
@@ -456,15 +481,29 @@ starts by reconciling names against the merged 402150fe code.
 
 ## Placement
 
-- `compute/time` `SpectralFeatures`:
-  - `chromaFilterBank(fftSize, sampleRate, fMin, fMax)`, a constant-matrix producer that
-    mirrors `melFilterBank`;
-  - `onsetStrength(…)`, the log-mel flux;
-  - `autocorrelation(signal)`.
+- `compute/time` `SpectralFeatures` (the grid-level spectral mixin, the base of
+  `TemporalFeatures`):
+  - `chromaFilterBank(fftSize, sampleRate, fMin, fMax)`, a constant `[numFreqBins, 12]`
+    matrix producer that mirrors `htkMelFilterbank` in orientation (a spectrum
+    `[frames, numFreqBins]` times it is the chromagram `[frames, 12]`);
+  - `autocorrelation(signal)`, the Wiener–Khinchin circular autocorrelation.
 
-  All three are domain-agnostic signal processing. They are useful beyond the audio
-  library (the next consumer of an autocorrelation looks in the spectral mixin) and are
-  written as producers. Nothing goes into `TemporalFeatures`, which is at 1489 lines.
+  Both are self-contained grid-level spectral operations (an FFT, a power spectrum, a
+  constant matrix): they need only what `SpectralFeatures` already has, and the next
+  consumer of an autocorrelation looks in the spectral mixin.
+- `compute/time` `TemporalFeatures` (the time-series mixin, which extends
+  `SpectralFeatures`):
+  - `onsetStrength(fftSize, hopSize, sampleRate, numMelBands, fMin, fMax, signal)`, the
+    log-mel spectral-flux envelope.
+
+  `onsetStrength` is a time-series operation built on `stft` and `logMelSpectrogram`, both
+  of which are declared on `TemporalFeatures`, so it cannot sit on `SpectralFeatures`
+  (which has neither); it belongs beside `logMelSpectrogram`. It is domain-agnostic beyond
+  music (the same flux detects the onset of any event that raises spectral energy), and the
+  adaptive local-mean/threshold normalization is left to the `TempoEstimator`, which owns
+  those parameters. `TemporalFeatures` is near its length recommendation, so its growth
+  beyond a focused refactor is tracked as a follow-up; `onsetStrength` is small and belongs
+  with the mel front end it extends.
 - `engine/audio`, a new package `org.almostrealism.audio.analysis` (a package, not a
   module):
   - `KeyProfile` (enum: Krumhansl–Kessler, Temperley);
@@ -538,9 +577,11 @@ Each item ends with a recommended answer.
 - **402150fe's plan lacks "analysed, none" and an estimator version.** Checked against
   `PLAN-20261209-sample-metadata-model.md`: it represents "no key" by absence and stores
   no estimator version. Without them, one-shots re-analyse forever and estimators can
-  never be improved in place. *Recommendation:* add one musical-analysis version field to
-  the 402150fe plan before it is approved. If it is not adopted there, commit 6 adds it
-  additively, the same way `freq_layout_version` was added.
+  never be improved in place. *Recommendation:* add a per-attribute estimator-version field
+  (a key version and a tempo version) to the 402150fe plan before it is approved. If not
+  adopted there, commit 6 adds them additively, the same way `freq_layout_version` was
+  added. A single combined version is rejected because it cannot track key and tempo
+  freshness independently — see "Versioning and re-analysis".
 - **Estimator result types before 402150fe lands.** Commits 2 and 3 are meant to land
   before 402150fe, but the return types they should end with (`MusicalKey`, `Tempo`) are
   402150fe deliverables. Options: (a) land 402150fe's value records first and use them
