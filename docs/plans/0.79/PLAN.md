@@ -66,7 +66,7 @@ framework's concepts, with 2D elements that are a complete navigation surface on
    supertype/interface relationships and the concept map's known gaps visible.
 2. **PDSL processing visualiser** — given a PDSL document, the user sees each processing step
    spatially: source → parse tree → interpreted structure → the built graph of layers and
-   operations, with shapes → what is compiled, linked to the source text, a step stepper and a
+   operations, with shapes → what is compiled, linked to the source text, a stepper and a
    details panel.
 
 The PDSL visualiser needs a structured trace of the pipeline's steps. That trace is a framework
@@ -98,9 +98,13 @@ hook can proceed in parallel: the envelope they share is fixed by this plan
     entries it already parses. Layout is computed here (D9).
   - `scripts/check-visualisation-data.py` — regenerates the exports and validates them against
     the schema; fails when a concept-map type does not resolve to a declared type.
-  - A link from `docs/index.html` and a short `docs/visualise/README.md` with the launch command.
-- **Components touched:** `docs/visualise/` (new, static), `docs/index.html`, `scripts/`,
-  `.gitignore` (ignore `docs/visualise/data/`, D6), `tools/mcp/common/snapshot_index.py`,
+  - A link from `docs/index.html`, a short `docs/visualise/README.md` with the launch command, and
+    the same static-server launch instructions added to `docs/README.md`. `docs/README.md` today
+    tells a developer to open `docs/index.html` directly (a `file://` path); following that and
+    clicking the new link would load the app's ES modules from `file://`, where they cannot load,
+    so this item makes the documented entry path serve `docs/` over HTTP (D7).
+- **Components touched:** `docs/visualise/` (new, static), `docs/index.html`, `docs/README.md`,
+  `scripts/`, `.gitignore` (ignore `docs/visualise/data/`, D6), `tools/mcp/common/snapshot_index.py`,
   `tools/mcp/common/concept_map.py` and their tests.
 - **Acceptance (run it):**
   - `python3 scripts/export-concept-graph.py` completes in seconds without a Maven build and
@@ -223,7 +227,10 @@ shell's search, breadcrumb trail, details panel and legend work on either.
 - Ids are stable across runs (a type's id is its qualified name; a trace item's id is its stage
   plus its path in that stage), so a link or a saved view survives regeneration.
 - Source links are repository-relative paths and lines. The app turns them into a link to the
-  hosted repository at `generated.commit`, or to a local path when served from a checkout.
+  hosted repository at `generated.commit`; this always resolves. A local checkout resolves them
+  only when the repository root — not just `docs/` — is served, which the Stage 1 launch command
+  ([Build, serve and currency](#build-serve-and-currency)) does not do, so local runs default to
+  the hosted links.
 - `concept-graph` payload: the spine, the alignment families with their members and gaps (gap
   text, the types it concerns, and its anchor in `docs/internals/concept-map.md`), and the
   per-layer concept-map entries.
@@ -432,8 +439,8 @@ item became the next.
   - Near-duplicates and anti-patterns;
   - Keywords.
 - **`tools/mcp/common/concept_map.py`** parses the consult map into `ConceptEntry` objects and
-  scores them against questions. `undeclared_types` backs the upkeep check. It depends on nothing
-  of the project's.
+  scores them against questions. `undeclared_types` backs the upkeep check. It depends on no
+  project modules.
 - **`scripts/check-concept-map.py`** loads the consult map and builds a
   `tools/mcp/common/snapshot_index.py` index of declared types. It fails when an entry names a type
   the tree no longer declares. It is deliberately not wired into CI (CI-file lock).
