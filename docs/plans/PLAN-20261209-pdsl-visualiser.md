@@ -258,7 +258,7 @@ command writes `docs/visualise/data/pdsl-trace.json`, which the visualiser can o
 | Sample | Document | Entry | Notes |
 |---|---|---|---|
 | `swiglu_ffn` | `/pdsl/feed_forward.pdsl` | layer `swiglu_ffn`, `--compile`, input `1,4` | Bindings `norm_weights [4]`, `w1 [8,4]`, `w2 [4,8]`, `w3 [8,4]`, `epsilon 1e-5`. The acceptance sample. |
-| `gated_ffn_model` | `docs/visualise/pdsl/samples/gated_ffn_model.pdsl` | model `gated_ffn_model`, input `1,4` | A small model with no import: `rmsnorm`, a `product` of two inline blocks, a residual `accum`, and a `for` loop of two `dense` + `relu` stages. It covers branch, accum, product and loop structure in one compiled model (V6). |
+| `gated_ffn_model` | `docs/visualise/pdsl/samples/gated_ffn_model.pdsl` | model `gated_ffn_model`, input `1,4` | A small model with no import: `rmsnorm`, a `product` of two inline blocks, a residual `accum`, and a `for` loop of two `dense` + `relu` stages. It covers branch, accum, product and loop structure in one compiled model (V6). The loop body reuses one square weight (`dense(w_loop)` with `w_loop [4,4]`, as `looped_projection` in `trace_fixtures.pdsl` names its loop body's weights as parameters): a bindings file binds one tensor per name, and neither today's format nor A7 can bind a list for the loop variable to index. |
 | `parse_error` | `docs/visualise/pdsl/samples/parse_error.pdsl` | layer `broken` | A layer whose second statement is missing its closing `)`. The command writes the trace and exits 2. |
 
 `scripts/check-visualisation-data.py` gains the PDSL half that the release plan (D8) describes.
