@@ -297,8 +297,11 @@ public class PdslTraceCommand {
 	 * keyed by operation key) is attached to the item whose node carries that key, so the compiled
 	 * stage carries the operation tree together with its generated kernel source and argument
 	 * metadata, as the command's contract promises.
+	 *
+	 * @param root the profiled operation tree recorded for the compiled model
+	 * @return the compiled-stage items as plain JSON maps
 	 */
-	private static List<Object> compiledItems(OperationProfileNode root) {
+	public static List<Object> compiledItems(OperationProfileNode root) {
 		Map<String, List<OperationSource>> sources = root.getOperationSources();
 		List<Object> items = new ArrayList<>();
 		items.add(compiledItem(root, "op", sources));
@@ -328,8 +331,9 @@ public class PdslTraceCommand {
 
 	/**
 	 * Renders the generated source recorded for {@code node} — the operations compiled under its
-	 * key — to plain JSON, each carrying its code and the keys and names of the arguments bound into
-	 * it. Returns an empty list when the profile recorded no source for the node (a grouping node, or
+	 * key — to plain JSON, each carrying its code and, when the profile recorded them, the keys and
+	 * names of the arguments bound into it ({@link OperationSource} permits either to be absent).
+	 * Returns an empty list when the profile recorded no source for the node (a grouping node, or
 	 * a backend that emitted none).
 	 */
 	private static List<Object> operationSources(OperationProfileNode node,
@@ -341,8 +345,12 @@ public class PdslTraceCommand {
 		for (OperationSource source : recorded) {
 			Map<String, Object> item = new LinkedHashMap<>();
 			item.put("code", source.getSource());
-			item.put("argumentKeys", new ArrayList<Object>(source.getArgumentKeys()));
-			item.put("argumentNames", new ArrayList<Object>(source.getArgumentNames()));
+			if (source.getArgumentKeys() != null) {
+				item.put("argumentKeys", new ArrayList<Object>(source.getArgumentKeys()));
+			}
+			if (source.getArgumentNames() != null) {
+				item.put("argumentNames", new ArrayList<Object>(source.getArgumentNames()));
+			}
 			rendered.add(item);
 		}
 		return rendered;

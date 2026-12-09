@@ -19,6 +19,8 @@ package org.almostrealism.ui.test;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.profile.OperationMetadata;
+import io.almostrealism.profile.OperationProfileNode;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ui.PdslTraceCommand;
@@ -137,6 +139,41 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Rendering the compiled stage tolerates an operation whose recorded source carries no argument
+	 * metadata. {@link OperationSource} permits {@code getArgumentKeys()}/{@code getArgumentNames()}
+	 * to return {@code null} (a compilation recorded without arguments), and the renderer must then
+	 * omit those fields rather than dereference them and fail with a {@link NullPointerException}.
+	 */
+	@Test(timeout = 60000)
+	public void compiledStageToleratesMissingArgumentMetadata() {
+		OperationMetadata metadata = new OperationMetadata("kernel_op", "kernel_op");
+		OperationProfileNode root = new OperationProfileNode("root");
+		root.recordCompilation(metadata, null, "void kernel() { }", 0L);
+
+		List<Object> items = PdslTraceCommand.compiledItems(root);
+		JsonNode rendered = MAPPER.valueToTree(items);
+
+		boolean[] sawCode = { false };
+		for (JsonNode item : rendered) {
+			assertMissingMetadataSource(item, sawCode);
+		}
+		Assert.assertTrue("the null-metadata source was rendered", sawCode[0]);
+	}
+
+	/** Asserts a compiled item's {@code source} carries code and omits absent argument metadata. */
+	private static void assertMissingMetadataSource(JsonNode item, boolean[] sawCode) {
+		for (JsonNode source : item.path("source")) {
+			Assert.assertEquals("source code preserved", "void kernel() { }", source.path("code").asText());
+			Assert.assertFalse("absent argumentKeys omitted", source.has("argumentKeys"));
+			Assert.assertFalse("absent argumentNames omitted", source.has("argumentNames"));
+			sawCode[0] = true;
+		}
+		for (JsonNode child : item.path("children")) {
+			assertMissingMetadataSource(child, sawCode);
+		}
+	}
+
 	/** The payload schema fragment is valid JSON and declares the item definition the payload uses. */
 	@Test(timeout = 60000)
 	public void payloadSchemaIsValidJson() throws IOException {
@@ -196,8 +233,10 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 			for (JsonNode source : item.path("source")) {
 				Assert.assertTrue("source entry has code", source.path("code").isTextual());
 				if (!source.path("code").asText().isEmpty()) sawSource[0] = true;
-				Assert.assertTrue("argumentKeys is an array", source.path("argumentKeys").isArray());
-				Assert.assertTrue("argumentNames is an array", source.path("argumentNames").isArray());
+				Assert.assertTrue("argumentKeys, when present, is an array",
+						source.path("argumentKeys").isMissingNode() || source.path("argumentKeys").isArray());
+				Assert.assertTrue("argumentNames, when present, is an array",
+						source.path("argumentNames").isMissingNode() || source.path("argumentNames").isArray());
 			}
 		}
 		for (JsonNode child : item.path("children")) {
