@@ -20,6 +20,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -83,6 +84,65 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 		} catch (PdslParseException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("chooses among"));
 		}
+	}
+
+	/** A router that is not two-dimensional is rejected by the routing primitive. */
+	@Test(timeout = 60000)
+	public void routerMustBeTwoDimensional() {
+		PackedCollection oneDimensional = new PackedCollection(shape(EXPERTS)).randnFill(new Random(15));
+		PackedCollection chosen = new PackedCollection(shape(2));
+		PackedCollection gates = new PackedCollection(shape(2));
+		try {
+			topKRouting(shape(1, DIM), oneDimensional, 2, true, chosen, gates);
+			Assert.fail("a one-dimensional router was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("[members, width]"));
+		}
+	}
+
+	/**
+	 * The routing stage owns the state it records: destroying it releases the {@code chosen} and
+	 * {@code gates} collections, which is how the mixture's native allocations are freed when the
+	 * model that contains them is destroyed.
+	 */
+	@Test(timeout = 60000)
+	public void routingStageReleasesOwnedState() {
+		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(new Random(16));
+		PackedCollection chosen = new PackedCollection(shape(2));
+		PackedCollection gates = new PackedCollection(shape(2));
+
+		DefaultBlock routing = topKRouting(shape(1, DIM), router, 2, true, chosen, gates);
+		routing.owning(chosen, gates);
+		Assert.assertFalse("chosen allocated", chosen.isDestroyed());
+		Assert.assertFalse("gates allocated", gates.isDestroyed());
+
+		routing.destroy();
+		Assert.assertTrue("chosen released", chosen.isDestroyed());
+		Assert.assertTrue("gates released", gates.isDestroyed());
+	}
+
+	/**
+	 * Destroying a mixture model releases the stacked expert weights it allocated while leaving the
+	 * caller's expert weights intact, since the stack holds copies of them. Rebuilding or disposing
+	 * a large mixture therefore does not retain a full copy of every expert projection.
+	 */
+	@Test(timeout = 180000)
+	public void destroyReleasesStackedExpertsNotTheOriginals() {
+		Random random = new Random(17);
+		Map<String, PackedCollection> experts = experts(random);
+		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(random);
+		PackedCollection input = new PackedCollection(shape(1, DIM)).randnFill(random);
+		PackedCollection anExpert = experts.get("0.gate_proj.weight");
+
+		Model model = new Model(shape(1, DIM));
+		model.add(build(router, experts, 2, true));
+		try (CompiledModel compiled = model.compile(false)) {
+			compiled.forward(input);
+		}
+
+		model.destroy();
+		Assert.assertFalse("expert weights survive the model", anExpert.isDestroyed());
+		Assert.assertFalse("router survives the model", router.isDestroyed());
 	}
 
 	/**

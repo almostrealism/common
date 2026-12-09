@@ -20,6 +20,7 @@ import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.LayerRoutingFeatures;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.DefaultBlock;
 
 /**
  * The router of a PDSL {@code mixture}: the value of {@code top_k_router(weights, k, renormalize)}.
@@ -78,7 +79,7 @@ public final class PdslRouter implements LayerRoutingFeatures {
 	 * @param gates      receives the chosen members' gates, {@code [k]}
 	 * @return the routing stage, which passes its input through unchanged
 	 */
-	public Block routing(TraversalPolicy inputShape, PackedCollection chosen, PackedCollection gates) {
+	public DefaultBlock routing(TraversalPolicy inputShape, PackedCollection chosen, PackedCollection gates) {
 		return topKRouting(inputShape, weights, k, renormalize, chosen, gates);
 	}
 

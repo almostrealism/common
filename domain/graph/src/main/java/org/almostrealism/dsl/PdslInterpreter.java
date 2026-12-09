@@ -25,6 +25,7 @@ import org.almostrealism.io.SystemUtils;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
 import org.almostrealism.model.Block;
+import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.model.WeightGroup;
@@ -752,7 +753,8 @@ public class PdslInterpreter {
 		TraversalPolicy inputShape = block.getOutputShape();
 		PackedCollection chosen = new PackedCollection(router.getK());
 		PackedCollection gates = new PackedCollection(router.getK());
-		block.add(router.routing(inputShape, chosen, gates));
+		DefaultBlock routing = router.routing(inputShape, chosen, gates);
+		block.add(routing);
 
 		Map<String, PackedCollection> stacks = new HashMap<>();
 		List<Block> slots = new ArrayList<>();
@@ -766,6 +768,12 @@ public class PdslInterpreter {
 			slots.add(member);
 		}
 		block.accum(slots);
+
+		// The routing state and the stacked expert weights are allocated only to serve this
+		// mixture and are captured by its graph rather than held as layer weights, so the routing
+		// stage owns them and releases them when the model is destroyed.
+		routing.owning(chosen, gates);
+		stacks.values().forEach(routing::owning);
 	}
 
 	/**

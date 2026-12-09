@@ -278,11 +278,19 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
 	 *                                  and the number of members
 	 */
-	default Block topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
-							  boolean renormalize, PackedCollection chosen, PackedCollection gates) {
+	default DefaultBlock topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
+									 boolean renormalize, PackedCollection chosen, PackedCollection gates) {
+		if (router.getShape().getDimensions() != 2) {
+			throw new IllegalArgumentException("A router must be [members, width], not "
+					+ router.getShape());
+		}
+
 		int members = router.getShape().length(0);
 		int width = router.getShape().length(1);
-		if (inputShape.getTotalSize() != width) {
+		if (k < 1 || k > members) {
+			throw new IllegalArgumentException("A router of " + members
+					+ " members cannot route to " + k + " of them");
+		} else if (inputShape.getTotalSize() != width) {
 			throw new IllegalArgumentException("A router of width " + width
 					+ " cannot route an input of shape " + inputShape);
 		} else if (chosen.getShape().getTotalSize() != k || gates.getShape().getTotalSize() != k) {

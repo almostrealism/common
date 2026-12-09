@@ -17,12 +17,15 @@
 package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -63,6 +66,9 @@ public class DefaultBlock implements Block {
 
 	/** The downstream receptor attached via the entry cell's {@code setReceptor} method. */
 	private Receptor<PackedCollection> downstream;
+
+	/** Native resources this block owns and releases when it is destroyed; {@code null} until any are added. */
+	private List<Destroyable> owned;
 
 	/**
 	 * Creates a block with a no-op setup operation.
@@ -164,5 +170,38 @@ public class DefaultBlock implements Block {
 	@Override
 	public Cell<PackedCollection> getBackward() {
 		return backward;
+	}
+
+	/**
+	 * Registers native resources whose lifetime is bound to this block: they are released when
+	 * {@link #destroy()} is called, which is when the {@link Model} that contains this block is
+	 * destroyed. This is for allocations that exist only to serve the block and are captured by its
+	 * computation graph rather than held as layer weights, so nothing else would otherwise free
+	 * them. Resources may be registered after construction, before the model is destroyed.
+	 *
+	 * @param resources the resources to release with this block; {@code null} entries are ignored
+	 * @return this block, so ownership can be declared where the block is used
+	 */
+	public DefaultBlock owning(Destroyable... resources) {
+		if (owned == null) owned = new ArrayList<>();
+		for (Destroyable resource : resources) {
+			if (resource != null) owned.add(resource);
+		}
+		return this;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Releases the resources registered with {@link #owning(Destroyable...)}. The forward and
+	 * backward cells are not destroyed here: a {@code DefaultBlock} wraps cells it does not own,
+	 * and the resources it does own are those declared through {@link #owning(Destroyable...)}.</p>
+	 */
+	@Override
+	public void destroy() {
+		if (owned != null) {
+			owned.forEach(resource -> resource.destroy());
+			owned = null;
+		}
 	}
 }
