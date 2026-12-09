@@ -420,11 +420,11 @@ public class PdslParser {
 		PdslNode.Expression value;
 		if (check(PdslToken.Type.BRANCH)) {
 			// let x = branch { ... } -- inline branch assignment
-			consume(PdslToken.Type.BRANCH);
+			PdslToken branch = consume(PdslToken.Type.BRANCH);
 			consume(PdslToken.Type.LBRACE);
 			List<PdslNode.Statement> body = parseBody();
 			consume(PdslToken.Type.RBRACE);
-			value = new PdslNode.InlineBlock(body, kw.getLine(), kw.getColumn());
+			value = span(new PdslNode.InlineBlock(body, branch.getLine(), branch.getColumn()));
 		} else {
 			value = parseExpression();
 		}

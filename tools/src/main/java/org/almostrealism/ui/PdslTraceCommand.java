@@ -153,16 +153,23 @@ public class PdslTraceCommand {
 
 		if ("model".equals(kind)) {
 			Model model = loader.buildModel(program, entry, inputShape, args);
-			OperationProfileNode profile = new OperationProfileNode(entry);
-			Hardware.getLocalHardware().assignProfile(profile);
-			CompiledModel compiled;
 			try {
-				compiled = model.compile(false, profile);
+				OperationProfileNode profile = new OperationProfileNode(entry);
+				Hardware.getLocalHardware().assignProfile(profile);
+				CompiledModel compiled;
+				try {
+					compiled = model.compile(false, profile);
+				} finally {
+					Hardware.getLocalHardware().clearProfile();
+				}
+				try {
+					trace.recordCompiled(new PdslTrace.CompiledStage(compiledItems(profile)));
+				} finally {
+					compiled.destroy();
+				}
 			} finally {
-				Hardware.getLocalHardware().clearProfile();
+				model.destroy();
 			}
-			compiled.destroy();
-			trace.recordCompiled(new PdslTrace.CompiledStage(compiledItems(profile)));
 		} else if ("layer".equals(kind)) {
 			loader.buildLayer(program, entry, inputShape, args);
 		} else {

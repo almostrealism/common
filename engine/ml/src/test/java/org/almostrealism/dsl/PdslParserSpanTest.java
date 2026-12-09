@@ -97,6 +97,49 @@ public class PdslParserSpanTest extends TestSuiteBase {
 				string.getLine(), string.getEndLine());
 	}
 
+	/**
+	 * A string literal that spans several source lines advances the lexer's line tracking: the string
+	 * token ends on a later line than it began, and a token that follows it carries the line the
+	 * newlines inside the string moved the lexer to. A newline-unaware scan would leave the string's
+	 * end and every following token stranded on the opening line.
+	 */
+	@Test(timeout = 60000)
+	public void multilineStringSpanTracksNewlines() {
+		List<PdslToken> tokens = new PdslLexer("import \"a\nb\" foo").tokenize();
+		PdslToken string = tokens.stream().filter(t -> t.getType() == PdslToken.Type.STRING)
+				.findFirst().orElseThrow();
+		PdslToken following = tokens.stream()
+				.filter(t -> t.getType() == PdslToken.Type.IDENTIFIER && t.getValue().equals("foo"))
+				.findFirst().orElseThrow();
+
+		Assert.assertEquals("string starts on the first line", 1, string.getLine());
+		Assert.assertEquals("string ends on the second line, past the embedded newline",
+				2, string.getEndLine());
+		Assert.assertEquals("a token after a multiline string is on the line the newline moved to",
+				2, following.getLine());
+	}
+
+	/**
+	 * The inline block assigned by {@code let x = branch { ... }} carries a real span covering its
+	 * {@code branch { ... }} production, not a zero-width span collapsed onto the statement's start:
+	 * it begins at the {@code branch} keyword and ends past the closing brace, within the let
+	 * statement that owns it.
+	 */
+	@Test(timeout = 60000)
+	public void letBranchInlineBlockSpansItsBody() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parse(loader.readResource("/pdsl/trace_fixtures.pdsl"));
+		PdslNode.LayerDef withLet = (PdslNode.LayerDef) program.getDefinitions().stream()
+				.filter(d -> d.getName().equals("with_let")).findFirst().orElseThrow();
+		PdslNode.LetStatement let = (PdslNode.LetStatement) withLet.getBody().get(0);
+		PdslNode.InlineBlock block = (PdslNode.InlineBlock) let.getValue();
+
+		Assert.assertTrue("inline block span is non-zero",
+				position(block.getEndLine(), block.getEndColumn())
+						> position(block.getLine(), block.getColumn()));
+		assertCovers(let, block);
+	}
+
 	/** Parses the asset and returns its {@code swiglu_ffn} layer definition. */
 	private PdslNode.LayerDef swigluDef() {
 		PdslLoader loader = new PdslLoader();
