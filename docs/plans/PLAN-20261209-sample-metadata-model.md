@@ -61,8 +61,12 @@ The decisions that shape everything below, each expanded later:
 - **D3 — BPM is a `double`.** Tempo estimates are fractional (e.g. 120.5), matching the
   other `double` rates on the record (`freq_sample_rate`). The MIDI `SetTempoEvent.bpm`
   `int32` is a different concept (an authored tempo event) and is not reused.
-- **D4 — Confidences are `double` in the closed interval [0, 1].** Documented range;
-  not enforced by the record (the estimator owns calibration).
+- **D4 — Confidences are `double` in the closed interval [0, 1], and are left unset on a
+  user slot.** Documented range; not enforced by the record (the estimator owns
+  calibration). A confidence describes an *estimate*, so only the computed slot carries
+  one; a user override leaves `confidence` unset, because the override slot already marks
+  the value as user-set and a `1.0` would be indistinguishable from a fully confident
+  machine estimate. The per-message comments in §4.2–§4.4 follow this one convention.
 - **D5 — Instrument/type is a distinct singular field, not a reuse of `WaveTags`.**
   Tags are a *multi-label, scored, model-and-vocabulary-keyed* collection; instrument/type
   is the *one canonical label a user can correct*. They are different concepts and both
@@ -229,7 +233,7 @@ message MusicalKey {
   Tonic tonic = 1;
   // Major/minor (extensible); MODE_UNSPECIFIED when unknown.
   Mode mode = 2;
-  // Estimator confidence in [0, 1]. Unset/1.0 for a user correction.
+  // Estimator confidence in [0, 1]. Unset for a user correction.
   optional double confidence = 3;
 
   // Twelve pitch classes. Enharmonic spelling (C# vs Db) is not distinguished:
@@ -269,7 +273,7 @@ message TempoEstimate {
 // (task c0cda806); the record stores the final figure and its confidence.
 message TempoValue {
   double bpm = 1;
-  optional double confidence = 2; // [0, 1]; unset/1.0 for a user correction.
+  optional double confidence = 2; // [0, 1]; unset for a user correction.
 }
 ```
 
