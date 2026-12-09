@@ -189,7 +189,9 @@ plan's level. Overrule any of them in review and the affected phase changes with
 Each item is small and named, and says which branch it belongs on. "This branch" means
 `project/pdsl-visualiser`, after #1269 and #1273 have merged to master and master has been merged
 in. If either is still open when implementation starts, merge its branch into this one instead.
-The two branches touch disjoint files except `.gitignore`, where both add the same entry.
+The two branches touch disjoint files except `.gitignore`. Both add a `docs/visualise/data/` line,
+in different places and under different comments, so the merge does not conflict but leaves the
+entry twice; keep one.
 
 ### Trace side (Java)
 
@@ -301,7 +303,8 @@ the same place (D9).
   - built record → its attributed operations (A6).
 
   Planes 0–2 share line positions, so the front threads are nearly straight along −Z. The built
-  and compiled planes are not text-aligned, so their threads are diagonal. This is accepted; the stepper frames one plane at a time.
+  and compiled planes are not text-aligned, so their threads are diagonal. This is accepted; the
+  stepper frames one plane at a time.
 - **Plane frames.** Each plane is a region (S4) titled with its stage label, so the 3-D view always
   says where you are.
 - **Paths inside a container.** `PdslTrace` records a container's children flattened in build
@@ -415,6 +418,12 @@ belongs on #1269 (or a follow-up to it), not in the PDSL app. Once it lands:
   remote-tracking ref, with no network call.
 - The PDSL app gets the banner and link behaviour from the shell, and adds nothing of its own.
 
+Keeping git out of the Java command is one of the alternatives the release plan leaves open in its
+open question 2 ("one provenance rule in two languages"): the trace records only `commit`, and the
+sample-trace script stamps `dirty` and `published`. If the owner settles that question the other
+way (each exporter computes both itself), `PdslTraceCommand` must run the same git checks as the
+concept-graph exporter, and the two flags above go away.
+
 If the foundation has not done this by the time phase 1 starts, the trace omits `dirty`/`published`
 and the links behave as `repoLink` does today. That is recorded as open question R12.
 
@@ -466,15 +475,15 @@ Every task can be done with the 2-D elements alone; the 3-D view follows them.
   - Every control shows a visible focus ring (`chrome.css`).
 - **Announcements** through the shell's `aria-live` region, for example "Selected built block
   ProductStatement, output [1, 8], stage Built blocks, 3 children, N operations". The label is the
-  record's own: a statement that is not a function call is labelled with its statement class. Stage changes and load results are
-  announced too.
+  record's own: a statement that is not a function call is labelled with its statement class.
+  Stage changes and load results are announced too.
 - **Not by colour alone.** Glyph shape encodes kind (S1); `becomes` threads are dashed and `flows`
   solid (S3); the error mark is an underline plus ⚠; lineage marks in the source differ by outline
   as well as fill.
 - **Motion:** `flyTo` already cuts under `prefers-reduced-motion`.
 - **Without WebGL2:** the shell returns an inert viewer (`available: false`), and the page shows its
-  `reason`. The source panel,
-  stepper, outline and details are a complete surface on their own (this is acceptance 2).
+  `reason`. The source panel, stepper, outline and details are a complete surface on their own
+  (this is acceptance 2).
 - **Themes:** `pdsl.css` uses the shell's custom properties, so light and dark themes keep their
   contrast.
 
@@ -642,3 +651,4 @@ Durable files (code, javadoc, READMEs) describe behaviour and never cite this pl
 | R11 | **Exit code 2 for an error trace** could be mistaken for failure by callers. | It is documented in the command's usage text and handled explicitly by `generate-pdsl-samples.py`. A trace file is always written when the exit code is 0 or 2. |
 | R12 | **D14 is not in the foundation.** The release plan's `generated.dirty`/`published` and the staleness banner are absent from #1269: its schema rejects both fields, and `repoLink` trusts any commit but `unknown`. Without them, a trace generated from an unpushed commit links to code that does not exist on the host. | Fix it in the foundation (follow-up task 62c5b039, or on #1269 before it merges) rather than in the PDSL app; see [Source links and D14](#source-links-and-d14). The PDSL work adds only the two command flags and the sample-script git checks once the schema accepts them. Until then, the samples script can pass `--commit unknown` for a dirty or unpublished tree, so links fall back to `master` at the cost of the banner. |
 | R13 | **Expression spans need a parser change** (A3). Inner chain nodes have no end, and `BinaryOp`/`Subscript` spans do not cover their left operand. The change touches `PdslParser` in `domain/graph`, which #1275 also edits. | Make the span change on this branch with its own test, after #1273 and #1275 have merged. Expect a small merge in `PdslParser`, where #1275 adds `parseMixtureStatement`. If it proves invasive, fall back for the first version to definition and statement items only, plus `FunctionCall` items, whose spans are complete. `smallestCovering` then lands on the statement, which still meets the `product(...)` acceptance. |
+| R14 | **Overlap with the PDSL research plan** (`docs/plans/PDSL_FOR_RESEARCH_AND_EDUCATION.md`). That plan proposes `pdsl check` (parse, binding and shape errors with positions), `pdsl shapes` (the shape at every line) and "make the diagram the check". A3's complete expression spans and A5's structured error positions are exactly what `pdsl check` needs. `PdslTraceEnvelope`'s layout in `tools` is a diagram generated from the parsed program. The release plan's open question 3 asks whether these should share one implementation and where it lives (`ar-tools` here, `engine/ml` there). It is unsettled. | Keep A3 and A5 in `domain/graph` (`PdslParser`, `PdslParseException`, `PdslTrace`), where any later PDSL tool can reuse them, and keep only envelope layout and the command in `tools`. Do not build any part of `pdsl check`/`pdsl shapes` or a diagram-as-validity check here. If the owner settles question 3 before phase 1, re-check where A2 belongs against that answer. |
