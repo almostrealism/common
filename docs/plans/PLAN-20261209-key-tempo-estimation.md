@@ -1,0 +1,537 @@
+---
+status: proposed
+created: 2026-12-09
+closed:
+tracker: [c0cda806-7518-45b3-8170-fde141fc2b3b]
+---
+
+# Key and tempo estimation in the audio library's background analysis
+
+Plans tracker task **c0cda806-7518-45b3-8170-fde141fc2b3b**, *"Estimate musical key and
+tempo per sample in the library's background analysis"*, in the release this repository's
+`master` is building (see the root `pom.xml`). Writing the results into the sample record is
+blocked by task **402150fe-7dde-4787-90a0-fe1dd33e5142** (the record fields, planned in
+parallel on `project/sample-metadata-model`).
+
+## Outcome
+
+Every sample the audio library analyses gets:
+
+- a **key estimate**: tonic (pitch class), mode (major or minor) and a confidence in
+  `[0, 1]`, or *no key* for atonal, percussive, single-pitch or silent material;
+- a **tempo estimate**: BPM in `[60, 200)` and a confidence in `[0, 1]`, or *no tempo* for
+  one-shots and material without a steady pulse.
+
+Both are computed once, in the same background pass (`WaveDetailsFactory.forExisting`) that
+already computes frequency data, features and tags. They are re-computed only when the
+estimator version changes, and they never replace a value a person has set.
+
+## Decisions at a glance
+
+| Question | Decision |
+|---|---|
+| Key method | Chroma from a Hann STFT (8192/4096 at the factory rate), folded by a constant chroma filter-bank matrix, correlated against 24 rotated **Krumhansl–Kessler** profiles. |
+| Key confidence | `clamp(r1, 0, 1) * clamp((r1 - r2) / 0.10, 0, 1)`. `r1` is the best profile correlation and `r2` the best correlation of any other key. Below a calibrated floor (initially 0.20) the result is *no key*. |
+| Tempo method | A log-mel spectral-flux onset-strength envelope (2048/512 STFT, about 86 envelope frames per second), then an FFT autocorrelation, a harmonic-enhanced lag score, a log-normal tempo prior centred on 120 BPM, and a loop-length snap. |
+| Octave errors | Candidates from 30 to 300 BPM, scored with the harmonic enhancement and the prior, then folded into the reporting range `[60, 200)`. Loops whose length is a whole number of bars snap to the exact BPM that length implies. |
+| One-shots | Under 2 s, or fewer than four beat periods at the winning tempo, or fewer than four detected onsets: *no tempo*. |
+| Where it runs | `WaveDetailsFactory.forExisting`, after frequency data and before features, on a mono mixdown of the audio the factory already loaded. |
+| Kernel shapes | Fixed-size analysis blocks, so each estimator compiles a constant number of kernels per process, whatever the sample length. Analysis is capped at 60 s per sample. |
+| Placement | General spectral primitives (chroma filter bank, onset strength, autocorrelation) go in `compute/time` `SpectralFeatures`. Key profiles and the two estimators go in `engine/audio`. Store wiring goes in `studio/compose` only if 402150fe leaves any to do. |
+| Order | Primitives, estimators, the evaluation set and the cost benchmark land first and do not depend on 402150fe. The write into the record, versioning and override handling come after it. |
+| User override | The estimator writes only the *computed* slot. A field with a user value is not estimated at all. |
+
+## Survey of what exists
+
+### The background analysis pass
+
+- `AudioLibrary.refresh()` walks the library tree and queues a `WaveDetailsJob` at
+  `BACKGROUND_PRIORITY` for every identifier not in `completeIdentifiers`. It revalidates
+  stored records against a validation key built by
+  `TagValidationKeys.validationKey(modelId, tagVersion)`. The executor is a single-thread
+  `SuspendableThreadPoolExecutor`, paused whenever the priority threshold is raised, for
+  example when user-triggered work arrives.
+- `AudioLibrary.computeDetails(provider, persistent)` loads or creates the record and
+  re-runs the factory when features for the current model, the current frequency layout
+  or tags for the current tag version are missing. `AudioLibrary.isComplete(details)` is
+  the same decision, used for `completeIdentifiers`.
+- `WaveDetailsFactory.forProvider` loads `WaveData` at the factory sample rate (by default
+  `OutputLine.sampleRate`) and calls `forExisting`. `forExisting` then:
+  1. synthesizes audio from frequency data when only frequency data exists (spatial
+     drawings);
+  2. computes frequency data when it is missing or stale: `WaveData.fft(channel, true)`,
+     then `processFft` pools into `defaultBins = 32` bins over `defaultWindow = 0.25` s
+     windows;
+  3. computes features through `WaveDataFeatureProvider`, keyed by model identifier;
+  4. computes tags through `WaveTagProvider`, keyed by `TagModelVersion`. Clips shorter
+     than a provider's minimum are padded with `WaveData.withMinimumFrames`, so short
+     sounds are analysed once and not re-analysed at every launch.
+- **`AudioLibrary.java` is at the checkstyle hard limit (1600/1600 lines).** Adding any
+  line there fails the build. The re-analysis wiring therefore needs a preparatory
+  extraction (commit 5).
+
+### Existing spectral features per sample
+
+`WaveDetails` stores frequency data with shape `[channels, frames, 32, 1]`. It is a
+1024-point unwindowed FFT (256 on GPU), not overlapped, max-pooled by 4 in both time and
+frequency, and then summed into 32 bins per 0.25 s. It suits similarity, but it cannot
+support either estimator:
+
+- the bin width (43 Hz before pooling, more after) is far coarser than a semitone below
+  about 700 Hz, so pitch classes cannot be separated;
+- 0.25 s time resolution is coarser than a sixteenth note at 120 BPM, so onsets cannot be
+  located.
+
+Both estimators therefore run their own STFTs on the time-domain audio. Reusing the stored
+frequency data was considered and rejected for the reasons above.
+
+### FFT and STFT support
+
+- `TemporalFeatures` (`compute/time`, 1489 lines, near the recommended maximum, so nothing
+  new goes there) provides `fft`/`ifft` (`FourierTransform`), window functions,
+  `stft(fftSize, hopSize, windowType, signal, numFrames)` (one batched FFT over a gathered
+  `[numFrames, fftSize]` frame matrix, so the kernel count does not grow with frame count),
+  `melFilterBank` built on a constant `createMelFilterbankMatrix` with `matmul`, and
+  `logMelSpectrogram`.
+- `SpectralFeatures` (`compute/time`, 526 lines) provides `powerSpectrum`, `phase`,
+  `logMagnitude`, `fftAxis` and `fft2d`. This is where the new primitives go.
+- Reductions exist (`max`, `indexOfMax`, `sum`), as do `rectify` and `matmul`.
+  **Autocorrelation does not exist anywhere in the codebase.**
+- STFT, mel and FFT tests live in `engine/utils/src/test/java/org/almostrealism/time/test/`
+  (`STFTComputationTest`, `MelFilterBankTest`, `LogMelSpectrogramTest`,
+  `FourierTransformTests`).
+
+### How analysis cost is managed today
+
+- One background thread, priority-ordered, suspended when the priority threshold rises.
+- Compiled evaluables are cached per shape (`WaveDetailsFactory.cosineCalc`, the
+  pre-compiled `sum` pooling kernel, and the static `fft`/`magnitude`/`pool2d` evaluables
+  in `WaveData`), so per-sample work does not recompile.
+- Work is incremental per analysis kind. Each kind (frequency layout, features per model,
+  tags per version) is recomputed only when its own key is missing, and the
+  validation-key marker lets a relaunch skip the whole scan when nothing changed.
+- Short clips are padded to the analysis minimum rather than skipped. A clip that is
+  skipped stays incomplete and is re-queued at every launch.
+
+**Cost has never been measured per analysis kind.** There is no benchmark of
+`forExisting`. Commit 4 adds one and records both the baseline and the estimators.
+
+## The key method
+
+1. **Input.** Mono mixdown (mean of channels) of the `WaveData` the factory already holds,
+   at the factory rate (44.1 kHz by default), limited to the analysis cap (below).
+2. **Spectrum.** `stft(8192, 4096, HANN, …)` gives 5.4 Hz bins at 44.1 kHz, enough to
+   separate semitones down to about 65 Hz (C2). Magnitudes come from `powerSpectrum`
+   followed by `sqrt`. Each frame's magnitude is log-compressed (`log(1 + 100·|X|)`) so a
+   single loud partial does not dominate.
+   <!-- TODO(review): 5.4 Hz bins only resolve semitones above ~90 Hz (C2 spacing is 3.9 Hz); revisit the 65 Hz band floor. -->
+3. **Chroma.** A constant `[12, fftSize/2 + 1]` chroma filter-bank matrix is applied by
+   `matmul`, the same structure as `melFilterBank`. Each bin between 65 Hz and 5 kHz is
+   weighted toward its nearest pitch class by a triangular kernel one semitone wide,
+   relative to A4 = 440 Hz. Bins outside that band get zero weight, which keeps both the
+   sub-bass rumble and cymbal noise out of the chroma. Frame chroma is summed over time,
+   weighted by frame energy, into one 12-vector per sample.
+4. **Profiles.** The **Krumhansl–Kessler** probe-tone profiles, which are published,
+   widely replicated and the usual baseline for template matching:
+   - major: `6.35 2.23 3.48 2.33 4.38 4.09 2.52 5.19 2.39 3.66 2.29 2.88`
+   - minor: `6.33 2.68 3.52 5.38 2.60 3.53 2.54 4.75 3.98 2.69 3.34 3.17`
+
+   Rotated through 12 tonics, they form a constant `[24, 12]` template matrix. Each row is
+   mean-centred and scaled to unit norm. The profile table is an enum (`KeyProfile`), so the
+   evaluation can compare Temperley's (Kostka–Payne) profiles by changing one constant. If
+   Temperley's profiles do measurably better on the evaluation set, the default switches;
+   see the open questions.
+5. **Matching.** The chroma is mean-centred and scaled to unit norm, then multiplied by
+   the template matrix. That gives 24 Pearson correlations in one `matmul` producer. The
+   key is the row with the highest score.
+6. **Confidence.** `confidence = clamp(r1, 0, 1) · clamp((r1 − r2) / δ, 0, 1)`, with
+   `δ = 0.10`:
+   - `r1` is the winning correlation. It measures how *tonal* the sample is. Noise and
+     drums produce a flat chroma and therefore a low `r1`.
+   - `r2` is the best correlation of any other key. The margin measures how *unambiguous*
+     the winner is. A single sustained pitch correlates almost equally with several keys
+     that contain it, so it gets a low margin.
+
+   `δ` and the no-key floor are calibrated on the evaluation set in commit 2, and their
+   final values are recorded in the estimator's javadoc.
+7. **No key.** The result is *no key* when any of these holds:
+   - the sample is silent (`WaveDetails.isSilent()`, or chroma energy below a floor);
+   - `r1 < 0.5`, meaning the chroma is not tonal;
+   - `confidence < 0.20`.
+
+   Below the floor, the estimator reports nothing rather than a weak guess.
+
+## The tempo method
+
+1. **Onset strength.** `stft(2048, 512, HANN, …)` (11.6 ms hop at 44.1 kHz), then a
+   40-band `melFilterBank`, then `log(1 + 100·mel)`. Take the first-order difference along
+   time, `rectify` it (half-wave) and sum over bands. Subtract a local mean (a moving
+   average about 0.5 s long) and rectify again. The result is an envelope at about
+   86 frames per second. This is the standard log-mel spectral flux. It responds to
+   percussive and tonal note onsets alike, which matters for melodic loops with no drums.
+2. **Autocorrelation.** The envelope is zero-padded to a fixed power of two (8192 frames,
+   which covers the 60 s cap). Then `ifft(|fft(e)|²)` (Wiener–Khinchin) gives the
+   autocorrelation. It is normalised by the overlap count at each lag (an unbiased
+   estimate) and by the zero-lag value. Commit 1 adds this to `SpectralFeatures` as
+   `autocorrelation(signal)`, because it is general signal processing.
+3. **Candidate scoring.** Over lags corresponding to 30–300 BPM, compute
+   `S(L) = A(L) + ½·A(2L) + ½·A(L/2)`, interpolating at fractional lags. Harmonic
+   enhancement favours the lag that also explains its double and half, which is the main
+   defence against octave errors. Multiply by a log-normal prior centred on 120 BPM with a
+   standard deviation of one octave. That favours 120 over 60 or 240 when the evidence is
+   equal, the same choice as the widely used default in onset-based tempo estimators.
+4. **Octave folding.** The winning tempo is folded by factors of 2 into the reporting
+   range `[60, 200)`. When the harmonic score of the doubled or halved candidate is within
+   10% of the winner, the prior decides.
+5. **Loop snap.** When the sample is longer than four beats and its duration is within 2%
+   of an integer number of 4/4 bars at the estimate, the tempo is replaced by the exact
+   value that duration implies, `bars·4·60 / duration`, and the confidence is raised. A
+   loop is almost always cut to whole bars. This is the strongest cue a sample library
+   has, and it removes most residual octave errors on loops. Bars of 1, 2, 4, 8 and 16 are
+   considered.
+6. **Confidence.** `confidence = clamp((A(L*) − μ) / (1 − μ), 0, 1)`, where `A` is the
+   normalised autocorrelation (`A(0) = 1`) and `μ` is the mean of `A` over the 30–300 BPM
+   lag range. The loop snap scales it by 1.25 and clamps the result to 1. The final
+   constants are calibrated in commit 3.
+7. **Loops versus one-shots, and when to report none.** The result is *no tempo* when any
+   of these holds:
+   - the duration is under 2 s;
+   - the duration is under four beat periods at the winning tempo;
+   - fewer than four onsets are detected (envelope peaks above half the envelope's
+     maximum);
+   - the confidence is below a calibrated floor (initially 0.30).
+
+   One-shots, pads with no pulse and noise therefore report none. A one-bar loop at
+   120 BPM (2 s) qualifies.
+
+## Atonal and percussive material
+
+The design follows one rule: **report less rather than guess**.
+
+- Key: drums, noise and clusters produce flat or single-peaked chroma. A flat chroma gives
+  a low `r1`, and a single peak gives a low margin. Either way the result is *no key*. A
+  tuned one-shot (an 808 or a single sustained note) has a clear pitch but no key. Version
+  1 reports *no key* for it, and whether to record its tonic is an open question.
+- Tempo: the onset-count, duration and confidence floors above keep one-shots, drones and
+  noise at *no tempo*. A drum loop is the case where tempo is most reliable and key least
+  reliable, and the two estimates are independent, so a drum loop typically gets a tempo
+  and no key.
+- Harmonic/percussive separation (median-filter HPSS) would improve chroma on drum-heavy
+  loops. It is not in version 1 because it multiplies cost (two median filters over the
+  spectrogram). It is reconsidered only if the evaluation shows drum-mixed tonal loops
+  below target.
+
+## The evaluation set
+
+### Synthetic, generated in test code, run in CI
+
+The signals are synthesized with producers (`sin` of an index producer, sums and
+envelopes), not Java loops, from a shared test-support interface in `engine/audio` test
+sources (for example `MusicalSignalFeatures`). Every signal has an exact ground truth.
+
+**Key set (tonal), 24 keys × 6 variants = 144 signals.**
+
+- Sine and additive (six harmonics) I–IV–V–I cadences.
+- Ascending and descending scale runs, natural and harmonic minor.
+- Variants detuned by ±20 cents, with pink noise at 20 dB SNR, and mixed with a
+  synthetic drum loop at equal RMS.
+
+**Key set (atonal), 40 signals.** These must give no key or confidence below 0.2:
+
+- white and pink noise;
+- noise bursts;
+- click tracks;
+- a 12-tone cluster;
+- synthetic kick (pitched sine sweep), snare (noise plus tone) and hi-hat (high-passed
+  noise);
+- a single sustained sine at each of eight pitches.
+
+**Tempo set, about 150 signals.**
+
+- Click tracks from 60 to 199 BPM in 7 BPM steps.
+- The same tempos with 8th and 16th hi-hats, with downbeat accents, and with 60% swing.
+- Synthetic drum loops of 1, 2, 4 and 8 bars cut exactly to length.
+- Melodic loops with no percussion (note onsets only).
+
+**Tempo set (none), 40 signals.** These must give no tempo:
+
+- one-shots from 0.05 to 1.9 s;
+- sustained pads of 8 s;
+- noise;
+- a single click.
+
+### Real samples
+
+Real recordings cannot be generated, and many cannot be redistributed. Their expectations
+are documented, not hidden:
+
+- **Committed, CI-run tier.** A small set (target 20 to 30 clips, mono, 22.05 kHz, under
+  about 3 MB in total) of recordings licensed for redistribution (CC0 or recorded for the
+  project) goes under `engine/audio/src/test/resources/key-tempo/`. A `manifest.csv`
+  lists for each clip: file, expected tonic and mode (or `none`), expected BPM (or
+  `none`), whether the clip is a loop, the licence, and a provenance note. A test runs
+  them in CI. If the clips are not supplied, this tier is not built. The missing resource
+  is reported in the PR and on the task. It is never turned into a skipped test.
+- **Documented, developer-run tier.** `engine/audio/docs/KEY_TEMPO_ESTIMATION.md` is a
+  durable document describing the method, the targets, the measured cost and the
+  real-sample expectations. It includes a table of how the estimators behave on
+  categories of real material (drum loops, bass loops, chord loops, vocals, FX, one-shots)
+  and the known failure modes: relative-minor confusion, modal material, songs with key
+  changes, and triplet-feel tempo. It is updated whenever the estimator version changes.
+
+### Accuracy targets
+
+| Set | Metric | Target |
+|---|---|---|
+| Synthetic tonal, clean | tonic and mode exact | ≥ 98% |
+| Synthetic tonal, all variants | tonic and mode exact | ≥ 90% |
+| Synthetic tonal, all variants | MIREX weighted key score (1 / 0.5 fifth / 0.3 relative / 0.2 parallel) | ≥ 0.93 |
+| Synthetic atonal | no key, or confidence < 0.2 | ≥ 95%; no result with confidence ≥ 0.5 |
+| Synthetic tempo | Accuracy 1 (within ±2% of truth) | ≥ 95% |
+| Synthetic tempo | Accuracy 2 (±2% of truth × {½, ⅓, 1, 2, 3}) | ≥ 99% |
+| Synthetic tempo | **octave-error rate** (Accuracy 2 correct, Accuracy 1 wrong) | ≤ 4% overall; ≤ 1% on whole-bar loops |
+| Synthetic none | no tempo | 100% for one-shots under 2 s; ≥ 95% for pads and noise |
+| Real, committed tier | key exact / MIREX weighted | ≥ 70% / ≥ 0.80 |
+| Real, committed tier | tempo Accuracy 1 / octave-error rate | ≥ 85% / ≤ 10% |
+
+The assertions are on these aggregate rates, with a per-case log of misses. A weaker
+result is a defect in the estimator, and the targets are not lowered to meet it.
+
+## Per-sample cost and how it fits the background pass
+
+### Expected cost, to be confirmed by measurement
+
+For 30 s of audio at 44.1 kHz:
+
+- key STFT: about 320 frames × 8192-point FFT, roughly 1.7·10⁸ flops;
+- onset STFT: about 2580 frames × 2048-point FFT, roughly 2.9·10⁸ flops;
+- mel and chroma projections and the 8192-point autocorrelation: an order of magnitude
+  less.
+
+That is under a gigaflop per 30 s of audio: tens of milliseconds on a GPU, and low hundreds
+on a CPU backend. A one-shot costs a small fraction of that. The autoencoder feature
+extraction that the same pass already runs is far heavier, so the expectation is that the
+estimators add only a few percent to the pass. That expectation is what the benchmark has
+to confirm.
+
+### The real cost risk: compilation
+
+`stft` derives its shape from the signal length. Called directly on each sample, it would
+compile new kernels for nearly every sample, and compilation costs seconds, not
+milliseconds. **Decision:** each estimator processes the audio in **fixed-size blocks**:
+
+- key: 32 STFT frames per block, about 3 s;
+- tempo: 256 STFT frames per block, about 3 s, with consecutive blocks overlapping by one
+  FFT length so the envelope is continuous.
+
+The last block is zero-padded, and the autocorrelation always runs at 8192. The
+evaluables are compiled once per process and cached, as `WaveDetailsFactory.cosineCalc`
+already does. Per-sample work is then only kernel launches, one per block per stage, plus
+reading back 24 key scores and the lag scores. That readback is the estimator's host
+boundary.
+
+### Cap
+
+At most the first 60 s of a sample are analysed (at most 20 blocks). Longer files are rare
+in a sample library and do not change their key and tempo partway in the common case. A
+centred window instead of the first 60 s is an open question.
+
+### Measurement (commit 4)
+
+A benchmark test in `engine/audio` times `forExisting` on synthetic audio of 0.5, 2, 8, 30
+and 120 s, without and with the estimators. It reports:
+
+- first-call (compile) time;
+- median and 95th-percentile steady-state time per sample, per estimator.
+
+**Budget:** steady-state estimator cost of at most 100 ms for a 30 s sample and at most
+10% of the baseline pass on the same input. One-time compile cost of at most 5 s per
+process. The measured numbers go into `KEY_TEMPO_ESTIMATION.md` and the PR description. If
+the budget is missed, block sizes and the cap are tuned before the integration commits.
+The plan does not proceed to integration on an unmeasured cost.
+
+### Fit with the background pass
+
+The estimators run on the existing single background thread, inside the same job as the
+other analyses. They therefore inherit its priority ordering and suspension. They add no
+thread and no new queue. Because they are versioned per kind (below), an upgrade that adds
+them re-queues existing records for this cheap analysis only. Features and tags that are
+already current are not recomputed: `forExisting` checks each kind separately.
+
+## Writing into the record (after 402150fe)
+
+### Field design to consume
+
+402150fe is being planned in parallel. At the time of writing, its plan does not exist on
+`project/sample-metadata-model` yet. Its task specifies optional fields on `WaveDetails`
+and `WaveDetailData`:
+
+- musical key: tonic, mode and confidence;
+- tempo: BPM and confidence;
+- a user-correction override that takes precedence and that re-analysis never overwrites.
+
+This plan relies on exactly that, plus three requirements that must be checked against the
+402150fe plan as soon as it exists:
+
+1. **Computed and user values are distinguishable.** Either there are separate computed
+   and user slots, or there is one slot with a source flag. The estimator writes only the
+   computed slot and never reads a user value as its own.
+2. **"Analysed, none found" is representable.** Without it, every one-shot and drum hit
+   stays "missing a key" and is re-queued at every launch. That is the same failure the
+   tag minimum-length padding exists to prevent. The recommended representation is an
+   estimator-version string stored per record (or per field), written even when the
+   result is *none*.
+3. **The estimator version is stored.** An improved estimator can then re-estimate old
+   computed values without touching user values.
+
+If 402150fe defines its own value types (for example a key and tempo record), the
+estimators return those types. If it does not, the estimators' `KeyEstimate` and
+`TempoEstimate` records from commits 2 and 3 are offered as the field types. Commit 6
+starts by reconciling names against the merged 402150fe code. The design above does not
+change.
+
+### Versioning and re-analysis
+
+- `WaveDetailsFactory` exposes a musical-analysis version (for example `"key1+tempo1"`) when
+  estimation is enabled. In `forExisting`, a record is estimated when its stored version
+  differs from the current version and no user value is present for that field.
+- The version joins the library's completeness decision and validation key, beside the
+  feature model and the tag version. A relaunch with the same version skips the scan. A new
+  version re-queues only the records whose stored version differs.
+
+### Respecting a user override
+
+- A field with a user value is never estimated. No work is spent on it, and there is no
+  write path near it.
+- The estimator's write method sets only the computed value and the version.
+- Tests assert that a user value survives (a) `forExisting`, (b) a version bump with a
+  refresh, and (c) a store round-trip.
+
+## Placement
+
+- `compute/time` `SpectralFeatures`:
+  - `chromaFilterBank(fftSize, sampleRate, fMin, fMax)`, a constant-matrix producer that
+    mirrors `melFilterBank`;
+  - `onsetStrength(…)`, the log-mel flux;
+  - `autocorrelation(signal)`.
+
+  All three are domain-agnostic signal processing. They are useful beyond the audio
+  library (the next consumer of an autocorrelation looks in the spectral mixin) and are
+  written as producers. Nothing goes into `TemporalFeatures`, which is at 1489 lines.
+- `engine/audio`, a new package `org.almostrealism.audio.analysis` (a package, not a
+  module):
+  - `KeyProfile` (enum: Krumhansl–Kessler, Temperley);
+  - `KeyEstimator` and `TempoEstimator`. These are genuine analysers: they own their
+    parameters and their cached compiled evaluables, and each is constructed with a sample
+    rate.
+  - `KeyEstimate` and `TempoEstimate` records, unless 402150fe supplies the types.
+
+  Pitch class and mode reuse `tone` concepts where they fit. `WesternChromatic` carries an
+  octave, so a pitch-class representation is settled with 402150fe.
+- `WaveDetailsFactory`: an optional `keyEstimator` and `tempoEstimator`, with
+  getters and setters mirroring `featureProvider` and `tagProvider` (null disables), and
+  the estimate-if-needed step in `forExisting`.
+- `AudioLibrary`: no net additions. See commit 5.
+
+All computation is producers, in line with the project's code policy (no Java loops over
+samples or bins). The only host reads are the final 24 key scores, the lag-score vector
+and block sums, at the estimator's boundary. This is the same position
+`WaveDetailsFactory.cachedProductSimilarity` reads at.
+
+## Tests
+
+| Test (module) | Covers |
+|---|---|
+| `ChromaFilterBankTest`, `OnsetStrengthTest`, `AutocorrelationTest` (`engine/utils`, `org.almostrealism.time.test`) | A pure tone lands in its pitch class. Filter-bank rows are zero outside the band. Flux peaks at synthetic onsets. The autocorrelation of a periodic pulse peaks at its period and matches a direct-sum reference on a short signal. |
+| `KeyEstimatorTest` (`engine/audio`) | The synthetic tonal and atonal sets against the key targets. Confidence decreases monotonically as noise is added. Silent input gives no key. |
+| `TempoEstimatorTest` (`engine/audio`) | The synthetic tempo and none sets against the tempo targets, including the octave-error rate. The loop snap gives an exact BPM on whole-bar loops. One-shots give none. |
+| `KeyTempoRealSampleTest` (`engine/audio`, only if the committed clips exist) | The committed real-sample tier against its targets. |
+| `KeyTempoCostBenchmark` (`engine/audio`, `@TestDepth(2)`) | The cost measurement and budget assertions. Compiled kernel count stays constant across sample lengths. |
+| `WaveDetailsFactoryTest` additions (`engine/audio`) | Estimation runs once. It is skipped for fields with a user value. A version bump re-estimates computed values only. "None" is recorded and not re-queued. |
+| A store round-trip test beside `TagProvenanceTest` (`studio/compose`) | Computed estimates, including "none" and the version, survive `ProtobufWaveDetailsStore`. A user value survives a refresh with a new estimator version. Old records without the fields load and are estimated once. |
+
+All new test classes extend `TestSuiteBase` and every `@Test` has a timeout. Each commit
+runs its own classes through the test runner (at most five classes per run) and the build
+validator.
+
+## Commit breakdown
+
+The harness lands each session as one commit, so these are logical phases. The order is
+what matters: **1–4 do not depend on 402150fe and land first. 5–6 wait for it.**
+
+1. **Spectral primitives** (`compute/time`): `chromaFilterBank`, `onsetStrength` and
+   `autocorrelation` on `SpectralFeatures`, with the three `engine/utils` tests.
+2. **Key estimation** (`engine/audio`): `KeyProfile`, `KeyEstimate`, `KeyEstimator`, the
+   synthetic signal test support, and `KeyEstimatorTest`. Calibrates `δ` and the floors.
+3. **Tempo estimation** (`engine/audio`): `TempoEstimate`, `TempoEstimator`, and
+   `TempoEstimatorTest`. Calibrates the confidence floor and the prior.
+4. **Evaluation and cost**: `KeyTempoCostBenchmark` with its measured numbers;
+   `engine/audio/docs/KEY_TEMPO_ESTIMATION.md` (method, targets, measured cost and
+   real-sample expectations); the committed real-sample tier and its test, if clips are
+   supplied.
+5. **Preparatory extraction** (after 402150fe, no behaviour change): move the
+   "is this record's analysis complete and current" decision, and the composition of the
+   validation key, from `AudioLibrary` and `TagValidationKeys` onto `WaveDetailsFactory`.
+   That decision reads only factory state (feature provider, tag provider, and soon the
+   estimators). This brings `AudioLibrary` below the hard limit and gives the next
+   analysis kind one place to register. The existing `TagValidationKeysTest`,
+   `CompleteIdentifierSetTest`, `AudioLibraryCacheTest` and
+   `AudioLibraryTagReanalysisTest` must pass unchanged.
+6. **Integration** (after 402150fe): reconcile with the merged field design; add the
+   estimators and version to `WaveDetailsFactory`; estimate-if-needed in `forExisting`;
+   include the version in the completeness decision and the validation key; add the
+   `WaveDetailsFactoryTest` additions and the `studio/compose` round-trip and override
+   test.
+
+## Risks and open questions
+
+Each item ends with a recommended answer.
+
+- **402150fe's design may lack "analysed, none" or an estimator version.** Without them,
+  one-shots re-analyse forever and estimators can never be improved in place.
+  *Recommendation:* raise both with the 402150fe plan now. If they are not adopted there,
+  commit 6 adds an estimator-version field to the record additively, the same way
+  `freq_layout_version` was added.
+- **Which key profiles?** *Recommendation:* ship Krumhansl–Kessler. Switch to Temperley
+  only if it beats Krumhansl–Kessler on the evaluation set by at least 3 points of the
+  MIREX weighted score. Profiles tuned for electronic dance music are left for a later,
+  evidence-driven change.
+- **Relative major/minor confusion** is the classic failure of template matching, and the
+  margin term turns it into low confidence. *Recommendation:* accept this for version 1.
+  Document it in `KEY_TEMPO_ESTIMATION.md`, and let clients show low-confidence keys as
+  suggestions.
+- **Single-pitch one-shots** (808s, sustained notes) have a clear tonic and no mode.
+  *Recommendation:* report *no key* in version 1. If 402150fe allows a tonic without a
+  mode, adding that later is a small, separately versioned change.
+- **Tuning offset.** Material detuned by more than about 40 cents mis-folds.
+  *Recommendation:* no tuning estimation in version 1, because the triangular kernel
+  tolerates ±30 cents. Add a chroma-peak tuning estimate only if the real-sample tier
+  shows misses from detuning.
+- **Triplet and compound meters** (6/8, 12/8) can pick ×1.5 or ×⅔ of the tempo, which the
+  octave folding does not cover. *Recommendation:* count ⅓ and ×3 as Accuracy 2 (as
+  above), report the duple reading, and document the limitation. Bar-length snapping
+  tries 4/4 bars only.
+- **Reporting range `[60, 200)`.** A 70 BPM hip-hop loop and a 140 BPM double-time
+  reading are both defensible. *Recommendation:* keep the 120 BPM prior and the range,
+  because users can correct the value through the override. The range is a constant so it
+  can be revisited.
+- **The analysis cap: first 60 s or a centred window?** *Recommendation:* use the first
+  60 s. It is simpler, deterministic and right for the long-loop case. A centred window
+  matters only for full songs, which are rare in a sample library.
+- **Compilation cost with fixed blocks.** The blocks bound kernel count, but the first
+  sample in a process pays the compile. *Recommendation:* measure it in commit 4. The
+  pass already pays a similar one-time cost for its FFT and similarity kernels.
+- **Real-sample clips may not be supplied.** *Recommendation:* ship the documented tier
+  regardless, and report the missing committed tier on the task. Do not gate any test on
+  the presence of the clips.
+- **`AudioLibrary.java` is at 1600 lines.** *Recommendation:* do the commit 5 extraction
+  as its own logical phase before integration, and never compress code to fit.
+
+## Estimated complexity
+
+**Medium-large.** The signal-processing methods are standard and well understood. The work
+lies in three places: expressing them as shape-stable producers, calibrating the
+confidences against a sizeable synthetic set, and the integration, which crosses
+`compute/time`, `engine/audio` and `studio/compose` and depends on a parallel schema
+change. No new Maven module is needed. The estimators run on any backend, so there is no
+machine dependency.
