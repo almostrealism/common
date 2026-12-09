@@ -191,6 +191,19 @@ class TestExport(_Fixture):
         self.assertGreater(nodes["org.fixture.round.Circle"]["position"][1],
                            nodes["org.fixture.core.Shape"]["position"][1])
 
+    def test_concept_names_prefer_a_top_level_type_over_a_nested_one(self):
+        self._write("base/core/src/main/java/org/fixture/core/Holder.java",
+                    "package org.fixture.core;\n\npublic class Holder {\n"
+                    "    public static class Circle { }\n}\n")
+        gap = self._export()["payload"]["families"][0]["gaps"][0]
+        self.assertEqual(gap["types"], ["org.fixture.round.Circle", "org.fixture.core.Shape"])
+
+    def test_a_concept_name_shared_by_two_top_level_types_resolves_to_nothing(self):
+        self._write("base/core/src/main/java/org/fixture/core/Circle.java",
+                    "package org.fixture.core;\npublic class Circle { }\n")
+        gap = self._export()["payload"]["families"][0]["gaps"][0]
+        self.assertEqual(gap["types"], ["org.fixture.core.Shape"])
+
     def test_module_dependencies_come_from_poms(self):
         self.assertEqual(module_dependencies(self.root, ["base/core", "compute/round"]),
                          {"compute/round": ["base/core"]})
@@ -265,6 +278,13 @@ class TestSchemaValidation(_Fixture):
         broken = self._export()
         broken["nodes"][0]["position"] = [1.0, 2.0]
         self.assertTrue(validate_envelope(broken, self.root))
+
+    def test_a_missing_kind_schema_is_reported_not_skipped(self):
+        os.remove(os.path.join(self.root, "docs", "visualise", "schema",
+                               "concept-graph.schema.json"))
+        problems = validate_envelope(self._export(), self.root)
+        self.assertTrue(any("no schema for kind 'concept-graph'" in p for p in problems),
+                        problems)
 
     def test_referential_faults_are_reported(self):
         broken = self._export()

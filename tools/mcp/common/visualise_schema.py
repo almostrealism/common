@@ -250,7 +250,8 @@ def envelope_integrity(envelope: dict) -> list:
 
 def validate_envelope(envelope: dict, root: Optional[str] = None) -> list:
     """Every problem with ``envelope``: schema violations of the schema its
-    ``kind`` selects, then referential faults.
+    ``kind`` selects, then referential faults. A valid ``kind`` whose schema
+    file is missing is itself a problem: its payload cannot be checked.
 
     Args:
         envelope: The decoded envelope.
@@ -263,7 +264,9 @@ def validate_envelope(envelope: dict, root: Optional[str] = None) -> list:
     kind = envelope.get("kind") if isinstance(envelope, dict) else None
     name = f"{kind}.schema.json" if isinstance(kind, str) else ENVELOPE_SCHEMA
     if not os.path.isfile(schema_dir(root) / name):
-        name = ENVELOPE_SCHEMA
+        problems = validate(envelope, ENVELOPE_SCHEMA, root)
+        return problems or [f"$.kind: no schema for kind '{kind}' "
+                            f"({name} is missing from {schema_dir(root)})"]
     problems = validate(envelope, name, root)
     if problems:
         return problems

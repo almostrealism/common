@@ -187,15 +187,19 @@ class _Resolver:
     def concept(self, name: str, prefer_path: str = "") -> Optional[str]:
         """The qualified name a concept-map type name denotes: itself when
         qualified, else the unique type with that simple name, preferring
-        those under ``prefer_path`` when several share it."""
+        those under ``prefer_path`` when several share it, then top-level types
+        over nested ones. A name still shared by several types is ambiguous
+        and denotes nothing (``None``), as an ambiguous supertype does."""
         if name in self.facts:
             return name
         matches = self.by_simple.get(name.rsplit(".", 1)[-1], [])
         if prefer_path and len(matches) > 1:
             narrowed = [q for q in matches if self.facts[q]["path"].startswith(prefer_path)]
             matches = narrowed or matches
-        # TODO(review): ambiguous names fall to sorted()[0]; `Block` resolves to a nested type, not model.Block
-        return sorted(matches)[0] if matches else None
+        if len(matches) > 1:
+            top_level = [q for q in matches if not self.facts[q].get("outer")]
+            matches = top_level or matches
+        return matches[0] if len(matches) == 1 else None
 
 
 def _module_of(path: str, modules: list) -> Optional[str]:

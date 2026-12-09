@@ -60,7 +60,7 @@ def _spiral_3d(index: int, spacing: float) -> tuple:
     polar cosine by the golden-ratio sequence, neither depending on a count."""
     if index == 0:
         return 0.0, 0.0, 0.0
-    radius = spacing * math.cbrt(index)
+    radius = spacing * index ** (1.0 / 3.0)
     azimuth = index * _GOLDEN_ANGLE
     cos_polar = ((index * _GOLDEN_RATIO_FRACTION) % 1.0) * 2.0 - 1.0
     sin_polar = math.sqrt(max(0.0, 1.0 - cos_polar * cos_polar))
