@@ -33,9 +33,10 @@ Two properties are non-negotiable and the tests assert both:
 
 ## Decisions
 
-These follow the 0.79 release plan (`docs/plans/0.79/PLAN.md`, sections "PDSL trace hook design",
-"Shared data format", and decisions D4, D5, D11, D12). Overrule any of them in review and the
-affected work changes with it.
+These follow the Common 0.79 release plan (its "PDSL trace hook design" and "Shared data format"
+sections), which lives in the goal-decomposition workstream rather than in this repository. The
+rationale for each decision is stated inline in the table below, so the decisions stand on their own
+here. Overrule any of them in review and the affected work changes with it.
 
 | # | Decision | Rationale / alternative |
 |---|---|---|
