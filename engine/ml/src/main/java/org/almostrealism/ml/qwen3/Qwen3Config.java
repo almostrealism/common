@@ -216,15 +216,17 @@ public class Qwen3Config extends TransformerConfig {
 	}
 
 	/**
-	 * Validate configuration parameters.
-	 * Throws IllegalStateException if configuration is invalid.
+	 * Validates the configuration parameters that are not already checked when the configuration is
+	 * constructed. The attention head size and its relationship to {@link #dim} are validated by
+	 * {@link TransformerConfig}: a derived head size must divide {@code dim} evenly, while an
+	 * explicit head size — which a mixture-of-experts decoder gives when its attention is wider than
+	 * its residual stream — need not. This method therefore does not re-impose that division; it
+	 * checks the grouped-query-attention grouping and that the counts and sizes are positive.
+	 *
+	 * @throws IllegalStateException if {@code kvHeadCount} does not divide {@code headCount}, or if a
+	 *                               count or size is not positive
 	 */
 	public void validate() {
-		if (dim % headCount != 0) {
-			throw new IllegalStateException(
-				String.format("dim (%d) must be divisible by headCount (%d)", dim, headCount)
-			);
-		}
 		if (headCount % kvHeadCount != 0) {
 			throw new IllegalStateException(
 				String.format("headCount (%d) must be divisible by kvHeadCount (%d)",
