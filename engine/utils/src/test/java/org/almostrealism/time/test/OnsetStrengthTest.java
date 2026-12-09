@@ -23,6 +23,8 @@ import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import static org.junit.Assert.fail;
+
 /**
  * Tests for {@link TemporalFeatures#onsetStrength}: the log-mel spectral flux envelope peaks at a
  * synthetic note onset and is negligible during steady state.
@@ -72,6 +74,18 @@ public class OnsetStrengthTest extends TestSuiteBase implements TemporalFeatures
 		int steadyFrame = onsetFrame + 8;
 		assertTrue("steady-state flux should be far below the onset peak",
 				envelope.toDouble(steadyFrame) < 0.2 * envelope.toDouble(peak));
+	}
+
+	/** A signal shorter than one hop yields fewer than two frames, which is rejected rather than empty. */
+	@Test(timeout = 60000)
+	public void rejectsASignalShorterThanOneHop() {
+		try {
+			onsetStrength(FFT_SIZE, HOP, SAMPLE_RATE, MEL_BANDS, 50, 8000,
+					cp(new PackedCollection(shape(HOP - 1))));
+			fail("onsetStrength should reject a signal that produces fewer than two frames");
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
 	}
 
 	/** Pure silence has no onsets: the flux envelope is identically zero. */
