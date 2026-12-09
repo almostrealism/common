@@ -326,6 +326,42 @@ def test_bf16_upcast_to_fp32(tmp_path):
     np.testing.assert_array_equal(loaded["t"], values)
 
 
+def _write_safetensors_f64(path, tensors):
+    """Hand-write a synthetic float64 (``F64``) .safetensors file.
+
+    Mirrors ``_write_safetensors_bf16`` but stores little-endian float64 so the
+    reader's upcast-to-float32 path for a double checkpoint can be exercised
+    without the ``safetensors`` package installed.
+    """
+    header = {}
+    blob = bytearray()
+    offset = 0
+    for name, array in tensors.items():
+        f64 = np.ascontiguousarray(array.astype("<f8"))
+        raw = f64.tobytes()
+        header[name] = {"dtype": "F64", "shape": list(f64.shape),
+                        "data_offsets": [offset, offset + len(raw)]}
+        blob += raw
+        offset += len(raw)
+    hj = json.dumps(header).encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(struct.pack("<Q", len(hj)))
+        f.write(hj)
+        f.write(blob)
+
+
+def test_checkpoint_upcasts_f64_to_f32(tmp_path):
+    values = np.array([[1.5, -2.25], [0.0, 3.75]], dtype=np.float64)
+    _write_safetensors_f64(str(tmp_path / "model.safetensors"), {"w": values})
+
+    checkpoint = core.SafetensorsCheckpoint(str(tmp_path))
+
+    read = checkpoint.tensor("w")
+    assert read.dtype == np.float32
+    assert read.shape == (2, 2)
+    np.testing.assert_array_equal(read, values.astype(np.float32))
+
+
 def test_checkpoint_reads_each_tensor_of_every_shard(tmp_path):
     first = np.array([[1.5, -2.0], [0.0, 3.0], [0.5, 4.0]], dtype=np.float32)
     second = np.array([-0.25, 8.0], dtype=np.float32)

@@ -158,9 +158,9 @@ class SafetensorsCheckpoint:
     is a shard, and each tensor name must belong to exactly one of them.
     """
 
-    _DTYPES = {"F32": np.float32, "F16": np.float16, "BF16": np.uint16,
-               "I64": np.int64, "I32": np.int32, "I16": np.int16, "I8": np.int8,
-               "U8": np.uint8, "BOOL": np.bool_}
+    _DTYPES = {"F64": np.float64, "F32": np.float32, "F16": np.float16,
+               "BF16": np.uint16, "I64": np.int64, "I32": np.int32,
+               "I16": np.int16, "I8": np.int8, "U8": np.uint8, "BOOL": np.bool_}
 
     def __init__(self, directory):
         import json

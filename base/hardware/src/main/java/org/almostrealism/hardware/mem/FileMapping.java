@@ -209,8 +209,9 @@ public class FileMapping {
 					" is outside " + file + ", which is " + size + " bytes");
 		}
 
-		int window = current.length == 1 ? 0 : (int) (offset / WINDOW_STRIDE);
-		long within = offset - window * WINDOW_STRIDE;
+		int window = current.length == 1 ? 0 :
+				(int) Math.min(offset / WINDOW_STRIDE, current.length - 1);
+		long within = offset - (long) window * WINDOW_STRIDE;
 
 		if (within + length > current[window].capacity()) {
 			throw new IllegalArgumentException("Range of " + length + " bytes at " + offset +

@@ -87,6 +87,26 @@ public class FileMappingTest {
 	}
 
 	/**
+	 * An empty range at the exact end of a file whose size is a multiple of the window stride is
+	 * valid (its first byte is the one past the file, which the bounds check permits) and reads
+	 * back as an empty buffer rather than indexing past the last window.
+	 */
+	@Test(timeout = 60000)
+	public void largeFileReadsAnEmptyRangeAtTheEnd() throws IOException {
+		File file = largeFile(8, 16);
+
+		FileMapping mapping = FileMapping.of(file, ByteOrder.LITTLE_ENDIAN);
+		try {
+			Assert.assertEquals(0, LARGE % FileMapping.WINDOW_STRIDE);
+			ByteBuffer empty = mapping.range(LARGE, 0);
+			Assert.assertEquals(0, empty.position());
+			Assert.assertEquals(0, empty.limit());
+		} finally {
+			mapping.release();
+		}
+	}
+
+	/**
 	 * A file larger than one mapping has no whole buffer, rejects a range outside it, and rejects
 	 * a range longer than a window's stride that no single window holds.
 	 */
