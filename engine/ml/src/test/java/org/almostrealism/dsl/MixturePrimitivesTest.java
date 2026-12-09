@@ -124,15 +124,9 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 		args.put("router", new PackedCollection(shape(EXPERTS, DIM)).randnFill(random));
 		args.put("experts", new StateDictionary(experts));
 
-		String source = "layer broken(router: weight, experts: checkpoint) {\n"
-				+ "    mixture experts as e by top_k_router(router, 2, true) {\n"
-				+ "        dense(e.gate_proj.weight)\n"
-				+ "        dense(e.missing_proj.weight)\n"
-				+ "    }\n"
-				+ "}\n";
 		PdslLoader loader = new PdslLoader();
 		try {
-			loader.buildLayer(loader.parse(source), "broken", shape(1, DIM), args);
+			loader.buildLayer(loader.parseResource(FIXTURE), "broken", shape(1, DIM), args);
 			Assert.fail("a mixture naming a weight its members do not hold was built");
 		} catch (PdslParseException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("missing_proj"));

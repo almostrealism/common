@@ -15,3 +15,19 @@ layer gated_experts(router: weight, experts: checkpoint, k: int, renormalize: bo
         dense(e.down_proj.weight)
     }
 }
+
+/**
+ * A mixture whose body names a weight the experts do not hold (missing_proj). Building it stacks
+ * gate_proj first and then fails on missing_proj, which exercises the release of the partial
+ * stack when the mixture cannot be built.
+ *
+ * Arguments:
+ *   router   the router weights, [experts, dim]
+ *   experts  a group with one member per expert, holding gate_proj but not missing_proj
+ */
+layer broken(router: weight, experts: checkpoint) {
+    mixture experts as e by top_k_router(router, 2, true) {
+        dense(e.gate_proj.weight)
+        dense(e.missing_proj.weight)
+    }
+}
