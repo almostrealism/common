@@ -189,14 +189,17 @@ public record PackImportReport(String packName, Path destination, Outcome outcom
     stopped.
   - `analysis` completes once every imported or already-present sample has been analysed, and (from
     phase 4) its origin recorded. It completes exceptionally only if attaching an origin fails.
-    Analysis failures need explicit handling to keep that promise: `getDetailsForFile` returns a
-    future that **completes exceptionally** when no details could be computed (an unreadable file
-    gives `IllegalStateException("No details could be computed for …")`), and
-    `CompletableFuture.allOf` fails if any input fails. Each per-entry chain therefore ends in
-    `.exceptionally(…)` (or `handle`), which logs the failure with `warn` and completes normally.
-    `computeDetails` has already logged the failure by then, and passes it to the library's error
-    listener unless it was an `IOException` reading a file. Callers that do not care can ignore the
-    future. Tests join it.
+    That promise constrains where the recovery goes: `getDetailsForFile` returns a future that
+    **completes exceptionally** when no details could be computed (an unreadable file gives
+    `IllegalStateException("No details could be computed for …")`), and `CompletableFuture.allOf`
+    fails if any input fails. So each per-entry chain recovers the **analysis** step with an
+    `.exceptionally(…)` (or `handle`) placed **before** the origin is recorded: it logs the analysis
+    failure with `warn`, recovers to an empty result, and the origin step then does nothing for that
+    entry. The origin step itself is left unguarded, so an origin-attach failure does propagate
+    through `allOf` — which is the only way `analysis` completes exceptionally. `computeDetails` has
+    already logged an analysis failure by then, and passes it to the library's error listener unless
+    it was an `IOException` reading a file. Callers that do not care can ignore the future. Tests
+    join it.
   - Directory entries are not reported. They are created as needed (§4).
 
 - **Limits.** `ArchiveLimits` is a record with defaults and `with…` copies (§7.3):
@@ -251,7 +254,10 @@ This plan only writes it.
    source.sourceUrl())`.
 2. In phase B (§7.6), for each imported or already-present entry, the archive calls
    `library.getDetailsForFile(path, false)`, which is the existing asynchronous analysis path at
-   `DEFAULT_PRIORITY`, and chains `.thenAccept(details -> record(details, origin))`.
+   `DEFAULT_PRIORITY`. It first recovers an analysis failure with an `.exceptionally`/`handle` that
+   logs it and yields no details (§3), then chains `.thenAccept(details -> record(details, origin))`
+   on the recovered future, skipping `record` when there are no details. Because the recovery sits
+   before `record`, an origin-attach failure is not swallowed and reaches `report.analysis()`.
 3. `record` sets the origin only when `!details.hasOrigin()`, and then calls
    `library.persist(details)` so the change survives a reload. This is the same call
    `WaveFeatureCleanup` uses after changing a record in place.
