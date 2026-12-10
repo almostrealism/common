@@ -18,6 +18,7 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.ParallelProcess;
+import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -35,6 +36,7 @@ import org.junit.Assume;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -647,6 +649,78 @@ public class SegmentedScatterAddComputationTests extends TestSuiteBase implement
 			assertTrue(optimized instanceof OperationList);
 			assertFalse("the optimized parent must not fuse the reset and the scatter",
 					((OperationList) optimized).isComputation());
+		}
+	}
+
+	/**
+	 * A producer that delivers the value of another producer but exposes no shape, as an operand
+	 * isolated by optimization may: {@link io.almostrealism.collect.CollectionFeatures#shape} of
+	 * it is a scalar, whatever the shape of the value.
+	 */
+	private static final class Unshaped implements Process<Process<?, ?>, Evaluable<? extends PackedCollection>>,
+			Producer<PackedCollection> {
+		/** The producer whose value is delivered. */
+		private final Producer<PackedCollection> value;
+
+		/**
+		 * Wraps the given producer.
+		 *
+		 * @param value the producer whose value is delivered
+		 */
+		Unshaped(Producer<PackedCollection> value) {
+			this.value = value;
+		}
+
+		@Override
+		public Collection<Process<?, ?>> getChildren() {
+			return List.of();
+		}
+
+		@Override
+		public Evaluable<PackedCollection> get() {
+			return value.get();
+		}
+	}
+
+	/**
+	 * Regenerating the scatter from operands whose matrix no longer exposes its shape, as happens
+	 * when optimization isolates the matrix, keeps the shape and ordering the scatter was created
+	 * with: the regenerated scatter launches one thread per source and agrees exactly with the
+	 * reference product.
+	 */
+	@Test(timeout = 120000)
+	public void regeneratedFromUnshapedMatrixKeepsOrdering() {
+		Random random = new Random(21);
+		Structure structure = Structure.random(random, 31, 43, 0.25);
+
+		try (Connectome w = new Connectome(structure);
+			 PackedCollection activity = activity(random, structure.cols(), 0.5)) {
+			double[] expected = w.times(activity.toArray(0, structure.cols()));
+			Unshaped matrix = new Unshaped(cp(w.outgoing()));
+			assertTrue("the wrapped matrix must not expose its shape", shape(matrix).getDimensions() != 2);
+
+			for (ComputeRequirement backend : backends()) {
+				try (PackedCollection destination = new PackedCollection(structure.rows())) {
+					destination.fill(2.0);
+					SegmentedScatterAddComputation scatter = scatterAdd(p(destination), cp(w.outgoing()), cp(activity));
+					List<Process<?, ?>> children = new ArrayList<>(scatter.getChildren());
+					children.set(1, matrix);
+
+					SegmentedScatterAddComputation regenerated =
+							(SegmentedScatterAddComputation) scatter.generate(children);
+					assertEquals(structure.cols(), regenerated.getSourceCount());
+					assertEquals(structure.rows(), regenerated.getTargetCount());
+
+					OperationList op = new OperationList("Regenerated Scatter-Add Test", false);
+					op.add(regenerated);
+					run(op, backend);
+
+					double[] result = destination.toArray(0, structure.rows());
+					for (int i = 0; i < expected.length; i++) {
+						assertEquals("target " + i + " on " + backend, 2.0 + expected[i], result[i]);
+					}
+				}
+			}
 		}
 	}
 

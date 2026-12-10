@@ -135,8 +135,13 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	/** The number of targets, which is the length of each row of the matrix. */
 	private final int targets;
 
-	/** The ordering of the matrix, which enumerates its rows. */
-	private final TraversalOrdering order;
+	/**
+	 * The shape of the matrix, carrying the ordering that enumerates its rows. It is kept, rather
+	 * than inferred again from the matrix operand, so that an operation {@link #generate(List)
+	 * regenerated} from optimized operands, whose matrix may no longer expose its shape, still
+	 * scatters the same matrix.
+	 */
+	private final TraversalPolicy matrixShape;
 
 	/** The enumeration of the rows, bound to the arguments of the kernel being compiled. */
 	private OrderingSegments segments;
@@ -174,7 +179,7 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 		super(destination, matrix, activity);
 		this.sources = matrixShape.length(0);
 		this.targets = matrixShape.length(1);
-		this.order = matrixShape.getOrder();
+		this.matrixShape = matrixShape;
 	}
 
 	/**
@@ -267,7 +272,7 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
-		segments = order.bind(manager).segments(targets).orElseThrow();
+		segments = matrixShape.getOrder().bind(manager).segments(targets).orElseThrow();
 	}
 
 	/**
@@ -278,7 +283,8 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
-		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap) + order.getArgumentCount());
+		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap)
+				+ matrixShape.getOrder().getArgumentCount());
 	}
 
 	/**
@@ -330,14 +336,17 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	}
 
 	/**
-	 * Creates the scatter-add of new operands, in the order destination, matrix, activity.
+	 * Creates the scatter-add of new operands, in the order destination, matrix, activity, for
+	 * the matrix shape this operation was created with. The optimized operands are not inspected
+	 * for their shapes: an isolated operand is a producer that need not expose one, and the
+	 * operands are the same values the original operation validated.
 	 *
 	 * @param children the three operands
 	 * @return the new operation
 	 */
 	@Override
 	public ParallelProcess<Process<?, ?>, Runnable> generate(List<Process<?, ?>> children) {
-		return new SegmentedScatterAddComputation(
+		return new SegmentedScatterAddComputation(matrixShape,
 				(Producer<PackedCollection>) children.get(DESTINATION),
 				(Producer<PackedCollection>) children.get(MATRIX),
 				(Producer<PackedCollection>) children.get(ACTIVITY));
