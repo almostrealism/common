@@ -17,8 +17,8 @@ The worked examples are in `VectorIndexExamplesTest` in `engine/ml`
 unless they are marked as fragments. The test also asserts each behavioral claim the page makes
 about its example: top-1 recall of a planted neighbor, unchanged results after a save and reload,
 exclusion after a model change until the records are re-embedded, that `searchIdentifiers` returns
-the nearest records without loading any of them, and that a closed store rejects its write and
-vector operations.
+the nearest records without loading any of them, and that a closed store rejects record
+insertion and every vector operation.
 
 ---
 
@@ -415,11 +415,11 @@ same ground.
 // VectorIndexExamplesTest.closedStoreRejectsVectorOperations (after close())
 store.close();
 
-// Writes and vector operations throw IllegalStateException:
-store.insertEmbedding("rec-0", vector);
-store.setIndexModel("model-a");
-store.put("rec-3", makeRecord("rec-3", "late", 3));
-store.put("rec-4", makeRecord("rec-4", "late", 4), vector);
+// Record insertion and vector operations throw IllegalStateException:
+assertThrowsIllegalState(() -> store.insertEmbedding("rec-0", vector));
+assertThrowsIllegalState(() -> store.setIndexModel("model-a"));
+assertThrowsIllegalState(() -> store.put("rec-3", makeRecord("rec-3", "late", 3)));
+assertThrowsIllegalState(() -> store.put("rec-4", makeRecord("rec-4", "late", 4), vector));
 
 // Reads and search see an empty store, without failing:
 store.search(vector, 10).isEmpty();          // true

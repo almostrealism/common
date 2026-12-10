@@ -49,8 +49,8 @@ import static org.almostrealism.persist.index.test.DiskStoreTestSupport.vec;
  * similarities, search results survive a store save/reload unchanged, and a change of index
  * model excludes stored vectors until they are re-embedded. It also asserts that
  * {@link ProtobufDiskStore#searchIdentifiers} returns the nearest identifiers without loading
- * any record, and that a closed store rejects its write and vector operations while its reads
- * see an empty store.
+ * any record, and that a closed store rejects record insertion and every vector operation
+ * while its reads see an empty store.
  *
  * <p>The model-keyed rebuild is exercised at the {@link ProtobufDiskStore} layer — the
  * {@code hnsw.model} marker and the {@link ProtobufDiskStore#setIndexModel} /
