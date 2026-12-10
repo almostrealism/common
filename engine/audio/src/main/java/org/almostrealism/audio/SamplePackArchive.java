@@ -37,6 +37,7 @@ import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
@@ -212,7 +213,11 @@ public class SamplePackArchive implements ConsoleFeatures {
 	}
 
 	/**
-	 * Reads the central directory out of an open archive file.
+	 * Reads the central directory out of an open archive file. The
+	 * end-of-central-directory record is found by scanning backwards for its
+	 * signature and accepting only a candidate whose declared comment length
+	 * reaches exactly the end of the file, so a copy of the signature embedded
+	 * in a real record's comment does not select a fake, empty catalogue.
 	 *
 	 * @param file the archive, opened read-only
 	 * @return the entries, in central-directory order
@@ -228,7 +233,10 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 		int eocd = -1;
 		for (int i = scan - 22; i >= 0; i--) {
-			if ((tb.getInt(i) & 0xFFFFFFFFL) == END_OF_CENTRAL_DIRECTORY) {
+			if ((tb.getInt(i) & 0xFFFFFFFFL) != END_OF_CENTRAL_DIRECTORY) continue;
+
+			int commentLength = tb.getShort(i + 20) & 0xFFFF;
+			if (i + 22 + commentLength == scan) {
 				eocd = i;
 				break;
 			}
@@ -587,10 +595,13 @@ public class SamplePackArchive implements ConsoleFeatures {
 		/**
 		 * Classifies every entry: symbolic links are rejected first (before the
 		 * directory skip, so a directory symlink is rejected rather than ignored),
-		 * then directory entries are recorded as nothing, metadata and unsupported
-		 * entries as skipped, and encrypted, duplicate, ZIP64-sized or path-unsafe
-		 * entries as rejected, returning the supported entries that will be streamed
-		 * with their resolved targets. An entry whose declared sizes need ZIP64
+		 * then directory entries are recorded as nothing. The archive-safety
+		 * rejections — encrypted, duplicate and ZIP64-sized entries — come next, so
+		 * that an encrypted or duplicate record is rejected before extraction even
+		 * when its name is metadata or an unsupported format; only then are metadata
+		 * and unsupported entries recorded as skipped and path-unsafe entries
+		 * rejected, returning the supported entries that will be streamed with their
+		 * resolved targets. An entry whose declared sizes need ZIP64
 		 * (a size field at the {@code 0xffffffff} sentinel) is rejected as
 		 * {@link Reason#CORRUPT_ENTRY}, because the central directory then understates
 		 * its size and the up-front size and ratio bounds cannot be trusted for it.
@@ -609,16 +620,16 @@ public class SamplePackArchive implements ConsoleFeatures {
 				}
 				if (entry.isDirectory()) continue;
 
-				if (entry.isMetadata()) {
-					skipped.add(new Entry(entry.name(), Reason.METADATA, null, null));
-				} else if (!entry.isSupported()) {
-					skipped.add(new Entry(entry.name(), Reason.UNSUPPORTED_FORMAT, null, null));
-				} else if (entry.encrypted()) {
+				if (entry.encrypted()) {
 					rejected.add(new Entry(entry.name(), Reason.CORRUPT_ENTRY, null, null));
 				} else if (duplicates.contains(entry.name())) {
 					rejected.add(new Entry(entry.name(), Reason.DUPLICATE_ENTRY, null, null));
 				} else if (entry.requiresZip64()) {
 					rejected.add(new Entry(entry.name(), Reason.CORRUPT_ENTRY, null, null));
+				} else if (entry.isMetadata()) {
+					skipped.add(new Entry(entry.name(), Reason.METADATA, null, null));
+				} else if (!entry.isSupported()) {
+					skipped.add(new Entry(entry.name(), Reason.UNSUPPORTED_FORMAT, null, null));
 				} else {
 					ArchiveEntry.Resolution resolution = entry.resolveWithin(destinationReal);
 					if (resolution.isRejected()) {
@@ -675,7 +686,7 @@ public class SamplePackArchive implements ConsoleFeatures {
 						throw new PackImportAbort(Reason.SIZE_LIMIT, entry.name());
 					}
 					if (written > RATIO_CHECK_FLOOR && entry.compressedSize() > 0
-							&& written / entry.compressedSize() > limits.maxCompressionRatio()) {
+							&& written > entry.compressedSize() * (long) limits.maxCompressionRatio()) {
 						throw new PackImportAbort(Reason.RATIO_LIMIT, entry.name());
 					}
 				}
@@ -707,9 +718,12 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 		/**
 		 * Places a staged file at its target without following links or replacing an
-		 * existing file, recording the outcome. An existing target holding the same
-		 * content is {@link Reason#ALREADY_PRESENT}; one holding different content is
-		 * {@link Reason#PATH_CONFLICT}.
+		 * existing file, recording the outcome. An existing regular-file target
+		 * holding the same content is {@link Reason#ALREADY_PRESENT}; one holding
+		 * different content is {@link Reason#PATH_CONFLICT}. A target that is not a
+		 * regular file (a symbolic link, directory, FIFO or device) is rejected as
+		 * {@link Reason#PATH_CONFLICT} without being opened, so the import never reads
+		 * or blocks on a non-regular file at the target path.
 		 *
 		 * @param entry    the entry being placed
 		 * @param part     the staged file
@@ -737,7 +751,7 @@ public class SamplePackArchive implements ConsoleFeatures {
 				Files.move(part, target);
 			} catch (FileAlreadyExistsException e) {
 				deleteQuietly(part);
-				if (Files.isSymbolicLink(target)) {
+				if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
 					rejected.add(new Entry(entry.name(), Reason.PATH_CONFLICT, target, null));
 					return;
 				}

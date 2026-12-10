@@ -1015,6 +1015,141 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A copy of the end-of-central-directory signature embedded in the real EOCD's
+	 * comment does not select a fake, empty catalogue: the scan accepts only a
+	 * candidate whose declared comment length reaches exactly the end of the file,
+	 * so the genuine entries are still read.
+	 *
+	 * @throws Exception if the fixture cannot be built
+	 */
+	@Test(timeout = 180000)
+	public void fakeEndOfCentralDirectoryInCommentIgnored() throws Exception {
+		Path archive = newArchive("comment", singleEntry("Pack/k.wav", wavBytes(0.1, FRAMES)),
+				StandardCharsets.UTF_8);
+
+		byte[] original = Files.readAllBytes(archive);
+		int eocd = original.length - 22;
+		while (eocd >= 0 && !isEndOfCentralDirectoryAt(original, eocd)) eocd--;
+
+		byte[] comment = new byte[22 + 4];
+		putU32(comment, 0, 0x06054b50L);
+		for (int i = 22; i < comment.length; i++) comment[i] = (byte) 0xAA;
+
+		byte[] out = new byte[original.length + comment.length];
+		System.arraycopy(original, 0, out, 0, original.length);
+		System.arraycopy(comment, 0, out, original.length, comment.length);
+		putU16(out, eocd + 20, comment.length);
+		Files.write(archive, out);
+
+		List<ArchiveEntry> catalogue = new SamplePackArchive(archive).entries();
+		Assert.assertEquals("a fake EOCD signature in the comment must not hide the catalogue",
+				1, catalogue.size());
+		Assert.assertNotNull(find(catalogue, "Pack/k.wav"));
+	}
+
+	/**
+	 * A duplicated central-directory record is rejected by its archive-safety
+	 * reason before the format and metadata classification runs, so a duplicated
+	 * unsupported name is reported as {@link Reason#DUPLICATE_ENTRY} rather than
+	 * skipped as {@link Reason#UNSUPPORTED_FORMAT}. (An encrypted entry cannot be
+	 * exercised the same way, because the JDK's {@link java.util.zip.ZipFile}
+	 * refuses to open an archive holding one at all.)
+	 *
+	 * @throws Exception if a fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void duplicateRejectedBeforeFormatClassification() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path duplicated = Files.createTempDirectory("dupfmt").resolve("dupfmt.zip");
+			Files.write(duplicated, duplicateFirstCentralRecord(Files.readAllBytes(
+					newArchive("dupfmt", singleEntry("Pack/notes.txt",
+							"notes".getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8))));
+
+			PackImportReport report = new SamplePackArchive(duplicated)
+					.importInto(library, root.toPath().resolve("dup"));
+
+			Assert.assertTrue("a duplicated unsupported entry is rejected as a duplicate",
+					hasReason(report.rejected(), Reason.DUPLICATE_ENTRY));
+			Assert.assertEquals("a duplicated entry is not merely skipped as unsupported",
+					0, report.skipped().stream()
+							.filter(e -> e.reason() == Reason.UNSUPPORTED_FORMAT).count());
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * An entry whose expansion exceeds the configured ratio by a fraction — its
+	 * integer-truncated ratio equals the bound while its real ratio is above it —
+	 * aborts with {@link Reason#RATIO_LIMIT}, proving the comparison does not
+	 * truncate the ratio before testing it.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void ratioLimitFiresOnFractionalExcess() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			byte[] wav = wavBytes(0.0, 720000);
+			int uncompressed = wav.length;
+			Path archive = newArchive("ratio", singleEntry("Pack/z.wav", wav), StandardCharsets.UTF_8);
+
+			long compressed = new SamplePackArchive(archive).entries().get(0).compressedSize();
+			Assert.assertTrue("fixture must compress below its size", compressed > 0 && compressed < uncompressed);
+			int ratio = (int) (uncompressed / compressed);
+			Assert.assertTrue("fixture must exceed the integer ratio by a fraction",
+					(long) compressed * ratio < uncompressed);
+			Assert.assertTrue("fixture must pass the ratio-check floor", uncompressed > (1L << 20));
+
+			Path dest = root.toPath().resolve("incoming");
+			PackImportReport report = new SamplePackArchive(archive)
+					.importInto(library, dest, ArchiveLimits.DEFAULT.withMaxCompressionRatio(ratio));
+
+			Assert.assertEquals(Outcome.ABORTED, report.outcome());
+			Assert.assertTrue(hasReason(report.rejected(), Reason.RATIO_LIMIT));
+			Assert.assertEquals("nothing is placed when the ratio bound is crossed",
+					0, countMatching(dest, ".wav"));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A target path occupied by a non-regular file — here a directory — is rejected
+	 * as {@link Reason#PATH_CONFLICT} without the import opening or reading it, so a
+	 * FIFO, device or directory at the target can never block or be read during
+	 * placement.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void nonRegularTargetRejectedWithoutReading() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path dest = root.toPath().resolve("incoming");
+			Path target = dest.resolve("Pack/k1.wav");
+			Files.createDirectories(target);
+
+			Path archive = newArchive("nonregular", singleEntry("Pack/k1.wav", wavBytes(0.1, FRAMES)),
+					StandardCharsets.UTF_8);
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertTrue(hasReason(report.rejected(), Reason.PATH_CONFLICT));
+			Assert.assertTrue(report.imported().isEmpty());
+			Assert.assertTrue("the non-regular file at the target is left in place",
+					Files.isDirectory(target));
+		} finally {
+			library.stop(5);
+		}
+	}
+
 	// ── Fixtures ──────────────────────────────────────────────────────
 
 	/** Creates a fresh temporary directory to serve as a library root. */
