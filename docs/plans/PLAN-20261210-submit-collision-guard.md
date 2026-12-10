@@ -182,8 +182,9 @@ It performs:
 - Resolve the branch's open PR via `server._find_open_pr_by_branch(owner, repo, branch)`
   (the branch is `target_branch` or the resolved workstream's `defaultBranch`; owner/repo
   via `server._extract_owner_repo` / `server._resolve_github_repo` as the existing tools
-  do) and intersect its label names with the blocking-label set below. The helper returns
-  a wrapper, not the PR: `{"ok": ..., "found": ..., "pr": {...}}`, with the GitHub PR
+  do) and intersect its label names with the blocking-label set below.
+  `_find_open_pr_by_branch` returns a wrapper, not the PR:
+  `{"ok": ..., "found": ..., "pr": {...}}`, with the GitHub PR
   object (whose `labels` are label objects carrying a `name`, plus `draft`, `number`,
   `html_url`) under `pr` — read it the way `github_pr_labels` does (check `ok`, then
   `found`, then use `lookup["pr"]`). A failed or missing
