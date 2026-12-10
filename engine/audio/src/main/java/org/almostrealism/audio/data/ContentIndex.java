@@ -67,7 +67,10 @@ public class ContentIndex implements ContentGroups {
 	 *
 	 * <p>Returns the first recorded path for the identifier that still exists, so a
 	 * deleted primary resolves to the next recorded copy of the same content rather
-	 * than to nothing.</p>
+	 * than to nothing. This is a read: resolving around a deleted primary does not
+	 * advance {@link #getGeneration()}, which tracks only changes to the recorded
+	 * state, so a derivation keyed on the generation must re-derive when a file it
+	 * cached no longer exists rather than relying on the generation alone.</p>
 	 *
 	 * @param identifier the content identifier
 	 * @return the file, or {@code null} if the index cannot say
@@ -78,7 +81,6 @@ public class ContentIndex implements ContentGroups {
 		Snapshot current = snapshot;
 		if (current == null) return null;
 
-		// TODO(review): falling back to a copy changes the resolution without a generation bump; AudioLayerGroupLibrary caches keyed on it go stale.
 		return current.paths().getOrDefault(identifier, List.of()).stream()
 				.filter(File::isFile)
 				.findFirst().orElse(null);
