@@ -260,7 +260,9 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 
 	/**
 	 * An archive with more entries than allowed aborts with {@link Reason#ENTRY_LIMIT}
-	 * before writing anything.
+	 * before writing anything, and the rollback removes every directory the import
+	 * created — including an intermediate ancestor of a nested destination, not only
+	 * the leaf destination itself.
 	 *
 	 * @throws Exception if the fixture or import fails
 	 */
@@ -273,7 +275,8 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			for (int i = 0; i < 5; i++) entries.put("Pack/s" + i + ".wav", wavBytes(0.1 * (i + 1), FRAMES));
 
 			Path archive = newArchive("many", entries, StandardCharsets.UTF_8);
-			Path dest = root.toPath().resolve("incoming");
+			Path intermediate = root.toPath().resolve("incoming");
+			Path dest = intermediate.resolve("pack");
 
 			PackImportReport report = new SamplePackArchive(archive)
 					.importInto(library, dest, ArchiveLimits.DEFAULT.withMaxEntries(3));
@@ -282,6 +285,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			Assert.assertTrue(hasReason(report.rejected(), Reason.ENTRY_LIMIT));
 			Assert.assertTrue(report.imported().isEmpty());
 			Assert.assertFalse(Files.exists(dest));
+			Assert.assertFalse(Files.exists(intermediate));
 		} finally {
 			library.stop(5);
 		}

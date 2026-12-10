@@ -443,9 +443,6 @@ public class SamplePackArchive implements ConsoleFeatures {
 		/** The staging directory entries are streamed into before placement. */
 		private Path staging;
 
-		/** Whether this import created the destination directory. */
-		private boolean createdDestination;
-
 		/** The running total of bytes written, the authoritative size check. */
 		private long totalWritten;
 
@@ -556,10 +553,7 @@ public class SamplePackArchive implements ConsoleFeatures {
 						"Destination " + destination + " is outside library root " + libraryRoot);
 			}
 
-			if (!Files.exists(destination)) {
-				Files.createDirectories(destination);
-				createdDestination = true;
-			}
+			createDirectoriesTracking(destination);
 
 			destinationReal = destination.toRealPath();
 			cleanStaleStaging();
@@ -969,8 +963,9 @@ public class SamplePackArchive implements ConsoleFeatures {
 
 		/**
 		 * Removes everything this import created: placed files in reverse order,
-		 * then the directories it created if empty (deepest first), then the
-		 * destination if this import created it.
+		 * then the directories it created if empty (deepest first). The destination
+		 * and any ancestors this import had to create are tracked in creation order
+		 * alongside the per-entry directories, so they are removed here too.
 		 */
 		private void rollback() {
 			for (int i = createdFiles.size() - 1; i >= 0; i--) {
@@ -979,9 +974,6 @@ public class SamplePackArchive implements ConsoleFeatures {
 			for (int i = createdDirs.size() - 1; i >= 0; i--) {
 				Path dir = createdDirs.get(i);
 				if (isEmptyDirectory(dir)) deleteQuietly(dir);
-			}
-			if (createdDestination && isEmptyDirectory(destination)) {
-				deleteQuietly(destination);
 			}
 		}
 
