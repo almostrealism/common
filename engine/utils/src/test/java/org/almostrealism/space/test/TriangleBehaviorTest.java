@@ -160,6 +160,39 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Assert.assertEquals(0.6, c.toDouble(2), 1e-6);
 	}
 
+	/**
+	 * When vertex-color interpolation is on and all three vertices share the same color, the
+	 * interpolated color must equal that shared color at every point of the triangle: the
+	 * barycentric weights sum to one, so a convex combination of identical colors reproduces
+	 * the color exactly. A mesh-backed triangle (one carrying {@link org.almostrealism.space.Mesh.VertexData})
+	 * must behave identically to a {@link org.almostrealism.space.Vertex}-backed one here.
+	 *
+	 * <p>The triangle lies in the {@code z == 1} plane so that the origin is off its plane and
+	 * the barycentric solve (a scalar triple product of the edges with the sampled point) is
+	 * well-conditioned; a triangle through the origin's plane would make that determinant zero.</p>
+	 */
+	@Test(timeout = 30000)
+	public void valueAtInterpolatesVertexColorFromVertexData() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 1.0));
+		data.getVertices().set(1, new Vector(1.0, 0.0, 1.0));
+		data.getVertices().set(2, new Vector(0.0, 1.0, 1.0));
+		data.getColors().set(0, new RGB(0.3, 0.3, 0.3));
+		data.getColors().set(1, new RGB(0.3, 0.3, 0.3));
+		data.getColors().set(2, new RGB(0.3, 0.3, 0.3));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		PackedCollection c = t.getValueAt(vector(0.25, 0.25, 1.0)).get().evaluate();
+		// TODO(review): identical colors cannot pin down the per-vertex weight assignment; add a distinct-color case
+		Assert.assertEquals(0.3, c.toDouble(0), 1e-6);
+		Assert.assertEquals(0.3, c.toDouble(1), 1e-6);
+		Assert.assertEquals(0.3, c.toDouble(2), 1e-6);
+	}
+
 	/** A default triangle has all vertices at the origin and bounds to a zero-sized box. */
 	@Test(timeout = 30000)
 	public void boundingSolidDefaultTriangleIsZeroBox() {

@@ -410,15 +410,15 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 					color.addTo(((Vertex) p2).getColor(u));
 					color.addTo(((Vertex) p3).getColor(v));
 				} else {
-					double cr = vertexData.getRed(ind1) +
-							vertexData.getRed(ind2) +
-							vertexData.getRed(ind3);
-					double cg = vertexData.getGreen(ind1) +
-							vertexData.getGreen(ind2) +
-							vertexData.getGreen(ind3);
-					double cb = vertexData.getBlue(ind1) +
-							vertexData.getBlue(ind2) +
-							vertexData.getBlue(ind3);
+					double cr = vertexData.getRed(ind1) * w +
+							vertexData.getRed(ind2) * u +
+							vertexData.getRed(ind3) * v;
+					double cg = vertexData.getGreen(ind1) * w +
+							vertexData.getGreen(ind2) * u +
+							vertexData.getGreen(ind3) * v;
+					double cb = vertexData.getBlue(ind1) * w +
+							vertexData.getBlue(ind2) * u +
+							vertexData.getBlue(ind3) * v;
 
 					color = new RGB(cr, cg, cb);
 				}
