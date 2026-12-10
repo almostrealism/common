@@ -46,10 +46,14 @@ Scope is confined to `base/code` (`io.almostrealism.expression`) and the tests t
 exercise those classes (which physically live in `engine/utils/src/test`, the module that
 hosts `TestSuiteBase`). No production call site changes behaviour beyond the fold.
 
-## Current state (verified on this branch)
+## Baseline state (master at planning time)
 
-`git diff --stat origin/master...HEAD` lists only this plan document: the branch's code
-equals master, so every "today" statement below is a statement about master.
+This section is a historical baseline: it records the state of `master` when the plan was
+written, before the `Logarithm.of` fold landed. Every "today" statement below is therefore a
+statement about master, **not** about this branch's final diff — the branch has since
+implemented the change, so `git diff --stat origin/master...HEAD` now lists
+`Logarithm.java`, `UnaryMathFunction.java`, the `MathFunctionExpressionTests` updates and this
+document. See the resolution note at the top for the delivered contract.
 
 ### The folding mechanism
 
