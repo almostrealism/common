@@ -123,7 +123,8 @@ In scope, all under `tools/mcp/manager/`:
 4. A short section in `tools/mcp/manager/README.md`.
 5. Unit tests: the submit-path cases in a new `test_workstream_submit_collision.py`
    (see Tests for why not `test_workstream_submit.py`), the read-tool cases in
-   `test_workstream_tools.py`.
+   `test_workstream_tools.py`, and neutralising the guard in the existing submit tests of
+   every module that reaches `_controller_post` (listed under Tests).
 
 Out of scope:
 
@@ -157,8 +158,8 @@ owner/operator's manual submissions.
 **Placement in the function.** Insert the check after the archived-workstream checks and
 `server._require_workstream_in_scope`, and *before* the payload is built and
 `server._controller_post("/api/submit", ...)` is called — the point past which the job
-is irreversibly submitted. Skip entirely when `queue_behind_inflight` is true (but still
-compute nothing; just bypass).
+is irreversibly submitted. When `queue_behind_inflight` is true, skip the check entirely:
+make none of its controller or GitHub reads.
 
 **The helper.** Add a module-level helper in `workstream_submit_tools.py`, e.g.
 `_detect_submit_collision(resolved_workstream_id, repo_url, branch)`, returning a
@@ -345,6 +346,29 @@ example a `setUp` patch of `_detect_submit_collision` returning `None`, shared t
 `manager_test_support`) rather than editing each test, so they keep
 exercising what they were written for.
 
+`test_workstream_submit.py` is not the only module affected. Ten other test modules call
+`workstream_submit_task`: `test_dispatch_capable_matrix.py`, `test_prompt_pr_lint.py`,
+`test_server.py`, `test_submit_resource_limits.py`, `test_workspace_tools.py`,
+`test_workstream_tools.py`, and under `tests/`, `test_accepted_merge_resolutions.py`,
+`test_agent_permission_bypass.py`, `test_job_controls.py` and
+`test_sensitive_file_protection.py`. Any of them whose workstream resolves (by a patched
+`_find_workstream` / `_find_workstream_by_branch`, or through a patched `_controller_get`
+that answers the workstream-list read) and that reaches `_controller_post` will now run
+the collision reads too. For example, `test_workspace_tools.py`'s
+`test_submit_allowed_for_live` patches `_find_workstream` and `_controller_post` but not
+`_controller_get` or `_find_open_pr_by_branch`. Two failure modes follow:
+
+- **Unpatched reads** go to the real controller and GitHub, as described above.
+- **A blanket `_controller_get` mock** (one `return_value` for every path) would answer
+  `/jobs/active` with whatever it returns for the workstream list. If that is a non-empty
+  list, the guard reads its entries as active jobs and refuses a submission the test
+  expected to succeed.
+
+Before the guard lands, grep each of these modules for tests that reach `_controller_post`
+and apply the same shared neutraliser to them. Tests that are refused before the
+workstream resolves (archived, operator-only, self-submission, PR-instruction, removed
+legacy parameters) never reach the guard and need nothing.
+
 1. **Refuses on a pending `SUBMITTED` job.** Patch the active endpoint to `[]` and pending
    to one `SUBMITTED` entry; assert `ok is False`, the error names the job id and
    description, and `queue_behind_inflight` is suggested.
@@ -378,7 +402,8 @@ In `test_workstream_tools.py` (extend the existing active/pending job fixtures):
 
 Run: `python -m pytest tools/mcp/manager/test_workstream_submit_collision.py
 tools/mcp/manager/test_workstream_submit.py tools/mcp/manager/test_workstream_tools.py`
-(bounded selection; three files is within the five-file cap), and
+(bounded selection; three files is within the five-file cap), then the other affected
+modules listed above in further invocations of at most five files each, and
 `scripts/check-python-file-lengths.sh` to confirm no file crossed 1,600 lines
 (`test_workstream_tools.py` is about 1,350 before the three new cases). Optionally run the Java
 `McpToolDiscoveryTest` read-only to confirm the added parameter did not regress tool
@@ -397,7 +422,8 @@ all present together at the end:
    `workstream_list` (`workstream_tools.py`).
 3. **Docs.** Four docstrings + `tools/mcp/manager/README.md` collision-guard section.
 4. **Tests.** The cases above in the new `test_workstream_submit_collision.py` and in
-   `test_workstream_tools.py`.
+   `test_workstream_tools.py`, plus the shared guard neutraliser applied to the existing
+   submit tests that reach `_controller_post`.
 
 Suggested `commit.txt` subject: `Refuse workstream submissions colliding with in-flight agents`.
 
