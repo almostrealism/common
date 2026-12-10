@@ -18,7 +18,7 @@ unless they are marked as fragments. The test also asserts each behavioral claim
 about its example: top-1 recall of a planted neighbor, unchanged results after a save and reload,
 exclusion after a model change until the records are re-embedded, that `searchIdentifiers` returns
 the nearest records without loading any of them, and that a closed store rejects record
-insertion and every vector operation.
+insertion and every change to the vector index.
 
 ---
 
@@ -151,7 +151,13 @@ search queries the index under the vector lock, releases it, and then takes the 
 `searchIdentifiers` only to check that each candidate id is still stored, `search` also to load
 each result's record. It never holds both locks at once. A model change on one thread therefore
 cannot destroy an index another thread is still using, and a flush on one thread and puts on
-another do not lose records. Above the store, `ProtobufWaveDetailsStore` runs every record write,
+another do not lose records. A flush is not one atomic snapshot, though: it writes the record
+side under the monitor, releases it, and only then saves `hnsw.bin` under the vector lock. A
+`put` or `delete` that runs between the two leaves `hnsw.bin` one vector ahead of (or behind) the
+records on disk until the next flush or `close()`. If the process stops in that gap, the reopened
+index may hold a vector whose record was never committed — search leaves it out, because
+`searchIdentifiers` keeps only stored ids — or a record deleted in the gap comes back (its
+deletion was never committed) without its vector, so search does not find it. Above the store, `ProtobufWaveDetailsStore` runs every record write,
 a model declaration together with its backfill, and `insertEmbedding` under its own lock, so a
 backfill cannot interleave with a concurrent switch to another model.
 
@@ -406,12 +412,13 @@ same ground.
   `indexedEmbeddingCount()` or `hasEmbedding(id)` alone will see a reopened index full of
   old-width vectors as complete, and will not rebuild it. The indexed width is not yet exposed
   above the disk store.
-- **Use after close.** A closed store rejects record insertion and every vector operation:
-  `put` (with or without a vector), `insertEmbedding` and `setIndexModel` all throw
-  `IllegalStateException`. `flush()` is a no-op. A search returns no results, because `close()`
-  releases the index. Reads and `delete`, by contrast, do not throw: `close()` clears the id map,
-  so `get` returns `null`, `containsKey` is `false`, `size()` is `0` and `delete` does nothing —
-  the store reads as empty rather than as closed. A read after `close()` is therefore a silent
+- **Use after close.** A closed store rejects record insertion and every change to the vector
+  index: `put` (with or without a vector), `insertEmbedding` and `setIndexModel` all throw
+  `IllegalStateException`. `flush()` is a no-op. Queries of the vector index do not throw:
+  because `close()` releases the index, a search returns no results, `hasIndexedEmbedding` is
+  `false` and `indexedEmbeddingCount()` is `0`. Record reads and `delete` do not throw either:
+  `close()` clears the id map, so `get` returns `null`, `containsKey` is `false`, `size()` is `0`
+  and `delete` does nothing — the store reads as empty rather than as closed. A read after `close()` is therefore a silent
   misuse: it returns a wrong answer with no error. Do not use a store after closing it.
 
 ```java
@@ -424,10 +431,14 @@ assertThrowsIllegalState(() -> store.setIndexModel("model-a"));
 assertThrowsIllegalState(() -> store.put("rec-3", makeRecord("rec-3", "late", 3)));
 assertThrowsIllegalState(() -> store.put("rec-4", makeRecord("rec-4", "late", 4), vector));
 
-// Reads and search see an empty store, without failing:
+// Reads, search and delete see an empty store, without failing:
 store.search(vector, 10).isEmpty();          // true
 store.searchIdentifiers(vector, 10).isEmpty(); // true
+store.hasIndexedEmbedding("rec-0");           // false
+store.indexedEmbeddingCount();                // 0
 store.get("rec-0");                           // null
+store.containsKey("rec-0");                   // false
+store.delete("rec-0");                        // returns normally
 store.size();                                 // 0
 
 // flush() returns normally, and a fresh store still loads the committed records:

@@ -49,8 +49,8 @@ import static org.almostrealism.persist.index.test.DiskStoreTestSupport.vec;
  * similarities, search results survive a store save/reload unchanged, and a change of index
  * model excludes stored vectors until they are re-embedded. It also asserts that
  * {@link ProtobufDiskStore#searchIdentifiers} returns the nearest identifiers without loading
- * any record, and that a closed store rejects record insertion and every vector operation
- * while its reads see an empty store.
+ * any record, and that a closed store rejects record insertion and every change to the vector
+ * index while its reads, vector-index queries and {@code delete} see an empty store.
  *
  * <p>The model-keyed rebuild is exercised at the {@link ProtobufDiskStore} layer — the
  * {@code hnsw.model} marker and the {@link ProtobufDiskStore#setIndexModel} /
@@ -346,11 +346,14 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 
 	/**
 	 * Page section "Known limits and future direction" (use after close): once a store is
-	 * closed, its write and vector operations reject the call with {@link IllegalStateException}
-	 * ({@code put} with or without a vector, {@link ProtobufDiskStore#insertEmbedding} and
-	 * {@link ProtobufDiskStore#setIndexModel}), while a search returns an empty list and a read
-	 * sees an empty store ({@code get} returns {@code null} and {@code size()} is 0) because
-	 * {@code close()} releases the index and clears the id map rather than guarding every read.
+	 * closed, record insertion and every change to the vector index reject the call with
+	 * {@link IllegalStateException} ({@code put} with or without a vector,
+	 * {@link ProtobufDiskStore#insertEmbedding} and {@link ProtobufDiskStore#setIndexModel}).
+	 * Queries see an empty store instead of failing, because {@code close()} releases the index
+	 * and clears the id map rather than guarding every read: a search returns an empty list,
+	 * {@link ProtobufDiskStore#hasIndexedEmbedding} is {@code false},
+	 * {@link ProtobufDiskStore#indexedEmbeddingCount} is 0, {@code get} returns {@code null},
+	 * {@code containsKey} is {@code false}, {@code delete} returns normally and {@code size()} is 0.
 	 * {@link ProtobufDiskStore#flush()} on a closed store returns normally, and the records
 	 * committed by {@code close()} remain loadable by a fresh store.
 	 */
@@ -376,7 +379,13 @@ public class VectorIndexExamplesTest extends TestSuiteBase {
 				store.search(vector, 10).isEmpty());
 		Assert.assertTrue("searchIdentifiers on a closed store returns nothing",
 				store.searchIdentifiers(vector, 10).isEmpty());
+		Assert.assertFalse("a closed store reports no indexed embedding",
+				store.hasIndexedEmbedding("rec-0"));
+		Assert.assertEquals("a closed store reports no indexed embeddings",
+				0, store.indexedEmbeddingCount());
 		Assert.assertNull("a closed store reads as empty", store.get("rec-0"));
+		Assert.assertFalse("a closed store contains no keys", store.containsKey("rec-0"));
+		store.delete("rec-0");
 		Assert.assertEquals("a closed store reports no records", 0, store.size());
 
 		store.flush();
