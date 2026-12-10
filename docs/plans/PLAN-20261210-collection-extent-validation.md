@@ -237,14 +237,18 @@ Home: `engine/utils/src/test/java/org/almostrealism/collect/test/TraversalPolicy
 3. **1-D zero with `tolerateZero`** — `new TraversalPolicy(true, 0)` (and the long overload)
    succeeds and yields `getTotalSizeLong() == 0`, matching the existing `new TraversalPolicy(true)`
    zero-dimension behaviour.
-4. **Overflow** — a product that wraps `long`, e.g. `new TraversalPolicy(1L << 62, 1L << 2)`,
-   throws with the overflow message; verify the pre-fix code would have wrapped to a positive
-   (masked) total. Keep a companion case just under the limit (`new TraversalPolicy(Integer.MAX_VALUE)`,
-   already present) to pin the boundary from below.
-   <!-- TODO(review): the `1L << 62, 1L << 2` example wraps to exactly 0, not a positive
-        masked total, so pre-fix code already throws it as a zero-size error; assert on the
-        overflow MESSAGE, and for a true "masked positive" case pick a product whose wrapped
-        value lands in (0, MAX_SIZE]. -->
+4. **Overflow (masked-positive)** — a product that wraps `long` to a *positive* value that is
+   itself within the accepted range, which is the case the old `total < 0` heuristic silently
+   misses. Use `new TraversalPolicy(1L << 59, 33)`: the true total `33 * 2^59 = 2^64 + 2^59`
+   wraps to exactly `2^59`, a positive value below `MAX_SIZE` (`2^60 - 1`), so the pre-fix code
+   accepts it and builds a shape whose reported total is off by `2^64`. After the fix,
+   `Math.multiplyExact` rejects it; assert the overflow message. Note that `dims[0] = 1L << 59`
+   is itself valid (below `MAX_SIZE`), so the overflow is produced by the multiplication, not the
+   first-dimension check. (Picking a product that wraps to `0` or to a negative value — e.g.
+   `1L << 62, 1L << 2`, which wraps to exactly `0` — would *not* exercise the masking: pre-fix,
+   the existing zero and `total < 0` guards already reject those, so only a wrap into
+   `(0, MAX_SIZE]` distinguishes the new behaviour.) Keep a companion case just under the limit
+   (`new TraversalPolicy(Integer.MAX_VALUE)`, already present) to pin the boundary from below.
 
 5. **Regression guards for the touched callers**, in their own modules:
    - `NextTokenDatasetTest` (engine/ml): an empty region (`start == end`) is rejected by the
