@@ -84,6 +84,7 @@ on:
           - "pdsl"
           - "retrospective"
           - "backlog-triage"
+          - "security"
       force:
         description: "Submit even if at capacity or one ran recently"
         required: false
@@ -140,6 +141,11 @@ on:
         type: boolean
       ignore_interval_backlog_triage:
         description: "Run the backlog triage even if its minimum interval has not passed (a round still in progress blocks it)"
+        required: false
+        default: false
+        type: boolean
+      ignore_interval_security:
+        description: "Run the security QA even if its minimum interval has not passed (a round still in progress blocks it)"
         required: false
         default: false
         type: boolean
@@ -1210,7 +1216,7 @@ jobs:
       force: ${{ github.event.inputs.force || 'false' }}
       ignore-interval: ${{ github.event.inputs.ignore_interval_retrospective || 'false' }}
       prompt: retrospective
-      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- ci/qa-"}'
+      template-vars: '{"REVIEW_SINCE": "14 days ago", "QA_PREFIXES": "qa/docs- qa/defect- qa/flaky- qa/coverage- qa/consolidate- qa/concept- qa/generalize- qa/performance- qa/pdsl- qa/retro- qa/backlog-triage- qa/security- ci/qa-"}'
       protect-test-files: "true"
       enforce-changes: "true"
       max-enforce-changes-retries: "0"
@@ -1267,6 +1273,69 @@ jobs:
       # role — the deliberate, role-bearing home for the master-blocking raise.
       tracker-capabilities: planner
       description: "Triage the tracker backlog: fold duplicates, raise blockers, shortlist"
+      controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
+      cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+    secrets:
+      FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+
+  # ── Quality Assurance — Security Review (pilot) ──────────
+  # A proactive, defensive review of our own code: it takes ONE bounded security
+  # area per run (shell/process execution, path traversal, deserialization,
+  # authorization, secrets handling, GitHub Actions posture, dependency audit, or
+  # the agent-harness guardrails themselves) and goes deep, rotating across runs
+  # so the whole surface is covered over weeks. Its deliverable is a fix and a
+  # regression test that asserts the safe behaviour, never an exploit; a graceful
+  # decline of an item outside what the agent may help with is a first-class
+  # outcome, and an honest "this area is sound" is a real result. A pilot like
+  # flaky-qa/concept-qa/generalization-qa/backlog-triage: gated by the shared
+  # MAX_OPEN_PRS, so it does not raise the open-PR limit. Its interval is 7 days —
+  # the longest, with flaky-qa and the retrospective — because a security finding
+  # needs careful human triage and findings must not pile up faster than the owner
+  # can review and (for sensitive ones) handle them privately. Pins claude/opus at
+  # max effort, as generalization-qa/performance-qa/pdsl-qa do: security reasoning
+  # (is this reachable? what is the real impact? is this input trusted?) is the
+  # synthesis a model under-thinks at lower effort. Keeps the test lock on, since a
+  # fix adds a regression test and must not weaken what existing tests assert. It
+  # files findings as ordinary backlog tracker tasks (tracker_create_task), which
+  # needs no tracker role — the same way concept-qa and generalization-qa file
+  # their out-of-scope follow-ups — so it carries no tracker-capabilities. Where a
+  # finding's detail may be described is data, not a prompt rewrite: the caller
+  # selects the public findings fragment through SECURITY_FINDINGS_FRAGMENT (a
+  # private consumer would select the private variant), the way the retrospective
+  # selects its visibility fragment. Its template is this repository's own
+  # (security-review.txt), passed by path and read as data, not offered as a
+  # built-in selector. A caller of qa-round.yaml.
+  security-qa:
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.agent == 'all' ||
+      github.event.inputs.agent == 'security'
+    permissions:
+      contents: write
+      pull-requests: write
+
+    # Serialize so two merges landing together cannot both pass the gate.
+    concurrency:
+      group: security-qa
+      cancel-in-progress: false
+
+    uses: ./.github/workflows/qa-round.yaml
+    with:
+      round-name: "security-qa"
+      branch-prefix: "qa/security-"
+      min-interval-days: 7
+      # The workflow's MAX_OPEN_PRS; see the note above the jobs.
+      max-open-prs: 14
+      force: ${{ github.event.inputs.force || 'false' }}
+      ignore-interval: ${{ github.event.inputs.ignore_interval_security || 'false' }}
+      prompt: tools/ci/prompts/security-review.txt
+      # The public findings-visibility policy: detail in a private tracker task,
+      # terse public PR, sensitive findings filed privately. A private consumer
+      # selects security-findings-private.txt instead.
+      template-vars: '{"SECURITY_FINDINGS_FRAGMENT": "security-findings-public.txt"}'
+      protect-test-files: "true"
+      phase-configs: '{"primary": {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"}}'
+      description: "Review one security area of our own code and fix what it finds"
       controller-url: ${{ vars.FLOWTREE_CONTROLLER_URL }}
       cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
     secrets:

@@ -190,14 +190,19 @@ public class VoiceAllocator {
 	}
 
 	/**
-	 * Releases the voice playing the specified note.
+	 * Releases the voice still sounding the specified note.
+	 * <p>
+	 * A note struck again while an earlier voice for it is still in its release
+	 * phase occupies a second voice. Only a voice that has not begun releasing is
+	 * a candidate, so the note-off reaches the voice still sounding the note rather
+	 * than the earlier one that is already fading out.
 	 *
 	 * @param midiNote the MIDI note number to release
-	 * @return the released voice state, or null if no voice was playing this note
+	 * @return the released voice state, or null if no voice was still sounding this note
 	 */
 	public VoiceState release(int midiNote) {
-		VoiceState voice = findVoiceByNote(midiNote);
-		if (voice != null && !voice.isReleasing()) {
+		VoiceState voice = findVoiceByNote(midiNote, false);
+		if (voice != null) {
 			voice.noteOff();
 			return voice;
 		}
@@ -237,11 +242,16 @@ public class VoiceAllocator {
 	}
 
 	/**
-	 * Finds a voice currently playing the specified note.
+	 * Finds an active voice assigned to the specified note.
+	 *
+	 * @param midiNote         the MIDI note number to look for
+	 * @param includeReleasing whether a voice already in its release phase may be returned
+	 * @return the first matching voice, or null if there is none
 	 */
-	private VoiceState findVoiceByNote(int midiNote) {
+	private VoiceState findVoiceByNote(int midiNote, boolean includeReleasing) {
 		for (VoiceState voice : voices) {
-			if (voice.isActive() && voice.getMidiNote() == midiNote) {
+			if (voice.isActive() && voice.getMidiNote() == midiNote
+					&& (includeReleasing || !voice.isReleasing())) {
 				return voice;
 			}
 		}
@@ -257,7 +267,7 @@ public class VoiceAllocator {
 				return null;
 
 			case SAME_NOTE:
-				VoiceState sameNote = findVoiceByNote(midiNote);
+				VoiceState sameNote = findVoiceByNote(midiNote, true);
 				if (sameNote != null) return sameNote;
 				// Fall through to oldest if no same note
 				return findOldestVoice();
