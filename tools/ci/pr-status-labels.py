@@ -20,8 +20,10 @@ What decides each state (``derive``), for the pull request's head commit:
     - not finished: ``ci: full tests``
     - it succeeded, and the newest ``Test Checks`` and the validate run's
       ``All Checks`` passed:
-      ``ci: ready for review`` (``ci: needs attention`` instead when the pull
-      request has a merge conflict)
+      ``ci: ready for review`` (a merge conflict instead reads ``ci: auto-fix``
+      when a conflict-resolution job is in flight for the head commit — the
+      ``conflict-resolution`` commit status — and ``ci: needs attention``
+      otherwise)
     - failed, and an agent was sent (``auto-resolve-python-submit`` succeeded,
       or ``auto-resolve`` staged a request in the latest attempt):
       ``ci: auto-fix``, or ``ci: review limit`` when the controller refused it
@@ -37,6 +39,11 @@ What decides each state (``derive``), for the pull request's head commit:
       run, or finds nothing left to change, which starts the test run. When
       the controller refused it because the pull request reached the per-PR
       remediation cap: ``ci: review limit``.
+    - no agent, but the run succeeded and the ``review-settled`` marker is
+      present: the review loop settled on ignored-only changes (every change
+      since the previous validate run is under a ``.ftignore``-marked
+      directory), so the controller starts the test run — ``ci: auto-review``,
+      not ``ci: needs attention``.
     - no agent, and ``expect_test_run`` is off (a repository with no separate
       test-run stage): a passing validate run is ``ci: ready for review``
       itself, subject to the same merge-conflict check as above.
@@ -46,7 +53,7 @@ What decides each state (``derive``), for the pull request's head commit:
 A draft plan pull request can also carry ``ci: ready to launch``: a marker that
 an approver marking it ready for review now would launch an implementation
 agent. It mirrors the conditions of the ready-for-review chain
-(``ready-plan.yaml`` -> ``plan-ready.yaml`` -> ``verify-completion.yaml`` ->
+(``pr-target-ready-plan.yaml`` -> ``plan-ready.yaml`` -> ``verify-completion.yaml`` ->
 ``implement-plan.yaml``) that the ready-for-review transition runs — see
 ``ready_to_launch``. The chain's in-flight-workstream guard is not among them:
 the labeller holds no controller credentials, so the marker can show while a
@@ -184,6 +191,13 @@ IMPLEMENTING = "ci: implementing"
 # controller refuses a remediation pass because the per-PR cap is reached.
 CAP_STATUS = "remediation-cap"
 
+# The commit status dispatch-conflict-resolution.py sets on a head commit when
+# it dispatches a conflict-resolution job for a dirty pull request. While it is
+# in flight the pull request is a fix in progress (ci: auto-fix), not one that
+# needs attention. The status is on the conflicted head commit, so a push that
+# resolves the conflict moves the head off it and the label clears by itself.
+CONFLICT_STATUS = "conflict-resolution"
+
 # label -> (colour, description, hours in the state before it is stalled;
 # None never stalls).
 LABELS = {
@@ -219,6 +233,13 @@ TEST_SUBMITTERS = ("auto-resolve-python-submit",)
 # so ci: implementing is read from this job, not from the run's own conclusion.
 IMPLEMENT_SUBMITTERS = ("implement / verify",)
 STAGED_REQUEST = "auto-resolve-request"
+
+# The artifact auto-review uploads when a push settled the review loop because
+# the diff since the previous validate run touched only .ftignore-marked
+# directories. A completed validate run that carries it and sent no review agent
+# is the loop ending — the controller starts the test run — not a run that
+# finished without sending an agent, so it must not read as ci: needs attention.
+SETTLE_MARKER = "review-settled"
 
 # A repository with no plan-approval workflow at all (no draft-plan convention,
 # no "docs/plans" directory) disables the ready-to-launch marker entirely by
@@ -267,7 +288,13 @@ class Config:
     validate_submitters: tuple = VALIDATE_SUBMITTERS
     test_submitters: tuple = TEST_SUBMITTERS
     staged_request: str = STAGED_REQUEST
+    settle_marker: str = SETTLE_MARKER
     cap_status: str = CAP_STATUS
+    # The commit-status context a dispatched conflict-resolution job is marked
+    # with (dispatch-conflict-resolution.py). Empty disables the in-progress
+    # reading, for a repository with no conflict dispatcher — a dirty pull
+    # request there stays ci: needs attention.
+    conflict_status: str = CONFLICT_STATUS
     max_attempts: int = MAX_ATTEMPTS
     retry_decision_minutes: int = RETRY_DECISION_MINUTES
     # Whether the pipeline runs a separate, later test-run stage after the
@@ -374,11 +401,21 @@ def derive(facts, now, config=DEFAULTS):
     ``facts`` is what ``gather`` collects: the pull request, its head commit's
     newest validate and test runs, those runs' jobs, whether a request was
     staged, and the head commit's check runs. ``since`` is when the state
-    began, which decides whether it has stalled."""
+    began, which decides whether it has stalled.
+
+    A conflicted pull request gets no ``pull_request`` run at all — GitHub
+    builds no trial-merge commit for a dirty head — so such a head reaches none
+    of the run-based branches below. When a conflict-resolution job is in flight
+    for it, that is reported first, ahead of the run-dependent logic; a dirty
+    head that does carry a run is still handled within those branches."""
     pr = facts["pr"]
     test = facts.get("test_run")
     validate = facts.get("validate_run")
     checks = facts.get("check_runs", [])
+    if pr.get("mergeable_state") == "dirty" and not test and not validate \
+            and facts.get("conflict_resolving"):
+        return AUTO_FIX, pr.get("updated_at"), \
+            "merge conflict; a conflict-resolution agent is resolving it"
     if test:
         started = test.get("run_started_at") or test.get("created_at")
         if test.get("status") != "completed":
@@ -393,6 +430,9 @@ def derive(facts, now, config=DEFAULTS):
                 return NEEDS_ATTENTION, finished, \
                     "Test Checks passed but All Checks has not"
             if pr.get("mergeable_state") == "dirty":
+                if facts.get("conflict_resolving"):
+                    return AUTO_FIX, finished, \
+                        "merge conflict; a conflict-resolution agent is resolving it"
                 return NEEDS_ATTENTION, finished, "merge conflict with the base"
             return READY, finished, "both runs passed"
         if test.get("conclusion") == "cancelled":
@@ -420,15 +460,27 @@ def derive(facts, now, config=DEFAULTS):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
             return AUTO_REVIEW, finished, "review agent sent"
+        if facts.get("settled") and validate.get("conclusion") == "success":
+            return AUTO_REVIEW, finished, \
+                "settled on ignored-only changes; the test run is starting"
         if validate.get("conclusion") == "cancelled":
             return NEEDS_ATTENTION, finished, "validate run cancelled"
         if not config.expect_test_run and validate.get("conclusion") == "success" \
                 and gate_passed(checks, config.all_checks):
             if pr.get("mergeable_state") == "dirty":
+                if facts.get("conflict_resolving"):
+                    return AUTO_FIX, finished, \
+                        "merge conflict; a conflict-resolution agent is resolving it"
                 return NEEDS_ATTENTION, finished, "merge conflict with the base"
             return READY, finished, "validate run passed"
         return NEEDS_ATTENTION, finished, \
             "validate run finished without sending an agent"
+    # A dirty head gets no run at all — GitHub builds no trial-merge commit for
+    # it — so a conflict that no agent is resolving (the in-flight case returned
+    # AUTO_FIX at the top) reaches here, not ci: validating, which would wait on
+    # a run that can never start.
+    if pr.get("mergeable_state") == "dirty":
+        return NEEDS_ATTENTION, pr.get("updated_at"), "merge conflict with the base"
     return VALIDATING, pr.get("updated_at"), "no run for the head commit yet"
 
 
@@ -464,7 +516,7 @@ def draft_plan_pr(pr, repo):
     a draft — the state a plan branch's pull request is in while it awaits
     approval.
 
-    This is ``ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
+    This is ``pr-target-ready-plan.yaml``'s trigger (``pull_request_target`` of a draft
     marked ready, base the default branch) together with ``plan-ready.yaml``'s
     fork guard (the head is a branch in this repository); ``ready_to_launch``
     rechecks it."""
@@ -511,11 +563,11 @@ def ready_to_launch(facts, repo, config=DEFAULTS):
     """Whether, if an approver switched this draft pull request to ready for
     review now, that switch would launch an implementation agent.
 
-    It mirrors the conditions of the ``ready-plan.yaml`` -> ``plan-ready.yaml``
+    It mirrors the conditions of the ``pr-target-ready-plan.yaml`` -> ``plan-ready.yaml``
     -> ``verify-completion.yaml`` -> ``implement-plan.yaml`` chain a
     ready-for-review transition runs: the pull request is an open draft of this
     repository, targeting its default branch, with a head branch here and not a
-    fork (``ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard,
+    fork (``pr-target-ready-plan.yaml``'s trigger and ``plan-ready.yaml``'s fork guard,
     ``draft_plan_pr``), and its changed files are a launchable plan — docs-only
     with a new plan document (``plan-ready.yaml``'s docs-only gate and
     ``implement-plan.yaml``'s added-plan ``detect-plan``, ``plan_only``). A plan
@@ -671,9 +723,10 @@ class StatusClient(flakes.GitHubClient):
         request.add_header("Authorization", "Bearer %s" % self.token)
         if data is not None:
             request.add_header("Content-Type", "application/json")
-        with urllib.request.urlopen(
-                request, timeout=flakes.REQUEST_TIMEOUT_SECONDS) as response:
-            response.read()
+        # Retry a transient 5xx/429/connection failure the same way reads do
+        # (StatusClient.get goes through the inherited _request), so a blip while
+        # applying a label does not fail the whole labelling run.
+        flakes.read_with_retry(request)
 
 
 def open_pulls(client, branch=None):
@@ -701,6 +754,24 @@ def capped_at(statuses, config=DEFAULTS):
     return None
 
 
+def conflict_resolving(statuses, config=DEFAULTS):
+    """Whether a conflict-resolution job is in flight for the head commit.
+
+    True when the newest status of ``config.conflict_status`` is present and not
+    failed — ``dispatch-conflict-resolution.py`` sets it ``pending`` on dispatch,
+    and a push that resolves the conflict moves the head off the commit, so the
+    status is only ever read for a head that is still conflicted. Statuses are
+    newest first and only the newest of a context counts. A repository with no
+    conflict dispatcher leaves ``config.conflict_status`` empty, which this never
+    matches."""
+    if not config.conflict_status:
+        return False
+    for status in statuses:
+        if status.get("context") == config.conflict_status:
+            return status.get("state") != "failure"
+    return False
+
+
 def gather(client, pr, config=DEFAULTS):
     """Everything ``derive`` reads about one pull request."""
     sha = pr["head"]["sha"]
@@ -722,16 +793,38 @@ def gather(client, pr, config=DEFAULTS):
         # past 100 check runs, and the newest gate may be on a later page.
         "check_runs": client.get_all(
             "commits/%s/check-runs" % sha, "check_runs"),
-        # Only a pipeline with a cap-status convention has a status to read;
-        # without one the request is skipped, so a consumer needs statuses:read
-        # only when it configures the cap.
-        "capped": capped_at(client.get_all("commits/%s/statuses" % sha), config)
-        if config.cap_status else None,
+        "capped": None,
+        "conflict_resolving": False,
     }
+    # One statuses read feeds both the cap and the conflict-in-flight readings;
+    # a pipeline that configures neither skips it, so a consumer needs
+    # statuses:read only when it sets one of them.
+    if config.cap_status or config.conflict_status:
+        statuses = client.get_all("commits/%s/statuses" % sha)
+        if config.cap_status:
+            facts["capped"] = capped_at(statuses, config)
+        facts["conflict_resolving"] = conflict_resolving(statuses, config)
     validate = facts["validate_run"]
     if validate and validate.get("status") == "completed":
         facts["validate_jobs"] = client.get_all(
             "actions/runs/%d/jobs?filter=all" % validate["id"], "jobs")
+        # An auto-review that settled on ignored-only changes sends no agent, so
+        # confirm the settle from its marker artifact rather than reading the run
+        # as finishing without one. Only a successful run with no submitter can
+        # settle this way, so the marker is only looked for then.
+        if config.settle_marker and validate.get("conclusion") == "success" \
+                and not submitted(facts["validate_jobs"], config.validate_submitters):
+            # Count only a live marker. The artifact is retained for a day, but
+            # GitHub keeps listing it after it expires; an expired marker is from
+            # an older run and must not settle this one, or a successful validate
+            # run with no submitter would read as ci: auto-review when it did not
+            # settle. (The earlier-attempt auto-review-request check in
+            # analysis.yaml filters expired artifacts the same way.)
+            facts["settled"] = any(
+                not artifact.get("expired")
+                for artifact in client.get(
+                    "actions/runs/%d/artifacts?name=%s"
+                    % (validate["id"], config.settle_marker)).get("artifacts", []))
     test = facts["test_run"]
     if test and test.get("status") == "completed" \
             and test.get("conclusion") != "success":

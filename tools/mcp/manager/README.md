@@ -128,7 +128,7 @@ inputs `project_create_branch` sends it.
 |------|-------|-------------|
 | `project_create_branch` | pipeline | Dispatch the merge-triggered `plan-next-task` job on demand. Prefer `workstream_register` with `plan_instructions`/`plan_content` for deliberately-started work (see above). |
 | `project_verify_branch` | pipeline | Dispatch verify-completion workflow against a workstream's planning document |
-| `project_commit_plan` | pipeline | Commit a plan document to a branch (defaults the path to the workstream's configured planning document); a plan under `docs/plans/` without lifecycle front matter gets a `status: proposed` header, and one with a malformed header is refused |
+| `project_commit_plan` | pipeline | Commit a plan document to a branch (defaults the path to the workstream's configured planning document); a plan under the plan directory without lifecycle front matter gets a `status: proposed` header, and one with a malformed header is refused. The plan directory is `docs/plans/` unless `plans_dir` names a different one, so a consumer repository whose plans live elsewhere gets the same header management and auto-generated path for its own directory |
 
 **Planned:** Add `github_dismiss_code_scanning_alert` — dismiss GitHub Advanced Security
 code-scanning alerts by alert number (e.g., to close bot-generated scanner warnings on
@@ -148,7 +148,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
 | `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |
-| `github_list_runners` | github | List the organization's self-hosted Actions runners (name, status, busy, labels) as the controller sees them; optional `org` defaults to the controller's configured organization |
+| `github_list_runners` | github | List the organization's self-hosted Actions runners (name, status, busy, labels) as the controller sees them; an unscoped caller may omit `org` to use the controller's configured organization, while a workspace-scoped caller must name an in-scope `org` (an empty `org` is rejected rather than falling through to the default) |
 | `github_run_artifacts` | github | List a workflow run's artifacts, or read files inside one (e.g. the `crash-reports-*` dumpstreams and `hs_err_pid*.log`); read-only, archives over 1 MB are refused and at most `max_bytes` (capped at 1 MB) of member content is decompressed |
 | `github_list_open_prs` | github | List open PRs for a repo |
 | `github_create_pr` | github | Create a pull request |
@@ -429,6 +429,26 @@ bypass what this server rejects, and clamps `postCompletionTimeoutSeconds` to th
 2400s ceiling. The `mcp__ar-test-runner__start_test_run` tool enforces the mirror image
 of this rule for interactive agent use: it rejects `test_group`/`test_groups` (CI-shard
 reproduction) outright and caps `timeout_minutes` at 40.
+
+## Pull-Request Instructions
+
+`workstream_submit_task` refuses a coding-agent prompt that tells the agent to open,
+create or raise a pull request while `auto_create_pr` is off. Coding agents do not
+reliably open pull requests: the controller opens one for the job's branch when the
+job succeeds, and only when `auto_create_pr=true` is set. A pull-request instruction
+left in the prompt with `auto_create_pr` off produces a pushed branch with no pull
+request, so the work is invisible until someone notices.
+
+The official mechanism is `auto_create_pr=true` (plus `create_pr_as_draft=true` when
+the pull request carries a plan awaiting approval). With `auto_create_pr=true` the
+phrase is harmless and the check is skipped. Instructions *about an existing* pull
+request — "update the PR description", "reply on the PR", "submit the PR review" — are
+not flagged: the linter fires only on the verbs open/create/raise/file/submit applied
+to the pull request itself, and an adjectival "open" ("the branch already has an open
+PR") is excluded by the matcher. For the rare job that must open a pull request itself,
+`allow_pr_instruction=true` overrides the check — the same escape-hatch shape as
+`allow_commit_language`. The matcher lives in
+[`prompt_linting.py`](prompt_linting.py) beside the commit-language linter.
 
 ## Letting a Job Edit Agent Tooling (`.claude/hooks/`)
 

@@ -118,7 +118,11 @@ by default ten seconds), and reads the clip's valid length at run time:
 
 - **Input contract.** A clip must be at least `Clap2Config.MIN_CLIP_SAMPLES` (one analysis window);
   a shorter clip is rejected with an `IllegalArgumentException`. The centered STFT reflect-pads a
-  clip by half a window on each side, which needs a clip longer than that.
+  clip by half a window on each side, which needs a clip longer than that. A `WaveTagProvider`
+  over this model reports `Clap2Config.minimumClipFrames(sampleRate)` from
+  `getMinimumAnalysisFrames(int)` (about 1,412 frames at 44.1 kHz). `WaveDetailsFactory` then pads a
+  shorter sound with trailing silence before tagging it, so the sound is tagged once instead of
+  being left without tags and re-analysed at every launch.
 - **A short clip is padded, and the padding is masked.** A clip that fits one window is copied into
   the window buffer and its valid length recorded on the device; the patches beyond the clip are
   masked out of every attention and of the pool, and the buffer is reflect-padded at the *clip's*
@@ -184,6 +188,20 @@ byte-level BPE lineage — `TiktokenBPETokenizer` and `Clap2Tokenizer` alongside
 int[] actual = tokenizer.encode(text, true);         // [BOS, ..., EOS]
 Assert.assertArrayEquals(expected, actual);          // equals the reference tiktoken ids exactly
 Assert.assertEquals(text, tokenizer.decode(actual)); // and round-trips
+```
+
+A text tower created with a tokenizer, `new Clap2TextEncoder(config, weights, tokenizer)` (as `Clap2`
+creates its own, so `Clap2.getTokenizer()` returns the text tower's), also takes captions as text:
+`tokenize(caption)` frames the caption with `Clap2Tokenizer.encodeCaption` (which refuses more than
+`Clap2Config.CONTEXT_LENGTH` positions) and rejects one longer than the compiled text length, and
+`encode(caption)` embeds those ids exactly as `encode(int[])` does. Tokenizing touches no device
+memory, so a caller can validate every caption before allocating anything; text given to a tower
+created without a tokenizer is refused with an `IllegalStateException`.
+
+```java
+// Clap2TaggingTest.textEncoderEncodesCaptionStrings
+Clap2TextEncoder text = new Clap2TextEncoder(config, weights, tokenizer);
+PackedCollection fromText = text.encode("A deep kick drum hits.");    // same as encode(plainIds)
 ```
 
 `tokenizerReproducesReferenceIds` checks the native ids against the reference dump over the

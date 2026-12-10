@@ -44,7 +44,7 @@ The verify-completion workflow (`verify-completion.yaml`) implements a self-impr
 
 `verify-completion.yaml` itself is a thin caller: its one job calls the reusable `implement-plan.yaml`, which holds the jobs described below. Other repositories call `implement-plan.yaml` the same way for their own plan branches, so it checks this repository out explicitly (inputs `framework-repository` and `framework-ref`, by default `almostrealism/common` at `master`) and runs every script and prompt template from that checkout. In this repository that is the default branch.
 
-Implementation is triggered two ways. A person can dispatch `verify-completion.yaml` by hand (or via `project_verify_branch`). The automatic path is the owner approving the plan — marking its draft PR **ready for review** — which the `Plan Ready` workflow (`ready-plan.yaml`) turns into that same dispatch on the PR's head branch. A consuming repository gets the automatic path by calling the reusable `plan-ready.yaml` (`workflow_call`, in this repository) from its own `pull_request_target` caller and setting its `PLAN_APPROVERS` variable; without that caller it dispatches `verify-completion.yaml` by hand. `plan-ready.yaml` is inline shell over event metadata and the GitHub API — it checks out nothing, runs no framework script and holds no controller secret — so unlike `implement-plan.yaml` it needs no framework checkout.
+Implementation is triggered two ways. A person can dispatch `verify-completion.yaml` by hand (or via `project_verify_branch`). The automatic path is the owner approving the plan — marking its draft PR **ready for review** — which the `Plan Ready` workflow (`pr-target-ready-plan.yaml`) turns into that same dispatch on the PR's head branch. A consuming repository gets the automatic path by calling the reusable `plan-ready.yaml` (`workflow_call`, in this repository) from its own `pull_request_target` caller and setting its `PLAN_APPROVERS` variable; without that caller it dispatches `verify-completion.yaml` by hand. `plan-ready.yaml` is inline shell over event metadata and the GitHub API — it checks out nothing, runs no framework script and holds no controller secret — so unlike `implement-plan.yaml` it needs no framework checkout.
 
 ### Four-Phase Pipeline
 
@@ -244,6 +244,22 @@ The controller starts the test run when the review loop ends. A workstream's
 `settledCiTrigger` names the CI to start when one of its coding jobs finishes
 successfully with nothing to commit (`JobCompletionEvent.isSuccessWithoutChanges()`).
 That is how the loop ends: the review that finds nothing to fix.
+
+A commit whose changed paths all fall under a directory marked `.ftignore` ends
+the loop the same way, even though it is a pushed commit. The job that made it
+reports `JobCompletionEvent.isSettledWithoutReview()` — which is
+`isSuccessWithoutChanges()` or an ignored-only change — and the controller starts
+the settled CI from it. The job computes whether every committed path is ignored
+with `io.flowtree.git.FtignoreMatcher` (the one Java definition of the marker;
+`tools/ci/ftignore.py` is its CI counterpart) and carries the answer on the event
+as `onlyIgnoredChanges`. The markers are resolved from the commit's **parent**
+tree, never the tree the commit produced, so a commit cannot add its own
+`.ftignore` beside new code and exempt that code; a `.ftignore` change is itself
+reviewable. A dry-run job settles nothing: it makes no commit, so its pushed
+state is false and `onlyIgnoredChanges` stays false. A recorded vendor-promotion
+log entry is the motivating case: it must be pushed so the entry is kept, but it
+requires no review, so it settles the loop rather than triggering another review
+round. See "The `.ftignore` marker" in `tools/ci/README.md`.
 
 | Value | Effect |
 |-------|--------|

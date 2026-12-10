@@ -16,6 +16,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.io.OutputStream;
@@ -78,6 +79,13 @@ public class WavFile implements AutoCloseable {
 	private final static int RIFF_CHUNK_ID = 0x46464952;
 	/** Type ID identifying the WAVE format within the RIFF container. */
 	private final static int RIFF_TYPE_ID = 0x45564157;
+	/** Chunk ID for the sampler ({@code smpl}) chunk. */
+	private final static int SMPL_CHUNK_ID = 0x6C706D73;
+
+	/** Size in bytes of the fixed fields of a {@code smpl} chunk's data, before any sample loops. */
+	private final static int SMPL_CHUNK_BASE_SIZE = 36;
+	/** Size in bytes of a single sample loop record within a {@code smpl} chunk. */
+	private final static int SMPL_LOOP_SIZE = 24;
 
 	/** The file that will be read from or written to. */
 	private File file;
@@ -107,6 +115,11 @@ public class WavFile implements AutoCloseable {
 	/** Number of valid bits per sample (2 bytes unsigned). */
 	private int validBits;
 
+	/** MIDI unity (root) note read from a {@code smpl} chunk, or -1 if none was present. */
+	private int unityNote = -1;
+	/** MIDI pitch fraction read from a {@code smpl} chunk; meaningful only when {@link #unityNote} is set. */
+	private int pitchFraction;
+
 	/** Local buffer used for IO operations. */
 	private final byte[] buffer;
 	/** Points to the current position in the local buffer. */
@@ -115,6 +128,101 @@ public class WavFile implements AutoCloseable {
 	private int bytesRead;
 	/** Current number of frames read or written. */
 	private long frameCounter;
+
+	/**
+	 * Sampler metadata written as a standard RIFF {@code smpl} chunk, so that a sampler loading the
+	 * file knows which note the recording represents rather than assuming its own default. It carries
+	 * the MIDI unity (root) note and pitch fraction, and optionally a single sample loop.
+	 *
+	 * <p>The remaining {@code smpl} fields a sampler expects — manufacturer, product, SMPTE format and
+	 * offset, and sampler-specific data — are written as zero, and the sample period is derived from
+	 * the file's sample rate; none of those need to be supplied here.</p>
+	 */
+	public static class SamplerInfo {
+		/** The MIDI unity (root) note the recording represents, 0 to 127. */
+		private final int unityNote;
+		/** The MIDI pitch fraction, a fraction of a semitone above {@link #unityNote} (0 for none). */
+		private final int pitchFraction;
+		/** Whether a single sample loop is written. */
+		private final boolean looping;
+		/** The first frame of the loop, when {@link #looping}. */
+		private final int loopStart;
+		/** The last frame of the loop, when {@link #looping}. */
+		private final int loopEnd;
+
+		/**
+		 * Creates sampler metadata for a recording of the given root note, with no pitch fraction
+		 * and no loop.
+		 *
+		 * @param unityNote the MIDI unity (root) note, 0 to 127
+		 */
+		public SamplerInfo(int unityNote) {
+			this(unityNote, 0);
+		}
+
+		/**
+		 * Creates sampler metadata for a recording of the given root note and pitch fraction, with
+		 * no loop.
+		 *
+		 * @param unityNote     the MIDI unity (root) note, 0 to 127
+		 * @param pitchFraction the MIDI pitch fraction above the unity note, or 0 for none
+		 */
+		public SamplerInfo(int unityNote, int pitchFraction) {
+			this(unityNote, pitchFraction, false, 0, 0);
+		}
+
+		/**
+		 * Creates sampler metadata for a recording of the given root note and pitch fraction with a
+		 * single sample loop.
+		 *
+		 * @param unityNote     the MIDI unity (root) note, 0 to 127
+		 * @param pitchFraction the MIDI pitch fraction above the unity note, or 0 for none
+		 * @param loopStart     the first frame of the loop
+		 * @param loopEnd       the last frame of the loop
+		 * @return the sampler metadata
+		 */
+		public static SamplerInfo looping(int unityNote, int pitchFraction, int loopStart, int loopEnd) {
+			return new SamplerInfo(unityNote, pitchFraction, true, loopStart, loopEnd);
+		}
+
+		/**
+		 * Creates sampler metadata with all fields given explicitly.
+		 *
+		 * @param unityNote     the MIDI unity (root) note, 0 to 127
+		 * @param pitchFraction the MIDI pitch fraction above the unity note, or 0 for none
+		 * @param looping       whether a single sample loop is written
+		 * @param loopStart     the first frame of the loop, when {@code looping}
+		 * @param loopEnd       the last frame of the loop, when {@code looping}
+		 */
+		private SamplerInfo(int unityNote, int pitchFraction, boolean looping, int loopStart, int loopEnd) {
+			this.unityNote = unityNote;
+			this.pitchFraction = pitchFraction;
+			this.looping = looping;
+			this.loopStart = loopStart;
+			this.loopEnd = loopEnd;
+		}
+
+		/**
+		 * Returns the MIDI unity (root) note.
+		 *
+		 * @return the unity note
+		 */
+		public int getUnityNote() { return unityNote; }
+
+		/**
+		 * Returns the MIDI pitch fraction above the unity note.
+		 *
+		 * @return the pitch fraction
+		 */
+		public int getPitchFraction() { return pitchFraction; }
+
+		/**
+		 * Returns the number of sample loops this metadata writes, which is zero or one.
+		 *
+		 * @return the loop count
+		 */
+		public int getLoopCount() { return looping ? 1 : 0; }
+	}
 
 	/**
 	 * Private constructor. Use {@link #newWavFile} or {@link #openWavFile} to create instances.
@@ -170,6 +278,22 @@ public class WavFile implements AutoCloseable {
 	public int getValidBits() { return validBits; }
 
 	/**
+	 * Returns the MIDI unity (root) note read from a {@code smpl} chunk, or -1 if the file had no
+	 * {@code smpl} chunk ahead of its data. The note is available only after {@link #openWavFile}.
+	 *
+	 * @return the MIDI unity note, or -1 if none was present
+	 */
+	public int getUnityNote() { return unityNote; }
+
+	/**
+	 * Returns the MIDI pitch fraction read from a {@code smpl} chunk; meaningful only when
+	 * {@link #getUnityNote()} returned a value other than -1.
+	 *
+	 * @return the MIDI pitch fraction
+	 */
+	public int getPitchFraction() { return pitchFraction; }
+
+	/**
 	 * Creates a new WavFile for writing to the specified file.
 	 *
 	 * @param file        the output file
@@ -181,7 +305,25 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the file cannot be opened or the parameters are invalid
 	 */
 	public static WavFile newWavFile(File file, int numChannels, long numFrames, int validBits, long sampleRate) throws IOException {
-		return newWavFile(file, new FileOutputStream(file), numChannels, numFrames, validBits, sampleRate);
+		return newWavFile(file, new FileOutputStream(file), numChannels, numFrames, validBits, sampleRate, null);
+	}
+
+	/**
+	 * Creates a new WavFile for writing to the specified file, with sampler metadata recorded as a
+	 * {@code smpl} chunk.
+	 *
+	 * @param file         the output file
+	 * @param numChannels  the number of audio channels
+	 * @param numFrames    the total number of frames to write
+	 * @param validBits    the bit depth
+	 * @param sampleRate   the sample rate in Hz
+	 * @param samplerInfo  the sampler metadata to record, or null to write no {@code smpl} chunk
+	 * @return a new WavFile ready for writing
+	 * @throws IOException if the file cannot be opened or the parameters are invalid
+	 */
+	public static WavFile newWavFile(File file, int numChannels, long numFrames, int validBits, long sampleRate,
+									 SamplerInfo samplerInfo) throws IOException {
+		return newWavFile(file, new FileOutputStream(file), numChannels, numFrames, validBits, sampleRate, samplerInfo);
 	}
 
 	/**
@@ -196,11 +338,11 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the parameters are invalid
 	 */
 	public static WavFile newWavFile(OutputStream stream, int numChannels, long numFrames, int validBits, long sampleRate) throws IOException {
-		return newWavFile(null, stream, numChannels, numFrames, validBits, sampleRate);
+		return newWavFile(null, stream, numChannels, numFrames, validBits, sampleRate, null);
 	}
 
 	/**
-	 * Creates a new WavFile for writing to a file and/or stream.
+	 * Creates a new WavFile for writing to a file and/or stream without a {@code smpl} chunk.
 	 *
 	 * @param file        the output file, or null if writing to stream only
 	 * @param stream      the output stream to write to
@@ -212,6 +354,23 @@ public class WavFile implements AutoCloseable {
 	 * @throws IOException if the parameters are invalid
 	 */
 	protected static WavFile newWavFile(File file, OutputStream stream, int numChannels, long numFrames, int validBits, long sampleRate) throws IOException {
+		return newWavFile(file, stream, numChannels, numFrames, validBits, sampleRate, null);
+	}
+
+	/**
+	 * Creates a new WavFile for writing to a file and/or stream.
+	 *
+	 * @param file        the output file, or null if writing to stream only
+	 * @param stream      the output stream to write to
+	 * @param numChannels the number of audio channels
+	 * @param numFrames   the total number of frames to write
+	 * @param validBits   the bit depth
+	 * @param sampleRate  the sample rate in Hz
+	 * @param samplerInfo the sampler metadata to record as a {@code smpl} chunk, or null for none
+	 * @return a new WavFile ready for writing
+	 * @throws IOException if the parameters are invalid
+	 */
+	protected static WavFile newWavFile(File file, OutputStream stream, int numChannels, long numFrames, int validBits, long sampleRate, SamplerInfo samplerInfo) throws IOException {
 		WavFile wavFile = new WavFile();
 		wavFile.file = file;
 		wavFile.numChannels = numChannels;
@@ -234,9 +393,12 @@ public class WavFile implements AutoCloseable {
 
 		// Calculate the chunk sizes
 		long dataChunkSize = wavFile.blockAlign * numFrames;
+		long smplChunkSize = samplerInfo == null ? 0 :
+				8 + SMPL_CHUNK_BASE_SIZE + (long) samplerInfo.getLoopCount() * SMPL_LOOP_SIZE;
 		long mainChunkSize = 4 +    // Riff Type
 				8 +    // Format ID and size
 				16 +   // Format data
+				smplChunkSize +    // Sampler chunk (ID, size and data), when present
 				8 +    // Data ID and size
 				dataChunkSize;
 
@@ -272,6 +434,9 @@ public class WavFile implements AutoCloseable {
 		// Write Format Chunk
 		wavFile.oStream.write(wavFile.buffer, 0, 24);
 
+		// Write the sampler chunk, before the data chunk, when sampler metadata was supplied
+		if (samplerInfo != null) wavFile.writeSamplerChunk(samplerInfo);
+
 		// Start Data Chunk
 		putLE(DATA_CHUNK_ID, wavFile.buffer, 0, 4);        // Chunk ID
 		putLE(dataChunkSize, wavFile.buffer, 4, 4);        // Chunk Data Size
@@ -299,6 +464,42 @@ public class WavFile implements AutoCloseable {
 		wavFile.readerState = ReaderState.WRITING;
 
 		return wavFile;
+	}
+
+	/**
+	 * Writes a standard RIFF {@code smpl} chunk carrying the given sampler metadata to the output
+	 * stream. The fixed fields other than the unity note, pitch fraction and sample period are
+	 * written as zero; the sample period is {@code 1e9 / sampleRate} nanoseconds.
+	 *
+	 * @param info the sampler metadata to write
+	 * @throws IOException if the output stream encounters an error
+	 */
+	private void writeSamplerChunk(SamplerInfo info) throws IOException {
+		int loops = info.getLoopCount();
+		long samplePeriod = sampleRate == 0 ? 0 : (long) (1_000_000_000.0 / sampleRate);
+
+		putLE(SMPL_CHUNK_ID, buffer, 0, 4);                              // Chunk ID
+		putLE(SMPL_CHUNK_BASE_SIZE + (long) loops * SMPL_LOOP_SIZE, buffer, 4, 4); // Chunk Data Size
+		putLE(0, buffer, 8, 4);                                         // Manufacturer
+		putLE(0, buffer, 12, 4);                                        // Product
+		putLE(samplePeriod, buffer, 16, 4);                             // Sample Period (ns)
+		putLE(info.getUnityNote(), buffer, 20, 4);                      // MIDI Unity Note
+		putLE(info.getPitchFraction(), buffer, 24, 4);                  // MIDI Pitch Fraction
+		putLE(0, buffer, 28, 4);                                        // SMPTE Format
+		putLE(0, buffer, 32, 4);                                        // SMPTE Offset
+		putLE(loops, buffer, 36, 4);                                    // Number of Sample Loops
+		putLE(0, buffer, 40, 4);                                        // Sampler Data
+
+		if (loops > 0) {
+			putLE(0, buffer, 44, 4);                                    // Cue Point ID
+			putLE(0, buffer, 48, 4);                                    // Loop Type (forward)
+			putLE(info.loopStart, buffer, 52, 4);                       // Loop Start
+			putLE(info.loopEnd, buffer, 56, 4);                         // Loop End
+			putLE(0, buffer, 60, 4);                                    // Loop Fraction
+			putLE(0, buffer, 64, 4);                                    // Play Count (infinite)
+		}
+
+		oStream.write(buffer, 0, 8 + SMPL_CHUNK_BASE_SIZE + loops * SMPL_LOOP_SIZE);
 	}
 
 	/** Opens and parses the header of the specified WAV file for reading. */
@@ -382,6 +583,14 @@ public class WavFile implements AutoCloseable {
 				// any extra format bytes
 				numChunkBytes -= 16;
 				if (numChunkBytes > 0) wavFile.iStream.skip(numChunkBytes);
+			} else if (chunkID == SMPL_CHUNK_ID && chunkSize >= SMPL_CHUNK_BASE_SIZE) {
+				readFully(wavFile.iStream, wavFile.buffer, 0, SMPL_CHUNK_BASE_SIZE);
+
+				wavFile.unityNote = (int) getLE(wavFile.buffer, 12, 4);
+				wavFile.pitchFraction = (int) getLE(wavFile.buffer, 16, 4);
+
+				numChunkBytes -= SMPL_CHUNK_BASE_SIZE;
+				if (numChunkBytes > 0) skipFully(wavFile.iStream, numChunkBytes);
 			} else if (chunkID == DATA_CHUNK_ID) {
 				// Check if we've found the format chunk,
 				// If not, throw an exception as we need the format information
@@ -451,6 +660,49 @@ public class WavFile implements AutoCloseable {
 		for (int b = 0; b < numBytes; b++) val = (val << 8) + (buffer[--pos] & 0xFF);
 
 		return val;
+	}
+
+	/**
+	 * Reads exactly {@code length} bytes from the stream into the buffer, looping until they have
+	 * all arrived, since {@link InputStream#read(byte[], int, int)} may return fewer bytes than
+	 * requested even when the stream has not ended.
+	 *
+	 * @param stream the stream to read from
+	 * @param buffer the buffer to read into
+	 * @param offset the position in the buffer to read into
+	 * @param length the number of bytes to read
+	 * @throws IOException if the stream ends before {@code length} bytes are read, or on error
+	 */
+	private static void readFully(InputStream stream, byte[] buffer, int offset, int length) throws IOException {
+		int total = 0;
+		while (total < length) {
+			int read = stream.read(buffer, offset + total, length - total);
+			if (read < 0) throw new IOException("Reached end of file while reading " + length + " bytes");
+			total += read;
+		}
+	}
+
+	/**
+	 * Skips exactly {@code count} bytes of the stream, looping until they are all consumed, since
+	 * {@link InputStream#skip(long)} may skip fewer bytes than requested. When the stream ends
+	 * before {@code count} bytes are skipped the skip stops, leaving the remaining bytes unskipped.
+	 *
+	 * @param stream the stream to skip
+	 * @param count  the number of bytes to skip
+	 * @throws IOException if the stream encounters an error
+	 */
+	private static void skipFully(InputStream stream, long count) throws IOException {
+		long remaining = count;
+		while (remaining > 0) {
+			long skipped = stream.skip(remaining);
+			if (skipped > 0) {
+				remaining -= skipped;
+			} else if (stream.read() < 0) {
+				break;
+			} else {
+				remaining--;
+			}
+		}
 	}
 
 	/**

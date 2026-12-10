@@ -223,6 +223,33 @@ public abstract class RAM implements Memory {
 	public long getSize() { throw new UnsupportedOperationException(); }
 
 	/**
+	 * Throws if the byte range {@code [offset, offset + bytes)} is not contained in this
+	 * allocation of {@link #getSize()} bytes.
+	 *
+	 * <p>A transfer into or out of native memory is a raw copy through the memory's address,
+	 * so a range that runs past the end of the allocation does not fail where it happens: it
+	 * overwrites whatever the allocator placed next, and the damage surfaces later and
+	 * elsewhere, if at all (glibc aborts on the next {@code free} near the overwritten chunk,
+	 * while other allocators may never notice). Checking the range before the copy turns that
+	 * into an exception at the transfer that is wrong.</p>
+	 *
+	 * @param operation a description of the transfer, used in the exception message
+	 * @param offset    the byte offset of the range
+	 * @param bytes     the length of the range in bytes
+	 * @throws IllegalArgumentException if the range is negative or falls outside the allocation
+	 * @throws UnsupportedOperationException if this memory does not report its size
+	 */
+	public void checkRange(String operation, long offset, long bytes) {
+		long size = getSize();
+
+		// Compared as offset > size - bytes so that a large offset cannot overflow the sum
+		if (offset < 0 || bytes < 0 || offset > size - bytes) {
+			throw new IllegalArgumentException(operation + " of " + bytes + " bytes at offset " + offset +
+					" is outside " + this + " (" + size + " bytes)");
+		}
+	}
+
+	/**
 	 * Returns the captured allocation stack trace.
 	 *
 	 * <p>Returns null if allocation tracking is disabled

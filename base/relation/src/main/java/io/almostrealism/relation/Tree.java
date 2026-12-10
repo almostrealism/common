@@ -16,7 +16,13 @@
 
 package io.almostrealism.relation;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.ToIntFunction;
 import java.util.stream.Stream;
@@ -142,6 +148,36 @@ public interface Tree<T extends Tree> extends Graph<T>, NodeGroup<T>, Parent<T>,
 	@Override
 	default int countNodes() {
 		return 1 + getChildren().stream().mapToInt(Tree::countNodes).sum();
+	}
+
+	/**
+	 * Counts the distinct nodes of this tree, including this node, as a set of them would (by
+	 * {@link Object#equals(Object)}).
+	 *
+	 * <p>The result is the size of {@code children().collect(Collectors.toSet())}, but each node
+	 * object is visited once, however many paths reach it. A tree that shares sub-trees has
+	 * exponentially many paths in its depth, so enumerating its nodes by position, as
+	 * {@link #children()} does, is not usable for a heavily shared tree; this traversal is
+	 * linear in the number of node objects.</p>
+	 *
+	 * @return the number of distinct nodes reachable from this node, including this node
+	 */
+	default int countDistinctNodes() {
+		Set<Tree> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		Set<Tree> distinct = new HashSet<>();
+		Deque<Tree> pending = new ArrayDeque<>();
+		pending.push(this);
+
+		while (!pending.isEmpty()) {
+			Tree node = pending.pop();
+			if (!visited.add(node)) continue;
+
+			distinct.add(node);
+			Collection<? extends Tree> children = node.getChildren();
+			if (children != null) children.forEach(pending::push);
+		}
+
+		return distinct.size();
 	}
 
 	/**

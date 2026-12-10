@@ -412,6 +412,19 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The answer is the one the compiled instructions this operation dispatches give (see
+	 * {@link ComputableInstructionSetManager#isArgumentWritten(int)}), read off the scope they are
+	 * compiled from, so an operation reusing shared instructions answers as the operation that
+	 * compiled them does. Without instructions every argument counts as written.</p>
+	 */
+	@Override
+	protected boolean isArgumentWritten(int index) {
+		return instructions == null || instructions.isArgumentWritten(index);
+	}
+
+	/**
 	 * Returns the execution key uniquely identifying this operation's kernel.
 	 *
 	 * <p>The execution key type depends on whether signature-based caching is enabled:</p>

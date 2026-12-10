@@ -90,6 +90,11 @@ import java.util.stream.IntStream;
  * the transposed ordering, and a product of the transpose enumerates the columns of the
  * original matrix through its {@link #segments(int) segments}.</p>
  *
+ * <h2>The row of each entry</h2>
+ * <p>{@link #memberSegments(int)} gives the row of the entry at each physical position, so that a
+ * computation with one result per stored entry (the gradient of a product with respect to the
+ * entries) can find the row of each entry without searching the row offsets.</p>
+ *
  * <h2>Scale</h2>
  * <p>A collection read through this ordering stores only its entries, so its logical shape may
  * exceed the range of an {@code int}: a computation that enumerates its rows never forms a
@@ -121,6 +126,9 @@ public class CompressedRowTraversalOrdering implements TraversalOrdering, Orderi
 
 	/** The ordering of the transpose, derived from the index structure when first requested. */
 	private CompressedRowTraversalOrdering transpose;
+
+	/** The row of each entry, by physical position, derived when first requested. */
+	private SplitIndexTraversalOrdering entryRows;
 
 	/** The number of entries of the longest row, read from the row offsets when first needed. */
 	private Integer maxRowLength;
@@ -370,11 +378,19 @@ public class CompressedRowTraversalOrdering implements TraversalOrdering, Orderi
 	 * integer-exact split layout, and kept for later requests. The values of a collection read
 	 * through this ordering are never read.</p>
 	 *
+	 * <p>The derived ordering keeps this ordering as its own transpose, so the transpose of the
+	 * transpose is this ordering itself rather than a second ordering over the same members.
+	 * {@link io.almostrealism.collect.ShapeRelations#readsSameMembers(io.almostrealism.collect.ShapeRelations)} therefore recognises the
+	 * relationship from either side: a transposed collection reshaped into this ordering reads the
+	 * same members, as this collection reshaped into its transpose does.</p>
+	 *
 	 * @return the ordering of the transpose
 	 */
 	public synchronized CompressedRowTraversalOrdering transpose() {
 		if (transpose == null) {
-			transpose = computeTranspose();
+			CompressedRowTraversalOrdering derived = computeTranspose();
+			derived.transpose = this;
+			transpose = derived;
 		}
 
 		return transpose;
@@ -389,6 +405,30 @@ public class CompressedRowTraversalOrdering implements TraversalOrdering, Orderi
 	@Override
 	public Optional<TraversalOrdering> transpose(int rows, int cols) {
 		return rows == getRows() && cols == this.cols ? Optional.of(transpose()) : Optional.empty();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The segments are the rows, so the ordering gives the row of the entry at each physical
+	 * position: entries {@code rowOffsets[i] .. rowOffsets[i + 1] - 1} are assigned row {@code i}.
+	 * Like the {@link #transpose() transpose}, it is index metadata derived once from the host copy
+	 * of the row offsets, uploaded in the split layout so that rows and positions above
+	 * {@code 2^24} stay exact, and kept for later requests; no entry value is read. It is
+	 * available only for an ordering that stores each member at its own position.</p>
+	 */
+	@Override
+	public synchronized Optional<TraversalOrdering> memberSegments(int segmentLength) {
+		if (segmentLength != cols || positions != null) return Optional.empty();
+
+		if (entryRows == null) {
+			int[] offsets = rowOffsets.getPositions();
+			int[] rows = new int[Math.max(1, offsets[offsets.length - 1])];
+			for (int i = 0; i < offsets.length - 1; i++) Arrays.fill(rows, offsets[i], offsets[i + 1], i);
+			entryRows = SplitIndexTraversalOrdering.of(rows);
+		}
+
+		return Optional.of(entryRows);
 	}
 
 	/**

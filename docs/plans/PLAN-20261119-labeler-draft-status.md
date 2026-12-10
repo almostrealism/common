@@ -89,7 +89,7 @@ What the labeler already does with draft, and what it doesn't do:
   `"draft": true` only for drafts). QA rounds never draft (`qa-round.yaml`).
 - **Marked ready**: only by a person. No code calls GraphQL
   `markPullRequestReadyForReview` or `convertPullRequestToDraft`.
-- **Reacting to the transition**: only `ready-plan.yaml`
+- **Reacting to the transition**: only `pr-target-ready-plan.yaml`
   (`pull_request_target: types: [ready_for_review]`, `branches: [master]`), which
   calls `plan-ready.yaml`. That dispatches `verify-completion.yaml` only when the
   sender is in `PLAN_APPROVERS` **and** every changed file is still under `docs/`

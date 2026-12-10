@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data;
 
+import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 
 import java.io.Closeable;
@@ -44,8 +45,23 @@ public interface WaveDetailsStore extends Closeable {
 	 * Retrieve a {@link WaveDetails} by its content identifier.
 	 * Implementations should load from disk if not in memory.
 	 *
+	 * <p>The returned instance is owned by the caller: each call yields a
+	 * distinct, disposable {@link WaveDetails} whose lifecycle is independent of
+	 * the store's, so a caller may mutate it or release its backing data (for
+	 * example via {@link WaveDetails#releaseAllData()}) without affecting the
+	 * store or any other reader. An implementation that keeps records in memory
+	 * must therefore return a fresh instance rather than its stored one — the
+	 * returned record may read through immutable data the store also holds (a
+	 * deferred decode over a cached message, for instance), but releasing or
+	 * mutating it drops or copies only this record's own wrappers and never
+	 * reaches the store's retained copy. This is what lets a streaming consumer
+	 * release each record's heavy tensors as soon as it has finished with it; the
+	 * store's own retention of that data (any cache behind it) is bounded
+	 * separately by the store, not by this contract. See
+	 * {@code org.almostrealism.studio.discovery.PrototypeDiscovery}.</p>
+	 *
 	 * @param identifier the content identifier (MD5 hash)
-	 * @return the details, or {@code null} if not found
+	 * @return a caller-owned {@link WaveDetails}, or {@code null} if not found
 	 */
 	WaveDetails get(String identifier);
 
@@ -297,6 +313,31 @@ public interface WaveDetailsStore extends Closeable {
 	default void setValidatedModel(String modelIdentifier, String tagVersion,
 								   Predicate<Set<String>> complete) {
 		setValidatedModel(modelIdentifier, complete);
+	}
+
+	/**
+	 * Return the prototype index persisted alongside the records, or {@code null}
+	 * if none has been stored. A store-backed library restores its prototype index
+	 * from this when it is opened, so the index survives a relaunch rather than
+	 * being recomputed from scratch. Implementations that do not persist an index
+	 * return {@code null}; the default does so.
+	 *
+	 * @return the persisted prototype index, or {@code null}
+	 */
+	default PrototypeIndexData getPrototypeIndex() {
+		return null;
+	}
+
+	/**
+	 * Record the prototype index to persist alongside the records. The index is
+	 * made durable on the next {@link #flush()} (or {@link #close()}), so setting
+	 * it on a library backed by this store is enough for it to survive a relaunch.
+	 * Passing {@code null} clears any stored index. Implementations that do not
+	 * persist an index ignore this; the default does nothing.
+	 *
+	 * @param index the prototype index to persist, or {@code null} to clear it
+	 */
+	default void setPrototypeIndex(PrototypeIndexData index) {
 	}
 
 	/**

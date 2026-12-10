@@ -68,8 +68,19 @@
 #                               to a 15s cap (default 2; tests set 0).
 
 # Log lines that mark a failed job as an infrastructure failure; see the header.
+# The Maven dependency-resolution group also covers a build *extension* or
+# *plugin* that could not be resolved — these are resolved before the reactor
+# builds, so a failure there is a download that did not complete, never the
+# commit's code (the os-maven-plugin failure that left a pull request stuck).
 # Extended regular expression, matched case-insensitively.
-INFRA_SIGNATURES='Could not (find|resolve|transfer) artifact|Failed to (transfer|read artifact descriptor)|Could not resolve dependencies|Could not resolve host|Connection (reset|refused|timed out)|(connect|read) timed out|ETIMEDOUT|ECONNRESET|Temporary failure in name resolution|TLS handshake timeout|Failed to connect to [^ ]+ port|unable to access [^ ]+: (Could not resolve|Failed to connect|The requested URL returned error: 5)|RPC failed|The remote end hung up unexpectedly|(HTTP(/[0-9.]+)?|status code:?) ?(5[0-9][0-9]|429([^0-9]|$))|The requested URL returned error: 429|(502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)|too ?many ?requests|received a shutdown signal|lost communication with the server|No space left on device'
+INFRA_SIGNATURES='Could not (find|resolve|transfer) artifact|Failed to (transfer|read artifact descriptor)|Could not resolve dependencies|Unresolve?able build extension|Plugin [^ ]+ or one of its dependencies could not be resolved|Non-resolvable (parent POM|import POM)|Could not resolve host|Connection (reset|refused|timed out)|(connect|read) timed out|ETIMEDOUT|ECONNRESET|Temporary failure in name resolution|TLS handshake timeout|Failed to connect to [^ ]+ port|unable to access [^ ]+: (Could not resolve|Failed to connect|The requested URL returned error: 5)|RPC failed|The remote end hung up unexpectedly|(HTTP(/[0-9.]+)?|status code:?) ?(5[0-9][0-9]|429([^0-9]|$))|The requested URL returned error: 429|(502 Bad Gateway|503 Service Unavailable|504 Gateway Time-?out)|too ?many ?requests|received a shutdown signal|lost communication with the server|No space left on device'
+
+# Markers of a real compilation error — the commit's own fault, never
+# infrastructure. A compile error means dependency resolution already
+# succeeded, so a log carrying one is deterministic even if an unrelated
+# infra-looking phrase appears elsewhere in it; ci_infra_log_matches checks
+# these first. Extended regular expression, matched case-insensitively.
+CI_COMPILE_ERROR_SIGNATURES='COMPILATION ERROR|\.java:\[[0-9]+,[0-9]+\]|cannot find symbol|incompatible types|method [^ ]+ in (class|interface) [^ ]+ cannot be applied'
 
 # ci_infra_fetch_job_log <job-id>
 #   Print the job's log to stdout. Exit 0 when read, 1 when it could not be read
@@ -129,6 +140,11 @@ ci_infra_strip_ansi() {
 ci_infra_log_matches() {
     local plain
     plain=$(ci_infra_strip_ansi)
+    # A real compilation error outranks any infra signature: the build got past
+    # dependency resolution, so the failure is the commit's, not the network's.
+    if grep -Eiq "$CI_COMPILE_ERROR_SIGNATURES" <<< "$plain"; then
+        return 1
+    fi
     grep -Eiq "$INFRA_SIGNATURES" <<< "$plain"
 }
 

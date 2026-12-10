@@ -120,6 +120,27 @@ class DeriveTest(unittest.TestCase):
             validate_jobs=[job("auto-review-submit", "failure")])
         self.assertEqual(state[0], labels.NEEDS_ATTENTION)
 
+    def test_a_validate_run_that_settled_on_ignored_only_changes_is_auto_review(self):
+        """auto-review skips the review dispatch when the push since the previous
+        validate run touched only ``.ftignore``-marked paths, uploading the
+        ``review-settled`` marker instead; ``gather`` reads it as
+        ``facts['settled']``. A completed, successful validate run with that
+        marker and no submitter is the loop settling — the controller starts the
+        test run — not a run that finished without sending an agent, so it reads
+        as ``ci: auto-review`` rather than ``ci: needs attention``. A settle on a
+        *failed* validate run is not hidden: a gate (the vendor-promotion-log
+        check among them) still failed and no agent will fix ignored content, so
+        a person must look."""
+        settled = self.derive(
+            validate_run=run("pull_request", conclusion="success"),
+            validate_jobs=[], settled=True)
+        self.assertEqual(settled[0], labels.AUTO_REVIEW)
+
+        failed = self.derive(
+            validate_run=run("pull_request", conclusion="failure"),
+            validate_jobs=[], settled=True)
+        self.assertEqual(failed[0], labels.NEEDS_ATTENTION)
+
     def test_a_running_test_run_is_full_tests_whatever_the_validate_run(self):
         state = self.derive(
             validate_run=run("pull_request"),
@@ -421,7 +442,7 @@ class LabelChangesTest(unittest.TestCase):
 
 class ReadyToLaunchTest(unittest.TestCase):
     """Each condition of the ready-to-launch marker, on and off. It mirrors the
-    ready-plan -> plan-ready -> verify-completion -> implement-plan chain."""
+    pr-target-ready-plan -> plan-ready -> verify-completion -> implement-plan chain."""
 
     REPO = "owner/repo"
 
@@ -803,6 +824,10 @@ class FakeClient:
         # A head commit with no commit statuses, unless a test says otherwise.
         if "/statuses" in path:
             return []
+        # A run with no artifact of the queried name, unless a test says
+        # otherwise (the review-settled marker query, mirroring the above).
+        if "/artifacts?name=" in path:
+            return {"artifacts": []}
         raise AssertionError("unexpected GET " + path)
 
     get_all = labels.StatusClient.get_all
@@ -834,6 +859,40 @@ class GatherTest(unittest.TestCase):
         self.assertEqual(facts["test_run"]["id"], 11)
         # Staged before the latest attempt started: an earlier attempt's.
         self.assertFalse(facts["staged"])
+
+    def test_a_validate_run_with_no_submitter_reads_the_review_settled_marker(self):
+        # A completed validate run that sent no review agent is checked for the
+        # review-settled marker auto-review uploads on an ignored-only settle.
+        validate = dict(run("pull_request", conclusion="success"), id=14)
+        client = FakeClient([
+            ("pulls/7", {"number": 7}),
+            ("actions/workflows/", {"workflow_runs": [validate]}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+            ("actions/runs/14/jobs", {"jobs": []}),
+            ("actions/runs/14/artifacts?name=review-settled",
+             {"artifacts": [{"name": "review-settled"}]}),
+        ])
+        facts = labels.gather(client, PR)
+        self.assertTrue(facts["settled"])
+        self.assertEqual(labels.derive(facts, NOW)[0], labels.AUTO_REVIEW)
+
+    def test_an_expired_review_settled_marker_does_not_settle(self):
+        # GitHub keeps listing a marker artifact after its one-day retention
+        # lapses. An expired marker is from an older run and must not settle this
+        # one, or a successful validate run with no submitter reads as settled
+        # (ci: auto-review) when it did not settle this run.
+        validate = dict(run("pull_request", conclusion="success"), id=15)
+        client = FakeClient([
+            ("pulls/7", {"number": 7}),
+            ("actions/workflows/", {"workflow_runs": [validate]}),
+            ("commits/abc/check-runs", {"check_runs": []}),
+            ("actions/runs/15/jobs", {"jobs": []}),
+            ("actions/runs/15/artifacts?name=review-settled",
+             {"artifacts": [{"name": "review-settled", "expired": True}]}),
+        ])
+        facts = labels.gather(client, PR)
+        self.assertFalse(facts["settled"])
+        self.assertEqual(labels.derive(facts, NOW)[0], labels.NEEDS_ATTENTION)
 
     def test_apply_adds_then_removes(self):
         client = FakeClient([])
@@ -1355,8 +1414,8 @@ class GeneralizationTest(unittest.TestCase):
 
     GENERIC = labels.Config(
         workflow_file="", validate_submitters=(), test_submitters=(),
-        staged_request="", cap_status="", all_checks="", test_checks="",
-        expect_test_run=False, plans_dir="")
+        staged_request="", cap_status="", conflict_status="", all_checks="",
+        test_checks="", expect_test_run=False, plans_dir="")
 
     def test_empty_submitters_never_report_an_agent_sent(self):
         state = labels.derive(

@@ -95,6 +95,7 @@ jobs:
       test-submitters: "auto-resolve-python-submit"
       staged-request: "auto-resolve-request"
       cap-status: "remediation-cap"
+      conflict-status: "conflict-resolution"
       expect-test-run: true
       plans-dir: "docs/plans"
       plan-exclude-pattern: "MANAGER_LOG.md"

@@ -248,6 +248,19 @@ public class ArithmeticSequenceComputation extends TraversableExpressionComputat
 	public boolean isFixedCount() { return fixedCount; }
 
 	/**
+	 * An arithmetic sequence is a closed-form function of the kernel index, so inlining it is
+	 * never more expensive than reading a materialized buffer of it. Materializing it would also
+	 * round every element to the buffer's precision: past {@code 2^24} a single-precision buffer
+	 * can no longer hold each index exactly, and a consumer such as {@code integers(0, n).mod(k)}
+	 * would compute its result from the rounded values instead of the exact index. A large
+	 * sequence is therefore never isolated for its size.
+	 *
+	 * @return Always {@code false}
+	 */
+	@Override
+	protected boolean isMaterializableConstant() { return false; }
+
+	/**
 	 * Returns a signature that includes the {@code initial} and {@code rate} constants,
 	 * ensuring that arithmetic sequences with different constants produce different
 	 * compiled kernels rather than sharing a cached kernel from the instruction cache.

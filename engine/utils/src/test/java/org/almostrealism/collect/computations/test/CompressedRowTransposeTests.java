@@ -501,6 +501,146 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
+	 * A shape reads the members its own ordering reads and those its transpose reads, for the
+	 * shape of the matrix it describes; an unrelated ordering, the ordering of the transpose
+	 * offered for a shape of other dimensions, or a shape without an ordering, does not.
+	 */
+	@Test(timeout = 60000)
+	public void readsSameMembersAcceptsOnlyTheOrderingAndItsTranspose() {
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS);
+		TraversalOrdering unrelated = SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0);
+		TraversalPolicy matrix = shape(4, 6).withOrder(order);
+		assertTrue(matrix.readsSameMembers(shape(4, 6).withOrder(order)));
+		assertTrue(matrix.readsSameMembers(shape(6, 4).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(4, 6).withOrder(unrelated)));
+		assertFalse(matrix.readsSameMembers(shape(4, 6)));
+		assertFalse(shape(6, 4).withOrder(order).readsSameMembers(shape(4, 6).withOrder(order.transpose())));
+		assertFalse(shape(24).withOrder(order).readsSameMembers(shape(24).withOrder(order.transpose())));
+		assertFalse(shape(8).withOrder(unrelated).readsSameMembers(shape(8).withOrder(order)));
+	}
+
+	/**
+	 * The ordering of the transpose decodes positions with the transposed dimensions, so only a
+	 * shape of exactly those dimensions reads the members of the matrix through it; another
+	 * two-dimensional shape of the same size carrying it, or the original dimensions, does not.
+	 */
+	@Test(timeout = 60000)
+	public void readsSameMembersRequiresTheTransposedDimensions() {
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS);
+		TraversalPolicy matrix = shape(4, 6).withOrder(order);
+		assertTrue(matrix.readsSameMembers(shape(6, 4).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(3, 8).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(8, 3).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(4, 6).withOrder(order.transpose())));
+		assertFalse(matrix.readsSameMembers(shape(2, 3, 4).withOrder(order.transpose())));
+		assertFalse(shape(6, 4).withOrder(order.transpose()).readsSameMembers(shape(3, 8).withOrder(order)));
+	}
+
+	/**
+	 * The transpose of the transpose of an ordering is the ordering itself, so the relationship
+	 * between an ordering and its transpose is recognised from either side: the shape of the
+	 * transpose, {@code (6, 4)}, reads the members the original ordering reads.
+	 */
+	@Test(timeout = 60000)
+	public void readsSameMembersIsSymmetric() {
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS);
+		CompressedRowTraversalOrdering transposed = order.transpose();
+		assertTrue("the transpose of the transpose should be the ordering", transposed.transpose() == order);
+		assertTrue(transposed.transpose(6, 4).orElse(null) == order);
+		TraversalPolicy transpose = shape(6, 4).withOrder(transposed);
+		assertTrue(transpose.readsSameMembers(shape(4, 6).withOrder(order)));
+		assertTrue(transpose.readsSameMembers(shape(6, 4).withOrder(transposed)));
+		assertFalse(shape(4, 6).withOrder(transposed).readsSameMembers(shape(6, 4).withOrder(order)));
+		assertFalse(transpose.readsSameMembers(shape(6, 4).withOrder(SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0))));
+	}
+
+	/**
+	 * Reshaping an evaluated transpose back into the shape and ordering of the original matrix
+	 * reads the memory of the entries through that ordering directly, so the result is the
+	 * original matrix, on the host and in a kernel on every available backend, rather than the
+	 * original ordering composed over the logical elements of the transpose.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeTransposeIntoOriginalOrderingReadsTheMatrix() {
+		PackedCollection matrix = sparse();
+		TraversalOrdering order = matrix.getShape().getOrder();
+		PackedCollection transposed = cp(matrix).transpose().evaluate();
+		PackedCollection restored = transposed.reshape(new TraversalPolicy(order, 4, 6));
+		double[] expected = {
+				-1.0, 0.0, 0.0, 2.0, 0.0, 0.0,
+				0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+				3.0, -4.0, 5.0, 6.0, -7.0, 0.0,
+				0.0, 0.0, 8.0, 0.0, 0.0, 0.0 };
+
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("host element " + i, expected[i], restored.toDouble(i));
+		}
+
+		for (ComputeRequirement backend : backends()) {
+			PackedCollection result = evaluate(cp(restored).multiply(c(1.0)), backend);
+			for (int i = 0; i < expected.length; i++) {
+				assertEquals("element " + i + " on " + backend, expected[i], result.toDouble(i));
+			}
+		}
+	}
+
+	/**
+	 * Reshaping a sparse matrix into another shape of the same size that carries the same
+	 * ordering reads the memory through that ordering directly. The ordering maps a flat logical
+	 * index, which a reshape preserves, so element {@code i} of the {@code (2, 12)} result is
+	 * element {@code i} of the {@code (4, 6)} matrix in row-major order, on the host and in a
+	 * kernel on every available backend.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeIntoSameOrderingOfOtherDimensionsPreservesLogicalElements() {
+		PackedCollection matrix = sparse();
+		TraversalOrdering order = matrix.getShape().getOrder();
+		PackedCollection reshaped = matrix.reshape(new TraversalPolicy(order, 2, 12));
+		assertTrue(Arrays.equals(new long[] { 2, 12 }, reshaped.getShape().extentLong()));
+		double[] expected = {
+				-1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+				3.0, -4.0, 5.0, 6.0, -7.0, 0.0, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0 };
+
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("host element " + i, expected[i], reshaped.toDouble(i));
+		}
+
+		for (ComputeRequirement backend : backends()) {
+			PackedCollection result = evaluate(cp(reshaped).multiply(c(1.0)), backend);
+			for (int i = 0; i < expected.length; i++) {
+				assertEquals("element " + i + " on " + backend, expected[i], result.toDouble(i));
+			}
+		}
+	}
+
+	/**
+	 * Reshaping a collection read through one permutation into a shape carrying an unrelated
+	 * permutation composes the two: each element of the result is the element of the collection
+	 * at the position the second permutation names, not the element of the underlying memory at
+	 * that position, on the host and in a kernel on every available backend.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeIntoUnrelatedOrderingComposes() {
+		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
+		PackedCollection entries = new PackedCollection(shape(8), 0, reversed, 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		TraversalOrdering rotation = SplitIndexTraversalOrdering.of(1, 2, 3, 4, 5, 6, 7, 0);
+		PackedCollection rotated = entries.reshape(new TraversalPolicy(rotation, 8));
+		double[] expected = { -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0, 2.0 };
+
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("host element " + i, expected[i], rotated.toDouble(i));
+		}
+
+		for (ComputeRequirement backend : backends()) {
+			PackedCollection result = evaluate(cp(rotated).multiply(c(1.0)), backend);
+			for (int i = 0; i < expected.length; i++) {
+				assertEquals("element " + i + " on " + backend, expected[i], result.toDouble(i));
+			}
+		}
+	}
+
+	/**
 	 * A view without an ordering of its own over a sparse matrix inherits the matrix's ordering
 	 * only through its delegate. Its shape is dense, so its transpose must not take the sparse
 	 * path: the ordering of the transpose addresses the matrix's entries, and placing it on the

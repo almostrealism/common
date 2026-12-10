@@ -48,7 +48,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -230,7 +229,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	private volatile CompletableFuture<Void> latestRefresh =
 			CompletableFuture.completedFuture(null);
 
-	/** Persisted prototype index loaded from protobuf at startup. */
+	/** Prototype index when there is no backing store; the store holds it otherwise. */
 	private volatile PrototypeIndexData prototypeIndex;
 
 	/**
@@ -341,22 +340,23 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns the persisted prototype index, or null if none has been loaded.
+	 * Returns the prototype index, from the backing {@link WaveDetailsStore} when configured, or null.
 	 *
 	 * @see #setPrototypeIndex(PrototypeIndexData)
 	 */
 	public PrototypeIndexData getPrototypeIndex() {
-		return prototypeIndex;
+		return store != null ? store.getPrototypeIndex() : prototypeIndex;
 	}
 
 	/**
-	 * Sets the prototype index, typically after loading from protobuf or
-	 * after background recomputation.
+	 * Sets the prototype index. When a {@link WaveDetailsStore} backs this
+	 * library the index is handed to it, so it is persisted on the next flush.
 	 *
 	 * @param prototypeIndex the index to store, or null to clear
 	 */
 	public void setPrototypeIndex(PrototypeIndexData prototypeIndex) {
-		this.prototypeIndex = prototypeIndex;
+		if (store != null) store.setPrototypeIndex(prototypeIndex);
+		else this.prototypeIndex = prototypeIndex;
 	}
 
 	/**
@@ -635,25 +635,25 @@ public class AudioLibrary implements ConsoleFeatures {
 		root.children()
 				.map(Supplier::get)
 				.filter(Objects::nonNull)
-				.forEach(provider -> record(index, provider.getIdentifier(), provider));
+				.forEach(provider -> ContentIndex.record(index, provider.getIdentifier(), provider));
 
 		fileIndex.replace(index);
 		return index.size();
 	}
 
 	/**
-	 * Records where a provider's content is, if it is anywhere.
+	 * Indexes a file the library has just been given under its content identifier,
+	 * so a content lookup finds it before the next full {@link #refresh()}, which
+	 * for a large library is many minutes away. An unreadable file indexes nothing.
 	 *
-	 * @param index      the index being built
-	 * @param identifier the provider's content identifier
-	 * @param provider   the provider
+	 * @param file the file just added to the library
+	 * @return the content identifier it was indexed under, or {@code null} if none
 	 */
-	private void record(Map<String, File> index, String identifier,
-						FileWaveDataProvider provider) {
-		if (identifier == null || identifier.isBlank()) return;
-
-		File file = new File(provider.getKey());
-		if (file.isFile()) index.putIfAbsent(identifier, file);
+	public String indexFile(File file) {
+		if (file == null) return null;
+		String identifier = new FileWaveDataProvider(file).getIdentifier();
+		fileIndex.put(identifier, file);
+		return identifier;
 	}
 
 	/**
@@ -868,16 +868,16 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Asynchronously computes details for the given file path and delivers
-	 * the result to the consumer.
+	 * Asynchronously computes details for the given file path, mapping the job's null failure result to an exception.
 	 *
 	 * @param filePath the filesystem path to the audio file
-	 * @param consumer callback for the completed details
 	 * @param priority true for high priority, false for background
+	 * @return a future for the details, completed exceptionally (never with {@code null}) on failure
 	 */
-	public void getDetailsForFile(String filePath, Consumer<WaveDetails> consumer, boolean priority) {
-		getDetails(new FileWaveDataProvider(filePath), false,
-				priority ? HIGH_PRIORITY : DEFAULT_PRIORITY).thenAccept(consumer);
+	public CompletableFuture<WaveDetails> getDetailsForFile(String filePath, boolean priority) {
+		return getDetails(new FileWaveDataProvider(filePath), false, priority ? HIGH_PRIORITY : DEFAULT_PRIORITY)
+				.thenApply(details -> Optional.ofNullable(details).orElseThrow(() ->
+						new IllegalStateException("No details could be computed for " + filePath)));
 	}
 
 	// ── Internal core ─────────────────────────────────────────────────
@@ -1488,7 +1488,7 @@ public class AudioLibrary implements ConsoleFeatures {
 				if (provider == null) return;
 
 				String identifier = provider.getIdentifier();
-				record(index, identifier, provider);
+				ContentIndex.record(index, identifier, provider);
 				if (!completeIdentifiers.contains(identifier) && (identifier == null || queued.add(identifier))) recompute.add(provider);
 			});
 
@@ -1594,7 +1594,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return true if the index should be recomputed
 	 */
 	public boolean isPrototypeIndexStale() {
-		return prototypeIndex == null
-				|| prototypeIndex.isStale(completeIdentifiers, currentModelId());
+		PrototypeIndexData index = getPrototypeIndex();
+		return index == null || index.isStale(completeIdentifiers, currentModelId());
 	}
 }

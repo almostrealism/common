@@ -17,15 +17,19 @@
 package org.almostrealism.ml.audio;
 
 import org.almostrealism.collect.PackedCollection;
-import org.almostrealism.ml.ReferenceActivations;
-import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.tokenization.SentencePieceBPETokenizer;
-import org.almostrealism.util.TestSuiteBase;
+import org.almostrealism.model.Block;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
+import org.almostrealism.util.AllocationTestFeatures;
+import org.almostrealism.util.TestProperties;
 import org.junit.Test;
 
 import java.util.Arrays;
 import java.io.File;
 import java.io.IOException;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -41,7 +45,11 @@ import java.util.function.Consumer;
  *
  * <p>One test drives the model with token ids, which carry no meaning and exercise no tokenizer, and
  * one drives it with prompt text through {@link SentencePieceBPETokenizer}. Neither asks what the
- * model made of the prompt; that it makes bounded audio of the right length is the subject.</p>
+ * model made of the prompt; that it makes bounded audio of the right length is the subject.
+ * A third generates several clips in a row on one model and checks that native memory returns
+ * to the level the first clip left, as a client application generating clip after clip needs,
+ * and a fourth checks that destroying the model returns the memory it held. Two more check that a seeded generation and a seeded encode produce bitwise-identical results
+ * whether or not the compiled models share memory between layer outputs.</p>
  *
  * <p><b>Requires {@code AR_HARDWARE_MEMORY_SCALE=7}.</b> At the default device-memory ceiling
  * (~4GB) building the transformer's cross-attention throws
@@ -54,37 +62,7 @@ import java.util.function.Consumer;
  * {@code export_tokenizer.py}; system property first, then environment variable. The tests log a
  * skip and return when any is absent.</p>
  */
-public class StableAudio3GenerationTest extends TestSuiteBase {
-
-	/** Candidate locations for the transformer weights. */
-	private static final String[] DIT_DIRS = {
-			System.getProperty("AR_SA3_DIT_WEIGHTS", System.getenv("AR_SA3_DIT_WEIGHTS")),
-			"/workspace/sa3-dit-weights"
-	};
-
-	/** Candidate locations for the autoencoder weights. */
-	private static final String[] AE_DIRS = {
-			System.getProperty("AR_SA3_AE_WEIGHTS", System.getenv("AR_SA3_AE_WEIGHTS")),
-			"/workspace/sa3-ae-weights"
-	};
-
-	/** Candidate locations for the conditioner weights. */
-	private static final String[] CONDITIONER_DIRS = {
-			System.getProperty("AR_SA3_CONDITIONER_WEIGHTS", System.getenv("AR_SA3_CONDITIONER_WEIGHTS")),
-			"/workspace/sa3-conditioner-weights"
-	};
-
-	/** Candidate locations for the prompt encoder weights. */
-	private static final String[] ENCODER_DIRS = {
-			System.getProperty("AR_T5GEMMA_WEIGHTS", System.getenv("AR_T5GEMMA_WEIGHTS")),
-			"/workspace/t5gemma-weights"
-	};
-
-	/** Candidate locations for the exported prompt tokenizer. */
-	private static final String[] TOKENIZER_PATHS = {
-			System.getProperty("AR_T5GEMMA_TOKENIZER", System.getenv("AR_T5GEMMA_TOKENIZER")),
-			"/workspace/t5gemma-tokenizer.bin"
-	};
+public class StableAudio3GenerationTest extends StableAudio3TestBase implements AllocationTestFeatures {
 
 	/** Duration to generate, in seconds. Short, since the cost is per latent frame. */
 	private static final double SECONDS = 2.0;
@@ -94,6 +72,25 @@ public class StableAudio3GenerationTest extends TestSuiteBase {
 
 	/** The prompt used for the text-driven generation. */
 	private static final String PROMPT = "a warm analog synth pad with slow filter sweeps";
+
+	/** Generations run after the first when checking that memory does not accumulate. */
+	private static final int REPEATED_GENERATIONS = 4;
+
+	/**
+	 * How far, in bytes, memory may rise above the first generation's level before a later
+	 * generation counts as having accumulated it: far below a single clip's working buffers.
+	 */
+	private static final long ALLOCATION_MARGIN = 64L * 1024 * 1024;
+
+	/**
+	 * How far, in bytes, memory may remain above where it was before a model was built once it
+	 * has been destroyed: the lookup tables the compiler keeps for the compiled kernels (about
+	 * 150 MB at {@link #SECONDS}), which outlive any one model.
+	 */
+	private static final long COMPILED_STATE_MARGIN = 256L * 1024 * 1024;
+
+	/** How long a reading may take to settle after a clip is released, in milliseconds. */
+	private static final long SETTLE_MILLIS = 5000;
 
 	/**
 	 * The released model generates a clip of the requested length, bounded and not silent, from
@@ -131,83 +128,212 @@ public class StableAudio3GenerationTest extends TestSuiteBase {
 	}
 
 	/**
-	 * The first existing candidate path, or {@code null} when none is present.
+	 * Several clips generated one after another on the same model, each released by the caller
+	 * once evaluated, leave no more native memory allocated than the first did.
 	 *
-	 * @param candidates the paths to try, in order; a {@code null} entry is skipped
-	 * @return the first existing file, or {@code null}
+	 * <p>The generations follow what a client application does: a full clip evaluated from the
+	 * returned producer, a clip of which only a subset is evaluated, and a clip diffused from a
+	 * supplied start latent. Memory is read after each clip has been released, without asking for
+	 * a garbage collection, because every buffer a generation allocates for its own use must be
+	 * freed deterministically. The first generation is the baseline, since it is where the model
+	 * moves its weights to the device and compiles its kernels; every later generation must
+	 * return to that level, within {@link #ALLOCATION_MARGIN}.</p>
+	 *
+	 * @throws IOException if a weight directory cannot be read
 	 */
-	protected File firstFile(String[] candidates) {
-		for (String path : candidates) {
-			if (path == null) continue;
+	@Test(timeout = 2400000)
+	public void repeatedGenerationsDoNotAccumulateDeviceMemory() throws IOException {
+		withModel(model -> {
+			long[] prompt = {5, 7, 9, 11};
+			PackedCollection startLatent = new PackedCollection(
+					shape(1, model.getLatentDim(), model.getLatentLength()))
+					.randnFill(new Random(3));
 
-			File file = new File(path);
-			if (file.isFile()) return file;
-		}
+			try {
+				model.generate(7, prompt, SECONDS).evaluate().destroy();
+				long baseline = allocatedMemory();
+				log("allocatedAfterFirstGeneration=" + baseline);
 
-		return null;
+				for (int i = 1; i <= REPEATED_GENERATIONS; i++) {
+					PackedCollection audio;
+					if (i % 3 == 1) {
+						audio = model.generate(7 + i, prompt, SECONDS)
+								.subset(shape(2, StableAudio3.SAMPLE_RATE / 2), 0, 0).evaluate();
+					} else if (i % 3 == 2) {
+						audio = model.generateFrom(7 + i, prompt, SECONDS, 0.5, startLatent).evaluate();
+					} else {
+						audio = model.generate(7 + i, prompt, SECONDS).evaluate();
+					}
+
+					audio.destroy();
+
+					long allocated = settledAllocatedMemory(baseline + ALLOCATION_MARGIN, SETTLE_MILLIS);
+					log("generation=" + i + " allocated=" + allocated);
+					assertTrue("generation " + i + " left " + (allocated - baseline) +
+									" more bytes allocated than the first: " + describeAllocatedMemory(5),
+							allocated <= baseline + ALLOCATION_MARGIN);
+				}
+			} finally {
+				startLatent.destroy();
+			}
+		});
 	}
 
 	/**
-	 * Builds the released model from whichever weight directories are present and runs {@code body}
-	 * against it, logging a skip and returning when any weight set is absent.
+	 * Building a model, generating a clip with it and destroying it, together with the weights it
+	 * was built from, returns native memory to where it was before the model was built, within
+	 * {@link #COMPILED_STATE_MARGIN}.
 	 *
-	 * <p>Every dictionary is released on every path, including a failure while loading a later shard:
-	 * re-destroying a dictionary the model already owns is a no-op, so releasing all four frees the
-	 * conditioner and autoencoder weights the model does not own.</p>
+	 * <p>Known issue: this does not hold yet. On Metal, about 580 MB remains after the model and
+	 * its weights are destroyed. About 150 MB of that is the JVM-wide kernel lookup cache, which
+	 * the margin allows for. The rest belongs to the transformer's and the decoder's
+	 * {@link org.almostrealism.model.Model}s, chiefly the auxiliary input buffers
+	 * {@code LayerRoutingFeatures.compose} creates, which no object owns yet. Nothing destroys
+	 * those models either: {@link StableAudio3#destroy()} destroys only the compiled models, and it
+	 * cannot simply destroy the {@code Model}s too, because {@code DefaultCellularLayer.destroy()}
+	 * also destroys the weight collections a layer was built with, which belong to the caller's
+	 * {@link org.almostrealism.ml.StateDictionary}. The memory is left behind once per model
+	 * instance, not once per generation ({@link #repeatedGenerationsDoNotAccumulateDeviceMemory()}
+	 * covers that). Fixing it requires the composed layer to create and own its auxiliary buffer,
+	 * and layers to stop destroying weights they do not own.</p>
+	 *
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	@Test(timeout = 2400000)
+	@TestProperties(knownIssue = true)
+	public void destroyingTheModelReturnsItsMemory() throws IOException {
+		long before = allocatedMemory();
+		log("allocatedBeforeConstruction=" + before);
+
+		withModel(model -> model.generate(7, new long[]{5, 7, 9, 11}, SECONDS).evaluate().destroy());
+
+		long destroyed = settledAllocatedMemory(before + COMPILED_STATE_MARGIN, SETTLE_MILLIS);
+		log("allocatedAfterDestroy=" + destroyed);
+		assertTrue("destroying the model left " + (destroyed - before) + " bytes allocated: " +
+						describeAllocatedMemory(5),
+				destroyed <= before + COMPILED_STATE_MARGIN);
+	}
+
+	/**
+	 * Builds the released model for {@link #SECONDS}, with {@link #STEPS} sampling steps, and runs
+	 * {@code body} against it, logging a skip and returning when any weight set is absent.
 	 *
 	 * @param body what to do with the model
 	 * @throws IOException if a weight directory cannot be read
 	 */
 	protected void withModel(Consumer<StableAudio3> body) throws IOException {
-		File dit = ReferenceActivations.firstExisting(DIT_DIRS, "model.model.preprocess_conv.weight");
-		File ae = ReferenceActivations.firstExisting(AE_DIRS, "bottleneck.scaling_factor");
-		File conditioner = ReferenceActivations.firstExisting(CONDITIONER_DIRS,
-				"conditioner.conditioners.prompt.padding_embedding");
-		File encoder = ReferenceActivations.firstExisting(ENCODER_DIRS, "encoder.norm.weight");
+		withModel(SECONDS, (model, autoencoderWeights) -> body.accept(model.setSteps(STEPS)));
+	}
 
-		requireLocalResource("SA3 DiT weights (tried " + Arrays.toString(DIT_DIRS) + ")",
-				"AR_SA3_DIT_WEIGHTS", dit != null);
-		requireLocalResource("SA3 autoencoder weights (tried " + Arrays.toString(AE_DIRS) + ")",
-				"AR_SA3_AE_WEIGHTS", ae != null);
-		requireLocalResource("SA3 conditioner weights (tried " + Arrays.toString(CONDITIONER_DIRS) + ")",
-				"AR_SA3_CONDITIONER_WEIGHTS", conditioner != null);
-		requireLocalResource("T5Gemma encoder weights (tried " + Arrays.toString(ENCODER_DIRS) + ")",
-				"AR_T5GEMMA_WEIGHTS", encoder != null);
+	/**
+	 * A seeded generation produces exactly the same samples whether or not the compiled models
+	 * share memory between layer outputs: the kernels are the same and every output is read
+	 * before the layer that shares its memory writes, so the results must be bitwise identical.
+	 * Every graph of the generator is involved: the prompt encoder, the transformer and the
+	 * decoder.
+	 *
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void generationIsIdenticalWithLayerBufferReuse() throws IOException {
+		double[] off = generateWithLayerBufferReuse(false);
+		if (off == null) return;
 
-		StateDictionary ditWeights = null;
-		StateDictionary conditionerWeights = null;
-		StateDictionary encoderWeights = null;
-		StateDictionary aeWeights = null;
-		StableAudio3 model = null;
+		double[] on = generateWithLayerBufferReuse(true);
+		assertEquals(off.length, on.length);
+		for (int i = 0; i < off.length; i++) {
+			assertEquals("sample " + i, off[i], on[i], 0.0);
+		}
+	}
+
+	/**
+	 * The autoencoder's encoder, compiled for inference the way a client compiles it for
+	 * blending, produces exactly the same latent from a seeded clip whether or not its layer
+	 * outputs share memory.
+	 *
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	@Test(timeout = 2400000)
+	public void encoderIsIdenticalWithLayerBufferReuse() throws IOException {
+		withModel(SECONDS, (model, autoencoderWeights) -> {
+			PackedCollection clip = null;
+			try {
+				Block block = SAMEAutoEncoder.small(autoencoderWeights).encoder(1, model.getAudioLength());
+				clip = new PackedCollection(block.getInputShape()).randnFill(new Random(13));
+
+				double[] off = encodeWithLayerBufferReuse(block, false, clip);
+				double[] on = encodeWithLayerBufferReuse(
+						SAMEAutoEncoder.small(autoencoderWeights).encoder(1, model.getAudioLength()), true, clip);
+
+				assertEquals(off.length, on.length);
+				for (int i = 0; i < off.length; i++) {
+					assertEquals("latent " + i, off[i], on[i], 0.0);
+				}
+			} finally {
+				if (clip != null) clip.destroy();
+			}
+		});
+	}
+
+	/**
+	 * Compiles an encoder block for inference with memory sharing on or off, and with the
+	 * verification of the assignment on, and encodes the clip.
+	 *
+	 * @param block the encoder block
+	 * @param reuse whether layer outputs share memory
+	 * @param clip  the audio to encode
+	 * @return the latent
+	 */
+	private double[] encodeWithLayerBufferReuse(Block block, boolean reuse, PackedCollection clip) {
+		boolean enabled = CompiledModel.enableMemorySharing;
+		boolean verify = CompiledModel.enableMemorySharingVerification;
+		CompiledModel encoder = null;
 
 		try {
-			ditWeights = new StateDictionary(dit.getPath());
-			conditionerWeights = new StateDictionary(conditioner.getPath());
-			encoderWeights = new StateDictionary(encoder.getPath());
-			aeWeights = new StateDictionary(ae.getPath());
-
-			model = StableAudio3.small(ditWeights, conditionerWeights, encoderWeights, aeWeights, SECONDS)
-					.setSteps(STEPS);
-
-			body.accept(model);
+			CompiledModel.enableMemorySharing = reuse;
+			CompiledModel.enableMemorySharingVerification = true;
+			Model model = new Model(block.getInputShape());
+			model.add(block);
+			encoder = model.compile(false);
+			assertEquals(reuse, encoder.getMemorySharingRegime() != null);
+			return encoder.forward(clip).toArray();
 		} finally {
-			if (model != null) {
-				model.destroy();
-			}
-
-			if (ditWeights != null) {
-				ditWeights.destroy();
-			}
-			if (conditionerWeights != null) {
-				conditionerWeights.destroy();
-			}
-			if (encoderWeights != null) {
-				encoderWeights.destroy();
-			}
-			if (aeWeights != null) {
-				aeWeights.destroy();
-			}
+			CompiledModel.enableMemorySharing = enabled;
+			CompiledModel.enableMemorySharingVerification = verify;
+			if (encoder != null) encoder.destroy();
 		}
+	}
+
+	/**
+	 * Generates a seeded clip from token ids with memory sharing on or off, and with the
+	 * verification of the layer output assignment on.
+	 *
+	 * @param reuse whether compiled models share memory between layer outputs
+	 * @return the samples, or {@code null} if the weights are absent
+	 * @throws IOException if a weight directory cannot be read
+	 */
+	private double[] generateWithLayerBufferReuse(boolean reuse) throws IOException {
+		boolean enabled = CompiledModel.enableMemorySharing;
+		boolean verify = CompiledModel.enableMemorySharingVerification;
+		AtomicReference<double[]> result = new AtomicReference<>();
+
+		try {
+			CompiledModel.enableMemorySharing = reuse;
+			CompiledModel.enableMemorySharingVerification = true;
+			withModel(model -> {
+				PackedCollection audio = model.generate(7, new long[]{5, 7, 9, 11}, SECONDS).evaluate();
+				try {
+					result.set(audio.toArray());
+				} finally {
+					audio.destroy();
+				}
+			});
+		} finally {
+			CompiledModel.enableMemorySharing = enabled;
+			CompiledModel.enableMemorySharingVerification = verify;
+		}
+
+		return result.get();
 	}
 
 	/**

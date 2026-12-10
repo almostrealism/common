@@ -403,7 +403,7 @@ layer block_with_imports(size: int) {
 
 ## Builtin catalog
 
-The 35 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
+The 37 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
 core, available to every program. The attention and rotary position primitives of the
 machine-learning engine are an extension, cataloged under
 [The machine-learning extension](#the-machine-learning-extension). The interpreter itself evaluates
@@ -455,6 +455,8 @@ means neither the code nor a test settles it.
 | `repeat` | `repeat(n)` | `[C, S]` → `[C * n, S]` | `LayerFeatures.layer` around `concat` | input: passes; not verified by a test |
 | `repeat_each` | `repeat_each(n)` | `[rows, size]` → `[rows * n, size]` (`n == 1` is a pass-through) | `LayerFeatures.repeatEach` | input: passes; not verified by a test |
 | `sum_channels` | `sum_channels()` | `[C, S]` → `[1, S]` | `LayerFeatures.layer` around `subset` sums | input: passes; not verified by a test |
+| `blend` | `blend(mask, alternate)` | preserved; every element becomes `input * mask + alternate * (1 - mask)`, with `mask` and `alternate` each the input's total size (a size-1 value is broadcast). A hard `0`/`1` mask selects per element, a soft mask interpolates | `PdslBuiltins.callBlend` (`layer` around `multiply`/`add`) | input: passes, times the mask (`BlendConcatInputPrimitivesTest.blendPassesTheGradientTimesItsMask`); `mask`, `alternate`: constant |
+| `concat_input` | `concat_input(other, axis)` | `other` is appended after the input along `axis`; both must have the same rank and agree on every other axis, giving `length(axis) + other.length(axis)` on that axis. The output keeps the input's traversal policy | `CollectionFeatures.concat` | input: passes the input's leading segment of the gradient (`BlendConcatInputPrimitivesTest.concatInputPassesTheInputSegmentOfTheGradient`); `other`: constant |
 | `capture` | `capture(slot)` | preserved; copies the input into `slot` (same total size) | `PdslBuiltins.callCapture` (`DefaultBlock`) | **none.** The backward cell is empty, so a `capture` cuts the gradient to everything upstream of it. |
 
 ### Caches and batched products
@@ -728,7 +730,8 @@ normalized with `dynamic_tanh`. `qwen2.pdsl`, `qwen3.pdsl` and `t5gemma_encoder.
 models and encoders. `causal_lm.pdsl` is the small language model the platform trains from scratch,
 in both of its forward passes: the full window it trains with, from token ids through `embedding` to
 `log_softmax` log-probabilities, and the single position it decodes with through key/value caches.
-`midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec and mixdown assets.
+`midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec, SAME autoencoder and mixdown
+assets.
 
 ## Known limits
 

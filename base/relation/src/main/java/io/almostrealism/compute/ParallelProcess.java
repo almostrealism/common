@@ -131,12 +131,18 @@ public interface ParallelProcess<P extends Process<?, ?>, T> extends Process<P, 
 	 *   <li>The process's own {@link Process#isIsolationTarget(ProcessContext)} determination</li>
 	 * </ul>
 	 *
+	 * <p>The optimized process is recorded in the context's {@link ProcessReaders reader
+	 * counts} as the replacement of the original, so that its isolation decision sees the
+	 * readers of the process it replaces.</p>
+	 *
 	 * @param ctx     the process context for optimization decisions
 	 * @param process the child process to optimize
 	 * @return the optimized process, possibly isolated
 	 */
 	default Process<P, T> optimize(ProcessContext ctx, Process<P, T> process) {
+		Process<P, T> original = process;
 		process = process.optimize(ctx);
+		ctx.getReaders().recordOptimized(original, process);
 
 		boolean isolate;
 
