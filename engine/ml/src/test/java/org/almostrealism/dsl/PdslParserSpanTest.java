@@ -140,6 +140,66 @@ public class PdslParserSpanTest extends TestSuiteBase {
 		assertCovers(let, block);
 	}
 
+	/**
+	 * A missing {@code )} fails to parse with a {@link PdslParseException} that carries the structured
+	 * source position of the offending token, and its message is unchanged — it still carries the
+	 * position in prose.
+	 */
+	@Test(timeout = 60000)
+	public void parseErrorCarriesStructuredPosition() {
+		PdslLoader loader = new PdslLoader();
+		try {
+			loader.parse(loader.readResource("/pdsl/rejected/unclosed_product.pdsl"));
+			Assert.fail("a product missing its closing ) must fail to parse");
+		} catch (PdslParseException e) {
+			Assert.assertTrue("exception carries a structured position", e.hasPosition());
+			Assert.assertTrue("line is positive", e.getLine() > 0);
+			Assert.assertTrue("message is unchanged, still carrying the position in prose",
+					e.getMessage().contains("line " + e.getLine())
+							&& e.getMessage().contains("column " + e.getColumn()));
+		}
+	}
+
+	/**
+	 * A3: in a left-associative chain ({@code a + b + c}), a postfix chain ({@code m.f.g}) and a
+	 * subscript ({@code m[0]}), every node's span covers its children and no non-leaf node has an
+	 * empty span — the parser spans the inner nodes of a chain and starts a binary op and a subscript
+	 * at their left operand rather than at the operator or the {@code [}.
+	 */
+	@Test(timeout = 60000)
+	public void expressionChainNodesSpanTheirChildren() {
+		PdslLoader loader = new PdslLoader();
+		PdslNode.Program program = loader.parse(loader.readResource("/pdsl/spans_probe.pdsl"));
+		PdslNode.LayerDef probe = (PdslNode.LayerDef) program.getDefinitions().get(0);
+		for (PdslNode.Statement stmt : probe.getBody()) {
+			assertSpansCoverChildren(stmt);
+		}
+
+		PdslNode.Expression chain =
+				((PdslNode.ExpressionStatement) probe.getBody().get(0)).getExpression();
+		Assert.assertTrue("a + b + c parses to a binary op", chain instanceof PdslNode.BinaryOp);
+		Assert.assertTrue("the chain spans past its start",
+				position(chain.getEndLine(), chain.getEndColumn())
+						> position(chain.getLine(), chain.getColumn()));
+		Assert.assertTrue("the chain starts at its left operand, before the operator",
+				position(chain.getLine(), chain.getColumn())
+						< position(((PdslNode.BinaryOp) chain).getRight().getLine(),
+								((PdslNode.BinaryOp) chain).getRight().getColumn()));
+	}
+
+	/** Asserts every child of {@code node} lies within its span, recursively, with no empty non-leaf. */
+	private static void assertSpansCoverChildren(PdslNode node) {
+		for (PdslNode child : node.getChildNodes()) {
+			assertCovers(node, child);
+			assertSpansCoverChildren(child);
+		}
+		if (!node.getChildNodes().isEmpty()) {
+			Assert.assertTrue("non-leaf node " + node.getClass().getSimpleName() + " has a non-empty span",
+					position(node.getEndLine(), node.getEndColumn())
+							> position(node.getLine(), node.getColumn()));
+		}
+	}
+
 	/** Parses the asset and returns its {@code swiglu_ffn} layer definition. */
 	private PdslNode.LayerDef swigluDef() {
 		PdslLoader loader = new PdslLoader();

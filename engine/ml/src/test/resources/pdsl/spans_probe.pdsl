@@ -1,0 +1,5 @@
+layer spans_probe(a: scalar, b: scalar, c: scalar, m: scalar) {
+    a + b + c
+    m.f.g
+    m[0]
+}
