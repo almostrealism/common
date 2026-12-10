@@ -6,7 +6,9 @@ itself needs a WebGL context and is a documented manual step
 (``docs/visualise/README.md``)."""
 
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -55,6 +57,16 @@ class TestExplorerPageWiring(unittest.TestCase):
             self.assertIn(f'id="{element_id}"', self.html, element_id)
         for value in ("all", "inheritance", "off"):
             self.assertIn(f'value="{value}"', self.html, value)
+
+    def test_search_control_promises_only_what_search_reaches(self):
+        """The shell's search scores nodes and groups only, so the search
+        label and placeholder name types, packages and modules and do not claim
+        to find concepts (the start panel is the concept entry point)."""
+        label = re.search(r'<label[^>]*for="search"[^>]*>([^<]*)</label>', self.html).group(1)
+        placeholder = re.search(r'id="search"[^>]*placeholder="([^"]*)"', self.html).group(1)
+        for text in (label, placeholder):
+            self.assertNotIn("concept", text.lower())
+            self.assertIn("types", text.lower())
 
     def test_explorer_css_does_not_redefine_shared_theme_tokens(self):
         """The explorer stylesheet layers over chrome.css; it reuses the shared
@@ -138,6 +150,12 @@ console.log(JSON.stringify({
   gapResolveEdges: gap.gapEdges,
   singleGapResolveIds: singleGap.ids,
   singleGapResolveEdges: singleGap.gapEdges,
+  singleGapFocusId: singleGap.focusId,
+  singleGapNote: singleGap.note,
+  gapFocusId: gap.focusId,
+  gapNote: gap.note,
+  spineFocusId: spineRow.focusId,
+  familyFocusId: family.focusId,
   missing: missing,
   relAll: c.relationshipEdges(envelope, 'all').map((e) => e.kind).sort(),
   relInh: c.relationshipEdges(envelope, 'inheritance').map((e) => e.kind).sort(),
@@ -195,6 +213,11 @@ console.log(JSON.stringify({
   onSelectCaptured: captured,
   inertAvailable: inert.available,
   inertHasFrame: typeof inert.frame,
+  frameSquare: viewer.frameDistance(10, 50, 1),
+  framePortrait: viewer.frameDistance(10, 50, 0.5),
+  frameLandscape: viewer.frameDistance(10, 50, 2),
+  frameZeroAspect: viewer.frameDistance(10, 50, 0),
+  frameDoubleRadius: viewer.frameDistance(20, 50, 1),
 }));
 """
 
@@ -245,6 +268,18 @@ class TestConceptsUnderNode(unittest.TestCase):
         self.assertEqual(out["singleGapResolveEdges"], [])
         self.assertIsNone(out["missing"])
 
+    def test_single_type_gap_is_marked_on_its_type(self):
+        """A gap on one type has no edge, so it names that type as the focus the
+        viewer enlarges and labels, with a panel note; a two-type gap and the
+        set-valued concepts keep a null focus (no single enlarged node)."""
+        out = self._run(_CONCEPTS_RUNNER)
+        self.assertEqual(out["singleGapFocusId"], "x.C")
+        self.assertIn("single type", out["singleGapNote"])
+        self.assertIsNone(out["gapFocusId"])
+        self.assertIsNone(out["gapNote"])
+        self.assertIsNone(out["spineFocusId"])
+        self.assertIsNone(out["familyFocusId"])
+
     def test_relationship_edge_filter(self):
         out = self._run(_CONCEPTS_RUNNER)
         self.assertEqual(out["relAll"], ["extends", "gap", "implements"])
@@ -282,6 +317,22 @@ class TestConceptsUnderNode(unittest.TestCase):
         self.assertEqual(out["onSelectCaptured"], "x.A")
         self.assertFalse(out["inertAvailable"])
         self.assertEqual(out["inertHasFrame"], "function")
+
+    def test_frame_distance_fits_the_bounding_sphere(self):
+        """``frameDistance`` keeps the whole bounding sphere inside the view:
+        at least ``radius / sin(halfFov)`` away (the old fixed offset of about
+        0.97 x the diagonal clipped it), further for a portrait viewport, set by
+        the vertical field of view for a landscape one, and linear in radius."""
+        out = self._run(_SHELL_RUNNER)
+        fits = 10 / math.sin(math.radians(25))
+        self.assertGreaterEqual(out["frameSquare"], fits)
+        self.assertGreater(out["frameSquare"], 0.97 * 20)
+        self.assertGreater(out["framePortrait"], out["frameSquare"])
+        half_horizontal = math.atan(math.tan(math.radians(25)) * 0.5)
+        self.assertGreaterEqual(out["framePortrait"], 10 / math.sin(half_horizontal))
+        self.assertAlmostEqual(out["frameLandscape"], out["frameSquare"], places=9)
+        self.assertAlmostEqual(out["frameZeroAspect"], out["frameSquare"], places=9)
+        self.assertAlmostEqual(out["frameDoubleRadius"], 2 * out["frameSquare"], places=9)
 
 
 if __name__ == "__main__":

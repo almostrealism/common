@@ -117,6 +117,7 @@ export async function startExplorer(deps) {
     details.append(create('h2', { id: 'details-title', className: 'concept-title', text: resolved.title }));
     if (resolved.where) details.append(create('p', { className: 'concept-where', text: `Where: ${resolved.where}` }));
     if (resolved.description) details.append(create('p', { className: 'concept-description', text: resolved.description }));
+    if (resolved.note) details.append(create('p', { className: 'concept-note', text: resolved.note }));
 
     const links = [];
     if (resolved.ref) links.push(conceptLink('Deeper reference', resolved.ref));
@@ -147,7 +148,7 @@ export async function startExplorer(deps) {
     currentConcept = resolved;
     selectedId = null;
     viewer.setEdges(concepts.drawnEdges(envelope, rel, resolved.gapEdges));
-    viewer.setFocus(null, resolved.ids);
+    viewer.setFocus(resolved.focusId, resolved.ids);
     viewer.frame(resolved.ids);
     renderConceptPanel(resolved);
     byId('live').textContent = resolved.announce;

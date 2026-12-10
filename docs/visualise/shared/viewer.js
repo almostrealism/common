@@ -51,6 +51,30 @@ export function defaultEdgeStyle(kind) {
     : { colour: 0x8899aa, dashed: false };
 }
 
+/** Unit direction from a framed set's centre to the camera: slightly above, mostly in front. */
+const FRAME_DIRECTION = Object.freeze([0, 0.35 / Math.hypot(0.35, 0.9), 0.9 / Math.hypot(0.35, 0.9)]);
+
+/** Extra room around a framed bounding sphere, so its glyphs are not flush with the edges. */
+const FRAME_MARGIN = 1.15;
+
+/**
+ * The camera distance at which a bounding sphere of `radius` fits the view.
+ * The narrower of the vertical field of view and the horizontal one derived
+ * from `aspect` decides, so a portrait viewport backs off further than a
+ * landscape one; the sphere fits when its tangent lines lie inside that half
+ * angle, i.e. at `radius / sin(halfAngle)`, scaled by a small margin.
+ *
+ * @param {number} radius the bounding sphere's radius, in scene units
+ * @param {number} fovDegrees the camera's vertical field of view, in degrees
+ * @param {number} aspect the viewport's width / height
+ * @returns {number} the distance from the sphere's centre to place the camera
+ */
+export function frameDistance(radius, fovDegrees, aspect) {
+  const halfVertical = (fovDegrees * Math.PI) / 360;
+  const halfHorizontal = Math.atan(Math.tan(halfVertical) * (aspect > 0 ? aspect : 1));
+  return (radius / Math.sin(Math.min(halfVertical, halfHorizontal))) * FRAME_MARGIN;
+}
+
 const DIM = 0.18;
 const FLY_MS = 650;
 const LABEL_CAP = 40;
@@ -101,6 +125,8 @@ function prefersReducedMotion() {
  * - `setRegions(regions)` — translucent, outlined boxes drawn under the glyphs and not pickable;
  * - `onPick(handler)` — called with the clicked node id, or null for empty space;
  * - `flyTo(id)` — move to a node or a group's centre (a cut under reduced motion);
+ * - `frame(ids)` — move so the bounding sphere of those nodes fits the view at the camera's
+ *   field of view and aspect ({@link frameDistance}); unknown ids are ignored;
  * - `setFocus(id, ids)` — enlarge `id`, keep the `ids` neighbourhood bright, dim the rest,
  *   draw the neighbourhood's edges and label it (labels capped per frame);
  * - `clearFocus()` — undo the focus; `dispose()` — release GPU resources.
@@ -479,8 +505,9 @@ export function createViewer(canvas, options = {}) {
       }
       if (!any) return;
       const centre = box.getCenter(new THREE.Vector3());
-      const size = Math.max(box.getSize(new THREE.Vector3()).length(), 1);
-      const to = centre.clone().add(new THREE.Vector3(0, size * 0.35, size * 0.9));
+      const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1);
+      const distance = frameDistance(radius, camera.fov, camera.aspect);
+      const to = centre.clone().add(new THREE.Vector3(...FRAME_DIRECTION).multiplyScalar(distance));
       if (prefersReducedMotion()) {
         controls.target.copy(centre);
         camera.position.copy(to);

@@ -28,6 +28,8 @@
 
 .concept-description { margin: 0.4rem 0; }
 
+.concept-note { color: var(--muted); font-style: italic; margin: 0.4rem 0; }
+
 .gap-list { margin-top: 0.75rem; }
 
 .gap-list h3 { color: var(--focus); }

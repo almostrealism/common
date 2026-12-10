@@ -122,6 +122,9 @@ function spineRow(points, rowId) {
  * Resolve a concept descriptor to the data the explorer needs to highlight and
  * describe it: the set of type ids, the member and gap lists for the panel, the
  * gap edges to force into the drawn set (R9), and a screen-reader announcement.
+ * A gap on a single type has no edge to draw, so it names that type as the
+ * `focusId` the viewer enlarges and labels, with a `note` saying why; every
+ * other concept has a null `focusId` (a highlighted set, no single node).
  *
  * @param {{spine: object[], families: object[], layers: object[]}} points the entry points
  * @param {object} descriptor a descriptor from {@link parseConcept}
@@ -143,6 +146,8 @@ export function resolveConcept(points, descriptor) {
       members: row.ids,
       gaps: [],
       gapEdges: [],
+      focusId: null,
+      note: null,
       announce: `Selected spine concept ${row.label}, ${row.ids.length} types`,
     };
   }
@@ -159,6 +164,8 @@ export function resolveConcept(points, descriptor) {
       members: family.members,
       gaps: family.gaps,
       gapEdges: [],
+      focusId: null,
+      note: null,
       announce: `Selected ${family.label}, ${family.memberCount} types, ${family.gapCount} gaps`,
     };
   }
@@ -166,6 +173,7 @@ export function resolveConcept(points, descriptor) {
     const family = points.families.find((f) => f.number === descriptor.number);
     const gap = family && family.gaps[descriptor.index];
     if (!gap) return null;
+    const single = gap.types.length === 1;
     return {
       kind: 'gap',
       descriptor: { kind: 'gap', number: family.number, index: gap.index },
@@ -177,7 +185,9 @@ export function resolveConcept(points, descriptor) {
       members: gap.types,
       gaps: [gap],
       gapEdges: gapEdgesFor(gap),
-      announce: `Selected gap in ${family.label}, ${gap.types.length} ${gap.types.length === 1 ? 'type' : 'types'}`,
+      focusId: single ? gap.types[0] : null,
+      note: single ? 'This gap concerns a single type, so no dashed line is drawn; the type is enlarged and labelled instead.' : null,
+      announce: `Selected gap in ${family.label}, ${gap.types.length} ${single ? 'type' : 'types'}`,
     };
   }
   return null;

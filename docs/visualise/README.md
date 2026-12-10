@@ -95,9 +95,12 @@ After changing the explorer, check `/visualise/explorer/` by hand:
 2. Choosing the spine highlights `Producer`, `Evaluable`, `PackedCollection` (and the rest) across
    `base` and `compute`, frames them and dims everything else.
 3. Choosing a family shows its members and its gaps; selecting a gap draws a dashed line between the
-   types it concerns and shows the gap's text.
-4. The relationship toggle switches between all edges, inheritance only, and none.
-5. `?concept=spine:<id>` / `?concept=family:<n>` / `?select=<id>` restore the view on load, and the
+   types it concerns and shows the gap's text. A gap on a single type draws no line; that type is
+   enlarged and labelled instead, and the panel says why.
+4. Choosing a concept whose types span tiers (the spine) frames all of them, in a portrait window
+   as well as a landscape one.
+5. The relationship toggle switches between all edges, inheritance only, and none.
+6. `?concept=spine:<id>` / `?concept=family:<n>` / `?select=<id>` restore the view on load, and the
    URL updates as you navigate.
-6. Tab through the start panel, trail, details and toggle: every control is reachable without the
+7. Tab through the start panel, trail, details and toggle: every control is reachable without the
    3-D view.
