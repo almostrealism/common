@@ -144,7 +144,7 @@ public class RepositoryUrlTest extends TestSuiteBase {
     public void usesRemoteHelperTransportFlagsOnlyTheRemoteHelperForm() {
         for (String helper : new String[] {
                 "ext::sh -c 'id'", "ext::cat /etc/passwd", "fd::17",
-                "custom-helper::whatever" }) {
+                "custom-helper::whatever", "::address", "::sh -c 'id'" }) {
             Assert.assertTrue(helper, new RepositoryUrl(helper).usesRemoteHelperTransport());
         }
 
@@ -166,8 +166,8 @@ public class RepositoryUrlTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void requireSafeRemoteRejectsCommandExecutingAndOptionUrls() {
         for (String unsafe : new String[] {
-                "ext::sh -c 'id'", "fd::17", "-upload-pack=touch /tmp/x",
-                "--config", null, "", "   " }) {
+                "ext::sh -c 'id'", "fd::17", "::address", "::sh -c 'id'",
+                "-upload-pack=touch /tmp/x", "--config", null, "", "   " }) {
             try {
                 new RepositoryUrl(unsafe).requireSafeRemote();
                 Assert.fail("expected rejection of unsafe git remote URL: " + unsafe);

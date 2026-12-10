@@ -74,14 +74,17 @@ public final class RepositoryUrl {
      * form, anchored at the start so the {@code ::} inside a bracketed IPv6
      * host (for example {@code https://[2001:db8::1]/owner/repo}) is never
      * mistaken for it, and so a normal scheme ({@code https://}, with a single
-     * colon before the {@code //}) does not match either. git resolves a URL
-     * in this form by executing an external {@code git-remote-<transport>}
-     * program: the built-in {@code ext::} helper runs its argument as a shell
-     * command, so such a URL handed to {@code git clone} is a
-     * command-execution vector.
+     * colon before the {@code //}) does not match either. The transport name
+     * is optional because git accepts the empty-transport form {@code ::address}
+     * as well: its parser scans zero scheme characters, sees the leading
+     * {@code ::}, and starts {@code git-remote-} (empty name) just as it starts
+     * {@code git-remote-<transport>} for a named one. git resolves a URL in
+     * this form by executing that external program: the built-in {@code ext::}
+     * helper runs its argument as a shell command, so such a URL handed to
+     * {@code git clone} is a command-execution vector.
      */
     private static final Pattern REMOTE_HELPER_PATTERN =
-            Pattern.compile("^[A-Za-z0-9][A-Za-z0-9+.-]*::");
+            Pattern.compile("^(?:[A-Za-z0-9][A-Za-z0-9+.-]*)?::");
 
     /**
      * Pattern matching a {@code <scheme>://} URL prefix, capturing the scheme
