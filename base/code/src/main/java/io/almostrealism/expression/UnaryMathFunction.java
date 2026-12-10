@@ -20,6 +20,7 @@ import io.almostrealism.lang.LanguageOperations;
 
 import java.util.List;
 import java.util.OptionalDouble;
+import java.util.function.DoublePredicate;
 import java.util.function.DoubleUnaryOperator;
 import java.util.function.Function;
 
@@ -115,13 +116,7 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 	 */
 	protected static Expression<Double> of(DoubleUnaryOperator fold, Expression<?> input,
 										   Function<Expression<Double>, ? extends Expression<Double>> node) {
-		OptionalDouble d = input.doubleValue();
-
-		if (d.isPresent()) {
-			return new DoubleConstant(fold.applyAsDouble(d.getAsDouble()));
-		}
-
-		return node.apply(input.toDouble());
+		return foldOrBuild(fold, v -> true, input, node);
 	}
 
 	/**
@@ -147,12 +142,36 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 	 */
 	protected static Expression<Double> ofFinite(DoubleUnaryOperator fold, Expression<?> input,
 												 Function<Expression<Double>, ? extends Expression<Double>> node) {
-		// TODO(review): body duplicates of(...); consider one shared fold helper taking a result-acceptance predicate.
+		return foldOrBuild(fold, Double::isFinite, input, node);
+	}
+
+	/**
+	 * Shared implementation behind {@link #of(DoubleUnaryOperator, Expression, Function)} and
+	 * {@link #ofFinite(DoubleUnaryOperator, Expression, Function)}: folds a constant operand to a
+	 * {@link DoubleConstant} when {@code accept} admits the folded value, and otherwise widens the
+	 * operand and lets {@code node} build the expression.
+	 *
+	 * <p>{@link #of} passes an {@code accept} that admits every value, so it always folds a constant
+	 * operand; {@link #ofFinite} passes {@link Double#isFinite} so a non-finite fold result is built
+	 * as a node instead. The operand is widened with {@link Expression#toDouble()} before being handed
+	 * to {@code node} so the emitted call always has a floating-point argument — Metal's math overloads
+	 * are FP-only and an integer operand triggers a compile ambiguity.</p>
+	 *
+	 * @param fold   the {@link Math} operation applied when the operand is a compile-time constant
+	 * @param accept decides which folded values are kept as a constant rather than built as a node
+	 * @param input  the operand
+	 * @param node   builds the function node from the widened operand when folding does not apply
+	 * @return a {@link DoubleConstant} when the operand is constant and {@code accept} admits its folded
+	 *         value, otherwise {@code node}'s result
+	 */
+	private static Expression<Double> foldOrBuild(DoubleUnaryOperator fold, DoublePredicate accept,
+												  Expression<?> input,
+												  Function<Expression<Double>, ? extends Expression<Double>> node) {
 		OptionalDouble d = input.doubleValue();
 
 		if (d.isPresent()) {
 			double folded = fold.applyAsDouble(d.getAsDouble());
-			if (Double.isFinite(folded)) {
+			if (accept.test(folded)) {
 				return new DoubleConstant(folded);
 			}
 		}
