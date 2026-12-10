@@ -29,12 +29,16 @@
  */
 layer swiglu_ffn(norm_weights: weight, w1: weight, w2: weight, w3: weight, epsilon: float) {
     rmsnorm(norm_weights, epsilon)
-    swiglu(w1, w2, w3)
+    product(
+        { dense(w1); silu() },
+        { dense(w3) }
+    )
+    dense(w2)
 }
 
 /**
  * The SwiGLU network without its normalization: [1, dim] -> [1, dim], computing
- * w2 · ( silu(w1 · x) ⊙ (w3 · x) ). swiglu_ffn normalizes and then runs it; a mixture of experts
+ * w2 · ( silu(w1 · x) ⊙ (w3 · x) ), the same stages swiglu_ffn runs after its rmsnorm. A mixture of experts
  * normalizes once and runs it as the body of every expert, binding w1, w2 and w3 to the chosen
  * expert's gate, down and up projections (transformer_qk_norm_mixture in transformer.pdsl). Each
  * weight may be a checkpoint tensor or a computed one, such as the row of a stacked group a
