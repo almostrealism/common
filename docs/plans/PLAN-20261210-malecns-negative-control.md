@@ -14,10 +14,10 @@ criterion: the Shiu model fires MN9 under non-gustatory input in Brian2 too*.
 ## Decision needed
 
 `ConnectomeNetworkDatasetTest.maleCnsNonGustatoryInputLeavesMn9Silent` requires both MaleCNS MN9s
-to stay at 0 ± 0.5 Hz when 150 Hz Poisson input is spread over roughly 77 non-gustatory neurons
-(the helper spreads as many positions as the sugar reference stimulates — 77 — evenly over the
-connectome and drops any that fall on the gustatory class, logging the surviving count as
-`controlNeurons`, so the control set can be slightly under 77). On Metal the platform fires the left MN9 at 3.77 Hz. The authors' own unchanged
+to stay at 0 ± 0.5 Hz under 150 Hz Poisson input spread over roughly 77 non-gustatory neurons. The
+helper spreads as many positions as the sugar reference stimulates (77), evenly over the connectome,
+and drops any that fall on the gustatory class, logging the surviving count as `controlNeurons`, so
+the control set can be slightly under 77. On Metal the platform fires the left MN9 at 3.77 Hz. The authors' own unchanged
 `model.run_exp` in Brian2, given exactly the same input, fires it at 1.17 Hz and, in an
 independent repeat, 1.50 Hz. The criterion cannot be met by fixing the simulation, because
 the reference fails it as well. The owner has to choose one of these:
