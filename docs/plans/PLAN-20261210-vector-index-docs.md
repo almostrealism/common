@@ -323,3 +323,13 @@ to do them:
    after the other. This is a source change, which the "No production code changes" scope in
    section 1 excludes, so the approver must either allow this Javadoc edit or file it as its
    own task. The page must not repeat the inaccurate list either way.
+9. **How far should the README `PackedCollection` genericity fix reach?** Section 6 corrects
+   the HNSW snippet, where `new PackedCollection<>(shape(768))` does not compile because
+   `PackedCollection` is not generic. But the `PackedCollection<?>` form it uses appears in
+   about a dozen other places in `engine/ml/README.md` (the `StateDictionary` examples and the
+   generation walkthrough), so the file already mixes the raw type and the wildcard form, and
+   fixing only the HNSW snippet leaves that inconsistency in place.
+   *Recommendation:* fix only the HNSW snippet in this cycle — it is the one in the vector-index
+   scope, and its diamond `new PackedCollection<>(...)` is the part that definitively fails to
+   compile rather than merely reading oddly. The README-wide `PackedCollection<?>` convention is
+   a separate, larger cleanup; file it as its own follow-up rather than widening this pass.
