@@ -366,6 +366,38 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		}
 	}
 
+	/**
+	 * Computes the barycentric weights of a point lying in the plane of this triangle.
+	 *
+	 * <p>The point is expressed relative to the first vertex and decomposed along the two
+	 * edges {@code p2 - p1} and {@code p3 - p1} stored in {@link #getData()}: writing
+	 * {@code q = point - p1 = u (p2 - p1) + v (p3 - p1)}, crossing both sides with each edge
+	 * and projecting onto the face normal {@code n} gives
+	 * {@code u = ((q x (p3 - p1)) . n) / (n . n)} and {@code v = (((p2 - p1) x q) . n) / (n . n)}.
+	 * The weight of the first vertex is {@code 1 - u - v}. The result does not depend on where
+	 * the triangle sits relative to the origin, and a point off the plane is projected onto it
+	 * along the normal.</p>
+	 *
+	 * @param point  a point in the plane of this triangle, in the same space as the vertices
+	 * @return the weights of the first, second and third vertex, in that order, summing to one;
+	 *         every weight is NaN for a degenerate triangle whose edges are parallel
+	 */
+	public double[] barycentricWeights(Vector point) {
+		Vector edge1 = new Vector(data.get(0), 0);
+		Vector edge2 = new Vector(data.get(1), 0);
+		Vector origin = new Vector(data.get(2), 0);
+
+		Vector n = edge1.crossProduct(edge2);
+		Vector q = point.subtract(origin);
+		Vector qe2 = q.crossProduct(edge2);
+		Vector e1q = edge1.crossProduct(q);
+
+		double nn = n.getX() * n.getX() + n.getY() * n.getY() + n.getZ() * n.getZ();
+		double u = (qe2.getX() * n.getX() + qe2.getY() * n.getY() + qe2.getZ() * n.getZ()) / nn;
+		double v = (e1q.getX() * n.getX() + e1q.getY() * n.getY() + e1q.getZ() * n.getZ()) / nn;
+		return new double[] {1.0 - u - v, u, v};
+	}
+
 	@Override
 	public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point) {
 		Producer<PackedCollection> dcp = getColorAt(point, useT);
@@ -377,30 +409,11 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 			Vector triple = new Vector(point.get().evaluate(args), 0);
 			if (dc.length() < Intersection.e * 100) return new RGB(0.0, 0.0, 0.0);
 
-			Vector abc = new Vector(data.get(0), 0);
-			Vector def = new Vector(data.get(1), 0);
-			Vector jkl = new Vector(data.get(2), 0);
-
 			if (intcolor) {
-				double g = triple.getX();
-				double h = triple.getY();
-				double i = triple.getZ();
-
-				double m = abc.getX() * (def.getY() * i - h * def.getZ()) +
-						abc.getY() * (g * def.getZ() - def.getX() * i) +
-						abc.getZ() * (def.getX() * h - def.getY() * g);
-
-				double u = jkl.getX() * (def.getY() * i - h * def.getZ()) +
-						jkl.getY() * (g * def.getZ() - def.getX() * i) +
-						jkl.getZ() * (def.getX() * h - def.getY() * g);
-				u = u / m;
-
-				double v = i * (abc.getX() * jkl.getY() - jkl.getX() * abc.getY()) +
-						h * (jkl.getX() * abc.getZ() - abc.getX() * jkl.getZ()) +
-						g * (abc.getY() * jkl.getZ() - jkl.getY() * abc.getZ());
-				v = v / m;
-
-				double w = 1.0 - u - v;
+				double[] weights = barycentricWeights(triple);
+				double w = weights[0];
+				double u = weights[1];
+				double v = weights[2];
 
 				RGB color = null;
 
@@ -442,29 +455,10 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 			return func(shape(3), args -> {
 				Vector point = new Vector(p.get().evaluate(args), 0);
 
-				double g = point.getX();
-				double h = point.getY();
-				double i = point.getZ();
-
-				Vector abc = new Vector(data.get(0), 0);
-				Vector def = new Vector(data.get(1), 0);
-				Vector jkl = new Vector(data.get(2), 0);
-
-				double m = abc.getX() * (def.getY() * i - h * def.getZ()) +
-						abc.getY() * (g * def.getZ() - def.getX() * i) +
-						abc.getZ() * (def.getX() * h - def.getY() * g);
-
-				double u = jkl.getX() * (def.getY() * i - h * def.getZ()) +
-						jkl.getY() * (g * def.getZ() - def.getX() * i) +
-						jkl.getZ() * (def.getX() * h - def.getY() * g);
-				u = u / m;
-
-				double v = i * (abc.getX() * jkl.getY() - jkl.getX() * abc.getY()) +
-						h * (jkl.getX() * abc.getZ() - abc.getX() * jkl.getZ()) +
-						g * (abc.getY() * jkl.getZ() - jkl.getY() * abc.getZ());
-				v = v / m;
-
-				double w = 1.0 - u - v;
+				double[] weights = barycentricWeights(point);
+				double w = weights[0];
+				double u = weights[1];
+				double v = weights[2];
 
 				Vector n = new Vector(0.0, 0.0, 0.0);
 				n.addTo(((Vertex) p1).getNormal(w));

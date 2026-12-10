@@ -16,12 +16,14 @@
 
 package org.almostrealism.space.test;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.BoundingSolid;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Triangle;
+import org.almostrealism.space.Vertex;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -166,10 +168,6 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 	 * barycentric weights sum to one, so a convex combination of identical colors reproduces
 	 * the color exactly. A mesh-backed triangle (one carrying {@link org.almostrealism.space.Mesh.VertexData})
 	 * must behave identically to a {@link org.almostrealism.space.Vertex}-backed one here.
-	 *
-	 * <p>The triangle lies in the {@code z == 1} plane so that the origin is off its plane and
-	 * the barycentric solve (a scalar triple product of the edges with the sampled point) is
-	 * well-conditioned; a triangle through the origin's plane would make that determinant zero.</p>
 	 */
 	@Test(timeout = 30000)
 	public void valueAtInterpolatesVertexColorFromVertexData() {
@@ -187,10 +185,126 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		t.setUseTransform(false);
 
 		PackedCollection c = t.getValueAt(vector(0.25, 0.25, 1.0)).get().evaluate();
-		// TODO(review): identical colors cannot pin down the per-vertex weight assignment; add a distinct-color case
 		Assert.assertEquals(0.3, c.toDouble(0), 1e-6);
 		Assert.assertEquals(0.3, c.toDouble(1), 1e-6);
 		Assert.assertEquals(0.3, c.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * The barycentric weights of a vertex select that vertex alone, the weights of an interior
+	 * point match its decomposition along the edges, and the result does not depend on where the
+	 * triangle sits relative to the origin (here its plane passes through the origin).
+	 */
+	@Test(timeout = 30000)
+	public void barycentricWeightsDecomposePointAlongEdges() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0));
+
+		Assert.assertArrayEquals(new double[] {1.0, 0.0, 0.0},
+				t.barycentricWeights(new Vector(0.0, 0.0, 0.0)), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 1.0, 0.0},
+				t.barycentricWeights(new Vector(2.0, 0.0, 0.0)), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 0.0, 1.0},
+				t.barycentricWeights(new Vector(0.0, 2.0, 0.0)), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.5, 0.25, 0.25},
+				t.barycentricWeights(new Vector(0.5, 0.5, 0.0)), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 0.5, 0.5},
+				t.barycentricWeights(new Vector(1.0, 1.0, 0.0)), 1e-9);
+
+		Triangle shifted = new Triangle(new Vector(3.0, -1.0, 5.0),
+				new Vector(3.0, 3.0, 5.0), new Vector(3.0, -1.0, 9.0));
+		Assert.assertArrayEquals(new double[] {0.25, 0.5, 0.25},
+				shifted.barycentricWeights(new Vector(3.0, 1.0, 6.0)), 1e-9);
+	}
+
+	/**
+	 * Distinct vertex colors on a mesh-backed triangle blend by barycentric weight with the
+	 * first, second and third mesh index weighted by the first, second and third barycentric
+	 * coordinate: an interior point gets the matching blend and a vertex gets its own color.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsDistinctMeshVertexColors() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		assertColor(t, vector(0.5, 0.5, 0.0), 0.5, 0.25, 0.25);
+		assertColor(t, vector(1.0, 0.0, 0.0), 0.5, 0.5, 0.0);
+		assertColor(t, vector(2.0, 0.0, 0.0), 0.0, 1.0, 0.0);
+	}
+
+	/**
+	 * Distinct colors on {@link Vertex}-backed vertices blend by the same barycentric weights as
+	 * the mesh-backed case, for a triangle away from the origin.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsDistinctVertexColors() {
+		Vertex a = new Vertex(new Vector(1.0, 1.0, 4.0));
+		Vertex b = new Vertex(new Vector(3.0, 1.0, 4.0));
+		Vertex c = new Vertex(new Vector(1.0, 3.0, 4.0));
+		a.setColor(new RGB(1.0, 0.0, 0.0));
+		b.setColor(new RGB(0.0, 1.0, 0.0));
+		c.setColor(new RGB(0.0, 0.0, 1.0));
+
+		Triangle t = new Triangle(a, b, c, new RGB(1.0, 1.0, 1.0));
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		assertColor(t, vector(1.5, 2.0, 4.0), 0.25, 0.25, 0.5);
+	}
+
+	/**
+	 * A smooth {@link Vertex}-backed triangle interpolates its vertex normals by barycentric
+	 * weight and normalizes the result; at a vertex the normal is that vertex's normal.
+	 */
+	@Test(timeout = 30000)
+	public void smoothNormalInterpolatesVertexNormals() {
+		Vertex a = new Vertex(new Vector(0.0, 0.0, 0.0));
+		Vertex b = new Vertex(new Vector(2.0, 0.0, 0.0));
+		Vertex c = new Vertex(new Vector(0.0, 2.0, 0.0));
+		a.setNormal(new Vector(0.0, 0.0, 1.0));
+		b.setNormal(new Vector(1.0, 0.0, 0.0));
+		c.setNormal(new Vector(0.0, 1.0, 0.0));
+
+		Triangle t = new Triangle(a, b, c);
+		t.setSmooth(true);
+		t.setUseTransform(false);
+
+		PackedCollection atB = t.getNormalAt(vector(2.0, 0.0, 0.0)).get().evaluate();
+		Assert.assertEquals(1.0, atB.toDouble(0), 1e-6);
+		Assert.assertEquals(0.0, atB.toDouble(1), 1e-6);
+		Assert.assertEquals(0.0, atB.toDouble(2), 1e-6);
+
+		double len = Math.sqrt(0.25 * 0.25 + 0.25 * 0.25 + 0.5 * 0.5);
+		PackedCollection inside = t.getNormalAt(vector(0.5, 0.5, 0.0)).get().evaluate();
+		Assert.assertEquals(0.25 / len, inside.toDouble(0), 1e-6);
+		Assert.assertEquals(0.25 / len, inside.toDouble(1), 1e-6);
+		Assert.assertEquals(0.5 / len, inside.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * Asserts the color {@link Triangle#getValueAt} reports at the given point.
+	 *
+	 * @param t      the triangle to sample
+	 * @param point  the point to sample at
+	 * @param r      the expected red channel
+	 * @param g      the expected green channel
+	 * @param b      the expected blue channel
+	 */
+	private void assertColor(Triangle t, Producer<PackedCollection> point, double r, double g, double b) {
+		PackedCollection c = t.getValueAt(point).get().evaluate();
+		Assert.assertEquals(r, c.toDouble(0), 1e-6);
+		Assert.assertEquals(g, c.toDouble(1), 1e-6);
+		Assert.assertEquals(b, c.toDouble(2), 1e-6);
 	}
 
 	/** A default triangle has all vertices at the origin and bounds to a zero-sized box. */
