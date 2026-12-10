@@ -50,6 +50,7 @@ const data = JSON.parse(await readFile(swiglu, 'utf8'));
 const trace = new Trace(new Envelope(data));
 const product = trace.smallestCovering('parse', %d, %d);
 const lineage = [...trace.lineage(product ? product.id : '')].sort();
+const blockLineage = [...trace.lineage('block/1')].sort();
 
 const errorData = JSON.parse(await readFile(errorFixture, 'utf8'));
 const errorTrace = new Trace(new Envelope(errorData));
@@ -60,6 +61,7 @@ const errorToken = err && err.span
 console.log(JSON.stringify({
   productId: product ? product.id : null,
   lineage,
+  blockLineage,
   stages: trace.stageIds(),
   payloadStages: data.payload.stages.map((s) => s.id),
   error: errorTrace.error(),
@@ -159,6 +161,16 @@ class TestTraceUnderNode(unittest.TestCase):
         lineage = set(self._run()["lineage"])
         reached = [item for item in lineage if item.startswith("op/")]
         self.assertTrue(reached, "the product's lineage reaches no compiled operation")
+
+    def test_selecting_a_built_block_reaches_the_interpreted_plane(self):
+        # Selecting a built block must enrich through the parse statement the
+        # backward becomes walk reaches, up to its interpreted definition and
+        # read bindings, not stop at the built plane.
+        lineage = set(self._run()["blockLineage"])
+        self.assertIn("block/1", lineage)
+        self.assertIn(_PRODUCT_ID, lineage)
+        for present in ("def/layer/swiglu_ffn", "bind/w1", "bind/w3"):
+            self.assertIn(present, lineage, present)
 
     def test_stage_order_matches_the_payload(self):
         out = self._run()

@@ -212,10 +212,17 @@ export class Trace {
    *
    * Let *S* be the selected item plus its `contains` descendants. The lineage is
    * *S*; everything reachable from *S* by following `becomes` edges forward only;
-   * everything reachable from *S* by following them backward only; the
-   * interpreted definition that `becomes` any parse member reaches (the
-   * enclosing definition); and every binding with a `reads` edge into a parse
-   * member of *S*.
+   * everything reachable from *S* by following them backward only; the `contains`
+   * subtree of every parse statement so reached; the interpreted definition that
+   * each parse member of the reached lineage encloses; and every binding with a
+   * `reads` edge into such a parse member.
+   *
+   * The interpreted enrichment examines every parse member of the reached
+   * lineage, not only the original selection. Selecting a built block or an
+   * attributed operation reaches its parse statement through the backward
+   * `becomes` walk rather than through *S*; expanding that statement's `contains`
+   * subtree recovers its identifier expressions, so the selection still carries
+   * up to the enclosing interpreted definition and the bindings it reads.
    *
    * @param {string} id the selected item id
    * @returns {Set<string>} the lineage ids, drawn bright by the viewer
@@ -225,7 +232,11 @@ export class Trace {
     const lineage = new Set(selection);
     for (const reached of this.becomesReach(selection, true)) lineage.add(reached);
     for (const reached of this.becomesReach(selection, false)) lineage.add(reached);
-    for (const member of selection) {
+    for (const member of [...lineage]) {
+      if (this.stageOf(member) !== 'parse') continue;
+      for (const inner of this.containsClosure(member)) lineage.add(inner);
+    }
+    for (const member of [...lineage]) {
       if (this.stageOf(member) !== 'parse') continue;
       for (const edge of this.envelope.edgesOf(this.enclosingDefinition(member), ['becomes']).out) {
         if (this.stageOf(edge.to) === 'interpreted') lineage.add(edge.to);
