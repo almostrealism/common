@@ -121,7 +121,9 @@ In scope, all under `tools/mcp/manager/`:
 3. Tool-description (docstring) updates on all four tools explaining the
    agent-dispatched labels and the "check before submitting" rule.
 4. A short section in `tools/mcp/manager/README.md`.
-5. Unit tests (`test_workstream_submit.py`, `test_workstream_tools.py`).
+5. Unit tests: the submit-path cases in a new `test_workstream_submit_collision.py`
+   (see Tests for why not `test_workstream_submit.py`), the read-tool cases in
+   `test_workstream_tools.py`.
 
 Out of scope:
 
@@ -180,7 +182,11 @@ It performs:
 - Resolve the branch's open PR via `server._find_open_pr_by_branch(owner, repo, branch)`
   (the branch is `target_branch` or the resolved workstream's `defaultBranch`; owner/repo
   via `server._extract_owner_repo` / `server._resolve_github_repo` as the existing tools
-  do) and intersect its label names with the blocking-label set below. A failed or missing
+  do) and intersect its label names with the blocking-label set below. The helper returns
+  a wrapper, not the PR: `{"ok": ..., "found": ..., "pr": {...}}`, with the GitHub PR
+  object (whose `labels` are label objects carrying a `name`, plus `draft`, `number`,
+  `html_url`) under `pr` — read it the way `github_pr_labels` does (check `ok`, then
+  `found`, then use `lookup["pr"]`). A failed or missing
   PR lookup contributes no labels and is not itself an error — the job list alone can still
   block, and the override still exists.
 
@@ -229,9 +235,14 @@ queue_behind_inflight=true. A LOST pending job does not block and is not listed 
 - "Wait for the in-flight job to finish, then resubmit (poll with workstream_get_status)."
 - "If the new work must follow the in-flight work, resubmit with queue_behind_inflight=true."
 
-Job age: derive a human string ("6m ago") from the entry's `submittedAt` / `timestamp` /
-`sinceHeartbeatSeconds` fields the active/pending endpoints already return; fall back to
-omitting age when absent rather than inventing one.
+Job age: derive a human string ("6m ago") from the entry's `ageSeconds`, which both
+endpoints already return — for an active entry it is the time since the job `STARTED`
+(`ActiveJob`; the entry also carries `startedAt`), for a pending entry the time since
+submission (`PendingJob.toJson`; the entry also carries `submittedAt`). Do not use
+`sinceHeartbeatSeconds` for age: on an active entry it measures silence since the last
+heartbeat, not how long the job has held the branch (it is what makes a job
+`UNRESPONSIVE`). Neither endpoint returns a `timestamp` field. Fall back to omitting age
+when `ageSeconds` is absent rather than inventing one.
 
 **The override parameter.** Add `queue_behind_inflight: bool = False` to the signature.
 Append it after the existing removed-legacy-config positionals (`model`, `effort`,
@@ -314,7 +325,19 @@ All in `tools/mcp/manager/`, following the existing patterns (helpers in
 `manager_test_support`, `server` helpers patched by name). Do **not** touch
 `test_dockerfile_packaging.py`.
 
-In `test_workstream_submit.py`:
+In a new `test_workstream_submit_collision.py`. `test_workstream_submit.py` is already
+about 1,520 lines, and `scripts/check-python-file-lengths.sh` caps every Python file at
+1,600 with no exemptions, so the ten cases below would push it over the cap. A separate
+file, importing the same fixtures from `manager_test_support`, follows the precedent of
+`test_workstream_context_loops.py` beside `test_workstream_tools.py`. Existing tests in
+`test_workstream_submit.py` that resolve a workstream (patched `_find_workstream` /
+`_find_workstream_by_branch`) and reach `_controller_post` will now also hit the collision
+reads; only a handful of them patch `_controller_get` today, and none patch
+`_find_open_pr_by_branch`, so unpatched calls would try the real controller and GitHub.
+The file has eleven test classes, so neutralise the guard once per affected class (for
+example a `setUp` patch of `_detect_submit_collision` returning `None`, shared through
+`manager_test_support`) rather than editing each test, so they keep
+exercising what they were written for.
 
 1. **Refuses on a pending `SUBMITTED` job.** Patch the active endpoint to `[]` and pending
    to one `SUBMITTED` entry; assert `ok is False`, the error names the job id and
@@ -347,8 +370,11 @@ In `test_workstream_tools.py` (extend the existing active/pending job fixtures):
 13. `workstream_list` with `include_pull_request_labels=true` attaches the per-entry label
     fields, and without it does not (and makes no PR call).
 
-Run: `python -m pytest tools/mcp/manager/test_workstream_submit.py
-tools/mcp/manager/test_workstream_tools.py` (bounded selection). Optionally run the Java
+Run: `python -m pytest tools/mcp/manager/test_workstream_submit_collision.py
+tools/mcp/manager/test_workstream_submit.py tools/mcp/manager/test_workstream_tools.py`
+(bounded selection; three files is within the five-file cap), and
+`scripts/check-python-file-lengths.sh` to confirm no file crossed 1,600 lines
+(`test_workstream_tools.py` is about 1,350 before the three new cases). Optionally run the Java
 `McpToolDiscoveryTest` read-only to confirm the added parameter did not regress tool
 discovery — but do not edit it.
 
@@ -364,7 +390,8 @@ all present together at the end:
    `workstream_context`; `include_pull_request_labels` and client-side enrichment in
    `workstream_list` (`workstream_tools.py`).
 3. **Docs.** Four docstrings + `tools/mcp/manager/README.md` collision-guard section.
-4. **Tests.** The cases above in `test_workstream_submit.py` and `test_workstream_tools.py`.
+4. **Tests.** The cases above in the new `test_workstream_submit_collision.py` and in
+   `test_workstream_tools.py`.
 
 Suggested `commit.txt` subject: `Refuse workstream submissions colliding with in-flight agents`.
 
