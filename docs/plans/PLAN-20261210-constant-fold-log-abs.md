@@ -107,7 +107,7 @@ remaining factory that still builds a node for a constant it could have folded.
 
 ## The change
 
-### Factory change (the only production edit)
+### Factory change (the core production edit; see A6 for the `createNode` question)
 
 `Logarithm.of` — fold literal operands while preserving the `log(exp(x))` cancellation and
 the existing widening. `Logarithm` is in `io.almostrealism.expression`, so it calls the
@@ -130,15 +130,20 @@ Notes:
   has already folded to a `DoubleConstant`, so the input is not an `Exp`, and the new fold
   path computes `log(exp(x))` directly to the same value — consistent either way.
 - `of(Math::log, input, Logarithm::new)` reuses the shared helper verbatim, so widening and
-  the fold are identical in shape to `Exp`. `createNode`/`recreate` need no change: `of`
-  only folds when its operand is constant, and `recreate` already rebuilds a `Logarithm`
-  for a non-constant operand; the one observable change is that recreating around a constant
-  operand now folds, which is the intended, Exp-consistent behaviour.
-
-<!-- TODO(review): this bullet is contradictory — leaving Logarithm.createNode as `new Logarithm(...)`
-     means recreate() of a CONSTANT operand will NOT fold (createNode neither folds nor widens), so it is
-     trig-consistent, not Exp/Absolute-consistent. For the claimed Exp-consistency, createNode must also
-     route through of(...); otherwise drop the "recreate now folds" claim. -->
+  the fold inside `Logarithm.of` are identical in shape to `Exp.of`. Changing `Logarithm.of`
+  alone does **not**, however, make `recreate` fold a constant operand. `recreate` (inherited
+  from `UnaryMathFunction`) delegates to `Logarithm.createNode`, which builds
+  `new Logarithm((Expression<Double>) input)` directly and so neither folds nor widens. With
+  only `Logarithm.of` edited, recreating around a constant operand still builds a raw
+  `Logarithm` node — which is **trig-consistent** (`Sine`/`Cosine`/`Tangent` do not fold on
+  `recreate` either) but **not** `Exp`/`Absolute`-consistent, because `Exp.createNode` routes
+  through `Exp.of` and `Absolute.createNode` through `Absolute.of`, so both fold and widen on
+  `recreate`. No existing test pins the `Logarithm`-recreate-of-a-constant path either way
+  (`recreatePreservesFoldingContract` exercises only `Sine`/`Cosine`/`Tangent`/`Exp`, and
+  `recreateKeepsFunctionIdentity` recreates `Logarithm` with a non-constant operand), so the
+  choice is a design decision, not a test-forced one. Whether to close the gap by also routing
+  `Logarithm.createNode` through `of(...)` is **open question A6**; this plan does not assume
+  the answer.
 
 - Update the `Logarithm` class Javadoc: it currently says "The factory method cancels
   `log(exp(x))`"; add that it also folds a constant operand to a `DoubleConstant`, mirroring
@@ -302,3 +307,19 @@ Yes. For a non-constant `x`, `Exp.of(x)` returns an `Exp` node, so `Logarithm.of
 still hits the cancellation branch and returns `x`. Only a *constant* `x` makes `Exp.of(x)`
 fold first, and then the `log(exp(const))` fold yields the same value. The retained
 cancellation test (non-constant `x`) proves the branch stays live.
+
+**A6 — Should `Logarithm.createNode` also route through `of(...)`, so `recreate` folds (and
+widens) a constant operand?**
+As the Notes under "The change" set out, editing `Logarithm.of` alone leaves `Logarithm.createNode`
+building `new Logarithm(...)` directly, so `recreate` of a *constant* operand does not fold — which
+matches `Sine`/`Cosine`/`Tangent` but not `Exp`/`Absolute`, whose `createNode` route through their
+factories and therefore fold and widen on `recreate`. No existing test pins the
+`Logarithm`-recreate-of-a-constant path either way (`recreatePreservesFoldingContract` exercises
+only `Sine`/`Cosine`/`Tangent`/`Exp`; `recreateKeepsFunctionIdentity` recreates `Logarithm` with a
+non-constant operand), so the choice is a design decision, not a test-forced one.
+Recommended: **leave this to the plan's owner.** The `Logarithm.of` fold stands on its own either
+way. If full `Exp`/`Absolute`-consistency is wanted, extend the factory-change section and the
+commit breakdown to route `Logarithm.createNode` through `of(...)` and add a test asserting that
+recreating a constant-operand `Logarithm` folds; if trig-consistency is preferred, leave
+`createNode` as-is — the prose above already describes that outcome and does not claim
+`recreate`-folding, so no further change is required.
