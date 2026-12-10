@@ -73,6 +73,8 @@ public class ProcessContextBase implements ProcessContext {
 	private ProcessOptimizationStrategy optimizationStrategy;
 	/** The depth of this context in the process tree, where 0 is the root. */
 	private int depth;
+	/** The reader counts of the graph being optimized, shared by every context of a pass. */
+	private ProcessReaders readers;
 
 	/**
 	 * Constructs a new context with the specified depth.
@@ -85,8 +87,20 @@ public class ProcessContextBase implements ProcessContext {
 	 * @param depth the depth in the process tree hierarchy, starting from 0
 	 */
 	protected ProcessContextBase(int depth) {
+		this(depth, ProcessReaders.unknown());
+	}
+
+	/**
+	 * Constructs a new context with the specified depth and the reader counts of the graph
+	 * being optimized.
+	 *
+	 * @param depth   the depth in the process tree hierarchy, starting from 0
+	 * @param readers the reader counts of the graph being optimized
+	 */
+	protected ProcessContextBase(int depth, ProcessReaders readers) {
 		this.optimizationStrategy = defaultOptimizationStrategy;
 		this.depth = depth;
+		this.readers = readers == null ? ProcessReaders.unknown() : readers;
 	}
 
 	/**
@@ -102,6 +116,22 @@ public class ProcessContextBase implements ProcessContext {
 	 */
 	@Override
 	public int getDepth() { return depth; }
+
+	/**
+	 * {@inheritDoc}
+	 */
+	@Override
+	public ProcessReaders getReaders() { return readers; }
+
+	/**
+	 * Shares the reader counts of the given context, the context this one was derived from,
+	 * so that every context of an optimization pass reports the same counts.
+	 *
+	 * @param parent the context this one was derived from, which may be {@code null}
+	 */
+	protected void inheritReaders(ProcessContext parent) {
+		if (parent != null) this.readers = parent.getReaders();
+	}
 
 	/**
 	 * Sets the default optimization strategy for all subsequently created contexts.
