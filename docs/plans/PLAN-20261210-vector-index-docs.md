@@ -67,10 +67,14 @@ Changes to the subsystem after the page's last edit, from `git log` over
    lock, and the rule is monitor-then-vector-lock. Every operation that changes a record takes
    the monitor and, when it also touches the index, the vector lock after it: `put(id, record)`,
    `put(id, record, vector)`, `delete(id)` and `close()` all do, never the reverse.
-   Vector-only operations (`setIndexModel`, `insertEmbedding`, `searchIdentifiers`, and the
-   vector save in `flush()`) take the vector lock alone. `search` is not purely record-free: it
-   queries the index under the vector lock (through `searchIdentifiers`), releases it, and then
-   loads each result record under the monitor via `get`, so it holds only one lock at a time.
+   Vector-only operations (`setIndexModel`, `insertEmbedding`, and the vector save in `flush()`)
+   take the vector lock alone. Searching does not: `searchIdentifiers` queries the index under
+   the vector lock, releases it, and then drops ids that are no longer stored by calling
+   `containsKey` for each candidate, which takes the monitor (an id-map lookup that loads no
+   record). `search` builds on it and then loads each result record under the monitor via
+   `get`. Both hold only one lock at a time, but neither is monitor-free. The class Javadoc's
+   "Thread safety" paragraph lists "search" among the operations that take the vector lock
+   alone, which is not accurate either (see open question 8).
    The page's concurrency bullet says "vector insertion and the index save run outside the
    store's monitor". That is true for `insertEmbedding` and for `flush()`, but not for `put`
    (with or without a vector), `delete` or `close()`.
@@ -131,14 +135,15 @@ The structure stays the same. Only the marked sections change.
 6. **Known limits and future direction.** *Rewrite* "Use after close" and "Concurrency":
    - *Use after close:* state the contract positively, now that it is enforced, and point to the
      example.
-   - *Concurrency:* state the lock order as the rule the class Javadoc gives, not as a per-method
-     list (section 8). Record operations hold the store's monitor; the vector index has a
+   - *Concurrency:* state the lock order as a rule, as the class Javadoc does, not as a
+     per-method list (section 8). Record operations hold the store's monitor; the vector index has a
      separate lock; the rule is monitor-then-vector-lock, and an operation that needs both
      (a record stored or removed together with its vector, and `close`) takes the monitor first,
-     never the reverse. Vector-only operations (`setIndexModel`, `insertEmbedding`,
-     `searchIdentifiers`, and the vector save in `flush`) take the vector lock alone, so they do
-     not block record access; `search` queries the index under the vector lock and then loads
-     each result under the monitor, holding only one lock at a time. Above the store,
+     never the reverse. Vector-only operations (`setIndexModel`, `insertEmbedding`, and the
+     vector save in `flush`) take the vector lock alone, so they do not block record access.
+     A search queries the index under the vector lock, releases it, and then takes the monitor:
+     `searchIdentifiers` only to check that each candidate id is still stored, `search` also to
+     load each result. It never holds both locks at once. Above the store,
      `ProtobufWaveDetailsStore` runs every record write, a model declaration together with its
      backfill, and `insertEmbedding` under its own lock, so a backfill cannot interleave with a
      concurrent switch to another model.
@@ -265,7 +270,7 @@ to do them:
 
 | Risk | Mitigation (recommended) |
 |---|---|
-| The concurrency prose drifts again, because the lock order changed twice in November | Describe the lock order as the rule stated in the `ProtobufDiskStore` class Javadoc ("monitor, then vector lock; vector-only operations take the vector lock alone"), not as a list of every method, and link the class. A rule survives a new method, while a list does not. |
+| The concurrency prose drifts again, because the lock order changed twice in November | Describe the lock order as a rule ("monitor, then vector lock, never the reverse; an operation that needs only the index takes the vector lock alone"), not as a list of every method, and link the class. A rule survives a new method, while a list does not. Do not copy the class Javadoc's list of vector-only operations verbatim: it includes search, which also takes the monitor (open question 8). |
 | `searchIdentifiersLoadsNoRecords` becomes order-sensitive if two results have equal scores | Use seeded Gaussian vectors in 16 dimensions (as `searchResultsSurviveReload` does). Ties have negligible probability there and are deterministic for a fixed seed. Compare scores within `1e-5`. |
 | The load-listener assertion breaks if a future change makes `containsKey` load a batch | That would be a real regression of the "no record is loaded" contract, which is what the guard is for. Keep the assertion. |
 | The "a search returns no results after close" claim depends on `close()` nulling the index and clearing the id map. A future change might make search throw instead | Assert the current behavior and describe it on the page. If the contract changes, the test fails and the page is updated with it. That is the purpose of the guard. |
@@ -308,3 +313,13 @@ to do them:
    stands.
    *Recommendation:* the owner re-triages it, narrowing it to the remaining discovery-side
    half. The page already describes that limit in prose and needs no change for it.
+8. **Should the `ProtobufDiskStore` class Javadoc be corrected in this cycle?** Its "Thread
+   safety" paragraph says search takes the vector-index lock alone, without the store's
+   monitor. The code does not: `searchIdentifiers` calls `containsKey` (a `synchronized`
+   method) for each candidate after releasing the vector lock, and `search` also calls `get`.
+   The rule itself (monitor first, never the reverse) holds. Only the list of monitor-free
+   operations is wrong.
+   *Recommendation:* yes, a one-phrase Javadoc fix: list search as taking the two locks one
+   after the other. This is a source change, which the "No production code changes" scope in
+   section 1 excludes, so the approver must either allow this Javadoc edit or file it as its
+   own task. The page must not repeat the inaccurate list either way.
