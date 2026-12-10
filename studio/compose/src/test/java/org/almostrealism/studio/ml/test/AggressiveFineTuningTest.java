@@ -782,8 +782,7 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		loraModel.saveAdaptersBundle(
 				adaptersPath, "test-model",
 				Map.of(
-						// TODO(review): no validation set here, so this records Double.MAX_VALUE; use getFinalTrainLoss()?
-						"final_loss", result.getBestValidationLoss(),
+						"final_loss", result.getFinalTrainLoss(),
 						"epochs", (double) epochs,
 						"repeat_factor", (double) repeatFactor
 				),

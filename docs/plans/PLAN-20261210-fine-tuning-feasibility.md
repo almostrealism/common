@@ -87,13 +87,16 @@ module.
 
 | Method | What it trains | Model / data size | Timeout today | Prior evidence |
 |---|---|---|---|---|
-| `testAggressiveFineTuning` | Full pipeline (`runFineTuningPipeline`): create → `compileForTraining()` → train 5 epochs → save adapters → `DiffusionSampler` inference (`PingPongSamplingStrategy`, **10 inference steps** over a 1000-step noise schedule) → write WAV | **Production scale**: io=64, embed=1024, depth=16, heads=8, condTokenDim=768, globalCondDim=768, latentLen=4, 3 synthetic samples, repeat factor 2. Writes its outputs under the absolute path `/workspace/project/generated_audio` | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(1)` | **Not measured** by the re-baseline; the warned-about case where run time may dominate |
-| `testCompilationScaling` | `compileForTraining()` plus two `optimize(1)` steps (cold, warm) across six configs (embed 8→256, io 4→64, heads 1→4, **depth=1**), logged as a table. **A failing configuration is caught, logged as `FAILED` and skipped**, and the method has no assertion | Six single-block models, latentLen=2, no cross-attn | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | Per-config cold step 14–21 s in the re-baseline; six configs run sequentially in one JVM |
+| `testAggressiveFineTuning` | Full pipeline (`runFineTuningPipeline`): create → `compileForTraining()` → train 5 epochs → save adapters → `DiffusionSampler` inference (`PingPongSamplingStrategy`, **10 inference steps** over a 1000-step noise schedule) → write WAV | **Production scale**: io=64, embed=1024, depth=16, heads=8, condTokenDim=768, globalCondDim=768, latentLen=4, 3 synthetic samples, repeat factor 2. Writes its outputs under the module-relative path `results/generated_audio` | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(1)` | **Not measured** by the re-baseline; the warned-about case where run time may dominate |
+| `testCompilationScaling` | `compileForTraining()` plus two `optimize(1)` steps (cold, warm) across six configs (embed 8→256, io 4→64, heads 1→4, **depth=1**), logged as a table. **A failing configuration is caught, logged as `FAILED` and recorded**, and the method asserts at the end that no configuration failed (treating a configuration whose cold or warm step was not measured as a failure) | Six single-block models, latentLen=2, no cross-attn | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | Per-config cold step 14–21 s in the re-baseline; six configs run sequentially in one JVM |
 | `testProfiledFineTuning` | embed=64 pipeline: create → compile → train 3 epochs inside an `OperationProfileNode`, saved to `results/finetune_profile_embed64.xml` for `ar-profile-analyzer` | io=32, embed=64, depth=1, heads=2, globalCondDim=64, latentLen=2 | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | About 35 s on the re-baseline measurement host (see Background) |
 
-None of the three methods asserts on a result: each passes when it completes
-without throwing, and `testCompilationScaling` passes even when every one of its
-configurations throws. See open question Q1 for what that means for "passes in
+`testAggressiveFineTuning` and `testProfiledFineTuning` still pass on completion
+without throwing (now asserting only that training produced finite losses and
+that the adapter/WAV outputs were written). `testCompilationScaling` now records
+each configuration's failure and asserts at the end that none failed, so it no
+longer passes when its configurations throw. See open question Q1 for what the
+remaining "completes without an uncaught exception" passes prove for "passes in
 every lane".
 
 Note the class already carries a parallel set of **individually selectable**
@@ -427,31 +430,34 @@ These came out of checking the plan against the test source and the CI
 workflow. They do not change what the plan proposes; they are for the person
 deciding whether it goes ahead.
 
-**Q1 — A green lane proves little about these methods, because none of them
-asserts anything.** `testAggressiveFineTuning` and `testProfiledFineTuning`
-pass whenever they finish without throwing, and `testCompilationScaling`
-catches the exception from each configuration, logs it as `FAILED` and moves
-on, so it passes even if all six configurations fail. Removing its marker would
-add CI time but no failure signal. The asserting equivalents already exist: the
-`testScalingLockstep*` methods measure the same six configurations one per
-method, each asserting the cold and warm steps were measured — but they are
-`excludeProfiles = PIPELINE` and do not run in CI either. The owner should
-decide, before the marker decision, whether (a) the methods should gain
-assertions (a strengthening, but test work the plan does not currently scope),
-(b) `testCompilationScaling`'s marker is better resolved by keeping it with a
-note that the asserting per-configuration methods supersede it, or (c) the
-plan proceeds as written, accepting that "passes in every lane" for these
-methods means "completes without an uncaught exception".
+**Q1 — A green lane proves less than it looks for the two pipeline methods,
+which still pass on completion.** `testAggressiveFineTuning` and
+`testProfiledFineTuning` now assert that training produced finite losses and
+that their outputs were written, but they do not assert on the trained result
+itself, so they still pass whenever they finish without throwing.
+`testCompilationScaling` has gained the failure signal this question originally
+raised against it: it records every configuration's failure (including a
+configuration whose cold or warm step was not measured) and asserts at the end
+that none failed, so it no longer passes when its configurations throw. The
+asserting per-configuration equivalents still exist: the `testScalingLockstep*`
+methods measure the same six configurations one per method, each asserting the
+cold and warm steps were measured — but they are `excludeProfiles = PIPELINE`
+and do not run in CI. The owner should still decide, for the two pipeline
+methods, whether to accept that their "passes in every lane" means "completes
+without an uncaught exception, with finite losses and outputs written", or to
+add assertions on the trained result (a further strengthening the plan does not
+currently scope).
 
-**Q2 — `testAggressiveFineTuning` writes to an absolute path that may not be
-writable on the runners.** It calls `Files.createDirectories` on
-`/workspace/project/generated_audio` before doing anything else. That path is
-the FlowTree container's layout; on GitHub-hosted `ubuntu-latest` the runner
-user is not root, and on the macOS runner the system volume's root is
-read-only, so the method may fail at its first line in `test-media` or
-`test-media-mac` regardless of its time and memory. Check this in the
-single-method measurement; if it fails there, the fix is a test-output path
-change (a source change for the implementation task), not a marker decision.
+**Q2 — the method's output path must be writable on the runners (resolved).**
+`testAggressiveFineTuning` and the other output-writing methods previously
+called `Files.createDirectories` on the absolute container path
+`/workspace/project/generated_audio`, which is not writable by the unprivileged
+runner user on GitHub-hosted `ubuntu-latest` nor under the read-only system
+volume root on the macOS runner, so the method could have failed at its first
+line regardless of its time and memory. The implementation now writes under the
+module-relative `results/generated_audio`, which is writable on every runner, so
+this is no longer a path portability risk and a lane failure cannot be a
+path-construction artifact misread as infeasibility.
 
 **Q3 — Is 8 GB the right peak-RSS bar?** The lane's recorded peak is already
 ~12 GB of 16 GB in `studio/compose`, the module these methods join, leaving
