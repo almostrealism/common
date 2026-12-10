@@ -319,6 +319,35 @@ public class ContentIndexTest extends TestSuiteBase {
 		Assert.assertEquals(before + 1, index.getGeneration());
 	}
 
+	/**
+	 * When the file an identifier resolves to is deleted on disk without the index
+	 * being told, a lookup returns the next recorded copy that still exists, in
+	 * recording order, and returns {@code null} only once no copy is left. Reading
+	 * never changes the index, so the generation does not advance.
+	 */
+	@Test(timeout = 60000)
+	public void deletedPrimaryResolvesToTheNextExistingCopy() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+		File third = newFile();
+		index.put("id-a", first);
+		index.put("id-a", second);
+		index.put("id-a", third);
+		long before = index.getGeneration();
+
+		Assert.assertTrue(first.delete());
+		Assert.assertEquals(second, index.fileFor("id-a"));
+
+		Assert.assertTrue(second.delete());
+		Assert.assertEquals(third, index.fileFor("id-a"));
+
+		Assert.assertTrue(third.delete());
+		Assert.assertNull(index.fileFor("id-a"));
+		Assert.assertNull(index.fileFor("id-unknown"));
+		Assert.assertEquals(before, index.getGeneration());
+	}
+
 	/** Returns the given files ordered by path, the order groups list their members in. */
 	private static List<File> sortedByPath(File... files) {
 		return Stream.of(files).sorted(Comparator.comparing(File::getPath)).toList();

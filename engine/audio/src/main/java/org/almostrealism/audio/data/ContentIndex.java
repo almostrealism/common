@@ -65,6 +65,10 @@ public class ContentIndex implements ContentGroups {
 	 * thing it would search is still being built cannot search — see
 	 * {@code AudioLibrary.indexedFileFor} for the case this exists for.</p>
 	 *
+	 * <p>Returns the first recorded path for the identifier that still exists, so a
+	 * deleted primary resolves to the next recorded copy of the same content rather
+	 * than to nothing.</p>
+	 *
 	 * @param identifier the content identifier
 	 * @return the file, or {@code null} if the index cannot say
 	 */
@@ -74,9 +78,10 @@ public class ContentIndex implements ContentGroups {
 		Snapshot current = snapshot;
 		if (current == null) return null;
 
-		// TODO(review): a deleted primary returns null (AudioLibrary then walks) though a recorded copy may exist; class javadoc overstates.
-		File indexed = current.primary().get(identifier);
-		return indexed != null && indexed.isFile() ? indexed : null;
+		// TODO(review): falling back to a copy changes the resolution without a generation bump; AudioLayerGroupLibrary caches keyed on it go stale.
+		return current.paths().getOrDefault(identifier, List.of()).stream()
+				.filter(File::isFile)
+				.findFirst().orElse(null);
 	}
 
 	/**
