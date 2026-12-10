@@ -225,6 +225,57 @@ public class AudioLibraryBatchWritingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A batch is written only once its size strictly exceeds the batch size: with the batch size
+	 * equal to one recording, the first two recordings share a batch and the last is written alone.
+	 *
+	 * @throws IOException if writing fails
+	 */
+	@Test(timeout = 30000)
+	public void aBatchClosesOnlyAfterItsSizeExceedsTheBatchSize() throws IOException {
+		Audio.WaveRecording a = recording("a");
+		AudioLibraryPersistence.batchSize = a.getSerializedSize();
+		CapturingStreams out = new CapturingStreams();
+
+		AudioLibraryPersistence.saveRecordings(List.of(a, recording("b"), recording("c")), out);
+
+		List<Audio.AudioLibraryData> batches = out.batches();
+		Assert.assertEquals(2, batches.size());
+		Assert.assertEquals(2, batches.get(0).getRecordingsCount());
+		Assert.assertEquals("a", batches.get(0).getRecordings(0).getKey());
+		Assert.assertEquals("b", batches.get(0).getRecordings(1).getKey());
+		Assert.assertEquals(1, batches.get(1).getRecordingsCount());
+		Assert.assertEquals("c", batches.get(1).getRecordings(0).getKey());
+	}
+
+	/**
+	 * A library with entries but no prototype index writes no index in any batch, and each write
+	 * is logged with the number of entries it held.
+	 *
+	 * @throws IOException if writing fails
+	 */
+	@Test(timeout = 30000)
+	public void libraryWithoutPrototypeIndexWritesNoIndexAndLogsEntryCount() throws IOException {
+		AudioLibrary library = new AudioLibrary(tempDir.toFile(), 44100);
+
+		try {
+			library.include(completeDetails("d-1"));
+			library.include(completeDetails("d-2"));
+
+			CapturingStreams out = new CapturingStreams();
+			List<String> lines = logged(() -> AudioLibraryPersistence.saveLibrary(library, out));
+
+			List<Audio.AudioLibraryData> batches = out.batches();
+			Assert.assertEquals(1, batches.size());
+			Assert.assertEquals(2, batches.get(0).getInfoCount());
+			Assert.assertFalse(batches.get(0).hasPrototypeIndex());
+			Assert.assertTrue("Expected a log line reporting 2 entries, got " + lines,
+					lines.stream().anyMatch(l -> l.contains("Wrote 2 entries (")));
+		} finally {
+			library.stop();
+		}
+	}
+
+	/**
 	 * With the default batch size, every recording lands in a single stream, and the write is
 	 * logged with the number of recordings it held.
 	 *

@@ -16,6 +16,7 @@
 
 package org.almostrealism.studio.persistence;
 
+import com.google.protobuf.MessageLite;
 import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
@@ -32,7 +33,6 @@ import org.almostrealism.audio.data.WaveTags;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
-import com.google.protobuf.MessageLite;
 import org.almostrealism.persist.assets.CollectionEncoder;
 
 import java.io.File;
