@@ -401,12 +401,13 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	@Override
 	public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point) {
 		Producer<PackedCollection> dcp = getColorAt(point, useT);
+		Producer<PackedCollection> local = toLocal(point, useT);
 
 		return func(shape(3), args -> {
 			PackedCollection dcResult = dcp.get().evaluate(args);
 			RGB dc = RGB.of(dcResult);
 
-			Vector triple = new Vector(point.get().evaluate(args), 0);
+			Vector triple = new Vector(local.get().evaluate(args), 0);
 			if (dc.length() < Intersection.e * 100) return new RGB(0.0, 0.0, 0.0);
 
 			if (intcolor) {
@@ -452,8 +453,10 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> p) {
 		if (smooth && vertexData == null) {
+			Producer<PackedCollection> local = toLocal(p, useT);
+
 			return func(shape(3), args -> {
-				Vector point = new Vector(p.get().evaluate(args), 0);
+				Vector point = new Vector(local.get().evaluate(args), 0);
 
 				double[] weights = barycentricWeights(point);
 				double w = weights[0];
@@ -465,7 +468,7 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 				n.addTo(((Vertex) p2).getNormal(u));
 				n.addTo(((Vertex) p3).getNormal(v));
 
-				if (useT)
+				if (useT && getTransform(true) != null)
 					n = getTransform(true).getInverse().transformAsNormal(n);
 
 

@@ -292,6 +292,55 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * With the transform in use, a world-space point is mapped into the local space of the
+	 * vertices before the barycentric weights are computed, so a translated mesh-backed triangle
+	 * blends its vertex colors exactly as the untranslated triangle does at the matching point.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsVertexColorsInLocalSpace() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setLocation(new Vector(10.0, 20.0, 30.0));
+		Assert.assertTrue(t.getUseTransform());
+
+		assertColor(t, vector(10.5, 20.5, 30.0), 0.5, 0.25, 0.25);
+		assertColor(t, vector(12.0, 20.0, 30.0), 0.0, 1.0, 0.0);
+	}
+
+	/**
+	 * With the transform in use, a translated smooth triangle interpolates its vertex normals
+	 * at the local position of the world-space point; translation leaves normals unchanged.
+	 */
+	@Test(timeout = 30000)
+	public void smoothNormalInterpolatesInLocalSpace() {
+		Vertex a = new Vertex(new Vector(0.0, 0.0, 0.0));
+		Vertex b = new Vertex(new Vector(2.0, 0.0, 0.0));
+		Vertex c = new Vertex(new Vector(0.0, 2.0, 0.0));
+		a.setNormal(new Vector(0.0, 0.0, 1.0));
+		b.setNormal(new Vector(1.0, 0.0, 0.0));
+		c.setNormal(new Vector(0.0, 1.0, 0.0));
+
+		Triangle t = new Triangle(a, b, c);
+		t.setSmooth(true);
+		t.setLocation(new Vector(-4.0, 7.0, 3.0));
+
+		double len = Math.sqrt(0.25 * 0.25 + 0.25 * 0.25 + 0.5 * 0.5);
+		PackedCollection inside = t.getNormalAt(vector(-3.5, 7.5, 3.0)).get().evaluate();
+		Assert.assertEquals(0.25 / len, inside.toDouble(0), 1e-6);
+		Assert.assertEquals(0.25 / len, inside.toDouble(1), 1e-6);
+		Assert.assertEquals(0.5 / len, inside.toDouble(2), 1e-6);
+	}
+
+	/**
 	 * Asserts the color {@link Triangle#getValueAt} reports at the given point.
 	 *
 	 * @param t      the triangle to sample
