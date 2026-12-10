@@ -62,7 +62,11 @@ only `Floor`/`Ceiling` need, then delegates to `of(...)` for folding and widenin
 - **`Absolute.of`** — `return of(Math::abs, input, Absolute::new);`. Folds constants, widens,
   and `createNode` routes through `Absolute.of`. `Absolute` keeps a `public` constructor; a
   custom `getExpression` renders `lang.abs(...)`, so each `LanguageOperations` names the
-  function (`fabs` for the C-family backends, `Math.abs` for JavaScript).
+  function: `fabs` for OpenCL (`OpenCLLanguageOperations`) and C/JNI
+  (`CJNILanguageOperations`), `Math.abs` for JavaScript, and the `DefaultLanguageOperations`
+  form `abs` for Metal and plain C (`MetalLanguageOperations` and `CLanguageOperations` do not
+  override it; MSL's `abs` has floating-point overloads, so the widened operand is what keeps
+  the call unambiguous there).
 - **`Sine.of` / `Cosine.of` / `ArcCosine.of` / `Tangent.of`** — fold through the same
   helper, but their `createNode` builds the node directly, so `recreate` does not fold.
 - **`Logarithm.of`** — the gap:
