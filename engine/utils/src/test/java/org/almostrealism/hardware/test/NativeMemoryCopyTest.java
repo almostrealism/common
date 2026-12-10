@@ -37,7 +37,8 @@ import java.util.Arrays;
  * precision of the running hardware, because the native read and write operations are bound
  * once per JVM. At FP32 the values are converted a fixed number at a time, so the length used
  * here spans several of those chunks and ends part of the way through one. Offsets on both
- * sides, an empty copy, and an array too short for the requested range are covered.</p>
+ * sides, an empty copy, an array too short for the requested range, and a native block too
+ * short for the requested range (from an array or from other native memory) are covered.</p>
  */
 public class NativeMemoryCopyTest extends TestSuiteBase {
 	/** A length spanning two full conversion chunks and part of a third. */
@@ -161,6 +162,95 @@ public class NativeMemoryCopyTest extends TestSuiteBase {
 			Assert.assertArrayEquals(filled(LENGTH, 2.0), array, 0.0);
 		} finally {
 			provider.deallocate(LENGTH, mem);
+		}
+	}
+
+	/**
+	 * A write from, or a read into, an array whose range runs past the end of the native block is
+	 * rejected, while a range ending exactly at the end of the block is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void memoryTooShortIsRejected() {
+		NativeMemoryProvider provider = calloc();
+		RAM mem = provider.allocate(LENGTH);
+
+		try {
+			provider.setMem(mem, 0, filled(LENGTH, -1.0), 0, LENGTH);
+			double[] array = filled(LENGTH, 2.0);
+
+			try {
+				provider.setMem(mem, 8, array, 0, LENGTH - 7);
+				Assert.fail("A write running one element past the end of the block was not rejected");
+			} catch (IllegalArgumentException expected) {
+				assertNotNull(expected.getMessage());
+			}
+
+			try {
+				provider.getMem(mem, 8, array, 0, LENGTH - 7);
+				Assert.fail("A read running one element past the end of the block was not rejected");
+			} catch (IllegalArgumentException expected) {
+				assertNotNull(expected.getMessage());
+			}
+
+			Assert.assertArrayEquals(filled(LENGTH, -1.0), provider.toArray(mem, 0, LENGTH), 0.0);
+			Assert.assertArrayEquals(filled(LENGTH, 2.0), array, 0.0);
+
+			provider.setMem(mem, 8, array, 0, LENGTH - 8);
+			double[] result = provider.toArray(mem, 0, LENGTH);
+			for (int i = 0; i < LENGTH; i++) {
+				assertEquals("index " + i, i < 8 ? -1.0 : 2.0, result[i]);
+			}
+		} finally {
+			provider.deallocate(LENGTH, mem);
+		}
+	}
+
+	/**
+	 * A copy from other native memory into a range that runs past the end of the destination
+	 * block is refused before anything is written, for both calloc and direct-buffer providers,
+	 * and a copy ending exactly at the end of the destination is accepted.
+	 */
+	@Test(timeout = 60000)
+	public void memoryToMemoryPastEndIsRejected() {
+		assertMemoryToMemoryPastEndRejected(calloc());
+		assertMemoryToMemoryPastEndRejected(new NativeMemoryProvider(
+				Hardware.getLocalHardware().getPrecision(), 1024 * 1024, false, null, true));
+	}
+
+	/**
+	 * Copies {@code LENGTH} elements of a source block into a destination block of the same
+	 * size, starting at position 8 (refused), and then the last {@code LENGTH - 8} elements
+	 * (accepted), checking the destination contents after each.
+	 *
+	 * @param provider the provider that allocates both blocks
+	 */
+	private void assertMemoryToMemoryPastEndRejected(NativeMemoryProvider provider) {
+		RAM source = provider.allocate(LENGTH);
+		RAM dest = provider.allocate(LENGTH);
+
+		try {
+			double[] values = sequence(LENGTH, 0.5);
+			provider.setMem(source, 0, values, 0, LENGTH);
+			provider.setMem(dest, 0, filled(LENGTH, -1.0), 0, LENGTH);
+
+			try {
+				provider.setMem(dest, 8, source, 0, LENGTH);
+				Assert.fail("A copy of " + LENGTH + " elements to position 8 of a block of " +
+						LENGTH + " elements was not refused");
+			} catch (IllegalArgumentException expected) {
+				assertNotNull(expected.getMessage());
+			}
+
+			Assert.assertArrayEquals(filled(LENGTH, -1.0), provider.toArray(dest, 0, LENGTH), 0.0);
+
+			provider.setMem(dest, 8, source, 0, LENGTH - 8);
+			double[] result = provider.toArray(dest, 0, LENGTH);
+			for (int i = 0; i < LENGTH; i++) {
+				assertEquals("index " + i, i < 8 ? -1.0 : values[i - 8], result[i]);
+			}
+		} finally {
+			provider.deallocate(LENGTH, dest);
+			provider.deallocate(LENGTH, source);
 		}
 	}
 

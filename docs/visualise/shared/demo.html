@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Visualisation shell demo — concept graph</title>
+  <link rel="stylesheet" href="chrome.css">
+</head>
+<body>
+  <header>
+    <h1>Concept graph (shell demo)</h1>
+    <div class="search" role="search">
+      <label class="visually-hidden" for="search">Search types, packages and modules</label>
+      <input id="search" type="search" placeholder="Search types, packages, modules…" autocomplete="off">
+      <ul id="results" aria-label="Search results"></ul>
+    </div>
+    <button id="back" type="button" aria-label="Back">←</button>
+    <button id="forward" type="button" aria-label="Forward">→</button>
+    <nav class="breadcrumb" aria-label="Breadcrumb"><ol id="breadcrumb"></ol></nav>
+  </header>
+  <main aria-label="3-D view">
+    <canvas id="viewer-canvas" aria-label="Concept graph; select glyphs with the mouse or use search"></canvas>
+    <div id="labels"></div>
+    <p id="notice" class="notice" role="status"></p>
+  </main>
+  <aside aria-label="Details">
+    <section id="details" aria-labelledby="details-title"><p>Select a glyph, or search, to see its details.</p></section>
+    <section id="legend"></section>
+  </aside>
+  <div id="live" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module">
+    import { loadEnvelope } from './envelope.js';
+    import { createViewer } from './viewer.js';
+    import { createChrome } from './chrome.js';
+
+    const notice = document.getElementById('notice');
+    try {
+      const envelope = await loadEnvelope('../data/concept-graph.json');
+      const viewer = createViewer(document.getElementById('viewer-canvas'),
+        { labelLayer: document.getElementById('labels') });
+      if (!viewer.available) notice.textContent = `${viewer.reason}; the search and details panel still work.`;
+      viewer.setGroups(envelope.data.groups);
+      viewer.setNodes(envelope.data.nodes);
+      viewer.setEdges(envelope.data.edges);
+      const chrome = createChrome({
+        search: document.getElementById('search'),
+        results: document.getElementById('results'),
+        breadcrumb: document.getElementById('breadcrumb'),
+        back: document.getElementById('back'),
+        forward: document.getElementById('forward'),
+        details: document.getElementById('details'),
+        legend: document.getElementById('legend'),
+        live: document.getElementById('live'),
+      }, envelope, viewer, { repoUrl: 'https://github.com/almostrealism/common' });
+      const requested = new URLSearchParams(location.search).get('select');
+      if (requested) chrome.select(requested);
+    } catch (error) {
+      notice.textContent = `Could not load the concept graph (${error.message}). `
+        + 'Generate it with: python3 scripts/export-concept-graph.py';
+    }
+  </script>
+</body>
+</html>
