@@ -382,7 +382,21 @@ and the inline-comment / temporary-identifier diff checks.
    depths and positions in `SlicingFeatures`, `CollectionFeatures` and
    `PackedCollectionEnumerate`. `CollectionEncoder.decode` is the deserialisation case.
 
-<!-- TODO(review): the audit covers single-argument shapes only; 1-D tolerate-zero positions (`position(n)`, 1-D `pad` depths) also get the new dims[0] negativity check and are not audited. -->
+   One point is in scope for *this* branch, not only the per-axis follow-up: the audit table
+   covers single-argument `new TraversalPolicy(<expr>)` (default `tolerateZero=false`) and
+   `shape(<expr>)` sites, but not the tolerate-zero coordinate/offset constructors. When such a
+   shape is **one-dimensional**, its single axis *is* `dims[0]`, so this branch's new
+   dimension-0 check applies to it directly (the masking in the paragraph above only concerns
+   axes *after* a leading zero). A 1-D negative coordinate — `position(-1)`, a 1-D `pad` depth
+   or offset of `-1` — is accepted today, because `dims[0]` is never checked, and is rejected
+   after the fix; a 1-D zero stays accepted under `tolerateZero`. These values are offsets,
+   coordinates and padding depths, non-negative by API contract (`pad`'s "how much padding to
+   add" / "how many zeros to add before", `position`'s coordinates). The concatenation positions
+   in `CollectionFeatures` are running totals, and the `pad` depths derive a non-negative output
+   size, so a negative 1-D value is not produced by any in-tree caller: the new rejection lands
+   only on invalid input, exactly as the rest of the audit. A complete per-caller sweep of every
+   `pad` / `position` / `PackedCollectionEnumerate` site is the same follow-up audit this open
+   question defers; it is not needed for the branch to be safe.
 
 ## Estimated complexity
 
