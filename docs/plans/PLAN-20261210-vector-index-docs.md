@@ -63,11 +63,17 @@ Changes to the subsystem after the page's last edit, from `git log` over
 1. **Closed-store contract** (the same change that last edited the page).
    `insertEmbedding` and `setIndexModel` reject a closed store. The page's "Use after close"
    bullet was not updated.
-2. **Lock order.** `put(id, record, vector)` and `close()` take the store's monitor and then the
-   vector lock. `setIndexModel`, `insertEmbedding`, search and the vector save in `flush()` take
-   the vector lock alone. The page's concurrency bullet says "vector insertion and the index save
-   run outside the store's monitor". That is true for `insertEmbedding` and for `flush()`, but
-   not for `put` with a vector or for `close()`.
+2. **Lock order.** Record operations hold the store's monitor; the vector index has a separate
+   lock, and the rule is monitor-then-vector-lock. Every operation that changes a record takes
+   the monitor and, when it also touches the index, the vector lock after it: `put(id, record)`,
+   `put(id, record, vector)`, `delete(id)` and `close()` all do, never the reverse.
+   Vector-only operations (`setIndexModel`, `insertEmbedding`, `searchIdentifiers`, and the
+   vector save in `flush()`) take the vector lock alone. `search` is not purely record-free: it
+   queries the index under the vector lock (through `searchIdentifiers`), releases it, and then
+   loads each result record under the monitor via `get`, so it holds only one lock at a time.
+   The page's concurrency bullet says "vector insertion and the index save run outside the
+   store's monitor". That is true for `insertEmbedding` and for `flush()`, but not for `put`
+   (with or without a vector), `delete` or `close()`.
 3. **`searchIdentifiers(query, topK)`**. It returns `HnswIndex.IdScore` (id and score) without
    loading any record, and `search` is now implemented on top of it.
    `ProtobufWaveDetailsStore.searchNeighbors` uses it. Neither the page nor the README mentions
@@ -125,13 +131,17 @@ The structure stays the same. Only the marked sections change.
 6. **Known limits and future direction.** *Rewrite* "Use after close" and "Concurrency":
    - *Use after close:* state the contract positively, now that it is enforced, and point to the
      example.
-   - *Concurrency:* record operations hold the store's monitor. Operations that change a record
-     together with its vector (`put` with a vector, and `close`) take the monitor and then the
-     vector lock, never the reverse. Vector-only operations (`setIndexModel`, `insertEmbedding`,
-     search, and the vector save in `flush`) take the vector lock alone, so they do not block
-     record access. Above the store, `ProtobufWaveDetailsStore` runs every record write, a
-     model declaration together with its backfill, and `insertEmbedding` under its own lock, so
-     a backfill cannot interleave with a concurrent switch to another model.
+   - *Concurrency:* state the lock order as the rule the class Javadoc gives, not as a per-method
+     list (section 8). Record operations hold the store's monitor; the vector index has a
+     separate lock; the rule is monitor-then-vector-lock, and an operation that needs both
+     (a record stored or removed together with its vector, and `close`) takes the monitor first,
+     never the reverse. Vector-only operations (`setIndexModel`, `insertEmbedding`,
+     `searchIdentifiers`, and the vector save in `flush`) take the vector lock alone, so they do
+     not block record access; `search` queries the index under the vector lock and then loads
+     each result under the monitor, holding only one lock at a time. Above the store,
+     `ProtobufWaveDetailsStore` runs every record write, a model declaration together with its
+     backfill, and `insertEmbedding` under its own lock, so a backfill cannot interleave with a
+     concurrent switch to another model.
    - Consider moving this bullet out of "Known limits", since it describes a guarantee and not a
      limit. See open question 4.
 7. **Related Files.** Mention `searchIdentifiers` in the `ProtobufDiskStore` row.
@@ -157,7 +167,7 @@ Writing rules, from `docs/CLAUDE.md` and the root `CLAUDE.md`:
 | Page section | Example | Test method | Asserted property |
 |---|---|---|---|
 | 2 | Store search, then close and reopen | `searchResultsSurviveReload` (existing) | Same ids, records and order, and similarities within `1e-5`; `index.bin`, `batch_0000.bin` and `hnsw.bin` exist; 41 records, 40 indexed |
-| 2 | **Search identifiers without loading records** | `searchIdentifiersLoadsNoRecords` (new) | After a reopen with a load listener attached, `searchIdentifiers(query, 5)` returns the same ids and scores, in the same order, as `search(query, 5)` on an identical store. The listener sees **zero** batch loads during `searchIdentifiers`, and at least one during the following `search` |
+| 2 | **Search identifiers without loading records** | `searchIdentifiersLoadsNoRecords` (new) | After a reopen with a load listener attached, `searchIdentifiers(query, 5)` returns the same ids and scores, in the same order, as `search(query, 5)` on an identical store. The listener sees **zero** batch loads during `searchIdentifiers`, and `getCachedBatchCount()` is still 0 afterwards; the following `search` loads at least one batch. The store's batch cache must stay below capacity (see section 5.2) so that `search` takes the batch-loading path |
 | 3 | Batch cosine scoring (`SimilarityMetric.similarities`) | `wholeBatchScoringMatchesCosineSimilarities` (existing) | Scores `[0.6, 0.0, -1.0]` within `1e-5` |
 | 3 | Planted neighbor across capacity growth | `plantedNeighborIsRecalledAtTopOne` (existing) | 64 dimensions and 600 distractors (more than `INITIAL_CAPACITY`). The planted vector is top-1 with a score above 0.95, and the best distractor scores below 0.7 |
 | 4 | Standalone save/load | `standaloneIndexRoundTrips` (existing) | 49 live, 50 total, deleted id absent, same ids and scores |
@@ -190,8 +200,15 @@ These are unchanged from the existing class, and the two new methods follow them
   weakening, and the class Javadoc gains one sentence for each new claim.
 - The load-listener counting in `searchIdentifiersLoadsNoRecords` relies on
   `ProtobufDiskStore.setLoadListener`, which is the same hook `ProtobufWaveDetailsStore` exposes
-  for instrumentation. On a fresh reopen the batch cache is empty, so any record load would be
-  visible to it.
+  for instrumentation. The listener fires only when a whole batch is loaded (`loadBatch`), not
+  on a single-record read (`readRecord`), which `get` takes only when the batch cache is full
+  and the record's batch is neither cached nor admitted. The test store must therefore keep its
+  cache below capacity (few enough records that every batch fits), so that the `search` after
+  `searchIdentifiers` loads a batch through `loadBatch` and the listener sees it; otherwise
+  `search` would read each record on its own and fire no load, and the "at least one load"
+  assertion would fail for the wrong reason. Because `searchIdentifiers` loads no record by any
+  path, the test also asserts `getCachedBatchCount() == 0` after it, which does not depend on
+  the listener at all.
 
 `ProtobufWaveDetailsStoreTest` (`studio/compose`) and `HnswSearchTest` stay the guards for the
 re-embedding layer and the detailed index behavior. The page continues to name them in "Where
