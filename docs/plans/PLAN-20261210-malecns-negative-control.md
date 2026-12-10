@@ -14,8 +14,10 @@ criterion: the Shiu model fires MN9 under non-gustatory input in Brian2 too*.
 ## Decision needed
 
 `ConnectomeNetworkDatasetTest.maleCnsNonGustatoryInputLeavesMn9Silent` requires both MaleCNS MN9s
-to stay at 0 ± 0.5 Hz when 150 Hz Poisson input goes to 77 non-gustatory neurons spread over the
-connectome. On Metal the platform fires the left MN9 at 3.77 Hz. The authors' own unchanged
+to stay at 0 ± 0.5 Hz when 150 Hz Poisson input is spread over roughly 77 non-gustatory neurons
+(the helper spreads as many positions as the sugar reference stimulates — 77 — evenly over the
+connectome and drops any that fall on the gustatory class, logging the surviving count as
+`controlNeurons`, so the control set can be slightly under 77). On Metal the platform fires the left MN9 at 3.77 Hz. The authors' own unchanged
 `model.run_exp` in Brian2, given exactly the same input, fires it at 1.17 Hz and, in an
 independent repeat, 1.50 Hz. The criterion cannot be met by fixing the simulation, because
 the reference fails it as well. The owner has to choose one of these:
@@ -61,7 +63,7 @@ every edge of ≥ 1 synapse at annotation minconf 0.5, sign −1 for GABA/glutam
 | Sugar (`LB3a`–`LB3d`, both sides, 77 neurons), 100 Hz, AR / Brian2 | 145.60 / 143.73 | 31.60 / 30.70 |
 | Sugar, 150 Hz, AR / Brian2 | 154.77 / 156.10 | 37.47 / 37.93 |
 | Sugar, 200 Hz, AR / Brian2 | 159.40 / 159.37 | 40.27 / 40.53 |
-| Control (the test's 77 neurons), 150 Hz, AR | 3.77 | ≈ 0 |
+| Control (77 positions spread, less the gustatory class), 150 Hz, AR | 3.77 | ≈ 0 |
 | Control, 150 Hz, Brian2 (two independent runs) | 1.17, 1.50 | 0.0, 0.07 |
 | Control without `GNG103` (body 162461), 150 Hz, Brian2 | 6.97 | 1.33 |
 
@@ -100,8 +102,10 @@ in the converted form under `/Users/Shared/models-derived/{flywire/csr-630,male-
   `maleCns150Hz` and `maleCns200Hz` go through `assertMatchesBrian2` → `assertRatesAgree`, and
   `maleCnsNonGustatoryInputLeavesMn9Silent` goes through `assertControlLeavesMn9Silent`. The
   helper is **shared** with the FlyWire control and asserts `0.0 ± 0.5 Hz` per MN9. The MaleCNS
-  control reads the size of its input set and its synapse weight from the 150 Hz reference
-  manifest (`stimulated_indices`, `synapse_mv`). It does not read that reference's MN9 rates.
+  control reads the number of positions to spread (`stimulated_indices`) and its synapse weight
+  (`synapse_mv`) from the 150 Hz reference manifest, spreads them evenly over the connectome and
+  drops any that land on the gustatory class, so the control set can be smaller than that count
+  and is logged as `controlNeurons=`. It does not read that reference's MN9 rates.
   All of these tests are `@TestDepth(2)`, `longRunning`, and excluded from the `pipeline` profile.
   CI never runs them, and they require the curated datasets (a missing dataset fails the test).
 - `NeuronConnectomeChecks.maleCns()` resolves the CSR through `AR_MALE_CNS_CSR`, falling back to
@@ -165,9 +169,9 @@ fails measures the model, not the platform.
 
 ### The criterion, stated before any rerun
 
-<!-- TODO(review): the helper drops spread positions that land on gustatory neurons, so the control set may be under 77; state the logged controlNeurons count. -->
-For each MaleCNS MN9 *m*, with input of the same size (77 neurons), at the same rate (150 Hz), for
-the same trials:
+For each MaleCNS MN9 *m*, with input over the same number of positions (77, less any that coincide
+with the gustatory class — the helper logs the surviving `controlNeurons` count), at the same rate
+(150 Hz), for the same trials:
 
 > rate(*m* | control) ≤ 0.05 × rate(*m* | sugar), where rate(*m* | sugar) is read from the
 > **Brian2 150 Hz reference** (`male-cns_150Hz/rates.safetensors`) that the test already loads.
@@ -369,12 +373,15 @@ letting it decide whether a test passes.
      MN9 index, `control ≤ 0.05 × reference`. It logs both rates and the ratio as
      `mn9ControlRate=`, `mn9SugarReferenceRate=` and `mn9ControlRatio=`, with no decorated prefixes. The fraction is
      a named constant on the test class, with javadoc giving its justification.
-   - Rename the MaleCNS method to describe selectivity and rewrite its javadoc. Keep `@Test(timeout = 2400000)`,
+   - Rename the MaleCNS method to describe selectivity and rewrite its javadoc. State the actual
+     control-set size from the verification run's logged `controlNeurons=` value, not "77 neurons",
+     since positions on the gustatory class are dropped. Keep `@Test(timeout = 2400000)`,
      `@TestDepth(2)` and `@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)`
      exactly as they are. No skip, no assumption guard, no environment gate. A missing dataset still fails.
 4. **Update the durable doc** `docs/internals/neuron-level-connectome-simulation.md`: in section 6, list
    the negative controls and their criteria (FlyWire silent; MaleCNS selective at 5%, with the measured
-   ratios). In section 7, restate the MaleCNS item as a settled limit of the model rather than open
+   ratios and the actual control-set size from the logged `controlNeurons=` count). In section 7,
+   restate the MaleCNS item as a settled limit of the model rather than open
    work. Do not cite source line numbers or this plan.
 5. **Update the gate plan's Outcome** with the decision and the verification results, and close it
    (`status: completed`, `closed: <date>`) if nothing else in it is open.
