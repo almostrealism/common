@@ -33,7 +33,7 @@ estimator version changes, and they never replace a value a person has set.
 | Question | Decision |
 |---|---|
 | Key method | Chroma from a Hann STFT (8192/4096 at the factory rate), folded by a constant chroma filter-bank matrix over 100 Hz–5 kHz (floor calibrated in commit 2), correlated against 24 rotated **Krumhansl–Kessler** profiles. |
-| Key confidence | `clamp(r1, 0, 1) * clamp((r1 - r2) / 0.10, 0, 1)`. `r1` is the best profile correlation and `r2` the best correlation of any other key. Below a calibrated floor (initially 0.20) the result is *no key*. |
+| Key confidence | `clamp(r1, 0, 1) * clamp((r1 - r2) / δ, 0, 1)`, with `δ` initially 0.10 and calibrated to 0.08 (`KeyEstimator.CONFIDENCE_MARGIN`). `r1` is the best profile correlation and `r2` the best correlation of any other key. Below a calibrated floor (initially 0.20) the result is *no key*. |
 | Tempo method | A log-mel spectral-flux onset-strength envelope (2048/512 STFT, about 86 envelope frames per second), then an FFT autocorrelation, a harmonic-enhanced lag score, a log-normal tempo prior centred on 120 BPM, and a loop-length snap. |
 | Octave errors | Candidates from 30 to 300 BPM, scored with the harmonic enhancement and the prior, then folded into the reporting range `[60, 200)`. Loops whose length is a whole number of bars snap to the exact BPM that length implies. |
 | One-shots | Under 2 s, or fewer than four beat periods at the winning tempo, or fewer than four detected onsets: *no tempo*. |
@@ -165,7 +165,7 @@ frequency data was considered and rejected for the reasons above.
    the template matrix. That gives 24 Pearson correlations in one `matmul` producer. The
    key is the row with the highest score.
 6. **Confidence.** `confidence = clamp(r1, 0, 1) · clamp((r1 − r2) / δ, 0, 1)`, with
-   `δ = 0.10`:
+   `δ` initially 0.10, calibrated in commit 2 to 0.08 (`KeyEstimator.CONFIDENCE_MARGIN`):
    - `r1` is the winning correlation. It measures how *tonal* the sample is. Noise and
      drums produce a flat chroma and therefore a low `r1`.
    - `r2` is the best correlation of any other key. The margin measures how *unambiguous*
@@ -175,7 +175,8 @@ frequency data was considered and rejected for the reasons above.
    `δ` and the no-key floor are calibrated on the evaluation set in commit 2, and their
    final values are recorded in the estimator's javadoc.
 7. **No key.** The result is *no key* when any of these holds:
-   - the sample is silent: the summed chroma energy is below a floor. `WaveDetails.isSilent()`
+   - the sample is silent: the mean-square level of the analysed signal is below −80 dBFS
+     (`KeyEstimator.SILENCE_FLOOR`). `WaveDetails.isSilent()`
      cannot be used for this: only `WaveDetailsOutputLine` (recorded output) and the
      persistence decoder set it, so a library sample analysed by `WaveDetailsFactory`
      always reports `false`;

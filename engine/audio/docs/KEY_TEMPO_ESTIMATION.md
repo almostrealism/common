@@ -43,7 +43,9 @@ the same host boundary `WaveDetailsFactory` reads its similarity scores at.
 
 The result is *no key* when any of these holds:
 
-- the summed chroma energy is below `KeyEstimator.ENERGY_FLOOR` (silence);
+- the mean-square level of the analysed signal is below `KeyEstimator.SILENCE_FLOOR`, −80 dBFS
+  (silence). The gate reads the signal's own level rather than the chroma, whose scale depends on
+  the FFT size, the number of frames and the square of the gain;
 - the winning correlation is below `KeyEstimator.TONAL_FLOOR` — a flat chroma (noise, drums) or a
   single partial never reaches it;
 - the confidence is below `KeyEstimator.CONFIDENCE_FLOOR`.

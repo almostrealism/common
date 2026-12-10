@@ -17,6 +17,7 @@
 package org.almostrealism.audio.analysis;
 
 import org.almostrealism.audio.data.MusicalKey;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
@@ -84,6 +85,51 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 		KeyEstimator estimator = new KeyEstimator(SAMPLE_RATE);
 		assertTrue("silence should resolve to no key",
 				estimator.estimate(cp(new PackedCollection(shape(LENGTH))), LENGTH) == null);
+	}
+
+	/**
+	 * The silence gate reads the mean-square level of the signal: four unit sinusoids have a level
+	 * of {@code 4 * 0.5 = 2}, and scaling the signal scales that level by the square of the gain.
+	 */
+	@Test(timeout = 600000)
+	public void silenceGateReadsSignalLevel() {
+		KeyEstimator estimator = new KeyEstimator(SAMPLE_RATE);
+		double full = estimator.scores(keySignal(0, true, SAMPLE_RATE, LENGTH), LENGTH)[0];
+		double quiet = estimator.scores(keySignal(0, true, SAMPLE_RATE, LENGTH).multiply(c(0.01)), LENGTH)[0];
+		assertEquals(2.0, full, 0.05);
+		assertEquals(2.0e-4, quiet, 5.0e-6);
+	}
+
+	/**
+	 * A quiet tonal signal, about &minus;57&nbsp;dBFS RMS and so above the silence floor, resolves to
+	 * the same key with the same confidence as the full-level signal: the correlations do not depend
+	 * on the gain.
+	 */
+	@Test(timeout = 600000)
+	public void quietTonalSignalKeepsItsKey() {
+		KeyEstimator estimator = new KeyEstimator(SAMPLE_RATE);
+		MusicalKey loud = estimator.estimate(keySignal(7, true, SAMPLE_RATE, LENGTH), LENGTH);
+		MusicalKey quiet = estimator.estimate(
+				keySignal(7, true, SAMPLE_RATE, LENGTH).multiply(c(0.001)), LENGTH);
+
+		assertTrue(loud != null);
+		assertTrue("a -57 dBFS tonal signal should still resolve to a key", quiet != null);
+		assertTrue(quiet.tonic() == MusicalKey.Tonic.G);
+		assertTrue(quiet.mode() == MusicalKey.Mode.MAJOR);
+		assertEquals(loud.confidence(), quiet.confidence(), 0.01);
+	}
+
+	/**
+	 * A tonal signal below the silence floor (about &minus;97&nbsp;dBFS RMS) resolves to no key even
+	 * though its chroma, being gain-independent once normalized, would otherwise name the key.
+	 */
+	@Test(timeout = 600000)
+	public void signalBelowSilenceFloorHasNoKey() {
+		KeyEstimator estimator = new KeyEstimator(SAMPLE_RATE);
+		CollectionProducer faint = keySignal(7, true, SAMPLE_RATE, LENGTH).multiply(c(1.0e-5));
+		assertTrue(estimator.scores(faint, LENGTH)[0] < KeyEstimator.SILENCE_FLOOR);
+		assertTrue("a signal below the silence floor should resolve to no key",
+				estimator.estimate(faint, LENGTH) == null);
 	}
 
 	/**

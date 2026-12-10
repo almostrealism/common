@@ -49,8 +49,9 @@ import org.almostrealism.time.computations.WindowComputation;
  *       where {@code r2} is the best correlation of any other key.</li>
  * </ol>
  *
- * <p>The result is <em>no key</em> (a {@code null} return) when the sample is silent (its summed
- * chroma energy is below {@value #ENERGY_FLOOR}), when it is not tonal ({@code r1} below
+ * <p>The result is <em>no key</em> (a {@code null} return) when the sample is silent (the
+ * mean-square level of the analysed signal is below {@value #SILENCE_FLOOR}, &minus;80&nbsp;dBFS),
+ * when it is not tonal ({@code r1} below
  * {@value #TONAL_FLOOR}), or when the confidence is below {@value #CONFIDENCE_FLOOR}. These
  * thresholds, and the margin {@value #CONFIDENCE_MARGIN}, follow the key-and-tempo estimation
  * design and were set against the synthetic evaluation set; the relative-major/minor confusion that
@@ -87,9 +88,13 @@ public class KeyEstimator implements TemporalFeatures {
 	/** The smallest confidence a reported key is required to reach. */
 	public static final double CONFIDENCE_FLOOR = 0.20;
 
-	/** The summed-chroma-energy floor below which a sample is treated as silent. */
-	// TODO(review): recalibrate against the linear-magnitude, class-weight-balanced chroma (set for log magnitude)
-	public static final double ENERGY_FLOOR = 1e-3;
+	/**
+	 * The mean-square level of the analysed signal below which a sample is treated as silent:
+	 * {@code 1e-8}, an RMS of {@code 1e-4}, which is &minus;80&nbsp;dBFS. The gate reads the signal's
+	 * own level rather than the chroma, whose scale depends on the FFT size, the number of frames and
+	 * the square of the gain; a level in dBFS means the same thing for every sample length.
+	 */
+	public static final double SILENCE_FLOOR = 1e-8;
 
 	/** The longest span of a sample analysed, in seconds; longer samples are truncated. */
 	public static final double MAX_ANALYSIS_SECONDS = 60.0;
@@ -166,8 +171,9 @@ public class KeyEstimator implements TemporalFeatures {
 	}
 
 	/**
-	 * Computes the raw key scores of a mono signal and reads them back from the graph: the summed
-	 * chroma energy, the twelve-bin weighted chroma, and the twenty-four key correlations.
+	 * Computes the raw key scores of a mono signal and reads them back from the graph: the
+	 * mean-square level of the analysed signal, the twelve-bin weighted chroma, and the twenty-four
+	 * key correlations.
 	 *
 	 * <p>Each pitch class of the weighted chroma is divided by its total weight in the chroma filter
 	 * bank. Frequency bins are linearly spaced while pitch classes are logarithmic, so within the band
@@ -181,7 +187,7 @@ public class KeyEstimator implements TemporalFeatures {
 	 *
 	 * @param signal the mono signal, one value per sample
 	 * @param length the number of samples in {@code signal}
-	 * @return a {@code [37]} array (energy, twelve chroma, twenty-four correlations), or
+	 * @return a {@code [37]} array (mean-square level, twelve chroma, twenty-four correlations), or
 	 *         {@code null} when the signal is too short to produce a spectrum
 	 */
 	double[] scores(Producer<PackedCollection> signal, int length) {
@@ -209,12 +215,12 @@ public class KeyEstimator implements TemporalFeatures {
 		CollectionProducer weighted = matmul(chroma.transpose(), frameEnergy)
 				.reshape(shape(KeyProfile.PITCH_CLASSES)).divide(classWeight);
 
-		CollectionProducer energy = weighted.sum();
+		CollectionProducer level = mono.multiply(mono).mean();
 		CollectionProducer centered = subtractMean(weighted);
 		CollectionProducer normalized = centered.divide(magnitude(centered).add(c(1e-12)));
 		CollectionProducer correlations = matmul(cp(template), normalized).reshape(shape(KeyProfile.KEYS));
 
-		return concat(energy.reshape(shape(1)), weighted, correlations).evaluate().doubleStream().toArray();
+		return concat(level.reshape(shape(1)), weighted, correlations).evaluate().doubleStream().toArray();
 	}
 
 	/**
@@ -245,16 +251,16 @@ public class KeyEstimator implements TemporalFeatures {
 	}
 
 	/**
-	 * Decides the key from the summed energy and twenty-four correlations read back from the graph.
+	 * Decides the key from the signal level and twenty-four correlations read back from the graph.
 	 *
-	 * @param result a {@code [37]} array: the summed chroma energy, the twelve-bin weighted chroma,
+	 * @param result a {@code [37]} array: the mean-square level of the analysed signal, the twelve-bin weighted chroma,
 	 *               and the twenty-four key correlations in template-row order, read back from the
 	 *               graph
 	 * @return the key, or {@code null} for silent, atonal or ambiguous material
 	 */
 	private MusicalKey decide(double[] result) {
 		int offset = 1 + KeyProfile.PITCH_CLASSES;
-		if (result[0] < ENERGY_FLOOR) {
+		if (result[0] < SILENCE_FLOOR) {
 			return null;
 		}
 
