@@ -25,6 +25,9 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Paths;
+
 /**
  * Runs the text decoder of the published Qwen3-Omni-30B-A3B-Captioner checkpoint through
  * {@code /pdsl/qwen3_moe.pdsl} and compares its logits with those of
@@ -90,6 +93,7 @@ public class Qwen3OmniDecoderTest extends TestSuiteBase {
 	@TestDepth(3)
 	public void logitsMatchReference() throws Exception {
 		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
+		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
 
 		try (StateDictionary checkpoint = new StateDictionary(CHECKPOINT)) {
 			StateDictionary thinker = checkpoint.group("thinker");
