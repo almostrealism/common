@@ -53,6 +53,9 @@ const lineage = [...trace.lineage(product ? product.id : '')].sort();
 
 const errorData = JSON.parse(await readFile(errorFixture, 'utf8'));
 const errorTrace = new Trace(new Envelope(errorData));
+const err = errorTrace.error();
+const errorToken = err && err.span
+  ? errorTrace.smallestCovering('tokens', err.span[0], err.span[1]) : null;
 
 console.log(JSON.stringify({
   productId: product ? product.id : null,
@@ -61,6 +64,7 @@ console.log(JSON.stringify({
   payloadStages: data.payload.stages.map((s) => s.id),
   error: errorTrace.error(),
   errorStages: errorTrace.stageIds(),
+  errorToken: errorToken ? { id: errorToken.id, span: errorToken.span } : null,
 }));
 """ % (_PRODUCT_LINE, _PRODUCT_COLUMN)
 
@@ -143,6 +147,13 @@ class TestTraceUnderNode(unittest.TestCase):
         self.assertEqual(out["error"]["stage"], "parse")
         self.assertIn("parse", out["errorStages"])
         self.assertIn("tokens", out["errorStages"])
+
+    def test_error_position_resolves_to_a_source_token(self):
+        out = self._run()
+        token = out["errorToken"]
+        self.assertIsNotNone(token, "the error position maps to no source token to mark")
+        span = out["error"]["span"]
+        self.assertEqual([token["span"][0], token["span"][1]], [span[0], span[1]])
 
 
 if __name__ == "__main__":

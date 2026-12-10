@@ -93,6 +93,25 @@ body {
   outline: 1px solid var(--accent);
 }
 
+/* The parse/lex error marker: a wavy underline, a ⚠ sign and a message row. */
+.source-token--error {
+  text-decoration: var(--focus) wavy underline;
+  text-decoration-skip-ink: none;
+}
+.source-error-sign { color: var(--focus); cursor: help; }
+.source-error {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  margin: 0;
+  padding: 0.3rem 0.5rem;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--focus) 12%, transparent);
+  color: var(--text);
+  font: 13px/1.5 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
 /* The outline tree. */
 #outline ul { list-style: none; margin: 0; padding-left: 0.9rem; }
 #outline [role="tree"] { padding-left: 0; }

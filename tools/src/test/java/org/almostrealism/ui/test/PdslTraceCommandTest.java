@@ -440,6 +440,62 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A {@code --compile}d layer whose build fails — here {@code swiglu_ffn} with no weights bound —
+	 * records the failure in the built stage and exits 2, without throwing out of {@code trace()}. The
+	 * build fails before the wrapping {@link org.almostrealism.model.Model} is constructed, which is
+	 * the path that must not leak a model; the command still returns an error trace.
+	 */
+	@Test(timeout = 120000)
+	public void compiledLayerBuildFailureWritesErrorTraceAndExitsTwo() throws IOException {
+		Path bindings = Files.createTempFile("unbound_layer_bindings", ".json");
+		Path out = Files.createTempFile("pdsl-trace", ".json");
+		Files.write(bindings, "{}".getBytes(StandardCharsets.UTF_8));
+		try {
+			int code = PdslTraceCommand.run("--document", "/pdsl/feed_forward.pdsl", "--entry", "swiglu_ffn",
+					"--kind", "layer", "--compile", "--input", "1,4", "--bindings", bindings.toString(),
+					"--out", out.toString());
+			Assert.assertEquals("trace written but the compiled-layer build failed", 2, code);
+
+			JsonNode root = MAPPER.readTree(out.toFile());
+			assertEnvelope(root);
+			Assert.assertEquals("error caught in the built stage", "built",
+					root.path("payload").path("error").path("stage").asText());
+			Assert.assertFalse("a failed build records no compiled stage", hasStage(root, "compiled"));
+		} finally {
+			Files.deleteIfExists(bindings);
+			Files.deleteIfExists(out);
+		}
+	}
+
+	/**
+	 * An {@code --entry} that names no definition in the document is an interpretation failure of the
+	 * document, not a bad-argument error: the command writes an error trace recorded in the built
+	 * stage and exits 2, rather than throwing and exiting 1.
+	 */
+	@Test(timeout = 120000)
+	public void unknownEntryWritesErrorTraceAndExitsTwo() throws IOException {
+		Path bindings = Files.createTempFile("unknown_entry_bindings", ".json");
+		Path out = Files.createTempFile("pdsl-trace", ".json");
+		Files.write(bindings, "{}".getBytes(StandardCharsets.UTF_8));
+		try {
+			int code = PdslTraceCommand.run("--document", "/pdsl/feed_forward.pdsl", "--entry", "no_such_layer",
+					"--kind", "layer", "--input", "1,4", "--bindings", bindings.toString(),
+					"--out", out.toString());
+			Assert.assertEquals("an unknown entry is a document failure, not a bad argument", 2, code);
+
+			JsonNode root = MAPPER.readTree(out.toFile());
+			assertEnvelope(root);
+			JsonNode error = root.path("payload").path("error");
+			Assert.assertEquals("error caught in the built stage", "built", error.path("stage").asText());
+			Assert.assertTrue("the error names the missing entry",
+					error.path("message").asText().contains("no_such_layer"));
+		} finally {
+			Files.deleteIfExists(bindings);
+			Files.deleteIfExists(out);
+		}
+	}
+
+	/**
 	 * A7: a JSON object binding without a {@code shape} binds a {@link java.util.Map} whose fields a
 	 * {@code settings.dim}-style field access reads, so a layer parameterised by a config object
 	 * builds through the trace.

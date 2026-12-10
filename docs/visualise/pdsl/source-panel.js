@@ -12,8 +12,9 @@
  * `aria-activedescendant`, and Enter selects as a click would.
  *
  * The returned `highlight(lineage, mainId)` marks the lineage's tokens, the main
- * item's own strongest, and scrolls them into view; `focusError()` moves the
- * cursor to the trace's error span.
+ * item's own strongest, and scrolls them into view; `focusError()` marks the
+ * trace's error position with a wavy underline and a ⚠ sign, shows the message
+ * under the source, and scrolls it into view.
  *
  * @module source-panel
  */
@@ -150,6 +151,47 @@ export function createSourcePanel(root, trace, onSelect) {
     }
   }
 
+  let errorToken = null;
+  let errorSign = null;
+  let errorMessage = null;
+
+  /** Remove any error marker a previous `focusError()` left behind. */
+  function clearErrorMark() {
+    errorToken?.classList.remove('source-token--error');
+    errorSign?.remove();
+    errorMessage?.remove();
+    errorToken = errorSign = errorMessage = null;
+  }
+
+  /** The token element at `(line, column)`: the covering token, else the nearest on the line. */
+  function errorTokenElement(line, column) {
+    const covering = trace.smallestCovering('tokens', line, column);
+    if (covering) return tokenSpans.get(covering.id) ?? null;
+    const spans = (byLine.get(line) ?? []).slice().sort((a, b) => a.span[1] - b.span[1]);
+    const token = spans.find((candidate) => candidate.span[1] >= column) ?? spans[spans.length - 1];
+    return token ? tokenSpans.get(token.id) ?? null : null;
+  }
+
+  /** Mark the error at `(line, column)`: a wavy underline, a ⚠ sign, and the message below. */
+  function markError(line, column, message) {
+    clearErrorMark();
+    errorSign = el('span', { class: 'source-error-sign', title: message,
+      'aria-label': `Error: ${message}` }, '⚠');
+    const element = errorTokenElement(line, column);
+    if (element) {
+      element.classList.add('source-token--error');
+      element.setAttribute('title', message);
+      element.before(errorSign);
+      errorToken = element;
+    } else {
+      pre.prepend(errorSign);
+    }
+    errorMessage = el('p', { class: 'source-error', role: 'note' },
+      el('span', { class: 'source-error-sign', 'aria-hidden': 'true' }, '⚠'), message);
+    root.append(errorMessage);
+    (errorToken ?? errorSign).scrollIntoView({ block: 'center' });
+  }
+
   return {
     highlight(lineage, mainId) {
       clearMarks();
@@ -169,7 +211,7 @@ export function createSourcePanel(root, trace, onSelect) {
     focusError() {
       const error = trace.error();
       if (!error?.span) return;
-      selectAt(error.span[0], error.span[1]);
+      markError(error.span[0], error.span[1], error.message ?? 'Processing error');
       pre.focus();
     },
   };

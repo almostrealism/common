@@ -28,6 +28,7 @@ import org.almostrealism.dsl.PdslParseException;
 import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.io.Console;
+import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
@@ -176,9 +177,12 @@ public class PdslTraceCommand {
 	 * Runs the pipeline with a trace and returns the conformant {@code pdsl-trace} envelope. When the
 	 * document fails to parse, interpret or compile, the failure is recorded in the trace and the
 	 * envelope is still built and returned, carrying {@code payload.error}; only a truly invalid
-	 * invocation (a bad argument, an unreadable file) throws. A {@code layer} compiles only when
-	 * {@code compile} is set, by wrapping the built block in a one-block {@link Model} and compiling
-	 * it through the same path the {@code model} kind uses.
+	 * invocation (a bad argument, an unreadable file) throws. An {@code entry} that names no matching
+	 * definition is an interpretation failure of the document, not a thrown bad argument: it is
+	 * recorded in the trace and reported as a document failure (exit {@code 2}). A {@code layer}
+	 * compiles only when {@code compile} is set, by building the block first and then wrapping it in a
+	 * one-block {@link Model} compiled through the same path the {@code model} kind uses; the block is
+	 * built into a local before the {@code Model} is constructed, so a failed build leaks no model.
 	 *
 	 * @param document   the {@code .pdsl} file path or absolute classpath resource
 	 * @param entry      the layer or model name to build
@@ -216,7 +220,8 @@ public class PdslTraceCommand {
 			if ("model".equals(kind)) {
 				model = loader.buildModel(program, entry, inputShape, args);
 			} else if (compile) {
-				model = new Model(inputShape).add(loader.buildLayer(program, entry, inputShape, args));
+				Block block = loader.buildLayer(program, entry, inputShape, args);
+				model = new Model(inputShape).add(block);
 			} else {
 				loader.buildLayer(program, entry, inputShape, args);
 			}
@@ -224,7 +229,6 @@ public class PdslTraceCommand {
 			trace.recordError("built", e);
 			return envelope(trace, sourcePath, commit);
 		} catch (RuntimeException e) {
-			// TODO(review): this also turns a bad --entry into exit 2, and an empty Model leaks when buildLayer throws
 			trace.recordError("built", e);
 			return envelope(trace, sourcePath, commit);
 		}
