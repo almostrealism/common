@@ -21,6 +21,8 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.analysis.KeyEstimator;
+import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 
@@ -102,6 +104,12 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/** Optional provider for computing descriptive tags on the same pass as features. */
 	private WaveTagProvider tagProvider;
 
+	/** Optional estimator for the musical key, run on the same pass; null disables key estimation. */
+	private KeyEstimator keyEstimator;
+
+	/** Optional estimator for the tempo, run on the same pass; null disables tempo estimation. */
+	private TempoEstimator tempoEstimator;
+
 	/**
 	 * Creates a WaveDetailsFactory at the default bin count and window size.
 	 *
@@ -172,6 +180,40 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 */
 	public void setTagProvider(WaveTagProvider tagProvider) {
 		this.tagProvider = tagProvider;
+	}
+
+	/** Returns the key estimator used to estimate the musical key, or null if none is set. */
+	public KeyEstimator getKeyEstimator() {
+		return keyEstimator;
+	}
+
+	/**
+	 * Sets the estimator used to estimate the musical key of each sample on the analysis pass. When
+	 * set, {@link #forExisting(WaveDetails)} estimates the computed key of a sample whose stored key
+	 * estimator version differs from the estimator's current {@link KeyEstimator#VERSION} and whose
+	 * key is not user-set.
+	 *
+	 * @param keyEstimator the key estimator, or null to disable key estimation
+	 */
+	public void setKeyEstimator(KeyEstimator keyEstimator) {
+		this.keyEstimator = keyEstimator;
+	}
+
+	/** Returns the tempo estimator used to estimate the tempo, or null if none is set. */
+	public TempoEstimator getTempoEstimator() {
+		return tempoEstimator;
+	}
+
+	/**
+	 * Sets the estimator used to estimate the tempo of each sample on the analysis pass. When set,
+	 * {@link #forExisting(WaveDetails)} estimates the computed tempo of a sample whose stored tempo
+	 * estimator version differs from the estimator's current {@link TempoEstimator#VERSION} and whose
+	 * tempo is not user-set.
+	 *
+	 * @param tempoEstimator the tempo estimator, or null to disable tempo estimation
+	 */
+	public void setTempoEstimator(TempoEstimator tempoEstimator) {
+		this.tempoEstimator = tempoEstimator;
 	}
 
 	/**
@@ -332,6 +374,8 @@ public class WaveDetailsFactory implements CodeFeatures {
 		// accepted as it is; anything computed above is in the current layout.
 		existing.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
 
+		estimateKeyAndTempo(existing, data);
+
 		if (featureProvider != null) {
 			String modelId = featureProvider.getModelIdentifier();
 
@@ -359,6 +403,32 @@ public class WaveDetailsFactory implements CodeFeatures {
 		}
 
 		return existing;
+	}
+
+	/**
+	 * Estimates the musical key and tempo of a sample on the analysis pass, when an estimator is set.
+	 * Each attribute is estimated only when its stored estimator version differs from the estimator's
+	 * current version and no user value is present; the computed slot and the stored version advance
+	 * together. A {@code null} estimate&mdash;no key or no tempo found&mdash;is recorded as the absence
+	 * of the value together with the current version, so "analysed, none found" is not re-estimated at
+	 * every launch. The two versions are tracked per attribute so that a key override with a computed
+	 * tempo, or the reverse, cannot mark the un-estimated attribute as current.
+	 *
+	 * @param existing the record to populate
+	 * @param data     the audio the estimators analyse
+	 */
+	private void estimateKeyAndTempo(WaveDetails existing, WaveData data) {
+		if (keyEstimator != null && !existing.isKeyUserSet()
+				&& !KeyEstimator.VERSION.equals(existing.getKeyEstimatorVersion())) {
+			existing.setComputedKey(keyEstimator.estimate(data));
+			existing.setKeyEstimatorVersion(KeyEstimator.VERSION);
+		}
+
+		if (tempoEstimator != null && !existing.isTempoUserSet()
+				&& !TempoEstimator.VERSION.equals(existing.getTempoEstimatorVersion())) {
+			existing.setComputedTempo(tempoEstimator.estimate(data));
+			existing.setTempoEstimatorVersion(TempoEstimator.VERSION);
+		}
 	}
 
 	/**

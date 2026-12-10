@@ -158,6 +158,36 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		assertPopulated(AudioLibraryPersistence.decode(encoded));
 	}
 
+	/**
+	 * The per-attribute estimator versions round-trip, including the "analysed, none found" case
+	 * where a version is stored without a computed value. A record written before the version fields
+	 * existed decodes with empty versions, so it is estimated once.
+	 */
+	@Test(timeout = 10000)
+	public void estimatorVersionsRoundTripThroughProto() {
+		WaveDetails details = completeDetails("id");
+		details.setComputedTempo(COMPUTED_TEMPO);
+		details.setTempoEstimatorVersion("tempo1");
+		details.setKeyEstimatorVersion("key1");
+
+		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Assert.assertEquals("key1", encoded.getKeyEstimatorVersion());
+		Assert.assertEquals("tempo1", encoded.getTempoEstimatorVersion());
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+		Assert.assertEquals("key1", decoded.getKeyEstimatorVersion());
+		Assert.assertEquals("tempo1", decoded.getTempoEstimatorVersion());
+		Assert.assertEquals(COMPUTED_TEMPO, decoded.getComputedTempo());
+		Assert.assertNull("a stored key version with no computed key is analysed-none",
+				decoded.getComputedKey());
+
+		Audio.WaveDetailData old = AudioLibraryPersistence.encode(completeDetails("old"), null).toBuilder()
+				.clearKeyEstimatorVersion().clearTempoEstimatorVersion().build();
+		WaveDetails loadedOld = AudioLibraryPersistence.decode(old);
+		Assert.assertEquals("", loadedOld.getKeyEstimatorVersion());
+		Assert.assertEquals("", loadedOld.getTempoEstimatorVersion());
+	}
+
 	/** Only the populated slot of an attribute is written, and the other decodes as absent. */
 	@Test(timeout = 10000)
 	public void singleSlotRoundTripsThroughProto() {

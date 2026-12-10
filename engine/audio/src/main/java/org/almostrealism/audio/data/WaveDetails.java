@@ -164,6 +164,12 @@ public class WaveDetails implements CodeFeatures, Node {
 	/** Tempo: computed and user-override slots. */
 	private OverridableValue<Tempo> tempo = OverridableValue.empty();
 
+	/** The key estimator version the computed key was produced under; empty when never estimated. */
+	private String keyEstimatorVersion = "";
+
+	/** The tempo estimator version the computed tempo was produced under; empty when never estimated. */
+	private String tempoEstimatorVersion = "";
+
 	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
 	private SampleOrigin origin;
 
@@ -1211,6 +1217,34 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * @return true if the override slot is populated
 	 */
 	public boolean isTempoUserSet() { return tempo.isUserSet(); }
+
+	/**
+	 * Returns the key estimator version the computed key was produced under.
+	 *
+	 * @return the key estimator version, or an empty string when the key was never estimated
+	 */
+	public String getKeyEstimatorVersion() { return keyEstimatorVersion; }
+
+	/**
+	 * Sets the key estimator version the computed key was produced under.
+	 *
+	 * @param version the key estimator version ({@code null} is stored as an empty string)
+	 */
+	public void setKeyEstimatorVersion(String version) { this.keyEstimatorVersion = version == null ? "" : version; }
+
+	/**
+	 * Returns the tempo estimator version the computed tempo was produced under.
+	 *
+	 * @return the tempo estimator version, or an empty string when the tempo was never estimated
+	 */
+	public String getTempoEstimatorVersion() { return tempoEstimatorVersion; }
+
+	/**
+	 * Sets the tempo estimator version the computed tempo was produced under.
+	 *
+	 * @param version the tempo estimator version ({@code null} is stored as an empty string)
+	 */
+	public void setTempoEstimatorVersion(String version) { this.tempoEstimatorVersion = version == null ? "" : version; }
 
 	/**
 	 * Returns whether an origin has been recorded for this sample.
