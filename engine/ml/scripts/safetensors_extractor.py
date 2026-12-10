@@ -158,8 +158,8 @@ class SafetensorsCheckpoint:
     is a shard, and each tensor name must belong to exactly one of them.
 
     A malformed shard is rejected with a ``ValueError`` naming the file and,
-    where one is at fault, the tensor: a header longer than the file or not a
-    JSON object, a tensor entry missing or mistyping its ``dtype``,
+    where one is at fault, the tensor: a header longer than the file, not valid
+    JSON, or not a JSON object, a tensor entry missing or mistyping its ``dtype``,
     ``data_offsets`` or ``shape``, an unknown dtype, or a byte range that lies
     outside the data or does not hold exactly the tensor's shape. Nothing is read past the end of a file.
     """
@@ -184,7 +184,12 @@ class SafetensorsCheckpoint:
                 if length > size - 8:
                     raise ValueError(f"{path} declares a {length}-byte header "
                                      f"but is only {size} bytes")
-                header = json.loads(handle.read(length))
+                raw = handle.read(length)
+                try:
+                    header = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"{path} has a header that is not valid JSON: {exc}") from exc
             if not isinstance(header, dict):
                 raise ValueError(f"{path} has a header that is not a JSON object")
             data = np.memmap(path, dtype=np.uint8, mode="r", offset=8 + length) \

@@ -435,6 +435,20 @@ def test_checkpoint_rejects_a_malformed_tensor_entry(tmp_path, header, message):
         core.SafetensorsCheckpoint(str(tmp_path))
 
 
+def test_checkpoint_rejects_a_header_that_is_not_json(tmp_path):
+    """A header whose declared length is well-formed but whose bytes are not valid
+    JSON must raise a ``ValueError`` naming the shard, not a bare ``JSONDecodeError``
+    from the parse, honouring the documented "names the file" contract."""
+    raw = b"this is not json"
+    with open(tmp_path / "model.safetensors", "wb") as f:
+        f.write(struct.pack("<Q", len(raw)))
+        f.write(raw)
+        f.write(b"\0" * 4)
+
+    with pytest.raises(ValueError, match="not valid JSON"):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
 def test_checkpoint_rejects_a_header_longer_than_the_file(tmp_path):
     with open(tmp_path / "model.safetensors", "wb") as f:
         f.write(struct.pack("<Q", 1000))
