@@ -343,9 +343,13 @@ MaleCNS is held to selectivity rather than silence because the published model i
 there (section 7): the authors' `model.run_exp` in Brian2, given the identical control input, fires
 the left MN9 at 1.17 Hz and, in an independent repeat, 1.50 Hz (0.75% and 0.96% of its sugar rate),
 and no correct simulation can do better than the reference. A silence criterion on MaleCNS would test
-the model, not the platform. Shiu et al. built and checked the model on FlyWire, and what they
-validated is that the right sensory input drives MN9 and other input does not drive it comparably,
-which is what the selectivity bound expresses. The 5% fraction is the same relative scale as the MN9
+the model, not the platform. Shiu et al. built and checked the model on FlyWire; on this project's
+current reading of the paper, what they validated is that the right sensory input drives MN9 and
+other input does not drive it comparably, which is what the selectivity bound expresses. That
+reading, and how the single-synapse weight was calibrated, have not yet been confirmed against the
+paper's Methods and supplement; if a random- or shuffled-input silence control turns out to be
+reported there, the selectivity interpretation is weaker than stated here. The 5% fraction is the
+same relative scale as the MN9
 agreement tolerance above, a factor of 5–7 above both Brian2 runs, and still fails any model in which
 arbitrary input drives MN9 to a twentieth of its sugar response. The margin is not large: under this
 weaker input the activity varies widely between trials, and one Brian2 run on a different 77-neuron
