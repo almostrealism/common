@@ -166,6 +166,36 @@ read back as one snapshot by `getValidatedModelAndTagVersion()`), so
 `AudioLibrary.isReanalysisNeeded()` reports a re-analysis when either has changed,
 including when tagging is first enabled over a library that predates it.
 
+#### Instrument/type, key, tempo and origin
+
+Besides tags, a `WaveDetails` carries optional descriptive metadata, each piece absent
+(`null`) until something writes it:
+
+| Attribute | Java value type | Written by |
+|---|---|---|
+| Instrument/type | `InstrumentClassification(label, confidence, classifierIdentifier)` | a classifier, or a user correction |
+| Musical key | `MusicalKey(tonic, mode, confidence)` with nested `Tonic`/`Mode` enums | a key estimator, or a user correction |
+| Tempo | `Tempo(bpm, confidence)` | a tempo estimator, or a user correction |
+| Origin | `SampleOrigin(sourceName, packName, sourceUrl)` | the importer |
+
+**Computed versus user values.** Instrument, key and tempo each hold two independent
+slots in an `OverridableValue`: a *computed* slot that background analysis writes
+(`setComputedKey`, `setComputedTempo`, `setComputedInstrument`) and a *user override*
+slot that only an explicit correction writes (`setKeyOverride`, ...). The resolved
+accessors (`getKey()`, `getTempo()`, `getInstrument()`) return the override when present,
+otherwise the computed value, and `isKeyUserSet()` etc. report which slot won. Analysis
+has no way to reach the override slot, so re-analysis can never overwrite a person's
+correction, and the machine estimate is kept beside the correction for re-estimation or
+comparison.
+
+**Conventions.** Confidences are documented to lie in [0, 1] (not enforced) and describe
+an estimate, so a user-set value leaves `confidence` (and an instrument's classifier
+identifier) `null`. A key's tonic is a pitch class, not a key signature; "no key" is the
+absence of a key, never a sentinel, and `Tonic.UNKNOWN`/`Mode.UNKNOWN` stand only for an
+unspecified component. Instrument/type is a single, correctable label and is a separate
+concept from the multi-label, scored tag sets above. An origin is recorded exactly as the
+importer supplied it, with no licence assertion, validation or normalisation.
+
 ### AudioLibraryPersistence
 
 Handles saving/loading library data to Protocol Buffer format.
@@ -319,6 +349,21 @@ message WaveDetailData {
   repeated FeatureSet feature_sets = 21; // Model-keyed feature analyses
   repeated TagSet tag_sets = 22;         // Tags keyed by (model, vocabulary version)
   int32 freq_layout_version = 23;        // WaveDetails.FREQUENCY_LAYOUT_VERSION; 0 = unrecorded
+  optional InstrumentEstimate instrument = 24; // computed + user InstrumentClassification
+  optional KeyEstimate key = 25;         // computed + user MusicalKey
+  optional TempoEstimate tempo = 26;     // computed + user TempoValue
+  optional SampleOrigin origin = 27;     // source_name, pack_name, source_url
+}
+
+message KeyEstimate {                    // InstrumentEstimate and TempoEstimate have the same shape
+  optional MusicalKey computed = 1;      // written by analysis
+  optional MusicalKey user = 2;          // written only by a user correction
+}
+
+message MusicalKey {
+  Tonic tonic = 1;                       // TONIC_UNSPECIFIED = 0, then C .. B
+  Mode mode = 2;                         // MODE_UNSPECIFIED = 0, MAJOR, MINOR
+  optional double confidence = 3;        // unset for a user correction
 }
 
 message TagSet {
@@ -354,6 +399,19 @@ previous release re-saves an item it drops the `feature_sets` it never loaded.
 This is acceptable: the keyed data is derived, recomputable feature data (the
 cost of the loss is recomputation on the next launch of the newer application),
 while the legacy unkeyed slot the old release understands survives intact.
+
+### Sample metadata and backward compatibility
+
+The instrument, key, tempo and origin fields (24–27) are additive in the same way: a
+record written before they existed decodes with all four absent, and an earlier release
+reads a record carrying them without error. The re-save caveat above applies with a
+harder consequence, however. The computed slots are recomputable, but a **user
+override** and an **origin** are not: if an earlier release re-saves a record (for
+example after its own background analysis touches it), it drops those fields for good.
+This loss on a downgrade-and-resave is accepted; within a release that knows the fields,
+every write goes through `AudioLibraryPersistence.encode`, so nothing is lost.
+`AudioLayerGroupPersistence.extractChannels` copies the message with `toBuilder()` and so
+carries the fields into a channel-subset copy unchanged.
 
 ## Importing Sample Packs
 

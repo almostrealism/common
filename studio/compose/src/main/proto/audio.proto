@@ -69,7 +69,104 @@ message WaveDetailData {
   // releases.
   int32 freq_layout_version = 23;
 
+  // Instrument/type classification with provenance. Additive; ignored by
+  // earlier releases.
+  optional InstrumentEstimate instrument = 24;
+
+  // Estimated and/or user-corrected musical key. Additive.
+  optional KeyEstimate key = 25;
+
+  // Estimated and/or user-corrected tempo. Additive.
+  optional TempoEstimate tempo = 26;
+
+  // Where this sample came from, recorded as provided. Additive.
+  optional SampleOrigin origin = 27;
+
   reserved 1;
+}
+
+// Instrument/type classification. Holds the machine estimate and, independently,
+// any user correction; re-analysis writes only `computed` and never `user`.
+message InstrumentEstimate {
+  optional InstrumentClassification computed = 1;
+  optional InstrumentClassification user = 2;
+}
+
+// One instrument/type label. For the computed slot, `confidence` and
+// `classifier_identifier` describe the estimate; for a user slot they are left
+// unset (a human correction is certain and has no model).
+message InstrumentClassification {
+  // Free-form label drawn from the classifier's vocabulary (e.g. "kick", "pad").
+  optional string label = 1;
+  // Classifier confidence in [0, 1]. Unset for a user correction.
+  optional double confidence = 2;
+  // Identifier of the model that produced the label. Unset for a user correction.
+  optional string classifier_identifier = 3;
+}
+
+// Musical key: the machine estimate and, independently, any user correction.
+message KeyEstimate {
+  optional MusicalKey computed = 1;
+  optional MusicalKey user = 2;
+}
+
+// An estimated or user-set musical key. Absence of the enclosing value means
+// "no key known"; atonal or percussive material is left unset, never guessed.
+message MusicalKey {
+  // Tonic as a pitch class; TONIC_UNSPECIFIED when unknown.
+  Tonic tonic = 1;
+  // Major/minor (extensible); MODE_UNSPECIFIED when unknown.
+  Mode mode = 2;
+  // Estimator confidence in [0, 1]. Unset for a user correction.
+  optional double confidence = 3;
+
+  // Twelve pitch classes. Enharmonic spelling (C# vs Db) is not distinguished.
+  enum Tonic {
+    TONIC_UNSPECIFIED = 0;
+    C = 1;
+    C_SHARP = 2;
+    D = 3;
+    D_SHARP = 4;
+    E = 5;
+    F = 6;
+    F_SHARP = 7;
+    G = 8;
+    G_SHARP = 9;
+    A = 10;
+    A_SHARP = 11;
+    B = 12;
+  }
+
+  // Mode. Further modes slot in as new values without disturbing existing data.
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    MAJOR = 1;
+    MINOR = 2;
+  }
+}
+
+// Tempo: the machine estimate and, independently, any user correction.
+message TempoEstimate {
+  optional TempoValue computed = 1;
+  optional TempoValue user = 2;
+}
+
+// Tempo in beats per minute. BPM is a double because estimates are fractional.
+message TempoValue {
+  double bpm = 1;
+  // Estimator confidence in [0, 1]. Unset for a user correction.
+  optional double confidence = 2;
+}
+
+// Where a sample came from, recorded as provided by the importer and NOT
+// asserted: no licence terms, no validation, no normalisation.
+message SampleOrigin {
+  // A store or distributor name.
+  optional string source_name = 1;
+  // The sample pack / archive name.
+  optional string pack_name = 2;
+  // A URL the sample came from.
+  optional string source_url = 3;
 }
 
 // One tagging model's labels for a sample, drawn from one vocabulary version.

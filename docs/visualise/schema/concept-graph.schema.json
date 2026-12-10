@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "concept-graph.schema.json",
+  "title": "Concept graph export",
+  "description": "The envelope carrying the layered type graph and the concept map's spine, families and layers. Every anchor and ref is a repository-relative path, optionally with a #fragment.",
+  "allOf": [
+    { "$ref": "envelope.schema.json" },
+    {
+      "type": "object",
+      "properties": {
+        "kind": { "const": "concept-graph" },
+        "payload": { "$ref": "#/$defs/payload" }
+      }
+    }
+  ],
+  "$defs": {
+    "idOrNull": { "type": ["string", "null"] },
+    "payload": {
+      "type": "object",
+      "required": ["spine", "families", "layers"],
+      "additionalProperties": false,
+      "properties": {
+        "spine": {
+          "description": "Part I's foundational spine, each row resolved to the type nodes it names.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "ids", "concept", "where", "what", "ref"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "description": "The first named type's node id, or null when unresolved.", "$ref": "#/$defs/idOrNull" },
+              "ids": { "type": "array", "items": { "type": "string" } },
+              "concept": { "type": "string" },
+              "where": { "type": "string" },
+              "what": { "type": "string" },
+              "ref": { "type": "string" }
+            }
+          }
+        },
+        "families": {
+          "description": "Part II's numbered type-alignment families.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["number", "name", "anchor", "members", "gaps"],
+            "additionalProperties": false,
+            "properties": {
+              "number": { "type": "integer", "minimum": 1 },
+              "name": { "type": "string" },
+              "anchor": { "type": "string" },
+              "members": { "type": "array", "items": { "type": "string" } },
+              "gaps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["text", "types", "anchor"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": { "type": "string" },
+                    "types": { "type": "array", "items": { "type": "string" } },
+                    "anchor": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "layers": {
+          "description": "Part I's layer table in builds-on order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "builds_on", "concepts", "map"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "builds_on": { "type": "array", "items": { "type": "string" } },
+              "concepts": { "type": "string" },
+              "map": { "type": "string" }
+            }
+          }
+        },
+        "dropped_edges": {
+          "description": "Supertype names that did not resolve to a node, by reason.",
+          "type": "object"
+        }
+      }
+    }
+  }
+}

@@ -10,7 +10,9 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
-from concept_map import ConceptMap  # noqa: E402
+from concept_map import (  # noqa: E402
+    AlignmentMap, ConceptMap, backticked_types, heading_anchor, parse_layer_map,
+)
 
 # The repository root, resolved from this file so it is correct whatever
 # sys.path entry (including an unresolved ``..`` one) imported the modules.
@@ -172,6 +174,134 @@ class TestRealMap(unittest.TestCase):
         top = self.map.match("integer membership for index options")
         self.assertTrue(top)
         self.assertEqual(top[0].name, "IndexSequence")
+
+
+_ALIGNMENT = """# Concept Map
+
+# Part I — Layered concept overview
+
+## The foundational spine
+
+| Concept | Where | What it is | Deeper reference |
+|---|---|---|---|
+| `Producer<T>` | `base/relation` | A described computation. | [Producer Pattern](producer-evaluable-pattern.md) |
+| `Expression<T>`, `Scope<T>` | `base/code` | The expression tree. | [Expressions](expression-evaluation.md) |
+
+## The layers and their per-layer maps
+
+| Layer | Builds on | Core concepts it contributes | Per-layer map |
+|---|---|---|---|
+| **base** | — | `Producer`. | [base/concept-map.md](../../base/concept-map.md) |
+| **compute** | base | `PackedCollection`. | [compute/concept-map.md](../../compute/concept-map.md) |
+
+# Part II — Type-alignment families and known gaps
+
+## 1. Spatial functions
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Differentiable<T>` | interface | `compute/algebra` (`org.almostrealism.algebra`) | none |
+| `Curve<T>` | `extends Gradient<T>, Node` | `compute/geometry` (`org.almostrealism.geometry`) | `getValueAt` |
+
+### Gaps
+
+- **`Differentiable` is a marker with no members** — any operation lives on
+  `Gradient`/`Curve` instead.
+- **`Volume.intersect` is host-valued.**
+
+## 2. Empty family
+
+Prose only.
+"""
+
+_LAYER = """# base — Concept Map
+
+## The spine: describe, then execute
+
+| Concept | Module (package) | Role |
+|---|---|---|
+| `Producer<T>` | `relation` | recipe |
+| automatic differentiation | none | prose |
+"""
+
+
+class TestAlignmentMap(unittest.TestCase):
+    """Parsing ``docs/internals/concept-map.md``: spine, layers, families, gaps."""
+
+    def setUp(self):
+        self.map = AlignmentMap.parse(_ALIGNMENT, "docs/internals/concept-map.md")
+
+    def test_spine_rows(self):
+        self.assertEqual([e.types for e in self.map.spine],
+                         [["Producer"], ["Expression", "Scope"]])
+        first = self.map.spine[0]
+        self.assertEqual(first.where, "base/relation")
+        self.assertEqual(first.what, "A described computation.")
+        self.assertEqual(first.ref, "docs/internals/producer-evaluable-pattern.md")
+
+    def test_layer_table(self):
+        self.assertEqual([(l.layer, l.builds_on, l.per_layer_map_path)
+                          for l in self.map.layers],
+                         [("base", [], "base/concept-map.md"),
+                          ("compute", ["base"], "compute/concept-map.md")])
+
+    def test_family_members_carry_their_packages(self):
+        family = self.map.families[0]
+        self.assertEqual((family.number, family.name, family.anchor),
+                         (1, "Spatial functions", "concept-map.md#1-spatial-functions"))
+        self.assertEqual([m.qualified for m in family.members],
+                         ["org.almostrealism.algebra.Differentiable",
+                          "org.almostrealism.geometry.Curve"])
+        self.assertEqual(family.members[1].module, "compute/geometry")
+
+    def test_gaps_carry_text_types_and_anchor(self):
+        gaps = self.map.families[0].gaps
+        self.assertEqual(len(gaps), 2)
+        self.assertIn("any operation lives on `Gradient`/`Curve` instead.", gaps[0].text)
+        self.assertEqual(gaps[0].types, ["Differentiable", "Gradient", "Curve"])
+        self.assertEqual(gaps[0].anchor, "concept-map.md#gaps")
+        self.assertEqual(gaps[1].types, ["Volume"])
+
+    def test_a_family_without_a_member_table_is_reported(self):
+        self.assertEqual(len(self.map.families), 2)
+        self.assertEqual(len(self.map.problems), 1)
+        self.assertIn("family 2", self.map.problems[0])
+
+    def test_unresolved_names_spine_types_and_moved_members(self):
+        declared = {"Producer", "Expression"}
+        qualified = {"org.almostrealism.algebra.Differentiable"}
+        missing = self.map.unresolved(declared.__contains__, qualified.__contains__)
+        self.assertEqual([name for _, name in missing],
+                         ["Scope", "org.almostrealism.geometry.Curve"])
+
+    def test_layer_map_types_and_anchors(self):
+        entries = parse_layer_map(_LAYER, "base/concept-map.md")
+        self.assertEqual([(e.type, e.anchor) for e in entries],
+                         [("Producer", "base/concept-map.md#the-spine-describe-then-execute")])
+
+    def test_helpers(self):
+        self.assertEqual(heading_anchor("5. Neural dynamics: populations"),
+                         "5-neural-dynamics-populations")
+        self.assertEqual(backticked_types("`Mesh.neighbors` and `org.x.Atom` and `tick()`"),
+                         ["Mesh", "org.x.Atom"])
+
+
+class TestRealAlignmentMap(unittest.TestCase):
+    """The checked-in orientation map parses into every family it declares."""
+
+    def test_real_map_parses(self):
+        parsed = AlignmentMap.load(str(_REPO_ROOT))
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed.problems, [])
+        self.assertGreaterEqual(len(parsed.spine), 5)
+        self.assertEqual([l.layer for l in parsed.layers],
+                         ["base", "compute", "domain", "engine", "extern", "studio"])
+        self.assertGreaterEqual(len(parsed.families), 10)
+        for family in parsed.families:
+            self.assertTrue(family.members, family.name)
+            self.assertTrue(all(m.package for m in family.members), family.name)
+        self.assertEqual(sorted(parsed.layer_maps), sorted(l.layer for l in parsed.layers))
+
 
 
 if __name__ == "__main__":
