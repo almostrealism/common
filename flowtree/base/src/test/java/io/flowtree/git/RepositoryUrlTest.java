@@ -26,6 +26,23 @@ import org.junit.Test;
  */
 public class RepositoryUrlTest extends TestSuiteBase {
 
+    /**
+     * Recognised remotes and a bare local path — each safe to hand to a git
+     * subprocess, so {@link RepositoryUrl#usesRemoteHelperTransport()} is false
+     * for every one and {@link RepositoryUrl#requireSafeRemote()} accepts each.
+     * A null or blank URL is absent on purpose: it is not a remote helper, yet
+     * {@code requireSafeRemote()} still rejects it, so the two tests cover that
+     * case separately.
+     */
+    private static final String[] SAFE_REMOTE_URLS = {
+            "https://github.com/almostrealism/common.git",
+            "git@github.com:almostrealism/common.git",
+            "ssh://git@github.com/almostrealism/common.git",
+            "git://github.com/almostrealism/common.git",
+            "https://[2001:db8::1]:443/owner/repo.git",
+            "file:///tmp/local/repo",
+            "/tmp/local/repo" };
+
     /** Every recognised URL form yields its slug and its exact host. */
     @Test(timeout = 10000)
     public void parsesSlugAndHost() {
@@ -115,5 +132,52 @@ public class RepositoryUrlTest extends TestSuiteBase {
 
         Assert.assertTrue(new RepositoryUrl("not-a-url").isSameRepository(new RepositoryUrl("not-a-url")));
         Assert.assertFalse(new RepositoryUrl("not-a-url").isSameRepository(new RepositoryUrl("also-not-a-url")));
+    }
+
+    /**
+     * The {@code <transport>::<address>} remote-helper form is recognised, and
+     * nothing else is: a recognised remote (including an IPv6 host whose own
+     * {@code ::} must not be mistaken for the helper separator), a bare local
+     * path, and an absent URL are all reported as not using it.
+     */
+    @Test(timeout = 10000)
+    public void usesRemoteHelperTransportFlagsOnlyTheRemoteHelperForm() {
+        for (String helper : new String[] {
+                "ext::sh -c 'id'", "ext::cat /etc/passwd", "fd::17",
+                "custom-helper::whatever" }) {
+            Assert.assertTrue(helper, new RepositoryUrl(helper).usesRemoteHelperTransport());
+        }
+
+        for (String ordinary : SAFE_REMOTE_URLS) {
+            Assert.assertFalse(ordinary, new RepositoryUrl(ordinary).usesRemoteHelperTransport());
+        }
+        for (String blank : new String[] { null, "", "   " }) {
+            Assert.assertFalse(String.valueOf(blank),
+                    new RepositoryUrl(blank).usesRemoteHelperTransport());
+        }
+    }
+
+    /**
+     * A remote URL that git would misread is refused before it reaches a
+     * subprocess: a command-executing remote-helper URL and a value git would
+     * parse as an option (a leading {@code -}), as well as a null or blank URL,
+     * each throw; every recognised remote and a bare local path pass.
+     */
+    @Test(timeout = 10000)
+    public void requireSafeRemoteRejectsCommandExecutingAndOptionUrls() {
+        for (String unsafe : new String[] {
+                "ext::sh -c 'id'", "fd::17", "-upload-pack=touch /tmp/x",
+                "--config", null, "", "   " }) {
+            try {
+                new RepositoryUrl(unsafe).requireSafeRemote();
+                Assert.fail("expected rejection of unsafe git remote URL: " + unsafe);
+            } catch (IllegalArgumentException expected) {
+                // expected: the URL must not reach a git subprocess
+            }
+        }
+
+        for (String safe : SAFE_REMOTE_URLS) {
+            new RepositoryUrl(safe).requireSafeRemote();
+        }
     }
 }

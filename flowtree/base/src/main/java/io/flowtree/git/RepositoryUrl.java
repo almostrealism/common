@@ -68,6 +68,20 @@ public final class RepositoryUrl {
     private static final Pattern HTTP_PATTERN =
             Pattern.compile("^(?i:https?|ssh|git|git\\+ssh|ssh\\+git)://(?:[^@/]+@)?(\\[[^\\]]+\\]|[^:/]+)(?::[0-9]+)?/([^/]+/[^/]+?)(?:\\.git)?/?$");
 
+    /**
+     * Pattern matching git's {@code <transport>::<address>} remote-helper
+     * form, anchored at the start so the {@code ::} inside a bracketed IPv6
+     * host (for example {@code https://[2001:db8::1]/owner/repo}) is never
+     * mistaken for it, and so a normal scheme ({@code https://}, with a single
+     * colon before the {@code //}) does not match either. git resolves a URL
+     * in this form by executing an external {@code git-remote-<transport>}
+     * program: the built-in {@code ext::} helper runs its argument as a shell
+     * command, so such a URL handed to {@code git clone} is a
+     * command-execution vector.
+     */
+    private static final Pattern REMOTE_HELPER_PATTERN =
+            Pattern.compile("^[A-Za-z0-9][A-Za-z0-9+.-]*::");
+
     /** The URL as given; may be {@code null}. */
     private final String url;
 
@@ -162,6 +176,49 @@ public final class RepositoryUrl {
      */
     public String getGitHubSlug() {
         return isGitHub() ? slug : null;
+    }
+
+    /**
+     * Returns whether this URL is in git's {@code <transport>::<address>}
+     * remote-helper form, which git resolves by executing an external
+     * {@code git-remote-<transport>} program. The built-in {@code ext::}
+     * helper runs its argument as a shell command, so a URL in this form must
+     * never be cloned or fetched from a source a caller controls:
+     * {@link GitOperations#cloneRepository(String, String)} rejects one. A
+     * recognised remote ({@code https://}, {@code ssh://}, {@code git://}, or
+     * the scp-like {@code user@host:owner/repo}) is not in this form, and
+     * neither is a bare local path.
+     *
+     * @return {@code true} when the URL uses the remote-helper transport form
+     */
+    public boolean usesRemoteHelperTransport() {
+        return url != null && REMOTE_HELPER_PATTERN.matcher(url.trim()).find();
+    }
+
+    /**
+     * Verifies this URL is safe to hand to a git subprocess as a remote
+     * (clone, fetch, remote add), throwing when it is not. A repository URL
+     * reaches git from job configuration a submitter supplies, so two forms git
+     * would misread must be refused before they reach the subprocess: a value
+     * beginning with {@code -}, which git parses as an option rather than a URL
+     * (argument injection), and the {@link #usesRemoteHelperTransport()
+     * remote-helper transport form}, whose built-in {@code ext::} helper runs
+     * its argument as a shell command. A recognised remote and a bare local
+     * path pass unchanged; the check fails closed rather than proceeding.
+     *
+     * @throws IllegalArgumentException if the URL is null, blank, begins with
+     *         {@code -}, or uses the remote-helper transport form
+     */
+    public void requireSafeRemote() {
+        if (url == null || url.isBlank()) {
+            throw new IllegalArgumentException("repository URL must not be null or blank");
+        }
+        if (url.trim().startsWith("-") || usesRemoteHelperTransport()) {
+            throw new IllegalArgumentException("refusing an unsafe git remote URL: a value "
+                    + "beginning with '-' is read as a git option, and a '<transport>::' "
+                    + "remote-helper URL can run an arbitrary command. Supply an https, ssh, "
+                    + "or git URL.");
+        }
     }
 
     /**

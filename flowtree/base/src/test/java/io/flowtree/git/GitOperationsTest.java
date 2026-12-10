@@ -833,6 +833,41 @@ public class GitOperationsTest extends TestSuiteBase {
     // Helpers
     // -------------------------------------------------------------------------
 
+    /**
+     * {@link GitOperations#cloneRepository(String, String)} refuses a
+     * repository URL git would execute as a command or misread as an option,
+     * before it reaches the git subprocess. A {@code <transport>::} remote
+     * helper (git's built-in {@code ext::} runs its argument as a shell
+     * command) and a value beginning with {@code -} are both rejected, no
+     * clone is attempted, and the would-be command never runs.
+     *
+     * @throws Exception if the temp directory cannot be created
+     */
+    @Test(timeout = 10000)
+    public void cloneRepositoryRejectsUnsafeRemoteUrl() throws Exception {
+        Path parent = Files.createTempDirectory("git-ops-clone-safety-");
+        tempDirs.add(parent);
+        GitOperations git = new GitOperations(parent.toString(), "clone-safety-test");
+        Path target = parent.resolve("checkout");
+        Path marker = parent.resolve("pwned");
+
+        for (String unsafe : new String[] {
+                "ext::sh -c 'touch " + marker + "'",
+                "-upload-pack=touch " + marker }) {
+            try {
+                git.cloneRepository(unsafe, target.toString());
+                Assert.fail("cloneRepository must reject unsafe remote URL: " + unsafe);
+            } catch (IllegalArgumentException expected) {
+                // expected: the URL must not reach the git subprocess
+            }
+        }
+
+        assertFalse("no checkout directory must be created for a rejected URL",
+                Files.exists(target));
+        assertFalse("the remote-helper command must never have executed",
+                Files.exists(marker));
+    }
+
     /** A warning consumer that discards messages, for tests that do not assert on them. */
     private static Consumer<String> warn() {
         return message -> { /* ignored in tests */ };
