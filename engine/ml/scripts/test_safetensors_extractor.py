@@ -449,6 +449,20 @@ def test_checkpoint_rejects_a_header_that_is_not_json(tmp_path):
         core.SafetensorsCheckpoint(str(tmp_path))
 
 
+def test_checkpoint_rejects_a_shape_whose_product_overflows_int64(tmp_path):
+    """A shape whose element product exceeds a signed 64-bit integer must still be
+    rejected by the byte-count check. Computing the expected size with a 64-bit
+    accumulator would wrap this product to zero, matching a zero-byte span and
+    letting the malformed entry pass validation only to fail later in reshape; the
+    product is computed with exact arithmetic so the entry is rejected up front."""
+    header = {"t": {"dtype": "F32", "shape": [2 ** 32, 2 ** 32],
+                    "data_offsets": [0, 0]}}
+    _write_raw_safetensors(str(tmp_path / "model.safetensors"), header, b"\0" * 4)
+
+    with pytest.raises(ValueError, match="spans 0 bytes"):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
 def test_checkpoint_rejects_a_header_longer_than_the_file(tmp_path):
     with open(tmp_path / "model.safetensors", "wb") as f:
         f.write(struct.pack("<Q", 1000))

@@ -29,6 +29,7 @@ without PyTorch or any model weights. ``safetensors`` is imported lazily inside
 where ``safetensors`` is not installed.
 """
 
+import math
 import os
 import re
 import struct
@@ -227,7 +228,7 @@ class SafetensorsCheckpoint:
         if not 0 <= begin <= end <= available:
             raise ValueError(f"{key} in {path} spans bytes {begin}..{end}, "
                              f"outside the {available} bytes of tensor data")
-        expected = int(np.prod(entry["shape"], dtype=np.int64)) \
+        expected = math.prod(entry["shape"]) \
             * np.dtype(cls._DTYPES[dtype]).itemsize
         if end - begin != expected:
             raise ValueError(f"{key} in {path} spans {end - begin} bytes, but shape "
