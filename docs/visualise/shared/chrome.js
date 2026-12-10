@@ -78,6 +78,8 @@ export function conceptEntries(envelope, id) {
  * @param {object} [options]
  * @param {string} [options.repoUrl] hosted repository base for source and doc links
  * @param {number} [options.depth] neighbourhood depth for focus (default 1)
+ * @param {function(string): void} [options.onSelect] called with the id after each selection,
+ *   so an app can reflect it into the URL; not called for an empty selection
  * @returns {{select: function(string, boolean=): void}} the selection entry point
  */
 export function createChrome(parts, envelope, viewer, options = {}) {
@@ -175,6 +177,7 @@ export function createChrome(parts, envelope, viewer, options = {}) {
       viewer.setFocus(id, new Set(envelope.nodesUnder(id)));
     }
     viewer.flyTo(id);
+    if (options.onSelect) options.onSelect(id);
   }
 
   function renderResults() {

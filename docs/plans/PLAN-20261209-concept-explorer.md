@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-09
-closed:
+closed: 2026-12-10
 tracker: [c9e2bd72-df3f-4c37-8ee2-adb00357e29e]
 ---
 
@@ -14,9 +14,9 @@ objective's decisions D1–D13 lives on the `plan/common-0.79` branch (PR #1260)
 `docs/plans/0.79/PLAN.md`, section "Concept explorer design"; the decisions this work depends
 on are restated where they are used below.
 
-This item is blocked by, and builds directly on, the **visualisation foundation** (Stage 1
-item 1.1), delivered on the unmerged branch `project/visualise-foundation` (PR #1269),
-`docs/plans/PLAN-20261209-visualise-foundation.md`. That branch is the one source of the shared
+This item builds directly on the **visualisation foundation** (Stage 1 item 1.1), delivered by
+PR #1269 (`docs/plans/PLAN-20261209-visualise-foundation.md`) and now merged to `master`. The
+foundation is the one source of the shared
 viewer shell (`docs/visualise/shared/`), the envelope and concept-graph JSON schemas
 (`docs/visualise/schema/`) and the `scripts/export-concept-graph.py` exporter. This plan uses
 those APIs as they actually are; it does not redesign them. Where the explorer needs something
@@ -33,8 +33,10 @@ no npm toolchain:
    export's payload: the foundational spine (`Producer`, `Evaluable`, `Process`,
    `PackedCollection`, `CollectionProducer`, …), the Part II type-alignment families, and the six
    per-layer maps. Choosing one highlights the types that realise it across layers, frames the
-   camera on them, and dims everything else (focus + context). Search is the fourth entry point: a
-   query reaches any concept, module, package or type.
+   camera on them, and dims everything else (focus + context). The start panel lists every concept
+   entry point exhaustively; the shell's search box is the fourth entry point, reaching any module,
+   package or type in the graph, and selecting a type surfaces, in its details panel, the
+   concept-map entries (spine, family, gaps) that mention it.
 2. **Move spatially outward.** From a highlighted concept the developer steps to a member type and
    then walks the group tree — layer → module → package → type — through the breadcrumb trail and
    back/forward history, with the camera following each selection.
@@ -114,7 +116,7 @@ treats them as fixed. Below the release plan's level, this plan adds:
 | # | Question | Decision | Why |
 |---|---|---|---|
 | C1 | Where does the explorer live and how is it structured? | `docs/visualise/explorer/`: `index.html`, `explorer.js` (wiring), `concepts.js` (pure entry-point/selection/URL logic), `explorer.css`. No new Maven module. | D3. Mirrors the foundation's `shared/` layout; the pure logic is isolated in `concepts.js` so it is unit-testable under Node without a DOM or WebGL. |
-| C2 | What are the entry points in v1? | The spine rows, the Part II families, the six per-layer maps, and search — exactly what `payload.spine`, `payload.families`, `payload.layers` and `envelope.search` provide. | These are the concept map's own structure as the export carries it. The consult-map entries are **not** in the `concept-graph` payload, so they are not an entry point in v1 (see R1); adding them is an exporter change, and the foundation envelope is fixed. |
+| C2 | What are the entry points in v1? | The start panel lists the spine rows, the Part II families and the six per-layer maps, read from `payload.spine`, `payload.families` and `payload.layers`. The shell's search box (`envelope.search`) is the fourth entry point; it scores nodes and groups, so it reaches any type, package or module, and selecting a type surfaces its concept-map entries in the details panel. | These are the concept map's own structure as the export carries it. The concept entry points are reached exhaustively through the start panel rather than through search, because `envelope.search` scores only nodes and groups and the envelope's shared shape is fixed; a payload-aware concept search would be an envelope/shell change out of scope here. The consult-map entries are **not** in the `concept-graph` payload, so they are not an entry point in v1 (see R1); adding them is an exporter change. |
 | C3 | How is a concept (a set of types, not one node) selected and framed? | The explorer calls `viewer.setFocus(null, memberIds)` to highlight the set with no single enlarged node, and a new `viewer.frame(memberIds)` to fit the camera to their bounding box. A member type is then entered through the ordinary `chrome.select(id)` node path. | `setFocus` already dims the rest and draws intra-set edges for any `ids`; passing `null` as the focus id suppresses the single-node enlargement, which is correct for a family. Framing a set is the one camera capability the shell lacks (`flyTo` takes a single id). |
 | C4 | How are gaps shown as "missing links"? | `gap` edges are already exported and drawn when their endpoints are in focus. The viewer is extended to style edges by kind so `gap` edges render **dashed** (addition S2). The gap's text and map anchor are shown in a gap list in the concept panel; selecting a gap focuses its types so the dashed line is visible. | D (accessibility): "gaps are dashed and labelled." A dashed line is the recorded "missing-link" marker; colour alone is not relied on. |
 | C5 | How does the relationship toggle work? | Entirely in the explorer, by calling `viewer.setEdges(edges)` with the subset it wants — all edges, `extends`/`implements` only, or none. No shell change. Direction (supertype vs subtype) is conveyed by the details panel's "Supertypes"/"Subtypes" lists, which the foundation already renders. | The layout is stratified by layer tier, not by inheritance direction, so geometry cannot honestly encode "supertypes up, subtypes down" in v1; the panel lists carry the direction. Arrowheads are out of scope (see R4). |
@@ -175,8 +177,10 @@ in `concepts.js` that read `envelope.payload`. It lists, as semantic HTML lists 
   `family.members`, and expands a gap sub-list (see [Relationships and gaps](#relationships-and-gaps)).
 - **Per-layer maps** — one entry per `payload.layers` row. Its `id` is a group id (`layer:base`),
   so choosing it is an ordinary group selection: `chrome.select('layer:base')`, which the shell
-  already handles (focus the subtree, fly to the layer), plus a doc link to `layer.map`.
-- **Search** — the shell's search box, unchanged, reaching any concept, module, package or type.
+  already handles (focus the subtree, fly to the layer). The link to `layer.map` is rendered by the
+  explorer's start panel from `payload.layers[].map` (the shell renders group links only from
+  `item.docs`, which a group record does not carry), so the map link is explorer-owned.
+- **Search** — the shell's search box, unchanged, reaching any type, package or module.
 
 Choosing a spine or family entry is a **concept selection** (not a node/group id), handled by the
 explorer rather than `chrome.select`:
@@ -216,9 +220,10 @@ breadcrumb then names its module.
 ## Relationships and gaps
 
 - **`extends`/`implements` edges.** Drawn by the viewer for the focused neighbourhood (both
-  endpoints in the focus set). The explorer adds a **relationship toggle** (a labelled checkbox in
-  the chrome) with three honest states via `viewer.setEdges`: *all* (extends/implements + gap),
-  *inheritance only* (extends/implements), *off*. The details panel's "Supertypes (n)" and
+  endpoints in the focus set). The explorer adds a **relationship toggle** (a labelled radio group,
+  since a checkbox cannot carry three accessible states) with three honest states via
+  `viewer.setEdges`: *all* (extends/implements + gap), *inheritance only* (extends/implements),
+  *off*. The details panel's "Supertypes (n)" and
   "Subtypes (n)" lists (already rendered by the shell from `edgesOf(id, ['extends','implements'])`)
   carry the direction and are the keyboard path through the hierarchy.
 - **The `Node` cross-link.** Part I calls out that `MemoryData` and `Producer` both extend `Node`;
@@ -389,5 +394,5 @@ All land as one harness commit, but as distinct logical phases, each testable be
 | R5 | **Scale of a family/spine highlight.** A family may name many types across modules; framing and highlighting a large set could be visually noisy. | `setFocus` dims non-members, so the set stands out regardless of size; `frame` fits the whole set. If a family is large, the member list in the concept panel is the precise, keyboard path. No cap needed for v1's set sizes (families are small; the spine is ~9 concepts). |
 | R6 | **URL state for a concept depends on stable row/family ids.** `?concept=spine:<rowId>` needs a stable identifier for a spine row. | Use the spine row's own `id` (the first named type's node id, already in `payload.spine[].id`) or its index when `id` is null; use `family.number` for a family and `family.number.gapIndex` for a gap. All are stable across exports. Encode/decode is unit-tested (C6, Tests). |
 | R7 | **Shell additions must not break the parallel PDSL work or the shell demo.** S1–S3 touch shared files. | All three are additive and default to current behaviour: `frame` is new, `edgeStyle` defaults to the current solid grey except for `gap`, `onSelect` is an optional no-op when unset. The foundation's `demo.html` and its tests must still pass (phase 1 gate). The envelope's shared shape is untouched, so the PDSL workstream is unaffected. |
-| R8 | **`docs/visualise/` does not exist on this branch.** The foundation (PR #1269) is unmerged, so the explorer's imports resolve only once it lands. | This is a branch-ordering fact, not a design risk: item 1.2 is blocked by 1.1. Implement against the foundation branch's shell; the explorer merges after, or on a branch that includes the foundation. The plan names the exact shell APIs so implementation does not depend on the foundation being present in this working tree. |
+| R8 | **The explorer depends on the foundation shell.** | Resolved: the foundation (PR #1269) is merged to `master`, so `docs/visualise/shared/` is present on the base branch and the explorer's imports resolve directly. The plan names the exact shell APIs, so the implementation targets them as they are. |
 | R9 | **A selected gap's dashed line depends on gap edges being in the drawn edge set, which the default toggle excludes.** The viewer's `applyFocus` draws only edges already in `state.edges` (last set via `setEdges`) whose endpoints are both in focus. The relationship toggle (C5) defines *inheritance only* — the stated default (Deep links) — as `extends`/`implements` with no `gap` edges. So selecting a gap and calling `setFocus(null, gap.types)` (C4) would highlight the types but draw no dashed line, because the `gap` edge is not in `state.edges` under the default. | Make a gap's dashed line independent of the extends/implements toggle: when a gap is selected, the explorer sets the drawn edge set to include that gap's `gap` edge (for example `viewer.setEdges(inheritanceEdges ∪ {thisGapEdge})`, or temporarily raising the toggle to *all*) before `setFocus(null, gap.types)`. Equivalently, treat the toggle as governing only `extends`/`implements` and always include the selected gap's edge. The gap-edge filter and this interaction are part of `concepts.js`'s relationship-edge logic and are unit-tested (Tests). Decide which framing the toggle takes (does *inheritance only* suppress a deliberately-selected gap, or not?) during implementation; both honour "gaps are dashed and labelled". |

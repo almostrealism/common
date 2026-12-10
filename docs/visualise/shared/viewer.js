@@ -35,6 +35,22 @@ export const LAYER_COLOURS = {
   engine: '#b8951a', extern: '#5a6fd6', studio: '#9a4fb0',
 };
 
+/**
+ * How an edge of a given kind is drawn: its colour and whether it is dashed.
+ * The default keeps every edge solid grey except `gap` edges, which are
+ * dashed so a "missing link" reads without relying on colour. An app passes
+ * its own `options.edgeStyle` to style other kinds (the PDSL visualiser's
+ * `becomes`/`flows`); the shell itself stays kind-agnostic.
+ *
+ * @param {string} kind the edge kind
+ * @returns {{color: number, dashed: boolean}} the style for that kind
+ */
+export function defaultEdgeStyle(kind) {
+  return kind === 'gap'
+    ? { color: 0xcc8844, dashed: true }
+    : { color: 0x8899aa, dashed: false };
+}
+
 const DIM = 0.18;
 const FLY_MS = 650;
 const LABEL_CAP = 40;
@@ -63,7 +79,7 @@ function inertViewer(reason) {
   return {
     available: false, reason,
     setGroups: noop, setNodes: noop, setEdges: noop, onPick: noop,
-    flyTo: noop, setFocus: noop, clearFocus: noop, dispose: noop,
+    flyTo: noop, frame: noop, setFocus: noop, clearFocus: noop, dispose: noop,
   };
 }
 
@@ -90,9 +106,11 @@ function prefersReducedMotion() {
  * @param {object} [options]
  * @param {HTMLElement} [options.labelLayer] an element over the canvas to hold labels
  * @param {function(string): string} [options.colourOf] colour for a node (by id); by layer when omitted
+ * @param {function(string): {color: number, dashed: boolean}} [options.edgeStyle] style per edge kind; {@link defaultEdgeStyle} when omitted
  * @returns {object} the viewer API
  */
 export function createViewer(canvas, options = {}) {
+  const edgeStyle = options.edgeStyle ?? defaultEdgeStyle;
   const gl = canvas.getContext('webgl2', { antialias: true });
   if (!gl) return inertViewer('WebGL2 is not available in this browser');
 
@@ -113,7 +131,7 @@ export function createViewer(canvas, options = {}) {
 
   const state = {
     groups: new Map(), nodes: [], index: new Map(), meshes: [], pickList: [],
-    edges: [], edgeLines: null, focus: null,
+    edges: [], edgeLines: [], focus: null,
     pickHandlers: [], labels: new Map(), animation: null, disposed: false,
   };
 
@@ -193,26 +211,35 @@ export function createViewer(canvas, options = {}) {
       mesh.instanceColor.needsUpdate = true;
       mesh.instanceMatrix.needsUpdate = true;
     }
-    if (state.edgeLines) {
-      scene.remove(state.edgeLines);
-      state.edgeLines.geometry.dispose();
-      state.edgeLines = null;
+    for (const line of state.edgeLines) {
+      scene.remove(line);
+      line.geometry.dispose();
+      line.material.dispose();
     }
+    state.edgeLines = [];
     if (focus) {
-      const points = [];
+      // Group the focused edges by their drawn style so each style is one
+      // LineSegments; gap edges end up on a dashed line, the rest on a solid one.
+      const byStyle = new Map();
       for (const edge of state.edges) {
         const a = state.index.get(edge.from);
         const b = state.index.get(edge.to);
-        if (a && b && focus.ids.has(edge.from) && focus.ids.has(edge.to)) {
-          points.push(...a.node.position, ...b.node.position);
-        }
+        if (!a || !b || !focus.ids.has(edge.from) || !focus.ids.has(edge.to)) continue;
+        const style = edgeStyle(edge.kind);
+        const key = `${style.color}:${style.dashed}`;
+        if (!byStyle.has(key)) byStyle.set(key, { style, points: [] });
+        byStyle.get(key).points.push(...a.node.position, ...b.node.position);
       }
-      if (points.length) {
+      for (const { style, points } of byStyle.values()) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
-        state.edgeLines = new THREE.LineSegments(geometry,
-          new THREE.LineBasicMaterial({ color: 0x8899aa, transparent: true, opacity: 0.8 }));
-        scene.add(state.edgeLines);
+        const material = style.dashed
+          ? new THREE.LineDashedMaterial({ color: style.color, transparent: true, opacity: 0.9, dashSize: 6, gapSize: 4 })
+          : new THREE.LineBasicMaterial({ color: style.color, transparent: true, opacity: 0.8 });
+        const line = new THREE.LineSegments(geometry, material);
+        if (style.dashed) line.computeLineDistances();
+        scene.add(line);
+        state.edgeLines.push(line);
       }
     }
     updateLabelSet();
@@ -380,6 +407,27 @@ export function createViewer(canvas, options = {}) {
         fromTarget: controls.target.clone(), toTarget: centre, start: performance.now(),
       };
     },
+    frame(ids) {
+      const box = new THREE.Box3();
+      let any = false;
+      for (const id of ids ?? []) {
+        const entry = state.index.get(id);
+        if (entry) { box.expandByPoint(new THREE.Vector3(...entry.node.position)); any = true; }
+      }
+      if (!any) return;
+      const centre = box.getCenter(new THREE.Vector3());
+      const size = Math.max(box.getSize(new THREE.Vector3()).length(), 1);
+      const to = centre.clone().add(new THREE.Vector3(0, size * 0.35, size * 0.9));
+      if (prefersReducedMotion()) {
+        controls.target.copy(centre);
+        camera.position.copy(to);
+        return;
+      }
+      state.animation = {
+        from: camera.position.clone(), to,
+        fromTarget: controls.target.clone(), toTarget: centre, start: performance.now(),
+      };
+    },
     setFocus(id, ids) {
       state.focus = { id, ids: new Set(ids ?? [id]) };
       applyFocus();
@@ -391,6 +439,12 @@ export function createViewer(canvas, options = {}) {
     dispose() {
       state.disposed = true;
       clearMeshes();
+      for (const line of state.edgeLines) {
+        scene.remove(line);
+        line.geometry.dispose();
+        line.material.dispose();
+      }
+      state.edgeLines = [];
       pickTarget.dispose();
       controls.dispose();
       renderer.dispose();

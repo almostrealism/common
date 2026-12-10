@@ -11,7 +11,8 @@ ES modules do not load from `file://`, so serve `docs/`:
 ```
 python3 scripts/export-concept-graph.py
 python3 -m http.server --directory docs 8000
-# then open http://localhost:8000/visualise/shared/demo.html
+# then open http://localhost:8000/visualise/explorer/ (the concept explorer)
+# or     http://localhost:8000/visualise/shared/demo.html (the shell demo)
 ```
 
 The export takes a few seconds and writes `docs/visualise/data/concept-graph.json`, which is
@@ -24,6 +25,7 @@ node or group selected, e.g. `?select=org.almostrealism.collect.PackedCollection
 |---|---|
 | `schema/envelope.schema.json` | JSON Schema (Draft 2020-12) of the envelope every view loads: `schema`, `kind`, `generated`, `groups`, `nodes`, `edges`, `payload`. |
 | `schema/concept-graph.schema.json` | The `concept-graph` payload: the concept map's spine, families (with gaps) and layers. |
+| `explorer/` | The concept explorer: start from a concept (spine, family or per-layer map), highlight the types that realise it, step outward through the layer → module → package → type trail, see `extends`/`implements` edges and the concept map's gaps drawn as dashed missing-link markers, and share a view by URL. `explorer/concepts.js` holds its pure entry-point/selection/URL logic. |
 | `payloads/README.md` | Where each payload kind is defined. |
 | `shared/viewer.js` | The 3-D shell: instanced glyphs (shape encodes kind, colour encodes layer), id-colour picking, focus+context, fly-to, level-of-detail labels. Falls back to an inert viewer without WebGL2. |
 | `shared/envelope.js` | Loads, shape-checks and indexes an envelope (neighbours, ancestors, search). Kind-agnostic; also runs under Node. |
@@ -62,9 +64,10 @@ declared. Exit 2 means an input document is missing. It is not wired into CI.
 
 ## Manual acceptance
 
-The rendering cannot be checked headlessly without a WebGL context, so the automated smoke test
-(`tools/mcp/common/test_visualise_demo.py`) verifies the wiring and runs `envelope.js` under Node.
-After changing the shell, check by hand:
+The rendering cannot be checked headlessly without a WebGL context, so the automated smoke tests
+(`tools/mcp/common/test_visualise_demo.py` for the shell, `test_visualise_explorer.py` for the
+explorer) verify the wiring and run the pure logic under Node. After changing the shell, check the
+demo by hand:
 
 1. Export, serve and open the demo as above; the six layers appear as stacked tiers of glyphs.
 2. Type `PackedCollection` in the search box and press Enter: the camera flies to it, its
@@ -72,3 +75,16 @@ After changing the shell, check by hand:
    supertypes, subtypes, concept-map entries, README and source links.
 3. Click a glyph: the details panel and breadcrumb update; Back returns to the previous selection.
 4. Tab through the page: every control is reachable and shows a focus ring.
+
+After changing the explorer, check `/visualise/explorer/` by hand:
+
+1. The start panel lists the foundational spine, the alignment families and the per-layer maps.
+2. Choosing the spine highlights `Producer`, `Evaluable`, `PackedCollection` (and the rest) across
+   `base` and `compute`, frames them and dims everything else.
+3. Choosing a family shows its members and its gaps; selecting a gap draws a dashed line between the
+   types it concerns and shows the gap's text.
+4. The relationship toggle switches between all edges, inheritance only, and none.
+5. `?concept=spine:<id>` / `?concept=family:<n>` / `?select=<id>` restore the view on load, and the
+   URL updates as you navigate.
+6. Tab through the start panel, trail, details and toggle: every control is reachable without the
+   3-D view.
