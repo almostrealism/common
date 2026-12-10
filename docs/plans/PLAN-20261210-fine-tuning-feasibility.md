@@ -246,10 +246,17 @@ prescribes. Two measurement surfaces are used, each for what it can prove:
      process tree is the largest single process in it, not their sum; here that
      is the forked surefire JVM running the test, which is the process the
      budget is about.
-     In a container without `/usr/bin/time`, read the cgroup
-     `memory.peak` (or `memory.max_usage_in_bytes` on cgroup v1) instead; both
-     measure the same peak-RSS quantity.
-     <!-- TODO(review): cgroup memory.peak covers every process in the cgroup (Maven + surefire JVMs) plus page cache, so it is not the same quantity as single-process max RSS; reword. -->
+     In a container without `/usr/bin/time`, the same single-process figure
+     is the surefire JVM's `VmHWM` ("peak resident set size") in
+     `/proc/<pid>/status`, read just before that JVM exits. The cgroup
+     counter (`memory.peak`, or `memory.max_usage_in_bytes` on cgroup v1) is
+     **not** the same quantity: it is the peak charge for every process in the
+     cgroup (the Maven JVM and the forked surefire JVM together) plus page
+     cache, so it overstates the method's own footprint. It may be recorded
+     as an upper bound — a method whose cgroup peak is within 8 GB is
+     within budget — but a method over budget by the cgroup figure
+     alone must be re-measured by max RSS or `VmHWM` before its marker is kept
+     on that basis.
    - **Wall time** is `/usr/bin/time -v`'s "Elapsed (wall clock) time" and is
      cross-checked against the surefire per-method timing.
    - The selection is a single `Class#method`, which is within the bounded-run
@@ -275,8 +282,9 @@ prescribes. Two measurement surfaces are used, each for what it can prove:
    lanes and macOS are confirmed, since an agent cannot invoke those fleets
    directly.
 
-So: **peak memory** is always the single-method `/usr/bin/time -v` / cgroup
-figure on the reference class; **wall time** is the single-method figure
+So: **peak memory** is always the single-method `/usr/bin/time -v` max RSS (or
+surefire JVM `VmHWM`) on the reference class, with a cgroup peak usable only as
+an upper bound; **wall time** is the single-method figure
 confirmed by the CI lane's surefire timing; **coexistence with the suite** is
 the CI test run going green on every media lane.
 
