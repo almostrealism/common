@@ -201,6 +201,24 @@ export function relationshipEdges(envelope, rel) {
   return edges.filter((e) => INHERITANCE_KINDS.includes(e.kind));
 }
 
+/**
+ * The edges the viewer draws for a toggle state with a selected concept's gap
+ * edges forced in (R9). It is {@link relationshipEdges} for `rel` plus only
+ * those `gapEdges` the base set does not already carry, so a gap already drawn
+ * under the `all` toggle is not drawn a second time over itself.
+ *
+ * @param {object} envelope an indexed envelope (its `data.edges`)
+ * @param {string} rel the toggle state, `all` | `inheritance` | `off`
+ * @param {object[]} gapEdges the selected concept's gap edges, each `{from, to, kind}`
+ * @returns {object[]} the edges to draw
+ */
+export function drawnEdges(envelope, rel, gapEdges) {
+  const base = relationshipEdges(envelope, rel);
+  const extra = (gapEdges || []).filter((edge) =>
+    !base.some((drawn) => drawn.kind === edge.kind && drawn.from === edge.from && drawn.to === edge.to));
+  return extra.length ? base.concat(extra) : base;
+}
+
 /** The relationship-toggle states, in the order the control offers them. */
 export const RELATIONSHIP_STATES = ['all', 'inheritance', 'off'];
 

@@ -15,9 +15,10 @@
  */
 
 /** Build an element with a class, text and a click handler, appending children. */
-function create(tag, { className, text, title, onClick, href, type } = {}, ...children) {
+function create(tag, { className, text, title, onClick, href, type, id } = {}, ...children) {
   const element = document.createElement(tag);
   if (className) element.className = className;
+  if (id) element.id = id;
   if (title) element.title = title;
   if (type) element.type = type;
   if (href) { element.href = href; element.target = '_blank'; element.rel = 'noopener'; }
@@ -72,7 +73,7 @@ export async function startExplorer(deps) {
   let currentConcept = null;
   let selectedId = null;
 
-  viewer.setEdges(concepts.relationshipEdges(envelope, rel));
+  viewer.setEdges(concepts.drawnEdges(envelope, rel, []));
 
   function updateUrl() {
     const search = concepts.encodeState({
@@ -94,7 +95,7 @@ export async function startExplorer(deps) {
       // and restore the toggle's edge set, then reflect the node in the URL.
       currentConcept = null;
       selectedId = id;
-      viewer.setEdges(concepts.relationshipEdges(envelope, rel));
+      viewer.setEdges(concepts.drawnEdges(envelope, rel, []));
       updateUrl();
     },
   });
@@ -113,8 +114,7 @@ export async function startExplorer(deps) {
   function renderConceptPanel(resolved) {
     const details = byId('details');
     details.replaceChildren();
-    // TODO(review): this h2 lacks id="details-title", so #details aria-labelledby dangles in concept view
-    details.append(create('h2', { className: 'concept-title', text: resolved.title }));
+    details.append(create('h2', { id: 'details-title', className: 'concept-title', text: resolved.title }));
     if (resolved.where) details.append(create('p', { className: 'concept-where', text: `Where: ${resolved.where}` }));
     if (resolved.description) details.append(create('p', { className: 'concept-description', text: resolved.description }));
 
@@ -146,8 +146,7 @@ export async function startExplorer(deps) {
     if (!resolved) return;
     currentConcept = resolved;
     selectedId = null;
-    const base = concepts.relationshipEdges(envelope, rel);
-    viewer.setEdges(resolved.gapEdges.length ? base.concat(resolved.gapEdges) : base);
+    viewer.setEdges(concepts.drawnEdges(envelope, rel, resolved.gapEdges));
     viewer.setFocus(null, resolved.ids);
     viewer.frame(resolved.ids);
     renderConceptPanel(resolved);
@@ -174,9 +173,7 @@ export async function startExplorer(deps) {
     for (const radio of document.querySelectorAll('input[name="rel"]')) {
       radio.checked = radio.value === rel;
     }
-    const base = concepts.relationshipEdges(envelope, rel);
-    const extra = currentConcept ? currentConcept.gapEdges : [];
-    viewer.setEdges(extra.length ? base.concat(extra) : base);
+    viewer.setEdges(concepts.drawnEdges(envelope, rel, currentConcept ? currentConcept.gapEdges : []));
     if (!fromUrl) updateUrl();
   }
 

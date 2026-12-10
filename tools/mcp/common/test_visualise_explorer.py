@@ -142,6 +142,10 @@ console.log(JSON.stringify({
   relAll: c.relationshipEdges(envelope, 'all').map((e) => e.kind).sort(),
   relInh: c.relationshipEdges(envelope, 'inheritance').map((e) => e.kind).sort(),
   relOff: c.relationshipEdges(envelope, 'off'),
+  drawnAllGapKinds: c.drawnEdges(envelope, 'all', gap.gapEdges).map((e) => e.kind).sort(),
+  drawnInhGapKinds: c.drawnEdges(envelope, 'inheritance', gap.gapEdges).map((e) => e.kind).sort(),
+  drawnOffGapKinds: c.drawnEdges(envelope, 'off', gap.gapEdges).map((e) => e.kind).sort(),
+  drawnAllNoConcept: c.drawnEdges(envelope, 'all', []).map((e) => e.kind).sort(),
   encSelect: c.encodeState({ select: 'x.A' }),
   encSpine: c.encodeState({ concept: { kind: 'spine', rowId: 'x.A' } }),
   encFamily: c.encodeState({ concept: { kind: 'family', number: 1 } }),
@@ -246,6 +250,16 @@ class TestConceptsUnderNode(unittest.TestCase):
         self.assertEqual(out["relAll"], ["extends", "gap", "implements"])
         self.assertEqual(out["relInh"], ["extends", "implements"])
         self.assertEqual(out["relOff"], [])
+
+    def test_drawn_edges_force_gap_without_duplicating(self):
+        """``drawnEdges`` forces a selected concept's gap edges into the drawn
+        set under ``inheritance``/``off``, but does not draw a gap already in
+        the ``all`` base a second time."""
+        out = self._run(_CONCEPTS_RUNNER)
+        self.assertEqual(out["drawnAllGapKinds"], ["extends", "gap", "implements"])
+        self.assertEqual(out["drawnInhGapKinds"], ["extends", "gap", "implements"])
+        self.assertEqual(out["drawnOffGapKinds"], ["gap"])
+        self.assertEqual(out["drawnAllNoConcept"], ["extends", "gap", "implements"])
 
     def test_url_state_round_trips(self):
         out = self._run(_CONCEPTS_RUNNER)
