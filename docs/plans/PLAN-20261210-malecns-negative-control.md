@@ -17,7 +17,8 @@ criterion: the Shiu model fires MN9 under non-gustatory input in Brian2 too*.
 to stay at 0 ± 0.5 Hz under 150 Hz Poisson input spread over roughly 77 non-gustatory neurons. The
 helper spreads as many positions as the sugar reference stimulates (77), evenly over the connectome,
 and drops any that fall on the gustatory class, logging the surviving count as `controlNeurons`, so
-the control set can be slightly under 77. On Metal the platform fires the left MN9 at 3.77 Hz. The authors' own unchanged
+the control set can be slightly under 77. On Metal the platform fires the left MN9 at 3.77 Hz.
+The authors' own unchanged
 `model.run_exp` in Brian2, given exactly the same input, fires it at 1.17 Hz and, in an
 independent repeat, 1.50 Hz. The criterion cannot be met by fixing the simulation, because
 the reference fails it as well. The owner has to choose one of these:
@@ -161,8 +162,8 @@ calibration procedure.
 
 ### Scientific justification
 
-The model separates sugar input from control input on MaleCNS by a factor of 20–100 on the left MN9
-(156 Hz against 1–7 Hz in Brian2), in both simulators. As described above, selectivity is what
+The model separates sugar input from control input on MaleCNS by a factor of about 20–130 on the left MN9
+(156 Hz against 1.17–6.97 Hz in Brian2), in both simulators. As described above, selectivity is what
 the authors validated. The failure is a property of the reference model on this connectome, and
 it is reproduced by the reference simulator itself. The gate measures whether the platform runs
 the published model correctly, and it does. Holding the platform to a criterion the reference
@@ -192,13 +193,18 @@ Measured against this criterion:
 | Brian2, run 1 / run 2 | 1.17, 1.50 / 7.81 (0.7–1.0%) | 0.0, 0.07 / 1.90 |
 | Brian2 without `GNG103` (not the test's set) | 6.97 / 7.81 (4.5%) | 1.33 / 1.90 (3.5%) |
 
+The bounds are 5% of the Brian2 150 Hz sugar rates (156.10 Hz left, 37.93 Hz right). The
+percentages in brackets are the ratio control / sugar rate, the quantity compared with 5%, not the
+fraction of the bound used: AR's 2.4% uses about half the bound.
+
 ### Why 5%, and how close the measured rates are to it
 
 The figure 5% was proposed after the control was seen, so it must not be presented as a
 prediction. It is justified on grounds other than "the AR run passes":
 
 - It is the same relative scale as the MN9 agreement tolerance already in `assertRatesAgree`.
-- It sits a factor of 3–7 above both Brian2 runs on the test's own input set.
+- On the left MN9 it sits a factor of 5–7 above both Brian2 runs on the test's own input set
+  (0.75% and 0.96% of the sugar rate), and much further above them on the right MN9.
 - It still fails any model in which control input drives MN9 to even a twentieth of its sugar
   response, which is a meaningful loss of selectivity.
 
@@ -357,7 +363,8 @@ already states this limit, and it should go on stating it.
 density: min-count / w_syn sensitivity with criteria fixed in advance"*. It would sweep `--min-count` ∈ {1, 2, 3, 5}
 and `w_syn` scaled by synapse density. It judges each point by **pre-registered** criteria that
 do not include the negative control: sugar still drives MN9, the number of active neurons is
-comparable to FlyWire's (about 230–300 above 10 Hz), and onset is stable from trial to trial. It
+comparable to FlyWire's (233–296 above 10 Hz in the gate's sugar runs, against about 13.8k on
+MaleCNS), and onset is stable from trial to trial. It
 reports the result without changing the gate. This keeps the scientific question open without
 letting it decide whether a test passes.
 
@@ -444,12 +451,13 @@ Metal, as the task requires.
   supplementary material. If the paper does report a random-input control with a silence
   criterion, the argument that selectivity is the faithful translation is weakened, and the
   owner should see that before choosing.
-- **The 5% margin is thin against variance.** One Brian2 run on a different control set reached
-  4.5% of its bound. The test fixes both the control set (deterministic spreading) and
-  the Poisson seed (`ConnectomeNetwork` is built with seed 0), so a rerun on the same host should
-  not wander across the bound; but any change to the spreading rule, the gustatory class, the
-  seed or the number of replicas puts the control on different input, which may land nearer it. The owner may prefer to record the per-MN9 ratios as a monitored value
-  rather than treat 5% as a settled margin.
+- **The 5% margin is thin against variance.** One Brian2 run on a different control set (without
+  `GNG103`) reached a ratio of 4.5% on the left MN9, about nine-tenths of the 5% bound. The test
+  fixes both the control set (deterministic spreading) and the Poisson seed (`ConnectomeNetwork`
+  is built with seed 0), so a rerun on the same host should not wander across the bound; but any
+  change to the spreading rule, the gustatory class, the seed or the number of replicas puts the
+  control on different input, which may land nearer it. The owner may prefer to record the
+  per-MN9 ratios as a monitored value rather than treat 5% as a settled margin.
 - **The references still live in the worker account's directory.** Until the owner copies them to
   `/Users/Shared/models-derived/male-cns/brian2-reference`, the verification depends on
   `AR_MALE_CNS_BRIAN2_REFERENCE`. Option 1's new assertion reads that reference's rates, so the
