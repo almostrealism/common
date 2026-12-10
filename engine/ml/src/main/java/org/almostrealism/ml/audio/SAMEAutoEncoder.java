@@ -16,6 +16,7 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.layers.LayerFeatures;
@@ -23,7 +24,7 @@ import org.almostrealism.ml.ResamplingConfig;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.TransformerResamplingFeatures;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.SequentialBlock;
+import org.almostrealism.model.WeightGroup;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -45,6 +46,13 @@ import java.util.Map;
  * released encoder has a parameterless transpose at index 1, the decoder at index 2) and
  * {@code bottleneck.*} for the bottleneck. The blocks returned by {@link #encoder} and
  * {@link #decoder} are compiled by the caller, typically into a compiled-model autoencoder adapter.</p>
+ *
+ * <p>The order of the stages is not assembled here: the {@code same_encoder} and
+ * {@code same_decoder} layers of {@value #AUTOENCODER_ASSET} place the patch fold, the
+ * learned-resampling block, the latent projection and the bottleneck. {@link #encoder} and
+ * {@link #decoder} check that a length is aligned, build the stages that are particular to this
+ * autoencoder (its learned-resampling blocks and its bottleneck), bind them with the latent
+ * projection's weights and build the layer.</p>
  */
 public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeatures {
 
@@ -66,8 +74,23 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 	/** The latent-boundary transform. */
 	private final Bottleneck bottleneck;
 
-	/** The asset whose {@code channel_projection} layers define the per-frame channel projection. */
-	private static final String CHANNEL_PROJECTION_ASSET = "/pdsl/channel_projection.pdsl";
+	/**
+	 * The asset whose {@code same_encoder} and {@code same_decoder} layers define the order of the
+	 * encoder's and the decoder's stages.
+	 */
+	private static final String AUTOENCODER_ASSET = "/pdsl/audio/same_autoencoder.pdsl";
+
+	/** Weight key prefix of the encoder's learned-resampling block. */
+	private static final String ENCODER_RESAMPLING = "encoder.layers.0";
+
+	/** Weight key prefix of the encoder's latent projection. */
+	private static final String ENCODER_PROJECTION = "encoder.layers.2";
+
+	/** Weight key prefix of the decoder's latent projection. */
+	private static final String DECODER_PROJECTION = "decoder.layers.1";
+
+	/** Weight key prefix of the decoder's learned-resampling block. */
+	private static final String DECODER_RESAMPLING = "decoder.layers.3";
 
 	/**
 	 * Creates an autoencoder from its parts.
@@ -208,11 +231,17 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 
 	/**
 	 * Builds the encoder, mapping {@code [batch, channels, samples]} to
-	 * {@code [batch, latentDim, samples / ratio]}.
+	 * {@code [batch, latentDim, samples / ratio]}: the {@code same_encoder} layer of
+	 * {@value #AUTOENCODER_ASSET}, which places the patch fold, the learned-resampling block, the
+	 * latent projection and the bottleneck in order. This method checks that the length is aligned,
+	 * builds the resampling block and the bottleneck this autoencoder was configured with, and binds
+	 * them with the projection's weights.
 	 *
 	 * @param batchSize batch size
 	 * @param samples   aligned audio length (see {@link #alignedAudioLength(int)})
 	 * @return the encoder block
+	 * @throws IllegalArgumentException if {@code samples} is not aligned, or the latent projection's
+	 *                                  weight does not have the shape {@code [latentDim, width]}
 	 */
 	public Block encoder(int batchSize, int samples) {
 		if (alignedAudioLength(samples) != samples) {
@@ -223,21 +252,30 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 		int frames = samples / pretransform.getPatchSize();
 		int latentLen = latentLength(samples);
 
-		SequentialBlock encoder = new SequentialBlock(shape(batchSize, getChannels(), samples));
-		encoder.add(pretransform.encode(batchSize, samples));
-		encoder.add(transformerResamplingBlock(batchSize, frames, encoderConfig, weights, "encoder.layers.0"));
-		encoder.add(channelProjection("encoder.layers.2", batchSize, encoderConfig.getOutChannels(), latentDim, latentLen));
-		encoder.add(bottleneck.bottleneck(batchSize, latentLen));
-		return encoder;
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", batchSize);
+		args.put("channels", getChannels());
+		args.put("samples", samples);
+		args.put("patch_size", pretransform.getPatchSize());
+		args.put("resampling", transformerResamplingBlock(batchSize, frames, encoderConfig, weights, ENCODER_RESAMPLING));
+		args.put("projection", latentProjection(ENCODER_PROJECTION, encoderConfig.getOutChannels(), latentDim));
+		args.put("bottleneck", bottleneck.bottleneck(batchSize, latentLen));
+		return buildStages("same_encoder", ENCODER_PROJECTION, shape(batchSize, getChannels(), samples), args);
 	}
 
 	/**
 	 * Builds the decoder, mapping {@code [batch, latentDim, latentLen]} to
-	 * {@code [batch, channels, latentLen * ratio]}.
+	 * {@code [batch, channels, latentLen * ratio]}: the {@code same_decoder} layer of
+	 * {@value #AUTOENCODER_ASSET}, which places the decode side of the bottleneck, the latent
+	 * projection, the learned-resampling block and the patch unfold in order. This method checks that
+	 * the latent length is aligned, builds the bottleneck's decode side and the resampling block this
+	 * autoencoder was configured with, and binds them with the projection's weights.
 	 *
 	 * @param batchSize batch size
 	 * @param latentLen latent length, a multiple of the decoder's alignment
 	 * @return the decoder block
+	 * @throws IllegalArgumentException if {@code latentLen} is not aligned, or the latent projection's
+	 *                                  weight does not have the shape {@code [width, latentDim]}
 	 */
 	public Block decoder(int batchSize, int latentLen) {
 		if (decoderConfig.getPaddedInputLength(latentLen) != latentLen) {
@@ -247,45 +285,55 @@ public class SAMEAutoEncoder implements TransformerResamplingFeatures, LayerFeat
 
 		int frames = latentLen * decoderConfig.getStride();
 
-		SequentialBlock decoder = new SequentialBlock(shape(batchSize, latentDim, latentLen));
-		decoder.add(bottleneck.decode(batchSize, latentLen));
-		decoder.add(channelProjection("decoder.layers.1", batchSize, latentDim, decoderConfig.getInChannels(), latentLen));
-		decoder.add(transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, "decoder.layers.3"));
-		decoder.add(pretransform.decode(batchSize, frames));
-		return decoder;
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", batchSize);
+		args.put("channels", getChannels());
+		args.put("frames", frames);
+		args.put("patch_size", pretransform.getPatchSize());
+		args.put("bottleneck_decode", bottleneck.decode(batchSize, latentLen));
+		args.put("projection", latentProjection(DECODER_PROJECTION, latentDim, decoderConfig.getInChannels()));
+		args.put("resampling", transformerResamplingBlock(batchSize, latentLen, decoderConfig, weights, DECODER_RESAMPLING));
+		return buildStages("same_decoder", DECODER_PROJECTION, shape(batchSize, latentDim, latentLen), args);
 	}
 
 	/**
-	 * A per-frame linear projection of a channels-first sequence, {@code [batch, in, len]} to
-	 * {@code [batch, out, len]}, reading {@code key.weight} ({@code [out, in]}) and {@code key.bias}.
+	 * The weights of a per-frame latent projection: the group under {@code key}, holding
+	 * {@code weight} ({@code [out, in]}) and, when the checkpoint stores one, {@code bias}
+	 * ({@code [out]}). The projection itself is the {@code channel_projection} layer that
+	 * {@value #AUTOENCODER_ASSET} calls; this method only rejects a weight of the wrong size, which the
+	 * dense projection would otherwise read with the wrong extents.
 	 *
-	 * <p>The permute &rarr; dense &rarr; permute structure is defined by the
-	 * {@value #CHANNEL_PROJECTION_ASSET} asset; this method reads the projection's weight (and optional
-	 * bias) from the checkpoint, validates the weight shape, and builds the asset's biased or unbiased
-	 * layer accordingly. The batch and length are read from the input shape, and the output channel
-	 * count from the weight, so the asset names neither.</p>
-	 *
-	 * @param key       weight key prefix
-	 * @param batchSize batch size
-	 * @param in        input channels
-	 * @param out       output channels
-	 * @param len       sequence length
-	 * @return the projection block
+	 * @param key weight key prefix
+	 * @param in  input channels
+	 * @param out output channels
+	 * @return the projection's group of weights
+	 * @throws IllegalArgumentException if {@code key.weight} is missing or does not hold
+	 *                                  {@code out * in} values
 	 */
-	protected Block channelProjection(String key, int batchSize, int in, int out, int len) {
+	private WeightGroup latentProjection(String key, int in, int out) {
 		PackedCollection weight = weights.get(key + ".weight");
-		boolean hasBias = weights.containsKey(key + ".bias");
-
 		if (weight == null || weight.getShape().getTotalSize() != out * in) {
 			throw new IllegalArgumentException(key + ".weight must have shape [" + out + ", " + in + "]");
 		}
 
-		Map<String, Object> args = new HashMap<>();
-		args.put("projection", weights.group(key));
+		return weights.group(key);
+	}
 
+	/**
+	 * Builds a stage sequence of {@value #AUTOENCODER_ASSET}: the layer named {@code layer} when the
+	 * latent projection under {@code projectionKey} has a bias, and its {@code _no_bias} form when the
+	 * checkpoint stores none.
+	 *
+	 * @param layer         the layer name, {@code same_encoder} or {@code same_decoder}
+	 * @param projectionKey the weight key prefix of the layer's latent projection
+	 * @param inputShape    the shape the sequence receives
+	 * @param args          the layer's arguments
+	 * @return the stage sequence
+	 */
+	private Block buildStages(String layer, String projectionKey, TraversalPolicy inputShape,
+							  Map<String, Object> args) {
+		String name = weights.containsKey(projectionKey + ".bias") ? layer : layer + "_no_bias";
 		PdslLoader loader = new PdslLoader();
-		String layerName = hasBias ? "channel_projection" : "channel_projection_no_bias";
-		return loader.buildLayer(loader.parseResource(CHANNEL_PROJECTION_ASSET), layerName,
-				shape(batchSize, in, len), args);
+		return loader.buildLayer(loader.parseResource(AUTOENCODER_ASSET), name, inputShape, args);
 	}
 }

@@ -189,7 +189,10 @@ public class PdslLexer {
 	/**
 	 * Reads a double-quoted string literal, handling basic escape sequences
 	 * ({@code \n}, {@code \t}, {@code \\}, {@code \"}), and returns a
-	 * {@link PdslToken.Type#STRING} token with the unescaped value.
+	 * {@link PdslToken.Type#STRING} token with the unescaped value. A literal
+	 * newline inside the string is consumed with newline-aware advancement so
+	 * that the token's end position, and every token that follows it, carries
+	 * the correct source line and column.
 	 *
 	 * @return The string literal token
 	 */
@@ -212,10 +215,10 @@ public class PdslLexer {
 			} else {
 				sb.append(source.charAt(pos));
 			}
-			advance();
+			advanceTrackingNewline();
 		}
 		if (pos < source.length()) advance(); // skip closing quote
-		return new PdslToken(PdslToken.Type.STRING, sb.toString(), startLine, startCol);
+		return new PdslToken(PdslToken.Type.STRING, sb.toString(), startLine, startCol, line, column);
 	}
 
 	/**

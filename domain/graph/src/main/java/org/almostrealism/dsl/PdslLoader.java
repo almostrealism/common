@@ -91,6 +91,15 @@ public class PdslLoader {
 	private final Consumer<PdslInterpreter> primitiveRegistrar;
 
 	/**
+	 * The trace this loader records one processing run into, or {@code null} for an ordinary load.
+	 * When present, {@link #parse(String)} records the source, token and parse stages and every
+	 * interpreter this loader builds records the interpreted and built stages. A trace records one
+	 * run, so a loader built for a trace is a single-run object; with no trace the loader behaves
+	 * exactly as it does without this field, and tracing never changes what the pipeline builds.
+	 */
+	private final PdslTrace trace;
+
+	/**
 	 * Default constructor — produces a loader that uses only the built-ins and the
 	 * {@link PdslExtension extensions} on the classpath.
 	 * Use {@link #PdslLoader(Consumer)} to register domain primitives such as the
@@ -110,9 +119,23 @@ public class PdslLoader {
 	 * @param primitiveRegistrar consumer invoked once per interpreter; must not be null
 	 */
 	public PdslLoader(Consumer<PdslInterpreter> primitiveRegistrar) {
+		this(primitiveRegistrar, null);
+	}
+
+	/**
+	 * Construct a loader that applies {@code primitiveRegistrar} to every interpreter it creates and
+	 * records one processing run into {@code trace}. A trace observes what each stage produced and
+	 * never changes it, so a loader built with a trace builds exactly the blocks a loader built
+	 * without one does; it is single-run, because a {@link PdslTrace} records one run.
+	 *
+	 * @param primitiveRegistrar consumer invoked once per interpreter; may be null for a no-op
+	 * @param trace              the trace to record this run into, or {@code null} for an ordinary load
+	 */
+	public PdslLoader(Consumer<PdslInterpreter> primitiveRegistrar, PdslTrace trace) {
 		this.primitiveRegistrar = primitiveRegistrar == null
 				? interpreter -> {}
 				: primitiveRegistrar;
+		this.trace = trace;
 	}
 
 	/**
@@ -124,7 +147,7 @@ public class PdslLoader {
 	 * @return a configured interpreter
 	 */
 	private PdslInterpreter newInterpreter(PdslNode.Program program) {
-		PdslInterpreter interpreter = new PdslInterpreter(program);
+		PdslInterpreter interpreter = new PdslInterpreter(program, trace);
 		primitiveRegistrar.accept(interpreter);
 		return interpreter;
 	}
@@ -139,7 +162,13 @@ public class PdslLoader {
 		PdslLexer lexer = new PdslLexer(source);
 		List<PdslToken> tokens = lexer.tokenize();
 		PdslParser parser = new PdslParser(tokens);
-		return parser.parse();
+		PdslNode.Program program = parser.parse();
+		if (trace != null) {
+			trace.recordSource(null, source);
+			trace.recordTokens(tokens);
+			trace.recordParse(program);
+		}
+		return program;
 	}
 
 	/**
@@ -301,12 +330,24 @@ public class PdslLoader {
 	 * cached program is treated as read-only: {@link #mergeResources} copies its definitions
 	 * into a fresh list rather than mutating it.
 	 *
+	 * <p>A traced load bypasses the cache: a cache hit never reaches {@link #parse(String)}, so a
+	 * traced load of an already-cached resource would record no source, token or parse stage.
+	 * A traced loader parses the resource afresh, labelled by its path, and does not cache the
+	 * result. Parsing is a pure function of the text, so the fresh program is structurally
+	 * identical to the cached one and the trace's block-to-node links point at the nodes of the
+	 * program actually built.</p>
+	 *
 	 * @param classpathResource absolute classpath path to the .pdsl resource
 	 * @return the resource's own parsed program, imports unresolved
 	 */
 	private PdslNode.Program parseSingleResource(String classpathResource) {
-		return RESOURCE_CACHE.computeIfAbsent(normalizeResource(classpathResource),
-				resource -> parse(readResource(resource)));
+		String resource = normalizeResource(classpathResource);
+		if (trace != null) {
+			trace.setPendingLabel(resource);
+			return parse(readResource(resource));
+		}
+		return RESOURCE_CACHE.computeIfAbsent(resource,
+				r -> parse(readResource(r)));
 	}
 
 	/**
