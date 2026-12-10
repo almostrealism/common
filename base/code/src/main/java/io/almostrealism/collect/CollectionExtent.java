@@ -19,6 +19,7 @@ package io.almostrealism.collect;
 import io.almostrealism.code.Precision;
 import io.almostrealism.relation.Countable;
 
+import java.util.Arrays;
 import java.util.function.IntToLongFunction;
 import java.util.stream.IntStream;
 
@@ -58,34 +59,78 @@ public abstract class CollectionExtent implements Countable {
 
 	/**
 	 * Creates an extent with the given output dimensions, validating that their total size is
-	 * positive and representable.
+	 * non-negative, representable, and positive unless zero is tolerated.
+	 *
+	 * <p>Every dimension is validated, including the first: the first dimension is checked on
+	 * its own, and then each running product of the dimensions is checked in turn, so a
+	 * one-dimensional extent is held to the same rules as any other. The running product is
+	 * accumulated with {@link Math#multiplyExact(long, long)}, so a total that cannot be
+	 * represented as a {@code long} is always rejected, even when {@code tolerateLarge} is set;
+	 * {@code tolerateLarge} relaxes only the {@link #MAX_SIZE} ceiling.</p>
+	 *
+	 * <p>Because the checks apply to the running product, a zero dimension accepted under
+	 * {@code tolerateZero} makes every later product zero, so later dimensions are not checked
+	 * individually.</p>
 	 *
 	 * @param tolerateZero  {@code true} to allow zero-valued dimensions
 	 * @param tolerateLarge {@code true} to allow sizes that exceed {@link #MAX_SIZE}
 	 * @param fixed         {@code true} for a fixed-count extent
 	 * @param dims          the output-space dimensions
-	 * @throws IllegalArgumentException if the total size is negative, too large, or zero when
-	 *                                  zero is not tolerated
+	 * @throws IllegalArgumentException if the first dimension or any running product of the
+	 *                                  dimensions is negative, zero when zero is not tolerated,
+	 *                                  above {@link #MAX_SIZE} when large sizes are not tolerated,
+	 *                                  or overflows a {@code long}; or if there are no dimensions
+	 *                                  and zero is not tolerated
 	 */
 	protected CollectionExtent(boolean tolerateZero, boolean tolerateLarge, boolean fixed, long... dims) {
 		this.dims = dims;
 		this.fixed = fixed;
 
 		if (dims.length > 0) {
-			long total = dims[0];
+			long total = requireValidTotal(tolerateZero, tolerateLarge, dims[0]);
 
 			for (int i = 1; i < dims.length; i++) {
-				total *= dims[i];
-
-				if (total < 0 ||
-						(!tolerateLarge && total > MAX_SIZE) ||
-						(!tolerateZero && total == 0)) {
-					throw new IllegalArgumentException();
+				try {
+					total = Math.multiplyExact(total, dims[i]);
+				} catch (ArithmeticException e) {
+					throw new IllegalArgumentException(
+							"Total size of " + Arrays.toString(dims) + " overflows a 64-bit element count", e);
 				}
+
+				requireValidTotal(tolerateZero, tolerateLarge, total);
 			}
 		} else if (!tolerateZero) {
-			throw new IllegalArgumentException();
+			throw new IllegalArgumentException("A shape must have at least one dimension");
 		}
+	}
+
+	/**
+	 * Validates a size computed from the {@link #dims dimensions} of this extent: either the first
+	 * dimension alone or a running product of the dimensions. The shape is rendered with
+	 * {@link Arrays#toString(long[])} rather than the overridable {@link #toString()}, because this
+	 * runs from the constructor before any subclass state is assigned.
+	 *
+	 * @param tolerateZero  {@code true} to allow a size of zero
+	 * @param tolerateLarge {@code true} to allow a size above {@link #MAX_SIZE}
+	 * @param total         the size to validate
+	 * @return {@code total}, when it is valid
+	 * @throws IllegalArgumentException if {@code total} is negative, zero when zero is not
+	 *                                  tolerated, or above {@link #MAX_SIZE} when large sizes
+	 *                                  are not tolerated
+	 */
+	private long requireValidTotal(boolean tolerateZero, boolean tolerateLarge, long total) {
+		if (total < 0) {
+			throw new IllegalArgumentException(
+					"Shape " + Arrays.toString(dims) + " has a negative size: " + total);
+		} else if (!tolerateZero && total == 0) {
+			throw new IllegalArgumentException(
+					"Shape " + Arrays.toString(dims) + " has size zero and zero is not permitted");
+		} else if (!tolerateLarge && total > MAX_SIZE) {
+			throw new IllegalArgumentException("Shape " + Arrays.toString(dims)
+					+ " has a size of at least " + total + ", above the maximum of " + MAX_SIZE);
+		}
+
+		return total;
 	}
 
 	/**

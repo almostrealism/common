@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-10
-closed:
+closed: 2026-12-10
 tracker: [f73541bb-b92c-4a3c-9998-acb0b3465fa5]
 ---
 
@@ -399,6 +399,12 @@ and the inline-comment / temporary-identifier diff checks.
    first time it is read, and the tightening does not change that. *Recommended answer:* include
    it, since it is a one-line check next to the existing region validation and gives a clearer
    message. It can also be filed as a follow-up without affecting the tightening.
+   *Resolved during implementation: not adopted.* An empty region is never read: it has
+   `getAvailableWindowCount() == 0`, and `regionTokens()` is called only while a window is being
+   written, so the `shape(0)` is never built. An empty region is therefore a valid, window-less
+   dataset today. `split(0)` and `split(1)` deliberately produce an empty part through the private
+   constructor. Rejecting `start == end` in the public constructor would forbid in the public API
+   what `split` itself produces, for no behaviour the tightening changes.
 8. **Should `OnnxFeatures.shape(TensorInfo)` go through the `shape(long...)` sentinel?** An
    earlier draft recommended it for consistency, but the sentinel does not *validate* a `-1`.
    It rewrites it: a 1-D `[-1]` becomes `[1]` and a leading `-1` axis is dropped. Applied to

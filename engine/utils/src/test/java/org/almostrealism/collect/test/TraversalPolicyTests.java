@@ -16,10 +16,13 @@
 
 package org.almostrealism.collect.test;
 
+import io.almostrealism.collect.CollectionExtent;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.function.Supplier;
 
 /**
  * Tests for TraversalPolicy and its dimension manipulation operations.
@@ -598,6 +601,96 @@ public class TraversalPolicyTests extends TestSuiteBase {
 			String message = expected.getMessage();
 			Assert.assertTrue(message, message.startsWith("op cannot address " + tooMany));
 			Assert.assertTrue(message, message.endsWith(String.valueOf(Integer.MAX_VALUE)));
+		}
+	}
+
+	/**
+	 * A one-dimensional negative shape is rejected by the constructor. Before the first dimension
+	 * was validated, {@code new TraversalPolicy(-1)} was silently accepted.
+	 */
+	@Test(timeout = 10000)
+	public void constructorRejectsNegativeFirstDimension() {
+		assertRejected("has a negative size: -1", () -> new TraversalPolicy(-1));
+		assertRejected("has a negative size: -7", () -> new TraversalPolicy(-7L));
+		assertRejected("has a negative size: -6", () -> new TraversalPolicy(2, -3));
+		assertRejected("has a negative size: -4", () -> new TraversalPolicy(-4, 1));
+	}
+
+	/**
+	 * A one-dimensional zero shape is rejected unless zero is tolerated.
+	 */
+	@Test(timeout = 10000)
+	public void constructorRejectsZeroFirstDimension() {
+		assertRejected("Shape [0] has size zero and zero is not permitted", () -> new TraversalPolicy(0));
+		assertRejected("Shape [0] has size zero and zero is not permitted", () -> new TraversalPolicy(0L));
+		assertRejected("Shape [0, 5] has size zero and zero is not permitted", () -> new TraversalPolicy(0, 5));
+		assertRejected("A shape must have at least one dimension", () -> new TraversalPolicy(new long[0]));
+	}
+
+	/**
+	 * A one-dimensional zero shape remains valid when zero is tolerated, but a shape derived from
+	 * it through a strict constructor ({@link TraversalPolicy#flatten(boolean)},
+	 * {@link TraversalPolicy#item()}) is rejected.
+	 */
+	@Test(timeout = 10000)
+	public void constructorToleratesZeroWhenRequested() {
+		Assert.assertEquals(0, new TraversalPolicy(true, 0).getTotalSizeLong());
+		Assert.assertEquals(0, new TraversalPolicy(true, 0L).getTotalSizeLong());
+		Assert.assertEquals(0, new TraversalPolicy(true, 0, 1).getTotalSizeLong());
+		Assert.assertEquals(0, new TraversalPolicy(true).getDimensions());
+
+		TraversalPolicy empty = new TraversalPolicy(true, 0);
+		assertRejected("has size zero and zero is not permitted", () -> empty.flatten(false));
+		assertRejected("has size zero and zero is not permitted", empty::item);
+	}
+
+	/**
+	 * A one-dimensional shape above {@link CollectionExtent#MAX_SIZE} is rejected unless large
+	 * sizes are tolerated.
+	 */
+	@Test(timeout = 10000)
+	public void constructorRejectsOversizedFirstDimension() {
+		long oversized = CollectionExtent.MAX_SIZE + 1;
+		assertRejected("has a size of at least " + oversized + ", above the maximum of " + CollectionExtent.MAX_SIZE,
+				() -> new TraversalPolicy(oversized));
+
+		Assert.assertEquals(CollectionExtent.MAX_SIZE, new TraversalPolicy(CollectionExtent.MAX_SIZE).getTotalSizeLong());
+		Assert.assertEquals(oversized,
+				new TraversalPolicy(null, false, true, false, oversized).getTotalSizeLong());
+	}
+
+	/**
+	 * A product of dimensions that wraps {@code long} to a positive value within the accepted
+	 * range is rejected as an overflow. {@code 33 * 2^59} wraps to exactly {@code 2^59}, which the
+	 * previous {@code total < 0} check could not detect. Overflow is rejected even when large
+	 * sizes are tolerated.
+	 */
+	@Test(timeout = 10000)
+	public void constructorRejectsOverflow() {
+		long first = 1L << 59;
+		Assert.assertEquals(first, new TraversalPolicy(first).getTotalSizeLong());
+
+		String message = "Total size of [" + first + ", 33] overflows a 64-bit element count";
+		assertRejected(message, () -> new TraversalPolicy(first, 33));
+		assertRejected(message, () -> new TraversalPolicy(null, false, true, false, first, 33));
+		assertRejected("overflows a 64-bit element count", () -> new TraversalPolicy(first, -32));
+	}
+
+	/**
+	 * Asserts that constructing a shape throws an {@link IllegalArgumentException} whose message
+	 * contains the given text.
+	 *
+	 * @param expectedMessage text the exception message must contain
+	 * @param construction    the construction expected to fail
+	 */
+	private static void assertRejected(String expectedMessage, Supplier<TraversalPolicy> construction) {
+		try {
+			TraversalPolicy accepted = construction.get();
+			Assert.fail("Shape " + accepted + " was accepted");
+		} catch (IllegalArgumentException expected) {
+			String message = expected.getMessage();
+			Assert.assertNotNull(message);
+			Assert.assertTrue(message, message.contains(expectedMessage));
 		}
 	}
 }
