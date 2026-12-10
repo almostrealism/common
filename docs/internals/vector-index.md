@@ -16,7 +16,9 @@ The worked examples are in `VectorIndexExamplesTest` in `engine/ml`
 (`org.almostrealism.persist.index.test`). Code blocks on this page are taken from that test
 unless they are marked as fragments. The test also asserts each behavioral claim the page makes
 about its example: top-1 recall of a planted neighbor, unchanged results after a save and reload,
-and exclusion after a model change until the records are re-embedded.
+exclusion after a model change until the records are re-embedded, that `searchIdentifiers` returns
+the nearest records without loading any of them, and that a closed store rejects its write and
+vector operations.
 
 ---
 
@@ -33,6 +35,11 @@ The general machinery is in `engine/ml` and knows nothing about audio. A `Protob
 holds opaque protobuf records, so it can discard and rebuild its index, but it cannot
 recompute embeddings. Re-embedding needs to understand the records, and the only consumer
 that does is `ProtobufWaveDetailsStore`, which stores audio feature records.
+
+A consumer may keep its own sidecar files in the store directory alongside the files above
+(`ProtobufWaveDetailsStore` does, for example a validated-model marker and a persisted prototype
+index). Those files belong to the consumer, not to the vector index, and this page does not
+describe them.
 
 ---
 
@@ -52,9 +59,11 @@ serialized twice. One store directory holds:
 ```
 
 `index.bin` is loaded into memory on startup. Batches are read on demand and kept in a
-`FrequencyCache`, sized from the store's memory budget. New records wait in a pending batch,
-which is written when it reaches the target batch size, on `flush()`, or on `close()`. The
-vector index is written on `flush()` and `close()`.
+`FrequencyCache`, sized from the store's memory budget. When the cache is full and a record's
+batch is not in it, `get` reads only that one record from its offset rather than parsing the
+whole batch (the README describes the admission rule that still lets a moving hot set into a full
+cache). New records wait in a pending batch, which is written when it reaches the target batch
+size, on `flush()`, or on `close()`. The vector index is written on `flush()` and `close()`.
 
 **What survives an interruption.** A record is durable once a flush has written and synced its
 batch file *and then* committed `index.bin`. The index is written to `index.bin.tmp`, synced,
@@ -87,6 +96,11 @@ There are three vector operations on the store:
   record (fetched from the store) and the similarity, with the best result first. A query whose
   width differs from the indexed vectors returns an empty list, because such a query comes from
   a different model and nothing in the index can be compared with it.
+- `searchIdentifiers(queryVector, topK)` returns `List<HnswIndex.IdScore>` — the same nearest
+  ids and scores as `search`, in the same order, but without loading any record. `search` is
+  built on it, and then loads each result's record. Loading a record parses the whole batch file
+  that holds it, so a caller that needs only which records are nearest (and will then load just
+  the few it uses) should not pay for that.
 
 ```java
 // VectorIndexExamplesTest.searchResultsSurviveReload (setup and query)
@@ -105,6 +119,37 @@ try (ProtobufDiskStore<TestRecordProto.TestRecord> store =
 A record with no vector (`"plain"` above) is a normal record. It can be read by key and is
 counted by `size()`, but it never appears in search results. After this block, the store
 directory holds `index.bin`, `batch_0000.bin` and `hnsw.bin`. The test asserts all three.
+
+`searchIdentifiers` loads no record. The example reopens a store, attaches a listener that
+counts batch loads, and checks that the search for identifiers triggers none while the search
+for records that follows it triggers at least one:
+
+```java
+// VectorIndexExamplesTest.searchIdentifiersLoadsNoRecords (reopened store)
+int[] loads = {0};
+reopened.setLoadListener(batchId -> loads[0]++);
+
+List<HnswIndex.IdScore> ids = reopened.searchIdentifiers(query, 5);
+// loads[0] == 0 and reopened.getCachedBatchCount() == 0: no batch was read
+
+List<SearchResult<TestRecordProto.TestRecord>> results = reopened.search(query, 5);
+// loads[0] >= 1: search loaded a batch to attach each record,
+// and results carry the same ids and scores, in the same order, as ids
+```
+
+**Thread safety.** Record operations hold the store's own monitor; the vector index has a
+separate lock. The rule is monitor, then vector lock, never the reverse: an operation that needs
+both — a record stored or removed together with its vector (`put` with or without a vector, and
+`delete`), and `close()` — takes the monitor first and then the vector lock, so the record and
+its vector are kept in step. Vector-only operations (`setIndexModel`, `insertEmbedding`, and the
+vector-index save in `flush()`) take the vector lock alone, so they do not block record access. A
+search queries the index under the vector lock, releases it, and then takes the monitor:
+`searchIdentifiers` only to check that each candidate id is still stored, `search` also to load
+each result's record. It never holds both locks at once. A model change on one thread therefore
+cannot destroy an index another thread is still using, and a flush on one thread and puts on
+another do not lose records. Above the store, `ProtobufWaveDetailsStore` runs every record write,
+a model declaration together with its backfill, and `insertEmbedding` under its own lock, so a
+backfill cannot interleave with a concurrent switch to another model.
 
 ---
 
@@ -276,6 +321,8 @@ vectors the index holds. The declared model is written to `hnsw.model` **immedia
   only on `flush`/`close`. A run interrupted between the two reopens with a marker and no index.
   Treating that case as "current" would leave the index empty for good.
 
+`setIndexModel` throws `IllegalStateException` on a closed store (section 6).
+
 **(b) The index is created for a vector width, not for a model.** After a discard, the next
 `put(id, record, vector)` or `insertEmbedding` creates a new `HnswIndex` sized to *that vector's
 width*. The disk store knows the model only through the marker. The index structure records
@@ -355,16 +402,36 @@ same ground.
   `indexedEmbeddingCount()` or `hasEmbedding(id)` alone will see a reopened index full of
   old-width vectors as complete, and will not rebuild it. The indexed width is not yet exposed
   above the disk store.
-- **Use after close.** `close()` releases the index. `put` rejects a closed store, but
-  `insertEmbedding` does not check whether the store is closed. A call after `close()` creates a
-  new, empty index instead of failing. Do not use a store after closing it.
-- **Concurrency.** Every access to the index (insert, remove, search, model change, save and
-  destroy) is serialized on one lock inside `ProtobufDiskStore`. A model change on one thread
-  therefore cannot destroy an index that another thread is still using. The record side of the
-  store (the pending batch, the id index and the batch cache) is guarded by the store's own
-  monitor, which is always taken before the index lock and never after it, so a flush on one
-  thread and puts on another do not lose records. Vector insertion and the index save run outside
-  the store's monitor.
+- **Use after close.** A closed store rejects every write and vector operation:
+  `put` (with or without a vector), `insertEmbedding` and `setIndexModel` all throw
+  `IllegalStateException`. `flush()` is a no-op. A search returns no results, because `close()`
+  releases the index. Reads and `delete`, by contrast, do not throw: `close()` clears the id map,
+  so `get` returns `null`, `containsKey` is `false`, `size()` is `0` and `delete` does nothing —
+  the store reads as empty rather than as closed. A read after `close()` is therefore a silent
+  misuse: it returns a wrong answer with no error. Do not use a store after closing it.
+
+```java
+// VectorIndexExamplesTest.closedStoreRejectsVectorOperations (after close())
+store.close();
+
+// Writes and vector operations throw IllegalStateException:
+store.insertEmbedding("rec-0", vector);
+store.setIndexModel("model-a");
+store.put("rec-3", makeRecord("rec-3", "late", 3));
+store.put("rec-4", makeRecord("rec-4", "late", 4), vector);
+
+// Reads and search see an empty store, without failing:
+store.search(vector, 10).isEmpty();          // true
+store.searchIdentifiers(vector, 10).isEmpty(); // true
+store.get("rec-0");                           // null
+store.size();                                 // 0
+
+// flush() returns normally, and a fresh store still loads the committed records:
+store.flush();
+```
+
+The example wraps each throwing call in an assertion; the records written before `close()`
+remain loadable by a store reopened on the same directory.
 
 ---
 
@@ -374,7 +441,7 @@ same ground.
 |---|---|
 | `engine/ml/src/main/java/org/almostrealism/persist/index/HnswIndex.java` | The index: contiguous store, compiled normalize/score evaluables, layered graph, save/load |
 | `engine/ml/src/main/java/org/almostrealism/persist/index/SimilarityMetric.java` | Similarity as producers; `COSINE` |
-| `engine/ml/src/main/java/org/almostrealism/persist/index/ProtobufDiskStore.java` | Record storage, index integration, `hnsw.model` marker |
+| `engine/ml/src/main/java/org/almostrealism/persist/index/ProtobufDiskStore.java` | Record storage, index integration, `hnsw.model` marker, record-free `searchIdentifiers` |
 | `engine/ml/src/main/java/org/almostrealism/persist/index/DiskStore.java` | The store interface, including the `search` contract |
 | `engine/ml/src/main/java/org/almostrealism/persist/index/SearchResult.java` | One search hit: id, record, similarity |
 | `engine/ml/src/main/proto/diskstore.proto` | `DiskStoreIndex`, `HnswIndexData`, `HnswNodeData`, `HnswLayerNeighbors` |

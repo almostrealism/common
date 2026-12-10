@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-10
-closed:
+closed: 2026-12-10
 tracker: [4675cf1c-28e9-43e2-851a-694483355241]
 ---
 
@@ -325,6 +325,9 @@ to do them:
    after the other. This is a source change, which the "No production code changes" scope in
    section 1 excludes, so the approver must either allow this Javadoc edit or file it as its
    own task. The page must not repeat the inaccurate list either way.
+   *Decision (this pass):* deferred, resolving the ambiguity. This drift pass stays
+   documentation-only, so the Javadoc edit was filed as its own follow-up task rather than made
+   here, and the page describes search's locking correctly without repeating the inaccurate list.
 9. **How far should the README `PackedCollection` genericity fix reach?** Section 6 corrects
    the HNSW snippet, where `new PackedCollection<>(shape(768))` does not compile because
    `PackedCollection` is not generic. But the `PackedCollection<?>` form it uses appears in
@@ -338,6 +341,8 @@ to do them:
    assigning `new PackedCollection<>(...)`). The README-wide convention is therefore a real but
    separate, larger cleanup spanning the `StateDictionary` examples and the generation
    walkthrough; file it as its own follow-up rather than widening this pass.
+   *Decision (this pass):* only the HNSW snippet was fixed here (and labeled a fragment); the
+   README-wide cleanup was filed as its own follow-up task.
 10. **Should reads after `close()` be documented as they behave, or changed to throw?**
    `close()` clears the id map and the batch cache, and only `put` checks `closed` on the record
    side. So `get` returns `null`, `containsKey` returns `false`, `size()` and `allIds()` are
@@ -348,3 +353,5 @@ to do them:
    and `size()` in `closedStoreRejectsVectorOperations`, so the guard catches a change either
    way. Whether reads should throw too is an API change outside this documentation cycle; if
    the approver wants it, file it as its own task, and the page and test change with it.
+   *Decision (this pass):* the current behavior was documented and asserted; whether reads
+   should throw was filed as its own follow-up task.
