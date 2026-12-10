@@ -21,6 +21,7 @@ import io.almostrealism.expression.ArcCosine;
 import io.almostrealism.expression.Cosine;
 import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.Logarithm;
 import io.almostrealism.expression.Sine;
 import io.almostrealism.expression.Tangent;
@@ -100,7 +101,7 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 	}
 
 	/**
-	 * The trigonometric factories fold a constant operand to a constant whose value is the
+	 * The unary math-function factories fold a constant operand to a constant whose value is the
 	 * {@link Math} function applied to the operand.
 	 */
 	@Test(timeout = 30000)
@@ -111,21 +112,48 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 		Assert.assertEquals(Math.tan(0.5), Tangent.of(e(0.5)).doubleValue().getAsDouble(), 1e-12);
 		Assert.assertEquals(Math.tanh(0.5), Tangent.of(e(0.5), true).doubleValue().getAsDouble(), 1e-12);
 		Assert.assertEquals(Math.exp(0.5), ((Expression) Exp.of(e(0.5))).doubleValue().getAsDouble(), 1e-12);
+		Assert.assertEquals(Math.log(0.5), ((Expression) Logarithm.of(e(0.5))).doubleValue().getAsDouble(), 1e-12);
 	}
 
 	/**
-	 * {@link Logarithm#of} does not fold a constant operand; instead it keeps a
-	 * {@link Logarithm} node, and cancels {@code log(exp(x))} back to {@code x}.
+	 * {@link Logarithm#of} folds a constant operand with a finite {@code Math.log} to a
+	 * constant holding that value, and still cancels {@code log(exp(x))} back to {@code x}.
 	 */
 	@Test(timeout = 30000)
-	public void logarithmFactoryKeepsNodeAndCancelsExp() {
+	public void logarithmFactoryFoldsConstantsAndCancelsExp() {
 		Expression<?> log = Logarithm.of(e(0.5));
-		Assert.assertTrue(log instanceof Logarithm);
+		Assert.assertFalse(log instanceof Logarithm);
+		Assert.assertTrue(log.doubleValue().isPresent());
+		Assert.assertEquals(Math.log(0.5), log.doubleValue().getAsDouble(), 1e-12);
 
 		Expression<Double> x = operand();
 		Expression<?> cancelled = Logarithm.of(Exp.of(x));
 		Assert.assertFalse(cancelled instanceof Logarithm);
 		Assert.assertEquals(x, cancelled);
+	}
+
+	/**
+	 * {@link Logarithm#of} folds a constant operand only when {@code Math.log} of it is finite.
+	 * {@code log(1)} folds to {@code 0.0}, while {@code log(0)} ({@code -Infinity}) and
+	 * {@code log(negative)} ({@code NaN}) are kept as {@link Logarithm} nodes so the device
+	 * computes the IEEE-754 result rather than reading a masked literal (a non-finite
+	 * {@link io.almostrealism.expression.DoubleConstant} renders as a finite value). This
+	 * finiteness guard is specific to {@link Logarithm} among the folding factories.
+	 */
+	@Test(timeout = 30000)
+	public void logarithmFactoryFoldsOnlyFiniteConstants() {
+		Expression<?> one = Logarithm.of(e(1.0));
+		Assert.assertFalse(one instanceof Logarithm);
+		Assert.assertEquals(0.0, one.doubleValue().getAsDouble(), 0.0);
+
+		Expression<?> zero = Logarithm.of(e(0.0));
+		Assert.assertTrue(zero instanceof Logarithm);
+
+		Expression<?> negative = Logarithm.of(e(-1.0));
+		Assert.assertTrue(negative instanceof Logarithm);
+
+		Expression<?> positiveInfinity = Logarithm.of(e(Double.POSITIVE_INFINITY));
+		Assert.assertTrue(positiveInfinity instanceof Logarithm);
 	}
 
 	/**
@@ -193,6 +221,25 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 		Expression<?> exp = Exp.of(index);
 		Assert.assertTrue(exp instanceof Exp);
 		Assert.assertEquals(Double.class, exp.getChildren().get(0).getType());
+
+		Expression<?> log = Logarithm.of(index);
+		Assert.assertTrue(log instanceof Logarithm);
+		Assert.assertEquals(Double.class, log.getChildren().get(0).getType());
+
+		Expression<?> logConstant = Logarithm.of(new IntegerConstant(1));
+		Assert.assertFalse(logConstant instanceof Logarithm);
+		Assert.assertEquals(0.0, logConstant.doubleValue().getAsDouble(), 0.0);
+	}
+
+	/**
+	 * {@link Logarithm#of} keeps a {@link Logarithm} node for a non-constant operand, so the
+	 * factory renders a {@code log(...)} call rather than folding.
+	 */
+	@Test(timeout = 30000)
+	public void logarithmFactoryKeepsNodeForNonConstant() {
+		Expression<?> log = Logarithm.of(operand());
+		Assert.assertTrue(log instanceof Logarithm);
+		Assert.assertTrue(log.getExpression(lang).startsWith("log("));
 	}
 
 	/**

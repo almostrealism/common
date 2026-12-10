@@ -123,4 +123,36 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 
 		return node.apply(input.toDouble());
 	}
+
+	/**
+	 * Creates a math-function expression like
+	 * {@link #of(DoubleUnaryOperator, Expression, Function)}, but folds a constant operand only
+	 * when the function's value at it is finite.
+	 *
+	 * <p>A fold that would yield a non-finite value ({@code NaN} or an infinity) is skipped and
+	 * {@code node} builds the expression instead, so the device emits a real function call and
+	 * reproduces the IEEE-754 result. This matters because {@link DoubleConstant} rendering masks
+	 * non-finite literals (an infinity becomes the largest finite value, a {@code NaN} becomes
+	 * {@code 0.0}; see {@link io.almostrealism.code.NumberSystem#rawStringForDouble(double)}), so
+	 * folding such a value would silently change the result the kernel computes.</p>
+	 *
+	 * @param fold  the {@link Math} operation applied when the operand is a compile-time constant
+	 * @param input the operand
+	 * @param node  builds the function node from the widened operand when folding does not apply
+	 * @return a {@link DoubleConstant} when the operand is constant and its folded value is finite,
+	 *         otherwise {@code node}'s result
+	 */
+	protected static Expression<Double> ofFinite(DoubleUnaryOperator fold, Expression<?> input,
+												 Function<Expression<Double>, ? extends Expression<Double>> node) {
+		OptionalDouble d = input.doubleValue();
+
+		if (d.isPresent()) {
+			double folded = fold.applyAsDouble(d.getAsDouble());
+			if (Double.isFinite(folded)) {
+				return new DoubleConstant(folded);
+			}
+		}
+
+		return node.apply(input.toDouble());
+	}
 }

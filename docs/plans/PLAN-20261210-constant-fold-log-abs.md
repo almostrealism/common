@@ -1,9 +1,20 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-10
-closed:
+closed: 2026-12-10
 tracker: [2aa2c985-1b51-4f06-83ad-45635274966b]
 ---
+
+> **Resolution (implemented).** `Logarithm.of` now folds a constant operand, but only when
+> `Math.log` of it is finite; `log(0)`, `log(negative)` and `log(+Infinity)` are kept as
+> `Logarithm` nodes so the device computes the IEEE-754 result instead of a masked literal.
+> This answers open question **A3** in favour of a finiteness guard (the review's preference)
+> rather than the unconditional fold this document recommended as its default, so the
+> edge-case tests assert that non-finite results are *not* folded. **A6** was answered by
+> leaving `Logarithm.createNode` unchanged (trig-consistent; no recreate-folding). The broader
+> `NumberSystem` non-finite-literal masking that A3 identified is tracked as a separate
+> follow-up task, and the guard makes `Logarithm` the only factory with such a check until
+> that lands.
 
 # Constant-fold the Logarithm and Absolute expression factories
 
