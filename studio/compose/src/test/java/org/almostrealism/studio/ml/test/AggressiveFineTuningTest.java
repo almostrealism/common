@@ -560,42 +560,44 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		LoRADiffusionTransformer model = createScalingModel(embedDim, ioChannels, depth,
 				numHeads, condTokenDim, globalCondDim);
 
-		// Forward pass compilation (compileForTraining includes forward)
-		runtime.gc();
-		long startFwd = System.nanoTime();
-		CompiledModel compiled = model.compileForTraining();
-		long fwdMs = (System.nanoTime() - startFwd) / 1_000_000;
+		try {
+			// Forward pass compilation (compileForTraining includes forward)
+			runtime.gc();
+			long startFwd = System.nanoTime();
+			CompiledModel compiled = model.compileForTraining();
+			long fwdMs = (System.nanoTime() - startFwd) / 1_000_000;
 
-		runtime.gc();
+			runtime.gc();
 
-		TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
-		DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 1);
+			TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
+			DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 1);
 
-		ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
-		optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
-		optimizer.setLogFrequency(1);
-		optimizer.setLogConsumer(this::log);
+			ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
+			optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
+			optimizer.setLogFrequency(1);
+			optimizer.setLogConsumer(this::log);
 
-		// First training step (triggers lazy backward pass compilation)
-		long startCold = System.nanoTime();
-		optimizer.optimize(1);
-		long coldMs = (System.nanoTime() - startCold) / 1_000_000;
+			// First training step (triggers lazy backward pass compilation)
+			long startCold = System.nanoTime();
+			optimizer.optimize(1);
+			long coldMs = (System.nanoTime() - startCold) / 1_000_000;
 
-		// Second training step (no recompilation, measures pure runtime)
-		long startWarm = System.nanoTime();
-		optimizer.optimize(1);
-		long warmMs = (System.nanoTime() - startWarm) / 1_000_000;
+			// Second training step (no recompilation, measures pure runtime)
+			long startWarm = System.nanoTime();
+			optimizer.optimize(1);
+			long warmMs = (System.nanoTime() - startWarm) / 1_000_000;
 
-		runtime.gc();
-		long heapUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
-		long heapMaxMb = runtime.maxMemory() / (1024 * 1024);
+			runtime.gc();
+			long heapUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+			long heapMaxMb = runtime.maxMemory() / (1024 * 1024);
 
-		ScalingMeasurement m = new ScalingMeasurement(embedDim, ioChannels, depth, numHeads,
-				fwdMs, coldMs, warmMs, heapUsedMb, heapMaxMb);
-		log(m.row());
-
-		model.releaseCompiledModel();
-		return m;
+			ScalingMeasurement m = new ScalingMeasurement(embedDim, ioChannels, depth, numHeads,
+					fwdMs, coldMs, warmMs, heapUsedMb, heapMaxMb);
+			log(m.row());
+			return m;
+		} finally {
+			model.releaseCompiledModel();
+		}
 	}
 
 	/**

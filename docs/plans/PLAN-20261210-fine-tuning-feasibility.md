@@ -92,8 +92,12 @@ module.
 | `testProfiledFineTuning` | embed=64 pipeline: create → compile → train 3 epochs inside an `OperationProfileNode`, saved to `results/finetune_profile_embed64.xml` for `ar-profile-analyzer` | io=32, embed=64, depth=1, heads=2, globalCondDim=64, latentLen=2 | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | About 35 s on the re-baseline measurement host (see Background) |
 
 `testAggressiveFineTuning` and `testProfiledFineTuning` still pass on completion
-without throwing (now asserting only that training produced finite losses and
-that the adapter/WAV outputs were written). `testCompilationScaling` now records
+without throwing. `testAggressiveFineTuning` (via `runFineTuningPipeline`) now
+asserts that training produced finite losses and that the adapter and WAV
+outputs were written; `testProfiledFineTuning` (via `runProfiledFineTuning`)
+compiles and trains inside a profile and asserts only that training produced
+finite losses — it saves no adapters and writes no WAV output.
+`testCompilationScaling` now records
 each configuration's failure and asserts at the end that none failed, so it no
 longer passes when its configurations throw. See open question Q1 for what the
 remaining "completes without an uncaught exception" passes prove for "passes in
@@ -238,6 +242,17 @@ prescribes. Two measurement surfaces are used, each for what it can prove:
    `AR_TEST_PROFILE=pipeline` is deliberately **not** set, because it would skip
    the `knownIssue` method; `AR_LONG_TESTS=enabled` is what lets it run.
 
+   The command above assumes the native hardware libraries are already
+   discoverable, which is true when the system auto-detects them (the project's
+   guidance is not to set `AR_HARDWARE_LIBS` by hand, since auto-detection picks
+   a writable directory). On a clean hosted runner that has none, the figure is
+   only valid once the same native-library inputs the `test-media` lane provides
+   are in place: the lane builds the libraries and exports `LD_LIBRARY_PATH` and
+   `-DAR_HARDWARE_LIBS` pointing at them (see the `test-media` job in
+   `analysis.yaml`). A measurement taken before those libraries exist either
+   fails before the test runs or exercises a different backend, so it cannot
+   support the threshold.
+
    This command is for an operator or a dedicated CI step on the reference
    class. An agent session cannot run it: the `block-mvn-test-direct.sh` hook
    refuses `mvn test` from Bash, and an agent's route to a test run is the MCP
@@ -305,6 +320,11 @@ wall time and peak RSS on the reference class and the branch CI test run:
   class, and the specific reason it exceeds (e.g. "training at embed=1024,
   depth=16 dominates; wall X s > 300 s budget"). This is a
   data-backed justification of an existing exclusion, not a new skip.
+  A lane failure only counts as a feasibility result when it is a genuine
+  time/memory excess, not a test-construction defect (an unwritable output path,
+  a missing native library, a model built in an unsupported configuration). Such
+  a defect is an implementation blocker to fix before the decision is made — it
+  must never be read as infeasibility and used to keep the marker.
 
 Hard constraints on the implementation, enforced by `test-integrity-check` and
 restated here so the decision rule cannot be satisfied the wrong way:
@@ -431,9 +451,11 @@ workflow. They do not change what the plan proposes; they are for the person
 deciding whether it goes ahead.
 
 **Q1 — A green lane proves less than it looks for the two pipeline methods,
-which still pass on completion.** `testAggressiveFineTuning` and
-`testProfiledFineTuning` now assert that training produced finite losses and
-that their outputs were written, but they do not assert on the trained result
+which still pass on completion.** `testAggressiveFineTuning` now asserts that
+training produced finite losses and that its adapter and WAV outputs were
+written, and `testProfiledFineTuning` asserts that training produced finite
+losses (it saves no adapters and writes no WAV output, so it has no such
+outputs to assert on); but neither asserts on the trained result
 itself, so they still pass whenever they finish without throwing.
 `testCompilationScaling` has gained the failure signal this question originally
 raised against it: it records every configuration's failure (including a
