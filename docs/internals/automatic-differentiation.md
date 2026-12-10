@@ -257,6 +257,19 @@ Below the Producer graph, derivatives are also defined on `Expression` trees. Se
   `TransitiveDeltaExpressionComputation` composes the deltas of individual arguments by the chain
   rule across its transitive argument indices.
 
+An expression-level `delta` must **preserve every guard that forces an element to zero**. A guard
+that reads `g ? v : 0` has derivative `g ? dv : 0`, not `dv`: the condition is held independent of
+the target (its flip has measure zero), so the same guard must gate the derivative. `Mask` is the
+canonical case, and the one to reason from — `Conditional.create` collapses any conditional with a
+literal-zero branch to a `Mask`, and a `DiagonalCollectionExpression` is a diagonal of masks
+(`row == col ? v : 0`). `Mask.delta` therefore returns `getMaskedValue().delta(target).masked(getMask())`,
+re-applying the guard to each element of the masked value's derivative through
+`CollectionExpression.masked`. Dropping the guard would carry `dv` into the elements the condition
+switches off, which corrupts the Jacobian of any zero-branch conditional (including relu-like
+formulas and reduced training gradients) and the nested delta of any element-wise op, whose
+first-order Jacobian is a diagonal of masks. Masking only zeroes entries, so the sparse
+single-column structure a masked reference relies on (`uniqueNonZeroOffset`) is preserved.
+
 [`ExpressionMatrix`](../../base/code/src/main/java/io/almostrealism/kernel/ExpressionMatrix.java)
 represents a Jacobian at this level: a two-dimensional matrix of `Expression` values whose rows map
 to output positions and columns to input positions. It detects when each row has a single non-zero
