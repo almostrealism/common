@@ -30,11 +30,12 @@ import java.util.Random;
  * model computation.
  *
  * <p>Chroma-based key estimation reads only the pitch-class distribution of a signal, independent of
- * the order of its notes, so a key signal here is the sum of the tones of the key's scale rather than
- * a timed sequence: the sum carries exactly the scale's pitch-class content, with the tonic doubled an
- * octave up for emphasis, which is what the estimate depends on. The scale (major, or harmonic minor
- * with its raised seventh) fixes the mode and, through the fourth versus the raised fourth, separates
- * a key from its dominant.</p>
+ * the order of its notes, so a key signal here is the sum of the tones of the tonic triad rather than
+ * a timed sequence: the sum carries exactly the triad's pitch-class content, with the root doubled an
+ * octave up for emphasis, which is what the estimate depends on. The triad's root, third and fifth are
+ * the three degrees the Krumhansl&ndash;Kessler profile ranks highest; the third (major versus minor)
+ * fixes the mode, and the fifth, absent from the relative's own triad, separates a key from its
+ * relative.</p>
  *
  * @author Michael Murray
  */
