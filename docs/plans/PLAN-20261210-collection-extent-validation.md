@@ -134,40 +134,53 @@ is caught instead of being masked:
 
 ```java
 if (dims.length > 0) {
-    long total = requireValidTotal(tolerateZero, tolerateLarge, dims[0]);
+    long total = requireValidTotal(tolerateZero, tolerateLarge, dims, dims[0]);
 
     for (int i = 1; i < dims.length; i++) {
         try {
             total = Math.multiplyExact(total, dims[i]);
         } catch (ArithmeticException e) {
             throw new IllegalArgumentException(
-                "Total size of " + describe(dims) + " overflows a 64-bit element count", e);
+                "Total size of " + Arrays.toString(dims) + " overflows a 64-bit element count", e);
         }
 
-        requireValidTotal(tolerateZero, tolerateLarge, total);
+        requireValidTotal(tolerateZero, tolerateLarge, dims, total);
     }
 } else if (!tolerateZero) {
     throw new IllegalArgumentException("A shape must have at least one dimension");
 }
 ```
 
-`requireValidTotal` is a `private static` helper on `CollectionExtent` (metadata/flags first per
-the signature conventions) holding the three predicates in one place so dimension 0 and the
-running total are validated identically:
+`requireValidTotal` is a `private static` helper on `CollectionExtent` (flags first per the
+signature conventions) holding the three predicates in one place so dimension 0 and the running
+total are validated identically. It receives `dims` only to name the shape in its messages. The
+value it checks is a running product, not necessarily a single dimension, so the messages speak
+of the shape's size rather than of "a dimension": for `[2, -3]` the negative value reported is
+`-6`, which no dimension has.
 
 ```java
-private static long requireValidTotal(boolean tolerateZero, boolean tolerateLarge, long total) {
+private static long requireValidTotal(boolean tolerateZero, boolean tolerateLarge,
+                                      long[] dims, long total) {
     if (total < 0) {
-        throw new IllegalArgumentException("Dimension size is negative: " + total);
-    } else if (!tolerateZero && total == 0) {
-        throw new IllegalArgumentException("Dimension size is zero and zero is not permitted");
-    } else if (!tolerateLarge && total > MAX_SIZE) {
         throw new IllegalArgumentException(
-            "Total size " + total + " exceeds the maximum of " + MAX_SIZE);
+            "Shape " + Arrays.toString(dims) + " has a negative size: " + total);
+    } else if (!tolerateZero && total == 0) {
+        throw new IllegalArgumentException(
+            "Shape " + Arrays.toString(dims) + " has size zero and zero is not permitted");
+    } else if (!tolerateLarge && total > MAX_SIZE) {
+        throw new IllegalArgumentException("Shape " + Arrays.toString(dims)
+            + " has a size of at least " + total + ", above the maximum of " + MAX_SIZE);
     }
     return total;
 }
 ```
+
+The messages render the shape with `Arrays.toString(dims)`, not with a `TraversalPolicy` method.
+`TraversalPolicy` extends `CollectionExtent`, so its `describe()`, `toString()` and
+`toStringDetail()` are overridable instance methods that would run from the superclass
+constructor before the `TraversalPolicy` fields (its ordering, for one) are assigned. Do not add
+a `describe(long[])` helper either: the name would sit beside the unrelated instance method
+`TraversalPolicy.describe()`.
 
 Notes:
 
@@ -177,12 +190,13 @@ Notes:
   `tolerateLarge` relaxes the `MAX_SIZE` ceiling; it never makes an unrepresentable size valid.
   This is a deliberate, documented refinement of the previous `total < 0` heuristic, which caught
   only overflows that happened to land negative.
-- **Negative individual dimensions** are still caught: a negative `dims[i]` keeps `multiplyExact`
-  from overflowing (positive×negative does not overflow for in-range values) and produces a
-  negative total that `requireValidTotal` rejects. A negative `dims[0]` is caught before the loop.
-- `describe(dims)` is a small private renderer (or reuse of the existing `toString` form) so the
-  overflow message names the offending shape. Keep inline comments within the project limits; the
-  rationale lives in the constructor Javadoc.
+- **Negative individual dimensions** are still rejected, though not always with the "negative"
+  message. A negative `dims[0]` is caught before the loop. A negative `dims[i]` usually produces
+  a negative product that `requireValidTotal` rejects. When the product of a large running total
+  and a negative dimension exceeds the `long` range (for example `[1L << 59, -32]`, whose true
+  product is `-2^64`), `multiplyExact` throws first and the overflow message is reported instead. Either way the shape
+  is rejected, so the tests should assert the negative message only on small shapes.
+- Keep inline comments within the project limits; the rationale lives in the constructor Javadoc.
 - The constructor Javadoc is updated to state that *every* dimension, including the first, is
   validated, and that overflow is always rejected.
 
@@ -191,9 +205,10 @@ Notes:
 Current behaviour throws a message-less `IllegalArgumentException`. The fix adds messages (a
 strict improvement; existing `catch (IllegalArgumentException expected)` tests keep passing):
 
-- Negative: `Dimension size is negative: <value>`
-- Forbidden zero: `Dimension size is zero and zero is not permitted`
-- Too large: `Total size <total> exceeds the maximum of <MAX_SIZE>`
+- Negative: `Shape <shape> has a negative size: <value>`
+- Forbidden zero: `Shape <shape> has size zero and zero is not permitted`
+- Too large: `Shape <shape> has a size of at least <total>, above the maximum of <MAX_SIZE>`
+  ("at least" because the check fires on the first running product that passes the limit)
 - Overflow: `Total size of <shape> overflows a 64-bit element count`
 - Empty shape when zero not tolerated: `A shape must have at least one dimension`
 
@@ -233,9 +248,13 @@ logical phases; the delivered tree contains all of them together.
 ## Regression tests
 
 Home: `engine/utils/src/test/java/org/almostrealism/collect/test/TraversalPolicyTests.java`
-(the constructor's primary test, already full of validation cases using the
-`try { … } catch (IllegalArgumentException expected)` idiom and message assertions). All tests
-`@Test(timeout = …)` per the test-timeout rule and extend the existing `TestSuiteBase` chain.
+(`TraversalPolicyTests extends TestSuiteBase`). It already uses the
+`try { … Assert.fail(…); } catch (IllegalArgumentException expected)` idiom with message
+assertions, but only for other methods (`requireDimensions`, `requireIntegerAddressable` and an
+axis-broadcast check). **No test anywhere exercises the constructor's rejection path today:** no
+test file constructs `new TraversalPolicy(0…)` or `new TraversalPolicy(-…)` or refers to
+`MAX_SIZE`. The cases below are therefore the constructor's first validation tests, not additions
+to an existing set. Every new test carries `@Test(timeout = …)` per the test-timeout rule.
 
 1. **1-D negative** — `new TraversalPolicy(-1)` throws `IllegalArgumentException`; assert the
    message reports a negative size. (Also guards against the old silent acceptance.)
@@ -314,8 +333,8 @@ and the inline-comment / temporary-identifier diff checks.
    none found in the audit; treat any such reliance as a bug surfaced by the fix. The targeted
    test classes above, plus CI, confirm.
 5. **New messages breaking a test that asserts on an empty message.** — *Recommended answer:* none
-   found; existing validation tests catch `IllegalArgumentException` without asserting an empty
-   message, so added messages are compatible. The new tests assert on message content.
+   found. No existing test exercises the constructor's rejection path at all (see "Regression
+   tests"), so no test can depend on the empty message. The new tests assert on message content.
 6. **`PatternText` loses position information for a negative automation dimension.** Today a
    malformed `automation [-2]` with no values produces a parser `error(...)` that names the
    source position, because the negative total does not match the value count. After the
