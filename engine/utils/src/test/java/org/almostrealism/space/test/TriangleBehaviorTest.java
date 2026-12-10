@@ -218,6 +218,29 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A point off the plane of the triangle receives the weights of its projection onto the
+	 * plane along the face normal, and a degenerate triangle whose vertices are collinear has
+	 * no barycentric decomposition, so every weight is NaN.
+	 */
+	@Test(timeout = 30000)
+	public void barycentricWeightsProjectOffPlanePointAndRejectDegenerateTriangle() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0));
+		Assert.assertArrayEquals(new double[] {0.5, 0.25, 0.25},
+				t.barycentricWeights(new Vector(0.5, 0.5, 3.0)), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 0.5, 0.5},
+				t.barycentricWeights(new Vector(1.0, 1.0, -4.0)), 1e-9);
+
+		Triangle degenerate = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(1.0, 0.0, 0.0), new Vector(2.0, 0.0, 0.0));
+		double[] weights = degenerate.barycentricWeights(new Vector(0.5, 0.0, 0.0));
+		Assert.assertEquals(3, weights.length);
+		for (double weight : weights) {
+			Assert.assertTrue("expected NaN but was " + weight, Double.isNaN(weight));
+		}
+	}
+
+	/**
 	 * Distinct vertex colors on a mesh-backed triangle blend by barycentric weight with the
 	 * first, second and third mesh index weighted by the first, second and third barycentric
 	 * coordinate: an interior point gets the matching blend and a vertex gets its own color.

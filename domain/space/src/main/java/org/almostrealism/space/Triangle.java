@@ -403,6 +403,7 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		Producer<PackedCollection> dcp = getColorAt(point, useT);
 		Producer<PackedCollection> local = toLocal(point, useT);
 
+		// TODO(review): barycentric color blend runs as host Java inside func(); express it as Producers.
 		return func(shape(3), args -> {
 			PackedCollection dcResult = dcp.get().evaluate(args);
 			RGB dc = RGB.of(dcResult);
