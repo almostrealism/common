@@ -265,9 +265,14 @@ operator-only and an in-flight agent may set it.
 
 ### 2. Surfacing labels in `workstream_get_status` and `workstream_context`
 
-**`workstream_get_status`** already resolves the workstream and reads active/pending jobs.
-Add, after those reads, an open-PR label lookup for the workstream's `defaultBranch`:
-resolve owner/repo, call `server._find_open_pr_by_branch`, and attach to the result:
+**`workstream_get_status`** today only scopes the workstream by id
+(`server._require_workstream_in_scope`) and reads its active/pending jobs by id — it does
+**not** load the workstream record, so it has no `repoUrl` or `defaultBranch` in hand. Get
+all three with a single `server._resolve_github_repo(workstream_id=workstream_id)` call (the
+same resolver §1 names, which reads `repoUrl` and `defaultBranch` off the workstream record
+and returns `(owner, repo, effective_branch, err)`). Then, after the job reads, do an open-PR
+label lookup for that branch: call `server._find_open_pr_by_branch(owner, repo, branch)` and
+attach to the result:
 
 ```
 "pull_request": {"number": ..., "url": ..., "draft": <bool>,
