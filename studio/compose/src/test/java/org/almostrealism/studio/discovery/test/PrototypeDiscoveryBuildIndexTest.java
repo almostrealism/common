@@ -166,6 +166,21 @@ public class PrototypeDiscoveryBuildIndexTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that the {@code (message, cause)} constructor of
+	 * {@link PrototypeDiscovery.PrototypeDiscoveryException} retains both the detail
+	 * message and the underlying cause.
+	 */
+	@Test(timeout = 5000)
+	public void discoveryExceptionRetainsMessageAndCause() {
+		Throwable cause = new IllegalStateException("boom");
+		PrototypeDiscovery.PrototypeDiscoveryException exception =
+				new PrototypeDiscovery.PrototypeDiscoveryException("refresh failed", cause);
+
+		Assert.assertEquals("refresh failed", exception.getMessage());
+		Assert.assertSame(cause, exception.getCause());
+	}
+
+	/**
 	 * Verifies that PrototypeResult record fields are accessible.
 	 */
 	@Test(timeout = 5000)

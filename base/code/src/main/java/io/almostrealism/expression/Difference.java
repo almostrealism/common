@@ -17,12 +17,14 @@
 package io.almostrealism.expression;
 
 import io.almostrealism.code.ExpressionFeatures;
+import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.sequence.IndexRange;
 import io.almostrealism.kernel.KernelStructureContext;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
@@ -193,6 +195,27 @@ public class Difference<T extends Number> extends NAryExpression<T> {
 	@Override
 	public Expression<T> recreate(List<Expression<?>> children) {
 		return Difference.of(children.toArray(new Expression[0]));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Differentiation is linear, so the derivative of {@code a - b - c} is the derivative
+	 * of the minuend minus the derivative of every subtrahend, {@code da - db - dc}, in the
+	 * same form as {@link Sum#delta(CollectionExpression)} with the subtrahends negated as
+	 * {@link Minus#delta(CollectionExpression)} negates its operand.</p>
+	 */
+	@Override
+	public CollectionExpression<?> delta(CollectionExpression<?> target) {
+		List<Expression<?>> children = getChildren();
+		List<CollectionExpression<?>> terms = new ArrayList<>();
+		terms.add(children.get(0).delta(target));
+		for (int i = 1; i < children.size(); i++) {
+			terms.add(minus(target.getShape(), children.get(i).delta(target)));
+		}
+
+		CollectionExpression delta = sum(target.getShape(), (List) terms);
+		return deltaUnlessTarget(target, delta);
 	}
 
 	/**
