@@ -65,8 +65,10 @@ only `Floor`/`Ceiling` need, then delegates to `of(...)` for folding and widenin
   function: `fabs` for OpenCL (`OpenCLLanguageOperations`) and C/JNI
   (`CJNILanguageOperations`), `Math.abs` for JavaScript, and the `DefaultLanguageOperations`
   form `abs` for Metal and plain C (`MetalLanguageOperations` and `CLanguageOperations` do not
-  override it; MSL's `abs` has floating-point overloads, so the widened operand is what keeps
-  the call unambiguous there).
+  override it; MSL's `abs` has both integer and floating-point overloads, so an integer operand
+  would still compile — it would select the integer `abs` — and the widened operand is what keeps
+  the call on the floating-point overload there, rather than resolving an ambiguity as it does for
+  OpenCL's FP-only `fabs`).
 - **`Sine.of` / `Cosine.of` / `ArcCosine.of` / `Tangent.of`** — fold through the same
   helper, but their `createNode` builds the node directly, so `recreate` does not fold.
 - **`Logarithm.of`** — the gap:
