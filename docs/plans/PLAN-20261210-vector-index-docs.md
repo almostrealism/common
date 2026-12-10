@@ -31,8 +31,9 @@ done:
 - `engine/ml/README.md` gets three fixes: its HNSW snippet compiles against the current
   `PackedCollection` (which is not generic), it names the right package, and it mentions
   `searchIdentifiers`. Its two existing links to the page stay as they are.
-- The page's `llms.txt` entry lists crash safety and the record-free search. The module-level
-  `ml` entry, which already names `org.almostrealism.persist.index`, is unchanged.
+- The page's `llms.txt` entry lists crash safety, the record-free search and the closed-store
+  contract (section 6). The module-level `ml` entry, which already names
+  `org.almostrealism.persist.index`, is unchanged.
 - The tracker matches the code. One follow-up that the code already fixes is closed, and this
   task is marked done once the drift pass merges (section 9).
 
