@@ -1,0 +1,7 @@
+{
+  "norm_weights": { "shape": [4] },
+  "w1": { "shape": [8, 4] },
+  "w2": { "shape": [4, 8] },
+  "w3": { "shape": [8, 4] },
+  "w_loop": { "shape": [4, 4] }
+}

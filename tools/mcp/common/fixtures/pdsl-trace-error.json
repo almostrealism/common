@@ -1,0 +1,509 @@
+{
+  "schema" : "almostrealism-visualise",
+  "kind" : "pdsl-trace",
+  "generated" : {
+    "commit" : "unknown",
+    "at" : "2026-12-10T07:46:10.589565050Z",
+    "by" : "PdslTraceCommand"
+  },
+  "groups" : [ {
+    "id" : "source",
+    "label" : "Source",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "tokens",
+    "label" : "Tokens",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "parse",
+    "label" : "Parse tree",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "interpreted",
+    "label" : "Interpreted",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "built",
+    "label" : "Built blocks",
+    "kind" : "stage",
+    "parent" : null
+  } ],
+  "nodes" : [ {
+    "id" : "tok/0",
+    "label" : "tok/0",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 0.0, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 1, 1, 6 ],
+      "type" : "LAYER",
+      "value" : "layer",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/1",
+    "label" : "tok/1",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 3.5999999999999996, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 7, 1, 13 ],
+      "type" : "IDENTIFIER",
+      "value" : "broken",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/2",
+    "label" : "tok/2",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 7.199999999999999, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 13, 1, 14 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/3",
+    "label" : "tok/3",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 7.8, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 14, 1, 16 ],
+      "type" : "IDENTIFIER",
+      "value" : "w1",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/4",
+    "label" : "tok/4",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 9.0, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 16, 1, 17 ],
+      "type" : "COLON",
+      "value" : ":",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/5",
+    "label" : "tok/5",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 10.2, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 18, 1, 24 ],
+      "type" : "WEIGHT",
+      "value" : "weight",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/6",
+    "label" : "tok/6",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 13.799999999999999, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 24, 1, 25 ],
+      "type" : "COMMA",
+      "value" : ",",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/7",
+    "label" : "tok/7",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 15.0, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 26, 1, 28 ],
+      "type" : "IDENTIFIER",
+      "value" : "w2",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/8",
+    "label" : "tok/8",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 16.2, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 28, 1, 29 ],
+      "type" : "COLON",
+      "value" : ":",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/9",
+    "label" : "tok/9",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 17.4, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 30, 1, 36 ],
+      "type" : "WEIGHT",
+      "value" : "weight",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/10",
+    "label" : "tok/10",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 21.0, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 36, 1, 37 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/11",
+    "label" : "tok/11",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 22.2, 0.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 1, 38, 1, 39 ],
+      "type" : "LBRACE",
+      "value" : "{",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 1
+    }
+  }, {
+    "id" : "tok/12",
+    "label" : "tok/12",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 2.4, -1.6, 0.0 ],
+    "attrs" : {
+      "span" : [ 2, 5, 2, 10 ],
+      "type" : "IDENTIFIER",
+      "value" : "dense",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 2
+    }
+  }, {
+    "id" : "tok/13",
+    "label" : "tok/13",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 5.3999999999999995, -1.6, 0.0 ],
+    "attrs" : {
+      "span" : [ 2, 10, 2, 11 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 2
+    }
+  }, {
+    "id" : "tok/14",
+    "label" : "tok/14",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 6.0, -1.6, 0.0 ],
+    "attrs" : {
+      "span" : [ 2, 11, 2, 13 ],
+      "type" : "IDENTIFIER",
+      "value" : "w1",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 2
+    }
+  }, {
+    "id" : "tok/15",
+    "label" : "tok/15",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 7.199999999999999, -1.6, 0.0 ],
+    "attrs" : {
+      "span" : [ 2, 13, 2, 14 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 2
+    }
+  }, {
+    "id" : "tok/16",
+    "label" : "tok/16",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 2.4, -3.2, 0.0 ],
+    "attrs" : {
+      "span" : [ 3, 5, 3, 10 ],
+      "type" : "IDENTIFIER",
+      "value" : "dense",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 3
+    }
+  }, {
+    "id" : "tok/17",
+    "label" : "tok/17",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 5.3999999999999995, -3.2, 0.0 ],
+    "attrs" : {
+      "span" : [ 3, 10, 3, 11 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 3
+    }
+  }, {
+    "id" : "tok/18",
+    "label" : "tok/18",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 6.0, -3.2, 0.0 ],
+    "attrs" : {
+      "span" : [ 3, 11, 3, 13 ],
+      "type" : "IDENTIFIER",
+      "value" : "w2",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 3
+    }
+  }, {
+    "id" : "tok/19",
+    "label" : "tok/19",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 0.0, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 1, 4, 2 ],
+      "type" : "RBRACE",
+      "value" : "}",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/broken_mini.pdsl",
+      "line" : 4
+    }
+  } ],
+  "edges" : [ ],
+  "payload" : {
+    "document" : {
+      "label" : "broken_mini.pdsl",
+      "text" : "layer broken(w1: weight, w2: weight) {\n    dense(w1)\n    dense(w2\n}\n"
+    },
+    "stages" : [ {
+      "id" : "source",
+      "label" : "Source"
+    }, {
+      "id" : "tokens",
+      "label" : "Tokens",
+      "items" : [ {
+        "id" : "tok/0",
+        "type" : "LAYER",
+        "value" : "layer",
+        "span" : [ 1, 1, 1, 6 ]
+      }, {
+        "id" : "tok/1",
+        "type" : "IDENTIFIER",
+        "value" : "broken",
+        "span" : [ 1, 7, 1, 13 ]
+      }, {
+        "id" : "tok/2",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 1, 13, 1, 14 ]
+      }, {
+        "id" : "tok/3",
+        "type" : "IDENTIFIER",
+        "value" : "w1",
+        "span" : [ 1, 14, 1, 16 ]
+      }, {
+        "id" : "tok/4",
+        "type" : "COLON",
+        "value" : ":",
+        "span" : [ 1, 16, 1, 17 ]
+      }, {
+        "id" : "tok/5",
+        "type" : "WEIGHT",
+        "value" : "weight",
+        "span" : [ 1, 18, 1, 24 ]
+      }, {
+        "id" : "tok/6",
+        "type" : "COMMA",
+        "value" : ",",
+        "span" : [ 1, 24, 1, 25 ]
+      }, {
+        "id" : "tok/7",
+        "type" : "IDENTIFIER",
+        "value" : "w2",
+        "span" : [ 1, 26, 1, 28 ]
+      }, {
+        "id" : "tok/8",
+        "type" : "COLON",
+        "value" : ":",
+        "span" : [ 1, 28, 1, 29 ]
+      }, {
+        "id" : "tok/9",
+        "type" : "WEIGHT",
+        "value" : "weight",
+        "span" : [ 1, 30, 1, 36 ]
+      }, {
+        "id" : "tok/10",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 1, 36, 1, 37 ]
+      }, {
+        "id" : "tok/11",
+        "type" : "LBRACE",
+        "value" : "{",
+        "span" : [ 1, 38, 1, 39 ]
+      }, {
+        "id" : "tok/12",
+        "type" : "IDENTIFIER",
+        "value" : "dense",
+        "span" : [ 2, 5, 2, 10 ]
+      }, {
+        "id" : "tok/13",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 2, 10, 2, 11 ]
+      }, {
+        "id" : "tok/14",
+        "type" : "IDENTIFIER",
+        "value" : "w1",
+        "span" : [ 2, 11, 2, 13 ]
+      }, {
+        "id" : "tok/15",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 2, 13, 2, 14 ]
+      }, {
+        "id" : "tok/16",
+        "type" : "IDENTIFIER",
+        "value" : "dense",
+        "span" : [ 3, 5, 3, 10 ]
+      }, {
+        "id" : "tok/17",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 3, 10, 3, 11 ]
+      }, {
+        "id" : "tok/18",
+        "type" : "IDENTIFIER",
+        "value" : "w2",
+        "span" : [ 3, 11, 3, 13 ]
+      }, {
+        "id" : "tok/19",
+        "type" : "RBRACE",
+        "value" : "}",
+        "span" : [ 4, 1, 4, 2 ]
+      } ]
+    }, {
+      "id" : "parse",
+      "label" : "Parse tree",
+      "items" : [ ]
+    }, {
+      "id" : "interpreted",
+      "label" : "Interpreted",
+      "items" : [ ]
+    }, {
+      "id" : "built",
+      "label" : "Built blocks",
+      "items" : [ ]
+    } ],
+    "documentCount" : 1,
+    "error" : {
+      "stage" : "parse",
+      "message" : "Expected RPAREN but found RBRACE(}) at 4:1 at line 4, column 1",
+      "span" : [ 4, 1, 4, 1 ]
+    }
+  }
+}

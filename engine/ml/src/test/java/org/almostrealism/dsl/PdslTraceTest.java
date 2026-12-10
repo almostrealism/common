@@ -24,7 +24,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -230,6 +232,143 @@ public class PdslTraceTest extends TestSuiteBase {
 		List<Block> blocks = ((SequentialBlock) built).getBlocks();
 		Assert.assertSame("representative block is the last block the loop appended",
 				blocks.get(blocks.size() - 1), loop.getBlock());
+	}
+
+	/**
+	 * A3: the parse stage recurses past definitions into statements and expressions. The
+	 * {@code product} statement is {@code parse/swiglu_ffn/1}, a {@code ProductStatement} whose span
+	 * equals the built {@code block/1}'s node span, with its two inline-block branches as children.
+	 */
+	@Test(timeout = 120000)
+	public void parseStageRecursesToStatements() {
+		Map<String, Object> payload = traceSwiglu().toPayload();
+
+		Map<String, Object> product = findItem(items(stage(payload, "parse")), "parse/swiglu_ffn/1");
+		Assert.assertNotNull("product statement parse item present", product);
+		Assert.assertEquals("ProductStatement", product.get("kind"));
+
+		Map<String, Object> block1 = findItem(items(stage(payload, "built")), "block/1");
+		Assert.assertEquals("product parse span equals block/1 node span",
+				block1.get("node"), product.get("span"));
+
+		long inlineBlocks = children(product).stream()
+				.filter(child -> "InlineBlock".equals(child.get("kind"))).count();
+		Assert.assertEquals("product has two inline-block children", 2, inlineBlocks);
+	}
+
+	/**
+	 * A definition with no statement body still exposes its expressions in the parse stage: the
+	 * {@code sliced_weights} data block lists its three parameters under their {@code param/} ids and
+	 * its two {@code range(...)} derivations as {@code expr/} children whose own expression trees are
+	 * recorded beneath them.
+	 */
+	@Test(timeout = 120000)
+	public void dataDefinitionParseItemCarriesDerivations() {
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
+		loader.parse(loader.readResource("/pdsl/test_data_block.pdsl"));
+		Map<String, Object> payload = trace.toPayload();
+
+		Map<String, Object> data = findItem(items(stage(payload, "parse")), "parse/sliced_weights");
+		Assert.assertNotNull("data definition parse item present", data);
+		for (String param : List.of("stacked", "in_dim", "hid_dim")) {
+			Assert.assertNotNull("parameter " + param + " present",
+					findItem(children(data), "parse/sliced_weights/param/" + param));
+		}
+		for (String derivation : List.of("parse/sliced_weights/expr/0", "parse/sliced_weights/expr/1")) {
+			Map<String, Object> item = findItem(children(data), derivation);
+			Assert.assertNotNull("derivation " + derivation + " present", item);
+			Assert.assertFalse("derivation " + derivation + " records its expression tree",
+					children(item).isEmpty());
+		}
+	}
+
+	/**
+	 * A4: interpreted definitions carry source spans and the payload reports a single document for an
+	 * import-free load.
+	 */
+	@Test(timeout = 120000)
+	public void interpretedDefinitionsCarrySpansAndDocumentCount() {
+		Map<String, Object> payload = traceSwiglu().toPayload();
+		Assert.assertEquals("single document", 1, ((Number) payload.get("documentCount")).intValue());
+
+		boolean sawDefinitionSpan = false;
+		for (Map<String, Object> item : items(stage(payload, "interpreted"))) {
+			if (((String) item.get("id")).startsWith("def/")) {
+				Assert.assertTrue("interpreted definition " + item.get("id") + " carries a span",
+						item.containsKey("span"));
+				sawDefinitionSpan = true;
+			}
+		}
+		Assert.assertTrue("at least one interpreted definition present", sawDefinitionSpan);
+	}
+
+	/**
+	 * A traced load of an import-bearing resource records each document exactly once. The root is
+	 * parsed first to read its imports and again while merging; because a traced loader bypasses the
+	 * shared parse cache, that second parse would otherwise record the root's source, tokens and parse
+	 * tree a second time — inflating {@code documentCount} and emitting duplicate parse ids that
+	 * collide in the envelope. The per-run parse memoization keeps each resource recorded once.
+	 */
+	@Test(timeout = 120000)
+	public void tracedImportRecordsEachDocumentOnce() {
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
+		loader.parseResource("/pdsl/imports/single.pdsl");
+
+		Assert.assertEquals("root not double-recorded: one source document per imported resource",
+				2, trace.getSource().size());
+		Assert.assertEquals("one parsed program per imported resource", 2, trace.getParse().size());
+
+		Map<String, Object> payload = trace.toPayload();
+		Assert.assertEquals("documentCount counts each resource once",
+				2, ((Number) payload.get("documentCount")).intValue());
+
+		List<String> topLevelIds = new ArrayList<>();
+		for (Map<String, Object> item : items(stage(payload, "parse"))) {
+			topLevelIds.add((String) item.get("id"));
+		}
+		Assert.assertEquals("single_wrap definition appears once in the parse stage",
+				1, topLevelIds.stream().filter("parse/single_wrap"::equals).count());
+		Assert.assertEquals("no duplicate top-level parse ids",
+				topLevelIds.size(), new HashSet<>(topLevelIds).size());
+	}
+
+	/** Returns the payload stage with the given id. */
+	private static Map<String, Object> stage(Map<String, Object> payload, String id) {
+		for (Object stageObj : (List<Object>) payload.get("stages")) {
+			Map<String, Object> stage = (Map<String, Object>) stageObj;
+			if (id.equals(stage.get("id"))) return stage;
+		}
+		throw new AssertionError("no stage " + id);
+	}
+
+	/** Returns a stage's top-level items. */
+	private static List<Map<String, Object>> items(Map<String, Object> stage) {
+		List<Map<String, Object>> result = new ArrayList<>();
+		for (Object itemObj : (List<Object>) stage.getOrDefault("items", List.of())) {
+			result.add((Map<String, Object>) itemObj);
+		}
+		return result;
+	}
+
+	/** Returns an item's child items, or an empty list. */
+	private static List<Map<String, Object>> children(Map<String, Object> item) {
+		List<Map<String, Object>> result = new ArrayList<>();
+		for (Object childObj : (List<Object>) item.getOrDefault("children", List.of())) {
+			result.add((Map<String, Object>) childObj);
+		}
+		return result;
+	}
+
+	/** Finds the item with {@code id} among {@code items} or their descendants. */
+	private static Map<String, Object> findItem(List<Map<String, Object>> items, String id) {
+		for (Map<String, Object> item : items) {
+			if (id.equals(item.get("id"))) return item;
+			Map<String, Object> found = findItem(children(item), id);
+			if (found != null) return found;
+		}
+		return null;
 	}
 
 	/** Records a traced build of {@code swiglu_ffn} and returns the trace. */

@@ -656,8 +656,8 @@ public class PdslParser {
 		while (check(PdslToken.Type.PLUS) || check(PdslToken.Type.MINUS)) {
 			PdslToken op = advance();
 			PdslNode.Expression right = parseMultiplication();
-			left = new PdslNode.BinaryOp(left, op.getValue(), right,
-					op.getLine(), op.getColumn());
+			left = span(new PdslNode.BinaryOp(left, op.getValue(), right,
+					left.getLine(), left.getColumn()));
 		}
 		return span(left);
 	}
@@ -672,8 +672,8 @@ public class PdslParser {
 		while (check(PdslToken.Type.STAR) || check(PdslToken.Type.SLASH)) {
 			PdslToken op = advance();
 			PdslNode.Expression right = parseUnary();
-			left = new PdslNode.BinaryOp(left, op.getValue(), right,
-					op.getLine(), op.getColumn());
+			left = span(new PdslNode.BinaryOp(left, op.getValue(), right,
+					left.getLine(), left.getColumn()));
 		}
 		return span(left);
 	}
@@ -707,8 +707,8 @@ public class PdslParser {
 				consume(PdslToken.Type.LPAREN);
 				List<PdslNode.Expression> args = parseArgumentList();
 				consume(PdslToken.Type.RPAREN);
-				expr = new PdslNode.FunctionCall(funcName, args,
-						expr.getLine(), expr.getColumn());
+				expr = span(new PdslNode.FunctionCall(funcName, args,
+						expr.getLine(), expr.getColumn()));
 			} else if (check(PdslToken.Type.DOT)) {
 				consume(PdslToken.Type.DOT);
 				PdslToken fieldToken = peek();
@@ -724,18 +724,18 @@ public class PdslParser {
 					List<PdslNode.Expression> allArgs = new ArrayList<>();
 					allArgs.add(expr);
 					allArgs.addAll(args);
-					expr = new PdslNode.FunctionCall(field, allArgs,
-							expr.getLine(), expr.getColumn());
+					expr = span(new PdslNode.FunctionCall(field, allArgs,
+							expr.getLine(), expr.getColumn()));
 				} else {
-					expr = new PdslNode.FieldAccess(expr, field,
-							expr.getLine(), expr.getColumn());
+					expr = span(new PdslNode.FieldAccess(expr, field,
+							expr.getLine(), expr.getColumn()));
 				}
 			} else if (check(PdslToken.Type.LBRACKET)) {
-				PdslToken bracket = consume(PdslToken.Type.LBRACKET);
+				consume(PdslToken.Type.LBRACKET);
 				PdslNode.Expression index = parseExpression();
 				consume(PdslToken.Type.RBRACKET);
-				expr = new PdslNode.Subscript(expr, index,
-						bracket.getLine(), bracket.getColumn());
+				expr = span(new PdslNode.Subscript(expr, index,
+						expr.getLine(), expr.getColumn()));
 			} else {
 				break;
 			}
@@ -920,6 +920,6 @@ public class PdslParser {
 	private PdslParseException error(String message) {
 		PdslToken token = peek();
 		return new PdslParseException(message + " at line " + token.getLine()
-				+ ", column " + token.getColumn());
+				+ ", column " + token.getColumn(), token.getLine(), token.getColumn());
 	}
 }
