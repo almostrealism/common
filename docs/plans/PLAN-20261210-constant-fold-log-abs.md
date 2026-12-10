@@ -18,7 +18,7 @@ smaller generated expression trees (a folded literal instead of a library call) 
 behaviour consistent with every other `UnaryMathFunction` factory.
 
 The `Absolute` half of the task's title is **already complete on `origin/master`**: this
-branch is currently identical to master, and master already provides `Absolute.of(...)`
+branch changes nothing but this plan document, and master already provides `Absolute.of(...)`
 built on `UnaryMathFunction.of(Math::abs, …)` with folding, operand widening, and a
 `createNode` that routes through the factory. The task description was written on
 2026-10-23, before the `UnaryMathFunction` consolidation landed; the `Absolute` factory and
@@ -34,8 +34,8 @@ hosts `TestSuiteBase`). No production call site changes behaviour beyond the fol
 
 ## Current state (verified on this branch)
 
-`git diff --stat origin/master...HEAD` is empty: the branch equals master, so every "today"
-statement below is a statement about master.
+`git diff --stat origin/master...HEAD` lists only this plan document: the branch's code
+equals master, so every "today" statement below is a statement about master.
 
 ### The folding mechanism
 
@@ -57,10 +57,14 @@ only `Floor`/`Ceiling` need, then delegates to `of(...)` for folding and widenin
 - **`Exp.of`** — `return of(Math::exp, input, Exp::new);`. Folds constants; `createNode`
   routes through `Exp.of` so `recreate` folds too.
 - **`Floor.of` / `Ceiling.of`** — `rounding(Math::floor|ceil, in, Floor|Ceiling::new)`.
-  Fold constants, pass integral operands through unchanged, widen FP operands.
+  Fold constants, pass integral operands through unchanged, widen FP operands. Their
+  `createNode` routes through the factory, so `recreate` folds too.
 - **`Absolute.of`** — `return of(Math::abs, input, Absolute::new);`. Folds constants, widens,
   and `createNode` routes through `Absolute.of`. `Absolute` keeps a `public` constructor; a
-  custom `getExpression` renders `lang.abs(...)` (the language names the function `fabs`).
+  custom `getExpression` renders `lang.abs(...)`, so each `LanguageOperations` names the
+  function (`fabs` for the C-family backends, `Math.abs` for JavaScript).
+- **`Sine.of` / `Cosine.of` / `ArcCosine.of` / `Tangent.of`** — fold through the same
+  helper, but their `createNode` builds the node directly, so `recreate` does not fold.
 - **`Logarithm.of`** — the gap:
 
   ```java
@@ -78,15 +82,19 @@ only `Floor`/`Ceiling` need, then delegates to `of(...)` for folding and widenin
 
 ### Why the factories exist — the Metal overload-ambiguity history
 
-MSL has no `double` type; intrinsics (`exp`, `log`, `floor`, `ceil`, `fabs`, …) are
-overloaded only for `float`/`half`. Java-style FP literals emitted by
-`DoubleConstant.getExpression()` (via `Precision.stringForDouble`, `Float.toString`, no `f`
-suffix) are read as `double` by C++ literal rules, so Metal cannot choose an overload →
-`call to 'log' is ambiguous`. The accepted fix was twofold: `MetalLanguageOperations`
-casts math arguments to the precision type, and the `of(...)` factories **widen** every
-operand with `toDouble()` and **fold** constant operands away entirely so no ambiguous
-integer literal is ever handed to a math intrinsic. Folding `Logarithm` closes the one
-remaining factory that still builds a node for a constant it could have folded.
+MSL has no `double` type, and its intrinsics (`exp`, `log`, `floor`, `ceil`, `fabs`, …) are
+overloaded only for `float`/`half`; OpenCL C's `fabs`/`log` likewise have only floating-point
+overloads. An integer argument therefore cannot select an overload and the kernel fails to
+compile (`call to 'log' is ambiguous`, `fabs(int)`). On today's code the guard against this
+lives in the factories: every `UnaryMathFunction` factory **widens** a non-constant operand
+with `toDouble()` and **folds** a constant operand to a `DoubleConstant`. (A
+`DoubleConstant` renders through `Precision.stringForDouble`, which for a precision narrower
+than eight bytes appends an `f` suffix — see `NumberSystem.stringForDouble` — so a folded
+literal is a `float` literal. `MetalLanguageOperations` does not itself cast math-function
+arguments.) `Logarithm.of` already widens, so it is not exposed to the integer-argument
+failure; folding it is about tree size and consistency, not about fixing a compile error.
+It is the one remaining factory that still builds a node for a constant it could have
+folded.
 
 ### Call sites
 
@@ -135,9 +143,9 @@ Notes:
   from `UnaryMathFunction`) delegates to `Logarithm.createNode`, which builds
   `new Logarithm((Expression<Double>) input)` directly and so neither folds nor widens. With
   only `Logarithm.of` edited, recreating around a constant operand still builds a raw
-  `Logarithm` node — which is **trig-consistent** (`Sine`/`Cosine`/`Tangent` do not fold on
-  `recreate` either) but **not** `Exp`/`Absolute`-consistent, because `Exp.createNode` routes
-  through `Exp.of` and `Absolute.createNode` through `Absolute.of`, so both fold and widen on
+  `Logarithm` node — which is **trig-consistent** (`Sine`/`Cosine`/`ArcCosine`/`Tangent` do
+  not fold on `recreate` either) but **not** consistent with `Exp`, `Absolute`, `Floor` and
+  `Ceiling`, whose `createNode` routes through their own factory, so they fold (and `Exp`/`Absolute` widen) on
   `recreate`. No existing test pins the `Logarithm`-recreate-of-a-constant path either way
   (`recreatePreservesFoldingContract` exercises only `Sine`/`Cosine`/`Tangent`/`Exp`, and
   `recreateKeepsFunctionIdentity` recreates `Logarithm` with a non-constant operand), so the
@@ -189,6 +197,10 @@ Assert.assertFalse(cancelled instanceof Logarithm);
 Assert.assertEquals(x, cancelled);
 ```
 
+The method's Javadoc currently reads "`Logarithm#of` does not fold a constant operand;
+instead it keeps a `Logarithm` node…" and must be rewritten to state the fold, or the test
+documents the opposite of what it asserts.
+
 Call out the rename and the inverted `instanceof` assertion explicitly in the commit
 message so `test-integrity-check` / review can see it is an intended spec change, not a
 silent loosening. (The net-assertion-loss detector counts assertion *calls* per file; this
@@ -203,6 +215,12 @@ test above — prefer adding it to `trigFactoriesFoldConstants` (rename that met
 Assert.assertEquals(Math.log(0.5),
     ((Expression) Logarithm.of(e(0.5))).doubleValue().getAsDouble(), 1e-12);
 ```
+
+Review note: the rewritten `logarithmFactoryFoldsConstantsAndCancelsExp` above already asserts
+exactly this value, so the extra line in `trigFactoriesFoldConstants` duplicates it, and
+renaming a second existing test method adds churn without adding coverage. Adding the line
+without renaming (the method Javadoc can say "unary" instead of "trigonometric") is the smaller
+change; the implementer should pick one and not do both a rename and a duplicate assertion.
 
 `rendersAsFunctionCall`, `evaluatesViaMath`, `reportsComputeCost`, `recreateKeepsFunctionIdentity`
 all drive `Logarithm.of(operand())` with a *non-constant* operand (`kernel().toDouble()`),
@@ -222,6 +240,10 @@ Add to `MathFunctionExpressionTests`:
    `AbsoluteExpressionTest.integerOperandIsWidened` and
    `MathFunctionExpressionTests.factoriesWidenIntegerOperand`. A *constant* integer operand
    folds: `Logarithm.of(new IntegerConstant(1))` → `doubleValue()` present and `== 0.0`.
+   Note that `Logarithm.of` already widens today (`new Logarithm(input.toDouble())`), so the
+   non-constant half of this pins existing behaviour rather than new behaviour; the natural
+   home is a `Logarithm` case appended to `factoriesWidenIntegerOperand`, which currently
+   checks only `Sine`, `Tangent` and `Exp`.
 3. **`log(exp(x))` cancellation, non-constant `x`** — still returns `x` (kept from the
    updated test above).
 4. **Domain edge cases — fold unconditionally, matching every other factory:**
@@ -232,13 +254,32 @@ Add to `MathFunctionExpressionTests`:
      `Double.isNaN(log.doubleValue().getAsDouble())`.
    - `log(+Infinity)` → `+Infinity`.
    These assert that `Logarithm.of` folds the IEEE-754 result with no special-casing — the
-   same value the generated `log()` call would produce at run time, and the same policy
-   `Exp.of` already applies (`exp(1000)` folds to `+Infinity`). The edge-case test documents
-   in its Javadoc that folding here is deliberate and consistent with the other factories.
+   same policy `Exp.of` and `ArcCosine.of` already apply (`exp(1000)` folds to `+Infinity`,
+   `acos(2)` to `NaN`). They do **not** show that the kernel computes the same value the
+   unfolded `log()` call would have: the folded constant is rendered with substitution of
+   non-finite values (see A3), so `log(-1)` renders as `0.0`, not `NaN`. The edge-case test
+   documents in its Javadoc that folding here is deliberate and consistent with the other
+   factories, and that A3 governs what reaches the kernel.
 
 No non-folding assertion is removed; the only assertion that changes polarity is the
 `instanceof Logarithm` in the renamed existing test, and it is replaced by a stronger
 folding assertion.
+
+## Success criteria
+
+The work is done when all of the following hold:
+
+- `Logarithm.of(e(0.5))` returns a `DoubleConstant` (not a `Logarithm`) whose `doubleValue()`
+  equals `Math.log(0.5)`; `Logarithm.of(new IntegerConstant(1))` folds to `0.0`.
+- `Logarithm.of(operand())` for a non-constant operand still returns a `Logarithm` that
+  renders `log(...)`, and `Logarithm.of(kernel())` has a floating-point child.
+- `Logarithm.of(Exp.of(x))` for a non-constant `x` still returns `x`.
+- The `Logarithm` class Javadoc and the rewritten test's Javadoc describe the fold.
+- `MathFunctionExpressionTests`, `AbsoluteExpressionTest` and
+  `AbsoluteComputationTest` pass through the MCP test runner, and the build validator
+  reports no `checkstyle`, `code_policy`, `test_timeouts` or `duplicate_code` violations.
+- No production file other than `Logarithm.java` changes (plus `Logarithm.createNode` only if
+  A6 is answered in favour of `recreate`-folding).
 
 ## Commit breakdown
 
@@ -276,21 +317,28 @@ class of difference those already accept, and the operands that fold are compile
 constants where a tiny deterministic literal is preferable to a per-invocation library call.
 No current test pins device-vs-host `log` of a constant.
 
-**A3 — `DoubleConstant(NaN)` / `DoubleConstant(±Infinity)` rendering.** Folding `log(0)` and
-`log(-1)` produces constants holding `-Infinity` and `NaN`; `DoubleConstant.getExpression`
-renders via `Precision.stringForDouble`, which may emit a token (`NaN`, `Infinity`) that is
-not a valid C/OpenCL/Metal literal.
-Recommended: **fold anyway; do not special-case in this factory.** This is a pre-existing,
-shared concern — `Exp.of` already folds to `±Infinity` for large/small operands, and any
-`DoubleConstant` can already hold a non-finite value — so it is neither introduced nor
-uniquely worsened here. A `log` of a non-positive *constant* is a program error on the
-caller's side (its result is non-finite in any evaluation order); folding surfaces that value
-at build time instead of hiding it in a runtime call. If non-finite literal *rendering* is
-genuinely broken, that is a defect in `Precision.stringForDouble`/`DoubleConstant`, not in
-the `log`/`abs` factories, and belongs in a separate follow-up task against those classes —
-out of scope for this branch, which stays within the factories and their tests. The edge-case
-tests therefore assert on `doubleValue()` (the folded numeric result), not on rendered source
-for the non-finite cases.
+**A3 — What a folded non-finite constant renders as.** Folding `log(0)` and `log(-1)` produces
+`DoubleConstant`s holding `-Infinity` and `NaN`. `DoubleConstant.getExpression` renders via
+`Precision.stringForDouble`, and `NumberSystem.rawStringForDouble` does **not** emit an invalid
+`NaN`/`Infinity` token: it substitutes the furthest finite value of the same sign for an
+infinity (`-Float.MAX_VALUE`, or `-Double.MAX_VALUE` at FP64) and the literal `0.0` for `NaN`.
+The source always compiles, but the folded kernel then computes a different value from the
+unfolded one: today `log(-1)` emitted as a `log()` call yields `NaN` on the device, while after
+the fold the kernel reads `0.0`; `log(0)` changes from `-inf` to `-FLT_MAX`. Meanwhile the
+host-side `doubleValue()` of the folded constant still reports `NaN`/`-Infinity`, so host
+simplification and the kernel disagree.
+Recommended: **fold anyway; do not special-case in this factory**, but approve this knowingly.
+The substitution is a pre-existing, shared policy — `Exp.of` already folds large operands to
+`+Infinity` (rendered as the maximum finite value) and `ArcCosine.of(e(2.0))` already folds to
+`NaN` (rendered as `0.0`) — so `Logarithm` would join the existing behaviour rather than
+introduce it. A `log` of a non-positive *constant* is a program error on the caller's side.
+Whether `rawStringForDouble` should map `NaN` to `0.0` at all (rather than to an expression
+that yields NaN on the device) is a question about `NumberSystem`, not about these factories,
+and belongs in a separate follow-up against that class — out of scope for this branch. The
+alternative, if the owner prefers not to extend the masking to `log`, is to fold only when
+`Math.log` returns a finite value and keep the `Logarithm` node otherwise; that would make
+`Logarithm` the only factory with such a guard. The edge-case tests assert on `doubleValue()`
+(the folded numeric result), not on rendered source, for the non-finite cases.
 
 **A4 — Test-integrity: will rewriting an existing test trip `test-integrity-check`?**
 Recommended: the change *adds* assertion calls and only inverts a single `instanceof` to a
@@ -300,7 +348,10 @@ and the deception audit read it as a specification update, which it is. If this 
 ever run under the per-job test lock (it is a planning task, so it is not), the lock would
 forbid editing the existing method body — in that case the new behaviour would be pinned by
 *new* test methods and the stale `logarithmFactoryKeepsNode...` assertion would have to be
-reconciled by the task owner. Flag this in the completion notes.
+reconciled by the task owner. Flag this in the completion notes. Renaming is net-neutral for
+the deleted-`@Test` detector (one method removed, one added), but the lock protects methods by
+name, so under it a rename counts as deleting the base method; this is a further reason not to
+also rename `trigFactoriesFoldConstants`.
 
 **A5 — Is the `instanceof Exp` cancellation still reachable after folding?**
 Yes. For a non-constant `x`, `Exp.of(x)` returns an `Exp` node, so `Logarithm.of(Exp.of(x))`
@@ -312,11 +363,17 @@ cancellation test (non-constant `x`) proves the branch stays live.
 widens) a constant operand?**
 As the Notes under "The change" set out, editing `Logarithm.of` alone leaves `Logarithm.createNode`
 building `new Logarithm(...)` directly, so `recreate` of a *constant* operand does not fold — which
-matches `Sine`/`Cosine`/`Tangent` but not `Exp`/`Absolute`, whose `createNode` route through their
-factories and therefore fold and widen on `recreate`. No existing test pins the
+matches `Sine`/`Cosine`/`ArcCosine`/`Tangent` but not `Exp`/`Absolute`/`Floor`/`Ceiling`, whose
+`createNode` route through their factories and therefore fold on `recreate` (`Exp`/`Absolute` also
+widen there; `Floor`/`Ceiling` pass an integer operand through unchanged). No existing test pins the
 `Logarithm`-recreate-of-a-constant path either way (`recreatePreservesFoldingContract` exercises
 only `Sine`/`Cosine`/`Tangent`/`Exp`; `recreateKeepsFunctionIdentity` recreates `Logarithm` with a
 non-constant operand), so the choice is a design decision, not a test-forced one.
+One caution if `createNode` is routed through `of(...)`: `Logarithm.of` also performs the
+`log(exp(x))` cancellation, so `recreate` with an `Exp` child would return that child's operand
+rather than a `Logarithm`. That is a correct simplification, but it means `recreate` would no
+longer always preserve function identity for `Logarithm`, which `recreateKeepsFunctionIdentity`
+documents for non-folding functions (it uses a non-`Exp` replacement, so it would still pass).
 Recommended: **leave this to the plan's owner.** The `Logarithm.of` fold stands on its own either
 way. If full `Exp`/`Absolute`-consistency is wanted, extend the factory-change section and the
 commit breakdown to route `Logarithm.createNode` through `of(...)` and add a test asserting that
