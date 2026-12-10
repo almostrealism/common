@@ -378,6 +378,59 @@ def test_checkpoint_reads_each_tensor_of_every_shard(tmp_path):
     np.testing.assert_array_equal(checkpoint.tensor("b.weight"), second)
 
 
+def _write_raw_safetensors(path, header, data):
+    """Write a .safetensors file with an arbitrary (possibly malformed) header and data."""
+    hj = json.dumps(header).encode("utf-8")
+    with open(path, "wb") as f:
+        f.write(struct.pack("<Q", len(hj)))
+        f.write(hj)
+        f.write(data)
+
+
+@pytest.mark.parametrize("header, data, message", [
+    ({"t": {"dtype": "F32", "shape": [4], "data_offsets": [0, 16]}}, b"\0" * 8,
+     "outside the 8 bytes"),
+    ({"t": {"dtype": "F32", "shape": [2], "data_offsets": [8, 4]}}, b"\0" * 8,
+     "outside the 8 bytes"),
+    ({"t": {"dtype": "F32", "shape": [3], "data_offsets": [0, 8]}}, b"\0" * 8,
+     "needs 12"),
+    ({"t": {"dtype": "C64", "shape": [1], "data_offsets": [0, 8]}}, b"\0" * 8,
+     "unsupported dtype 'C64'"),
+    ({"t": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}, b"",
+     "outside the 0 bytes"),
+])
+def test_checkpoint_rejects_a_malformed_tensor(tmp_path, header, data, message):
+    _write_raw_safetensors(str(tmp_path / "model.safetensors"), header, data)
+
+    with pytest.raises(ValueError, match=message):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
+def test_checkpoint_rejects_a_header_longer_than_the_file(tmp_path):
+    with open(tmp_path / "model.safetensors", "wb") as f:
+        f.write(struct.pack("<Q", 1000))
+        f.write(b"{}")
+
+    with pytest.raises(ValueError, match="declares a 1000-byte header"):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+    (tmp_path / "model.safetensors").write_bytes(b"\1\2\3")
+    with pytest.raises(ValueError, match="too short for a header length"):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
+def test_checkpoint_reads_an_empty_tensor_at_the_end(tmp_path):
+    header = {"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+              "e": {"dtype": "F32", "shape": [0], "data_offsets": [4, 4]}}
+    _write_raw_safetensors(str(tmp_path / "model.safetensors"), header,
+                           np.array([2.5], dtype="<f4").tobytes())
+
+    checkpoint = core.SafetensorsCheckpoint(str(tmp_path))
+
+    np.testing.assert_array_equal(checkpoint.tensor("a"), np.array([2.5], dtype=np.float32))
+    assert checkpoint.tensor("e").shape == (0,)
+
+
 def test_checkpoint_rejects_a_tensor_in_two_shards(tmp_path):
     values = np.array([1.0, 2.0], dtype=np.float32)
     _write_safetensors_bf16(str(tmp_path / "model-1.safetensors"), {"t": values})

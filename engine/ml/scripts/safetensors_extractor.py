@@ -156,6 +156,11 @@ class SafetensorsCheckpoint:
 
     ``directory`` is a checkpoint directory: every ``.safetensors`` file in it
     is a shard, and each tensor name must belong to exactly one of them.
+
+    A malformed shard is rejected with a ``ValueError`` naming the file and,
+    where one is at fault, the tensor: a header longer than the file, an
+    unknown dtype, or a byte range that lies outside the data or does not hold
+    exactly the tensor's shape. Nothing is read past the end of a file.
     """
 
     _DTYPES = {"F64": np.float64, "F32": np.float32, "F16": np.float16,
@@ -169,16 +174,41 @@ class SafetensorsCheckpoint:
             if not name.endswith(".safetensors"):
                 continue
             path = os.path.join(directory, name)
+            size = os.path.getsize(path)
             with open(path, "rb") as handle:
-                length = struct.unpack("<Q", handle.read(8))[0]
+                prefix = handle.read(8)
+                if len(prefix) < 8:
+                    raise ValueError(f"{path} is {size} bytes, too short for a header length")
+                length = struct.unpack("<Q", prefix)[0]
+                if length > size - 8:
+                    raise ValueError(f"{path} declares a {length}-byte header "
+                                     f"but is only {size} bytes")
                 header = json.loads(handle.read(length))
-            data = np.memmap(path, dtype=np.uint8, mode="r", offset=8 + length)
+            data = np.memmap(path, dtype=np.uint8, mode="r", offset=8 + length) \
+                if size > 8 + length else np.zeros(0, dtype=np.uint8)
             for key, entry in header.items():
                 if key == "__metadata__":
                     continue
                 if key in self._tensors:
                     raise ValueError(f"{key} is defined by more than one shard")
+                self._validate(path, key, entry, len(data))
                 self._tensors[key] = (data, entry)
+
+    @classmethod
+    def _validate(cls, path, key, entry, available):
+        """Reject a header entry whose dtype or byte range the data cannot serve."""
+        dtype = entry.get("dtype")
+        if dtype not in cls._DTYPES:
+            raise ValueError(f"{key} in {path} has unsupported dtype {dtype!r}")
+        begin, end = entry["data_offsets"]
+        if not 0 <= begin <= end <= available:
+            raise ValueError(f"{key} in {path} spans bytes {begin}..{end}, "
+                             f"outside the {available} bytes of tensor data")
+        expected = int(np.prod(entry["shape"], dtype=np.int64)) \
+            * np.dtype(cls._DTYPES[dtype]).itemsize
+        if end - begin != expected:
+            raise ValueError(f"{key} in {path} spans {end - begin} bytes, but shape "
+                             f"{entry['shape']} of {dtype} needs {expected}")
 
     def keys(self):
         """Return the name of every tensor in the checkpoint."""

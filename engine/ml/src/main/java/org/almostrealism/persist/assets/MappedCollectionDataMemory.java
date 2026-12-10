@@ -53,17 +53,32 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 	/**
 	 * Creates memory over the values the given reference locates.
 	 *
+	 * <p>The memory takes ownership of the reader of {@code mapping} the caller
+	 * obtained, and releases it when destroyed. If the reference locates values
+	 * the mapping cannot provide (a malformed checkpoint whose range lies outside
+	 * the file, or one too long for a window of a large file), no memory is
+	 * created, so the reader is released here before the failure propagates.</p>
+	 *
 	 * @param provider  the managing provider
 	 * @param reference where the values are
-	 * @param mapping   the mapping to read them through
+	 * @param mapping   the mapping to read them through, whose reader this memory owns
+	 * @throws IndexOutOfBoundsException if the values are not within the mapped file
+	 * @throws IllegalArgumentException  if the values lie in no single window of the mapping
 	 */
 	protected MappedCollectionDataMemory(CollectionDataMemoryProvider provider,
 										 CollectionDataReference reference,
 										 FileMapping mapping) {
 		super(provider);
 		this.reference = reference;
+
+		try {
+			this.values = mapping.range(reference.getValueOffset(), reference.getValueLength());
+		} catch (RuntimeException e) {
+			mapping.release();
+			throw e;
+		}
+
 		this.mapping = mapping;
-		this.values = mapping.range(reference.getValueOffset(), reference.getValueLength());
 	}
 
 	/** Returns where the values are, and what they are. */
