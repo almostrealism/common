@@ -85,7 +85,7 @@ the index refers to. Files are synced, but the directory entry of the rename is 
 power failure (as opposed to a process crash) the most recent commit may still be lost; the
 store is then at the previous commit, never in a mixed state.
 
-There are three vector operations on the store:
+There are four vector operations on the store:
 
 - `put(id, record, vector)` stores the record and inserts (or replaces) its vector.
   `put(id, record)` without a vector removes any stale vector for that id, so a record that is
@@ -99,8 +99,9 @@ There are three vector operations on the store:
 - `searchIdentifiers(queryVector, topK)` returns `List<HnswIndex.IdScore>` — the same nearest
   ids and scores as `search`, in the same order, but without loading any record. `search` is
   built on it, and then loads each result's record. Loading a record parses the whole batch file
-  that holds it, so a caller that needs only which records are nearest (and will then load just
-  the few it uses) should not pay for that.
+  that holds it (unless the cache is full and it is read on its own from its offset; section 2),
+  so a caller that needs only which records are nearest (and will then load just the few it uses)
+  should not pay for that.
 
 ```java
 // VectorIndexExamplesTest.searchResultsSurviveReload (setup and query)
@@ -402,7 +403,7 @@ same ground.
   `indexedEmbeddingCount()` or `hasEmbedding(id)` alone will see a reopened index full of
   old-width vectors as complete, and will not rebuild it. The indexed width is not yet exposed
   above the disk store.
-- **Use after close.** A closed store rejects every write and vector operation:
+- **Use after close.** A closed store rejects record insertion and every vector operation:
   `put` (with or without a vector), `insertEmbedding` and `setIndexModel` all throw
   `IllegalStateException`. `flush()` is a no-op. A search returns no results, because `close()`
   releases the index. Reads and `delete`, by contrast, do not throw: `close()` clears the id map,
