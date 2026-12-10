@@ -113,7 +113,7 @@ and the two tests.
 | 4. Save/load, `NaN` edge scores, `load` returns `null` | Accurate | None |
 | 5(a)-(c). Model marker, width-keyed creation, re-embedding and first-declaration reconciliation | Accurate (`setIndexModel` branch order: closed check, `null` no-op, same model returns `hnswIndex == null`, otherwise discard and `true`) | Add that `setIndexModel` throws on a closed store |
 | 6. Exact scoring; model identity in the marker; width changes | Accurate | None |
-| 6. **Use after close** | **Wrong** | Rewrite: `put`, `insertEmbedding` and `setIndexModel` throw `IllegalStateException`, `flush()` is a no-op, and a search returns no results. Back this with the new example |
+| 6. **Use after close** | **Wrong** | Rewrite: `put`, `insertEmbedding` and `setIndexModel` throw `IllegalStateException`, `flush()` is a no-op, and a search returns no results. Record reads and `delete` do not throw: `close()` clears the id map, so `get` returns `null`, `containsKey` is `false`, `size()` is 0 and `delete` does nothing (open question 10). Back this with the new example |
 | 6. **Concurrency** | **Partly wrong and incomplete** | Rewrite to state the lock order as the class Javadoc does, and add the layer above's lock (section 4.6) |
 | Related Files | Accurate | Mention `searchIdentifiers` in the `ProtobufDiskStore` row |
 
@@ -134,7 +134,8 @@ The structure stays the same. Only the marked sections change.
 5. **Model-keyed rebuild.** *Add* to (a): a closed store rejects a declaration.
 6. **Known limits and future direction.** *Rewrite* "Use after close" and "Concurrency":
    - *Use after close:* state the contract positively, now that it is enforced, and point to the
-     example.
+     example. Writes and vector operations throw; reads and `delete` see an empty store rather
+     than failing, so a read after `close()` is still a silent misuse worth naming.
    - *Concurrency:* state the lock order as a rule, as the class Javadoc does, not as a
      per-method list (section 8). Record operations hold the store's monitor; the vector index has a
      separate lock; the rule is monitor-then-vector-lock, and an operation that needs both
@@ -178,7 +179,7 @@ Writing rules, from `docs/CLAUDE.md` and the root `CLAUDE.md`:
 | 4 | Standalone save/load | `standaloneIndexRoundTrips` (existing) | 49 live, 50 total, deleted id absent, same ids and scores |
 | 5 | Model change excludes until re-embedded | `modelChangeExcludesUntilReembedded` (existing) | No-op on the same model; discard on a new model; only the re-embedded record is searchable; the marker holds the new model after a reopen |
 | 5 | Marker without index | `markerWithoutIndexReportsRebuild` (existing; mentioned by name, no block) | The same model with no `hnsw.bin` reports a rebuild |
-| 6 | **Closed store rejects vector operations** | `closedStoreRejectsVectorOperations` (new) | After `close()`: `insertEmbedding` throws `IllegalStateException`; `setIndexModel` throws `IllegalStateException`; `put` (with or without a vector) throws `IllegalStateException`; `search` and `searchIdentifiers` return empty lists; `flush()` returns normally and leaves `index.bin` loadable by a fresh store with all records |
+| 6 | **Closed store rejects vector operations** | `closedStoreRejectsVectorOperations` (new) | After `close()`: `insertEmbedding` throws `IllegalStateException`; `setIndexModel` throws `IllegalStateException`; `put` (with or without a vector) throws `IllegalStateException`; `search` and `searchIdentifiers` return empty lists; `get` of a stored id returns `null` and `size()` is 0; `flush()` returns normally and leaves `index.bin` loadable by a fresh store with all records |
 
 The page shows the two new examples as code blocks taken from the test methods. Its
 `SimilarityMetric.COSINE` block stays marked as a fragment.
@@ -336,3 +337,13 @@ to do them:
    assigning `new PackedCollection<>(...)`). The README-wide convention is therefore a real but
    separate, larger cleanup spanning the `StateDictionary` examples and the generation
    walkthrough; file it as its own follow-up rather than widening this pass.
+10. **Should reads after `close()` be documented as they behave, or changed to throw?**
+   `close()` clears the id map and the batch cache, and only `put` checks `closed` on the record
+   side. So `get` returns `null`, `containsKey` returns `false`, `size()` and `allIds()` are
+   empty, `scan` visits nothing and `delete` returns quietly, all as if the store were empty.
+   Writes and vector operations, by contrast, throw `IllegalStateException`. A caller that reads
+   a closed store gets a wrong answer with no error.
+   *Recommendation:* in this cycle, document the current behavior on the page and assert `get`
+   and `size()` in `closedStoreRejectsVectorOperations`, so the guard catches a change either
+   way. Whether reads should throw too is an API change outside this documentation cycle; if
+   the approver wants it, file it as its own task, and the page and test change with it.
