@@ -96,9 +96,11 @@ public final class RepositoryUrl {
      * The URL schemes git handles with its own transports and bundled
      * helpers, compared case-sensitively as git does. A scheme outside this
      * set makes git look up and run an external {@code git-remote-<scheme>}.
+     * {@code ftp} and {@code ftps} are served by the same bundled curl helper
+     * as {@code http} and {@code https}, so they are native in the same sense.
      */
     private static final Set<String> NATIVE_SCHEMES =
-            Set.of("http", "https", "ssh", "git", "git+ssh", "ssh+git", "file");
+            Set.of("http", "https", "ftp", "ftps", "ssh", "git", "git+ssh", "ssh+git", "file");
 
     /** The URL as given; may be {@code null}. */
     private final String url;
@@ -201,7 +203,7 @@ public final class RepositoryUrl {
      * {@code git-remote-<name>} program. That happens for the explicit
      * {@code <transport>::<address>} remote-helper form, and for a
      * {@code <scheme>://} URL whose scheme is not one git serves itself
-     * ({@code http}, {@code https}, {@code ssh}, {@code git},
+     * ({@code http}, {@code https}, {@code ftp}, {@code ftps}, {@code ssh}, {@code git},
      * {@code git+ssh}, {@code ssh+git}, {@code file}, matched
      * case-sensitively as git matches them). The built-in {@code ext::} helper
      * runs its argument as a shell command, and any other helper on the

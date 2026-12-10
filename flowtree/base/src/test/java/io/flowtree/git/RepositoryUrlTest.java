@@ -192,9 +192,9 @@ public class RepositoryUrlTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void unrecognisedSchemeIsTreatedAsRemoteHelper() {
         for (String helper : new String[] {
-                "foo://host/owner/repo", "evil+helper://x", "ftp://host/owner/repo.git",
-                "HTTPS://github.com/owner/repo.git", "  foo://host/owner/repo",
-                "1foo://host/owner/repo" }) {
+                "foo://host/owner/repo", "evil+helper://x", "sftp://host/owner/repo.git",
+                "HTTPS://github.com/owner/repo.git", "FTP://host/owner/repo.git",
+                "  foo://host/owner/repo", "1foo://host/owner/repo" }) {
             Assert.assertTrue(helper, new RepositoryUrl(helper).usesRemoteHelperTransport());
             try {
                 new RepositoryUrl(helper).requireSafeRemote();
@@ -206,7 +206,8 @@ public class RepositoryUrlTest extends TestSuiteBase {
 
         for (String nativeScheme : new String[] {
                 "http://host/owner/repo.git", "git+ssh://git@host/owner/repo.git",
-                "ssh+git://git@host/owner/repo.git" }) {
+                "ssh+git://git@host/owner/repo.git", "ftp://host/owner/repo.git",
+                "ftps://host/owner/repo.git" }) {
             Assert.assertFalse(nativeScheme, new RepositoryUrl(nativeScheme).usesRemoteHelperTransport());
             new RepositoryUrl(nativeScheme).requireSafeRemote();
         }
