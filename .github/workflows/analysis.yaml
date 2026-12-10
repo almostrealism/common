@@ -184,6 +184,7 @@ jobs:
       exfil_guard_changed: ${{ steps.filter.outputs.exfil_guard_changed }}
       agent_protection_changed: ${{ steps.filter.outputs.agent_protection_changed }}
       infra_classifier_changed: ${{ steps.filter.outputs.infra_classifier_changed }}
+      host_install_changed: ${{ steps.filter.outputs.host_install_changed }}
       agent_isolation_changed: ${{ steps.filter.outputs.agent_isolation_changed }}
       images_changed: ${{ steps.filter.outputs.images_changed }}
       # The branch this run is for, its base, and the commit under test, for
@@ -247,8 +248,50 @@ jobs:
             echo "exfil_guard_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_protection_changed=true" >> "$GITHUB_OUTPUT"
             echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
             echo "agent_isolation_changed=true" >> "$GITHUB_OUTPUT"
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
+          }
+
+          # Drop paths under a directory marked .ftignore from a changed-file
+          # list read on stdin, so a change touching only such bookkeeping
+          # directories (the vendor-promotion inventory, for one) never on its
+          # own sets code_changed or a layer flag and so never launches the test
+          # pipeline. Every path-based flag below pipes its diff through this one
+          # filter, so an ignored-only change cannot set any of them. Markers are
+          # resolved from the trusted base tree ($BASE), never the PR head, so a
+          # change that adds its own .ftignore cannot exempt the code beside it;
+          # a newly added or edited marker is itself a reviewable change.
+          #
+          # The matcher itself is run from the trusted base tree too, never from
+          # the PR checkout: a change could otherwise replace tools/ci/ftignore.py
+          # to drop reviewable paths and skip the review and test pipeline.
+          # $FTIGNORE_TRUSTED is a checkout of the base ref's tools/ci (see
+          # "Extract the matcher from the trusted base tree" below). This filter
+          # fails closed — it treats every path as reviewable, returning the input
+          # unchanged — on two conditions: when no trusted matcher could be
+          # obtained (a head that predates the file, or an unreadable base), and
+          # when the matcher exits non-zero after consuming its input (a bug in
+          # the trusted copy, a missing python3). The second case is why the input
+          # is captured first: a bare pipe would yield an empty list on matcher
+          # failure, silently clearing a change flag and skipping review/testing.
+          filter_ignored() {
+            local input result
+            input=$(cat)
+            if [ -z "$input" ]; then
+              return 0
+            fi
+            if [ -z "$FTIGNORE_TRUSTED" ] || [ ! -f "$FTIGNORE_TRUSTED/ftignore.py" ]; then
+              printf '%s\n' "$input"
+              return 0
+            fi
+            if result=$(printf '%s\n' "$input" \
+                | python3 "$FTIGNORE_TRUSTED/ftignore.py" filter --base "$BASE"); then
+              [ -n "$result" ] && printf '%s\n' "$result"
+              return 0
+            fi
+            echo "::warning::ftignore matcher failed — treating every changed path as reviewable" >&2
+            printf '%s\n' "$input"
           }
 
           # workflow_dispatch always runs the full pipeline
@@ -299,6 +342,25 @@ jobs:
             exit 0
           fi
 
+          # Extract the matcher from the trusted base tree. A pull request runs
+          # with its own checkout, so running tools/ci/ftignore.py from it would
+          # let a change rewrite the matcher to exempt its own code. git archive
+          # reads the base ref's tools/ci into a scratch directory — the same way
+          # the enforcement checks run a trusted copy of tools/ci/agent-protection
+          # from origin/master. ftignore.py imports no repository helper today,
+          # but the whole tools/ci subtree is taken so any helper it later gains
+          # travels with it. On any failure (the base predates the file, or git
+          # archive/tar is unavailable) $FTIGNORE_TRUSTED stays empty and
+          # filter_ignored fails closed, treating every changed path as reviewable.
+          FTIGNORE_TRUSTED=""
+          TRUSTED_CI_DIR="$(mktemp -d)"
+          if git archive "$BASE" tools/ci 2>/dev/null | tar -x -C "$TRUSTED_CI_DIR" 2>/dev/null \
+              && [ -f "$TRUSTED_CI_DIR/tools/ci/ftignore.py" ]; then
+            FTIGNORE_TRUSTED="$TRUSTED_CI_DIR/tools/ci"
+          else
+            echo "::warning::Could not extract tools/ci from the base tree ($BASE) — treating every changed path as reviewable"
+          fi
+
           # Look for non-doc code files (java, xml, yaml, yml, sh, py, groovy,
           # properties, Dockerfiles). Dockerfiles have no extension but are
           # build code — a Dockerfile-only change must set code_changed so the
@@ -328,6 +390,7 @@ jobs:
             '*.mts' '*.tsx' '*.gradle' '*.scala' '*.swift' '*.go' '*.rs' '*.cs' \
             '*/Dockerfile' 'Dockerfile' '.claude/settings.json' '.claude/hooks/' '.mvn/' \
             | grep -v '^docs/' | grep -v '\.md$' || true)
+          CODE_FILES=$(printf '%s\n' "$CODE_FILES" | filter_ignored)
           if [ -z "$CODE_FILES" ]; then
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "::notice::Docs-only change detected — skipping test pipeline"
@@ -340,7 +403,7 @@ jobs:
           # modified. Test jobs use these flags to skip when their layer
           # (and all layers below it) are unmodified.
           for layer in base compute domain engine extern studio; do
-            LAYER_FILES=$(git diff --name-only "$BASE" HEAD -- "${layer}/" || true)
+            LAYER_FILES=$(git diff --name-only "$BASE" HEAD -- "${layer}/" | filter_ignored)
             if [ -n "$LAYER_FILES" ]; then
               echo "${layer}_changed=true" >> "$GITHUB_OUTPUT"
               echo "::notice::Layer '${layer}' has changes"
@@ -360,7 +423,8 @@ jobs:
           # packaging drift broke ar-manager startup with "No module named
           # 'config'" and slipped through because no .py file changed with it.
           PY_FILES=$(git diff --name-only "$BASE" HEAD -- \
-            '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' || true)
+            '*.py' 'tools/mcp/requirements.txt' 'tools/mcp/*/Dockerfile' \
+            | filter_ignored)
           if [ -n "$PY_FILES" ]; then
             echo "python_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Python sources changed — running python-tests"
@@ -385,6 +449,7 @@ jobs:
           EVAL_FILES=$(git diff --name-only "$BASE" HEAD -- \
             docs/ CLAUDE.md base/ compute/ domain/ engine/ extern/ studio/ \
             flowtree/ tools/ .github/ .claude/ scripts/ || true)
+          EVAL_FILES=$(printf '%s\n' "$EVAL_FILES" | filter_ignored)
           if [ -n "$EVAL_FILES" ]; then
             echo "evals_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Eval inputs changed — running python-evals"
@@ -412,7 +477,8 @@ jobs:
             'tools/ci/agent-protection/exfil_guard_registration.py' \
             'tools/ci/agent-protection/test_exfil_guard_registration.py' \
             'tools/ci/agent-protection/check-quality-gates.sh' \
-            'tools/ci/agent-protection/test-check-quality-gates.sh' || true)
+            'tools/ci/agent-protection/test-check-quality-gates.sh' \
+            | filter_ignored)
           if [ -n "$GUARD_FILES" ]; then
             echo "exfil_guard_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Exfiltration guard control files changed — running guard regression suites"
@@ -426,7 +492,7 @@ jobs:
           # regression suites that python-tests runs; a change to any of those
           # scripts must run them, and none of them is a .py file.
           AP_FILES=$(git diff --name-only "$BASE" HEAD -- \
-            'tools/ci/agent-protection/' || true)
+            'tools/ci/agent-protection/' | filter_ignored)
           if [ -n "$AP_FILES" ]; then
             echo "agent_protection_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Agent-protection scripts changed — running their regression suites"
@@ -449,13 +515,34 @@ jobs:
           INFRA_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'tools/ci/infra-failure.sh' \
             'tools/ci/rerun-flaky-tests.sh' \
+            'tools/ci/github-api.sh' \
             'tools/tests/test-infra-classification.sh' \
-            '.github/workflows/analysis.yaml' || true)
+            'tools/tests/test-github-api-retry.sh' \
+            '.github/workflows/analysis.yaml' | filter_ignored)
           if [ -n "$INFRA_FILES" ]; then
             echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Infrastructure-failure classifier changed — running its regression suite"
           else
             echo "infra_classifier_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # Host install script detection. The native host install scripts
+          # under flowtree/runtime/agent/linux and the shared
+          # flowtree/runtime/agent/host/install-lib.sh are run and linted
+          # (shellcheck -x) by tools/tests/test_linux_host_install.py's
+          # ScriptHygieneTests, which python-tests discovers. None of those
+          # scripts (nor the flowtree-agent.service template that suite also
+          # reads) is a .py file, so a change to them would not set
+          # python_changed and the lint would never run on the edit — give them
+          # their own flag, the same reason the guard and classifier flags exist.
+          HOST_INSTALL_FILES=$(git diff --name-only "$BASE" HEAD -- \
+            'flowtree/runtime/agent/linux/' \
+            'flowtree/runtime/agent/host/' | filter_ignored)
+          if [ -n "$HOST_INSTALL_FILES" ]; then
+            echo "host_install_changed=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Host install scripts changed — running their regression suite"
+          else
+            echo "host_install_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
           # Agent volume isolation detection. The agent-volume-isolation job
@@ -469,7 +556,7 @@ jobs:
             'flowtree/runtime/agent/entrypoint.sh' \
             'tools/ci/validate_agent_volume_isolation.py' \
             'tools/ci/test_validate_agent_volume_isolation.py' \
-            '.github/workflows/analysis.yaml' || true)
+            '.github/workflows/analysis.yaml' | filter_ignored)
           if [ -n "$ISO_FILES" ]; then
             echo "agent_isolation_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Agent volume isolation inputs changed — running validation"
@@ -487,7 +574,7 @@ jobs:
             '*/Dockerfile' 'Dockerfile' '.dockerignore' \
             'flowtree/runtime/controller/docker-compose.yml' \
             'tools/mcp/' 'tools/tracker/' 'docs/' 'CLAUDE.md' \
-            '.github/workflows/analysis.yaml' || true)
+            '.github/workflows/analysis.yaml' | filter_ignored)
           if [ -n "$IMAGE_FILES" ]; then
             echo "images_changed=true" >> "$GITHUB_OUTPUT"
             echo "::notice::Container image inputs changed — running docker-build"
@@ -2159,6 +2246,45 @@ jobs:
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  # ─── Vendor-Promotion Log ──────────────────────────────────────────
+  # The log is a directory with one file per entry, so concurrent branches
+  # never edit the same file. This validates every entry and refuses a
+  # recreated single-file log. An entry is a Markdown file under docs/, which
+  # never sets code_changed, so this job depends only on `changes` and is NOT
+  # gated on code_changed: a branch that only adds an entry is still checked.
+  # A head without the script is judged by its merge base with origin/master:
+  # absent there means the branch predates it (skipped with a notice), present
+  # there means the branch removed or renamed it (fails). An unreadable base fails.
+  vendor-promotion-log:
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      - name: Check vendor-promotion log entries
+        run: |
+          if [ ! -f scripts/vendor-promotion-log.py ]; then
+            if ! git fetch --no-tags origin +refs/heads/master:refs/remotes/origin/master; then
+              echo "::error::could not fetch origin/master, so whether this head removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if ! BASE=$(git merge-base origin/master HEAD); then
+              echo "::error::this head has no merge base with origin/master, so whether it removed scripts/vendor-promotion-log.py cannot be decided"
+              exit 1
+            fi
+            if git cat-file -e "${BASE}:scripts/vendor-promotion-log.py" 2>/dev/null; then
+              echo "::error::scripts/vendor-promotion-log.py exists at this head's merge base with origin/master but is missing here — the validator was removed or renamed and cannot be disabled this way"
+              exit 1
+            fi
+            echo "::notice::scripts/vendor-promotion-log.py is not at this head's merge base with origin/master; the branch predates it, skipping"
+            exit 0
+          fi
+          python3 scripts/vendor-promotion-log.py check
+
   # ─── Python Unit Tests ─────────────────────────────────────────────
   # Runs the unittest suites that live alongside Python code under tools/.
   # Currently covers:
@@ -2172,12 +2298,14 @@ jobs:
   # on `changes` and runs in parallel with build/checkstyle. Fails the PR
   # when any test fails, and a failure is submitted straight away by
   # auto-resolve-python, which quotes the output this job uploads. Gated on
-  # python_changed, exfil_guard_changed, agent_protection_changed or
-  # infra_classifier_changed, so the guard suites still run when only its shell
-  # adapter, allowlist, or settings.json registration changed, the branch-check
-  # suites run when an agent-protection script changed, and the infrastructure
-  # classifier's suites run when only its shell scripts or this file's
-  # auto-review wiring changed — none of which set python_changed.
+  # python_changed, exfil_guard_changed, agent_protection_changed,
+  # infra_classifier_changed or host_install_changed, so the guard suites still
+  # run when only its shell adapter, allowlist, or settings.json registration
+  # changed, the branch-check suites run when an agent-protection script
+  # changed, the infrastructure classifier's suites run when only its shell
+  # scripts or this file's auto-review wiring changed, and the host-install
+  # script lint runs when only those shell scripts changed — none of which set
+  # python_changed.
   python-tests:
     needs: changes
     if: >-
@@ -2185,7 +2313,8 @@ jobs:
       (needs.changes.outputs.python_changed == 'true' ||
        needs.changes.outputs.exfil_guard_changed == 'true' ||
        needs.changes.outputs.agent_protection_changed == 'true' ||
-       needs.changes.outputs.infra_classifier_changed == 'true')
+       needs.changes.outputs.infra_classifier_changed == 'true' ||
+       needs.changes.outputs.host_install_changed == 'true')
     runs-on: ubuntu-latest
     # `bash` (rather than the default shell) runs every step with pipefail, so
     # piping a suite through `tee` still fails the step when the suite fails.
@@ -2213,6 +2342,17 @@ jobs:
           # test_migrate_workstreams.py needs pyyaml.
           python3 -m pip install -r tools/mcp/requirements.txt pyyaml
 
+      # The Linux host install scripts (flowtree/runtime/agent/linux plus the
+      # shared host/install-lib.sh) are linted by
+      # tools/tests/test_linux_host_install.py's ScriptHygieneTests, which skip
+      # themselves when shellcheck is not on PATH. Install it so that lint runs
+      # here rather than silently skipping. tools/tests/test_shellcheck_in_ci.py
+      # pins this step to the job that discovers tools/tests.
+      - name: Install shellcheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
       - name: Run ar-manager MCP tests
         run: python3 -m unittest discover -v -s tools/mcp/manager -p "test_*.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
@@ -2235,6 +2375,7 @@ jobs:
           python3 -m unittest discover -v -s tools/ci -p "test_copilot_review_status.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_extract_branch_todos.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
           python3 -m unittest discover -v -s tools/ci -p "test_extract_crash_reports.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+          python3 -m unittest discover -v -s tools/ci -p "test_ftignore.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The shared infrastructure-failure classifier (tools/ci/infra-failure.sh)
       # is a shell script, so its INFRA_SIGNATURES regex is exercised against
@@ -2243,6 +2384,13 @@ jobs:
       # fetch, so this is the only CI coverage of the operational signatures.
       - name: Run infrastructure classifier tests
         run: bash tools/tests/test-infra-classification.sh 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The shared GitHub API retry helper (ci_gh_api): a transient 5xx/429/
+      # connection failure is retried with backoff, a 4xx other than 429 fails
+      # at once, and the retries are bounded. Driven by a fake `gh` on PATH, so
+      # it needs no network — the only CI coverage of the retry classification.
+      - name: Run GitHub API retry helper tests
+        run: bash tools/tests/test-github-api-retry.sh 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The exfiltration guard's decision logic is Python under
       # .claude/hooks/lib; its tests build scratch git repositories and
@@ -2285,6 +2433,17 @@ jobs:
       # pin its registration in .claude/settings.json.
       - name: Run private link hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_private_url_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The unbacked-promise Stop hook blocks a reply that promises a future
+      # action nothing will trigger; these cover its detection and backing rules.
+      - name: Run unbacked promise stop hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_stop_promise_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The vendor-promotion hook refuses an edit that adds vendor attribution or
+      # a claude.ai link to any file, and any write to the claude.ai document
+      # connector; these also pin its registration in .claude/settings.json.
+      - name: Run vendor promotion hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_vendor_promotion_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # A branch that tracks master blocks every tool call until it is fixed;
       # these cover what such a session may still run.
@@ -2450,9 +2609,18 @@ jobs:
             | awk '{print "- repo working tree: " $1}' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build ar-manager image
-        run: docker build -f tools/mcp/manager/Dockerfile -t ar-manager:ci .
+        env:
+          # The commit the checkout above fetched. The build context has no
+          # .git, so the image learns it from this build argument, as in
+          # rebuild.sh; without it consult reports the corpus commit "unknown".
+          CORPUS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          docker build --build-arg "CORPUS_COMMIT=${CORPUS_COMMIT}" \
+            -f tools/mcp/manager/Dockerfile -t ar-manager:ci .
 
       - name: Verify the documentation corpus reached the image
+        env:
+          CORPUS_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           # Assert the corpus is present and non-trivial. An empty or missing
           # corpus would leave memory_recall's documentation grounding silently
@@ -2472,6 +2640,14 @@ jobs:
             echo "::error::${LEAKED} Java sources leaked into the image docs corpus."
             exit 1
           fi
+          # The snapshot index must record the commit passed as CORPUS_COMMIT.
+          RECORDED=$(docker run --rm --entrypoint python ar-manager:ci -c \
+            'import json, os; print(json.load(open(os.environ["AR_SNAPSHOT_INDEX"]))["corpus"]["commit"])')
+          echo "- corpus commit: $RECORDED" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$RECORDED" != "$CORPUS_COMMIT" ]; then
+            echo "::error::The image's snapshot index records corpus commit '${RECORDED}', expected '${CORPUS_COMMIT}'."
+            exit 1
+          fi
 
       - name: Verify the server starts in the packaged layout
         run: |
@@ -2481,10 +2657,76 @@ jobs:
             'import ast, sys; ast.parse(open("/app/server.py").read()); print("server.py present and parseable")'
 
       - name: Build ar-memory image
-        run: docker build -f tools/mcp/memory/Dockerfile -t ar-memory:ci tools/mcp/memory
+        run: docker build -f tools/mcp/memory/Dockerfile -t ar-memory:ci tools/mcp
+
+      - name: Verify the memory server imports in the packaged layout
+        # Building is not enough: a module the server imports but the image
+        # lacks only fails when the server starts.
+        run: docker run --rm --entrypoint python ar-memory:ci -c "import store, server"
 
       - name: Build ar-tracker image
         run: docker build -f tools/tracker/Dockerfile -t ar-tracker:ci tools/tracker
+
+  # ─── Deploy Rehearsal ──────────────────────────────────────────────
+  # Runs the deploy itself, short of touching a running stack: the exact
+  # `flowtree/runtime/rebuild.sh` the Deploy Controller Stack workflow runs,
+  # with --rehearse. That is the deploy's own Maven build, every image build
+  # with the deploy's flags (--no-cache --pull, controller stack and agent
+  # pool), and the deploy's own preflight, which starts ar-memory, ar-tracker,
+  # flowtree-controller and ar-manager from the new images and requires every
+  # healthcheck to pass. There is no second description of the deploy to
+  # drift from the first: a change to rebuild.sh, a compose file, a
+  # Dockerfile, a build context or anything an image imports is exercised
+  # here because it is exercised by the deploy.
+  #
+  # Unconditional on purpose. It carries no path gate: a path list is a guess
+  # at what the images depend on, and the guess is how a packaging break
+  # reaches the deploy. It runs in validate runs (All Checks) and in master's
+  # push run (Test Checks), and deploy.yaml refuses to deploy a master commit
+  # whose push run has no successful `Deploy rehearsal` job. It is skipped
+  # only in a deployment-started test run, whose head the validate run
+  # already rehearsed.
+  #
+  # ubuntu-24.04-arm: the deploy host builds linux/arm64 images, so the
+  # rehearsal builds for the same architecture. Uploads no coverage, so per
+  # the analysis.needs rule it is NOT in that list; it IS in all-checks.
+  deploy-rehearsal:
+    name: Deploy rehearsal
+    needs: changes
+    if: needs.changes.result == 'success' && github.event_name != 'deployment'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      # The deploy host (the native macOS ar-deploy runner) builds with its own
+      # installed JDK, never actions/setup-java, so the rehearsal does the same:
+      # it selects the JDK of the expected major the hosted image already ships
+      # through the shared select-jdk action. This also keeps the single hosted
+      # setup-java contract (test_self_hosted_jdk.py) intact on this arm runner.
+      - name: Select and verify JDK
+        uses: ./.github/actions/select-jdk
+        with:
+          expected-major: ${{ env.EXPECTED_JDK_MAJOR }}
+
+      - name: Restore Maven dependencies
+        uses: ./.github/actions/restore-maven-cache
+        with:
+          cache-version: ${{ env.HOSTED_MAVEN_CACHE_VERSION }}
+
+      - name: Rehearse the deploy
+        env:
+          # Every host path the stack uses lives under this scratch directory.
+          FLOWTREE_HOST_DIR: ${{ runner.temp }}/flowtree
+          FLOWTREE_CONTROLLER_ENV: ${{ runner.temp }}/flowtree/secrets/controller.env
+          FLOWTREE_AGENT_ENV: ${{ runner.temp }}/flowtree/secrets/agent.env
+          FLEET_BIND_ADDR: 127.0.0.1
+          DEPLOY_WAIT_TIMEOUT: '900'
+        run: ./flowtree/runtime/rebuild.sh --rehearse --agents
 
   # ─── Flowtree Tests ────────────────────────────────────────────────
   # Runs in parallel with the test matrix after the validation gates.
@@ -4696,6 +4938,65 @@ jobs:
             echo "earlier=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # An ignored-only push settles the review loop instead of starting another
+      # round. When the diff since the previous validate run's head touches only
+      # directories marked .ftignore (a recorded vendor-promotion log entry, for
+      # one) there is nothing new to review: all reviewable changes were in an
+      # earlier delta a previous run already saw. The job that made the commit
+      # starts the settled CI from the controller
+      # (JobCompletionEvent.isSettledWithoutReview), so this run stages no review
+      # and uploads a review-settled marker the PR status labeller reads instead
+      # of reporting "no agent was sent". One definition of "ignored" lives in
+      # tools/ci/ftignore.py; a head that predates it, or a branch with no
+      # previous validate run, leaves ignored_only=false and reviews as before.
+      - name: Detect an ignored-only push
+        id: ignored
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          BRANCH: ${{ needs.changes.outputs.branch }}
+          HEAD_SHA: ${{ needs.changes.outputs.head_sha }}
+        run: |
+          RESULT=false
+          if [ -f tools/ci/ftignore.py ]; then
+            # Only this workflow's own validate runs count as a previous head:
+            # the branch may have runs of other pull_request workflows, and the
+            # newest of those for an older head would make PREV an unrelated
+            # commit and the diff miss reviewable changes. Scope the query to
+            # analysis.yaml's completed pull_request runs.
+            PREV=$(gh api \
+              "/repos/$REPO/actions/workflows/analysis.yaml/runs?event=pull_request&branch=$BRANCH&status=completed&per_page=50" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID) | .head_sha] | map(select(. != \"$HEAD_SHA\")) | .[0]" \
+              2>/dev/null || true)
+            if [ -n "$PREV" ] && [ "$PREV" != "null" ] && git cat-file -e "$PREV^{commit}" 2>/dev/null; then
+              # Resolve markers from the trusted previous head ($PREV), already
+              # reviewed, not the current head: a marker added since then cannot
+              # exempt the code beside it, and the marker change is itself
+              # reviewable. The matcher itself is also run from $PREV's tree, not
+              # the PR checkout, so a change cannot replace tools/ci/ftignore.py to
+              # report its own push as ignored-only and skip review. git archive
+              # extracts the trusted tools/ci, as the enforcement checks do from
+              # origin/master; if it cannot be obtained, ignored_only stays false
+              # and the run reviews as before — the fail-closed direction here.
+              TRUSTED_CI_DIR="$(mktemp -d)"
+              if git archive "$PREV" tools/ci 2>/dev/null | tar -x -C "$TRUSTED_CI_DIR" 2>/dev/null \
+                  && [ -f "$TRUSTED_CI_DIR/tools/ci/ftignore.py" ]; then
+                if git diff --name-only "$PREV..$HEAD_SHA" \
+                    | python3 "$TRUSTED_CI_DIR/tools/ci/ftignore.py" all-ignored --base "$PREV"; then
+                  RESULT=true
+                  echo "::notice::Changes since the previous validate run ($PREV) are all under .ftignore-marked directories — settling the review loop instead of starting another round"
+                  mkdir -p "${{ runner.temp }}/review-settled"
+                  printf 'head=%s\nprevious=%s\n' "$HEAD_SHA" "$PREV" \
+                    > "${{ runner.temp }}/review-settled/review-settled.txt"
+                fi
+              else
+                echo "::warning::Could not extract tools/ci from the previous head ($PREV) — reviewing this push instead of settling"
+              fi
+            fi
+          fi
+          echo "ignored_only=$RESULT" >> "$GITHUB_OUTPUT"
+
       - name: Check quality gates
         if: needs.changes.outputs.code_changed == 'true' && needs.build.result == 'success' && needs.code-policy-check.outputs.passed == 'true'
         id: quality
@@ -4725,8 +5026,16 @@ jobs:
       # it up — auto-resolve only handles long-running test failures. The
       # long-running test jobs play no part here; their failures are
       # auto-resolve's, in the test run.
+      # An ignored-only push settles the loop and must not dispatch a review.
+      # Skipping the route selection leaves steps.route.outputs.route empty, so
+      # every route-specific prompt-build and staging step below (each gated on
+      # that output) is skipped rather than run: a failing prompt or staging step
+      # can no longer fail this job and leave the PR at "ci: needs attention"
+      # instead of settling. The review-settled marker is still uploaded (its
+      # own step runs on !cancelled()), and the Summary step reports the settle.
       - name: Select prompt
         id: route
+        if: steps.ignored.outputs.ignored_only != 'true'
         env:
           CODE_CHANGED: ${{ needs.changes.outputs.code_changed }}
           BUILD_RESULT: ${{ needs.build.result }}
@@ -5054,12 +5363,24 @@ jobs:
 
       - name: Upload staged request
         id: upload
-        if: ${{ !cancelled() && inputs.auto_resolve != 'false' && hashFiles('auto-review-request/submit.env') != '' }}
+        if: ${{ !cancelled() && inputs.auto_resolve != 'false' && hashFiles('auto-review-request/submit.env') != '' && steps.ignored.outputs.ignored_only != 'true' }}
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
           name: auto-review-request
           path: auto-review-request/
+          retention-days: 1
+
+      # The signal the PR status labeller reads for an ignored-only settle: a
+      # completed validate run with this marker and no review submission is the
+      # loop settling, not a run that finished without sending an agent.
+      - name: Upload review-settled marker
+        if: ${{ !cancelled() && steps.ignored.outputs.ignored_only == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: review-settled
+          path: ${{ runner.temp }}/review-settled/
           retention-days: 1
 
       - name: Summary
@@ -5070,10 +5391,17 @@ jobs:
           COPILOT_AVAILABLE: ${{ steps.copilot.outputs.copilot_available }}
           INFRA_ONLY: ${{ steps.infra.outputs.infra_only }}
           EARLIER: ${{ steps.earlier.outputs.earlier }}
+          IGNORED_ONLY: ${{ steps.ignored.outputs.ignored_only }}
         run: |
           {
             echo "## Auto-Review"
             echo ""
+            if [ "$IGNORED_ONLY" = "true" ]; then
+              echo "> **Settled on ignored-only changes** — the changes since the previous validate run are all under \`.ftignore\`-marked directories, so there is nothing to review. No agent was dispatched; the job that made the commit starts the test run."
+              echo ""
+              echo "_Nothing was submitted._"
+              exit 0
+            fi
             if [ "$EARLIER" = "true" ]; then
               echo "> **Already handed off** — an earlier attempt of this run staged a review request for this commit, so this re-run of the gates (after an infrastructure retry) starts no second review round."
               echo ""
@@ -6025,10 +6353,12 @@ jobs:
       - test-timeout-check
       - duplicate-code-check
       - checkstyle
+      - vendor-promotion-log
       - python-tests
       - python-evals
       - agent-volume-isolation
       - docker-build
+      - deploy-rehearsal
       - test-flowtree
       - agent-e2e-faults
       - test
@@ -6061,10 +6391,12 @@ jobs:
           DUPLICATE_CODE_RESULT: ${{ needs.duplicate-code-check.result }}
           CHECKSTYLE_RESULT: ${{ needs.checkstyle.result }}
           CHECKSTYLE_PASSED: ${{ needs.checkstyle.outputs.passed }}
+          VENDOR_PROMOTION_LOG_RESULT: ${{ needs.vendor-promotion-log.result }}
           PYTHON_TESTS_RESULT: ${{ needs.python-tests.result }}
           PYTHON_EVALS_RESULT: ${{ needs.python-evals.result }}
           AGENT_VOLUME_ISOLATION_RESULT: ${{ needs.agent-volume-isolation.result }}
           DOCKER_BUILD_RESULT: ${{ needs.docker-build.result }}
+          DEPLOY_REHEARSAL_RESULT: ${{ needs.deploy-rehearsal.result }}
           TEST_FLOWTREE_RESULT: ${{ needs.test-flowtree.result }}
           AGENT_E2E_FAULTS_RESULT: ${{ needs.agent-e2e-faults.result }}
           TEST_RESULT: ${{ needs.test.result }}
@@ -6104,10 +6436,12 @@ jobs:
           check_job "agent-commit-validation" "$AGENT_COMMIT_RESULT"
           check_job "test-timeout-check"      "$TEST_TIMEOUT_RESULT"
           check_job "duplicate-code-check"    "$DUPLICATE_CODE_RESULT"
+          check_job "vendor-promotion-log"    "$VENDOR_PROMOTION_LOG_RESULT"
           check_job "python-tests"            "$PYTHON_TESTS_RESULT"
           check_job "python-evals"            "$PYTHON_EVALS_RESULT"
           check_job "agent-volume-isolation"  "$AGENT_VOLUME_ISOLATION_RESULT"
           check_job "docker-build"            "$DOCKER_BUILD_RESULT"
+          check_job "deploy-rehearsal"        "$DEPLOY_REHEARSAL_RESULT"
           check_job "test-flowtree"           "$TEST_FLOWTREE_RESULT"
           check_job "agent-e2e-faults"        "$AGENT_E2E_FAULTS_RESULT"
           check_job "test"                    "$TEST_RESULT"
@@ -6147,10 +6481,12 @@ jobs:
           echo "| test-timeout-check | ${{ needs.test-timeout-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| duplicate-code-check | ${{ needs.duplicate-code-check.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| checkstyle | ${{ needs.checkstyle.result }} (passed=${{ needs.checkstyle.outputs.passed }}) |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| vendor-promotion-log | ${{ needs.vendor-promotion-log.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-tests | ${{ needs.python-tests.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| python-evals | ${{ needs.python-evals.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-volume-isolation | ${{ needs.agent-volume-isolation.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| docker-build | ${{ needs.docker-build.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| deploy-rehearsal | ${{ needs.deploy-rehearsal.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| test-flowtree | ${{ needs.test-flowtree.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| agent-e2e-faults | ${{ needs.agent-e2e-faults.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| test | ${{ needs.test.result }} |" >> "$GITHUB_STEP_SUMMARY"

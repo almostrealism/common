@@ -27,6 +27,7 @@ import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.HardwareFeatures;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.mem.MemorySharingRegime;
 
 import java.util.Collections;
 import java.util.List;
@@ -102,8 +103,23 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	/** The recorded forward-pass input (when input tracking is enabled). */
 	private PackedCollection input;
 
-	/** The recorded forward-pass output. */
+	/**
+	 * The recorded forward-pass output. It is created when it is first needed rather than
+	 * by {@link #init}: by the first push of this layer's cells, or by {@link #getOutput()}.
+	 * Unless it is {@link #retainOutput() retained} it is
+	 * {@link PackedCollection#setTransient(boolean) transient}, so that a
+	 * {@link MemorySharingRegime} may share its memory with other transient memory.
+	 */
 	private PackedCollection output;
+
+	/**
+	 * Whether this layer records its output, as requested from {@link #init}. The
+	 * {@link #output} field cannot serve as this flag, because the buffer is created lazily.
+	 */
+	private boolean outputTracking;
+
+	/** Whether the output must keep a buffer of its own, never shared with other memory. */
+	private boolean outputRetained;
 
 	/**
 	 * Creates a layer with a no-op setup operation and no learnable weights.
@@ -208,11 +224,12 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	/**
 	 * Initializes tracking buffers and wires up the entry/exit pipeline.
 	 *
-	 * <p>When {@code outputTracking} is true, a {@link PackedCollection} is allocated for
-	 * the output and the forward cell is wrapped so that every push copies its result into
-	 * that buffer. When {@code inputTracking} is additionally true, a second buffer is
-	 * allocated for the input and the entry cell copies each incoming value before forwarding
-	 * it. If neither is requested the method returns immediately without allocating buffers.</p>
+	 * <p>When {@code outputTracking} is true, the forward cell is wrapped so that every push
+	 * copies its result into an output buffer. That buffer is not allocated here: it is created
+	 * the first time a push of this layer's cells, or a call to {@link #getOutput()}, needs it.
+	 * When {@code inputTracking} is additionally true, a buffer is allocated for the input and
+	 * the entry cell copies each incoming value before forwarding it. If neither is requested
+	 * the method returns immediately without allocating buffers.</p>
 	 *
 	 * @param inputShape    the expected shape of data arriving at this layer's forward cell
 	 * @param inputTracking whether to capture the forward-pass input in a buffer
@@ -230,7 +247,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 		this.inputTrackingEnabled = inputTracking;
 		this.input = inputTracking ? new PackedCollection(inputShape) : null;
-		this.output = outputTracking ? new PackedCollection(outputShape) : null;
+		this.outputTracking = outputTracking;
 
 		this.entry = Cell.of((in, next) -> {
 			if (this.input == null) {
@@ -251,7 +268,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		});
 		this.entry.setReceptor(forward);
 
-		this.exit = Cell.of((in, next) -> output(in, p(output)));
+		this.exit = Cell.of((in, next) -> output(in, p(outputForPush())));
 		this.forward.setReceptor(exit);
 	}
 
@@ -267,6 +284,11 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * entry cell automatically uses the correct path on the next forward pass. No cell
 	 * rebuild is needed.</p>
 	 *
+	 * <p>Turning tracking off releases the input buffer, and turning it on again creates a new
+	 * one. A backward cell that reads the recorded input must therefore obtain it from
+	 * {@link #getInput()} when it is pushed, as the {@link BackPropagationCell}s wired by
+	 * {@link LayerFeatures} do, rather than keep the buffer it saw when it was wired.</p>
+	 *
 	 * <p>Must be called before the computation graph is optimized (i.e., before
 	 * {@code Process.optimize()} or {@code OperationList.flatten().optimize()}).
 	 * Calling it after optimization has undefined behavior.</p>
@@ -276,7 +298,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 */
 	@Override
 	public void setInputTracking(boolean inputTracking) {
-		if (this.output == null) {
+		if (!this.outputTracking) {
 			throw new IllegalStateException("Layer has not been initialized");
 		}
 
@@ -289,11 +311,18 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		if (inputTracking && this.input == null) {
 			this.input = new PackedCollection(this.inputShape);
 		} else if (!inputTracking && this.input != null) {
-			// TODO(review): BackPropagationCell captures this buffer at layer creation; destroying it here can leave the backward cell referencing a freed PackedCollection if tracking is re-enabled.
 			this.input.destroy();
 			this.input = null;
 		}
 	}
+
+	/**
+	 * Returns whether the entry cell records forward-pass inputs, as last set by {@link #init}
+	 * or {@link #setInputTracking(boolean)}. A compile without backpropagation turns it off.
+	 *
+	 * @return true when inputs are recorded for the backward pass
+	 */
+	public boolean isInputTracking() { return inputTrackingEnabled; }
 
 	/**
 	 * Builds the output recording operation, optionally appending a monitor push.
@@ -326,10 +355,96 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 
 	/**
 	 * Returns the recorded forward-pass output, or {@code null} if output tracking is disabled.
+	 * The buffer is created by this call if no push has created it yet.
+	 *
+	 * <p>The output is transient memory, which a model compiled for inference shares with other
+	 * transient memory whose contents are never needed at the same time (see
+	 * {@link MemorySharingRegime}); a shared output holds this layer's values only between this
+	 * layer's write and the next write by memory sharing it. Such an output is not returned: a
+	 * caller that needs it after a pass calls {@link #retainOutput()} before the model is
+	 * compiled. When the compiled model is destroyed, the shared memory is released and a new
+	 * output is created the next time it is needed.</p>
 	 *
 	 * @return the output buffer populated during the last forward pass, or {@code null}
+	 * @throws IllegalStateException if the output shares memory with other memory
 	 */
-	public PackedCollection getOutput() { return output; }
+	public PackedCollection getOutput() {
+		if (isOutputShared()) {
+			throw new IllegalStateException("The output of " + getName() + " shares memory with other " +
+					"memory of a model compiled for inference, and is overwritten during each pass; " +
+					"call retainOutput() on the layer, or retain the outputs of its Model, before compiling");
+		}
+
+		return outputTracking ? output() : null;
+	}
+
+	/**
+	 * Returns the output buffer for a push of this layer's cells, creating it if needed.
+	 *
+	 * @return the output buffer the pushed operations write and read
+	 * @throws IllegalStateException if the output shares memory with other memory, which is to
+	 *                               say the layer belongs to a model that was already compiled for
+	 *                               inference with memory sharing and is still in use
+	 */
+	private PackedCollection outputForPush() {
+		if (isOutputShared()) {
+			throw new IllegalStateException("The output of " + getName() + " shares memory with other " +
+					"memory of a model compiled for inference with memory sharing; that model " +
+					"cannot be compiled again while the compiled model is in use");
+		}
+
+		return output();
+	}
+
+	/**
+	 * Returns the output buffer, creating it when there is none, or when the one there is has
+	 * no memory because the {@link MemorySharingRegime} it was shared under was released.
+	 *
+	 * @return the output buffer
+	 */
+	private PackedCollection output() {
+		if (output == null || output.isDestroyed()) {
+			output = new PackedCollection(outputShape);
+			output.setTransient(!outputRetained);
+		}
+
+		return output;
+	}
+
+	/**
+	 * Keeps a buffer of this layer's own for its output, so that it is never shared with other
+	 * memory when the model is compiled for inference and {@link #getOutput()} remains valid
+	 * after a pass. It must be called before the model is compiled.
+	 *
+	 * @throws IllegalStateException if the output already shares memory with other memory
+	 */
+	public void retainOutput() {
+		if (isOutputShared()) {
+			throw new IllegalStateException("The output of " + getName() + " is already shared");
+		}
+
+		this.outputRetained = true;
+		if (output != null) output.setTransient(false);
+	}
+
+	/**
+	 * Returns whether {@link #retainOutput()} has been called on this layer.
+	 *
+	 * @return true when the output keeps a buffer of its own
+	 */
+	public boolean isOutputRetained() { return outputRetained; }
+
+	/**
+	 * Returns whether the output of this layer shares memory with other memory, which is the
+	 * case for most layers of a model compiled for inference while the compiled model is in use:
+	 * the transient output has been moved onto shared memory. {@link #getOutput()} throws while
+	 * it does.
+	 *
+	 * @return true when the output is shared
+	 */
+	public boolean isOutputShared() {
+		return output != null && output.isTransient() && output.getDelegate() != null;
+	}
 
 	/** {@inheritDoc} */
 	@Override
@@ -365,13 +480,13 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 */
 	@Override
 	public Cell<PackedCollection> getForward() {
-		if (this.output == null) {
+		if (!this.outputTracking) {
 			return this.forward;
 		} else if (fw == null) {
 			fw = Cell.of((in, next) -> {
 				OperationList op = new OperationList(getName() + " Layer (Forward)");
 				op.add(entry.push(in));
-				if (next != null) op.add(next.push(p(output)));
+				if (next != null) op.add(next.push(p(outputForPush())));
 				return op;
 			});
 		}
@@ -426,6 +541,8 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 *
 	 * <p>Releases all resources held by this layer, including the forward and backward cells,
 	 * the input/output tracking buffers, the setup operation, and all weight collections.
+	 * An output that shares memory belongs to the {@link MemorySharingRegime} that shares it,
+	 * and is released with it rather than here.
 	 * After this call the layer is no longer usable.</p>
 	 */
 	@Override
@@ -433,7 +550,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 		Destroyable.destroy(forward);
 		Destroyable.destroy(backward);
 		Destroyable.destroy(input);
-		Destroyable.destroy(output);
+		if (!isOutputShared()) Destroyable.destroy(output);
 		Destroyable.destroy(setup);
 
 		if (weights != null) {

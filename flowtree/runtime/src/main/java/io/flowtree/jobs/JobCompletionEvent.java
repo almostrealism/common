@@ -137,6 +137,14 @@ public class JobCompletionEvent {
     private List<String> skippedFiles;
     /** Whether the commit was pushed to the remote origin. */
     private boolean pushed;
+    /**
+     * Whether every change this job committed falls under a directory marked
+     * {@code .ftignore} (see {@link io.flowtree.git.FtignoreMatcher}). Computed
+     * by the job, which has the working tree, and carried so the controller can
+     * treat such a commit as settling the review loop without inspecting it; see
+     * {@link #isSettledWithoutReview()}.
+     */
+    private boolean onlyIgnoredChanges;
 
     /** Human-readable description of the error, if the job failed. */
     private String errorMessage;
@@ -318,6 +326,7 @@ public class JobCompletionEvent {
                 JsonFieldExtractor.extractStringArray(body, "stagedFiles"),
                 JsonFieldExtractor.extractStringArray(body, "skippedFiles"),
                 JsonFieldExtractor.extractBoolean(body, "pushed"));
+        withOnlyIgnoredChanges(JsonFieldExtractor.extractBoolean(body, "onlyIgnoredChanges"));
         String pullRequestUrl = JsonFieldExtractor.extractString(body, "pullRequestUrl");
         if (pullRequestUrl != null) withPullRequestUrl(pullRequestUrl);
         // The instructions already travel in errorMessage; only the location is restored.
@@ -371,12 +380,16 @@ public class JobCompletionEvent {
     }
 
     /**
-     * Sets the error message for this event.
-     * Intended for use by subclass factory methods.
+     * Sets the error message for this event. Used by subclass factory methods
+     * and by {@link JobStatsStore#rowToEvent} to restore the persisted
+     * {@code error_message} onto an event — such as a {@link Status#SUCCESS}
+     * event — whose factory does not take one, so a diagnostic summary (for
+     * example enforcement-rule retirement reasons) survives the database round
+     * trip.
      *
      * @param errorMessage the error message
      */
-    protected void setErrorMessage(String errorMessage) {
+    public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
     }
 
@@ -618,6 +631,44 @@ public class JobCompletionEvent {
     }
 
     /**
+     * Returns whether this successful completion ends the review loop: either it
+     * changed nothing ({@link #isSuccessWithoutChanges()}), or every change it
+     * committed falls under an {@code .ftignore}-marked directory
+     * ({@link #isOnlyIgnoredChanges()}). An ignored-only commit — a recorded
+     * vendor-promotion log entry, for one — is pushed but requires no review, so
+     * it settles the loop and starts the settled CI exactly as a change-free
+     * review does, rather than triggering another review round.
+     *
+     * @return {@code true} when a successful job left no change that requires review
+     */
+    public boolean isSettledWithoutReview() {
+        return isSuccessWithoutChanges()
+                || (status == Status.SUCCESS
+                        && targetBranch != null && !targetBranch.isEmpty()
+                        && onlyIgnoredChanges);
+    }
+
+    /**
+     * Returns whether every change this job committed falls under an
+     * {@code .ftignore}-marked directory.
+     *
+     * @return {@code true} when all committed changes are ignored paths
+     */
+    public boolean isOnlyIgnoredChanges() { return onlyIgnoredChanges; }
+
+    /**
+     * Records whether every change this job committed falls under an
+     * {@code .ftignore}-marked directory.
+     *
+     * @param onlyIgnoredChanges {@code true} when all committed changes are ignored
+     * @return this event for chaining
+     */
+    public JobCompletionEvent withOnlyIgnoredChanges(boolean onlyIgnoredChanges) {
+        this.onlyIgnoredChanges = onlyIgnoredChanges;
+        return this;
+    }
+
+    /**
      * Returns whether this job pushed the primary repository's changed files to
      * its branch.
      *
@@ -700,6 +751,14 @@ public class JobCompletionEvent {
     public double getCostUsd() { return 0; }
     /** Returns the number of turns, or 0 for non-Claude jobs. */
     public int getNumTurns() { return 0; }
+    /** Returns the input tokens the job consumed, or 0 when not captured. */
+    public long getInputTokens() { return 0; }
+    /** Returns the output tokens the job produced, or 0 when not captured. */
+    public long getOutputTokens() { return 0; }
+    /** Returns the cache-read tokens the job consumed, or 0 when not captured. */
+    public long getCacheReadTokens() { return 0; }
+    /** Returns the cache-write tokens the job produced, or 0 when not captured. */
+    public long getCacheWriteTokens() { return 0; }
     /** Returns the session subtype (stop reason), or null for non-Claude jobs. */
     public String getSubtype() { return null; }
     /** Returns whether the session is an error, always false for non-Claude jobs. */
@@ -946,6 +1005,7 @@ public class JobCompletionEvent {
         root.put("targetBranch", targetBranch);
         root.put("commitHash", commitHash);
         root.put("pushed", pushed);
+        root.put("onlyIgnoredChanges", onlyIgnoredChanges);
 
         ArrayNode stagedArray = root.putArray("stagedFiles");
         for (String f : stagedFiles) stagedArray.add(f);
@@ -970,6 +1030,11 @@ public class JobCompletionEvent {
         root.put("durationApiMs", getDurationApiMs());
         root.put("costUsd", getCostUsd());
         root.put("numTurns", getNumTurns());
+
+        root.put("inputTokens", getInputTokens());
+        root.put("outputTokens", getOutputTokens());
+        root.put("cacheReadTokens", getCacheReadTokens());
+        root.put("cacheWriteTokens", getCacheWriteTokens());
 
         root.put("subtype", getSubtype());
         root.put("sessionIsError", isSessionError());

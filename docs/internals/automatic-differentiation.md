@@ -170,12 +170,34 @@ input), then the chain-rule matrix, then `deltaMatrix` as the last resort.
 | `CollectionSumComputation` | `deltaDependent` | every element of a group gets the group output's weight; a tangent is summed over each group |
 | `PackedCollectionRepeat` | `deltaDependent` | each input element appears in `r` copies with derivative 1, so `OUT` sums the copies' weights and `IN` repeats the input's tangent |
 | `CollectionMaxComputation` | `deltaDependent` | the derivative of the selected (argmax) element; `max` is not linear |
-| `CollectionExponentComputation` | `deltaDependent` | power rule `d/dx[uᵛ] = v·u^(v-1)·du/dx` when the base depends on the target and the exponent is constant |
+| `IndexProjectionProducerComputation` (permute, enumerate, subset, and with them `transpose()`) | `deltaDependent` → `deltaProjected` | each output is one input element, so `IN` applies the same projection to the tangent (`projectionOf`), and `OUT` sends the weight back through `inverseProjection` — the inverse permutation for `CollectionPermute`, and for a `PackedCollectionEnumerate` that is a permutation (how `transpose()` is built); a projection with no inverse (one that repeats or skips elements) contracts the Jacobian |
+| `CollectionExponentComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | power rule: `deltaElement(1)` is `v·u^(v-1)`, the partial for the base; no partial is given for an exponent that depends on the target |
+| `CollectionMinusComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | `-1` at every element, so a reduced delta negates the weight or the tangent; every `subtract` goes through it |
+| `UnaryCollectionComputation` (sine, cosine, hyperbolic tangent), `CollectionExponentialComputation`, `CollectionLogarithmComputation` | `deltaElement` (+ `deltaDependent` for the `NONE` Jacobian) | the cofactor `g'(f(x))` — `cos x`, `-sin x`, `1 - tanh² x`, `eˣ`, `1/x` — which the `NONE` rule also multiplies by |
 
 The product computation shows the pattern clearly: `deltaElement(i)` returns the product of every
 *other* operand, which the dispatcher turns into both reduced deltas and the Jacobian. The override
 of `deltaDependent` there handles only the `NONE` Jacobian specially (via `expandAndMultiply`),
 deferring to `super.deltaDependent` for the reduced axes.
+
+An element-wise computation that implements only its `NONE` Jacobian is a defect, not a
+shortcut: its reduced deltas, which every backward pass takes, fall through to the chain rule
+through an `InputStub` or to `jacobianContraction`, and so build the diagonal `n × n` Jacobian
+and contract it. Until they declared `deltaElement`, negation, the exponential, the logarithm,
+the trigonometric functions and powers all did this, so the reverse-mode delta of every
+subtraction (and with it of `x - mean(x)`) grew with the square of its size.
+
+### A derivative belongs to a primitive, never to a composite
+
+The derivative of a composite — a mean, a variance, a normalization, an activation built from
+primitives — is whatever the rules of its primitives make of it. No computation evaluates one
+graph and differentiates by another, and no composite carries a closed-form gradient of its
+own: two producers of the same function must differentiate identically, or the written formula
+and the library method stop being interchangeable. When a written formula differentiates
+slowly, the cause is a primitive whose reduced delta forms a Jacobian, and the fix is that
+primitive's rule. A gradient that genuinely has to be written by hand belongs in a dedicated
+layer whose forward and backward are written separately, not in a producer. The rules are
+stated in [compute/CLAUDE.md](../../compute/CLAUDE.md).
 
 ### Decision guide: adding a computation
 
@@ -234,6 +256,19 @@ Below the Producer graph, derivatives are also defined on `Expression` trees. Se
   the expression tree along the path between the delta and its target.
   `TransitiveDeltaExpressionComputation` composes the deltas of individual arguments by the chain
   rule across its transitive argument indices.
+
+An expression-level `delta` must **preserve every guard that forces an element to zero**. A guard
+that reads `g ? v : 0` has derivative `g ? dv : 0`, not `dv`: the condition is held independent of
+the target (its flip has measure zero), so the same guard must gate the derivative. `Mask` is the
+canonical case, and the one to reason from — `Conditional.create` collapses any conditional with a
+literal-zero branch to a `Mask`, and a `DiagonalCollectionExpression` is a diagonal of masks
+(`row == col ? v : 0`). `Mask.delta` therefore returns `getMaskedValue().delta(target).masked(getMask())`,
+re-applying the guard to each element of the masked value's derivative through
+`CollectionExpression.masked`. Dropping the guard would carry `dv` into the elements the condition
+switches off, which corrupts the Jacobian of any zero-branch conditional (including relu-like
+formulas and reduced training gradients) and the nested delta of any element-wise op, whose
+first-order Jacobian is a diagonal of masks. Masking only zeroes entries, so the sparse
+single-column structure a masked reference relies on (`uniqueNonZeroOffset`) is preserved.
 
 [`ExpressionMatrix`](../../base/code/src/main/java/io/almostrealism/kernel/ExpressionMatrix.java)
 represents a Jacobian at this level: a two-dimensional matrix of `Expression` values whose rows map

@@ -54,7 +54,13 @@ File file = library.fileFor(identifier);
 **Internal data structures:**
 - `identifiers` map: key (file path) → identifier (MD5 hash)
 - `detailsCache`: a `FrequencyCache<String, WaveDetails>` keyed by identifier (bounded, LFU/LRU eviction)
-- `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data (freqData + featureData) for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it
+- `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data (freqData + featureData) for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it. Multi-channel frequency data stored in an older layout (`WaveDetails.isFrequencyLayoutCurrent()` is false, see `WaveDetails.FREQUENCY_LAYOUT_VERSION`) is treated as incomplete and recomputed from the file.
+
+**Stopping:** `library.stop(timeout)` clears the queue, resumes a paused worker, shuts the
+analysis executor down and waits up to `timeout` seconds; if the job in flight has not
+finished it interrupts the worker and waits that long again. The store is flushed either
+way. It returns `false` when the worker may still be running — a job that ignored the
+interrupt may still write a record, so the store must be kept open in that case.
 
 ### WaveDataProvider
 
@@ -80,6 +86,9 @@ Stores analyzed metadata for an audio sample:
 - Frequency analysis data (FFT results)
 - Feature data (for similarity computation)
 - Pre-computed similarity scores to other samples
+- Tag sets (`WaveTags`) keyed by `TagModelVersion` — the tagging model and the
+  vocabulary version — so tags from a new model or vocabulary revision sit beside
+  older ones until they are deliberately cleaned up
 
 The raw PCM audio is held by `WaveDetails.getData()` only when the sample
 was loaded or computed; for sidecar files written by
@@ -125,6 +134,67 @@ from native (potentially GPU) memory immediately rather than merely
 unreferenced — the same deterministic release `releaseData()` performs for the
 raw samples. Do not run the cleanup while anything still reads the discarded
 tensors.
+
+#### Descriptive tags
+
+Tags are computed by a `WaveTagProvider`, the tagging counterpart of
+`WaveDataFeatureProvider`: the application implements it over its tagging model and
+vocabulary, and registers it with `WaveDetailsFactory.setTagProvider(...)`. The provider
+names its `(tagging model, vocabulary version)` key through `getTagVersion()`, and
+`WaveDetailsFactory.forExisting` calls its `tag(details)` on the same background pass that
+computes features, only for a sample with audio that carries no tags under that version.
+So a sample is tagged once per version, and a new model or vocabulary revision is
+recomputed just as a new feature model is.
+
+**Short clips.** Both providers declare a minimum analysis length:
+`WaveDataFeatureProvider.getMinimumAnalysisFrames()` is the smallest input that yields one
+valid feature frame (for an autoencoder, its downsampling ratio, never its maximum duration),
+and `WaveTagProvider.getMinimumAnalysisFrames(sampleRate)` is the shortest clip the tagging
+model can score. `forExisting` pads a clip below a minimum with trailing silence for that
+analysis alone, passes any longer clip through unpadded, and releases the padded copy as soon
+as the analysis returns (`WaveData.withMinimumFrames`, handing the padded audio to
+`WaveTagProvider.tag(details, audio)` so the sample's own stored audio is never swapped out).
+Without the tagger's minimum, a sound shorter than one CLAP analysis window (about
+1,411 frames at 44.1 kHz) was never tagged, so it was never complete and was re-analysed at
+every launch.
+
+With a tag provider configured, `AudioLibrary.isComplete` also requires current-version
+tags, and a library with no feature provider is satisfied by those tags in place of
+feature vectors (a tag-only library). The store's validated marker records the feature
+model and the tag version together (`WaveDetailsStore.setValidatedModel(model, tagVersion, ...)`,
+read back as one snapshot by `getValidatedModelAndTagVersion()`), so
+`AudioLibrary.isReanalysisNeeded()` reports a re-analysis when either has changed,
+including when tagging is first enabled over a library that predates it.
+
+#### Instrument/type, key, tempo and origin
+
+Besides tags, a `WaveDetails` carries optional descriptive metadata, each piece absent
+(`null`) until something writes it:
+
+| Attribute | Java value type | Written by |
+|---|---|---|
+| Instrument/type | `InstrumentClassification(label, confidence, classifierIdentifier)` | a classifier, or a user correction |
+| Musical key | `MusicalKey(tonic, mode, confidence)` with nested `Tonic`/`Mode` enums | a key estimator, or a user correction |
+| Tempo | `Tempo(bpm, confidence)` | a tempo estimator, or a user correction |
+| Origin | `SampleOrigin(sourceName, packName, sourceUrl)` | the importer |
+
+**Computed versus user values.** Instrument, key and tempo each hold two independent
+slots in an `OverridableValue`: a *computed* slot that background analysis writes
+(`setComputedKey`, `setComputedTempo`, `setComputedInstrument`) and a *user override*
+slot that only an explicit correction writes (`setKeyOverride`, ...). The resolved
+accessors (`getKey()`, `getTempo()`, `getInstrument()`) return the override when present,
+otherwise the computed value, and `isKeyUserSet()` etc. report which slot won. Analysis
+has no way to reach the override slot, so re-analysis can never overwrite a person's
+correction, and the machine estimate is kept beside the correction for re-estimation or
+comparison.
+
+**Conventions.** Confidences are documented to lie in [0, 1] (not enforced) and describe
+an estimate, so a user-set value leaves `confidence` (and an instrument's classifier
+identifier) `null`. A key's tonic is a pitch class, not a key signature; "no key" is the
+absence of a key, never a sentinel, and `Tonic.UNKNOWN`/`Mode.UNKNOWN` stand only for an
+unspecified component. Instrument/type is a single, correctable label and is a separate
+concept from the multi-label, scored tag sets above. An origin is recorded exactly as the
+importer supplied it, with no licence assertion, validation or normalisation.
 
 ### AudioLibraryPersistence
 
@@ -228,6 +298,18 @@ Map<String, Double> similarities = library.getSimilarities(details);
 // will contain the relationship
 ```
 
+`SimilaritySearch` (`org.almostrealism.audio.similarity`) is where the scoring
+itself lives. `library.computeSimilarities(details)` scores one item against every
+complete item of the library, which for a store-backed library larger than its
+memory budget decodes the whole store on each call. When only the closest matches
+are needed, `library.getNearestSimilarities(details, candidates, excluded)` instead
+takes the nearest items by mean-pooled embedding from the store's nearest-neighbor
+index and computes the exact similarity for those alone. The narrowing is best
+effort, not a guaranteed bound: without a store, without an embedding for the
+current model, or while the index covers less than `NEIGHBOR_INDEX_COVERAGE` of the
+complete items, it falls back to scoring every non-excluded complete item so no item
+is left out merely because it has not been indexed yet.
+
 ### Building a Similarity Graph
 
 ```java
@@ -265,6 +347,29 @@ message WaveDetailData {
   CollectionData feature_data = 16;      // Legacy unkeyed feature vectors
   map<string, double> similarities = 11; // Legacy unkeyed similarities
   repeated FeatureSet feature_sets = 21; // Model-keyed feature analyses
+  repeated TagSet tag_sets = 22;         // Tags keyed by (model, vocabulary version)
+  int32 freq_layout_version = 23;        // WaveDetails.FREQUENCY_LAYOUT_VERSION; 0 = unrecorded
+  optional InstrumentEstimate instrument = 24; // computed + user InstrumentClassification
+  optional KeyEstimate key = 25;         // computed + user MusicalKey
+  optional TempoEstimate tempo = 26;     // computed + user TempoValue
+  optional SampleOrigin origin = 27;     // source_name, pack_name, source_url
+}
+
+message KeyEstimate {                    // InstrumentEstimate and TempoEstimate have the same shape
+  optional MusicalKey computed = 1;      // written by analysis
+  optional MusicalKey user = 2;          // written only by a user correction
+}
+
+message MusicalKey {
+  Tonic tonic = 1;                       // TONIC_UNSPECIFIED = 0, then C .. B
+  Mode mode = 2;                         // MODE_UNSPECIFIED = 0, MAJOR, MINOR
+  optional double confidence = 3;        // unset for a user correction
+}
+
+message TagSet {
+  string model_identifier = 1;
+  string vocabulary_version = 2;
+  map<string, double> tags = 3;          // label -> score
 }
 
 message FeatureSet {
@@ -295,6 +400,19 @@ This is acceptable: the keyed data is derived, recomputable feature data (the
 cost of the loss is recomputation on the next launch of the newer application),
 while the legacy unkeyed slot the old release understands survives intact.
 
+### Sample metadata and backward compatibility
+
+The instrument, key, tempo and origin fields (24–27) are additive in the same way: a
+record written before they existed decodes with all four absent, and an earlier release
+reads a record carrying them without error. The re-save caveat above applies with a
+harder consequence, however. The computed slots are recomputable, but a **user
+override** and an **origin** are not: if an earlier release re-saves a record (for
+example after its own background analysis touches it), it drops those fields for good.
+This loss on a downgrade-and-resave is accepted; within a release that knows the fields,
+every write goes through `AudioLibraryPersistence.encode`, so nothing is lost.
+`AudioLayerGroupPersistence.extractChannels` copies the message with `toBuilder()` and so
+carries the fields into a channel-subset copy unchanged.
+
 ## File Organization
 
 ```
@@ -308,18 +426,20 @@ audio/
 │   │   └── WaveDetailsFactory.java    # Creates WaveDetails
 │   └── similarity/
 │       ├── AudioSimilarityGraph.java  # Graph adapter (IndexedGraph<SimilarityNode>)
-│       └── SimilarityNode.java        # Lightweight node: identifier + similarities only
+│       ├── SimilarityNode.java        # Lightweight node: identifier + similarities only
+│       └── SimilaritySearch.java      # Scores an item against all / the nearest items
 
 compose/
 ├── src/main/proto/
 │   └── audio.proto                    # Protobuf schema
-└── src/main/java/org/almostrealism/audio/persistence/
+└── src/main/java/org/almostrealism/studio/persistence/
     ├── AudioLibraryPersistence.java   # Save/load to protobuf
     └── LibraryDestination.java        # File path management
 ```
 
 ## See Also
 
+- `SimilaritySearch` - Scores one item against all of the library, or against only its nearest items
 - `AudioSimilarityGraph` - Graph adapter for similarity algorithms
 - `CommunityDetection` - Louvain clustering algorithm
 - `GraphCentrality` - PageRank and other centrality measures

@@ -20,6 +20,8 @@ import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.heredity.ProjectedGenome;
+import org.almostrealism.optimize.PopulationEvaluationException;
+import org.almostrealism.optimize.PopulationOptimizer;
 import org.almostrealism.spatial.ArrangementGenerationProcess;
 import org.almostrealism.spatial.GenomicNetwork;
 import org.almostrealism.studio.AudioScene;
@@ -37,6 +39,9 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 /**
  * Covers how {@link ArrangementGenerationProcess} carries the best networks across
@@ -338,6 +343,91 @@ public class ArrangementGenerationElitismTest extends TestSuiteBase {
 				throw new RuntimeException(e);
 			}
 		});
+	}
+
+	/**
+	 * A run whose cycle leaves some genomes unscored still persists the records, with
+	 * the score the cycle did deliver, before reporting the failure.
+	 *
+	 * <p>The cycle is a real one: the optimizer reads and breeds a population of two,
+	 * rebuilds the records at its population-ready hook, and evaluates both genomes in
+	 * {@code orderByHealth}. Each evaluation fails at the optimizer's evaluation hook,
+	 * before anything renders, so the cycle ends in the optimizer's own
+	 * {@link PopulationEvaluationException}. Before the first genome's evaluation fails,
+	 * its score is delivered through the optimizer's real health listener, as a
+	 * completed render would deliver it, so the cycle ends with one genome scored and
+	 * one not. The run must rethrow that exception, and a fresh process reading the
+	 * records file must find both genomes' records, the first one carrying its score
+	 * and the other one unscored.</p>
+	 *
+	 * @throws Exception if the process cannot be prepared or run
+	 */
+	@Test(timeout = 120_000)
+	public void runPersistsScoredRecordsWhenACycleLeavesGenomesUnscored() throws Exception {
+		String networksPath = "results/process-elite-unscored.xml";
+		int populationSize = PopulationOptimizer.popSize;
+
+		try {
+			PopulationOptimizer.popSize = 2;
+
+			withPreparedProcess(networksPath, (process, optimizer) -> {
+				// An initialized population, so reading the empty population file only
+				// generates genomes rather than building the scene's cells.
+				optimizer.setPopulation(new AudioScenePopulation(process.getLocalScene(),
+						new ArrayList<>()));
+				optimizer.setIterationsPerRun(1);
+
+				AtomicReference<String> scoredSignature = new AtomicReference<>();
+				Consumer<String> evaluation = optimizer.getEvaluationListener();
+				optimizer.setEvaluationListener(signature -> {
+					evaluation.accept(signature);
+					if (signature == null) return;
+
+					if (scoredSignature.compareAndSet(null, signature)) {
+						optimizer.getHealthListener().accept(signature, score("results/scored.wav"));
+					}
+
+					throw new IllegalStateException("Evaluation of " + signature + " failed");
+				});
+
+				PopulationEvaluationException failure = null;
+
+				try {
+					process.run();
+				} catch (PopulationEvaluationException e) {
+					failure = e;
+				} catch (IOException e) {
+					throw new RuntimeException(e);
+				}
+
+				Assert.assertNotNull("A cycle that left genomes unscored must still be reported",
+						failure);
+				Assert.assertEquals("Both genomes of the cycle must have been evaluated",
+						2, failure.getEvaluatedCount());
+				Assert.assertNotNull("One genome must have delivered a score", scoredSignature.get());
+
+				ArrangementGenerationProcess reloaded = new ArrangementGenerationProcess(networksPath);
+				reloaded.loadNetworks();
+				List<GenomicNetwork> records = reloaded.getNetworks();
+				Assert.assertEquals("Every genome of the cycle must have a persisted record",
+						2, records.size());
+
+				List<GenomicNetwork> scored = records.stream()
+						.filter(r -> scoredSignature.get().equals(r.getGenome().signature()))
+						.collect(Collectors.toList());
+				Assert.assertEquals("The scored genome must have exactly one record", 1, scored.size());
+				Assert.assertNotNull("The scored genome's record must keep its score",
+						scored.get(0).getHealthScore());
+
+				GenomicNetwork unscored = records.stream()
+						.filter(r -> r != scored.get(0))
+						.findFirst().orElseThrow();
+				Assert.assertNull("The genome left unscored must not carry a score",
+						unscored.getHealthScore());
+			});
+		} finally {
+			PopulationOptimizer.popSize = populationSize;
+		}
 	}
 
 	/**

@@ -16,16 +16,16 @@
 
 package org.almostrealism.ml.audio;
 
-import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.ml.t5gemma.T5GemmaEncoder;
-import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
-import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * The conditioner of Stable Audio 3: a prompt encoded by a {@link T5GemmaEncoder}, with every
@@ -45,11 +45,11 @@ public class StableAudio3Conditioner implements AudioAttentionConditioner, CodeF
 	/** Every conditioner handles one prompt at a time. */
 	private static final int BATCH = 1;
 
+	/** Classpath location of the conditioner composition asset. */
+	private static final String CONDITIONER_ASSET = "/pdsl/stable_audio3_conditioner.pdsl";
+
 	/** The prompt encoder. */
 	private final T5GemmaEncoder encoder;
-
-	/** The duration embedder. */
-	private final NumberConditioner duration;
 
 	/** The duration in seconds, shape {@code [1, 1]}; a leaf of the graph, normalized within it. */
 	private final PackedCollection durationInput;
@@ -82,50 +82,32 @@ public class StableAudio3Conditioner implements AudioAttentionConditioner, CodeF
 		}
 
 		this.encoder = encoder;
-		this.duration = duration;
 		this.durationInput = new PackedCollection(shape(BATCH, 1));
 		this.durationInput.clear();
 		this.contextMask = new PackedCollection(shape(BATCH, length + 1)).fill(1.0);
 
-		Model model = new Model(shape(BATCH, length));
-		model.add(encoder.block());
-		model.add(learnedPadding(shape(BATCH, length, hidden), paddingEmbedding));
-		model.add(appendDuration(shape(BATCH, length, hidden)));
-		this.compiled = model.compile(false);
-	}
-
-	/**
-	 * Replaces the hidden state of every padded position with the learned padding embedding,
-	 * keeping the prompt positions as encoded.
-	 *
-	 * @param shape            the hidden state shape {@code [batch, maxLength, hiddenSize]}
-	 * @param paddingEmbedding the padding embedding, shape {@code [hiddenSize]}
-	 * @return the substitution layer
-	 */
-	private Block learnedPadding(TraversalPolicy shape, PackedCollection paddingEmbedding) {
-		int length = shape.length(1);
-		int hidden = shape.length(2);
-
-		return layer("learnedPadding", shape, shape, hiddenStates -> {
-			CollectionProducer valid = broadcast(shape, 1, cp(encoder.getAttentionMask()));
-			CollectionProducer padded = cp(paddingEmbedding).reshape(BATCH, hidden).repeat(1, length).reshape(shape);
-			return c(hiddenStates).multiply(valid).add(padded.multiply(valid.multiply(-1.0).add(1.0)));
-		}, List.of(paddingEmbedding));
-	}
-
-	/**
-	 * Appends the duration token to the prompt context.
-	 *
-	 * @param shape the prompt context shape {@code [batch, maxLength, hiddenSize]}
-	 * @return the layer producing {@code [batch, maxLength + 1, hiddenSize]}
-	 */
-	private Block appendDuration(TraversalPolicy shape) {
-		int length = shape.length(1);
-		int hidden = shape.length(2);
-		TraversalPolicy extended = shape(BATCH, length + 1, hidden);
-		CollectionProducer token = duration.embed(duration.normalizeRange(cp(durationInput)))
+		// The three operands the PDSL structure binds: the per-position validity mask (broadcast
+		// across hidden), the padding embedding (broadcast across positions), and the duration token.
+		CollectionProducer valid = broadcast(shape(BATCH, length, hidden), 1, cp(encoder.getAttentionMask()));
+		CollectionProducer padding = cp(paddingEmbedding).reshape(BATCH, hidden)
+				.repeat(1, length).reshape(shape(BATCH, length, hidden));
+		CollectionProducer durationToken = duration.embed(duration.normalizeRange(cp(durationInput)))
 				.reshape(BATCH, 1, hidden);
-		return layer("appendDuration", shape, extended, context -> concat(1, c(context), token));
+
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", BATCH);
+		args.put("length", length);
+		args.put("hidden", hidden);
+		args.put("prompt_encoder", encoder.block());
+		args.put("valid", valid);
+		args.put("padding", padding);
+		args.put("duration_token", durationToken);
+
+		PdslLoader loader = new PdslLoader();
+		Model model = new Model(shape(BATCH, length));
+		model.add(loader.buildLayer(loader.parseResource(CONDITIONER_ASSET),
+				"stable_audio3_conditioner", shape(BATCH, length), args));
+		this.compiled = model.compile(false);
 	}
 
 	@Override

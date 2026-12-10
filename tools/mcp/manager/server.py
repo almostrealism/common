@@ -279,7 +279,7 @@ from prompt_linting import (  # noqa: E402
     _COMMIT_LINTER_MIN_LEN,
     _COMMIT_READ_CONTEXT,
     _COMMIT_SEQUENCING_PATTERNS,
-    _lint_prompt_for_commit_sequencing,
+    _lint_prompt_for_commit_sequencing, _lint_prompt_for_pr_instructions,
 )
 from execution_limits import (  # noqa: E402
     POST_COMPLETION_MAX_TIMEOUT_SECONDS,
@@ -355,16 +355,19 @@ def controller_health() -> dict:
 
 @mcp.tool()
 def agent_options() -> dict:
-    """Return available agent runners, phases, model names, and the default runner.
+    """Return available agent runners, phases, models, the default runner, and connected nodes.
 
     Queries the controller's ``/api/agents`` endpoint and returns the
     complete set of options needed to configure per-workstream or per-job
-    runner selection.
+    runner selection, plus the connected nodes and the labels and busy
+    state each last reported.
 
     Use this tool before calling ``workstream_register``,
     ``workstream_update_config``, or ``workstream_submit_task`` with
     ``runners`` or ``default_runner`` parameters to discover valid runner
-    names and phase wire names.
+    names and phase wire names. Use the ``nodes`` list to see where a job
+    with given ``requiredLabels`` would land, and whether a node that
+    matches is currently busy (which is why a matching job may be waiting).
 
     Returns:
         Dictionary with:
@@ -378,6 +381,13 @@ def agent_options() -> dict:
         - ``models``: list of accepted model identifiers (aliases and full
           IDs) that may be passed as the ``model`` parameter.
         - ``defaultRunner``: the built-in fallback runner name (``"claude"``).
+        - ``nodes``: list of connected-node objects, each with ``address``,
+          ``busy`` (``true``/``false``, or ``null`` when the node runs a
+          build that does not report it — unknown, not idle), and
+          ``labels`` (an object of label key/value pairs such as
+          ``{"platform": "linux", "hostname": "halo"}``, or ``null`` when
+          unknown). An empty ``labels`` object means the node reported no
+          labels, distinct from ``null``.
     """
     _require_scope("read")
     _audit("agent_options")
@@ -1502,6 +1512,7 @@ from memory_tools import (  # noqa: E402
 )
 from workspace_tools import (  # noqa: E402
     workspace_update_config,
+    workspace_get_config,
     workspace_secret_list_names,
     workspace_secret_render_file,
     workstream_introspect,
@@ -1532,6 +1543,7 @@ from workstream_tools import (  # noqa: E402
     workstream_delete,
     workstream_context,
 )
+from throughput_tools import throughput_window  # noqa: F401,E402
 from github_tools import (  # noqa: E402
     github_pr_find,
     github_pr_review_comments,
@@ -1545,6 +1557,8 @@ from github_tools import (  # noqa: E402
     github_read_file,
     github_pr_check_status,
     github_pr_labels,
+)
+from github_actions_tools import (  # noqa: E402
     github_list_workflow_runs,
     github_workflow_run_status,
     github_job_logs,

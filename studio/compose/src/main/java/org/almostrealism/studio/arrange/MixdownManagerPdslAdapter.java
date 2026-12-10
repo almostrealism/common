@@ -17,10 +17,13 @@
 package org.almostrealism.studio.arrange;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.CellList;
 import org.almostrealism.audio.filter.AudioPassFilter;
+import org.almostrealism.audio.filter.BiquadResponseTable;
 import org.almostrealism.audio.filter.DelayNetwork;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -80,17 +83,8 @@ import java.util.stream.IntStream;
  * decoupled during the cutover.
  */
 @Deprecated
-public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFeatures {
-
-	/** Number of log-spaced cutoff bins in the filter impulse-response lookup tables. */
-	private static final int FILTER_TABLE_BINS = 1024;
-
-	/**
-	 * Bin-selection scale for the impulse-response tables:
-	 * {@code (FILTER_TABLE_BINS - 1) / ln(20000 / MIN_FREQUENCY)} (see {@link #tableRows}).
-	 */
-	private static final double FILTER_TABLE_BIN_SCALE =
-			(FILTER_TABLE_BINS - 1) / Math.log(20000.0 / AudioPassFilter.MIN_FREQUENCY);
+public class MixdownManagerPdslAdapter
+		implements CellFeatures, OptimizeFactorFeatures {
 
 	/**
 	 * Longest reverb tap in seconds — the top of the Java {@link DelayNetwork} per-line
@@ -173,6 +167,16 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * tests and the centre-parity test rely on.
 	 */
 	private final ChannelInfo.StereoChannel stereoSide;
+
+	/**
+	 * The high-pass biquad response table, held so that the two {@link #automationRefresh}
+	 * gathers and the {@link #wetFilterCoefficients} bank share one response-table producer
+	 * rather than describing a fresh one each.
+	 */
+	private BiquadResponseTable hpResponseTable;
+
+	/** The low-pass biquad response table, held and shared like {@link #hpResponseTable}. */
+	private BiquadResponseTable lpResponseTable;
 
 	/**
 	 * Creates a structural-only adapter. Only the methods deriving constants from the
@@ -374,7 +378,7 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 					"this adapter was constructed for structural constants only;"
 							+ " building an argument map requires a MixdownManager");
 		}
-		return efx == null ? baseArgsMap() : wetArgsMap();
+		return efx == null ? baseArgsMap(true) : wetArgsMap();
 	}
 
 	/**
@@ -423,9 +427,18 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * {@code MixdownManager.createCells()}. The master low-pass cutoff is a single
 	 * post-sum stage and remains shape-{@code [1]}.</p>
 	 *
+	 * <p>The shape-{@code [channels]} {@code wet_pan} slot is allocated only for the
+	 * efx-off layer ({@link #efx} {@code null}). {@link #wetArgsMap()} also starts from this
+	 * map, but {@code mixdown_master_wet} pans through its volume and reverb-send stages and
+	 * does not declare {@code wet_pan}; omitting the slot there keeps
+	 * {@link #automationRefresh} from evaluating an unused pan producer every buffer.</p>
+	 *
+	 * @param initialise whether to fill the automation slots now; {@link #wetArgsMap()}
+	 *                   passes {@code false} because its own refresh fills a superset of them,
+	 *                   and compiling this narrower refresh as well costs a kernel compile
 	 * @return populated argument map for {@code PdslLoader.buildLayer(...)}
 	 */
-	private Map<String, Object> baseArgsMap() {
+	private Map<String, Object> baseArgsMap(boolean initialise) {
 		Map<String, Object> args = new HashMap<>();
 		args.put("channels", config.channels);
 		args.put("signal_size", config.signalSize);
@@ -449,6 +462,7 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		// swept filters) into these slots once per buffer.
 		args.put("hp_cutoff", new PackedCollection(config.channels));
 		args.put("volume", new PackedCollection(config.channels));
+		if (efx == null) args.put("wet_pan", new PackedCollection(config.channels));
 		args.put("lp_cutoff", new PackedCollection(1));
 		int taps = config.filterOrder + 1;
 		args.put("hp_coeffs", new PackedCollection(
@@ -504,7 +518,7 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		// Initialise the automation slots with their current (clock-position) values so
 		// direct consumers of this map (tests, single-shot renders) see live gene values
 		// even if they never run the per-buffer refresh.
-		automationRefresh(args, null).get().run();
+		if (initialise) Destroyable.runOnce(automationRefresh(args, null).get());
 
 		return args;
 	}
@@ -512,8 +526,9 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	/**
 	 * Builds the per-buffer refresh operation that re-evaluates every TIME-VARYING
 	 * automation producer into its argument slot ({@code hp_cutoff}, {@code volume},
-	 * {@code lp_cutoff}, and — when {@code efx} is provided — {@code efx_automation},
-	 * {@code reverb_send}, and {@code wet_in}). The real-time runner runs this once per
+	 * {@code lp_cutoff}, the efx-off wet-arm pan gain {@code wet_pan}, and — when {@code efx}
+	 * is provided — {@code efx_automation}, {@code reverb_send}, and {@code wet_in}). The
+	 * real-time runner runs this once per
 	 * buffer, before the
 	 * model forward pass, so the compiled graph reads the automation values for the
 	 * buffer's clock position. Producer-valued model arguments cannot be used for these:
@@ -534,8 +549,18 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 
 	/**
 	 * Builds the refresh operation over an explicit effects manager — {@code null} while
-	 * {@link #baseArgsMap()} initialises a map that does not carry the efx-layer slots
+	 * {@link #baseArgsMap(boolean)} initialises a map that does not carry the efx-layer slots
 	 * yet, the constructed {@link #efx} otherwise.
+	 *
+	 * <p>The {@code hp_coeffs}/{@code lp_coeffs} gathers read the biquad
+	 * {@link BiquadResponseTable#tabulate() response table}, a large materializable constant that
+	 * {@link org.almostrealism.collect.computations.TraversableExpressionComputation#isIsolationTarget
+	 * the isolation rule} only isolates under {@link Process#optimized process optimization}. Every
+	 * consumer of this refresh compiles it through an unoptimized {@link OperationList#get()} — at
+	 * build time ({@link #baseArgsMap(boolean)}, {@link #wetArgsMap()}) and once per buffer (the
+	 * runner tick, driven by {@code tick().get()}) — so those two gather assignments are optimized
+	 * individually here. Without that the closed-form table inlines once per gathered element and
+	 * the generated source overflows the native compiler.</p>
 	 *
 	 * @param args the argument map being initialised or refreshed
 	 * @param efx  the effects manager whose slots are present in {@code args}, or {@code null}
@@ -578,6 +603,10 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 			refresh.add(a(1, cp(volume.range(shape(1), ch)),
 					volumeProducer(config.channel(ch))));
 		}
+		PackedCollection wetPan = (PackedCollection) args.get("wet_pan");
+		if (wetPan != null) {
+			refresh.add(a(config.channels, cp(wetPan), wetPanProducer()));
+		}
 		// Master low-pass: a single post-sum filter (lp_cutoff is shape [1]). The Java path
 		// applies it after main.sum() and reads channelIndex(0) — the first selected channel's
 		// mainFilterDown gene. Sourcing the one global cutoff from the zeroth selected channel
@@ -585,18 +614,10 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		// a single-channel render this resolves to that channel's own gene.
 		refresh.add(a(1, cp(lpCutoff), lpCutoffProducer(config.channel(0))));
 
-		// The FIR coefficient slots hold the TRUNCATED IMPULSE RESPONSE of Java's
-		// AudioPassFilter biquad at the current cutoff. The IR recurrence cannot be built
-		// as a producer graph (each unrolled step embeds copies of the two previous
-		// subtrees — an exponential expression tree), so the responses are tabulated once
-		// at build time over log-spaced cutoff bins and each refresh SELECTS a row with a
-		// device-side gather: bin = round((bins-1) * ln(cutoff/10) / ln(20000/10)).
-		PackedCollection hpTable = biquadResponseTable(true);
-		PackedCollection lpTable = biquadResponseTable(false);
-		refresh.add(a(config.channels * taps, cp(hpCoeffs), tableRows(hpTable,
-				perChannelProducer(config.channels, ch -> hpCutoffProducer(config.channel(ch))), taps)));
-		refresh.add(a(taps, cp(lpCoeffs),
-				tableRows(lpTable, lpCutoffProducer(config.channel(0)), taps)));
+		refresh.add(Process.optimized(a(config.channels * taps, cp(hpCoeffs), responseTable(true).rows(
+				perChannelProducer(config.channels, ch -> hpCutoffProducer(config.channel(ch)))))));
+		refresh.add(Process.optimized(a(taps, cp(lpCoeffs), responseTable(false).rows(
+				lpCutoffProducer(config.channel(0))))));
 
 		if (efx != null) {
 			PackedCollection efxAutomation = (PackedCollection) args.get("efx_automation");
@@ -653,130 +674,53 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	}
 
 	/**
-	 * Builds the {@code [FILTER_TABLE_BINS, taps]} table of truncated biquad impulse
-	 * responses over log-spaced cutoffs in {@code [MIN_FREQUENCY, 20000]} Hz, entirely as a
-	 * {@link CollectionProducer} graph evaluated once at argument-build time; per-buffer
-	 * refresh selects a row with a device-side gather.
-	 *
-	 * <p>The table is the FIR realisation of
-	 * {@link org.almostrealism.audio.filter.AudioPassFilter}'s biquad. With
-	 * {@code c = tan(PI*f/sr)} (high-pass) or its reciprocal (low-pass) and
-	 * {@code a1 = 1/(1 + r*c + c*c)}, the impulse response follows the recurrence
-	 * {@code y[n] = a1*x[n] + a2*x[n-1] + a3*x[n-2] - b1*y[n-1] - b2*y[n-2]} driven by a unit
-	 * impulse. Rather than unroll that recurrence (whose naive expression tree grows
-	 * exponentially), the response is generated in closed form: for the project resonance
-	 * the discriminant {@code b1*b1 - 4*b2} reduces to {@code -c*c*(4 - r*r) < 0}, so the
-	 * poles are <em>always</em> a complex-conjugate pair {@code rho*exp(+/- i*theta)} with
-	 * {@code rho = sqrt(b2)} and {@code theta = acos(-b1 / (2*rho))}. The homogeneous IR is
-	 * therefore {@code y[n] = rho^n * (A*cos(n*theta) + B*sin(n*theta))} for {@code n >= 1}
-	 * (with {@code A}, {@code B} fit to {@code y[1]}, {@code y[2]}), and {@code y[0] = a1}.
-	 * Every coefficient is a per-bin scalar producer; the {@code [bins, taps]} table is the
-	 * outer combination of those with the tap index. This matches Java's exact 12 dB/oct
-	 * biquad (a windowed-sinc FIR of the same order is far steeper and audibly diverged from
-	 * the CellList render during the cutoff sweep).</p>
+	 * The producer describing this adapter's {@link BiquadResponseTable} for one filter design:
+	 * the truncated impulse responses of {@link AudioPassFilter}'s biquad over log-spaced cutoffs.
+	 * The graph has no runtime inputs, so process optimization isolates it and evaluates it once;
+	 * each per-buffer refresh then selects a row from it with a device-side gather.
 	 *
 	 * @param high true for the high-pass design; false for low-pass
-	 * @return the response table
+	 * @return the response-table producer
 	 */
-	public PackedCollection biquadResponseTable(boolean high) {
-		int sampleRate = config.sampleRate;
-		int taps = config.filterOrder + 1;
-		int bins = FILTER_TABLE_BINS;
-		int tail = taps - 1;
-		double r = FixedFilterChromosome.defaultResonance;
-		double span = Math.log(20000.0 / AudioPassFilter.MIN_FREQUENCY);
-		double piOverSr = Math.PI / sampleRate;
-
-		// Per-bin scalar coefficients (shape [bins]).
-		CollectionProducer cutoff = exp(
-				integers(0, bins).multiply(span / (bins - 1.0)))
-				.multiply(AudioPassFilter.MIN_FREQUENCY);
-		CollectionProducer t = tan(cutoff.multiply(piOverSr));
-		CollectionProducer c = high ? t : t.pow(-1.0);
-		CollectionProducer csq = c.multiply(c);
-		CollectionProducer rc = c.multiply(r);
-		CollectionProducer a1 = add(rc, csq).add(1.0).pow(-1.0);
-		CollectionProducer a2 = high ? a1.multiply(-2.0) : a1.multiply(2.0);
-		CollectionProducer a3 = a1;
-		CollectionProducer b1 = high
-				? csq.subtract(1.0).multiply(2.0).multiply(a1)
-				: csq.multiply(-1.0).add(1.0).multiply(2.0).multiply(a1);
-		CollectionProducer b2 = add(rc.multiply(-1.0), csq).add(1.0).multiply(a1);
-
-		CollectionProducer rho = sqrt(b2);
-		CollectionProducer theta = acos(
-				divide(b1.multiply(-1.0), rho.multiply(2.0)));
-
-		// Impulse-response seeds y[0], y[1], y[2].
-		CollectionProducer y0 = a1;
-		CollectionProducer y1 = subtract(a2, multiply(b1, y0));
-		CollectionProducer y2 = subtract(
-				subtract(a3, multiply(b1, y1)), multiply(b2, y0));
-
-		// Closed-form amplitudes: det = cos(t)sin(2t) - cos(2t)sin(t) = sin(t).
-		CollectionProducer c1 = cos(theta);
-		CollectionProducer s1 = sin(theta);
-		CollectionProducer c2 = cos(theta.multiply(2.0));
-		CollectionProducer s2 = sin(theta.multiply(2.0));
-		CollectionProducer y1n = divide(y1, rho);
-		CollectionProducer y2n = divide(y2, b2);
-		CollectionProducer aCoef = divide(
-				subtract(multiply(y1n, s2), multiply(y2n, s1)), s1);
-		CollectionProducer bCoef = divide(
-				subtract(multiply(y2n, c1), multiply(y1n, c2)), s1);
-
-		// Tap-indexed response for n >= 1. repeat(axis, n) inserts a new dimension, so a
-		// [bins] column repeated on axis 1 and a [tail] row repeated on axis 0 both broadcast
-		// to [bins, tail]; their product is the n*theta / n*ln(rho) outer combination.
-		CollectionProducer nRow = integers(0, tail).add(1.0).repeat(0, bins);
-		CollectionProducer nTheta = multiply(theta.repeat(1, tail), nRow);
-		CollectionProducer rhoPow = exp(
-				multiply(log(rho).repeat(1, tail), nRow));
-		CollectionProducer aTile = aCoef.repeat(1, tail);
-		CollectionProducer bTile = bCoef.repeat(1, tail);
-		CollectionProducer general = multiply(rhoPow,
-				add(multiply(aTile, cos(nTheta)),
-						multiply(bTile, sin(nTheta))));
-
-		// Prepend y[0] = a1 as the first tap, materialising the table at the build boundary.
-		CollectionProducer response = concat(1, a1.reshape(bins, 1), general);
-		PackedCollection table = new PackedCollection(new TraversalPolicy(bins, taps));
-		a(bins * taps, cp(table), response).get().run();
-		return table;
+	public CollectionProducer biquadResponseTable(boolean high) {
+		return responseTable(high).tabulate();
 	}
 
 	/**
-	 * Builds a {@code [rows, taps]} producer selecting, for each of the {@code [rows]} cutoffs,
-	 * the response-table row for the bin nearest that cutoff:
-	 * {@code bin = floor(FILTER_TABLE_BIN_SCALE * ln(cutoff / MIN_FREQUENCY) + 0.5)}.
-	 * Entirely device-side (log, scale, floor, indexed gather). The bins of every cutoff are
-	 * computed and gathered together, so a bank of per-channel cutoffs compiles to one kernel
-	 * rather than one per channel, each reading its genes at a different offset.
+	 * The response table of one filter design at this adapter's sample rate, tap count and the
+	 * project resonance, held by this adapter so the hp/lp gathers in {@link #automationRefresh}
+	 * and the {@link #wetFilterCoefficients} bank all read a single response-table producer. The
+	 * instance builds that producer lazily on its first {@link BiquadResponseTable#tabulate()}
+	 * call. Package-private so the test in this package can assert the caching.
 	 *
-	 * @param table   the {@code [FILTER_TABLE_BINS, taps]} response table
-	 * @param cutoffs shape-{@code [rows]} cutoff producer in Hz (bounded to the table's range)
-	 * @param taps    FIR taps per response
-	 * @return a {@code [rows, taps]} coefficient producer
+	 * @param high true for the high-pass design; false for low-pass
+	 * @return the cached table for this design
 	 */
-	private CollectionProducer tableRows(PackedCollection table,
-			Producer<PackedCollection> cutoffs, int taps) {
-		int rows = shape(cutoffs).getTotalSize();
-		CollectionProducer bin = floor(add(
-				multiply(
-						log(divide(cutoffs,
-								c(AudioPassFilter.MIN_FREQUENCY))),
-						c(FILTER_TABLE_BIN_SCALE)),
-				c(0.5)));
-		Producer<PackedCollection> positions = add(
-				bin.multiply((double) taps).repeat(1, taps),
-				integers(0, taps).repeat(0, rows));
-		return c(shape(rows, taps), cp(table), positions);
+	BiquadResponseTable responseTable(boolean high) {
+		if (high) {
+			if (hpResponseTable == null) hpResponseTable = newResponseTable(true);
+			return hpResponseTable;
+		}
+		if (lpResponseTable == null) lpResponseTable = newResponseTable(false);
+		return lpResponseTable;
+	}
+
+	/**
+	 * Describes a fresh response table of one filter design at this adapter's sample rate, tap
+	 * count and the project resonance.
+	 *
+	 * @param high true for the high-pass design; false for low-pass
+	 * @return a new, un-tabulated table description
+	 */
+	private BiquadResponseTable newResponseTable(boolean high) {
+		return new BiquadResponseTable(config.sampleRate, config.filterOrder + 1,
+				FixedFilterChromosome.defaultResonance, high);
 	}
 
 	/**
 	 * Builds the argument map for the {@code mixdown_master_wet} layer, adding the
 	 * per-channel {@link EfxManager} parameters and the bus-line network on top of the
-	 * mixdown parameters from {@link #baseArgsMap()}.
+	 * mixdown parameters from {@link #baseArgsMap(boolean)}.
 	 *
 	 * <p>The added arguments render the two distinct legacy regeneration structures:
 	 * {@link EfxManager#apply}'s per-channel echo (gene-chosen filter, wet level,
@@ -786,10 +730,23 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * send into the first line, {@code delay}-chromosome line lengths with per-line
 	 * drift, unscaled genome transmission recirculation, {@code wetOut} output taps).</p>
 	 *
+	 * <p>The values fixed at build time (the reverb taps and feedback matrix, the bus send
+	 * routing, and the bus base delays that size the bus rings) are collected into one
+	 * operation list that is run and released together once, after the automation refresh, so
+	 * the appended {@code volume_prev}&lt;-{@code volume} copy observes the refreshed volume.
+	 * The slots have different element counts, so the list is non-uniform: it is not fused into
+	 * a single kernel, and each assignment is compiled on its own (batching consolidates the
+	 * run and release, not the compile). The base map's own
+	 * automation refresh is skipped, since the refresh here fills a superset of its slots;
+	 * its one lasting effect, a {@code volume} ramp that starts from the current volume
+	 * rather than from zero, is kept by copying {@code volume} into {@code volume_prev} after
+	 * the refresh.</p>
+	 *
 	 * @return populated argument map for {@code PdslLoader.buildLayer(..., "mixdown_master_wet", ...)}
 	 */
 	private Map<String, Object> wetArgsMap() {
-		Map<String, Object> args = baseArgsMap();
+		Map<String, Object> args = baseArgsMap(false);
+		OperationList constants = new OperationList("PDSL Argument Constants");
 
 		// mixdown_master_wet renders the legacy mixdown-bus delay layer as the SHARED
 		// bus-line network below (bus_* arguments), not as the base map's per-channel
@@ -891,20 +848,11 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		args.put("bus_delay_samples", busDelays);
 		// The _prev slot lets the network ramp each line's delay across the frame.
 		args.put("bus_delay_samples_prev", new PackedCollection(layers));
-		args.put("bus_send", busSendMatrix(layers));
+		args.put("bus_send", constant(constants, shape(config.channels, layers), busSend(layers)));
 		args.put("bus_transmission", busTransmissionMatrix(layers));
 		args.put("bus_wet_out", busWetOutMatrix(layers));
-
-		// Bus ring state, sized from the current genome's largest evaluated BASE delay
-		// plus headroom for slow-down excursions (a cursor rate below 1 lengthens the
-		// effective delay past the gene); the kernel's ring-band clamp bounds anything
-		// beyond it (e.g. a deeper slow-down or a live-swapped genome with longer genes).
-		int busFrames = (maxEvaluated(perChannelProducer(layers,
-				this::busLineBaseDelay), layers) * 5 / 4
-				+ 3 * config.signalSize - 1) / config.signalSize;
-		args.put("bus_buffers", new PackedCollection(
-				layers * busFrames * config.signalSize));
-		args.put("bus_heads", new PackedCollection(layers));
+		PackedCollection baseDelays = constant(constants, shape(layers),
+				perChannelProducer(layers, this::busLineBaseDelay));
 
 		// Reverb bus — the PDSL analogue of MixdownManager.createEfx's
 		// reverb.sum().map(DelayNetwork): a mono send through a multi-tap closed-loop
@@ -937,7 +885,7 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		// legacy DelayNetwork's 0.15-1.5 s range (seconds-denominated, so the room no
 		// longer changes size with the buffer), quasi-randomly but deterministically
 		// spaced (uniform taps give a metallic comb).
-		args.put("reverb_delays", reverbTapDelays());
+		args.put("reverb_delays", constant(constants, shape(reverbTaps), reverbTapDelayValues()));
 
 		// reverb_feedback: producer([reverb_taps, reverb_taps]) — a scaled Householder
 		// reflection, the same feedback structure the Java DelayNetwork builds with
@@ -945,7 +893,8 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		// i.e. spectral radius 1/size. The previous 0.7 radius held ~2x the steady-state
 		// energy and a much longer tail than Java, audibly inflating the reverb arm once
 		// the automation drove the send past unity.
-		args.put("reverb_feedback", householderMatrix(reverbTaps, 1.0 / reverbTaps));
+		args.put("reverb_feedback", constant(constants, shape(reverbTaps, reverbTaps),
+				householder(reverbTaps, 1.0 / reverbTaps)));
 
 		// Reverb ring state: the delay_network stage is read-first, so a ring holds
 		// samples of age D for signal_size <= D <= ring; sizing the ring to the tail's
@@ -969,10 +918,54 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		args.put("stem_efx", new PackedCollection(shape(1, config.signalSize)));
 		args.put("stem_reverb", new PackedCollection(shape(1, config.signalSize)));
 
-		// Initialise the efx-layer automation slots (see the matching call in the base map).
-		automationRefresh(args, efx).get().run();
+		Destroyable.runOnce(automationRefresh(args, efx).get());
+		constants.add(a(config.channels, cp((PackedCollection) args.get("volume_prev")),
+				cp((PackedCollection) args.get("volume"))));
+		Destroyable.runOnce(constants.get());
+
+		// The ring size must be an int on the host, so the layer-count base delays are read once.
+		int longestDelay = (int) Math.ceil(Math.max(0.0, baseDelays.doubleStream().max().orElse(0.0)));
+		int busFrames = (longestDelay * 5 / 4
+				+ 3 * config.signalSize - 1) / config.signalSize;
+		baseDelays.destroy();
+		args.put("bus_buffers", new PackedCollection(
+				layers * busFrames * config.signalSize));
+		args.put("bus_heads", new PackedCollection(layers));
 
 		return args;
+	}
+
+	/**
+	 * Allocates an argument slot of the given shape and appends to {@code constants} the
+	 * assignment that fills it from {@code value}. The slot holds its value only once the
+	 * list has run; collecting the build-time constants into one list runs and releases them
+	 * together. They have different element counts, so the list is non-uniform and each
+	 * assignment compiles on its own rather than fusing into a single kernel.
+	 *
+	 * @param constants the list the assignment is appended to
+	 * @param shape     the slot shape
+	 * @param value     the value to assign
+	 * @return the slot, filled when {@code constants} runs
+	 */
+	private PackedCollection constant(OperationList constants, TraversalPolicy shape,
+									  Producer<PackedCollection> value) {
+		PackedCollection slot = new PackedCollection(shape);
+		constants.add(a(shape.getTotalSize(), cp(slot), value));
+		return slot;
+	}
+
+	/**
+	 * Evaluates {@code value} into a new collection of the given shape, on its own.
+	 *
+	 * @param shape the result shape
+	 * @param value the value to evaluate
+	 * @return the evaluated collection
+	 */
+	private PackedCollection evaluated(TraversalPolicy shape, Producer<PackedCollection> value) {
+		OperationList list = new OperationList();
+		PackedCollection result = constant(list, shape, value);
+		Destroyable.runOnce(list.get());
+		return result;
 	}
 
 	/**
@@ -1009,15 +1002,21 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * @return a {@code [reverbTaps]} {@link PackedCollection} of per-tap delay sample counts
 	 */
 	public PackedCollection reverbTapDelays() {
+		return evaluated(shape(reverbTaps), reverbTapDelayValues());
+	}
+
+	/**
+	 * Produces the {@code [reverbTaps]} per-tap delay lengths {@link #reverbTapDelays()} holds.
+	 *
+	 * @return the per-tap delay producer, in samples
+	 */
+	private CollectionProducer reverbTapDelayValues() {
 		double lo = Math.max(REVERB_MIN_TAP_SECONDS * config.sampleRate, config.signalSize);
 		double hi = REVERB_TAIL_SECONDS * config.sampleRate;
 		double phiInverse = 2.0 / (1.0 + Math.sqrt(5.0));
 		CollectionProducer fraction = mod(
 				integers(1, reverbTaps + 1).multiply(phiInverse), c(1.0));
-		PackedCollection delays = new PackedCollection(reverbTaps);
-		a(reverbTaps, cp(delays),
-				floor(fraction.multiply(hi - lo).add(lo))).get().run();
-		return delays;
+		return floor(fraction.multiply(hi - lo).add(lo));
 	}
 
 	/**
@@ -1043,13 +1042,20 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * @return an {@code [n, n]} {@link PackedCollection} feedback matrix
 	 */
 	public PackedCollection householderMatrix(int n, double gain) {
-		// gain * (I - off), with off = 2/n applied to every element:
-		// diagonal = gain*(1 - off), off-diagonal = -gain*off.
-		double off = 2.0 / n;
-		PackedCollection matrix = new PackedCollection(new TraversalPolicy(n, n));
-		a(n * n, cp(matrix),
-				identity(n).multiply(gain).subtract(gain * off)).get().run();
-		return matrix;
+		return evaluated(shape(n, n), householder(n, gain));
+	}
+
+	/**
+	 * Produces the {@code [n, n]} matrix {@link #householderMatrix(int, double)} holds:
+	 * {@code gain * (I - 2/n)}, so the diagonal is {@code gain * (1 - 2/n)} and every other
+	 * element is {@code -gain * 2/n}.
+	 *
+	 * @param n    matrix dimension
+	 * @param gain scale factor
+	 * @return the matrix producer
+	 */
+	private CollectionProducer householder(int n, double gain) {
+		return identity(n).multiply(gain).subtract(gain * 2.0 / n);
 	}
 
 	/**
@@ -1298,29 +1304,38 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * It also rendered only a low-pass, dropping the cascade's high-pass half.)</p>
 	 *
 	 * <p>For the efx-off layer ({@code mixdown_master}, {@link #efx} {@code null}) the wet
-	 * arm has no per-channel volume or send stage to carry a channel's pan, so this adapter's
-	 * stereo balance-law gain is folded into each channel's coefficient row instead — a
-	 * linear scale of the FIR row scales that channel's wet output. The efx-on layer pans
-	 * through its volume and reverb-send stages, so folding here as well would double-count;
-	 * the fold is therefore guarded on the base layer.</p>
+	 * arm has no per-channel volume or send stage to carry a channel's pan. Its pan is
+	 * applied live by the layer's {@code wet_pan} slot (see {@link #wetPanProducer} and
+	 * {@link #automationRefresh}) rather than folded into these coefficients: this producer
+	 * is evaluated once at model build and frozen into the compiled graph, so a pan folded
+	 * here would never follow a mid-stream {@link MixdownManager#setPan} until the layer was
+	 * rebuilt.</p>
 	 *
 	 * @param high {@code true} for the cascade's high-pass half (gene slot 0);
 	 *             {@code false} for the low-pass half (gene slot 1)
 	 * @return shape-{@code [channels, fir_taps]} coefficient producer
 	 */
 	private Producer<PackedCollection> wetFilterCoefficients(boolean high) {
-		final int firTaps = config.filterOrder + 1;
 		FixedFilterChromosome wetFilter = manager.getWetFilter();
 		Producer<PackedCollection> cutoffs = bound(perChannelProducer(config.channels, ch -> high
 						? wetFilter.highPassFrequency(config.channel(ch))
 						: wetFilter.lowPassFrequency(config.channel(ch))),
 				AudioPassFilter.MIN_FREQUENCY, 20000);
-		CollectionProducer rows = tableRows(biquadResponseTable(high), cutoffs, firTaps);
-		// efx-off wet arm has no per-channel volume/send; pan folds here (see javadoc).
-		if (efx != null || stereoSide == null) return rows;
-		CollectionProducer gains = c(perChannelProducer(config.channels,
-				ch -> panGain(config.channel(ch)))).repeat(1, firTaps);
-		return rows.multiply(gains).reshape(new TraversalPolicy(config.channels, firTaps));
+		return responseTable(high).rows(cutoffs);
+	}
+
+	/**
+	 * Produces the shape-{@code [channels]} per-channel wet-arm pan gain for the efx-off
+	 * {@code mixdown_master} layer's {@code wet_pan} slot: each channel's stereo balance-law
+	 * gain on this adapter's side ({@link #panGain}), or unity when this adapter is not
+	 * panning ({@link #stereoSide} {@code null}). Read live by {@link #automationRefresh} each
+	 * buffer, so a mid-stream {@link MixdownManager#setPan} reaches the wet arm.
+	 *
+	 * @return the per-channel wet-arm pan gain producer
+	 */
+	private Producer<PackedCollection> wetPanProducer() {
+		return perChannelProducer(config.channels,
+				ch -> applyPan(config.channel(ch), c(1.0)));
 	}
 
 	/**
@@ -1465,17 +1480,12 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 	 * matrix builders here, never staged in a host array.
 	 *
 	 * @param layers bus line count
-	 * @return the {@code [channels, layers]} routing matrix
+	 * @return the flat {@code [channels * layers]} routing producer, row-major
 	 */
-	private PackedCollection busSendMatrix(int layers) {
-		int channels = config.channels;
-		PackedCollection send = new PackedCollection(new TraversalPolicy(channels, layers));
+	private CollectionProducer busSend(int layers) {
 		CollectionProducer column = mod(
-				integers(0, channels * layers), c((double) layers));
-		a(channels * layers, cp(send),
-				max(c(1.0).subtract(column.multiply(column)),
-						c(0.0))).get().run();
-		return send;
+				integers(0, config.channels * layers), c((double) layers));
+		return max(c(1.0).subtract(column.multiply(column)), c(0.0));
 	}
 
 	/**
@@ -1524,34 +1534,6 @@ public class MixdownManagerPdslAdapter implements CellFeatures, OptimizeFactorFe
 		}
 		return floor(max(base,
 				c((double) config.signalSize)));
-	}
-
-	/**
-	 * Evaluates a shape-{@code [count]} producer once at argument-build time and returns
-	 * the ceiling of its largest element. Used to size ring state from the current
-	 * genome's gene-driven delays; the kernels' ring-band clamp bounds any later
-	 * live-swap value that exceeds the built ring.
-	 *
-	 * <p>The largest element is found by reading the evaluated values rather than by a
-	 * reduction on the device. The answer has to become an {@code int} to size a buffer,
-	 * so some read is unavoidable; taking it as a reduction would mean an
-	 * {@code evaluate().toDouble()} pair inside production code, which is the shape the
-	 * policy prohibits and would not save the read anyway. The count here is the layer
-	 * count, and this runs once per argument build.</p>
-	 *
-	 * @param values the producer to evaluate
-	 * @param count  the element count
-	 * @return the ceiling of the maximum element
-	 */
-	private int maxEvaluated(Producer<PackedCollection> values, int count) {
-		PackedCollection evaluated = new PackedCollection(count);
-		a(count, cp(evaluated), values).get().run();
-		double max = 0.0;
-		for (double v : evaluated.toArray(0, count)) {
-			max = Math.max(max, v);
-		}
-		evaluated.destroy();
-		return (int) Math.ceil(max);
 	}
 
 	/**

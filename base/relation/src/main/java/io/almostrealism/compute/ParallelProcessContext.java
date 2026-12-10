@@ -187,8 +187,11 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 * @return the context as a {@code ParallelProcessContext}
 	 */
 	public static ParallelProcessContext of(ProcessContext ctx) {
-		return ctx instanceof ParallelProcessContext ? (ParallelProcessContext) ctx :
-				new ParallelProcessContext(ctx.getDepth(), 1, 1, 1, true);
+		if (ctx instanceof ParallelProcessContext) return (ParallelProcessContext) ctx;
+
+		ParallelProcessContext result = new ParallelProcessContext(ctx.getDepth(), 1, 1, 1, true);
+		result.inheritReaders(ctx);
+		return result;
 	}
 
 	/**
@@ -238,6 +241,7 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 *   <li>Single-child processes inherit the parent context unchanged</li>
 	 *   <li>The maximum aggregation count between parent and child is used</li>
 	 *   <li>Depth is incremented from the parent context</li>
+	 *   <li>The {@link ProcessReaders reader counts} of the parent context are shared</li>
 	 * </ul>
 	 *
 	 * @param ctx              the parent process context (may be {@code null})
@@ -274,8 +278,10 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 		int nextDepth = Optional.ofNullable(ctx)
 				.map(ProcessContext::getDepth).orElse(0) + 1;
 
-		return new ParallelProcessContext(nextDepth,
+		ParallelProcessContext result = new ParallelProcessContext(nextDepth,
 				c.getParallelism(), aggregationCount,
 				accumulatedExpansionWidth, c.isFixedCount());
+		result.inheritReaders(ctx);
+		return result;
 	}
 }

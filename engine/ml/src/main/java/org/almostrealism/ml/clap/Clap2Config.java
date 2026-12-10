@@ -94,6 +94,26 @@ public final class Clap2Config {
 	 */
 	public static final int MIN_CLIP_SAMPLES = FFT_SIZE;
 
+	/**
+	 * The fewest frames a clip at {@code sampleRate} may hold so that, resampled to
+	 * {@link #SAMPLE_RATE}, it still holds {@link #MIN_CLIP_SAMPLES}: the minimum rounded up,
+	 * so that a resampling which truncates its output length cannot fall below it. A tag
+	 * provider over this model reports this as its minimum analysis length, so a caller can
+	 * pad a shorter clip with silence rather than have the audio encoder reject it.
+	 *
+	 * @param sampleRate the sample rate of the clip, in Hz
+	 * @return the minimum clip length in frames at that rate
+	 * @throws IllegalArgumentException if {@code sampleRate} is not positive
+	 */
+	public static int minimumClipFrames(int sampleRate) {
+		if (sampleRate <= 0) {
+			throw new IllegalArgumentException("sampleRate must be positive, was " + sampleRate);
+		}
+
+		long scaled = (long) MIN_CLIP_SAMPLES * sampleRate;
+		return (int) ((scaled + SAMPLE_RATE - 1) / SAMPLE_RATE);
+	}
+
 	/** Token id that opens every caption. */
 	public static final int BOS_TOKEN = 50259;
 
@@ -102,6 +122,14 @@ public final class Clap2Config {
 
 	/** Token id that fills the positions beyond a caption. */
 	public static final int PAD_TOKEN = 50258;
+
+	/**
+	 * The number of token positions the released text towers were trained with, {@link #BOS_TOKEN}
+	 * and {@link #EOS_TOKEN} included: the longest caption {@link Clap2Tokenizer#encodeCaption}
+	 * frames. A text tower is usually compiled for far fewer positions, since captions are short
+	 * and padding is masked.
+	 */
+	public static final int CONTEXT_LENGTH = 256;
 
 	/** Width of the audio trunk. */
 	private final int audioWidth;
@@ -245,8 +273,9 @@ public final class Clap2Config {
 
 	/**
 	 * Reads the configuration of a checkpoint from its weights, compiling the text tower for
-	 * {@code maxTextLength} token positions (captions are short, so far fewer than the 256 the
-	 * model was trained with; padding is masked, so the length does not change any embedding), and
+	 * {@code maxTextLength} token positions (captions are short, so far fewer than the
+	 * {@link #CONTEXT_LENGTH} the model was trained with; padding is masked, so the length does
+	 * not change any embedding), and
 	 * the audio tower's fixed window for {@link #DEFAULT_WINDOW_SECONDS}.
 	 *
 	 * @param weights       the weights, as the CLAP2 extraction script writes them

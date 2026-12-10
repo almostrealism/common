@@ -19,11 +19,12 @@ package org.almostrealism.studio.persistence;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
+import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.persist.index.DiskStore;
+import org.almostrealism.persist.index.HnswIndex;
 import org.almostrealism.persist.index.ProtobufDiskStore;
-import org.almostrealism.persist.index.SearchResult;
 
 import java.io.File;
 import java.io.IOException;
@@ -79,6 +80,15 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	/** Name of the sidecar file recording the model the store was last validated against. */
 	private static final String VALIDATED_MODEL_FILE_NAME = "complete.model";
 
+	/** Prefix of the marker's second line, which records the frequency layout it was validated under. */
+	private static final String LAYOUT_PREFIX = "frequency-layout=";
+
+	/** Prefix of the marker's optional third line, which records the descriptive-tag version it was validated under. */
+	private static final String TAG_PREFIX = "tag-version=";
+
+	/** Name of the sidecar file holding the persisted {@link Audio.PrototypeIndex}. */
+	private static final String PROTOTYPE_INDEX_FILE_NAME = "prototype.index";
+
 	/** The underlying disk store that handles batched serialization and index management. */
 	private final ProtobufDiskStore<Audio.WaveDetailData> diskStore;
 
@@ -99,6 +109,18 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	 * opened, or {@code null} if no model has been reconciled yet.
 	 */
 	private volatile String reconciledModel;
+
+	/**
+	 * The prototype index to persist, loaded lazily from its sidecar file on the
+	 * first access. Guarded by {@link #writeLock}.
+	 */
+	private PrototypeIndexData prototypeIndex;
+
+	/** Whether {@link #prototypeIndex} has been resolved from its sidecar file yet. */
+	private boolean prototypeIndexLoaded;
+
+	/** Whether {@link #prototypeIndex} has changed since it was last written. */
+	private boolean prototypeIndexDirty;
 
 	/**
 	 * Creates a store at the given directory with default settings.
@@ -194,10 +216,11 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 
 	@Override
 	public List<NeighborResult> searchNeighbors(PackedCollection queryVector, int topK) {
-		List<SearchResult<Audio.WaveDetailData>> results = diskStore.search(queryVector, topK);
+		// Only identifiers and scores are reported, so no record is loaded
+		List<HnswIndex.IdScore> results = diskStore.searchIdentifiers(queryVector, topK);
 		List<NeighborResult> neighbors = new ArrayList<>(results.size());
-		for (SearchResult<Audio.WaveDetailData> result : results) {
-			neighbors.add(new NeighborResult(result.getId(), result.getSimilarity()));
+		for (HnswIndex.IdScore result : results) {
+			neighbors.add(new NeighborResult(result.id, result.score));
 		}
 		return neighbors;
 	}
@@ -278,14 +301,82 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		return diskStore.indexedEmbeddingCount();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The marker also records the {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency
+	 * layout} the store was validated under, on its second line. A marker written under a
+	 * layout other than the one this build understands, or before the layout was recorded,
+	 * vouches for nothing: the model is not reported, so the next refresh rereads every
+	 * record and recomputes frequency data not in the current layout.</p>
+	 */
 	@Override
 	public String getValidatedModel() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? null : marker[0];
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The tag version is read from the marker's optional third line, gated on the
+	 * recorded {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency layout} exactly as
+	 * {@link #getValidatedModel()} gates the model: a marker written under a layout this
+	 * build does not understand, or before the layout was recorded, vouches for no tag
+	 * version. A marker with no third line (written by a build without descriptive
+	 * tagging, or validated with no tag provider) returns {@code null}.</p>
+	 */
+	@Override
+	public String getValidatedTagVersion() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? null : marker[1];
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Reads one marker snapshot so the model and tag version always describe the same
+	 * written state, even if a concurrent writer atomically replaces the marker.</p>
+	 */
+	@Override
+	public String[] getValidatedModelAndTagVersion() {
+		String[] marker = readValidatedMarker();
+		return marker == null ? new String[] { null, null } : new String[] { marker[0], marker[1] };
+	}
+
+	/**
+	 * Reads the validated-model marker, gated on the recorded
+	 * {@link WaveDetails#FREQUENCY_LAYOUT_VERSION frequency layout}, and returns
+	 * {@code [model, tagVersion]} with an absent entry as {@code null}; returns
+	 * {@code null} when there is no marker, it cannot be read, or it was written under a
+	 * layout this build does not understand.
+	 *
+	 * <p>A tag-only validation (no feature model) stores an empty first line, so the
+	 * lines are split without trimming the content as a whole — a leading empty line must
+	 * survive. The tag payload is preserved exactly (only a trailing carriage return is
+	 * removed, to tolerate a CRLF line ending) rather than trimmed, so every accepted tag
+	 * version round-trips — including one whose serialized form begins or ends with a field
+	 * separator, which a trim would otherwise strip and so provoke perpetual re-analysis.</p>
+	 *
+	 * @return {@code [model, tagVersion]}, or {@code null} if the marker vouches for nothing
+	 */
+	private String[] readValidatedMarker() {
 		Path marker = markerPath();
 		if (!Files.exists(marker)) return null;
 
 		try {
-			String model = Files.readString(marker).trim();
-			return model.isEmpty() ? null : model;
+			String[] lines = Files.readString(marker).split("\n", -1);
+			int layout = lines.length > 1 && lines[1].trim().startsWith(LAYOUT_PREFIX)
+					? Integer.parseInt(lines[1].trim().substring(LAYOUT_PREFIX.length()).trim()) : 0;
+			if (layout != WaveDetails.FREQUENCY_LAYOUT_VERSION) return null;
+
+			String model = lines[0].trim();
+			String tagLine = lines.length > 2 ? stripTrailingReturn(lines[2]) : "";
+			String tag = tagLine.startsWith(TAG_PREFIX) ? tagLine.substring(TAG_PREFIX.length()) : "";
+			return new String[] { model.isEmpty() ? null : model, tag.isEmpty() ? null : tag };
+		} catch (NumberFormatException e) {
+			warn("Unreadable frequency layout in validated-model marker at " + marker, e);
+			return null;
 		} catch (IOException e) {
 			// Degrade to a rescan rather than aborting the library open that reads this.
 			warn("Unable to read validated-model marker at " + marker, e);
@@ -293,10 +384,74 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		}
 	}
 
+	/**
+	 * Removes a single trailing carriage return so a marker written with CRLF line endings
+	 * reads the same as one written with {@code \n}, without otherwise altering the line.
+	 *
+	 * @param line the marker line
+	 * @return the line without a trailing {@code \r}
+	 */
+	private static String stripTrailingReturn(String line) {
+		return line.endsWith("\r") ? line.substring(0, line.length() - 1) : line;
+	}
+
 	@Override
 	public void setValidatedModel(String modelIdentifier, Predicate<Set<String>> complete) {
+		writeValidatedMarker(modelIdentifier, null, complete);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A {@code null} tag version records exactly what the tag-free
+	 * {@link #setValidatedModel(String, Predicate)} records, so it is routed through that
+	 * method: a subclass that refines the established form keeps governing every library
+	 * without a tag provider, as the interface's default implementation promises.</p>
+	 *
+	 * <p>A non-null tag version is written verbatim into the line-oriented marker, so a tag
+	 * version carrying a line break (one that the {@code AudioLibrary} path rejects before it
+	 * reaches here) is rejected at this boundary rather than silently corrupting the marker.
+	 * The field separators the serialized key uses remain valid.</p>
+	 *
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break
+	 */
+	@Override
+	public void setValidatedModel(String modelIdentifier, String tagVersion,
+								  Predicate<Set<String>> complete) {
+		if (tagVersion == null) {
+			setValidatedModel(modelIdentifier, complete);
+		} else {
+			writeValidatedMarker(modelIdentifier, tagVersion, complete);
+		}
+	}
+
+	/**
+	 * Records the validated feature model and tag version in the marker, or clears it.
+	 *
+	 * <p>A library configured with only a tag provider validates on the tag version alone
+	 * (no feature model), so the marker is cleared only when there is nothing to vouch for
+	 * — neither a model nor a tag version — or the identifier set is incomplete. An absent
+	 * feature model is then written as an empty first line (not the literal {@code "null"}),
+	 * so {@link #getValidatedModel()} reads no model while the optional tag line still
+	 * vouches for the tag version. The tag line is written only when a tag version was
+	 * validated, so a library with no tag provider writes a byte-identical two-line marker.</p>
+	 *
+	 * @param modelIdentifier the validated feature model, or {@code null}
+	 * @param tagVersion      the validated tag version, or {@code null}
+	 * @param complete        whether the given stored identifiers are all complete
+	 * @throws IllegalArgumentException if {@code tagVersion} contains a line break, which
+	 *                                  would split or truncate the marker's tag line and so
+	 *                                  provoke perpetual re-analysis on reopen
+	 */
+	private void writeValidatedMarker(String modelIdentifier, String tagVersion,
+									  Predicate<Set<String>> complete) {
+		if (tagVersion != null && (tagVersion.indexOf('\n') >= 0 || tagVersion.indexOf('\r') >= 0)) {
+			throw new IllegalArgumentException("tagVersion must not contain a line break; it would"
+					+ " corrupt the line-oriented validated-model marker");
+		}
+
 		synchronized (writeLock) {
-			if (modelIdentifier == null || !complete.test(allIdentifiers())) {
+			if ((modelIdentifier == null && tagVersion == null) || !complete.test(allIdentifiers())) {
 				clearValidatedModel();
 				return;
 			}
@@ -304,10 +459,14 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			// The marker must never vouch for a record that is not yet on disk.
 			diskStore.flush();
 
+			String contents = (modelIdentifier == null ? "" : modelIdentifier)
+					+ "\n" + LAYOUT_PREFIX + WaveDetails.FREQUENCY_LAYOUT_VERSION
+					+ (tagVersion == null ? "" : "\n" + TAG_PREFIX + tagVersion);
+
 			Path marker = markerPath();
 			Path pending = marker.resolveSibling(VALIDATED_MODEL_FILE_NAME + ".tmp");
 			try {
-				Files.writeString(pending, modelIdentifier);
+				Files.writeString(pending, contents);
 				Files.move(pending, marker, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
 			} catch (IOException e) {
 				// A marker that is not written only costs a rescan next launch.
@@ -338,17 +497,107 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 		return new File(rootDir, VALIDATED_MODEL_FILE_NAME).toPath();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Read lazily from the {@value #PROTOTYPE_INDEX_FILE_NAME} sidecar file the
+	 * first time it is requested, so a library opened over an existing directory
+	 * restores the index that was persisted on the previous run. A directory with
+	 * no sidecar file reports no index.</p>
+	 */
+	@Override
+	public PrototypeIndexData getPrototypeIndex() {
+		synchronized (writeLock) {
+			if (!prototypeIndexLoaded) {
+				prototypeIndex = readPrototypeIndex();
+				prototypeIndexLoaded = true;
+			}
+			return prototypeIndex;
+		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Held in memory and made durable on the next {@link #flush()} or
+	 * {@link #close()}; it is not written immediately, matching how records are
+	 * batched.</p>
+	 */
+	@Override
+	public void setPrototypeIndex(PrototypeIndexData index) {
+		synchronized (writeLock) {
+			prototypeIndex = index;
+			prototypeIndexLoaded = true;
+			prototypeIndexDirty = true;
+		}
+	}
+
 	@Override
 	public void flush() {
 		synchronized (writeLock) {
 			diskStore.flush();
+			writePrototypeIndexIfDirty();
 		}
 	}
 
 	@Override
 	public void close() {
 		synchronized (writeLock) {
+			writePrototypeIndexIfDirty();
 			diskStore.close();
 		}
+	}
+
+	/**
+	 * Reads the persisted prototype index from its sidecar file, degrading to
+	 * {@code null} (no index) rather than throwing when the file is absent or
+	 * unreadable, so a library can still open over the directory. Must be called
+	 * holding {@link #writeLock}.
+	 *
+	 * @return the persisted index, or {@code null} if none is stored or it cannot be read
+	 */
+	private PrototypeIndexData readPrototypeIndex() {
+		Path indexPath = prototypeIndexPath();
+		if (!Files.exists(indexPath)) return null;
+
+		try {
+			return AudioLibraryPersistence.decodePrototypeIndex(
+					Audio.PrototypeIndex.parseFrom(Files.readAllBytes(indexPath)));
+		} catch (IOException e) {
+			warn("Unable to read prototype index at " + indexPath, e);
+			return null;
+		}
+	}
+
+	/**
+	 * Writes the prototype index to its sidecar file when it has changed since the
+	 * last write, deleting the file when the index was cleared. The file is
+	 * replaced atomically so a concurrent reader never sees a half-written index.
+	 * A write failure only costs a recomputation on the next launch, so it is
+	 * logged rather than thrown. Must be called holding {@link #writeLock}.
+	 */
+	private void writePrototypeIndexIfDirty() {
+		if (!prototypeIndexDirty) return;
+
+		Path indexPath = prototypeIndexPath();
+		try {
+			if (prototypeIndex == null) {
+				Files.deleteIfExists(indexPath);
+			} else {
+				Path pending = indexPath.resolveSibling(PROTOTYPE_INDEX_FILE_NAME + ".tmp");
+				Files.write(pending, AudioLibraryPersistence
+						.encodePrototypeIndex(prototypeIndex).toByteArray());
+				Files.move(pending, indexPath,
+						StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			}
+			prototypeIndexDirty = false;
+		} catch (IOException e) {
+			warn("Unable to persist prototype index at " + indexPath, e);
+		}
+	}
+
+	/** Returns the path of the prototype-index sidecar file. */
+	private Path prototypeIndexPath() {
+		return new File(rootDir, PROTOTYPE_INDEX_FILE_NAME).toPath();
 	}
 }

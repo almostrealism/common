@@ -24,7 +24,6 @@ import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.DistributionMetric;
-import org.almostrealism.io.SystemUtils;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -69,12 +68,6 @@ import java.util.concurrent.atomic.AtomicLong;
  * @see MetalDataContext
  */
 public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
-	/**
-	 * Enables logging for large memory allocations when AR_HARDWARE_ALLOCATION_LOGGING is set.
-	 */
-	public static boolean enableLargeAllocationLogging =
-			SystemUtils.isEnabled("AR_HARDWARE_ALLOCATION_LOGGING").orElse(false);
-
 	/**
 	 * Threshold in bytes for what constitutes a "large" allocation (default: 40MB).
 	 */
@@ -151,6 +144,7 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 *
 	 * @return Allocated memory in bytes
 	 */
+	@Override
 	public long getAllocatedMemory() { return memoryUsed.get(); }
 
 	/**
@@ -198,9 +192,7 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	 */
 	@Override
 	public MetalMemory allocate(int size) {
-		if (enableLargeAllocationLogging && size > largeAllocationSize) {
-			log("Allocating " + (numberSize * (long) size) / 1024 / 1024 + "mb");
-		}
+		logLargeAllocation(size, largeAllocationSize);
 
 		beginAllocation();
 
@@ -284,11 +276,8 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	@Override
 	public void setMem(MetalMemory mem, int offset, float[] source, int srcOffset, int length) {
 		if (getNumberSize() == 8) {
-			double d[] = new double[length];
-			for (int i = 0; i < length; i++) d[i] = source[srcOffset + i];
-
 			DoubleBuffer buf = doubleBuffer(length);
-			buf.put(d);
+			for (int i = 0; i < length; i++) buf.put(i, source[srcOffset + i]);
 			mem.getMem().setContents(buf, offset, length);
 		} else {
 			FloatBuffer buf = floatBuffer(length);
@@ -300,7 +289,11 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	/**
 	 * Copies double array data into Metal memory.
 	 *
-	 * <p>Copies as-is for FP64, converts to float for FP32/FP16.</p>
+	 * <p>Copies as-is for FP64, converts to float for FP32/FP16. The conversion writes
+	 * directly into the off-heap transfer buffer, so no heap array of {@code length}
+	 * elements is allocated. Every chunk of a host copy (see
+	 * {@link #setMemInChunks(Memory, int, Memory, int, int)}) passes through here, so
+	 * the heap cost of a copy stays constant regardless of how many chunks it has.</p>
 	 *
 	 * @param mem The destination {@link MetalMemory}
 	 * @param offset Starting offset in destination (in elements)
@@ -315,11 +308,8 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 			buf.put(source, srcOffset, length);
 			mem.getMem().setContents(buf, offset, length);
 		} else {
-			float f[] = new float[length];
-			for (int i = 0; i < f.length; i++) f[i] = (float) source[srcOffset + i];
-
 			FloatBuffer buf = floatBuffer(length);
-			buf.put(f);
+			for (int i = 0; i < length; i++) buf.put(i, (float) source[srcOffset + i]);
 			mem.getMem().setContents(buf, offset, length);
 		}
 	}
@@ -377,11 +367,9 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 	@Override
 	public void getMem(MetalMemory mem, int sOffset, float out[], int oOffset, int length) {
 		if (getNumberSize() == 8) {
-			double d[] = new double[length];
 			DoubleBuffer buf = doubleBuffer(length);
 			mem.getMem().getContents(buf, sOffset, length);
-			buf.get(d);
-			for (int i = 0; i < length; i++) out[oOffset + i] = (float) d[i];
+			for (int i = 0; i < length; i++) out[oOffset + i] = (float) buf.get(i);
 		} else {
 			FloatBuffer buf = floatBuffer(length);
 			mem.getMem().getContents(buf, sOffset, length);
@@ -407,11 +395,9 @@ public class MetalMemoryProvider extends HardwareMemoryProvider<MetalMemory> {
 			mem.getMem().getContents(buf, sOffset, length);
 			buf.get(out, oOffset, length);
 		} else {
-			float f[] = new float[length];
 			FloatBuffer buf = floatBuffer(length);
 			mem.getMem().getContents(buf, sOffset, length);
-			buf.get(f);
-			for (int i = 0; i < length; i++) out[oOffset + i] = f[i];
+			for (int i = 0; i < length; i++) out[oOffset + i] = buf.get(i);
 		}
 	}
 

@@ -1,0 +1,166 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.studio.arrange.test;
+
+import org.almostrealism.audio.line.OutputLine;
+import org.almostrealism.hardware.OperationList;
+import org.almostrealism.heredity.ProjectedChromosome;
+import org.almostrealism.heredity.ProjectedGenome;
+import org.almostrealism.music.arrange.ChannelSection;
+import org.almostrealism.music.data.ChannelInfo;
+import org.almostrealism.studio.arrange.SceneSection;
+import org.almostrealism.studio.arrange.SceneSectionManager;
+import org.almostrealism.time.Frequency;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Pins the section-registration bookkeeping of {@link SceneSectionManager}: wet-channel
+ * configuration round-trips, {@link SceneSectionManager#getSections()} exposes an unmodifiable
+ * view, {@link SceneSectionManager#addSection(int, int)} creates a section at the requested
+ * position/length and draws the next chromosome each time, {@link
+ * SceneSectionManager#getChannelSections(ChannelInfo)} gathers one channel section per registered
+ * section, and {@link SceneSectionManager#removeSection(int)} drops a section. No computation
+ * graph is evaluated — only the manager's section accounting is exercised.
+ */
+public class SceneSectionManagerTest extends TestSuiteBase {
+
+	/** Single pattern channel keeps gene allocation small while still exercising the paths. */
+	private static final int CHANNELS = 1;
+
+	/**
+	 * Builds a manager backed by a fresh genome with the requested number of per-section
+	 * chromosomes and a fixed tempo/measure duration.
+	 *
+	 * @param sectionCapacity the number of sections that can be added (one chromosome each)
+	 * @return the prepared manager
+	 */
+	private SceneSectionManager manager(int sectionCapacity) {
+		ProjectedGenome genome = new ProjectedGenome(512);
+		List<ProjectedChromosome> chromosomes = new ArrayList<>();
+		for (int i = 0; i < sectionCapacity; i++) {
+			chromosomes.add(genome.addChromosome());
+		}
+		return new SceneSectionManager(chromosomes, CHANNELS,
+				() -> Frequency.forBPM(120.0), () -> 2.0, OutputLine.sampleRate);
+	}
+
+	/**
+	 * Wet-channel configuration starts empty and must round-trip through the setter, since the
+	 * channel-section factory reads it to decide which channels get filter processing.
+	 */
+	@Test(timeout = 60000)
+	public void wetChannelsRoundTrip() {
+		SceneSectionManager manager = manager(0);
+		Assert.assertTrue("wet channels start empty", manager.getWetChannels().isEmpty());
+
+		manager.setWetChannels(List.of(0, 2));
+		Assert.assertEquals(List.of(0, 2), manager.getWetChannels());
+	}
+
+	/**
+	 * The {@link SceneSectionManager#DEFAULT_REPEAT_CHANNELS} predicate selects every channel
+	 * except channel 5, which is the arrangement's non-looping channel.
+	 */
+	@Test(timeout = 60000)
+	public void defaultRepeatChannelsExcludesChannelFive() {
+		Assert.assertFalse("channel 5 does not loop",
+				SceneSectionManager.DEFAULT_REPEAT_CHANNELS.test(5));
+		Assert.assertTrue("channel 0 loops", SceneSectionManager.DEFAULT_REPEAT_CHANNELS.test(0));
+		Assert.assertTrue("channel 4 loops", SceneSectionManager.DEFAULT_REPEAT_CHANNELS.test(4));
+	}
+
+	/**
+	 * {@link SceneSectionManager#getSections()} must expose the live section list as an
+	 * unmodifiable view, so callers cannot mutate the manager's state behind its back.
+	 */
+	@Test(timeout = 60000)
+	public void getSectionsIsUnmodifiable() {
+		SceneSectionManager manager = manager(1);
+		Assert.assertTrue("no sections before any are added", manager.getSections().isEmpty());
+		try {
+			manager.getSections().add(null);
+			Assert.fail("the section view must be unmodifiable");
+		} catch (UnsupportedOperationException expected) {
+			// expected
+		}
+	}
+
+	/**
+	 * Each {@link SceneSectionManager#addSection(int, int)} registers a section at the requested
+	 * position and length and appends it, and the per-channel gather returns one channel section
+	 * per registered section carrying that section's position.
+	 */
+	@Test(timeout = 120000)
+	public void addSectionRegistersPositionedSections() {
+		SceneSectionManager manager = manager(2);
+
+		SceneSection first = manager.addSection(0, 4);
+		Assert.assertEquals("first section position", 0, first.getPosition());
+		Assert.assertEquals("first section length", 4, first.getLength());
+		Assert.assertEquals(1, manager.getSections().size());
+
+		SceneSection second = manager.addSection(4, 8);
+		Assert.assertEquals("second section position", 4, second.getPosition());
+		Assert.assertEquals("second section length", 8, second.getLength());
+		Assert.assertEquals(2, manager.getSections().size());
+		Assert.assertSame("sections are returned in registration order",
+				first, manager.getSections().get(0));
+
+		List<ChannelSection> perChannel = manager.getChannelSections(new ChannelInfo(0));
+		Assert.assertEquals("one channel section per registered section", 2, perChannel.size());
+		Assert.assertEquals("channel section of the first section carries its position",
+				0, perChannel.get(0).getPosition());
+		Assert.assertEquals("channel section of the second section carries its position",
+				4, perChannel.get(1).getPosition());
+	}
+
+	/**
+	 * {@link SceneSectionManager#removeSection(int)} must drop the section at the given index so
+	 * the registered count falls and the remaining section is the one that was not removed. It
+	 * must also destroy the removed section (its channel list is released, so a lookup on it no
+	 * longer resolves) while leaving the remaining section usable, and drop the removed section's
+	 * entry from the aggregated setup operations.
+	 */
+	@Test(timeout = 120000)
+	public void removeSectionDropsRegisteredSection() {
+		SceneSectionManager manager = manager(2);
+		SceneSection first = manager.addSection(0, 4);
+		SceneSection second = manager.addSection(4, 4);
+		Assert.assertEquals(2, manager.getSections().size());
+		OperationList setup = (OperationList) manager.setup();
+		Assert.assertEquals("one setup entry per registered section", 2, setup.size());
+
+		manager.removeSection(1);
+		Assert.assertEquals("removing a section lowers the count", 1, manager.getSections().size());
+		Assert.assertSame("the un-removed section remains", first, manager.getSections().get(0));
+		Assert.assertEquals("the removed section's setup entry is dropped", 1, setup.size());
+
+		try {
+			second.getChannelSection(new ChannelInfo(0));
+			Assert.fail("the removed section must be destroyed, releasing its channel list");
+		} catch (NullPointerException expected) {
+			// expected
+		}
+		Assert.assertNotNull("the remaining section is not destroyed",
+				first.getChannelSection(new ChannelInfo(0)));
+	}
+}

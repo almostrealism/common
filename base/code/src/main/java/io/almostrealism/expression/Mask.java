@@ -87,9 +87,27 @@ public class Mask<T extends Number> extends Conditional<T> {
 		return getMaskedValue().getAssignmentTarget();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A mask is {@code condition ? value : 0}, so its derivative is
+	 * {@code condition ? d(value)/dx : 0}: the derivative of the masked value, gated by the same
+	 * guard. The guard is treated as independent of the target (as in {@link Conditional#delta},
+	 * the measure-zero boundary where the condition flips is not differentiated), so the mask is
+	 * re-applied element by element to the derivative through
+	 * {@link CollectionExpression#masked(Expression)}.</p>
+	 *
+	 * <p>Re-applying the guard is essential: dropping it would carry the masked value's derivative
+	 * into every element, including those the condition switches off. Because a {@link Mask} is
+	 * produced automatically whenever a {@link Conditional} has a literal-zero branch — and a
+	 * {@link io.almostrealism.collect.DiagonalCollectionExpression} is a diagonal of such masks —
+	 * an unguarded derivative corrupts the Jacobian of any zero-branch conditional and the nested
+	 * delta of any element-wise op. Masking only zeroes entries, so the sparse single-column
+	 * structure a masked reference relies on is preserved; see {@code masked}.</p>
+	 */
 	@Override
 	public CollectionExpression delta(CollectionExpression target) {
-		return getMaskedValue().delta(target);
+		return getMaskedValue().delta(target).masked(getMask());
 	}
 
 	@Override

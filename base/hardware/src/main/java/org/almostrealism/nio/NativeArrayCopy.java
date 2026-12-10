@@ -56,6 +56,20 @@ public abstract class NativeArrayCopy extends BaseNative {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The copy operations emit different native code per precision — a single array-region call for
+	 * FP64, a converting loop through a stack buffer for FP32 — so binding one precision's Java object to
+	 * the other precision's already-loaded native code copies the wrong element width and overruns the
+	 * buffer. Both directions are therefore precision-dependent and guarded against cross-precision
+	 * rebinding.</p>
+	 *
+	 * @return {@code true}
+	 */
+	@Override
+	protected boolean isPrecisionDependent() { return true; }
+
+	/**
 	 * Returns the opening of the generated JNI function, up to and including its opening brace,
 	 * followed by a verbose trace of the call when {@link #enableVerbose} is set.
 	 *
@@ -104,11 +118,12 @@ public abstract class NativeArrayCopy extends BaseNative {
 		if (offset < 0 || arrayOffset < 0 || length < 0) {
 			throw new IllegalArgumentException("Negative offset or length: offset=" + offset +
 					", arrayOffset=" + arrayOffset + ", length=" + length);
-		} else if (mem.getSize() < ((long) offset + length) * getNativeCompiler().getPrecision().bytes()) {
-			throw new IllegalArgumentException("Attempt to access memory beyond the size of " + mem);
 		} else if (array.length < (long) arrayOffset + length) {
 			throw new IllegalArgumentException("Attempt to access an array beyond its size");
 		}
+
+		int bytes = getNativeCompiler().getPrecision().bytes();
+		mem.checkRange("Copy between native memory and an array", (long) offset * bytes, (long) length * bytes);
 
 		if (length > 0) apply(mem.getContentPointer(), offset, array, arrayOffset, length);
 	}

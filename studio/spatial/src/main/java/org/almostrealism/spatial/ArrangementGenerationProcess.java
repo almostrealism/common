@@ -23,6 +23,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.heredity.Genome;
 import org.almostrealism.io.ConsoleFeatures;
+import org.almostrealism.optimize.PopulationEvaluationException;
 import org.almostrealism.studio.AudioScene;
 import org.almostrealism.studio.health.AudioHealthScore;
 import org.almostrealism.studio.notes.SceneAudioNode;
@@ -430,12 +431,24 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 	 * ({@link AudioSceneOptimizer#run}) calls this immediately after
 	 * {@link AudioSceneOptimizer#build} for the same reason.</p>
 	 *
+	 * <p>A run left from an earlier {@code prepare} is released first
+	 * ({@link #releaseRun()}), so preparing a fresh run does not leave the
+	 * previous run's optimizer — and the reused realtime runner, compiled
+	 * models, and render buffers it holds — reachable only through the garbage
+	 * collector. Those buffers are pinned by the compiled operations that refer
+	 * to them, so the collector cannot reclaim them; each prepared-but-abandoned
+	 * run would otherwise hold its full device footprint until {@link #destroy()},
+	 * and a client running one cycle after another would accumulate a run's worth
+	 * of device memory per cycle until the memory provider's cap is reached.</p>
+	 *
 	 * @param scene  the scene to optimize (cloned; the original is untouched)
 	 * @param cycles the number of optimization cycles for {@link #run()}
 	 * @throws IOException if the records cannot be persisted
 	 */
 	public void prepare(AudioScene<?> scene, int cycles) throws IOException {
 		saveNetworks();
+
+		releaseRun();
 
 		localScene = scene.clone();
 		optimizer = AudioSceneOptimizer.build(localScene, cycles);
@@ -475,13 +488,29 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 	 * that order would overwrite the health-ordered population file, and the next run
 	 * would carry whichever genome came first rather than the best one.</p>
 	 *
+	 * <p>A cycle that finishes with some genomes left unscored reports it with a
+	 * {@link PopulationEvaluationException}. The scores the other genomes received are
+	 * persisted all the same, before that exception is rethrown, so the networks the
+	 * cycle did score are kept rather than lost with the failure.</p>
+	 *
 	 * @throws IOException if the records cannot be persisted
+	 * @throws PopulationEvaluationException once the records are persisted, when the
+	 *         last cycle run could not score every genome
 	 */
 	public void run() throws IOException {
-		optimizer.run();
+		PopulationEvaluationException unscored = null;
+
+		try {
+			optimizer.run();
+		} catch (PopulationEvaluationException e) {
+			unscored = e;
+		}
+
 		refreshNetworks();
 		saveNetworks();
 		loadNetworks();
+
+		if (unscored != null) throw unscored;
 	}
 
 	/**
@@ -701,13 +730,30 @@ public class ArrangementGenerationProcess implements ConsoleFeatures, Destroyabl
 
 	@Override
 	public void destroy() {
-		if (optimizer != null) {
-			optimizer.destroy();
-			optimizer = null;
-		}
-		if (localScene != null) {
-			localScene.destroy();
-			localScene = null;
+		releaseRun();
+	}
+
+	/**
+	 * Releases the resources of the current run: the optimizer (and the population,
+	 * reused realtime runner, compiled models, and render buffers it owns) and the
+	 * cloned scene. Both are released and cleared, so this is safe to call before
+	 * every run is prepared and again at teardown, and is a no-op when no run is
+	 * held.
+	 *
+	 * <p>The release is explicit rather than left to the garbage collector because
+	 * the compiled operations of a run pin the device buffers they refer to, which
+	 * keeps the collector from reclaiming an abandoned run's memory.</p>
+	 */
+	private void releaseRun() {
+		AudioSceneOptimizer released = optimizer;
+		AudioScene<?> scene = localScene;
+		optimizer = null;
+		localScene = null;
+
+		try {
+			if (released != null) released.destroy();
+		} finally {
+			if (scene != null) scene.destroy();
 		}
 	}
 

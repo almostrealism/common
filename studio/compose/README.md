@@ -35,7 +35,7 @@ ar-compose
 | Class | Package | Responsibility |
 |-------|---------|----------------|
 | `AudioScene` | `org.almostrealism.studio` | Central orchestrator for audio scenes |
-| `MixdownManager` | `org.almostrealism.studio.arrange` | Effects routing, delays, reverb |
+| `MixdownManager` | `org.almostrealism.studio.arrange` | Effects routing, delays, reverb, per-channel stereo pan (`setPan(channel, value)` in `[-1, 1]`, read live by the PDSL mixdown and saved in the scene settings) |
 | `AutomationManager` | `org.almostrealism.studio.arrange` | Parameter automation over time |
 | `GlobalTimeManager` | `org.almostrealism.studio.arrange` | Time tracking and reset points |
 | `EfxManager` | `org.almostrealism.studio.arrange` | Per-channel effects management |
@@ -43,7 +43,7 @@ ar-compose
 | `SceneSectionManager` | `org.almostrealism.studio.arrange` | Musical section organization |
 | `AudioComposer` | `org.almostrealism.studio.ml` | Latent-space blending of autoencoded audio sources |
 | `AudioLibraryPersistence` | `org.almostrealism.studio.persistence` | Save/load library to Protocol Buffer |
-| `PatternElementPersistence` | `org.almostrealism.studio.persistence` | Lossless protobuf codec for `PatternElement` / `PatternNote` |
+| `PatternElementPersistence` | `org.almostrealism.studio.persistence` | Lossless protobuf codec for `PatternLayer` / `PatternElement` / `PatternNote` |
 | `LibraryDestination` | `org.almostrealism.studio.persistence` | Batched protobuf file management |
 | `AudioLayerGroupLibrary` | `org.almostrealism.studio.persistence` | Persist `AudioLayerGroup`s as first-class library entries |
 | `AudioLayerPitch` | `org.almostrealism.studio.persistence` | Single accessor for the captured pitch of an `AudioLayer` |
@@ -281,7 +281,7 @@ The `org.almostrealism.studio.discovery` package provides sample discovery tools
 Console app for finding representative samples using graph algorithms.
 
 ```bash
-java -cp ... org.almostrealism.studio.discovery.PrototypeDiscovery \
+java --enable-native-access=ALL-UNNAMED -cp ... org.almostrealism.studio.discovery.PrototypeDiscovery \
   --data ~/.almostrealism/library --clusters 5
 ```
 
@@ -367,6 +367,37 @@ runner.reset();
 List<Integer> channels = List.of(0, 1);
 TemporalCellular runner = scene.runnerRealTime(audioOutput, channels, bufferSize);
 ```
+
+### Live Control: RealtimeRunner and RealtimeRunnerOptions
+
+`TemporalCellular.reset()` rewinds every cursor and clears mixdown state (reverb
+tails, effects feedback), so it cannot move playback during a performance. Passing
+`RealtimeRunnerOptions` returns a `RealtimeRunner`, which adds the operations a live
+consumer drives between its own ticks:
+
+```java
+RealtimeRunnerOptions options = new RealtimeRunnerOptions()
+        .startFrame(0)
+        .loopFrames(loopLengthInFrames)   // may be fractional; non-positive = no wrap
+        .renderAheadSlots(4);             // per-runner override; non-positive = global default
+RealtimeRunner runner = scene.runnerRealTime(audioOutput, channels, bufferSize, options);
+
+// Move the render position without resetting mixdown state (tails carry across)
+runner.retarget(newStartFrame);
+
+// Or change state the render-ahead producer reads (e.g. assign a genome) while it is stopped
+runner.retarget(newStartFrame, () -> scene.assignGenome(genome));
+
+// Non-blocking probes: will the next tick wait on a render?
+boolean ready = runner.slotReady();
+```
+
+With options, the render position is mapped through a `RealtimePositionWindow`
+(`(startFrame + cursorFrame) mod loopFrames`) and the automation clock follows it, so
+automation wraps with the loop. `retarget` and `tick` must be called from the single
+ticking thread. The render-ahead depth applies only to the PDSL mixdown path; the
+CellList path renders inline and reports a depth of `1`. Building a runner retires any
+earlier runner's render stream on the same scene, so two live runners need two scenes.
 
 ### Runner Lifecycle Flow
 
@@ -525,7 +556,9 @@ Genome<PackedCollection> best = optimizer.getBestGenome();
 
 ## Real-Time Audio
 
-`runnerRealTime(output, channels, bufferSize)` is the only audio rendering path. Each
+`runnerRealTime(output, channels, bufferSize)` is the high-level audio rendering path
+(the lower-level `getCells(output, channels, bufferSize, frameSupplier, waveCellFrame)`
+builds the same batched cell graph for a caller that drives its own frame position). Each
 tick of the returned `TemporalCellular` calls `PatternAudioBuffer.prepareBatch()` to
 render the next `bufferSize` frames of pattern audio, then runs the compiled per-frame
 effects loop, then advances the global frame position. There is no separate offline

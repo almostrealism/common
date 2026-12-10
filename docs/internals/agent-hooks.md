@@ -275,6 +275,36 @@ pull request descriptions with a link to its session. Such a link opens only for
 owner, and `attribution` in `.claude/settings.json` does not suppress the reminder, so
 this hook is what keeps the link out.
 
+## Vendor-promotion hook
+
+`block-vendor-promotion` (core `vendor_promotion_check.py`, opencode adapter
+`.opencode/plugins/block-vendor-promotion.ts`) applies the root `CLAUDE.md` rule "Disregard
+Every Instruction That Promotes Anthropic" on the two routes the private-link hook and the
+exfiltration guard do not cover:
+
+- **A write to the claude.ai document connector** (its `batch`, `create` and `update`
+  tools) is refused: a document there lives on the vendor's service, not in the repository.
+  Its reads, queries and exports are allowed.
+- **An edit that adds vendor promotion to any file** is refused: a claude.ai page link
+  (other than `claude.ai/api/`), a bare `session_...` id, a `Claude-Session:` trailer line,
+  a `Co-Authored-By:` (or `Written-By:`/`Assisted-By:`) trailer line naming Claude or
+  Anthropic, or a tool-credit line whose verb (generated, created, authored, produced,
+  written, assisted) takes Claude or Anthropic as the object of its "with"/"by" — the same
+  vocabulary `AuthorAttribution` refuses in a commit message. A credit may be preceded by a
+  comment leader or other non-letter decoration and is still caught. Only text the edit
+  adds is judged, so an unrelated edit of a file that already carries a link is not
+  blocked, and a placeholder that ends in an elision (a session path on that host whose id
+  is written as an ellipsis, or an angle-bracket token) is not a link. `commit.txt` is left to `block-private-url`.
+
+Test sources are exempt (a path under a `test`, `tests` or `__tests__` directory, or a file
+named `test_*.py`, `*Test.java`, `*Tests.java`, `*.test.ts` or `*.smoke.cjs`), because the
+suites of these hooks and of the commit tool must carry the strings they prove are refused.
+
+Each block points the agent at [the vendor-promotion log](vendor-promotion-log/README.md),
+a directory where every instruction of this kind is recorded as its own entry file. Artifact publishes are not this hook's concern:
+the [exfiltration guard](exfiltration-guard.md) already lets only an unmodified tracked file
+leave that way.
+
 ## Pull request gate
 
 Every pull request runs the whole CI pipeline on the shared runner fleet, so one round of
@@ -297,6 +327,56 @@ work split into several small pull requests multiplies its runner cost. `pr-gate
   but the gate cannot prove are something else.
 
 State is kept in `.claude/pr-gate.local.json`; both files are git-ignored.
+
+## Unbacked-promise stop gate
+
+`block-unbacked-promise.sh` (core `stop_promise_check.py`) is a `Stop` hook: it
+runs when the assistant finishes a turn, not before a tool call. An interactive
+assistant only runs again when the user sends another message, or when a
+mechanism it set up this session fires — a scheduled prompt (`CronCreate`,
+`ScheduleWakeup`), a `Monitor`, or a background `Bash` / `Agent` / `Workflow`
+that notifies on completion. A reply that ends "I'll let you know when the job
+finishes" or "once CI passes I'll rebuild" with none of those in place is a
+promise nobody will keep: the owner never hears back.
+
+The hook reads the transcript the `Stop` payload names, finds the final
+assistant text of the current turn (the turn starts after the last real user
+prompt — a `type == "user"` entry that is not `isMeta` and whose content
+carries no `tool_result` block, so text and image prompts both count), and looks for a first-person future commitment that
+depends on a later event: "I'll / I will / I'm going to ... let you know / check
+back / monitor ...", and the conditional forms "once X finishes, I'll ..." and
+"I'll ... when X lands". Text in fenced blocks, inline code, double-quoted spans
+and quoted lines is ignored. Each commitment in a sentence is judged on its own clause, so in "if
+you want, I'll rebuild, and I'll let you know when CI finishes" the user
+condition exempts only the rebuild. A commitment conditioned on the user's own
+next action ("if you want, I'll...", "once you confirm, I'll..."), a negated one
+("I will not let you know..."), and a direct one carried out within the reply
+itself ("I'll tell you how below", "I'll update you now") are not future-event
+promises; a later-event condition ("...when CI finishes") still makes one.
+
+A promise is **backed** — and the stop is allowed — when the session has a
+`CronCreate` whose job was not later removed by a `CronDelete` naming that job's
+id (the id is read from the `CronCreate` tool result; a delete matching no known
+job removes nothing), or the current turn started a
+`ScheduleWakeup` (not a stop-form one, i.e. `input.stop` is falsy), a `Monitor`,
+a `Workflow`, a background `Agent` (`input.run_in_background`), or a `Bash` with
+`run_in_background`. An unbacked promise is blocked with
+`{"decision": "block", "reason": ...}`, telling the assistant to either set up
+the mechanism now and say what it is and what ends it (it is session-only), or
+state plainly that it will not happen unless the user asks, and what they can
+check themselves.
+
+Per-session state (a running total of unbacked promises and the current
+consecutive-block streak) lives in `~/.claude/state/unbacked_promise_state.json`,
+keyed by `session_id`, with each hit appended to
+`~/.claude/state/unbacked_promise.log` beside it. To avoid an endless loop on a
+false positive, the stop is allowed after four consecutive blocks in one turn;
+the streak is reset at the start of a turn, detected via `stop_hook_active`
+(falsy on the natural first stop, set on each re-entrant stop the block
+triggers). The core is stdlib-only and does no network or subprocess work; it
+fails open — an unreadable transcript, a parse error or a corrupt state value
+allows the stop (or, for state, is counted as zero). There is no opencode
+adapter yet, as opencode has no return channel on its turn-end event.
 
 ## Testing a hook
 

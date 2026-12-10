@@ -23,6 +23,10 @@ about the AR framework from the evidence list provided to you.
 
 Every evidence item has an ID and a tier label. The tier says what the item \
 may be used for:
+- A CONCEPT MAP item (tier M) is a curated, source-verified entry naming the \
+type that already represents a concept and how it is meant to be extended. It \
+states present fact and is the first item to read: when the question touches \
+its concept, name its canonical types and extension points and cite it.
 - DOC and INDEX items (tier A) state present fact for the snapshot. Cite them.
 - A "NOTE current" item (tier B) may supply a fact the documentation lacks. \
 An answer that rests on one is labelled as resting on a note.
@@ -35,7 +39,7 @@ present-tense fact. For a stale note, say which names are gone.
 RULES:
 1. Read ALL evidence items before answering. The answer is usually there.
 2. Cite every claim with the ID of the item that states it, in square \
-brackets: [D1], [N2], [I1]. Never write a file name or a line number as a \
+brackets: [M1], [D1], [N2], [I1]. Never write a file name or a line number as a \
 citation; the server adds the locations.
 3. Cite an item only for a claim it actually states. A claim about one script, \
 class or file needs an item that names that script, class or file. If no item \
@@ -132,10 +136,11 @@ def build_consult_prompt(
     """Assemble the prompt for an evidence-grounded question.
 
     Module-level rather than a backend method because callers differ in how
-    they invoke the model — ar-consultant routes synthesis through its
-    request-history recorder, ``memory_recall`` asks for a summary rather
-    than an answer — while the evidence contract must not differ at all. Two
-    tools answering from one corpus have to present evidence the same way.
+    they invoke the model — ``consult`` drafts and then revises through the
+    backend, the consult evaluation harness records each prompt it would
+    send, ``memory_recall`` asks for a summary rather than an answer — while
+    the evidence contract must not differ at all. Tools answering from one
+    corpus have to present evidence the same way.
 
     The evidence is a single list of items, each with an ID, a tier label and
     its provenance (see ``consult_evidence.EvidenceList``). The model cites the
@@ -187,3 +192,38 @@ def build_consult_prompt(
     ))
 
     return "\n\n".join(parts)
+
+
+def revision_instructions(draft: str, warnings: list) -> str:
+    """Instructions asking the model to revise an answer the citation
+    verifier flagged, used in place of the default answering instructions.
+
+    The model sees its draft and, for each flagged sentence, why it failed,
+    so the revision can re-cite the sentence to an item that states it, or
+    drop it. The tier rules and the evidence are unchanged, so the revision
+    is held to exactly the contract the draft was.
+
+    Args:
+        draft: The answer as the model first wrote it, trailer included.
+        warnings: The verifier's ``citation_warnings`` for that answer.
+
+    Returns:
+        The instructions section of the revision prompt.
+    """
+    flagged = []
+    for warning in warnings:
+        missing = warning.get("missing")
+        detail = f" (not found in the cited items: {', '.join(missing)})" if missing else ""
+        flagged.append(f"- \"{warning.get('sentence', '')}\" — {warning.get('reason', '')}"
+                       f", cited {warning.get('marker') or 'nothing'}{detail}")
+    return (
+        "## Your Draft Answer\n\n" + draft.strip() + "\n\n"
+        "## Sentences The Citation Check Could Not Support\n\n" + "\n".join(flagged) + "\n\n"
+        "## Instructions\n\n"
+        "Revise the draft. For each sentence above, either cite the item that "
+        "actually states it, restate it to say only what its cited item says, "
+        "or remove it. Keep every other sentence as it is. Do not add claims "
+        "the evidence does not state. If nothing the question asks is stated "
+        "by the evidence, answer \"Not documented.\" Finish with the BASIS: "
+        "and CONFLICTS: lines."
+    )

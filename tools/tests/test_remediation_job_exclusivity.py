@@ -32,6 +32,8 @@ _SUBMIT_WORKFLOW = os.path.join(_WORKFLOWS, "auto-resolve-submit.yaml")
 _RERUN_SCRIPT = os.path.join(_REPO_ROOT, "tools", "ci", "rerun-flaky-tests.sh")
 _SUBMIT_STAGED = os.path.join(_REPO_ROOT, "tools", "ci", "submit-staged-request.sh")
 _SUBMIT_AGENT_JOB = os.path.join(_REPO_ROOT, "tools", "ci", "submit-agent-job.sh")
+_PROMPT_RENDER = os.path.join(_REPO_ROOT, "tools", "ci", "prompts", "prompt-render.sh")
+_GITHUB_API = os.path.join(_REPO_ROOT, "tools", "ci", "github-api.sh")
 
 _SECRET = "secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET"
 _PYTHON_FAILED = "needs.python-tests.result == 'failure'"
@@ -863,6 +865,10 @@ class SubmitStagedRequestTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="submit-staged-test-")
         self.script = os.path.join(self.tmp, "submit-staged-request.sh")
         shutil.copy(_SUBMIT_STAGED, self.script)
+        os.makedirs(os.path.join(self.tmp, "prompts"))
+        shutil.copy(_PROMPT_RENDER, os.path.join(self.tmp, "prompts", "prompt-render.sh"))
+        # submit-staged-request.sh sources github-api.sh from its own directory.
+        shutil.copy(_GITHUB_API, os.path.join(self.tmp, "github-api.sh"))
         self.captured = os.path.join(self.tmp, "captured")
         _write_executable(os.path.join(self.tmp, "submit-agent-job.sh"), """#!/usr/bin/env bash
 { echo "prompt=$1"; env; } > "%s"
@@ -1004,6 +1010,8 @@ class SubmitAgentJobSkipTests(unittest.TestCase):
         self.tmp = tempfile.mkdtemp(prefix="submit-agent-job-test-")
         self.script = os.path.join(self.tmp, "submit-agent-job.sh")
         shutil.copy(_SUBMIT_AGENT_JOB, self.script)
+        # submit-agent-job.sh sources github-api.sh from its own directory.
+        shutil.copy(_GITHUB_API, os.path.join(self.tmp, "github-api.sh"))
         self.prompt = os.path.join(self.tmp, "prompt.txt")
         with open(self.prompt, "w") as f:
             f.write("do the thing\n")

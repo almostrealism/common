@@ -36,6 +36,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -206,10 +207,19 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	private int dispatchesInFlight;
 
 	/**
-	 * Whether a {@link #destroy()} arrived while dispatches were in flight and is waiting for the
-	 * last to complete (see {@link #releaseAfterDispatch()}). Guarded by {@link #dispatchLock}.
+	 * Whether a {@link #destroy()} has been requested (see {@link #releaseAfterDispatch()}). Set
+	 * as soon as a destroy arrives, whether it runs immediately or is deferred because dispatches
+	 * are in flight, so a concurrent access never restores this manager to the instruction cache
+	 * once its destruction has begun. Guarded by {@link #dispatchLock}.
 	 */
 	private boolean destroyRequested;
+
+	/**
+	 * Whether {@link #performDestroy()} has completed. Once set this manager is spent — its
+	 * compiled instructions are released and every operation bound to it has been reset — so it
+	 * must never restore itself to the instruction cache. Guarded by {@link #dispatchLock}.
+	 */
+	private boolean destroyed;
 
 	/** The Process associated with this manager for argument mapping. */
 	private Process<?, ?> process;
@@ -234,6 +244,13 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	 * (an instruction cache collision) and is grounds for failing the reuse with an exception.
 	 */
 	private AggregateLayout aggregateLayout;
+
+	/**
+	 * The positions of the {@link #arguments} that the compiled scope may write (see
+	 * {@link Scope#getWrittenArguments()}), read off the scope along with its arguments when it is
+	 * retrieved for compilation, or null before then.
+	 */
+	private BitSet writtenArguments;
 
 	/**
 	 * The structure context of this manager's compiled instructions, owning the kernel
@@ -309,6 +326,13 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	/** {@inheritDoc} */
 	@Override
 	public AggregateLayout getAggregateLayout() { return aggregateLayout; }
+
+	/** {@inheritDoc} */
+	@Override
+	public boolean isArgumentWritten(int index) {
+		BitSet written = writtenArguments;
+		return written == null || written.get(index);
+	}
 
 	/** {@inheritDoc} */
 	@Override
@@ -391,8 +415,9 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	 * Retrieves and initializes the scope for compilation.
 	 *
 	 * <p>This method invokes the scope supplier and caches metadata including
-	 * the scope name, inputs, and arguments. If a Process is associated with
-	 * this manager, the argument map is also populated.</p>
+	 * the scope name, inputs, arguments, and which of the arguments the scope
+	 * may write (see {@link #isArgumentWritten(int)}). If a Process is associated
+	 * with this manager, the argument map is also populated.</p>
 	 *
 	 * @return the scope to compile
 	 */
@@ -405,6 +430,7 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 		scopeName = s.getName();
 		inputs = s.getInputs();
 		arguments = s.getArguments();
+		writtenArguments = s.getWrittenArguments();
 
 		if (process != null) {
 			populateArgumentMap();
@@ -472,9 +498,28 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 			compileIfNecessary();
 			return operators.get(scopeName, arguments.size());
 		} finally {
-			if (accessListener != null) {
+			if (accessListener != null && !isDestroyRequestedOrDone()) {
 				accessListener.accept(this);
 			}
+		}
+	}
+
+	/**
+	 * Whether a {@link #destroy()} has been requested or has already run.
+	 *
+	 * <p>A manager in either state must not restore itself to the instruction cache through its
+	 * {@link #accessListener}: it is about to have (or has already had) its compiled instructions
+	 * released and the operations bound to it reset, so a later lookup that obtained it would
+	 * recompile through an operation whose instruction set manager has been cleared. The destroy
+	 * that removes the manager from the cache may be deferred while a dispatch is retained (see
+	 * {@link #destroy()}), and during that window a concurrent access would otherwise re-insert the
+	 * manager and leave it resident after the deferred destroy completes.</p>
+	 *
+	 * @return {@code true} if destruction has been requested or completed
+	 */
+	private boolean isDestroyRequestedOrDone() {
+		synchronized (dispatchLock) {
+			return destroyRequested || destroyed;
 		}
 	}
 
@@ -519,8 +564,9 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	@Override
 	public void destroy() {
 		synchronized (dispatchLock) {
+			destroyRequested = true;
+
 			if (dispatchesInFlight > 0) {
-				destroyRequested = true;
 				return;
 			}
 
@@ -531,9 +577,14 @@ public class ScopeInstructionsManager<K extends ExecutionKey>
 	/**
 	 * Releases the compiled instruction set and the kernel structure resources, then notifies every
 	 * destroy listener. Called immediately by {@link #destroy()} when no dispatch is in flight, or
-	 * deferred to the last {@link #releaseAfterDispatch()} when one is.
+	 * deferred to the last {@link #releaseAfterDispatch()} when one is. Idempotent: once it has run,
+	 * the manager is marked {@link #destroyed} and a repeat call returns without releasing or
+	 * notifying again.
 	 */
 	private void performDestroy() {
+		if (destroyed) return;
+		destroyed = true;
+
 		if (operators != null) {
 			operators.destroy();
 			operators = null;

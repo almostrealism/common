@@ -17,6 +17,7 @@
 package org.almostrealism.ml.clap;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
@@ -70,14 +71,12 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	/** The text tower. */
 	private final Clap2TextEncoder text;
 
-	/** The caption tokenizer, or null for a model that only compares embeddings. */
-	private final Clap2Tokenizer tokenizer;
-
 	/**
-	 * The tag embeddings of the {@link #TAG_EMBEDDING_CACHE_SIZE} vocabularies
-	 * {@link #embed(TagVocabulary)} has used most recently, least recently used first.
+	 * The tag embeddings, and the comparisons compiled against them, of the
+	 * {@link #TAG_EMBEDDING_CACHE_SIZE} vocabularies this model has used most recently, least
+	 * recently used first.
 	 */
-	private final Map<TagVocabulary, PackedCollection> tagEmbeddings;
+	private final Map<TagVocabulary, EmbeddedVocabulary> tagEmbeddings;
 
 	/**
 	 * Loads a model from the directory the extraction script writes, without a tokenizer: it
@@ -159,7 +158,7 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		try {
 			this.config = Clap2Config.of(weights, maxTextLength, windowSamples);
 			audioTower = new Clap2AudioEncoder(config, weights);
-			this.text = new Clap2TextEncoder(config, weights);
+			this.text = new Clap2TextEncoder(config, weights, tokenizer);
 		} catch (RuntimeException e) {
 			if (audioTower != null) audioTower.destroy();
 			if (releaseWeightsOnFailure) weights.destroy();
@@ -168,7 +167,6 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 
 		this.weights = weights;
 		this.audio = audioTower;
-		this.tokenizer = tokenizer;
 		this.tagEmbeddings = new LinkedHashMap<>(16, 0.75f, true);
 	}
 
@@ -182,7 +180,7 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	public Clap2TextEncoder getTextEncoder() { return text; }
 
 	/** The caption tokenizer, or null for a model loaded without one. */
-	public Clap2Tokenizer getTokenizer() { return tokenizer; }
+	public Clap2Tokenizer getTokenizer() { return text.getTokenizer(); }
 
 	/**
 	 * The cosine similarity of one clip embedding with each of a set of caption embeddings.
@@ -226,7 +224,8 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * The text embeddings of the tags of a vocabulary, computed on first use and kept while the
 	 * vocabulary is among the {@link #TAG_EMBEDDING_CACHE_SIZE} this model has embedded most
 	 * recently: the embedding of a tag is the normalized mean of the normalized embeddings of its
-	 * captions, each tokenized by this model's tokenizer as {@code [BOS, ..., EOS]}.
+	 * captions, each {@link Clap2TextEncoder#tokenize tokenized} by the text tower as
+	 * {@code [BOS, ..., EOS]}.
 	 *
 	 * <p>The text tower's output buffer is overwritten by every caption, so each caption is added
 	 * to its tag's {@link MeanDirection} on the device before the next caption is encoded, and the
@@ -241,13 +240,19 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 	 * @throws IllegalArgumentException if a caption is longer than the compiled text length
 	 */
 	public PackedCollection embed(TagVocabulary vocabulary) {
-		PackedCollection embeddings = tagEmbeddings.get(vocabulary);
-		if (embeddings != null) return embeddings;
+		return embedded(vocabulary).getEmbeddings();
+	}
 
-		if (tokenizer == null) {
-			throw new IllegalStateException("Tags given as text require a tokenizer; load the model with "
-					+ "the exported rank file, or compare precomputed embeddings with similarity");
-		}
+	/**
+	 * The cached entry of a vocabulary, embedding its tags as {@link #embed(TagVocabulary)}
+	 * describes when it is not cached.
+	 *
+	 * @param vocabulary the vocabulary
+	 * @return the entry, owned by this model
+	 */
+	private EmbeddedVocabulary embedded(TagVocabulary vocabulary) {
+		EmbeddedVocabulary cached = tagEmbeddings.get(vocabulary);
+		if (cached != null) return cached;
 
 		int tags = vocabulary.size();
 		int[][][] captionIds = new int[tags][][];
@@ -255,12 +260,12 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 			List<String> captions = vocabulary.getTags().get(t).getCaptions();
 			captionIds[t] = new int[captions.size()][];
 			for (int c = 0; c < captions.size(); c++) {
-				captionIds[t][c] = tokenize(captions.get(c));
+				captionIds[t][c] = text.tokenize(captions.get(c));
 			}
 		}
 
 		int width = config.getEmbedDim();
-		embeddings = new PackedCollection(shape(tags, width));
+		PackedCollection embeddings = new PackedCollection(shape(tags, width));
 		try (MeanDirection mean = new MeanDirection(width)) {
 			for (int t = 0; t < tags; t++) {
 				mean.clear();
@@ -274,41 +279,26 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 			throw e;
 		}
 
-		cacheTagEmbeddings(vocabulary, embeddings);
-		return embeddings;
+		EmbeddedVocabulary entry = new EmbeddedVocabulary(embeddings);
+		cacheTagEmbeddings(vocabulary, entry);
+		return entry;
 	}
 
 	/**
 	 * Keeps the tag embeddings of a vocabulary, releasing those of the vocabulary used least
-	 * recently when more than {@link #TAG_EMBEDDING_CACHE_SIZE} would otherwise be kept.
+	 * recently, with the comparison compiled against them, when more than
+	 * {@link #TAG_EMBEDDING_CACHE_SIZE} would otherwise be kept.
 	 *
 	 * @param vocabulary the vocabulary
-	 * @param embeddings its tag embeddings
+	 * @param embedded   its tag embeddings
 	 */
-	private void cacheTagEmbeddings(TagVocabulary vocabulary, PackedCollection embeddings) {
-		tagEmbeddings.put(vocabulary, embeddings);
+	private void cacheTagEmbeddings(TagVocabulary vocabulary, EmbeddedVocabulary embedded) {
+		tagEmbeddings.put(vocabulary, embedded);
 		if (tagEmbeddings.size() > TAG_EMBEDDING_CACHE_SIZE) {
-			Map.Entry<TagVocabulary, PackedCollection> eldest = tagEmbeddings.entrySet().iterator().next();
+			Map.Entry<TagVocabulary, EmbeddedVocabulary> eldest = tagEmbeddings.entrySet().iterator().next();
 			tagEmbeddings.remove(eldest.getKey());
 			eldest.getValue().destroy();
 		}
-	}
-
-	/**
-	 * The token ids of a caption, {@code [BOS, ..., EOS]}.
-	 *
-	 * @param caption the caption
-	 * @return the ids
-	 * @throws IllegalArgumentException if the caption is longer than the compiled text length
-	 */
-	private int[] tokenize(String caption) {
-		int[] ids = tokenizer.encode(caption, true);
-		if (ids.length > config.getMaxTextLength()) {
-			throw new IllegalArgumentException("Caption \"" + caption + "\" is " + ids.length
-					+ " tokens, more than the " + config.getMaxTextLength()
-					+ " the text tower is compiled for; load the model with a longer text length");
-		}
-		return ids;
 	}
 
 	/**
@@ -349,12 +339,141 @@ public class Clap2 implements MatrixFeatures, VectorFeatures, Destroyable {
 		return score(waveform, TagVocabulary.of(tags));
 	}
 
+	/**
+	 * Scores a clip against every tag of a vocabulary, as
+	 * {@link #score(PackedCollection, TagVocabulary)} does, through a comparison compiled once per
+	 * vocabulary: scoring many clips against one vocabulary compiles the comparison for the first
+	 * clip only. The compiled comparison reads the audio tower's clip embedding buffer, which
+	 * {@link Clap2AudioEncoder#encodeClip} rewrites for every clip and keeps for the tower's life,
+	 * so each call compares the clip it was given.
+	 *
+	 * <p>The result is a buffer this model owns. The next call of this method for the same
+	 * vocabulary overwrites it, so a caller that keeps several results copies each one. The caller
+	 * must neither keep it beyond that nor destroy it: it is released, with the compiled comparison,
+	 * together with the vocabulary's {@link #embed(TagVocabulary) tag embeddings}, when
+	 * {@link #TAG_EMBEDDING_CACHE_SIZE} other vocabularies have been used since this one, or by
+	 * {@link #destroy()}.</p>
+	 *
+	 * @param waveform   the mono waveform at {@link Clap2Config#SAMPLE_RATE}
+	 * @param vocabulary the tags
+	 * @return the scores, shape {@code [tags]}, in vocabulary order
+	 * @throws IllegalStateException    if this model has no tokenizer
+	 * @throws IllegalArgumentException if the clip is too short or a caption too long
+	 */
+	public PackedCollection scores(PackedCollection waveform, TagVocabulary vocabulary) {
+		return embedded(vocabulary).scores(waveform);
+	}
+
+	/**
+	 * The comparison {@link #scores(PackedCollection, TagVocabulary)} has compiled for a
+	 * vocabulary whose embeddings are kept, for tests to confirm it is compiled once.
+	 *
+	 * @param vocabulary the vocabulary
+	 * @return the compiled comparison, or null if none is kept for it
+	 */
+	Runnable compiledComparison(TagVocabulary vocabulary) {
+		EmbeddedVocabulary embedded = tagEmbeddings.get(vocabulary);
+		return embedded == null ? null : embedded.comparison;
+	}
+
 	@Override
 	public void destroy() {
-		tagEmbeddings.values().forEach(PackedCollection::destroy);
+		tagEmbeddings.values().forEach(EmbeddedVocabulary::destroy);
 		tagEmbeddings.clear();
 		audio.destroy();
 		text.destroy();
 		weights.destroy();
+	}
+
+	/**
+	 * The tag embeddings of one vocabulary and, once {@link #scores(PackedCollection, TagVocabulary)}
+	 * has used them, the comparison compiled against them and the buffer it writes the scores
+	 * into. All three are released together, so the comparison never outlives the embeddings it
+	 * reads.
+	 */
+	private final class EmbeddedVocabulary implements Destroyable {
+		/** The unit-length tag embeddings, shape {@code [tags, embedDim]}. */
+		private final PackedCollection embeddings;
+
+		/** The scores of the clip compared most recently, shape {@code [tags]}, or null. */
+		private PackedCollection scores;
+
+		/**
+		 * The {@link #similarity} of {@link #compared} with {@link #embeddings}, compiled to write
+		 * into {@link #scores}, or null until it is first needed.
+		 */
+		private Runnable comparison;
+
+		/** The audio tower's clip embedding buffer, which {@link #comparison} reads, or null. */
+		private PackedCollection compared;
+
+		/**
+		 * Holds a vocabulary's tag embeddings.
+		 *
+		 * @param embeddings the tag embeddings, now owned by this entry
+		 */
+		EmbeddedVocabulary(PackedCollection embeddings) {
+			this.embeddings = embeddings;
+		}
+
+		/** The tag embeddings, shape {@code [tags, embedDim]}. */
+		PackedCollection getEmbeddings() { return embeddings; }
+
+		/**
+		 * Embeds a clip with the model's audio tower and compares that embedding with the tag
+		 * embeddings, compiling the comparison on first use.
+		 *
+		 * @param waveform the mono waveform at {@link Clap2Config#SAMPLE_RATE}
+		 * @return the scores buffer, overwritten by the next comparison
+		 */
+		PackedCollection scores(PackedCollection waveform) {
+			PackedCollection clipEmbedding = audio.encodeClip(waveform);
+			if (comparison == null) {
+				compile(clipEmbedding);
+			} else if (clipEmbedding != compared) {
+				throw new IllegalStateException("The audio tower returned a clip embedding buffer other than "
+						+ "the one the tag comparison was compiled to read");
+			}
+
+			comparison.run();
+			return scores;
+		}
+
+		/**
+		 * Compiles, through the optimizer, the assignment of the {@link #similarity} of a clip
+		 * embedding buffer with the tag embeddings to a new scores buffer, which is released if
+		 * compilation fails.
+		 *
+		 * @param clipEmbedding the buffer the comparison reads the clip embedding from
+		 */
+		private void compile(PackedCollection clipEmbedding) {
+			int tags = embeddings.getShape().getTotalSize() / config.getEmbedDim();
+			PackedCollection destination = new PackedCollection(shape(tags));
+			try {
+				comparison = Process.optimized(a("clap2TagComparison", p(destination),
+						similarity(cp(clipEmbedding), cp(embeddings)))).get();
+			} catch (RuntimeException e) {
+				destination.destroy();
+				throw e;
+			}
+			scores = destination;
+			compared = clipEmbedding;
+		}
+
+		@Override
+		public void destroy() {
+			if (comparison != null) {
+				Destroyable.destroy(comparison);
+				comparison = null;
+				compared = null;
+			}
+
+			if (scores != null) {
+				scores.destroy();
+				scores = null;
+			}
+
+			embeddings.destroy();
+		}
 	}
 }

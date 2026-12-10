@@ -205,6 +205,33 @@ public final class JsonFieldExtractor {
 	}
 
 	/**
+	 * Extracts a string field from a JSON object, rejecting a value that is not
+	 * a JSON string.
+	 *
+	 * <p>{@link #extractString(String, String)} is lenient: it scans for the
+	 * next quoted run after the field's colon, so a non-string value such as
+	 * {@code {"branch":123,"other":"x"}} reads as whatever quoted text appears
+	 * next rather than being refused. Use this method where a malformed value
+	 * must be rejected rather than silently coerced, such as a request field
+	 * that selects the branch a CI run starts for.</p>
+	 *
+	 * @param json  the JSON object string
+	 * @param field the field name
+	 * @return the string value, or {@code null} when the field is absent or
+	 *         explicitly {@code null}
+	 * @throws IllegalArgumentException if {@code json} is not a JSON object, or
+	 *         the field's value is neither {@code null} nor a string
+	 */
+	public static String extractStrictString(String json, String field) {
+		JsonNode node = requiredObjectField(json, field);
+		if (node == null) return null;
+		if (!node.isTextual()) {
+			throw new IllegalArgumentException(field + " must be a string");
+		}
+		return node.asText();
+	}
+
+	/**
 	 * Extracts a boolean field from a JSON string.
 	 *
 	 * @param json  the JSON string
@@ -373,17 +400,8 @@ public final class JsonFieldExtractor {
 	 *         the field is neither {@code null} nor an array of strings
 	 */
 	public static List<String> extractStrictStringArray(String json, String field) {
-		JsonNode root;
-		try {
-			root = json == null ? null : MAPPER.readTree(json);
-		} catch (Exception e) {
-			throw new IllegalArgumentException("Invalid JSON body", e);
-		}
-		if (root == null || !root.isObject()) {
-			throw new IllegalArgumentException("Expected a JSON object");
-		}
-		JsonNode node = root.get(field);
-		if (node == null || node.isNull()) return null;
+		JsonNode node = requiredObjectField(json, field);
+		if (node == null) return null;
 		if (!node.isArray()) {
 			throw new IllegalArgumentException(field + " must be an array of strings");
 		}
@@ -395,6 +413,36 @@ public final class JsonFieldExtractor {
 			result.add(element.asText());
 		}
 		return result;
+	}
+
+	/**
+	 * Parses {@code json} as a JSON object and returns the value of {@code field},
+	 * or {@code null} when that value is absent or an explicit JSON {@code null}.
+	 * This is the shared object-parse prelude of the strict extractors
+	 * {@link #extractStrictString(String, String)} and
+	 * {@link #extractStrictStringArray(String, String)}, so their JSON-shape and
+	 * parse-error handling cannot diverge; each caller then validates the
+	 * returned node's type for its own expected shape.
+	 *
+	 * @param json  the JSON object string
+	 * @param field the field name to look up
+	 * @return the field's value node, or {@code null} when it is absent or
+	 *         explicitly {@code null}
+	 * @throws IllegalArgumentException if {@code json} cannot be parsed, or does
+	 *         not parse to a JSON object
+	 */
+	private static JsonNode requiredObjectField(String json, String field) {
+		JsonNode root;
+		try {
+			root = json == null ? null : MAPPER.readTree(json);
+		} catch (Exception e) {
+			throw new IllegalArgumentException("Invalid JSON body", e);
+		}
+		if (root == null || !root.isObject()) {
+			throw new IllegalArgumentException("Expected a JSON object");
+		}
+		JsonNode node = root.get(field);
+		return (node == null || node.isNull()) ? null : node;
 	}
 
 	/**
@@ -760,6 +808,34 @@ public final class JsonFieldExtractor {
 					.append(escapeJson(e.getKey()))
 					.append("\":")
 					.append(e.getValue() != null ? e.getValue() : 0.0);
+			}
+		}
+		sb.append("}");
+	}
+
+	/**
+	 * Appends a {@link Map} of {@code String} to {@code Long} as a JSON object
+	 * to the given {@link StringBuilder}, using proper JSON key escaping. The
+	 * long-valued counterpart of {@link #appendDoubleMapJson}, for the count and
+	 * duration breakdowns stats reporting produces alongside cost breakdowns.
+	 *
+	 * <p>Output format: {@code {"key1":1,"key2":2}}</p>
+	 *
+	 * @param sb      the builder to append to (caller adds any surrounding fields)
+	 * @param keyName the JSON key name for this object
+	 * @param map     the map to serialize; {@code null} or empty produces an empty object
+	 */
+	public static void appendLongMapJson(StringBuilder sb, String keyName, Map<String, Long> map) {
+		sb.append(",\"").append(keyName).append("\":{");
+		boolean first = true;
+		if (map != null) {
+			for (Map.Entry<String, Long> e : map.entrySet()) {
+				if (!first) sb.append(",");
+				first = false;
+				sb.append("\"")
+					.append(escapeJson(e.getKey()))
+					.append("\":")
+					.append(e.getValue() != null ? e.getValue() : 0L);
 			}
 		}
 		sb.append("}");

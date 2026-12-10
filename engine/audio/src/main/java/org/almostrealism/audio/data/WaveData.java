@@ -257,6 +257,25 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns the peak absolute sample across all channels, in dBFS (decibels
+	 * relative to a full-scale sample of 1.0). The maximum is computed by a
+	 * single reduction over the whole collection, so only the resulting scalar
+	 * is transferred to the host.
+	 *
+	 * @return the peak level in dBFS, or negative infinity for digital silence
+	 *         or audio with no frames
+	 */
+	public double peakDbfs() {
+		int length = getData().getMemLength();
+		if (length == 0) return Double.NEGATIVE_INFINITY;
+
+		try (PackedCollection result = cp(getData().reshape(length)).abs().max().evaluate()) {
+			double peak = result.toDouble(0);
+			return peak > 0 ? 20 * Math.log10(peak) : Double.NEGATIVE_INFINITY;
+		}
+	}
+
+	/**
 	 * Returns a BufferDetails describing this audio data's sample rate and duration.
 	 *
 	 * @return a BufferDetails with sample rate and duration
@@ -290,6 +309,81 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
+	 * Returns the number of frames {@link #resample(int, int)} produces for a source of
+	 * {@code frames} frames converted from {@code fromRate} to {@code toRate}: the frame
+	 * count scaled by the rate ratio and rounded, never below one. This lets a caller
+	 * size or reject a resampled clip (for example against a model's minimum analysis
+	 * window) without performing the resample itself.
+	 *
+	 * @param frames   the source frame count
+	 * @param fromRate the source sample rate in Hz
+	 * @param toRate   the target sample rate in Hz
+	 * @return the resampled frame count, at least one
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public static int resampledFrameCount(int frames, int fromRate, int toRate) {
+		if (fromRate <= 0 || toRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+		if (fromRate == toRate) return Math.max(1, frames);
+		return Math.max(1, (int) Math.round(frames * (double) toRate / fromRate));
+	}
+
+	/**
+	 * Returns one channel of this audio at the given sample rate, keeping its duration:
+	 * the channel itself when it is already at that rate, otherwise a copy resampled by
+	 * linear interpolation with {@code round(frames * sampleRate / getSampleRate())}
+	 * frames (at least one), whose frame {@code i} is read at source position
+	 * {@code i * getSampleRate() / sampleRate}.
+	 *
+	 * <p>No anti-aliasing filter is applied when downsampling, so content above the
+	 * target rate's Nyquist frequency folds back. Callers whose consumer ignores the
+	 * folded band (for example a mel front end with a low upper cutoff) can accept
+	 * that; others should filter first.</p>
+	 *
+	 * <p>The interpolation is expressed as a producer computation so it runs through
+	 * the framework's compiled, device-resident path rather than copying the samples to
+	 * a host {@code double[]} and looping in Java. Output frame {@code i} reads source
+	 * position {@code i*step}; the floor of that position is the left neighbour and
+	 * {@code position-floor} its fraction, each clamped to the last source frame so the
+	 * final frames do not read past the end. {@code frames} is always at least one: a
+	 * {@link WaveData} wraps a {@link PackedCollection}, which rejects a zero-size buffer,
+	 * so an empty channel can neither reach this code nor be returned from it.</p>
+	 *
+	 * @param channel    channel index
+	 * @param sampleRate the desired sample rate in Hz
+	 * @return mono audio for the channel at {@code sampleRate}
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public WaveData resample(int channel, int sampleRate) {
+		if (this.sampleRate <= 0 || sampleRate <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+
+		PackedCollection source = getChannelData(channel);
+		if (this.sampleRate == sampleRate) return new WaveData(source, sampleRate);
+
+		int frames = getFrameCount();
+		int length = resampledFrameCount(frames, this.sampleRate, sampleRate);
+		double step = (double) this.sampleRate / sampleRate;
+
+		Producer<PackedCollection> samples = cp(source);
+		CollectionProducer positions = integers(0, length).multiply(c(step));
+		CollectionProducer floors = floor(positions);
+		CollectionProducer fraction = subtract(positions, floors);
+		Producer<PackedCollection> last = c((double) (frames - 1));
+		Producer<PackedCollection> left = min(floors, last);
+		Producer<PackedCollection> right = min(add(floors, c(1.0)), last);
+
+		Producer<PackedCollection> leftValues = c(shape(length), samples, left);
+		Producer<PackedCollection> rightValues = c(shape(length), samples, right);
+		PackedCollection result = add(leftValues,
+				multiply(fraction, subtract(rightValues, leftValues))).evaluate();
+
+		return new WaveData(result, sampleRate);
+	}
+
+	/**
 	 * Conforms these samples to a fixed {@code [channels, frames]} tensor: a source
 	 * with fewer channels than {@code channels} has its last channel duplicated (so a
 	 * mono source fills every channel), a source with more is truncated to
@@ -316,6 +410,54 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		}
 
 		return add(rows).evaluate();
+	}
+
+	/**
+	 * Returns these samples extended with trailing silence to at least {@code frames}
+	 * frames, keeping the sample rate and channel layout. When the audio is already at
+	 * least that long it is returned unchanged; otherwise each channel's existing samples
+	 * are kept and the remainder is zero-filled, so a clip shorter than a feature
+	 * provider's {@link WaveDataFeatureProvider#getMinimumAnalysisFrames() minimum analysis
+	 * window} can be analysed with what it has rather than starving the provider.
+	 *
+	 * <p>The padded data preserves this audio's rank: mono stays shape {@code [frames]} and
+	 * multi-channel stays {@code [channels, frames]}. Padding reuses {@link #conform(int, int)}
+	 * (which keeps every channel and zero-fills the tail, since {@code frames} exceeds the
+	 * current count), so the two share one zero-padding implementation.</p>
+	 *
+	 * @param frames the minimum frame count the result must have
+	 * @return this audio when already at least {@code frames} long, otherwise a padded copy
+	 */
+	public WaveData padTo(int frames) {
+		if (frames <= getFrameCount()) return this;
+
+		int channels = getChannelCount();
+		PackedCollection padded = conform(channels, frames);
+		if (channels == 1) padded = padded.reshape(frames);
+		return new WaveData(padded, sampleRate);
+	}
+
+	/**
+	 * Applies an analysis to these samples, {@link #padTo(int) padded} with trailing silence
+	 * to at least {@code frames} frames, and releases the padded copy once the analysis
+	 * returns. Audio already that long is passed as it is (the same instance, same frame
+	 * count) and is never released here, since it belongs to the caller.
+	 *
+	 * <p>The analysis must not return anything that shares memory with the audio it is given,
+	 * because a padded copy is destroyed as soon as it returns.</p>
+	 *
+	 * @param frames   the minimum frame count the analysis needs
+	 * @param analysis the analysis to apply
+	 * @param <T>      the analysis result type
+	 * @return the analysis result
+	 */
+	public <T> T withMinimumFrames(int frames, Function<WaveData, T> analysis) {
+		WaveData audio = padTo(frames);
+		try {
+			return analysis.apply(audio);
+		} finally {
+			if (audio != this) audio.destroy();
+		}
 	}
 
 	/**
@@ -497,6 +639,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
 	 */
 	public boolean save(File file) {
+		return save(file, (WavFile.SamplerInfo) null);
+	}
+
+	/**
+	 * Saves this audio data to a 24-bit stereo WAV file, recording the MIDI unity (root) note the
+	 * recording represents as a standard RIFF {@code smpl} chunk, so that a sampler loading the file
+	 * plays it at the right pitch rather than assuming its own default root key.
+	 *
+	 * @param file     destination file to write
+	 * @param rootNote the MIDI unity (root) note, 0 to 127
+	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
+	 */
+	public boolean save(File file, int rootNote) {
+		return save(file, new WavFile.SamplerInfo(rootNote));
+	}
+
+	/**
+	 * Saves this audio data to a 24-bit stereo WAV file. When {@code samplerInfo} is supplied it is
+	 * recorded as a standard RIFF {@code smpl} chunk; when it is null the file is written with only
+	 * the format and data chunks.
+	 *
+	 * @param file        destination file to write
+	 * @param samplerInfo the sampler metadata to record, or null for none
+	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
+	 */
+	public boolean save(File file, WavFile.SamplerInfo samplerInfo) {
 		if (getFrameCount() <= 0) {
 			Console.root.features(WavFile.class).log("No frames to write");
 			return false;
@@ -504,7 +672,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 		int frameCount = getFrameCount();
 
-		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate())) {
+		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate(), samplerInfo)) {
 			double[] leftFrames = getChannelData(0).toArray(0, frameCount);
 			double[] rightFrames = getChannelData(1).toArray(0, frameCount);
 

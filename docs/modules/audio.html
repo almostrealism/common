@@ -269,7 +269,7 @@
                 <div class="class-list">
                     <div class="class-item">
                         <h4>AudioLibrary</h4>
-                        <p>Main library class. Manages <code>identifiers</code> map (key→identifier) and a bounded <code>FrequencyCache</code> of WaveDetails keyed by identifier. Use <code>find(identifier)</code> to resolve identifiers to providers, <code>fileFor(identifier)</code> to resolve identifiers directly to backing files, <code>allDetails()</code> to stream all details or <code>toSimilarityGraph()</code> to build a graph.</p>
+                        <p>Main library class. Manages <code>identifiers</code> map (key→identifier) and a bounded <code>FrequencyCache</code> of WaveDetails keyed by identifier. Use <code>find(identifier)</code> to resolve identifiers to providers, <code>fileFor(identifier)</code> to resolve identifiers directly to backing files, <code>allDetails()</code> to stream all details or <code>toSimilarityGraph()</code> to build a graph. <code>stop(timeout)</code> waits for the analysis job in flight, interrupts it if it overruns and waits again, flushes the store, and returns <code>false</code> when the worker may still be running (the store must then stay open).</p>
                     </div>
                     <div class="class-item">
                         <h4>WaveDataProvider</h4>
@@ -322,7 +322,7 @@ library.allDetails().forEach(details -> {
                 <div class="class-list">
                     <div class="class-item">
                         <h4>KeyboardTuning</h4>
-                        <p>Interface for keyboard tuning systems. Maps key positions to frequencies.</p>
+                        <p>Interface for keyboard tuning systems. Maps key positions to frequencies. <code>getRelativeFrequency(root, target)</code> is the single definition of the target-to-root ratio used to resample notes; it returns <code>1.0</code> (unaltered) when either key is <code>null</code>.</p>
                     </div>
                     <div class="class-item">
                         <h4>DefaultKeyboardTuning</h4>
@@ -377,7 +377,7 @@ library.allDetails().forEach(details -> {
                 <div class="class-list">
                     <div class="class-item">
                         <h4>NoteAudioProvider</h4>
-                        <p>Manages note audio with caching (200 entry limit). Pitch-shifts base samples to target frequencies.</p>
+                        <p>Manages note audio with caching (200 entry limit). Pitch-shifts base samples to target frequencies by <code>getPitchRatio(target)</code>, which delegates to <code>KeyboardTuning.getRelativeFrequency</code>; a provider with no tuning, root or target plays at its natural pitch on both the per-note and the batched render paths.</p>
                     </div>
                     <div class="class-item">
                         <h4>NoteAudioFilter</h4>

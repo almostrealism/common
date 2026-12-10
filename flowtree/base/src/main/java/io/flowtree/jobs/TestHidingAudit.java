@@ -24,10 +24,14 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 /**
- * Runs the {@code tools/ci/agent-protection/detect-test-hiding.sh} integrity
- * gate against the base branch before an agent's changes are committed.
+ * The {@code tools/ci/agent-protection/detect-test-hiding.sh} integrity gate
+ * over one working directory's changes against a base branch, run before an
+ * agent's changes are committed.
  *
  * <p>The script inspects the branch diff for the documented test-hiding
  * deception patterns (TestDepth escalation, tolerance weakening, dimension
@@ -40,31 +44,94 @@ import java.nio.file.Path;
  * absent from a minimal checkout, which is handled separately before the
  * script is even invoked.</p>
  *
- * <p>A dependency-free, runtime-agnostic helper: it needs only a working
- * directory, a base branch, and a {@link ConsoleFeatures} sink, so it lives in
- * {@code flowtree/base} alongside {@link GitOperations} (whose
- * {@code augmentPath} it reuses) rather than in any orchestrating module. The
- * coding-agent orchestrator in {@code flowtree/runtime} consults it as a
- * self-contained pre-completion gate but does not need to understand it
+ * <p>The script is the framework's. In the framework's own repository it is
+ * part of the working tree and runs from there. A consumer repository that
+ * builds on the framework does not carry it; for such a job the audit takes
+ * the script from a repository checked out beside the working directory — the
+ * framework clone a reusable QA round registers as the workstream's dependent
+ * repository — read at a revision the job's branch cannot change (see
+ * {@link AgentProtectionTooling}), and runs it against the working directory
+ * exactly as it would run its own copy.</p>
+ *
+ * <p>An audit needs only a working directory, a base branch and the
+ * repositories checked out beside it, so it lives in {@code flowtree/base}
+ * alongside {@link GitOperations} (whose {@code augmentPath} it reuses) rather
+ * than in any orchestrating module. The coding-agent orchestrator in
+ * {@code flowtree/runtime} builds one from its own state and consults it as a
+ * self-contained pre-completion gate, without needing to understand it
  * line-by-line.</p>
  *
  * @author Michael Murray
  */
 public final class TestHidingAudit {
 
+    /** File name of the audit script within {@link AgentProtectionTooling#DIRECTORY}. */
+    public static final String SCRIPT_NAME = "detect-test-hiding.sh";
+
     /** Location of the audit script relative to the repository root. */
-    public static final String SCRIPT_SUBPATH =
-            "tools/ci/agent-protection/detect-test-hiding.sh";
+    public static final String SCRIPT_SUBPATH = AgentProtectionTooling.DIRECTORY + SCRIPT_NAME;
 
     /** Exit code the script uses to signal that a test-hiding violation was found. */
     private static final int VIOLATION_EXIT_CODE = 2;
 
-    /** Static-only audit entry point; instances are not meaningful. */
-    private TestHidingAudit() {
+    /**
+     * The audited directory (the agent's repository root), or {@code null}
+     * for the current process directory.
+     */
+    private final String workingDirectory;
+
+    /** The base branch the changes are diffed against. */
+    private final String baseBranch;
+
+    /**
+     * Where the script is read from at a merge-base with this audit's own
+     * {@link #baseBranch}: the working directory's own repository first, then
+     * the repositories checked out beside it. Empty when no tooling
+     * repositories are configured, so the working-tree copy is used instead.
+     */
+    private final AgentProtectionTooling tooling;
+
+    /**
+     * Whether the working directory's working-tree copy of the script may be
+     * run: only when no tooling repositories are configured, so that a job
+     * with checkouts beside it is audited only by copies read at a merge-base.
+     */
+    private final boolean trustsWorkingTree;
+
+    /**
+     * Creates the audit of {@code workingDirectory}'s changes against
+     * {@code baseBranch}.
+     *
+     * @param workingDirectory    the agent's working directory (repository
+     *                            root), or {@code null} to resolve the script
+     *                            relative to the current process directory
+     * @param toolingRepositories repository roots checked out beside the
+     *                            working directory that may carry the script
+     *                            (for a job, its dependent checkouts), in the
+     *                            order they are consulted; may be empty
+     * @param baseBranch          the base branch to diff against; {@code null}
+     *                            defaults to {@code "master"}
+     */
+    public TestHidingAudit(String workingDirectory, List<String> toolingRepositories, String baseBranch) {
+        this.workingDirectory = workingDirectory;
+        this.baseBranch = baseBranch != null ? baseBranch : "master";
+        this.trustsWorkingTree = toolingRepositories == null || toolingRepositories.isEmpty();
+
+        List<String> trusted = new ArrayList<>();
+        if (!trustsWorkingTree) {
+            if (workingDirectory != null) {
+                trusted.add(workingDirectory);
+            }
+            trusted.addAll(toolingRepositories);
+        }
+        this.tooling = new AgentProtectionTooling(trusted, this.baseBranch);
     }
 
     /**
-     * Runs the test-hiding audit script and reports whether the changes pass.
+     * Runs the test-hiding audit script and reports whether the changes pass,
+     * using only the working directory's own copy of the script — the audit
+     * that {@link #TestHidingAudit(String, List, String)} with no tooling
+     * repositories performs.
      *
      * @param workingDirectory the agent's working directory (repository root),
      *                         or {@code null} to resolve the script relative to
@@ -84,17 +151,86 @@ public final class TestHidingAudit {
     public static boolean passes(String workingDirectory, String baseBranch,
                                  ConsoleFeatures logger)
             throws IOException, InterruptedException {
-        Path auditScript = workingDirectory != null
-                ? Path.of(workingDirectory, SCRIPT_SUBPATH)
-                : Path.of(SCRIPT_SUBPATH);
-        if (!Files.exists(auditScript)) {
-            logger.log("detect-test-hiding.sh not found, skipping validation");
+        return new TestHidingAudit(workingDirectory, Collections.emptyList(), baseBranch).passes(logger);
+    }
+
+    /**
+     * Runs the test-hiding audit script and reports whether the changes pass.
+     *
+     * <p>A copy read at a merge-base, so the job's own branch cannot have
+     * changed it (see {@link AgentProtectionTooling}), is preferred, and run
+     * against the working directory from a temporary copy. The working
+     * directory's own repository is consulted first, so a framework-repository
+     * job is judged by its own merge-base copy rather than by whatever a
+     * repository checked out beside it happens to carry; the checkouts are
+     * consulted next, which is what supplies the script to a consumer
+     * repository that does not carry it. Only the working-tree copy of the
+     * working directory is within the agent's control — the merge-base copies
+     * are not — so a consumer could otherwise write a copy that exits
+     * {@code 0} and bypass the audit, which in a consumer repository is its
+     * only test-hiding gate. The working-tree copy is therefore run only for
+     * an audit with no checkouts configured at all — the framework's own
+     * repository, which holds the script under the CI-file lock and
+     * re-verifies it in CI. When checkouts are configured but no merge-base
+     * copy exists (neither the working directory's own repository nor any
+     * checkout carries the script at its merge-base) the audit is skipped with
+     * a warning, and the working-tree copy is never run.</p>
+     *
+     * @param logger sink for {@code log}/{@code warn} diagnostics
+     * @return {@code false} when the script reports a violation (exit code
+     *         {@value #VIOLATION_EXIT_CODE}) or fails for an infrastructure
+     *         reason (any other non-zero exit code); {@code true} only on a
+     *         clean exit-{@code 0} pass, or when no trusted copy of the script
+     *         exists
+     * @throws IOException          if the audit process cannot be started or
+     *                              the script cannot be read
+     * @throws InterruptedException if the current thread is interrupted while
+     *                              waiting for git or the audit process
+     */
+    public boolean passes(ConsoleFeatures logger) throws IOException, InterruptedException {
+        String script = tooling.read(SCRIPT_NAME, logger);
+        if (script != null) {
+            Path extracted = Files.createTempFile("detect-test-hiding-", ".sh");
+            try {
+                Files.writeString(extracted, script, StandardCharsets.UTF_8);
+                return run(extracted, logger);
+            } finally {
+                Files.deleteIfExists(extracted);
+            }
+        }
+
+        if (!trustsWorkingTree) {
+            logger.warn("No configured checkout carries " + SCRIPT_SUBPATH
+                    + " at its merge-base; the working-tree copy is not trusted, skipping validation");
             return true;
         }
 
-        String base = baseBranch != null ? baseBranch : "master";
+        Path auditScript = workingDirectory != null
+                ? Path.of(workingDirectory, SCRIPT_SUBPATH)
+                : Path.of(SCRIPT_SUBPATH);
+        if (Files.exists(auditScript)) {
+            return run(auditScript, logger);
+        }
+
+        logger.log("detect-test-hiding.sh not found, skipping validation");
+        return true;
+    }
+
+    /**
+     * Runs {@code auditScript} against this audit's working directory and
+     * interprets its exit code.
+     *
+     * @param auditScript the audit script to run
+     * @param logger      sink for {@code log}/{@code warn} diagnostics
+     * @return {@code true} only on a clean exit-{@code 0} pass
+     * @throws IOException          if the audit process cannot be started
+     * @throws InterruptedException if the current thread is interrupted while
+     *                              waiting for the audit process to exit
+     */
+    private boolean run(Path auditScript, ConsoleFeatures logger)
+            throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder("bash", auditScript.toString(),
-                "origin/" + base);
+                "origin/" + baseBranch);
         if (workingDirectory != null) {
             pb.directory(new File(workingDirectory));
         }

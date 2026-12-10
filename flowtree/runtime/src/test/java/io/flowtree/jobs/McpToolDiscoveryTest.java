@@ -316,6 +316,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"workstream_update_config",
 			"phase_config_explain",
 			"workspace_update_config",
+			"workspace_get_config",
 			"workstream_archive",
 			"workstream_archive_many",
 			"workstream_introspect",
@@ -331,6 +332,7 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"consult",
 			"inference_health",
 			"workstream_context",
+			"throughput_window",
 			"memory_store",
 			"send_message",
 			"mailbox_peek",
@@ -514,6 +516,9 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 		assertTrue("workstream_submit_task must declare allow_commit_language in signature"
 			+ " so callers can opt out of the commit-language linter when needed",
 			submitParams.contains("allow_commit_language"));
+		assertTrue("workstream_submit_task must declare allow_pr_instruction in signature"
+			+ " so callers can opt out of the pull-request-instruction linter when needed",
+			submitParams.contains("allow_pr_instruction"));
 		assertTrue("workstream_submit_task must declare organizational_placement_enabled in"
 			+ " signature so callers can opt in to placement review for pre-merge jobs",
 			submitParams.contains("organizational_placement_enabled"));
@@ -557,6 +562,10 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			+ " so per-phase (runner, model, effort) overrides can be set at"
 			+ " workstream level",
 			registerParams.contains("phase_configs"));
+		assertTrue("workstream_register must declare justification in signature"
+			+ " so the required rationale for a new long-lived workstream is"
+			+ " visible to MCP clients and can be enforced",
+			registerParams.contains("justification"));
 
 		List<String> updateConfigParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "workstream_update_config");

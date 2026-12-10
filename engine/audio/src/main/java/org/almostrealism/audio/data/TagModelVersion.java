@@ -27,6 +27,14 @@ import java.util.Objects;
  * {@link WaveDetails} stores its {@link WaveTags} keyed by this pair rather
  * than by the model identifier alone.</p>
  *
+ * <p>Both fields are serialized into a line-oriented validation marker, joined by
+ * control-character separators. That serialization is the only path that requires the
+ * fields to be free of control characters, and it is where {@code TagValidationKeys}
+ * rejects a version that carries one. The record itself accepts any non-{@code null}
+ * pair, so a tag set persisted before that constraint existed — and any provenance an
+ * external tagging model recorded — always decodes back into a {@code TagModelVersion}
+ * rather than throwing while a store is reopened.</p>
+ *
  * @param modelIdentifier   the identifier of the tagging model
  * @param vocabularyVersion the version of the vocabulary the tags were drawn from
  * @see WaveTags
@@ -34,7 +42,9 @@ import java.util.Objects;
 public record TagModelVersion(String modelIdentifier, String vocabularyVersion) {
 
 	/**
-	 * Creates a key, rejecting a missing model identifier or vocabulary version.
+	 * Creates a key, rejecting only a missing model identifier or vocabulary version.
+	 * Marker-safety (no control characters) is enforced where the version is serialized
+	 * into the validation marker, not here, so that any persisted tag set decodes.
 	 *
 	 * @param modelIdentifier   the identifier of the tagging model
 	 * @param vocabularyVersion the version of the vocabulary

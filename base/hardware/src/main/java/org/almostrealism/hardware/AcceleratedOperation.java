@@ -41,6 +41,8 @@ import org.almostrealism.hardware.mem.MemoryReplacementManager;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.TimingMetric;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.OptionalInt;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -303,6 +305,23 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * @return The output argument index
 	 */
 	protected abstract int getOutputArgumentIndex();
+
+	/**
+	 * Returns the offset of this operation's result within its
+	 * {@link #getOutputArgumentIndex() output argument}. This implementation reports {@code 0};
+	 * an operation whose result can start part-way into the output argument overrides it.
+	 *
+	 * <p>Like the output argument index, the offset is a property of the compiled instructions
+	 * the argument bindings were derived from. It is read once, when the
+	 * {@link ProcessDetailsFactory} for those bindings is created, and carried on every
+	 * {@link AcceleratedProcessDetails} that factory produces, so a caller reading a dispatch's
+	 * result uses the location of the instructions that dispatch actually ran.</p>
+	 *
+	 * @return The offset of the result within the output argument
+	 */
+	protected int getOutputOffset() {
+		return 0;
+	}
 
 	/**
 	 * Creates a {@link MemoryDataArgumentMap} bound to this operation's {@link ComputeContext}.
@@ -635,14 +654,32 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 	/**
 	 * Creates a {@link MemoryReplacementManager} for managing memory aggregation and replacement
-	 * during kernel execution. The manager handles input/output buffer allocation and consolidation.
+	 * during kernel execution. The manager handles input/output buffer allocation and consolidation,
+	 * and copies a staged argument back after the kernel only when the kernel
+	 * {@link #isArgumentWritten(int) may write} it.
 	 *
 	 * @return A new {@link MemoryReplacementManager} configured for this operation
 	 */
 	protected MemoryReplacementManager createMemoryReplacementManager() {
 		return new MemoryReplacementManager(getComputeContext(),
 				getComputeContext().getDataContext().getKernelMemoryProvider(),
-				this::createAggregatedInput);
+				this::createAggregatedInput, this::isArgumentWritten);
+	}
+
+	/**
+	 * Returns whether the kernel this operation dispatches may write the argument at the given
+	 * position of its argument list. Memory staged for an argument it cannot write is not copied
+	 * back after the kernel (see {@link MemoryReplacementManager}).
+	 *
+	 * <p>Only the compiled code can answer, so this operation, which does not hold it, answers that
+	 * any argument may be written; an operation that compiles its kernel answers from the compiled
+	 * code.</p>
+	 *
+	 * @param index the position of the argument
+	 * @return true if the kernel may write the argument
+	 */
+	protected boolean isArgumentWritten(int index) {
+		return true;
 	}
 
 	/**
@@ -657,7 +694,7 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 		detailsFactory = new ProcessDetailsFactory<>(
 				isFixedCount(), getCount(),
-				getArgumentVariables(), getOutputArgumentIndex(),
+				getArgumentVariables(), getOutputArgumentIndex(), getOutputOffset(),
 				this::createMemoryReplacementManager,
 				getComputeContext()::runLater,
 				AbstractComputeContext::isAnyExecutorThread);
@@ -758,8 +795,7 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 * work producing its inputs the same way.</p>
 	 *
 	 * <p><strong>Execution model.</strong> Two independent memory mechanisms may wrap
-	 * the kernel, and they unwind in reverse order of how they are set up. Every copy on both
-	 * sides is a {@link Submittable} over the operation's
+	 * the kernel. Every copy on both sides is a {@link Submittable} over the operation's
 	 * {@link io.almostrealism.code.ComputeContext#copy(Object, Object, Semaphore) ComputeContext copy},
 	 * chained on the completion it must be ordered after — nothing in this method blocks the
 	 * host; the operation's completion semaphore is the tail of the chain, waited only at a
@@ -797,10 +833,21 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 	 *   discard the result &mdash; which is why the aliasing slice is skipped, never copied.</li>
 	 * </ul>
 	 *
-	 * <p>When both apply, the unwind order is correctness-critical: the replacement's
-	 * {@code postprocess} (temp&rarr;aggregate) must run BEFORE aggregation's de-aggregation
-	 * (aggregate&rarr;originals), otherwise the de-aggregation reads a stale aggregate and the
-	 * result reads as zero.</p>
+	 * <p>When both apply, they move disjoint memory. The aggregate is allocated on the kernel's
+	 * provider (see {@link #createAggregatedInput}), which is the provider the replacement stages
+	 * onto, so the replacement never stages the aggregate; and an argument folded into the
+	 * aggregate is no longer a kernel argument the replacement could stage. Each group of copies is
+	 * therefore ordered after exactly the work it depends on and nothing else: both groups of
+	 * copy-ins after {@code dependsOn} (and the delivered arguments), both groups of copy-outs after
+	 * the kernel, with the kernel ordered after both copy-ins and the operation's completion
+	 * covering the kernel and both copy-outs. Ordering one group behind the other would add nothing
+	 * to correctness, but on a context that queues its own copies while a copy of memory it does
+	 * not own runs on the host (Metal, for an argument in native memory), a host copy chained on a
+	 * queued copy commits the command buffer to wait for it, and the work queued after the host
+	 * copy then waits for the host copy in turn: a dispatch with both kinds of argument would make
+	 * a round trip to the device for each group instead of one. The aggregate copies are submitted
+	 * before the replacement's on each side, so that they join the command buffer of the kernel
+	 * before a host copy chained on the kernel commits it.</p>
 	 *
 	 * <p><strong>Thread-local propagation.</strong> The dispatch below is registered as a
 	 * {@link AcceleratedProcessDetails#whenReady(Runnable) whenReady} listener. Once every
@@ -896,50 +943,45 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 
 				if (bindingListener != null) bindingListener.dispatched(getMetadata(), aggregating);
 
-				// The kernel chains on each copy-in group's merged completion (Submittable.submit)
-				// and on any asynchronously-delivered arguments merged in here, so it is ordered
-				// after every one of them with no host wait.
+				// Each copy group follows only what it depends on, merged with no host wait (see javadoc).
 				List<Semaphore> pending = process.getArgumentCompletions();
 				pending.add(dependsOn);
-				Semaphore ready = OperationSemaphore.all(getMetadata(), pending);
+				Semaphore arguments = OperationSemaphore.all(getMetadata(), pending);
 
+				List<Semaphore> prepared = new ArrayList<>(Collections.singletonList(arguments));
 				if (aggregating) {
-					Semaphore prepared = Submittable.submit(argumentMap.getPrepareOperations(aggregateCopyOut), ready);
-					if (prepared != null) ready = inflight = prepared;
+					// Tracked at once, so a failure submitting the staging copies still waits for this group.
+					Semaphore copyIn = Submittable.submit(argumentMap.getPrepareOperations(aggregateCopyOut), arguments);
+					prepared.add(copyIn);
+					if (copyIn != null) inflight = copyIn;
 				}
 
-				if (processing) {
-					Semaphore prepared = Submittable.submit(process.getPrepareOperations(), ready);
-					if (prepared != null) ready = inflight = prepared;
-				}
+				if (processing) prepared.add(Submittable.submit(process.getPrepareOperations(), arguments));
 
-				// Run the operator, chaining on the last copy-in (or the caller's prior completion).
+				Semaphore ready = OperationSemaphore.all(getMetadata(), prepared);
+				if (ready != arguments) inflight = ready;
+
 				Semaphore nextSemaphore = operator.accept(input, ready);
 				if (nextSemaphore != null) inflight = nextSemaphore;
 
 				// activeHeapStage avoids Heap.addPendingKernel()'s thread-local lookup; see javadoc above.
 				if (activeHeapStage != null) activeHeapStage.addPendingKernel(nextSemaphore);
 
-				Semaphore completion = nextSemaphore;
-
-				// Copy-out unwinds in reverse order; see the method javadoc
-				if (processing) {
-					Semaphore copyBack = Submittable.submit(process.getPostprocessOperations(), completion);
-					if (copyBack != null) completion = inflight = copyBack;
-				}
-
+				List<Semaphore> finished = new ArrayList<>(Collections.singletonList(nextSemaphore));
 				if (aggregateCopyOut) {
-					Semaphore copyOut = Submittable.submit(argumentMap.getPostprocessOperations(output), completion);
-					if (copyOut != null) {
-						completion = inflight = copyOut;
-					}
+					// Follows the kernel, so tracking it alone still covers the kernel if the next submission fails.
+					Semaphore copyOut = Submittable.submit(argumentMap.getPostprocessOperations(output), nextSemaphore);
+					finished.add(copyOut);
+					if (copyOut != null) inflight = copyOut;
 				}
 
-				// Adopt the final completion (the kernel, or the de-aggregation copy-out when present) as
-				// the process completion so callers wait on (and can chain via dependsOn) the actual end
-				// of the operation rather than the host-readiness latch. When the operator returns null
-				// (fully synchronous providers) the host latch remains the completion — behavior is
-				// unchanged.
+				if (processing) finished.add(Submittable.submit(process.getPostprocessOperations(), nextSemaphore));
+
+				Semaphore completion = OperationSemaphore.all(getMetadata(), finished);
+				if (completion != nextSemaphore) inflight = completion;
+
+				// Callers wait on (and chain via dependsOn) the kernel and its copy-outs; a fully
+				// synchronous provider returns no completion, leaving the host latch in place.
 				process.setSemaphore(completion);
 
 				if (completion != null && completion != nextSemaphore && activeHeapStage != null) {
@@ -948,12 +990,12 @@ public abstract class AcceleratedOperation<T extends MemoryData> extends Operati
 				}
 
 				if (process.hasResources()) {
-					// whenSettled also fires on the failure path, so a failed dispatch still frees
-					// its leases and temporaries; MetalSemaphore overrides it to attach passively.
+					// The details are destroyed once their completion settles, failed or not, since
+					// nothing reads their memory after; MetalSemaphore attaches whenSettled passively.
 					if (completion == null) {
-						process.releaseResources();
+						process.destroy();
 					} else {
-						completion.whenSettled(process::releaseResources);
+						completion.whenSettled(process::destroy);
 					}
 				}
 

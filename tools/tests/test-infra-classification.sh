@@ -146,6 +146,30 @@ expect deterministic "a forked VM termination (not treated as infra)" <<'LOG'
 [ERROR] The forked VM terminated without properly saying goodbye. VM crash or System.exit called?
 LOG
 
+# A build extension that would not resolve, without the "artifact descriptor"
+# phrase: infrastructure (the new dependency-resolution signatures).
+expect infra "an unresolveable build extension alone" <<'LOG'
+[ERROR] Unresolveable build extension: Plugin kr.motd.maven:os-maven-plugin:1.6.0 or one of its dependencies could not be resolved
+LOG
+
+# A plugin that could not be resolved: infrastructure.
+expect infra "a plugin that could not be resolved" <<'LOG'
+[ERROR] Plugin org.apache.maven.plugins:maven-surefire-plugin:3.2.5 or one of its dependencies could not be resolved: Cannot access central
+LOG
+
+# A non-resolvable parent POM: infrastructure.
+expect infra "a non-resolvable parent POM" <<'LOG'
+[FATAL] Non-resolvable parent POM for org.almostrealism:ar-io:0.69: Could not transfer artifact
+LOG
+
+# A compile error outranks an incidental infra-looking phrase on another line:
+# the build got past dependency resolution, so it is the commit's fault.
+expect deterministic "a compile error beside an incidental infra phrase" <<'LOG'
+[INFO] Downloading from central: a connection reset earlier retried and recovered
+[ERROR] COMPILATION ERROR :
+[ERROR] /src/main/java/Foo.java:[12,9] incompatible types: String cannot be converted to int
+LOG
+
 if [ "$failures" -gt 0 ]; then
     echo "$failures test(s) failed"
     exit 1

@@ -316,6 +316,30 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The destination is the output this computation's invocation would allocate for
+	 * itself with the same arguments (see {@link ProcessDetailsFactory#createOutput}).</p>
+	 */
+	@Override
+	public Multiple<T> createDestinationFor(Object... args) {
+		confirmLoad();
+		return (Multiple<T>) getDetailsFactory().createOutput(args);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Answered by the {@link ProcessDetailsFactory}, which sizes this evaluable's
+	 * invocations.</p>
+	 */
+	@Override
+	public boolean acceptsDestination(Object destination, Object... args) {
+		confirmLoad();
+		return getDetailsFactory().acceptsOutput(destination, args);
+	}
+
+	/**
 	 * Performs post-compilation setup for this evaluable.
 	 *
 	 * <p>After the hardware kernel is compiled, this method identifies the output argument
@@ -360,6 +384,17 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 					" with unexpected InstructionSetManager (" +
 					manager.getClass().getSimpleName() + ")");
 		}
+	}
+
+	/**
+	 * Returns the offset of this evaluable's result within its output argument, as recorded on
+	 * the instruction set manager by {@link #postCompile()}.
+	 *
+	 * @return The output offset
+	 */
+	@Override
+	protected int getOutputOffset() {
+		return getInstructionSetManager().getOutputOffset(getExecutionKey());
 	}
 
 	/**
@@ -425,14 +460,11 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	public T evaluate(Object... args) {
 		confirmLoad();
 
-		int outputArgIndex = getInstructionSetManager().getOutputArgumentIndex(getExecutionKey());
-		int offset = getInstructionSetManager().getOutputOffset(getExecutionKey());
-
 		try {
 			AcceleratedProcessDetails process = apply(null, args);
 			awaitCompletion(process);
 
-			T result = postProcessOutput((MemoryData) process.getOriginalArguments()[outputArgIndex], offset);
+			T result = postProcessOutput(process.getOutputArgument(), process.getOutputOffset());
 			return validate(result);
 		} catch (HardwareException e) {
 			throw new HardwareException("Failed to evaluate " + getName(), e);
@@ -506,18 +538,15 @@ public class AcceleratedComputationEvaluable<T extends MemoryData>
 	public void request(Object[] args, Semaphore dependsOn, Consumer<T> downstream) {
 		confirmLoad();
 
-		int outputArgIndex = getInstructionSetManager().getOutputArgumentIndex(getExecutionKey());
-		int offset = getInstructionSetManager().getOutputOffset(getExecutionKey());
-
 		AcceleratedProcessDetails process = apply(null, args, dependsOn);
 		process.awaitReady();
 
 		if (downstream instanceof CompletionConsumer && !outputMonitoring) {
-			T result = postProcessOutput((MemoryData) process.getOriginalArguments()[outputArgIndex], offset);
+			T result = postProcessOutput(process.getOutputArgument(), process.getOutputOffset());
 			((CompletionConsumer<T>) downstream).accept(result, process.getSemaphore());
 		} else {
 			process.getSemaphore().onComplete(() -> {
-				T result = postProcessOutput((MemoryData) process.getOriginalArguments()[outputArgIndex], offset);
+				T result = postProcessOutput(process.getOutputArgument(), process.getOutputOffset());
 				downstream.accept(validate(result));
 			});
 		}

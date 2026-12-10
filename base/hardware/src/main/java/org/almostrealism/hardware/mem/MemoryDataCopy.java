@@ -3,8 +3,10 @@ package org.almostrealism.hardware.mem;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
 import io.almostrealism.streams.LatchSemaphore;
@@ -18,6 +20,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
@@ -286,6 +289,35 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>A copy created from producers writes its target producer, which is reported when the
+	 * copy starts at the beginning of the target and the target is a provider, or a reshape of
+	 * one with no ordering, all of whose memory the copy covers
+	 * ({@link MemoryRegionList#overwritten(Process, long)}). A computed target, or a view
+	 * whose elements are chosen by an index, is not reported, since the copy does not replace
+	 * the memory beneath it. A copy created from raw suppliers or fixed {@link MemoryData}
+	 * exposes no target, and reports none.</p>
+	 *
+	 * <p>A copy touches both its source and its target, so its destinations are complete only
+	 * when both were given as producers that are {@link Process}es, the children of this copy.
+	 * A copy of raw suppliers or fixed {@link MemoryData}, or one whose source or target is a
+	 * producer that is not a process, reads or writes memory no walk of its tree can find.</p>
+	 */
+	@Override
+	public ProcessCollection getDestinations() {
+		boolean complete = sourceProducer instanceof Process && targetProducer instanceof Process;
+		if (!(targetProducer instanceof Process) || targetPosition != 0) {
+			return ProcessCollection.empty(complete);
+		}
+
+		Process<?, ?> target = (Process<?, ?>) targetProducer;
+		List<Process<?, ?>> destinations = !MemoryRegionList.overwritten(target, length).isEmpty() ?
+				List.of(target) : Collections.emptyList();
+		return new ProcessCollection(destinations, complete);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>Exposes any {@link Producer}-backed source or target (in that order)
 	 * as child processes, so the optimization cascade can recurse into the
 	 * producer trees that supply this copy's memory. When constructed with
@@ -361,8 +393,17 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 	 * only move the wait onto a callback thread and add hand-offs between threads, which costs more
 	 * than the wait it replaces. Such a copy is completed where it is issued, once the work it
 	 * depends on has finished, and reports no outstanding completion.</p>
+	 *
+	 * <p>A computed source (a dispatch-backed one, as above) is evaluated into a buffer this
+	 * runner owns: it is allocated the first time the copy runs, rewritten by every later run,
+	 * and destroyed by {@link #destroy()}. The copy only reads it, so nothing outside the runner
+	 * refers to it, and a copy that runs on every pass of a compiled model holds one such buffer
+	 * rather than allocating a new one each pass. Each run therefore requests its source only
+	 * after the copy issued by the previous run, so that a run never overwrites the buffer an
+	 * earlier copy may still be reading. Whoever compiled the copy owns this runner and destroys
+	 * it, as with any compiled operation.</p>
 	 */
-	private class Runner implements Runnable, Submittable, OperationInfo {
+	private class Runner implements Runnable, Submittable, Destroyable, OperationInfo {
 		/** The compiled source, or {@code null} when the source is a raw {@link Supplier}. */
 		private final Evaluable<? extends MemoryData> sourceEvaluable;
 		/** The compiled target, or {@code null} when the target is a raw {@link Supplier}. */
@@ -371,6 +412,12 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 		private final boolean chainedSource;
 		/** Whether neither operand requires the dependency to complete before it is resolved. */
 		private final boolean ordered;
+		/** The buffer this runner owns and evaluates a computed source into, once allocated. */
+		private MemoryData sourceDestination;
+		/** The computed source, evaluating into {@link #sourceDestination}, once allocated. */
+		private StreamingEvaluable<? extends MemoryData> sourceInto;
+		/** The completion of the copy the previous run issued from {@link #sourceDestination}. */
+		private Semaphore previousCopy;
 
 		/**
 		 * Creates a runner for this copy.
@@ -382,9 +429,7 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 					   Evaluable<? extends MemoryData> targetEvaluable) {
 			this.sourceEvaluable = sourceEvaluable;
 			this.targetEvaluable = targetEvaluable;
-			this.chainedSource = !(sourceEvaluable instanceof FixedEvaluable) &&
-					sourceEvaluable instanceof StreamingEvaluable &&
-					((StreamingEvaluable<?>) sourceEvaluable).isDispatchBacked();
+			this.chainedSource = isChained(sourceEvaluable);
 			this.ordered = fixedOperands || (targetEvaluable instanceof FixedEvaluable &&
 					(sourceEvaluable instanceof FixedEvaluable || chainedSource));
 		}
@@ -424,17 +469,46 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			MemoryData target = targetEvaluable == null ?
 					MemoryDataCopy.this.target.get() : targetEvaluable.evaluate();
 
-			MemoryData source;
-			if (chainedSource) {
-				Delivery delivery = new Delivery();
-				((StreamingEvaluable) sourceEvaluable).request(new Object[0], order, delivery);
-				source = delivery.awaitValue();
-				order = delivery.getCompletion();
-			} else {
-				source = sourceEvaluable == null ?
-						MemoryDataCopy.this.source.get() : sourceEvaluable.evaluate();
-			}
+			if (chainedSource) return submitComputed(target, order);
 
+			MemoryData source = sourceEvaluable == null ?
+					MemoryDataCopy.this.source.get() : sourceEvaluable.evaluate();
+			return transfer(source, target, order);
+		}
+
+		/**
+		 * Requests the computed source in order after {@code order}, and after the copy issued by
+		 * the previous run when the source is evaluated into the buffer this runner owns, so that
+		 * a run never overwrites that buffer while an earlier copy may still be reading it. Then
+		 * issues the copy in order after the source.
+		 *
+		 * @param target the resolved target
+		 * @param order  the completion the source must follow, or {@code null}
+		 * @return the completion of the copy, or {@code null} if it has already finished
+		 */
+		private synchronized Semaphore submitComputed(MemoryData target, Semaphore order) {
+			StreamingEvaluable<? extends MemoryData> source = computedSource();
+			Semaphore sourceOrder = sourceDestination == null ? order :
+					Semaphore.all(Arrays.asList(order, previousCopy));
+
+			Delivery delivery = new Delivery();
+			((StreamingEvaluable) source).request(new Object[0], sourceOrder, delivery);
+
+			Semaphore copy = transfer(delivery.awaitValue(), target, delivery.getCompletion());
+			previousCopy = sourceDestination == null ? null : copy;
+			return copy;
+		}
+
+		/**
+		 * Issues the transfer of the resolved source into the resolved target in order after
+		 * {@code order} (see the class javadoc for which transfers are completed here).
+		 *
+		 * @param source the resolved source
+		 * @param target the resolved target
+		 * @param order  the completion the transfer must follow, or {@code null}
+		 * @return the completion of the transfer, or {@code null} if it has already finished
+		 */
+		private Semaphore transfer(MemoryData source, MemoryData target, Semaphore order) {
 			if (enableVerbose) {
 				log("MemoryDataCopy[" + getMetadata().getDisplayName() + "]: Copying " + source + " (" +
 						sourcePosition + ") to " + target + " (" + targetPosition + ") [" + length + "]");
@@ -462,6 +536,67 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			return context.copy(
 					new Bytes(length, source, sourcePosition),
 					new Bytes(length, target, targetPosition), order);
+		}
+
+		/**
+		 * Returns the computed source, evaluating into the buffer this runner owns, allocating
+		 * that buffer the first time it is needed (see the class javadoc). The buffer is the
+		 * destination the source provides for an evaluation with no arguments
+		 * ({@link Evaluable#createDestinationFor(Object...)}). A source that provides none, or
+		 * whose {@link Evaluable#into(Object) destination-bound form} is not itself chained in
+		 * order after a dependency, delivers memory of its own, and is requested as it is. If
+		 * binding the source to the buffer fails, the buffer is destroyed before the failure
+		 * propagates.
+		 *
+		 * @return the dispatch-backed source, writing into {@link #sourceDestination} when it can
+		 */
+		private synchronized StreamingEvaluable<? extends MemoryData> computedSource() {
+			if (sourceInto != null) return sourceInto;
+
+			MemoryData destination = (MemoryData) sourceEvaluable.createDestinationFor();
+			Evaluable<? extends MemoryData> into = null;
+
+			try {
+				if (destination != null) into = sourceEvaluable.into(destination);
+			} finally {
+				if (destination != null && !isChained(into)) {
+					destination.destroy();
+					destination = null;
+				}
+			}
+
+			sourceDestination = destination;
+			sourceInto = (StreamingEvaluable<? extends MemoryData>) (destination == null ? sourceEvaluable : into);
+			return sourceInto;
+		}
+
+		/**
+		 * Returns true when the given evaluable is requested in order after a dependency rather
+		 * than evaluated once that dependency has completed: a {@link StreamingEvaluable} that
+		 * {@link StreamingEvaluable#isDispatchBacked() honors the dependency}, and that is not a
+		 * {@link FixedEvaluable}, whose value is available without waiting for anything.
+		 *
+		 * @param evaluable the compiled source, or {@code null}
+		 * @return whether the source is chained after the dependency
+		 */
+		private boolean isChained(Evaluable<? extends MemoryData> evaluable) {
+			return !(evaluable instanceof FixedEvaluable) &&
+					evaluable instanceof StreamingEvaluable &&
+					((StreamingEvaluable<?>) evaluable).isDispatchBacked();
+		}
+
+		/**
+		 * Destroys the buffer this runner owns for a computed source, if it was allocated, once
+		 * the copy the last run issued from it has completed, since that copy reads the buffer.
+		 * The source's compiled evaluable belongs to it, not to this runner, and is left as it is.
+		 */
+		@Override
+		public synchronized void destroy() {
+			if (previousCopy != null) previousCopy.waitForUninterruptibly();
+			if (sourceDestination != null) sourceDestination.destroy();
+			sourceDestination = null;
+			sourceInto = null;
+			previousCopy = null;
 		}
 	}
 

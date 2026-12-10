@@ -673,7 +673,7 @@ kernel.execute(cpuMem1, cpuMem2, cpuMem3);  // 3 CPU->GPU transfers
 - Respects a size threshold: a root of at most `maxAggregateLength` elements (default 1024) is eligible
 - Root delegates grouped to minimize copies
 - Each root occupies, and is copied by, its physical backing length (`getDelegatedLength()`), not its logical `getMemLength()` — the two differ for a root read through a compact, sparse or gather `TraversalOrdering`
-- The copies around each dispatch are limited by what the compiled `Scope` itself reads and writes (`Scope.containsRead` / `Scope.containsAssignment`), never by anything the computation declares: only a slice the kernel may write is copied back (`getWrittenSlices`); a read-only slice the kernel does not write is copied in once; and a slice the kernel does not read (`getReadSlices`) is not copied in by a dispatch that does not copy it back. A slice that is copied back keeps its copy-in even when unread, because the copy-back moves the whole slice and the kernel is not known to write every element of it. A scope whose reads or writes cannot be enumerated copies every slice in both directions
+- The copies around each dispatch are limited by what the compiled `Scope` itself reads and writes (`Scope.containsRead` / `Scope.containsAssignment`), never by anything the computation declares: only a slice the kernel may write is copied back (`getWrittenSlices`); a read-only slice the kernel does not write is copied in once; and a slice the kernel does not read (`getReadSlices`) is not copied in by a dispatch that does not copy it back. A slice that is copied back keeps its copy-in even when unread, because the copy-back moves the whole slice and the kernel is not known to write every element of it. A scope whose reads or writes cannot be enumerated copies every slice in both directions: a metric, or a call of anything but one of the scope's required scopes. Every kernel scope is built from structured content (statements, declarations, child scopes, loops and branches), so nothing else is opaque; a plain call of a required scope (`Method.isCallOf`) is read through like any other scope
 
 **Configuration:**
 
@@ -717,6 +717,31 @@ ordered. Read-only memory is copied in but never back out, and its copy is issue
 (`Submittable.unordered()`): nothing writes it and its temporary belongs to this invocation alone,
 so the copy cannot conflict with the work the kernel depends on, while its completion still covers
 that work.
+
+Memory the kernel only reads is not copied back either, whatever its provider allows. The
+instructions compiled for a kernel record which of its arguments the compiled scope may write: the
+`ScopeInstructionsManager` reads `Scope.getWrittenArguments()` off the scope it compiles, and every
+operation dispatching those instructions, the one that compiled them or one reusing them, asks it
+(`ComputableInstructionSetManager.isArgumentWritten`). The replacement manager registers a
+copy-back only for a staged root that one of those arguments views — the rule the aggregate
+follows for its slices. Copying back memory the kernel left alone would move nothing but a stale
+copy, on the host for memory the kernel's context cannot reach, after the kernel and ahead of
+everything ordered after the operation, and it would overwrite whatever was written to the source
+meanwhile. A cell graph on Metal that reads decoded audio samples from native memory, for example,
+stages the samples in for every dispatch but no longer copies them back out. Until the scope is
+compiled, and for an operation with no compiled scope to consult, every argument counts as
+written.
+
+A kernel can both fold small arguments into an aggregate and stage an argument from another
+provider, as a cell graph on Metal does when it reads audio samples decoded into native memory.
+The two move disjoint memory (the aggregate is allocated on the kernel's provider, so it is never
+staged), and `AcceleratedOperation.apply` orders each group of copies after only what it depends
+on: both groups of copy-ins after the work the dispatch depends on, both groups of copy-outs after
+the kernel, with the kernel and the operation's completion covering both. A host copy of native
+memory chained on a queued Metal copy would commit the open command buffer to wait for it, and a
+Metal copy chained on that host copy would then open another, so ordering one group behind the other
+splits every such dispatch into several command buffers; ordered independently, the aggregate
+copies and the kernel share one.
 
 **Root Delegate Grouping:**
 

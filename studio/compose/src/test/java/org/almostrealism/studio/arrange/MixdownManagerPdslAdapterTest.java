@@ -20,6 +20,7 @@ import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.audio.filter.AudioPassFilter;
+import org.almostrealism.audio.filter.BiquadResponseTable;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.HardwareOperator;
@@ -191,7 +192,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		for (boolean high : new boolean[] { true, false }) {
 			String key = high ? "wet_hp_coeffs" : "wet_filter_coeffs";
 			try (PackedCollection bank = evaluateArg(key);
-				 PackedCollection table = adapter.biquadResponseTable(high)) {
+				 PackedCollection table = adapter.biquadResponseTable(high).evaluate()) {
 				int[] bins = new int[CHANNELS];
 				for (int ch = 0; ch < CHANNELS; ch++) {
 					try (PackedCollection bounded = bound(high ? wetFilter.highPassFrequency(ch)
@@ -227,7 +228,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 		log("hp_cutoff bins=" + Arrays.toString(bins));
 		assertDistinctBins("hp_cutoff", bins);
 
-		try (PackedCollection table = adapter.biquadResponseTable(true)) {
+		try (PackedCollection table = adapter.biquadResponseTable(true).evaluate()) {
 			for (int ch = 0; ch < CHANNELS; ch++) {
 				assertRow("hp_coeffs", bank, ch, table, bins[ch] * TAPS);
 			}
@@ -265,7 +266,7 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 			MixdownManagerPdslAdapter.hpCutoffOverrideHz = overrides[i];
 			buildFixture();
 			PackedCollection bank = (PackedCollection) args.get("hp_coeffs");
-			try (PackedCollection table = adapter.biquadResponseTable(true)) {
+			try (PackedCollection table = adapter.biquadResponseTable(true).evaluate()) {
 				for (int ch = 0; ch < CHANNELS; ch++) {
 					assertRow("hp_coeffs(override=" + overrides[i] + ")", bank, ch, table,
 							expectedBins[i] * TAPS);
@@ -308,15 +309,18 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 	}
 
 	/**
-	 * On the efx-off layer the wet arm has no volume or send stage to carry a channel's pan, so a
-	 * stereo-side adapter scales each row of {@code wet_hp_coeffs} and {@code wet_filter_coeffs}
-	 * by that channel's balance-law gain on its side. A centre (no side) adapter leaves the rows
-	 * as the unscaled response-table rows. The pans give the LEFT side gains of {@code 0.8},
-	 * {@code 0.45} and, for a left-panned channel, the clamped {@code 1.0}, so a gain applied to
-	 * the wrong channel, applied twice or left unclamped fails a row.
+	 * On the efx-off layer the wet arm has no volume or send stage to carry a channel's pan, so
+	 * its pan rides the live {@code wet_pan} slot rather than its FIR coefficients. Two things
+	 * follow and are checked here. First, the {@code wet_hp_coeffs} and {@code wet_filter_coeffs}
+	 * banks are the <em>unscaled</em> response-table rows for both a centre (no side) and a
+	 * stereo-side adapter — the pan is no longer folded into them. Second, the refreshed
+	 * {@code wet_pan} slot holds each channel's balance-law gain on its side: unity for centre,
+	 * and for LEFT the pans {@code {0.2, 0.55, -0.6}} give {@code {0.8, 0.45, 1.0}} (the last
+	 * clamped). A pan set after the argument map was built reaches the slot on the next refresh,
+	 * so a gain applied to the wrong channel, left unclamped or frozen at build time fails.
 	 */
 	@Test(timeout = 300_000)
-	public void baseLayerWetBanksFoldPanGainPerChannel() {
+	public void baseLayerWetArmPansThroughLiveWetPanSlot() {
 		double[] pans = { 0.2, 0.55, -0.6 };
 		double[] leftGains = { 0.8, 0.45, 1.0 };
 
@@ -326,12 +330,22 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 			for (int ch = 0; ch < CHANNELS; ch++) {
 				mixdown.setPan(ch, pans[ch]);
 			}
+			// The slot refreshed when the map was built still holds the centre pan; re-run the
+			// refresh so it reflects the pans set above, as the real-time runner does per buffer.
+			adapter.automationRefresh(args).get().run();
+
+			PackedCollection wetPan = (PackedCollection) args.get("wet_pan");
+			for (int ch = 0; ch < CHANNELS; ch++) {
+				double expected = side == null ? 1.0 : leftGains[ch];
+				Assert.assertEquals("wet_pan[" + ch + "](side=" + side + ")",
+						expected, wetPan.toDouble(ch), EPS);
+			}
 
 			FixedFilterChromosome wetFilter = mixdown.getWetFilter();
 			for (boolean high : new boolean[] { true, false }) {
 				String key = (high ? "wet_hp_coeffs" : "wet_filter_coeffs") + "(side=" + side + ")";
 				try (PackedCollection bank = evaluateArg(high ? "wet_hp_coeffs" : "wet_filter_coeffs");
-					 PackedCollection table = adapter.biquadResponseTable(high)) {
+					 PackedCollection table = adapter.biquadResponseTable(high).evaluate()) {
 					for (int ch = 0; ch < CHANNELS; ch++) {
 						int bin;
 						try (PackedCollection bounded = bound(high ? wetFilter.highPassFrequency(ch)
@@ -339,16 +353,98 @@ public class MixdownManagerPdslAdapterTest extends TestSuiteBase implements Cell
 								AudioPassFilter.MIN_FREQUENCY, 20000).evaluate()) {
 							bin = bin(bounded.toDouble(0));
 						}
-						double gain = side == null ? 1.0 : leftGains[ch];
-						for (int t = 0; t < TAPS; t++) {
-							Assert.assertEquals(key + "[" + ch + ", " + t + "]",
-									gain * table.toDouble(bin * TAPS + t),
-									bank.toDouble(ch * TAPS + t), EPS);
-						}
+						assertRow(key, bank, ch, table, bin * TAPS);
 					}
 				}
 			}
 		}
+	}
+
+	/**
+	 * The efx-on layer ({@code mixdown_master_wet}) pans through its volume and reverb-send
+	 * stages and does not declare {@code wet_pan}, so its argument map must not carry the slot:
+	 * a slot there would be refreshed every buffer for nothing, or — if a later layer read it —
+	 * apply the pan a second time. The efx-off map must carry it.
+	 */
+	@Test(timeout = 300_000)
+	public void wetPanSlotPresentOnlyForEffectsOffLayer() {
+		buildFixture(CHANNELS, true, ChannelInfo.StereoChannel.LEFT);
+		Assert.assertFalse("efx-on map must not carry wet_pan", args.containsKey("wet_pan"));
+
+		buildFixture(CHANNELS, false, ChannelInfo.StereoChannel.LEFT);
+		Assert.assertTrue("efx-off map must carry wet_pan", args.containsKey("wet_pan"));
+		Assert.assertEquals(CHANNELS,
+				((PackedCollection) args.get("wet_pan")).getShape().getTotalSize());
+	}
+
+	/**
+	 * The efx-on map fills its build-time constants through one batched operation list, run
+	 * after the automation refresh rather than before it, and skips the base map's own refresh.
+	 * This checks every slot that batching fills: {@code volume_prev} holds the current volume
+	 * (so the first buffer's volume ramp starts from it, not from zero), the reverb taps and
+	 * Householder feedback equal the adapter's standalone evaluations, every channel sends only
+	 * into the first bus line, and the bus rings span whole frames with at least the minimum
+	 * headroom for every line.
+	 */
+	@Test(timeout = 300_000)
+	public void wetArgsMapFillsBatchedConstants() {
+		buildFixture();
+		PackedCollection volume = (PackedCollection) args.get("volume");
+		PackedCollection volumePrev = (PackedCollection) args.get("volume_prev");
+		boolean audible = false;
+		for (int ch = 0; ch < CHANNELS; ch++) {
+			Assert.assertEquals("volume_prev[" + ch + "]", volume.toDouble(ch),
+					volumePrev.toDouble(ch), EPS);
+			audible |= Math.abs(volume.toDouble(ch)) > EPS;
+		}
+		Assert.assertTrue("the fixture's volume is zero, so volume_prev parity is untested", audible);
+
+		PackedCollection reverbDelays = (PackedCollection) args.get("reverb_delays");
+		int reverbTaps = reverbDelays.getShape().getTotalSize();
+		try (PackedCollection expected = adapter.reverbTapDelays()) {
+			assertEquals("reverb_delays", expected, reverbDelays);
+		}
+		try (PackedCollection expected = adapter.householderMatrix(reverbTaps, 1.0 / reverbTaps)) {
+			assertEquals("reverb_feedback", expected,
+					(PackedCollection) args.get("reverb_feedback"));
+		}
+
+		int layers = (Integer) args.get("delay_layers");
+		PackedCollection send = (PackedCollection) args.get("bus_send");
+		Assert.assertEquals(CHANNELS * layers, send.getShape().getTotalSize());
+		for (int ch = 0; ch < CHANNELS; ch++) {
+			for (int j = 0; j < layers; j++) {
+				Assert.assertEquals("bus_send[" + ch + ", " + j + "]", j == 0 ? 1.0 : 0.0,
+						send.toDouble(ch * layers + j), EPS);
+			}
+		}
+
+		int signalSize = SAMPLE_RATE / 16;
+		int ring = ((PackedCollection) args.get("bus_buffers")).getShape().getTotalSize();
+		Assert.assertEquals("bus rings must span whole frames per line", 0,
+				ring % (layers * signalSize));
+		Assert.assertTrue("each bus ring must hold at least two frames, held " + ring / layers,
+				ring / layers >= 2 * signalSize);
+		Assert.assertEquals(layers, ((PackedCollection) args.get("bus_heads")).getShape().getTotalSize());
+	}
+
+	/**
+	 * The adapter holds one {@link BiquadResponseTable} per filter design, so the hp/lp automation
+	 * gathers and the wet coefficient bank share a single response-table producer rather than
+	 * describing a fresh one each. Each design keeps its own table, and repeated lookups of one
+	 * design return the same instance, so its {@link BiquadResponseTable#tabulate()} producer is
+	 * built once and reused across every gather.
+	 */
+	@Test(timeout = 300_000)
+	public void responseTablesCached() {
+		buildFixture();
+
+		BiquadResponseTable hp = adapter.responseTable(true);
+		BiquadResponseTable lp = adapter.responseTable(false);
+		Assert.assertSame("the high-pass table must be cached", hp, adapter.responseTable(true));
+		Assert.assertSame("the low-pass table must be cached", lp, adapter.responseTable(false));
+		Assert.assertNotSame("each design holds its own table", hp, lp);
+		Assert.assertSame("repeated tabulation reuses one producer", hp.tabulate(), hp.tabulate());
 	}
 
 	/** Builds the wet-layer fixture with {@link #CHANNELS} channels; see {@link #buildFixture(int)}. */

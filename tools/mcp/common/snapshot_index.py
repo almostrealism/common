@@ -26,8 +26,22 @@ What the index holds:
   defines — a status set, an allowlist — and the API paths it calls). These
   scripts are the documentation of their own behaviour, and a header comment
   only paraphrases the logic the signals state literally.
+- ``type_facts`` — for every Java type, keyed by qualified name
+  (``package.Outer.Inner`` for a nested type): its simple name, package,
+  enclosing type, path, 1-based declaration line, ``kind`` (``interface``,
+  ``class``, ``abstract``, ``enum``, ``record`` or ``annotation``) and the
+  ``extends``/``implements`` names as written, generics stripped
+  (:func:`java_type_facts`). Additive beside ``types``, whose shape is
+  unchanged.
 - ``constants`` — ``static final`` fields initialised with a single string or
   numeric literal, of any visibility, keyed by name, with their owner type.
+- ``path_dates`` — when each file last changed, for the files that changed in
+  the stretch of history the build was given (``since`` days back, at least
+  the notes' recency window), so a path absent from it has not changed in that
+  time. The build context has no ``.git``; ``rebuild.sh`` writes the
+  ``git log`` output beside it and the build reads it with ``--path-dates``
+  (:func:`parse_git_log_dates`). An index built without it records no dates,
+  and then nothing is judged changed.
 
 Run as a script to build the index (see ``main``).
 """
@@ -40,7 +54,12 @@ import sys
 from datetime import datetime, timezone
 from typing import Optional
 
-INDEX_VERSION = 3
+INDEX_VERSION = 4
+
+# How many days of history rebuild.sh hands the build for path change dates:
+# twice the notes' 45-day recency window, so every note young enough to be
+# current is covered.
+PATH_DATES_WINDOW_DAYS = 90
 
 # Directory names never indexed: build output and caches.
 _SKIP_DIRS = frozenset({
@@ -75,6 +94,22 @@ _JAVA_CONSTANT = re.compile(
     r"(String|int|long|short|byte|double|float|boolean|char)\s+"
     r"([A-Z][A-Z0-9_]*)\s*=\s*(\"(?:[^\"\\]|\\.)*\"|-?\d[\d_]*[lL]?|"
     r"-?\d+\.\d+[fFdD]?|true|false)\s*;")
+# A declaration with its modifiers, keyword and name, for ``type_facts``. It is
+# matched against source whose comments and literals are blanked, so the
+# annotations it skips cannot hide a brace or a keyword.
+_JAVA_DECLARATION = re.compile(
+    r"^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s+)*"
+    r"(?P<mods>(?:(?:public|protected|private|abstract|static|final|sealed|"
+    r"non-sealed|strictfp)\s+)*)"
+    r"(?P<keyword>class|interface|enum|record|@interface)\s+(?P<name>[A-Z]\w*)",
+    re.MULTILINE)
+_JAVA_PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
+_JAVA_COMMENT_OR_LITERAL = re.compile(
+    r'//[^\n]*|/\*.*?\*/|"""(?:.|\n)*?"""|"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'',
+    re.DOTALL)
+_GENERIC_ARGS = re.compile(r"<[^<>]*>")
+_KEYWORD_KIND = {"class": "class", "interface": "interface", "enum": "enum",
+                 "record": "record", "@interface": "annotation"}
 _PY_CLASS = re.compile(r"^\s*class\s+([A-Z]\w*)", re.MULTILINE)
 _SH_EXIT = re.compile(r"^\s*(?:.*[;&|]\s*)?exit\s+(\d+)\b")
 _PY_EXIT = re.compile(r"(?:sys\.exit|SystemExit)\(\s*(\d+)\s*\)")
@@ -173,8 +208,165 @@ def script_signals(text: str) -> str:
     return " | ".join(parts)[:_MAX_SIGNAL_CHARS]
 
 
+def _blank_comments_and_literals(text: str) -> str:
+    """``text`` with every comment and string/char literal replaced by spaces,
+    newlines kept, so offsets and line numbers are unchanged while a brace or
+    keyword inside a comment or literal no longer counts."""
+    return _JAVA_COMMENT_OR_LITERAL.sub(
+        lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
+
+
+def _supertype_names(clause: str) -> list[str]:
+    """The comma-separated type names of an ``extends``/``implements`` list,
+    generic arguments and annotations removed, as written otherwise."""
+    names = []
+    for part in clause.split(","):
+        part = re.sub(r"@[\w.]+", "", part)
+        part = re.sub(r"\s+", "", part)
+        if re.fullmatch(r"[A-Za-z_][\w.]*", part):
+            names.append(part)
+    return names
+
+
+def _declaration_header(code: str, start: int) -> tuple[str, int]:
+    """The header of a declaration from ``start`` up to its body, with generic
+    arguments and a record's component list removed, and the offset of the
+    ``{`` or ``;`` that ends it (``len(code)`` when neither follows)."""
+    end_brace = code.find("{", start)
+    end_semi = code.find(";", start)
+    ends = [e for e in (end_brace, end_semi) if e >= 0]
+    end = min(ends) if ends else len(code)
+    header = code[start:end]
+    previous = None
+    while previous != header:
+        previous = header
+        header = _GENERIC_ARGS.sub(" ", header)
+    header = re.sub(r"\([^()]*\)", " ", header, count=1)
+    return header, end
+
+
+def java_type_facts(text: str, rel: str) -> dict[str, dict]:
+    """The declared Java types of one source file, keyed by qualified name.
+
+    The file's comments and literals are blanked first, then each declaration
+    is placed in its enclosing type by brace depth, so a nested type is keyed
+    ``package.Outer.Inner`` and two nested types sharing a simple name in
+    different outer types stay distinct. A type declared inside a method body
+    is keyed under the type whose body contains that method.
+
+    Args:
+        text: The Java source.
+        rel: The file's repository-relative path, recorded in each fact.
+
+    Returns:
+        ``{qualified: {simple, package, outer, path, line, kind, extends,
+        implements}}``; ``kind`` is ``abstract`` for an abstract class, and
+        ``extends``/``implements`` hold the names as written (generics
+        stripped), left for the reader to resolve.
+    """
+    code = _blank_comments_and_literals(text)
+    package_match = _JAVA_PACKAGE.search(code)
+    package = package_match.group(1) if package_match else ""
+    declarations = list(_JAVA_DECLARATION.finditer(code))
+    facts: dict[str, dict] = {}
+    stack: list[tuple[str, int]] = []
+    depth = 0
+    position = 0
+    pending: list[tuple[int, str]] = []
+    for match in declarations:
+        start = match.start("keyword")
+        for offset in range(position, start):
+            depth = _advance_depth(code[offset], depth, offset, pending, stack)
+        position = start
+        while stack and stack[-1][1] > depth:
+            stack.pop()
+        name = match.group("name")
+        keyword = match.group("keyword")
+        outer = stack[-1][0] if stack else ""
+        local = f"{outer}.{name}" if outer else name
+        header, end = _declaration_header(code, match.end("name"))
+        extends_match = re.search(r"\bextends\b(.*?)(?=\bimplements\b|\bpermits\b|$)",
+                                  header, re.DOTALL)
+        implements_match = re.search(r"\bimplements\b(.*?)(?=\bpermits\b|$)",
+                                     header, re.DOTALL)
+        modifiers = match.group("mods").split()
+        kind = _KEYWORD_KIND[keyword]
+        if kind == "class" and "abstract" in modifiers:
+            kind = "abstract"
+        qualified = f"{package}.{local}" if package else local
+        facts.setdefault(qualified, {
+            "simple": name,
+            "package": package,
+            "outer": outer,
+            "path": rel,
+            "line": code.count("\n", 0, match.start("keyword")) + 1,
+            "kind": kind,
+            "extends": _supertype_names(extends_match.group(1)) if extends_match else [],
+            "implements": (_supertype_names(implements_match.group(1))
+                           if implements_match else []),
+        })
+        if end < len(code) and code[end] == "{":
+            pending.append((end, local))
+    for offset in range(position, len(code)):
+        depth = _advance_depth(code[offset], depth, offset, pending, stack)
+    return facts
+
+
+def _advance_depth(char: str, depth: int, offset: int,
+                   pending: list[tuple[int, str]],
+                   stack: list[tuple[str, int]]) -> int:
+    """Brace depth after ``char`` at ``offset``. A ``{`` that opens a pending
+    type body pushes that type onto ``stack`` with the depth of its body."""
+    if char == "{":
+        depth += 1
+        while pending and pending[0][0] < offset:
+            pending.pop(0)
+        if pending and pending[0][0] == offset:
+            stack.append((pending.pop(0)[1], depth))
+    elif char == "}":
+        depth -= 1
+    return depth
+
+
+def parse_git_log_dates(text: str, since_days: int = PATH_DATES_WINDOW_DAYS) -> dict:
+    """When each file last changed, read from ``git log --format=@%aI
+    --name-only`` output, as ``rebuild.sh`` writes it.
+
+    The author date is used because a rebase or a merge does not move it, so
+    a note written after the work it describes is not mistaken for one the
+    work later invalidated. ``git log`` orders commits by commit date, not
+    author date, so each path keeps the latest author date among all the
+    commits that touched it rather than the first one listed. A commit line
+    whose date does not parse contributes nothing.
+
+    Args:
+        text: The log output: an ``@<ISO date>`` line per commit, followed by
+            the paths it touched.
+        since_days: How many days back the log reaches; recorded so a reader
+            knows that a path with no date has not changed in that time.
+
+    Returns:
+        ``{"since_days": since_days, "dates": {path: ISO date}}``.
+    """
+    latest: dict[str, tuple[datetime, str]] = {}
+    current: Optional[tuple[datetime, str]] = None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("@"):
+            try:
+                current = (parse_iso(line[1:]), line[1:])
+            except ValueError:
+                current = None
+        elif line and current is not None:
+            seen = latest.get(line)
+            if seen is None or current[0] > seen[0]:
+                latest[line] = current
+    return {"since_days": since_days,
+            "dates": {path: stamp for path, (_, stamp) in latest.items()}}
+
+
 def build(root: str, commit: str = "unknown", built_at: str = "",
-          roots: Optional[list] = None) -> dict:
+          roots: Optional[list] = None, path_dates: Optional[dict] = None) -> dict:
     """Index the tree under ``root`` (optionally only the ``roots`` beneath it).
 
     Args:
@@ -183,6 +375,8 @@ def build(root: str, commit: str = "unknown", built_at: str = "",
         built_at: ISO timestamp of the build; now when empty.
         roots: Repository-relative files or directories to index; the whole
             tree when omitted.
+        path_dates: Change dates from :func:`parse_git_log_dates` for the
+            same tree, or ``None`` to record none.
 
     Returns:
         The index as a JSON-serialisable dict.
@@ -193,6 +387,7 @@ def build(root: str, commit: str = "unknown", built_at: str = "",
     scripts: dict[str, list[str]] = {}
     script_facts: dict[str, dict] = {}
     constants: dict[str, list[dict]] = {}
+    type_facts: dict[str, dict] = {}
 
     for rel in paths:
         name = rel.rsplit("/", 1)[-1]
@@ -201,6 +396,8 @@ def build(root: str, commit: str = "unknown", built_at: str = "",
             text = _read(abs_path)
             for type_name in set(_JAVA_TYPE.findall(text)):
                 types.setdefault(type_name, []).append(rel)
+            for qualified, fact in java_type_facts(text, rel).items():
+                type_facts.setdefault(qualified, fact)
             external.update(_JAVA_IMPORT.findall(text))
             owner = name[:-5]
             for number, line in enumerate(text.split("\n"), 1):
@@ -228,7 +425,7 @@ def build(root: str, commit: str = "unknown", built_at: str = "",
                                  "exits": script_exits(text, suffix),
                                  "signals": script_signals(text)}
 
-    return {
+    index = {
         "version": INDEX_VERSION,
         "corpus": {
             "commit": commit or "unknown",
@@ -241,7 +438,16 @@ def build(root: str, commit: str = "unknown", built_at: str = "",
         "scripts": {k: sorted(v) for k, v in sorted(scripts.items())},
         "script_facts": script_facts,
         "constants": dict(sorted(constants.items())),
+        "type_facts": dict(sorted(type_facts.items())),
     }
+    if path_dates is not None:
+        indexed = set(paths)
+        index["path_dates"] = {
+            "since_days": path_dates.get("since_days", PATH_DATES_WINDOW_DAYS),
+            "dates": {p: d for p, d in sorted((path_dates.get("dates") or {}).items())
+                      if p in indexed},
+        }
+    return index
 
 
 class SnapshotIndex:
@@ -300,6 +506,45 @@ class SnapshotIndex:
             d.endswith(suffix if suffix.endswith("/") else suffix + "/")
             for d in self._dirs)
 
+    def changed_after(self, mentions: list[str], when: Optional[datetime]) -> list[str]:
+        """The file mentions whose file changed after ``when``.
+
+        A mention counts only when it resolves to exactly one file of the
+        snapshot (a full path, a trailing fragment of one, or a file name no
+        other file shares) and that file's recorded change date is later than
+        ``when``. Directories, patterns and ambiguous names are not judged,
+        and an index without change dates judges nothing.
+
+        Args:
+            mentions: Path-shaped names a note uses.
+            when: When the note was written (timezone-aware), or ``None``.
+
+        Returns:
+            The mentions, in order, whose file changed after ``when``.
+        """
+        dates = (self.data.get("path_dates") or {}).get("dates") or {}
+        if not dates or when is None:
+            return []
+        changed = []
+        for mention in mentions:
+            path = self._unique_file(mention)
+            stamp = dates.get(path) if path else None
+            if stamp and parse_iso(stamp) > when and mention not in changed:
+                changed.append(mention)
+        return changed
+
+    def _unique_file(self, token: str) -> Optional[str]:
+        """The one snapshot file ``token`` names, or ``None`` when it names
+        none, several, or a directory."""
+        token = token.strip().split(":", 1)[0].removeprefix("./")
+        if not token or token.endswith("/"):
+            return None
+        if token in self._paths:
+            return token
+        suffix = "/" + token.lstrip("/")
+        matches = [p for p in self._paths if p.endswith(suffix)]
+        return matches[0] if len(matches) == 1 else None
+
     def is_tree_path(self, token: str) -> bool:
         """Whether a slash-bearing token is shaped like a path in this tree:
         its first segment is a top-level directory of the snapshot.
@@ -315,9 +560,42 @@ class SnapshotIndex:
         """Whether a type name is declared in, or imported by, the snapshot."""
         return name in self._types or name in self._external
 
+    def declares_type(self, name: str) -> bool:
+        """Whether a type name is *declared* in the snapshot.
+
+        Unlike :meth:`has_type`, a name that is only imported by a source file
+        (an ``external_types`` entry) does not count: this reports whether the
+        source tree itself declares the type.
+        """
+        return name in self._types
+
     def type_paths(self, name: str) -> list[str]:
         """Files declaring the type ``name``."""
         return list(self._types.get(name, []))
+
+    def type_facts(self, name: str) -> list[dict]:
+        """The ``type_facts`` records ``name`` identifies.
+
+        A qualified name (``io.almostrealism.relation.Producer``) yields its one
+        record; a simple name yields every type declared with that simple name,
+        in qualified-name order. An index built before ``type_facts`` existed
+        yields nothing.
+
+        Args:
+            name: A qualified or simple Java type name.
+
+        Returns:
+            The matching records, each with its ``qualified`` name added.
+        """
+        facts = self.data.get("type_facts") or {}
+        if name in facts:
+            return [dict(facts[name], qualified=name)]
+        return [dict(fact, qualified=qualified)
+                for qualified, fact in facts.items() if fact.get("simple") == name]
+
+    def qualified_names(self) -> list[str]:
+        """Every qualified Java type name in ``type_facts``, sorted."""
+        return sorted((self.data.get("type_facts") or {}).keys())
 
     def script_paths(self, basename: str) -> list[str]:
         """Every path of a script with this file name.
@@ -396,6 +674,39 @@ def _constant_fact(name: str, entry: dict) -> dict:
                      f"{entry['owner']}.{name} = {shown}"}
 
 
+def parse_iso(value: str) -> datetime:
+    """An ISO-8601 timestamp as an aware datetime (UTC when it has no zone).
+
+    The one ISO parser of the consult tooling: ``consult_tiers.parse_time``
+    builds on it. It lives here because this module runs standalone in the
+    image's ``docs`` stage and so may import nothing of the project's.
+
+    Args:
+        value: The timestamp; surrounding whitespace and a ``Z`` zone are
+            accepted.
+
+    Returns:
+        The parsed, timezone-aware datetime.
+
+    Raises:
+        ValueError: When ``value`` is not an ISO-8601 timestamp.
+    """
+    parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _read_path_dates(path: str) -> Optional[dict]:
+    """The change dates in the ``git log`` output at ``path``, or ``None``
+    when there is none (an image built without ``rebuild.sh``) or the file is
+    empty (a build outside a git checkout)."""
+    if not path or not os.path.isfile(path):
+        if path:
+            print(f"no path change dates at {path}; none recorded", file=sys.stderr)
+        return None
+    text = _read(path)
+    return parse_git_log_dates(text) if text.strip() else None
+
+
 def main(argv=None) -> int:
     """Build the index from a tree and write it as JSON."""
     parser = argparse.ArgumentParser(description="Build the snapshot index.")
@@ -404,11 +715,14 @@ def main(argv=None) -> int:
     parser.add_argument("--commit", default="unknown",
                         help="commit the tree was taken from")
     parser.add_argument("--built-at", default="", help="ISO build timestamp")
+    parser.add_argument("--path-dates", default="",
+                        help="git log output giving path change dates "
+                             "(see parse_git_log_dates); a missing file records none")
     parser.add_argument("roots", nargs="*",
                         help="relative files/directories to index (default: all)")
     args = parser.parse_args(argv)
     index = build(args.root, args.commit.strip() or "unknown", args.built_at,
-                  args.roots or None)
+                  args.roots or None, _read_path_dates(args.path_dates))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(index, handle, separators=(",", ":"))

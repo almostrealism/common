@@ -195,33 +195,56 @@ int eos = Qwen3Tokenizer.EOS_TOKEN;  // 151645
 ```
 
 `Qwen3Tokenizer` extends `ByteLevelBPETokenizer` and exposes the `encode(String, boolean, boolean)`
-/ `decode(int[])` methods shown above; it does not implement the `org.almostrealism.ml.Tokenizer`
-interface. Two tokenizers that do implement that interface — and so offer
-`encodeAsLong`/`decodeAsLong` — are `ByteTokenizer` (a fixed 256-symbol byte vocabulary, used by the
-self-hosted language model) and `SentencePieceBPETokenizer` (the Gemma/T5Gemma scheme used by Stable
-Audio 3). See [Text Tokenization](../../docs/internals/text-tokenization.md) for the full family tree
-and the `ARTK` export format.
+/ `decode(int[])` methods shown above. `ByteLevelBPETokenizer` implements the
+`org.almostrealism.ml.Tokenizer` interface, so every subclass also offers
+`encodeAsLong`/`decodeAsLong`: `Qwen3Tokenizer`, `SentencePieceBPETokenizer` (the Gemma/T5Gemma
+scheme used by Stable Audio 3) and `Clap2Tokenizer` (GPT-2's `r50k_base` tiktoken encoding, which
+frames a caption for the CLAP2 text tower with `encodeCaption`). `ByteTokenizer` (a fixed
+256-symbol byte vocabulary, used by the self-hosted language model) implements the interface
+directly. See [Text Tokenization](../../docs/internals/text-tokenization.md) for the full family
+tree, the tiktoken rank file and the `ARTK` export format.
 
 ### 6. Rotary Position Embeddings (RoPE)
 
 ```java
-import org.almostrealism.layers.RotationFeatures;
+import org.almostrealism.ml.RotationFeatures;
 
-// Compute RoPE frequency matrix
-PackedCollection<?> freqCis = computeRotaryFreqs(
-    dim,          // Model dimension
-    seqLen,       // Sequence length
-    theta         // Base frequency (10000 for LLaMA, 1000000 for Qwen3)
+// Autoregressive (one position per step): a [seqLen, headDim/2, 2] table of [cos, sin]
+CollectionProducer freqCis = RotationFeatures.computeRopeFreqs(
+    theta,        // Base frequency (10000 for LLaMA, 1000000 for Qwen3)
+    headDim,      // Per-head dimension
+    seqLen        // Maximum sequence length
 );
+CellularLayer rotateQ = ropeRotation(shape(heads, headDim / 2, 2), freqCis, position);
 
-// Apply RoPE to query/key tensors
-Producer<PackedCollection<?>> rotatedQ = ropeRotation(
-    query,
-    freqCis,
-    seqLen,
-    headDim
-);
+// Full sequence: rotate [batch, heads, seqLen, headDim] by inverse frequencies,
+// or by an explicit [seqLen, pairs] angle table (see rotaryAngles) for positions
+// that are not the row index
+CollectionProducer invFreq = computeInvFreq(headDim, theta);
+CollectionProducer rotated = applyRotaryPositionEmbedding(queries, rotaryAngles(seqLen, invFreq));
 ```
+
+### 7. CLAP2 Audio-Text Model
+
+`Clap2` (`org.almostrealism.ml.clap`) is a contrastive audio-text model: an audio
+tower (`Clap2AudioEncoder`) and a text tower (`Clap2TextEncoder`) embed a clip and a
+caption into a shared space, and the score of a caption is the cosine similarity of
+the two embeddings (`similarity`), or that similarity times the learned temperature
+(`logits`). Both towers are defined in `/pdsl/clap2.pdsl`; the audio front end is
+native (a 32 kHz log-mel spectrogram cut into patches), and the architecture of any
+size of the released family is read from the weights by `Clap2Config.of(...)`.
+
+The text tower tokenizes captions with `Clap2Tokenizer` (the GPT-2 `r50k` tiktoken
+encoding; see [Text Tokenization](../../docs/internals/text-tokenization.md)). For
+zero-shot tagging a caller builds a `TagVocabulary` — an ordered list of tags, each
+with one or more caption sentences — which `Clap2.embed(vocabulary)` embeds and keeps
+in a least-recently-used cache of `Clap2.TAG_EMBEDDING_CACHE_SIZE` vocabularies, so a
+vocabulary evicted from that cache is embedded again on its next use.
+
+For the end-to-end worked example — the audio tower's fixed-window segmentation,
+`TagVocabulary` caption averaging, the `Clap2.score` zero-shot flow and its evaluation
+and cache-lifetime contracts — see
+[CLAP2 Audio–Text Tagging](../../docs/internals/clap-audio-text-tagging.md).
 
 ## Key Interfaces and Classes
 
@@ -742,6 +765,14 @@ StableAudio3Conditioner conditioner = new StableAudio3Conditioner(
 ConditionerOutput conditioning = conditioner.runConditioners(tokenIds, durationSeconds);
 ```
 
+The conditioner is one compiled model whose structure is the `stable_audio3_conditioner` layer of
+`engine/ml/src/main/resources/pdsl/stable_audio3_conditioner.pdsl`: the prompt encoder's block,
+then `blend(valid, padding)` to substitute the padding embedding at padded positions, then
+`concat_input(duration_token, 1)` to append the duration token as the last context position.
+`StableAudio3Conditioner` binds those operands; the duration is normalized inside the graph, and the
+global conditioning is a view of that last token, so nothing is evaluated on the host. The returned
+tensors are the model's output buffers and are overwritten by the next call.
+
 The prompt itself is encoded by `T5GemmaEncoder` (package `org.almostrealism.ml.t5gemma`), a
 T5Gemma text encoder configured by `T5GemmaConfig` and loaded from a `StateDictionary` the same
 way as the other model weights in this module. The structure of each of its layers is the
@@ -796,9 +827,11 @@ Other Stable Audio 3 building blocks:
   and a `FluxDistributionShift` constructed with a single constant `alpha` ignore sequence length
   entirely.
 - **`OobleckCodec`** (`OobleckEncoder`/`OobleckDecoder`) and **`SAMEAutoEncoder`** — latent audio
-  autoencoders that compress waveforms to and from the diffusion model's latent space. The
-  transformer layers of `SAMEAutoEncoder`'s learned-resampling blocks
-  (`TransformerResamplingFeatures`) are the `resampling_transformer_layer` of the PDSL asset
+  autoencoders that compress waveforms to and from the diffusion model's latent space. The order of
+  `SAMEAutoEncoder`'s encoder and decoder stages (patch fold, learned-resampling block, latent
+  projection, bottleneck, and the reverse) is the `same_encoder` / `same_decoder` layer of the PDSL
+  asset `pdsl/audio/same_autoencoder.pdsl`. The transformer layers of its learned-resampling blocks
+  (`TransformerResamplingFeatures`) are the `resampling_transformer_layer` of
   `pdsl/resampling_transformer.pdsl`, and its per-frame channel projection (permute → dense →
   permute, with or without a bias) is the `channel_projection` / `channel_projection_no_bias`
   layer of `pdsl/channel_projection.pdsl`.

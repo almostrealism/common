@@ -419,6 +419,8 @@ subclasses.
 | `ByteLevelBPETokenizer` | `abstract class implements Tokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | the byte-level BPE pipeline: `encode(String, boolean) : int[]` (with a special-token flag), `decode(int[]) : String`, and the `encodeAsLong`/`decodeAsLong` contract methods that adapt them |
 | `SentencePieceBPETokenizer` | `extends ByteLevelBPETokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | overrides only how text becomes symbols and back; inherits the `Tokenizer` relationship |
 | `Qwen3Tokenizer` | `extends ByteLevelBPETokenizer implements ConsoleFeatures` | `engine/ml` (`org.almostrealism.ml.qwen3`) | adds a three-argument `encode(String, boolean, boolean)` and Qwen3 vocabulary loading; inherits the `Tokenizer` relationship |
+| `TiktokenBPETokenizer` | `abstract class extends ByteLevelBPETokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | reads a tiktoken rank file (base64 token + rank, no separate merge list) and overrides `toSymbols(String)` (a piece that is already a vocabulary token starts as that one symbol) and `getMergePriority(String, String)` (the rank of the concatenated pair); inherits the `Tokenizer` relationship |
+| `Clap2Tokenizer` | `extends TiktokenBPETokenizer` | `engine/ml` (`org.almostrealism.ml.clap`) | the GPT-2 `r50k_base` caption tokenizer of a CLAP2 text tower, supplying the tower's control tokens; inherits the `Tokenizer` relationship |
 | `ByteTokenizer` | `class implements Tokenizer` | `engine/ml` (`org.almostrealism.ml.tokenization`) | a raw UTF-8 byte tokenizer, not BPE-based, so it implements `Tokenizer` directly |
 | `SentencePieceTokenizer` | `class implements Tokenizer` | `extern/ml-djl` (`org.almostrealism.ml`) | a thin adapter over the DJL SentencePiece runtime |
 
@@ -442,6 +444,10 @@ Notes on the declarations:
   tokenizer overrides, so leaving them unimplemented honours the contract rather than violating it.
   The richer `encode(String, boolean)` entry point stays, because it carries a special-token flag the
   `Tokenizer` contract does not express; it is not a redundant synonym of `encodeAsLong`.
+- The tiktoken branch (`TiktokenBPETokenizer` → `Clap2Tokenizer`) is recorded to show the alignment
+  holding for new work: because the base class *is a* `Tokenizer`, every tiktoken subclass is one by
+  inheritance, with no restatement of the relationship. A `Clap2Tokenizer` is therefore usable
+  wherever a `Tokenizer` is expected without any further declaration.
 
 ### Gaps
 
@@ -512,6 +518,283 @@ Notes on the declarations:
   Filed for a person to design rather than forced here; the same shape as the `Volume` (family 1),
   `DistanceEstimator` (family 2) and `EnvelopeProcessor` (family 6) host-or-structure-vs-producer
   gaps.
+
+---
+
+## 9. Transformer configurations
+
+The architectural parameters of a transformer model — widths, depths, head counts, vocabulary and
+sequence length. One class names the concept, `TransformerConfig`, and the autoregressive language
+models extend it; several newer single-stack transformers carry an equivalent but unrelated
+configuration instead.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `TransformerConfig` | `class` (no supertype) | `engine/ml` (`org.almostrealism.ml`) | public `final` fields `dim`, `hiddenDim`, `layerCount`, `headCount`, `kvHeadCount`, `vocabSize`, `seqLen`, `sharedWeights`, `headSize` (= `dim / headCount`); a checkpoint-header constructor; `toPdslSettings()` |
+| `Qwen3Config` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml.qwen3`) | adds Qwen3-specific fields; inherits the base fields |
+| `Llama2Config` | `extends TransformerConfig` | `engine/ml` (`org.almostrealism.ml.llama2`) | adds Llama2-specific fields; inherits the base fields |
+| `CausalLanguageModelConfig` | `extends TransformerConfig implements RotationFeatures` | `engine/ml` (`org.almostrealism.ml`) | the shared causal-LM configuration |
+| `T5GemmaConfig` | `final class` | `engine/ml` (`org.almostrealism.ml.t5gemma`) | private fields read through getters — `getHiddenSize`, `getLayers`, `getHeads`, `getHeadDim`, `getIntermediateSize`, `getVocabularySize`, `getMaxLength`, plus `getNormEpsilon`/`getAttentionSoftcap`/`getRopeTheta` |
+| `DiffusionTransformerConfig` | `final class` | `engine/ml` (`org.almostrealism.ml.audio`) | private fields read through getters; many are DiT-specific (patch size, conditioning token/global dims, memory tokens) with no counterpart in `TransformerConfig` |
+| `Clap2Config` | `final class` | `engine/ml` (`org.almostrealism.ml.clap`) | the widths/depths/head counts of **two** towers (audio and text) plus a fixed audio front end and a shared embedding width |
+
+### Gaps
+
+- **`T5GemmaConfig` is a single-stack transformer configuration, yet it does not extend
+  `TransformerConfig`.** Its members map one-to-one onto the base (`hiddenSize` → `dim`, `layers` →
+  `layerCount`, `heads` → `headCount` and `kvHeadCount`, `headDim` → `headSize`, `intermediateSize`
+  → `hiddenDim`, `vocabularySize` → `vocabSize`, `maxLength` → `seqLen`), and both types live in
+  `engine/ml`, so the link would need **no new dependency**. The blocker is **convention plus
+  contract, not module**: `TransformerConfig` exposes its parameters as public `final` fields read as
+  `config.dim`, whereas `T5GemmaConfig` (like `DiffusionTransformerConfig`) exposes private fields
+  through getters read as `config.getHiddenSize()`. Reconciling the two means either leaving both a
+  field and a getter for every parameter (a dual-member the alignment rule forbids) or changing every
+  reader — in production and in locked tests — from the getter to the field, which reshapes how an
+  **established** contract is consumed. Two inherited members also do not fit a text *encoder*:
+  `sharedWeights` describes a classifier the encoder does not have, and `toPdslSettings()` emits
+  language-model keys. Aligning the config families is therefore a deliberate API decision (unify on
+  fields or on getters; decide what an encoder config inherits) filed for a person, not a
+  behavior-preserving rename — the same host-or-convention-vs-contract shape as families 1, 2, 6 and
+  8.
+- **`DiffusionTransformerConfig` and `Clap2Config` are *not* `TransformerConfig`s.** `Clap2Config`
+  configures two towers at once, so there is no single `dim`/`headCount` the base fields could carry;
+  a `DiffusionTransformerConfig` is a diffusion-transformer architecture whose conditioning and patch
+  parameters have no counterpart in the base. Recorded so a later round does not read either as an
+  orphan of this family.
+
+---
+
+## 10. Neural encoders
+
+Turning an input — a token sequence or a waveform — into a dense representation. Several types play
+this encoder role, but with **non-uniform contracts**, and **no interface names the concept**, so
+none can be used through a shared "encoder" type:
+
+- The three transformer encoders each `implements AttentionFeatures` (the audio one also
+  `TemporalFeatures`) and expose a host-level entry point plus a `block` builder. Their outputs
+  differ in kind: `T5GemmaEncoder.forward` returns per-position hidden states, while the two CLAP2
+  towers return a single pooled embedding.
+- `OobleckEncoder` is a convolutional encoder, not a transformer: it *is* a `Block` (through
+  `OobleckCodec extends SequentialBlock`), produces a latent sequence rather than an embedding, and
+  has neither `AttentionFeatures` nor an `encode`/`forward` method.
+
+| Type | Declared as | Module (package) | The encode member |
+|---|---|---|---|
+| `T5GemmaEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.t5gemma`) | `forward(long[]) : PackedCollection` (token ids → per-position hidden states `[batch, maxLength, hiddenSize]`); `block()` |
+| `Clap2TextEncoder` | `implements AttentionFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection)` and `encode(int[])`, each `: PackedCollection` (token ids → pooled caption embedding `[1, embedDim]`); `block()` |
+| `Clap2AudioEncoder` | `implements AttentionFeatures, TemporalFeatures, Destroyable` | `engine/ml` (`org.almostrealism.ml.clap`) | `encode(PackedCollection) : PackedCollection` (waveform → pooled audio embedding `[1, embedDim]`) and `encodeClip(PackedCollection)` (windowed, unit-length); `block(int timePatches)` |
+| `OobleckEncoder` | `extends OobleckCodec` (itself `extends SequentialBlock`) | `engine/ml` (`org.almostrealism.ml.audio`) | none — the instance *is* the `Block`; the convolutional encoder half of the Stable Audio Open pretransform, producing a latent sequence |
+
+### Gaps
+
+- **There is no `Encoder` interface naming "turns an input into an embedding".** The types above
+  share the role without a common supertype, so a consumer that wants "any text encoder" or "any
+  encoder" must name a concrete class. This is a *missing generalization*: closing it means
+  introducing a new interface, which the concept-alignment round does not do. The member shapes are
+  not uniform — the entry point is `forward(long[])` for one, `encode(PackedCollection)` for the CLAP2
+  towers and absent for `OobleckEncoder`; the builder is `block()`, `block(int)` or the instance
+  itself; the output is per-position hidden states, a pooled embedding or a convolutional latent — so
+  which of these types an interface should cover, and its exact contract, is itself a design
+  decision. Filed for a person to design rather than forced here. Distinct from family 8
+  (`AutoEncoder`), which pairs `encode` with `decode` over producers — these types encode only.
+
+---
+
+## 11. Chemical structure
+
+The atomic-structure types in `domain/chemistry` (`org.almostrealism.chem`). This family is
+notable for the opposite reason to most of the others: its *interfaces* are already aligned onto
+the `base/relation` graph vocabulary (family 3), and the open items are its concrete leaf types.
+A chemical `Substance` is a graph `Node`, an `Atomic` substance is a `Factory` that constructs an
+`Atom`, and a `Molecule` is a `Graph` whose nodes are `Element`s.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Substance` | `extends Node` | `domain/chemistry` (`org.almostrealism.chem`) | none — marker; a chemical substance is a graph node |
+| `Atomic` | `extends Factory<Atom>, Substance` | `domain/chemistry` (`org.almostrealism.chem`) | inherits `Factory.construct() : Atom` and the `Substance`/`Node` marker |
+| `Molecule` | `extends Substance, Graph<Element>` | `domain/chemistry` (`org.almostrealism.chem`) | `neighbors(Element)`, `countNodes()` (both defaulted — see gaps) |
+| `Element` | `enum implements Atomic` | `domain/chemistry` (`org.almostrealism.chem`) | `getAtomicNumber()`, `getShells() : List<Shell>`, `construct() : Atom` |
+| `Alloy` | `extends ProbabilisticFactory<Atom> implements Atomic` | `domain/chemistry` (`org.almostrealism.chem`) | a probabilistic mixture that constructs an `Atom` |
+| `Atom` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getProtons()`, `getValenceShell() : Shell`; holds a `List<Shell>` |
+| `Shell` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getEnergyLevel()`, `subShells() : Iterable<SubShell>`, `merge(Shell)`, `getElectrons(int) : Electrons`; holds a `SubShell[]` |
+| `SubShell` | `class` (no supertype) | `domain/chemistry` (`org.almostrealism.chem`) | `getOrbital() : Orbital`, `getElectron(Spin, int) : Electron` |
+
+Notes on the declarations:
+
+- The alignment this family already carries is at the interface level: `Substance extends Node`
+  roots chemistry in the graph family (3), `Atomic extends Factory<Atom>` names "a thing that
+  constructs an atom" through `base/relation`'s `Factory<V>` rather than an ad-hoc `make()`, and
+  `Molecule extends Graph<Element>` states a molecule as a graph of bonded elements.
+- `domain/chemistry` reaches `base/relation` (the home of `Node`, `Graph`, `Factory`, `Parent`,
+  `Group`) transitively — its pom depends on `ar-physics` and `ar-heredity`, which reach the base
+  layer — and it already compiles against those types, so none of the links below would need a new
+  dependency.
+
+### Gaps
+
+- **`Molecule` implements `Graph<Element>` but leaves `neighbors`/`countNodes` unhonoured.**
+  `Molecule.neighbors(Element)` throws `UnsupportedOperationException` and `countNodes()` returns
+  `0` by default, and the only implementor, `Hydrocarbon`, is an empty stub that overrides neither.
+  So the element graph is a declared relationship whose adjacency and size operations do not work at
+  runtime — the same unhonoured-contract shape as `Mesh.neighbors` in family 3. Honouring it needs a
+  concrete molecule carrying real bond data, which is feature work in `domain/chemistry` (no new
+  dependency), not a member rename.
+
+  Open question for whoever designs that work: the node type itself may be wrong. `Element` is an
+  enum, so every carbon atom in a molecule is the same `Element.Carbon` constant. A `Graph<Element>`
+  therefore cannot tell two atoms of the same element apart, although the `countNodes()` javadoc
+  describes the count as "atoms (element instances)". In ethane (C₂H₆), `neighbors(Carbon)` cannot
+  say *which* carbon is meant, and the six hydrogens collapse into one node. Adding bond data alone
+  would not fix this. Honouring the contract probably also needs a per-atom node type (for example a
+  bonded `Atom`, or a node that wraps an `Element` with an index), which would change the declared
+  type argument `Graph<Element>`. That is a design decision, not a fill-in of the existing defaults.
+- **`Atom`, `Shell` and `SubShell` are host-object containers that parallel the `Parent`/`Group`
+  vocabulary without implementing it.** An `Atom` holds a `List<Shell>`, a `Shell` holds a
+  `SubShell[]` (exposed as an `Iterable<SubShell>` by `subShells()`), and a `SubShell` yields
+  `Electron`s — a nested containment that `Parent<T>` (`getChildren() : Collection<T>`) and `Group<T>`
+  (`children() : Stream<T>`) already name. Neither link is blocked by the module graph; each is an
+  API decision, and the two cases differ:
+  - `Atom` exposes no enumeration of its shells at all (only `getValenceShell()`), so making it a
+    `Parent<Shell>`/`Group<Shell>` would *add* a capability rather than rename one — "can be
+    converted to", not "is a". Whether an atom should publish its shell list is the decision.
+  - `Shell.subShells()` is a real enumeration, and `Shell` could become a `Group<SubShell>` without
+    breaking anyone: `Group` has a single abstract method, `children() : Stream<T>` (`all()` is
+    defaulted), so `Shell` can add `children()` over its `SubShell[]` and keep `subShells() :
+    Iterable<SubShell>` unchanged for its existing enhanced-for callers, including the tests under
+    `engine/utils` that iterate `for (SubShell sub : shell.subShells())`. What that leaves open is
+    API shape, not feasibility: keeping both accessors gives `Shell` two enumerations of the same
+    array, while retiring `subShells()` in favour of `children()` changes a signature those tests
+    use (`Stream` is not `Iterable`, so the enhanced-for loops would need rewriting).
+
+  These are host-object, CPU-side value types rather than device-resident computation nodes, so the
+  alignment is a design decision about whether the chemistry containers should expose the general
+  containment vocabulary — recorded here and filed, not forced.
+
+---
+
+## 12. Asynchronous evaluation
+
+How a result is produced on demand. The synchronous contract is `Evaluable<T>` — call `evaluate(args)`
+and block for the value. The asynchronous counterpart is `StreamingEvaluable<T>` — `request(args)`
+returns immediately and the value is pushed to a downstream `Consumer<T>` when it is ready, so a
+dispatch can be ordered after a prior one (`request(args, dependsOn)`) without blocking the requester.
+Both root in `base/relation`'s `Computable`. `Evaluable` already names the bridge between them:
+`Evaluable.async()` wraps any evaluable as a `StreamingEvaluable` (via `EvaluableStreamingAdapter`),
+so *every* evaluable is convertible to the streaming form — the type question below is whether a given
+evaluable is *intrinsically* a `StreamingEvaluable`, dispatching its own asynchronous work, rather than
+merely convertible to one.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Evaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.relation`) | `evaluate(Object...) : T`, `into(Object) : Evaluable<T>`, `createDestination(int)`, default `async() : StreamingEvaluable<T>` |
+| `StreamingEvaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.streams`) | `request(Object[], Semaphore)`, `setDownstream(Consumer<T>)`; defaulted `request()`, `request(Object[])`, `request(Object[], Semaphore, Consumer<T>)`, `isDispatchBacked() : boolean` |
+| `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
+| `DestinationEvaluable<T extends MemoryBank>` | `implements Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, ConsoleFeatures` | `base/hardware` (`org.almostrealism.hardware`) | evaluates into a destination `MemoryBank` and streams the result |
+| `AcceleratedComputationEvaluable<T extends MemoryData>` | `extends AcceleratedComputationOperation<T> implements StreamingEvaluable<T>, Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware`) | the compiled-computation evaluable |
+| `MemoryDataDestination<T extends MemoryData>` | `implements Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware.mem`) | `evaluate(Object...)`, `into(Object)`, `createDestination(int)` — a synchronous factory whose `createDestination` hands back provider-supplied destination memory (the `IntFunction<Multiple<T>>` the constructor is given may allocate, reuse or redirect), while `into(...)` returns a `FixedEvaluable` that redirects every evaluation to an existing destination |
+
+Notes on the declarations:
+
+- The three hardware evaluables (`HardwareEvaluable`, `DestinationEvaluable`,
+  `AcceleratedComputationEvaluable`) are all both an `Evaluable` and a `StreamingEvaluable`: they
+  participate in the push-based asynchronous contract, delivering results to a downstream
+  `Consumer<T>`. Not every request dispatches device work — `HardwareEvaluable` can take a
+  short-circuit or non-streaming host-kernel path, and `DestinationEvaluable` can fall back to a
+  host (`Provider`/element-wise) strategy, in which cases the result is ordered after `dependsOn`
+  on the host rather than chained into a dispatch. Each reports, per request, whether its work was
+  actually ordered after a `dependsOn` completion through `isDispatchBacked()`. `base/hardware` reaches `base/relation`
+  transitively (`ar-hardware` → `ar-collect` → `ar-code` → `ar-relation`) and already compiles against
+  `StreamingEvaluable`/`Evaluable`, so no new dependency is involved in this family.
+- `ProcessDetailsFactory` (base/hardware) is the consumer that motivates the asynchronous contract: it
+  threads a `dependsOn` completion through a kernel's `StreamingEvaluable` arguments and uses
+  `isDispatchBacked()` to decide which arguments can honour that ordering.
+
+### Gaps
+
+- **`MemoryDataDestination` is the one member of this family that is an `Evaluable` only, and its
+  source carries a standing note that it should implement `StreamingEvaluable`.** It is a
+  synchronous handle producer — `evaluate()` returns a provider-supplied destination (or, through
+  `into(...)`, an existing one) with no dispatch. Its three siblings are `StreamingEvaluable`s, and
+  `StreamingEvaluable`'s own javadoc describes exactly this case ("a handle-producing host
+  evaluable… may disregard `dependsOn`, and reports so through `isDispatchBacked()`"), so a reader
+  expects it to be one too. It is **not** aligned in this round because doing so is feature work,
+  not a behavior-preserving rename: `MemoryDataDestination` has no member to *move* onto
+  `StreamingEvaluable`'s `request(Object[], Semaphore)` / `setDownstream` — it would have to *add*
+  push-delivery behaviour. And it is already *convertible* to the streaming form through
+  `Evaluable.async()`, so the relationship as it stands is "can be converted to", not an intrinsic
+  "is-a". Making it a direct implementor (a non-dispatch-backed host `request` that delivers
+  `evaluate(args)` to the downstream without blocking the requester, `isDispatchBacked()` = false,
+  preserving the non-blocking semantics the `request` contract requires) is an architecture
+  refinement. Adding the interface alone would not change how the destination is handled:
+  `ProcessDetailsFactory` already has a concrete `MemoryDataDestination` branch in its argument
+  preparation (it forces `evaluateAhead` false to leverage `createDestination`), so for the factory
+  to treat the destination through the streaming contract rather than that special case, the
+  branch's selection logic would also have to be updated. It belongs to a human-approved change,
+  not the alignment round. Filed as a tracker task (Common project). No new dependency is needed —
+  only the capability-add distinction keeps it out of scope.
+
+---
+
+## 13. Delegating producer wrappers
+
+A `Producer` that stands in front of another producer, forwarding evaluation to it while
+enriching the operation metadata (so a profile reads, for example, `delegate(MatMul_f64_3_2)`
+rather than the bare child). `DelegatedProducer` names this concept once — a wrapped producer
+`op`, a `direct` flag deciding whether `get()` returns the child evaluable unchanged or a thin
+wrapper, and the metadata machinery (`extendDescription`, `prepareMetadata`, `getMetadata`) that
+threads the child's description into the wrapper's. `DelegatedCollectionProducer` specializes it
+for the collection case, adding the shape members a `CollectionProducer` must answer.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `DelegatedProducer<T>` | `implements Process<Process<?, ?>, Evaluable<? extends T>>, Producer<T>, Countable, Signature, OperationInfo` | `base/hardware` (`org.almostrealism.hardware.computations`) | wrapped `op`, `direct` flag, `metadata`; `extendDescription`, `prepareMetadata`, `getMetadata`, `getChildren`, `get`, `getCountLong`, `isFixedCount`, `signature`, `describe`, `destroy`; `getOutputSize` and `generate` throw `UnsupportedOperationException`; `isolate` returns `this` |
+| `DelegatedCollectionProducer` | `extends DelegatedProducer<PackedCollection> implements CollectionProducerBase<PackedCollection, CollectionProducer>` | `compute/algebra` (`org.almostrealism.collect`) | adds `fixedCount`; `getShape` (delegates to the wrapped producer), `traverse`/`reshape` (throw — a delegate is not reshaped), `getOutputSize`, `signature` (appends the shape) |
+
+Notes on the declarations:
+
+- `DelegatedProducer` is not itself a collection producer; `DelegatedCollectionProducer` is the
+  member of this family that answers the collection shape contract. It implements
+  `CollectionProducerBase` — the base interface `CollectionProducer` extends, not the full
+  `CollectionProducer` — forwarding `getShape` to the wrapped producer unchanged and refusing
+  `traverse`/`reshape`. A `DelegatedCollectionProducer` is therefore not substitutable where a
+  `CollectionProducer` is required.
+- `compute/algebra` (`ar-algebra`) depends on `base/hardware` (`ar-hardware`), so a type in
+  `compute/algebra` extending `DelegatedProducer` follows an edge that already exists;
+  `DelegatedCollectionProducer` lives in `compute/algebra` itself, so extending *it* crosses no
+  module boundary at all.
+
+### Gaps
+
+- **`InputStub` is a delegating producer wrapper that does not extend the family, and its source
+  carries a standing note that it "should probably extend `DelegatedProducer`".** `InputStub`
+  (`compute/algebra`, `org.almostrealism.calculus`) wraps a `producer` and reimplements the same
+  metadata machinery under its own field name — `extendDescription` (prefixing `stub(...)` rather
+  than `delegate(...)`), `prepareMetadata`, `getMetadata`, `getChildren`, `get` — so a reader of
+  one is not pointed at the other even though both express "a producer that fronts another and
+  relabels it". It is **not** aligned in this round because the relationship is not a
+  behavior-preserving member rename. `InputStub` is an autodiff leaf: it implements the full
+  `CollectionProducer` interface and `ParallelProcess`, where the family stops short of both —
+  `DelegatedProducer` implements neither, and `DelegatedCollectionProducer` implements only
+  `CollectionProducerBase` (the base that `CollectionProducer` extends), not `CollectionProducer`
+  or `ParallelProcess`. It also deliberately diverges from the family on
+  the very members a specialization would inherit — its `getShape()` resets the wrapped shape to
+  traversal axis 0 so a local-partial identity indexes by absolute position (the fix for a
+  composite-operand Jacobian defect), where `DelegatedCollectionProducer.getShape()` returns the
+  wrapped shape unchanged; its `reshape`/`traverse` rewrap the stub where the family throws; and
+  its gradient identity lives in `isMatchRoot`/`matches` (which compares `metadata` ids) and
+  `generate`, which rebuilds the stub around the same metadata where
+  `DelegatedProducer.generate` throws. Even the metadata-enrichment members are only shared in
+  shape, not in behavior: `DelegatedProducer.prepareMetadata` replaces `metadata` with a new
+  `OperationMetadata` (and so a new id), while `InputStub.prepareMetadata` updates the display
+  name, description and children of a metadata object whose id it keeps — the id that `matches`
+  relies on, and that `generate` carries over by passing the same metadata to the protected
+  constructor (whose `OperationMetadata` copy keeps the id). Inheriting the family's
+  `prepareMetadata` unchanged would give each stub a fresh id and break matching across
+  `generate`. Aligning would therefore leave `InputStub` overriding almost everything while
+  reconciling the family's `direct`/`fixedCount` semantics against its own — feature work on
+  heavily-used differentiation infrastructure, not a rename. No dependency blocks it (`compute/algebra` already depends on
+  `ar-hardware`, and `DelegatedCollectionProducer` is in the same module). Filed as a tracker task
+  (Common project).
 
 ---
 

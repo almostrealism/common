@@ -218,8 +218,20 @@ public class CollectionExponentialComputation extends TraversableExpressionCompu
 			return super.deltaDependent(target, axis, weight);
 		}
 
-		CollectionProducer input = (CollectionProducer) getInputs().get(1);
-		return chainRuleDelta(target, input,
-				isIgnoreZero() ? expIgnoreZero(input) : exp(input));
+		return chainRuleDelta(target, c(getInputs().get(1)), deltaElement(1));
+	}
+
+	/**
+	 * The exponential is element-wise in its input and is its own derivative, so the
+	 * element-wise partial is the exponential of the input, and the reduced deltas scale the
+	 * weight (or the tangent) by it rather than contracting the diagonal Jacobian.
+	 *
+	 * @param index the position of the input, which for the exponential is always the one input
+	 * @return the exponential of the input, ignoring zeros when this computation does
+	 */
+	@Override
+	protected CollectionProducer deltaElement(int index) {
+		CollectionProducer input = c(getInputs().get(1));
+		return isIgnoreZero() ? expIgnoreZero(input) : exp(input);
 	}
 }

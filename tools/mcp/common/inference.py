@@ -39,7 +39,7 @@ try:
     # prompt construction moved to its own module (see inference_prompts.py).
     from .inference_prompts import (  # noqa: F401
         REFORMULATE_SYSTEM_PROMPT, SPECULATION_PHRASES, SYSTEM_PROMPT,
-        build_consult_prompt, has_speculation,
+        build_consult_prompt, has_speculation, revision_instructions,
     )
 except ImportError:
     # Imported as a flat module (tools/mcp/common on sys.path), not as a package.
@@ -52,7 +52,7 @@ except ImportError:
     )
     from inference_prompts import (  # noqa: F401
         REFORMULATE_SYSTEM_PROMPT, SPECULATION_PHRASES, SYSTEM_PROMPT,
-        build_consult_prompt, has_speculation,
+        build_consult_prompt, has_speculation, revision_instructions,
     )
 
 log = logging.getLogger(__name__)
@@ -422,9 +422,9 @@ class InferenceBackend(ABC):
         """Answer a question from an evidence list.
 
         Lives on the backend for the same reason :meth:`reformulate` does:
-        both MCP servers answer questions over one documentation corpus, and a
-        second copy of this prompt would let the two give different answers to
-        the same question.
+        every caller answers questions over one documentation corpus, and a
+        second copy of this prompt would let two callers give different answers
+        to the same question.
 
         Args:
             question: What the caller asked.
@@ -443,6 +443,38 @@ class InferenceBackend(ABC):
             system=SYSTEM_PROMPT,
         )
 
+    def revise(
+        self,
+        question: str,
+        evidence,
+        draft: str,
+        warnings: list,
+        extra_context: Optional[str] = None,
+        history: Optional[str] = None,
+    ) -> Synthesis:
+        """Revise a consult answer whose sentences the citation verifier
+        flagged, over the same evidence, under the same rules as
+        :meth:`consult`.
+
+        Args:
+            question: What the caller asked.
+            evidence: The evidence list the draft was written from.
+            draft: The model's first answer.
+            warnings: The verifier's ``citation_warnings`` for the draft.
+            extra_context: As for :meth:`consult`.
+            history: As for :meth:`consult`.
+
+        Returns:
+            A :class:`Synthesis`; check :attr:`Synthesis.degraded`.
+        """
+        return self.synthesize(
+            build_consult_prompt(
+                question, evidence, extra_context, history=history,
+                instructions=revision_instructions(draft, warnings),
+            ),
+            system=SYSTEM_PROMPT,
+        )
+
     def reformulate(
         self,
         content: str,
@@ -451,10 +483,10 @@ class InferenceBackend(ABC):
     ) -> Synthesis:
         """Rewrite an agent-authored note to match project terminology.
 
-        Lives on the backend rather than in either MCP server because both
-        the Consultant's ``remember`` and ar-manager's ``memory_store`` write
-        to the same corpus and must produce the same rewrite for the same
-        note; a second copy of the prompt would let the two drift apart.
+        Lives on the backend rather than in an MCP server because every
+        writer to the corpus (today ar-manager's ``memory_store``) must produce
+        the same rewrite for the same note; a second copy of the prompt would
+        let two writers drift apart.
 
         Degradation is reported, never substituted: a caller must not write
         a backend-down passthrough dump into the corpus as if it were the

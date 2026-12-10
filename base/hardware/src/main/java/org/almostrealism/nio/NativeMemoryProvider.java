@@ -26,7 +26,6 @@ import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.NativeRef;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.io.DistributionMetric;
-import org.almostrealism.io.SystemUtils;
 import org.almostrealism.io.TimingMetric;
 
 import java.nio.Buffer;
@@ -75,6 +74,14 @@ import java.util.function.Supplier;
  * the {@link NativeCompiler} supplied at construction or, when none was supplied (the shared-memory
  * bridge), one it constructs on first use.</p>
  *
+ * <p>{@link NativeRead} and {@link NativeWrite} generate different C for each {@link Precision}, but JNI
+ * binds them under a per-class symbol that carries no precision and {@link org.almostrealism.c.BaseNative}
+ * loads each class once per JVM. A calloc-mode provider's first array copy therefore binds these
+ * operations at this provider's precision for the whole JVM; a later calloc provider at a different
+ * precision cannot reuse them, so its first copy fails fast with a {@link HardwareException} rather than
+ * reading the wrong element width and overrunning its buffers. {@link Malloc}/{@link Free} are
+ * precision-independent and are not guarded this way.</p>
+ *
  * <h2>Reclamation</h2>
  *
  * <p>Both modes are tracked by {@link HardwareMemoryProvider} for metrics and leak detection, but they
@@ -116,12 +123,8 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	/** Registered custom writers for adapting foreign memory types. */
 	private static final Map<Class, NativeBufferWriter> writeAdapters = new HashMap<>();
 
-	/**
-	 * Enables logging of large memory allocations (greater than 20MB).
-	 * Controlled by {@code AR_HARDWARE_ALLOCATION_LOGGING}.
-	 */
-	public static boolean enableLargeAllocationLogging =
-			SystemUtils.isEnabled("AR_HARDWARE_ALLOCATION_LOGGING").orElse(false);
+	/** Allocations larger than this many bytes are logged when enabled; see {@link #allocate(int)}. */
+	public static long largeAllocationSize = 20L * 1024 * 1024;
 
 	/** Timing metric tracking native memory I/O operations. */
 	public static TimingMetric ioTime = Hardware.console.timing("nativeIO");
@@ -384,9 +387,7 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 			throw memoryMaxReached("Memory max reached", (long) getNumberSize() * size, memoryUsed, memoryMax);
 		}
 
-		if (enableLargeAllocationLogging && size > (20 * 1024 * 1024)) {
-			log("Allocating " + (getNumberSize() * (long) size) / 1024 / 1024 + "mb");
-		}
+		logLargeAllocation(size, largeAllocationSize);
 
 		// Accounted for before registration, so allocated()'s rejection path can unwind it.
 		long added = (long) getNumberSize() * size;
@@ -507,6 +508,11 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * two precisions differ, the {@code double[]} path is taken instead, converting each element.
 	 * This mirrors what {@code CLMemoryProvider.setMem} does for a copy in the other direction.</p>
 	 *
+	 * <p>A writer copies through the raw address of the destination's host buffer and has no
+	 * bounds of its own, so the destination range is checked against the allocation
+	 * ({@link RAM#checkRange(String, long, long)}) before any path is taken. A range that ran past
+	 * the end would otherwise overwrite whatever the allocator placed after it.</p>
+	 *
 	 * <p>The direct {@link NativeBuffer}-to-{@link NativeBuffer} copy below is the same kind of
 	 * bulk transfer, so it is guarded the same way: two {@link NativeBuffer}s can come from
 	 * providers of different precision — the shared bridge
@@ -518,9 +524,13 @@ public class NativeMemoryProvider extends HardwareMemoryProvider<RAM> {
 	 * its operations on its own monitor. That read is made without holding this provider's
 	 * monitor: two providers copying into each other at the same time would otherwise each hold
 	 * its own monitor while waiting for the other's, and deadlock.</p>
+	 *
+	 * @throws IllegalArgumentException if the destination range falls outside {@code mem}
 	 */
 	@Override
 	public void setMem(RAM mem, int offset, Memory source, int srcOffset, int length) {
+		mem.checkRange("Copy into native memory", (long) offset * getNumberSize(), (long) length * getNumberSize());
+
 		synchronized (this) {
 			if (mem instanceof NativeBuffer buffer && source instanceof NativeBuffer sourceBuffer
 					&& source.getProvider().getNumberSize() == getNumberSize()) {

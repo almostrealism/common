@@ -20,6 +20,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -104,6 +105,60 @@ public class PromptTestInstructionLinterTest extends TestSuiteBase {
 	@Test(timeout = 10000)
 	public void mvnCleanTestWithGoalBetweenLauncherAndPhaseRejected() {
 		assertFalse(violationsFor("Run mvn clean test to check your fix.").isEmpty());
+	}
+
+	/** A quoted option value is a self-contained argument the command reads past; its closing
+	 * quote must not end the scan before the test phase, or the guard is bypassed. */
+	@Test(timeout = 10000)
+	public void mvnTestWithQuotedOptionValueRejected() {
+		assertFalse(violationsFor("Run mvn -pl \"engine/utils\" test to check your fix.").isEmpty());
+		assertFalse(violationsFor("Run mvn -pl 'engine/utils' test to check your fix.").isEmpty());
+	}
+
+	/** A non-ASCII separator between the launcher and the test phase (here a non-breaking space)
+	 * must still tokenize into the same words the submit-side linter sees, or the controller
+	 * accepts a broad command the submit path rejects. Java's bare {@code \s} is ASCII-only, so
+	 * this exercises the Unicode-aware command tokenizer. */
+	@Test(timeout = 10000)
+	public void mvnTestWithNonBreakingSpaceSeparatorRejected() {
+		assertFalse(violationsFor("Run mvn\u00a0test -pl engine/utils to check your fix.").isEmpty());
+	}
+
+	/** Protocol parsing must be locale-independent, like Python's {@code str.lower()}. Under a
+	 * Turkish default locale {@code "VERIFY".toLowerCase()} maps the uppercase I to a dotless i,
+	 * so the result is not {@code "verify"} and a default-locale lowercasing would fail to
+	 * recognize the broad phase and let the command through. The linter lowercases with
+	 * {@link Locale#ROOT}, so the command is rejected under any default locale. */
+	@Test(timeout = 10000)
+	public void mvnTestPhaseRecognizedUnderTurkishLocale() {
+		Locale previous = Locale.getDefault();
+		try {
+			Locale.setDefault(new Locale("tr", "TR"));
+			assertFalse(violationsFor("Run mvn VERIFY to check your fix.").isEmpty());
+			assertFalse(violationsFor("Run mvn INSTALL -pl engine/utils to check your fix.").isEmpty());
+		} finally {
+			Locale.setDefault(previous);
+		}
+	}
+
+	/** A quoted launcher attaches its closing quote to the launcher word; the command scan must
+	 * consume that quote and still read the "test" phase rather than stopping on a quote-only
+	 * token, or a direct {@code /api/submit} prompt such as {@code Run "mvn" test} bypasses the
+	 * guard the submit-side linter enforces. */
+	@Test(timeout = 10000)
+	public void mvnTestWithQuotedLauncherRejected() {
+		assertFalse(violationsFor("Run \"mvn\" test to check your fix.").isEmpty());
+		assertFalse(violationsFor("Run 'mvn' test to check your fix.").isEmpty());
+		assertFalse(violationsFor("Run `mvn` test to check your fix.").isEmpty());
+	}
+
+	/** A command split across lines whose continuation is introduced by a non-ASCII separator
+	 * (here a non-breaking space before the lifecycle phase) must be joined and linted the same
+	 * way the submit-side linter joins it; {@link String#trim()} and bare {@code \s} are
+	 * ASCII-only, so the continuation check uses the Unicode-aware whitespace class. */
+	@Test(timeout = 10000)
+	public void mvnTestContinuationWithNonBreakingSpaceRejected() {
+		assertFalse(violationsFor("Run mvn\n\u00a0test -pl engine/utils to check your fix.").isEmpty());
 	}
 
 	/** "mvn test -Dtest=Class#method" is accepted. */

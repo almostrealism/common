@@ -74,6 +74,20 @@
 # controller) it logs a warning and the original submission failure still fails
 # the job. The alert path never turns a rejection into success.
 #
+# A rejection must not stall the branch silently, so two more things happen:
+#
+#   - When the controller's test-execution-limits lint refused a prompt that
+#     quotes CI output (a quoted block written by quote_ci_output in
+#     prompts/prompt-render.sh), the prompt is resubmitted once with each
+#     quoted block reduced to the test ids it names. A controller that predates
+#     quoted blocks reads quoted log lines as instructions, so this keeps the
+#     remediation loop moving during such a deploy gap; a retry that succeeds
+#     exits 0 and says so in $GITHUB_STEP_SUMMARY.
+#   - When the submission still fails, a failing `remediation-rejected` commit
+#     status is set on CAP_STATUS_SHA (the pull request's head commit) carrying
+#     the reason and a link to the run, so the rejection is visible on the pull
+#     request. It needs GH_TOKEN with statuses: write; without it, a warning.
+#
 # Exit codes:
 #   0 - submitted, or nothing to do (no request, or no credentials)
 #   1 - the submission failed (the rejection is alerted first)
@@ -239,37 +253,95 @@ post_rejection_alert() {
 }
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=prompts/prompt-render.sh
+source "${SCRIPT_DIR}/prompts/prompt-render.sh"
+# ci_gh_api: retry a transient 5xx/429 when marking the head commit, so a blip
+# does not lose the only on-PR record that a remediation pass was rejected.
+# shellcheck source=tools/ci/github-api.sh
+source "${SCRIPT_DIR}/github-api.sh"
+
+# Mark the pull request's head commit with a failing `remediation-rejected`
+# status naming why the controller refused the pass, so the rejection shows on
+# the pull request itself and not only in the workstream channel. Needs
+# CAP_STATUS_SHA, GH_TOKEN (statuses: write) and GITHUB_REPOSITORY, as the
+# remediation-cap status does; without them, or when the post fails, it warns.
+# $1 is the remediation kind, $2 the error text, $3 the run URL.
+mark_remediation_rejected() {
+    if [ -z "${CAP_STATUS_SHA:-}" ] || [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
+        echo "::warning::No head commit or token to mark with the remediation-rejected status"
+        return 1
+    fi
+    local description="${1} was not submitted: ${2}"
+    local args=(-f state=failure -f context=remediation-rejected -f "description=${description:0:140}")
+    case "$3" in
+        http*) args+=(-f "target_url=$3") ;;
+    esac
+    if ci_gh_api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${CAP_STATUS_SHA}" "${args[@]}" > /dev/null; then
+        echo "::notice::Marked ${CAP_STATUS_SHA} with the remediation-rejected status"
+    else
+        echo "::warning::Could not set the remediation-rejected status on ${CAP_STATUS_SHA}"
+        return 1
+    fi
+}
 
 # Run the submission, streaming its output live while capturing it, so a
 # rejection can be read back and alerted. (This is why the submission is no
 # longer exec'd: the script has to regain control to post the alert.)
 SUBMIT_LOG="$(mktemp)"
-trap 'rm -f "$SUBMIT_LOG"' EXIT
+REDUCED_PROMPT="$(mktemp)"
+trap 'rm -f "$SUBMIT_LOG" "$REDUCED_PROMPT"' EXIT
 
-set +e
-"${SCRIPT_DIR}/submit-agent-job.sh" "$REQUEST_DIR/agent-prompt.txt" 2>&1 | tee "$SUBMIT_LOG"
-SUBMIT_STATUS=${PIPESTATUS[0]}
-set -e
+# Submits the prompt file $1, setting SUBMIT_STATUS, and on failure HTTP_STATUS
+# and ERROR_TEXT read back out of submit-agent-job.sh's output. It prints
+# "Response (<code>): <body>" for every response it received; a curl failure
+# (unreachable controller) prints no such line, only an ::error:: line.
+submit_prompt() {
+    set +e
+    "${SCRIPT_DIR}/submit-agent-job.sh" "$1" 2>&1 | tee "$SUBMIT_LOG"
+    SUBMIT_STATUS=${PIPESTATUS[0]}
+    set -e
+    [ "$SUBMIT_STATUS" -eq 0 ] && return 0
 
+    RESPONSE_LINE=$(grep -E '^Response \([0-9]+\): ' "$SUBMIT_LOG" | tail -1 || true)
+    if [ -n "$RESPONSE_LINE" ]; then
+        HTTP_STATUS=$(printf '%s' "$RESPONSE_LINE" | sed -E 's/^Response \(([0-9]+)\): .*/\1/')
+        RESPONSE_BODY=$(printf '%s' "$RESPONSE_LINE" | sed -E 's/^Response \([0-9]+\): //')
+        ERROR_TEXT=$(printf '%s' "$RESPONSE_BODY" | jq -r '.error // empty' 2>/dev/null || true)
+        if [ -z "$ERROR_TEXT" ]; then
+            ERROR_TEXT="$RESPONSE_BODY"
+        fi
+    else
+        HTTP_STATUS="no response"
+        ERROR_TEXT=$(grep -E '^::error::' "$SUBMIT_LOG" | tail -1 | sed -E 's/^::error:://' || true)
+    fi
+    return 0
+}
+
+submit_prompt "$REQUEST_DIR/agent-prompt.txt"
 if [ "$SUBMIT_STATUS" -eq 0 ]; then
     exit 0
 fi
 
-# The submission failed. Read the HTTP status and the controller's error text
-# back out of submit-agent-job.sh's output. It prints "Response (<code>): <body>"
-# for every response it received; a curl failure (unreachable controller) prints
-# no such line, only an ::error:: line.
-RESPONSE_LINE=$(grep -E '^Response \([0-9]+\): ' "$SUBMIT_LOG" | tail -1 || true)
-if [ -n "$RESPONSE_LINE" ]; then
-    HTTP_STATUS=$(printf '%s' "$RESPONSE_LINE" | sed -E 's/^Response \(([0-9]+)\): .*/\1/')
-    RESPONSE_BODY=$(printf '%s' "$RESPONSE_LINE" | sed -E 's/^Response \([0-9]+\): //')
-    ERROR_TEXT=$(printf '%s' "$RESPONSE_BODY" | jq -r '.error // empty' 2>/dev/null || true)
-    if [ -z "$ERROR_TEXT" ]; then
-        ERROR_TEXT="$RESPONSE_BODY"
+# A prompt refused by the controller's test-execution-limits lint while it
+# quotes CI output is resubmitted once with each quoted block reduced to the
+# test ids it names (reduce_quoted_ci_output): the quoted output is the likely
+# trigger, above all on a controller that predates quoted blocks, and the agent
+# can still read the full log from the CI run.
+RETRY_NOTE=""
+if [ "$HTTP_STATUS" = "400" ] \
+        && printf '%s' "$ERROR_TEXT" | grep -qF "Prompt instructs the agent to run a broad test set" \
+        && grep -qxF "$QUOTED_CI_OUTPUT_BEGIN" "$REQUEST_DIR/agent-prompt.txt"; then
+    echo "::warning::The controller's test-limit lint rejected the prompt; resubmitting once with the quoted CI output reduced to test ids"
+    reduce_quoted_ci_output < "$REQUEST_DIR/agent-prompt.txt" > "$REDUCED_PROMPT"
+    submit_prompt "$REDUCED_PROMPT"
+    if [ "$SUBMIT_STATUS" -eq 0 ]; then
+        if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf 'Remediation for %s was submitted with its quoted CI output reduced to test ids, after the full prompt was rejected by the test-limit lint.\n' \
+                "$BRANCH" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit 0
     fi
-else
-    HTTP_STATUS="no response"
-    ERROR_TEXT=$(grep -E '^::error::' "$SUBMIT_LOG" | tail -1 | sed -E 's/^::error:://' || true)
+    RETRY_NOTE=" (also after a retry with the quoted CI output reduced)"
 fi
 
 # Trim surrounding whitespace and keep the alert short.
@@ -277,7 +349,15 @@ ERROR_TEXT=$(printf '%s' "$ERROR_TEXT" | tr -d '\r' | sed -E 's/^[[:space:]]+//;
 ERROR_TEXT="${ERROR_TEXT:0:400}"
 [ -z "$ERROR_TEXT" ] && ERROR_TEXT="(no error text)"
 
-post_rejection_alert "$HTTP_STATUS" "$ERROR_TEXT" || \
+post_rejection_alert "$HTTP_STATUS" "${ERROR_TEXT}${RETRY_NOTE}" || \
     echo "::warning::The rejection alert could not be delivered; the submission failure stands"
+
+if [ -n "${GITHUB_RUN_ID:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ]; then
+    RUN_REF="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+else
+    RUN_REF=""
+fi
+mark_remediation_rejected "${REMEDIATION_KIND:-${GITHUB_JOB:-remediation}}" \
+    "HTTP ${HTTP_STATUS}: ${ERROR_TEXT}" "$RUN_REF" || true
 
 exit "$SUBMIT_STATUS"

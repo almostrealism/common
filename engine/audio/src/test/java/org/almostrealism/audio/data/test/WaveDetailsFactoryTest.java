@@ -17,11 +17,16 @@
 package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveFeatures;
+import org.almostrealism.audio.data.WaveTagProvider;
+import org.almostrealism.audio.data.WaveTags;
+
+import java.util.Map;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -43,6 +48,9 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 	/** Model identifier reported by {@link FixedFeatureProvider}. */
 	private static final String MODEL = "fixed-model";
+
+	/** Tag version written by {@link CountingTagProvider}. */
+	private static final TagModelVersion TAG_VERSION = new TagModelVersion("tag-model", "v1");
 
 	/** Frame count given to stale frequency data stored before reanalysis. */
 	private static final int STALE_FRAMES = 10;
@@ -88,13 +96,15 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A record that already has features for the current model was analyzed after
-	 * the channel layout was corrected, so its frequency data is kept as it is.
+	 * A record that already has features for the current model and records that its
+	 * frequency data was analyzed in the current channel layout keeps its frequency
+	 * data as it is.
 	 */
 	@Test(timeout = 120000)
 	public void frequencyDataIsKeptWhenTheCurrentModelHasFeatures() {
 		WaveDetails details = stereoDetails();
 		storeStaleFrequencyData(details);
+		details.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
 		details.putFeatures(new WaveFeatures(MODEL, 1.0, 1, 8, 4, new PackedCollection(4, 8)));
 		PackedCollection stored = details.getFreqData();
 
@@ -104,6 +114,55 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		Assert.assertSame("Frequency data was recomputed", stored, details.getFreqData());
 		Assert.assertEquals(STALE_FRAMES, details.getFreqFrameCount());
+	}
+
+	/**
+	 * A record that has features for the current model but frequency data in the old
+	 * layout (analysed by a build that had the features but not the layout fix) has its
+	 * frequency data recomputed from the audio, without its features being recomputed,
+	 * and is then marked with the current layout.
+	 */
+	@Test(timeout = 120000)
+	public void currentFeaturesWithAnOldLayoutAreRepairedWithoutReencoding() {
+		WaveDetails details = stereoDetails();
+		storeStaleFrequencyData(details);
+		WaveFeatures features = new WaveFeatures(MODEL, 1.0, 1, 8, 4, new PackedCollection(4, 8));
+		details.putFeatures(features);
+		Assert.assertFalse(details.isFrequencyLayoutCurrent());
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(new FixedFeatureProvider());
+		factory.forExisting(details);
+
+		Assert.assertSame("Features were recomputed", features, details.getFeatures(MODEL));
+		Assert.assertNotEquals("Stale frequency data was kept", STALE_FRAMES, details.getFreqFrameCount());
+		assertLeftToneRightSilence(details);
+		Assert.assertEquals(WaveDetails.FREQUENCY_LAYOUT_VERSION, details.getFreqLayoutVersion());
+		Assert.assertTrue(details.isFrequencyLayoutCurrent());
+	}
+
+	/**
+	 * Only multi-channel frequency data has had more than one layout: single-channel
+	 * data is current whatever version it records, and multi-channel data is current
+	 * only when its version equals the {@link WaveDetails#FREQUENCY_LAYOUT_VERSION} this
+	 * build understands. An older version is stale, and an unknown newer one, which this
+	 * build cannot read, is treated as stale too rather than trusted.
+	 */
+	@Test(timeout = 30000)
+	public void onlyMultiChannelDataCanBeInAnOldLayout() {
+		WaveDetails mono = new WaveDetails("mono", SAMPLE_RATE);
+		mono.setFreqChannelCount(1);
+		Assert.assertTrue(mono.isFrequencyLayoutCurrent());
+		mono.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION + 1);
+		Assert.assertTrue("Single-channel data is current at any version", mono.isFrequencyLayoutCurrent());
+
+		WaveDetails stereo = new WaveDetails("stereo", SAMPLE_RATE);
+		stereo.setFreqChannelCount(2);
+		Assert.assertFalse(stereo.isFrequencyLayoutCurrent());
+		stereo.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
+		Assert.assertTrue(stereo.isFrequencyLayoutCurrent());
+		stereo.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION + 1);
+		Assert.assertFalse("An unknown newer layout is not trusted", stereo.isFrequencyLayoutCurrent());
 	}
 
 	/**
@@ -160,6 +219,127 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		WaveDetails preserved = new WaveDetails("null-provider", SAMPLE_RATE);
 		Assert.assertSame("a null provider leaves supplied details intact",
 				preserved, factory.forProvider(null, preserved));
+	}
+
+	/**
+	 * A registered tag provider tags each sample on the same pass that computes its
+	 * features, once: the first analysis of a sample with audio writes tags under the
+	 * current version, and a second analysis of the same sample does not score it
+	 * again because it already carries those tags.
+	 */
+	@Test(timeout = 120000)
+	public void tagsRideTheAnalysisPassAndAreWrittenOnceWhenAbsent() {
+		WaveDetails details = stereoDetails();
+		CountingTagProvider tagger = new CountingTagProvider();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		WaveTags tags = details.getTags(TAG_VERSION);
+		Assert.assertNotNull("The sample was not tagged on the analysis pass", tags);
+		Assert.assertEquals(1, tagger.calls);
+
+		// A second pass finds the current-version tags already present and does not score again.
+		factory.forExisting(details);
+		Assert.assertEquals("The sample was scored again despite already being tagged", 1, tagger.calls);
+	}
+
+	/**
+	 * A sample with no audio to score (and no frequency data to synthesize audio from)
+	 * is not tagged: the factory returns before the tag hook, so the tagger is never
+	 * asked for a sample it could not score.
+	 */
+	@Test(timeout = 30000)
+	public void aSampleWithoutAudioIsNotTagged() {
+		WaveDetails details = new WaveDetails("silent", SAMPLE_RATE);
+		CountingTagProvider tagger = new CountingTagProvider();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		Assert.assertNull("A sample with no audio was tagged", details.getTags(TAG_VERSION));
+		Assert.assertEquals(0, tagger.calls);
+	}
+
+	/**
+	 * A clip at or above the feature provider's minimum analysis length is passed to the
+	 * provider as it is — the details' own samples, with the same frame count — so ordinary
+	 * clips are never padded with silence. Only a clip below the minimum is padded, to exactly
+	 * the minimum, and that padded copy is released once its features are computed while the
+	 * details keep their own unpadded samples.
+	 */
+	@Test(timeout = 120000)
+	public void onlyClipsBelowTheFeatureMinimumArePadded() {
+		int minimum = 1000;
+
+		for (int frames : new int[] { minimum, 1500 }) {
+			WaveDetails details = monoDetails(frames);
+			RecordingFeatureProvider provider = new RecordingFeatureProvider(minimum);
+			WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+			factory.setFeatureProvider(provider);
+			factory.forExisting(details);
+
+			Assert.assertSame("A clip of " + frames + " frames was copied", details.getData(), provider.received);
+			Assert.assertEquals("A clip of " + frames + " frames was padded", frames, provider.receivedFrames);
+			Assert.assertFalse(details.getData().isDestroyed());
+		}
+
+		WaveDetails details = monoDetails(364);
+		PackedCollection own = details.getData();
+		RecordingFeatureProvider provider = new RecordingFeatureProvider(minimum);
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(provider);
+		factory.forExisting(details);
+
+		Assert.assertEquals("A short clip was not padded to the minimum", minimum, provider.receivedFrames);
+		Assert.assertNotSame(own, provider.received);
+		Assert.assertTrue("The padded copy was not released", provider.received.isDestroyed());
+		Assert.assertSame("The details lost their own samples", own, details.getData());
+		Assert.assertFalse(own.isDestroyed());
+		Assert.assertEquals(364, details.getFrameCount());
+		Assert.assertNotNull(details.getFeatures(MODEL));
+	}
+
+	/**
+	 * A clip shorter than the tag provider's minimum analysis length is tagged on a copy
+	 * padded to that minimum, so it carries tags after one analysis pass. The details hold
+	 * the padded audio only while the provider scores them: afterwards they hold their own
+	 * samples and frame count again, and the padded copy has been released.
+	 */
+	@Test(timeout = 120000)
+	public void shortClipIsTaggedOnPaddedAudio() {
+		WaveDetails details = monoDetails(364);
+		PackedCollection own = details.getData();
+		MinimumLengthTagProvider tagger = new MinimumLengthTagProvider(1412);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		Assert.assertNotNull("A short clip was not tagged", details.getTags(TAG_VERSION));
+		Assert.assertEquals(1412, tagger.receivedFrames);
+		Assert.assertTrue("The padded copy was not released", tagger.received.isDestroyed());
+		Assert.assertSame("The details lost their own samples", own, details.getData());
+		Assert.assertEquals(364, details.getFrameCount());
+		Assert.assertFalse(own.isDestroyed());
+	}
+
+	/**
+	 * Creates details for a mono clip of the given length carrying a 440 Hz tone.
+	 *
+	 * @param frames the clip length in frames
+	 * @return the details
+	 */
+	private WaveDetails monoDetails(int frames) {
+		PackedCollection audio = sin(integers(0, frames).multiply(2 * Math.PI * 440.0 / SAMPLE_RATE)).evaluate();
+
+		WaveDetails details = new WaveDetails("mono-" + frames, SAMPLE_RATE);
+		details.setChannelCount(1);
+		details.setFrameCount(frames);
+		details.setData(audio);
+		return details;
 	}
 
 	/**
@@ -254,5 +434,106 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		@Override
 		public String getModelIdentifier() { return MODEL; }
+	}
+
+	/**
+	 * A feature provider with a declared minimum analysis length that records the audio it
+	 * was given, so tests can check whether the factory padded a clip.
+	 */
+	private static class RecordingFeatureProvider extends FixedFeatureProvider {
+		/** The minimum analysis length this provider declares. */
+		private final int minimum;
+
+		/** The samples of the last audio passed to {@link #computeFeatures(WaveData)}. */
+		private PackedCollection received;
+
+		/** The frame count of the last audio passed to {@link #computeFeatures(WaveData)}. */
+		private int receivedFrames;
+
+		/**
+		 * Creates a provider declaring the given minimum.
+		 *
+		 * @param minimum the minimum analysis length in frames
+		 */
+		RecordingFeatureProvider(int minimum) {
+			this.minimum = minimum;
+		}
+
+		@Override
+		public int getMinimumAnalysisFrames() { return minimum; }
+
+		@Override
+		public PackedCollection computeFeatures(WaveData waveData) {
+			received = waveData.getData();
+			receivedFrames = waveData.getFrameCount();
+			return super.computeFeatures(waveData);
+		}
+	}
+
+	/**
+	 * A tag provider that, like a tagging model with an STFT front end, cannot score a clip
+	 * shorter than its minimum and writes no tags for one; it records the audio it was given.
+	 */
+	private static class MinimumLengthTagProvider implements WaveTagProvider {
+		/** The minimum analysis length, in frames at {@link #SAMPLE_RATE}. */
+		private final int minimum;
+
+		/** The samples of the audio the provider was handed when it was last scored. */
+		private PackedCollection received;
+
+		/** The frame count of the audio the provider was handed when it was last scored. */
+		private int receivedFrames;
+
+		/**
+		 * Creates a tagger with the given minimum.
+		 *
+		 * @param minimum the minimum analysis length in frames at {@link #SAMPLE_RATE}
+		 */
+		MinimumLengthTagProvider(int minimum) {
+			this.minimum = minimum;
+		}
+
+		@Override
+		public TagModelVersion getTagVersion() { return TAG_VERSION; }
+
+		@Override
+		public int getMinimumAnalysisFrames(int sampleRate) {
+			return (int) ((long) minimum * sampleRate / SAMPLE_RATE);
+		}
+
+		@Override
+		public boolean tag(WaveDetails details) {
+			return tag(details, details.getWaveData());
+		}
+
+		@Override
+		public boolean tag(WaveDetails details, WaveData audio) {
+			received = audio.getData();
+			receivedFrames = audio.getFrameCount();
+			if (receivedFrames < minimum) return false;
+
+			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
+			return true;
+		}
+	}
+
+	/**
+	 * A tag provider that records how many times it is asked to score a sample and
+	 * writes a single fixed tag under {@link #TAG_VERSION}, so tests can verify the
+	 * factory tags each sample once without running a real tagging model.
+	 */
+	private static class CountingTagProvider implements WaveTagProvider {
+		/** Number of times {@link #tag(WaveDetails)} has been invoked. */
+		private int calls;
+
+		@Override
+		public TagModelVersion getTagVersion() { return TAG_VERSION; }
+
+		@Override
+		public boolean tag(WaveDetails details) {
+			calls++;
+			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
+			return true;
+		}
 	}
 }

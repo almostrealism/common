@@ -63,7 +63,110 @@ message WaveDetailData {
   // by earlier releases.
   repeated TagSet tag_sets = 22;
 
+  // The layout freq_data was written in (WaveDetails.FREQUENCY_LAYOUT_VERSION);
+  // 0 when it was written before the layout was recorded, in which case
+  // multi-channel frequency data is recomputed. Additive, ignored by earlier
+  // releases.
+  int32 freq_layout_version = 23;
+
+  // Instrument/type classification with provenance. Additive; ignored by
+  // earlier releases.
+  optional InstrumentEstimate instrument = 24;
+
+  // Estimated and/or user-corrected musical key. Additive.
+  optional KeyEstimate key = 25;
+
+  // Estimated and/or user-corrected tempo. Additive.
+  optional TempoEstimate tempo = 26;
+
+  // Where this sample came from, recorded as provided. Additive.
+  optional SampleOrigin origin = 27;
+
   reserved 1;
+}
+
+// Instrument/type classification. Holds the machine estimate and, independently,
+// any user correction; re-analysis writes only `computed` and never `user`.
+message InstrumentEstimate {
+  optional InstrumentClassification computed = 1;
+  optional InstrumentClassification user = 2;
+}
+
+// One instrument/type label. For the computed slot, `confidence` and
+// `classifier_identifier` describe the estimate; for a user slot they are left
+// unset (a human correction is certain and has no model).
+message InstrumentClassification {
+  // Free-form label drawn from the classifier's vocabulary (e.g. "kick", "pad").
+  optional string label = 1;
+  // Classifier confidence in [0, 1]. Unset for a user correction.
+  optional double confidence = 2;
+  // Identifier of the model that produced the label. Unset for a user correction.
+  optional string classifier_identifier = 3;
+}
+
+// Musical key: the machine estimate and, independently, any user correction.
+message KeyEstimate {
+  optional MusicalKey computed = 1;
+  optional MusicalKey user = 2;
+}
+
+// An estimated or user-set musical key. Absence of the enclosing value means
+// "no key known"; atonal or percussive material is left unset, never guessed.
+message MusicalKey {
+  // Tonic as a pitch class; TONIC_UNSPECIFIED when unknown.
+  Tonic tonic = 1;
+  // Major/minor (extensible); MODE_UNSPECIFIED when unknown.
+  Mode mode = 2;
+  // Estimator confidence in [0, 1]. Unset for a user correction.
+  optional double confidence = 3;
+
+  // Twelve pitch classes. Enharmonic spelling (C# vs Db) is not distinguished.
+  enum Tonic {
+    TONIC_UNSPECIFIED = 0;
+    C = 1;
+    C_SHARP = 2;
+    D = 3;
+    D_SHARP = 4;
+    E = 5;
+    F = 6;
+    F_SHARP = 7;
+    G = 8;
+    G_SHARP = 9;
+    A = 10;
+    A_SHARP = 11;
+    B = 12;
+  }
+
+  // Mode. Further modes slot in as new values without disturbing existing data.
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    MAJOR = 1;
+    MINOR = 2;
+  }
+}
+
+// Tempo: the machine estimate and, independently, any user correction.
+message TempoEstimate {
+  optional TempoValue computed = 1;
+  optional TempoValue user = 2;
+}
+
+// Tempo in beats per minute. BPM is a double because estimates are fractional.
+message TempoValue {
+  double bpm = 1;
+  // Estimator confidence in [0, 1]. Unset for a user correction.
+  optional double confidence = 2;
+}
+
+// Where a sample came from, recorded as provided by the importer and NOT
+// asserted: no licence terms, no validation, no normalisation.
+message SampleOrigin {
+  // A store or distributor name.
+  optional string source_name = 1;
+  // The sample pack / archive name.
+  optional string pack_name = 2;
+  // A URL the sample came from.
+  optional string source_url = 3;
 }
 
 // One tagging model's labels for a sample, drawn from one vocabulary version.
@@ -92,6 +195,13 @@ message PrototypeIndex {
   // for an index written before the model was recorded; similarity must never
   // mix features from different models, so such an index is treated as stale.
   string model_identifier = 3;
+
+  // Number of samples discovery saw — the identifiers its similarity graph was
+  // built over, which is larger than the retained communities' membership when
+  // only the top-N communities are kept. Staleness compares new additions
+  // against this count. Absent for an index written before it was recorded; a
+  // reader that finds it absent falls back to comparing against the members.
+  optional int64 sampled_identifier_count = 4;
 }
 
 message PrototypeCommunity {
@@ -340,6 +450,24 @@ message KeySignatureEvent {
 // Pattern model, mapped to and from Java by PatternElementPersistence.
 message PatternData {
   repeated PatternElementData elements = 1;
+}
+
+// One layer of a pattern (the Java PatternLayer): the elements of the layer, the
+// NoteAudioChoice that the selection values of those elements are resolved against
+// when the layer is rendered, and the layer chained beneath it.
+//
+// The choice is referenced, not copied: choice_id is the id of a NoteAudioChoice in
+// the choice list of the scene the layer belongs to, which is where choices are
+// persisted and how they are identified there. A layer is therefore decoded against
+// that list.
+//
+// Each field distinguishes absent from empty. An absent choice_id is a layer with no
+// choice, an absent pattern is a layer whose element list is null (a present pattern
+// with no elements is an empty list), and an absent child ends the chain.
+message PatternLayerData {
+  optional string choice_id = 1;
+  optional PatternData pattern = 2;
+  optional PatternLayerData child = 3;
 }
 
 message PatternElementData {

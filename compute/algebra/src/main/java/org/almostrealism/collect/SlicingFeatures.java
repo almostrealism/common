@@ -17,6 +17,7 @@
 package org.almostrealism.collect;
 
 import io.almostrealism.collect.Algebraic;
+import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Producer;
@@ -26,6 +27,8 @@ import org.almostrealism.collect.computations.PackedCollectionPad;
 import org.almostrealism.collect.computations.PackedCollectionRepeat;
 import org.almostrealism.collect.computations.PackedCollectionSubset;
 import org.almostrealism.collect.computations.SingleConstantComputation;
+
+import java.util.Optional;
 
 
 /**
@@ -250,7 +253,9 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * 
 	 * <h4>Optimization Notes:</h4>
 	 * <ul>
-	 * <li>Constant collections ({@link SingleConstantComputation}) are optimized using reshape operations</li>
+	 * <li>Constant collections ({@link SingleConstantComputation}) are optimized using reshape operations,
+	 *     which keeps the constant's value and type (a {@code c(0.0)} stays a floating-point constant)</li>
+	 * <li>Any other zero collection ({@link Algebraic#isZero(Object)}) collapses to a zeros of the repeated shape</li>
 	 * <li>Regular collections use the full {@link PackedCollectionRepeat} implementation</li>
 	 * <li>The output shape is automatically computed based on the input</li>
 	 * </ul>
@@ -267,6 +272,10 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 		if (collection instanceof SingleConstantComputation) {
 			return ((SingleConstantComputation) collection)
 					.reshape(PackedCollectionRepeat.shape(repeat, shape(collection)));
+		}
+
+		if (Algebraic.isZero(collection)) {
+			return zeros(PackedCollectionRepeat.shape(repeat, shape(collection)));
 		}
 
 		return new PackedCollectionRepeat(repeat, collection);
@@ -369,14 +378,14 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @param axis the axis along which to enumerate (0-based)
 	 * @param len the length of each enumerated sequence
 	 * @param collection the collection to enumerate
-	 * @return a {@link CollectionProducerComputation} containing the enumerated sequences
+	 * @return a {@link CollectionProducer} containing the enumerated sequences
 	 * 
 	 *
 	 * <p><strong>1D Vector Enumeration:</strong></p>
 	 * <pre>{@code
 	 * // Input: [1, 2, 3, 4, 5, 6] (shape: [6])
 	 * CollectionProducer vector = c(1, 2, 3, 4, 5, 6);
-	 * CollectionProducerComputation<PackedCollection> enumerated = enumerate(0, 3, vector);
+	 * CollectionProducer enumerated = enumerate(0, 3, vector);
 	 * // Output: [[1,2,3], [4,5,6]] (shape: [2, 3])
 	 * // Creates 2 non-overlapping sequences of length 3
 	 * }</pre>
@@ -386,7 +395,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * <pre>{@code
 	 * // Input: 3x6 matrix (shape: [3, 6])
 	 * CollectionProducer matrix = c(shape(3, 6), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18);
-	 * CollectionProducerComputation<PackedCollection> colEnum = enumerate(1, 2, matrix);
+	 * CollectionProducer colEnum = enumerate(1, 2, matrix);
 	 * // Output: shape [3, 3, 2] - extracts 3 pairs from each row
 	 * // Each row [1,2,3,4,5,6] becomes [[1,2], [3,4], [5,6]]
 	 * }</pre>
@@ -394,7 +403,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @see PackedCollectionEnumerate
 	 * @see #enumerate(int, int, int, io.almostrealism.relation.Producer)
 	 */
-	default CollectionProducerComputation enumerate(int axis, int len, Producer<?> collection) {
+	default CollectionProducer enumerate(int axis, int len, Producer<?> collection) {
 		return enumerate(axis, len, len, collection);
 	}
 
@@ -412,14 +421,14 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @param len the length of each enumerated sequence
 	 * @param stride the step size between consecutive sequence starts
 	 * @param collection the collection to enumerate
-	 * @return a {@link CollectionProducerComputation} containing the enumerated sequences
+	 * @return a {@link CollectionProducer} containing the enumerated sequences
 	 * 
 	 *
 	 * <p><strong>Overlapping Sliding Windows:</strong></p>
 	 * <pre>{@code
 	 * // Input: [1, 2, 3, 4, 5, 6, 7, 8] (shape: [8])
 	 * CollectionProducer vector = c(1, 2, 3, 4, 5, 6, 7, 8);
-	 * CollectionProducerComputation<PackedCollection> sliding = enumerate(0, 3, 1, vector);
+	 * CollectionProducer sliding = enumerate(0, 3, 1, vector);
 	 * // Output: [[1,2,3], [2,3,4], [3,4,5], [4,5,6], [5,6,7], [6,7,8]] (shape: [6, 3])
 	 * // Stride of 1 creates overlapping windows
 	 * }</pre>
@@ -429,7 +438,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * <pre>{@code
 	 * // Input: 8x10 matrix for 2D stride enumeration
 	 * CollectionProducer input = c(shape(8, 10), 1, 2, 3, ...);
-	 * CollectionProducerComputation<PackedCollection> strided = enumerate(1, 2, 1, input);
+	 * CollectionProducer strided = enumerate(1, 2, 1, input);
 	 * // Output: shape [8, 9, 2] - sliding window of size 2 with stride 1 along axis 1
 	 * // Each row [a,b,c,d,e,f,g,h,i,j] becomes [[a,b], [b,c], [c,d], ..., [i,j]]
 	 * }</pre>
@@ -438,7 +447,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * <p><strong>Non-overlapping Blocks:</strong></p>
 	 * <pre>{@code
 	 * // Input: [1, 2, 3, 4, 5, 6, 7, 8] (shape: [8])
-	 * CollectionProducerComputation<PackedCollection> blocks = enumerate(0, 2, 2, vector);
+	 * CollectionProducer blocks = enumerate(0, 2, 2, vector);
 	 * // Output: [[1,2], [3,4], [5,6], [7,8]] (shape: [4, 2])
 	 * // Stride equals length, creating non-overlapping blocks
 	 * }</pre>
@@ -446,7 +455,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @see PackedCollectionEnumerate
 	 * @see #enumerate(int, int, io.almostrealism.relation.Producer)
 	 */
-	default CollectionProducerComputation enumerate(int axis, int len, int stride, Producer<?> collection) {
+	default CollectionProducer enumerate(int axis, int len, int stride, Producer<?> collection) {
 		return enumerate(axis, len, stride, 1, collection);
 	}
 
@@ -465,7 +474,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @param stride the step size between consecutive sequence starts
 	 * @param repeat the number of times to repeat the enumeration process
 	 * @param collection the collection to enumerate
-	 * @return a {@link CollectionProducerComputation} containing the multi-level enumerated sequences
+	 * @return a {@link CollectionProducer} containing the multi-level enumerated sequences
 	 * 
 	 *
 	 * <p><strong>Double Enumeration for 2D Patches:</strong></p>
@@ -475,7 +484,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 *     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
 	 * 
 	 * // First enumerate along axis 1, then along axis 0
-	 * CollectionProducerComputation<PackedCollection> patches =
+	 * CollectionProducer patches =
 	 *     enumerate(1, 2, 2, 2, matrix); // 2 repetitions of (len=2, stride=2)
 	 * // Output: shape [2, 2, 2, 2] - creates 2x2 grid of 2x2 patches
 	 * // Result: 4 non-overlapping 2x2 patches from the input matrix
@@ -486,7 +495,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * <pre>{@code
 	 * // Input: 4D tensor (batch, channels, height, width)
 	 * CollectionProducer input = c(shape(2, 5, 10, 6), 1, 2, 3, ...);
-	 * CollectionProducerComputation<PackedCollection> conv =
+	 * CollectionProducer conv =
 	 *     cp(input).traverse(2).enumerate(3, 3, 1, 2); // Extract 3x3 patches
 	 * // Applies enumerate twice along spatial dimensions
 	 * // Useful for 2D convolution operations
@@ -497,7 +506,7 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * <pre>{@code
 	 * // Input: sequence of length 8
 	 * CollectionProducer sequence = c(1, 2, 3, 4, 5, 6, 7, 8);
-	 * CollectionProducerComputation<PackedCollection> windows =
+	 * CollectionProducer windows =
 	 *     enumerate(0, 3, 1, 3, sequence); // 3 levels of enumeration
 	 * // Creates progressively nested window structures
 	 * // Useful for hierarchical attention mechanisms
@@ -506,8 +515,8 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @see PackedCollectionEnumerate
 	 * @see #enumerate(int, int, int, io.almostrealism.relation.Producer)
 	 */
-	default CollectionProducerComputation enumerate(int axis, int len, int stride, int repeat, Producer<?> collection) {
-		CollectionProducerComputation result = null;
+	default CollectionProducer enumerate(int axis, int len, int stride, int repeat, Producer<?> collection) {
+		CollectionProducer result = null;
 
 		TraversalPolicy inputShape = shape(collection);
 		int traversalDepth = PackedCollectionEnumerate.enableDetectTraversalDepth ? inputShape.getTraversalAxis() : 0;
@@ -535,45 +544,119 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 *
 	 * @param shape the {@link TraversalPolicy} defining the subset shape
 	 * @param collection the collection to enumerate
-	 * @return a {@link CollectionProducerComputation} containing the enumerated sequences
+	 * @return a {@link CollectionProducer} containing the enumerated sequences
 	 * 
 	 *
 	 * <pre>{@code
 	 * // Enumerate 2D patches from a matrix
 	 * CollectionProducer matrix = c(shape(10, 10), 1, 2, 3, ...);
-	 * CollectionProducerComputation<PackedCollection> patches =
+	 * CollectionProducer patches =
 	 *     enumerate(shape(10, 2), matrix);
 	 * // Output: shape [5, 10, 2] - 5 slices of 10x2 from the input
 	 * }</pre>
 	 * 
 	 * @see PackedCollectionEnumerate
 	 */
-	default CollectionProducerComputation enumerate(TraversalPolicy shape, Producer<?> collection) {
-		PackedCollectionEnumerate enumerate = new PackedCollectionEnumerate(shape, collection);
+	default CollectionProducer enumerate(TraversalPolicy shape, Producer<?> collection) {
+		return enumerated(new PackedCollectionEnumerate(shape, collection), collection);
+	}
 
+	/**
+	 * Creates an enumeration using explicit {@link TraversalPolicy} shapes for both subset and stride patterns.
+	 *
+	 * <p>An enumeration that {@link PackedCollectionEnumerate#isTranspose() amounts to the
+	 * transpose} of a 2D collection whose ordering can describe its transpose (such as a sparse
+	 * matrix) is resolved to the {@link #transpose(Producer) structural transpose}, in the shape
+	 * of the enumeration, so that it stays sparse whichever way the transpose is written. Every
+	 * enumeration overload, and {@link #permute(Producer, int...)} of the two axes of a 2D
+	 * collection, is resolved the same way.</p>
+	 *
+	 * @param shape the {@link TraversalPolicy} defining the subset shape
+	 * @param stride the {@link TraversalPolicy} defining the stride pattern
+	 * @param collection the collection to enumerate
+	 * @return a {@link CollectionProducer} containing the enumerated sequences
+	 */
+	default CollectionProducer enumerate(TraversalPolicy shape, TraversalPolicy stride, Producer<?> collection) {
+		return enumerated(new PackedCollectionEnumerate(shape, stride, collection), collection);
+	}
+
+	/**
+	 * Returns the result of the given enumeration in its cheapest form: zeros when the
+	 * enumerated collection is zero, and the {@link #transpose(Producer) structural transpose}
+	 * of the enumerated collection when the enumeration
+	 * {@link PackedCollectionEnumerate#isTranspose() amounts to a transpose} of a collection whose
+	 * ordering can describe it, so that such an enumeration of a sparse matrix stays sparse.
+	 *
+	 * @param enumerate the enumeration
+	 * @param collection the collection it enumerates
+	 * @return the enumeration, or an equivalent producer in the enumeration's shape
+	 */
+	private CollectionProducer enumerated(PackedCollectionEnumerate enumerate, Producer<?> collection) {
 		if (enumerate.isZero()) {
 			return zeros(enumerate.getShape());
+		}
+
+		if (enumerate.isTranspose()) {
+			Optional<CollectionProducer> transposed = orderedTranspose(collection);
+			if (transposed.isPresent()) return transposed.get().reshape(enumerate.getShape());
 		}
 
 		return enumerate;
 	}
 
 	/**
-	 * Creates an enumeration using explicit {@link TraversalPolicy} shapes for both subset and stride patterns.
+	 * Returns the transpose of a 2D collection, or of the items of a collection along its
+	 * traversal axis, by enumerating along the axis after the traversal axis.
 	 *
-	 * @param shape the {@link TraversalPolicy} defining the subset shape
-	 * @param stride the {@link TraversalPolicy} defining the stride pattern
-	 * @param collection the collection to enumerate
-	 * @return a {@link CollectionProducerComputation} containing the enumerated sequences
+	 * <p>A square diagonal 2D collection is symmetric and is returned as it is, whatever
+	 * {@link TraversalOrdering} its shape carries. Any other 2D collection whose ordering can
+	 * {@link TraversalOrdering#transpose(int, int) describe its transpose} (such as a sparse
+	 * matrix in compressed-sparse-row form) is transposed without moving any element: the result
+	 * reads the same memory through the ordering of the transpose, so it stays sparse and a
+	 * product of it visits only the stored entries. Every other collection is transposed by an
+	 * enumeration, which {@link #enumerate(TraversalPolicy, TraversalPolicy, Producer)} itself
+	 * resolves to the same structural transpose when it amounts to one, so that an enumeration
+	 * written directly does not lose the sparse form either.</p>
+	 *
+	 * @param collection the collection to transpose
+	 * @return a producer for the transposed collection
 	 */
-	default CollectionProducerComputation enumerate(TraversalPolicy shape, TraversalPolicy stride, Producer<?> collection) {
-		PackedCollectionEnumerate enumerate = new PackedCollectionEnumerate(shape, stride, collection);
+	default CollectionProducer transpose(Producer<PackedCollection> collection) {
+		TraversalPolicy shape = shape(collection);
 
-		if (enumerate.isZero()) {
-			return zeros(enumerate.getShape());
+		if (shape.getTraversalAxis() == 0 && shape.getDimensions() == 2 &&
+				shape.length(0) == shape.length(1) &&
+				Algebraic.isDiagonal(shape.length(0), collection)) {
+			// Square, diagonal, 2D matrices are symmetric
+			// and do not require any transformation
+			return collection instanceof CollectionProducer ?
+					(CollectionProducer) collection : traverse(0, collection);
 		}
 
-		return enumerate;
+		Optional<CollectionProducer> transposed = orderedTranspose(collection);
+		if (transposed.isPresent()) return transposed.get();
+
+		CollectionProducer result = enumerate(shape.getTraversalAxis() + 1, 1, collection);
+		return result.reshape(shape(result).trim());
+	}
+
+	/**
+	 * Returns the transpose of a 2D collection whose {@link TraversalOrdering} can
+	 * {@link TraversalOrdering#transpose(int, int) describe its transpose}: a reshape of the
+	 * collection to the transposed dimensions, carrying the ordering of the transpose, which
+	 * reads the same memory as the collection in transposed order.
+	 *
+	 * @param collection the collection to transpose
+	 * @return the structural transpose, or empty if the collection is not 2D or its ordering
+	 *         cannot describe its transpose
+	 */
+	private Optional<CollectionProducer> orderedTranspose(Producer<?> collection) {
+		TraversalPolicy shape = shape(collection);
+		if (shape.getDimensions() != 2 || shape.getOrder() == null) return Optional.empty();
+
+		return shape.getOrder().transpose(shape.length(0), shape.length(1))
+				.map(order -> (CollectionProducer) reshape(
+						new TraversalPolicy(order, shape.length(1), shape.length(0)), collection));
 	}
 
 	/**
@@ -623,9 +706,14 @@ public interface SlicingFeatures extends CollectionCreationFeatures {
 	 * @see io.almostrealism.collect.TraversalPolicy#permute(int...)
 	 * @see #zeros(io.almostrealism.collect.TraversalPolicy)
 	 */
-	default CollectionProducerComputation permute(Producer<?> collection, int... order) {
+	default CollectionProducer permute(Producer<?> collection, int... order) {
 		if (Algebraic.isZero(collection)) {
 			return zeros(shape(collection).permute(order).extentShape());
+		}
+
+		if (order.length == 2 && order[0] == 1 && order[1] == 0) {
+			Optional<CollectionProducer> transposed = orderedTranspose(collection);
+			if (transposed.isPresent()) return transposed.get();
 		}
 
 		return new CollectionPermute(collection, order);
