@@ -19,6 +19,7 @@ package org.almostrealism.collect.computations;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.kernel.KernelIndex;
@@ -87,6 +88,22 @@ public abstract class IndexOfExtremumComputation extends TraversableRepeatedProd
 	 * @return the condition under which {@code candidate} is the new extremum
 	 */
 	protected abstract Expression<Boolean> isReplacement(Expression<?> candidate, Expression<?> current);
+
+	/**
+	 * Returns {@code false}: embedding this search is never favored by the size of the
+	 * consumer, because its unrolled {@link #getValueAt(Expression)} is not linear in the
+	 * iteration count. Every step reads the input at the current index and also returns that
+	 * index, so the current index appears twice in each step and the expression doubles with
+	 * every iteration. The search is therefore embedded only when its iteration count is
+	 * within {@link #isolationCountThreshold}, as it was before the fusion floor existed.
+	 *
+	 * @param context the {@link ProcessContext} of the consumer
+	 * @return {@code false}
+	 */
+	@Override
+	protected boolean isEmbeddingFavored(ProcessContext context) {
+		return false;
+	}
 
 	/**
 	 * Computes the index of the extremum of the group of the output element at the given

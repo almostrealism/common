@@ -735,6 +735,69 @@ Notes on the declarations:
 
 ---
 
+## 13. Delegating producer wrappers
+
+A `Producer` that stands in front of another producer, forwarding evaluation to it while
+enriching the operation metadata (so a profile reads, for example, `delegate(MatMul_f64_3_2)`
+rather than the bare child). `DelegatedProducer` names this concept once — a wrapped producer
+`op`, a `direct` flag deciding whether `get()` returns the child evaluable unchanged or a thin
+wrapper, and the metadata machinery (`extendDescription`, `prepareMetadata`, `getMetadata`) that
+threads the child's description into the wrapper's. `DelegatedCollectionProducer` specializes it
+for the collection case, adding the shape members a `CollectionProducer` must answer.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `DelegatedProducer<T>` | `implements Process<Process<?, ?>, Evaluable<? extends T>>, Producer<T>, Countable, Signature, OperationInfo` | `base/hardware` (`org.almostrealism.hardware.computations`) | wrapped `op`, `direct` flag, `metadata`; `extendDescription`, `prepareMetadata`, `getMetadata`, `getChildren`, `get`, `getCountLong`, `isFixedCount`, `signature`, `describe`, `destroy`; `getOutputSize` and `generate` throw `UnsupportedOperationException`; `isolate` returns `this` |
+| `DelegatedCollectionProducer` | `extends DelegatedProducer<PackedCollection> implements CollectionProducerBase<PackedCollection, CollectionProducer>` | `compute/algebra` (`org.almostrealism.collect`) | adds `fixedCount`; `getShape` (delegates to the wrapped producer), `traverse`/`reshape` (throw — a delegate is not reshaped), `getOutputSize`, `signature` (appends the shape) |
+
+Notes on the declarations:
+
+- `DelegatedProducer` is not itself a collection producer; `DelegatedCollectionProducer` is the
+  member of this family that answers the collection shape contract. It implements
+  `CollectionProducerBase` — the base interface `CollectionProducer` extends, not the full
+  `CollectionProducer` — forwarding `getShape` to the wrapped producer unchanged and refusing
+  `traverse`/`reshape`. A `DelegatedCollectionProducer` is therefore not substitutable where a
+  `CollectionProducer` is required.
+- `compute/algebra` (`ar-algebra`) depends on `base/hardware` (`ar-hardware`), so a type in
+  `compute/algebra` extending `DelegatedProducer` follows an edge that already exists;
+  `DelegatedCollectionProducer` lives in `compute/algebra` itself, so extending *it* crosses no
+  module boundary at all.
+
+### Gaps
+
+- **`InputStub` is a delegating producer wrapper that does not extend the family, and its source
+  carries a standing note that it "should probably extend `DelegatedProducer`".** `InputStub`
+  (`compute/algebra`, `org.almostrealism.calculus`) wraps a `producer` and reimplements the same
+  metadata machinery under its own field name — `extendDescription` (prefixing `stub(...)` rather
+  than `delegate(...)`), `prepareMetadata`, `getMetadata`, `getChildren`, `get` — so a reader of
+  one is not pointed at the other even though both express "a producer that fronts another and
+  relabels it". It is **not** aligned in this round because the relationship is not a
+  behavior-preserving member rename. `InputStub` is an autodiff leaf: it implements the full
+  `CollectionProducer` interface and `ParallelProcess`, where the family stops short of both —
+  `DelegatedProducer` implements neither, and `DelegatedCollectionProducer` implements only
+  `CollectionProducerBase` (the base that `CollectionProducer` extends), not `CollectionProducer`
+  or `ParallelProcess`. It also deliberately diverges from the family on
+  the very members a specialization would inherit — its `getShape()` resets the wrapped shape to
+  traversal axis 0 so a local-partial identity indexes by absolute position (the fix for a
+  composite-operand Jacobian defect), where `DelegatedCollectionProducer.getShape()` returns the
+  wrapped shape unchanged; its `reshape`/`traverse` rewrap the stub where the family throws; and
+  its gradient identity lives in `isMatchRoot`/`matches` (which compares `metadata` ids) and
+  `generate`, which rebuilds the stub around the same metadata where
+  `DelegatedProducer.generate` throws. Even the metadata-enrichment members are only shared in
+  shape, not in behavior: `DelegatedProducer.prepareMetadata` replaces `metadata` with a new
+  `OperationMetadata` (and so a new id), while `InputStub.prepareMetadata` updates the display
+  name, description and children of a metadata object whose id it keeps — the id that `matches`
+  relies on, and that `generate` carries over by passing the same metadata to the protected
+  constructor (whose `OperationMetadata` copy keeps the id). Inheriting the family's
+  `prepareMetadata` unchanged would give each stub a fresh id and break matching across
+  `generate`. Aligning would therefore leave `InputStub` overriding almost everything while
+  reconciling the family's `direct`/`fixedCount` semantics against its own — feature work on
+  heavily-used differentiation infrastructure, not a rename. No dependency blocks it (`compute/algebra` already depends on
+  `ar-hardware`, and `DelegatedCollectionProducer` is in the same module). Filed as a tracker task
+  (Common project).
+
+---
+
 ## How to use this map
 
 To find where a concept lives and what it builds on, start from Part I and follow the link to the
