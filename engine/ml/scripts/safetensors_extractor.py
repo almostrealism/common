@@ -162,7 +162,11 @@ class SafetensorsCheckpoint:
     where one is at fault, the tensor: a header longer than the file, not valid
     JSON, or not a JSON object, a tensor entry missing or mistyping its ``dtype``,
     ``data_offsets`` or ``shape``, an unknown dtype, or a byte range that lies
-    outside the data or does not hold exactly the tensor's shape. Nothing is read past the end of a file.
+    outside the data or does not hold exactly the tensor's shape. The tensors'
+    byte ranges must also tile the shard's data exactly, as the Java
+    ``SafetensorsReference`` requires: a range that overlaps another, or bytes
+    that belong to no tensor, is rejected rather than exposed. Nothing is read
+    past the end of a file.
     """
 
     _DTYPES = {"F64": np.float64, "F32": np.float32, "F16": np.float16,
@@ -195,13 +199,17 @@ class SafetensorsCheckpoint:
                 raise ValueError(f"{path} has a header that is not a JSON object")
             data = np.memmap(path, dtype=np.uint8, mode="r", offset=8 + length) \
                 if size > 8 + length else np.zeros(0, dtype=np.uint8)
+            ranges = []
             for key, entry in header.items():
                 if key == "__metadata__":
                     continue
                 if key in self._tensors:
                     raise ValueError(f"{key} is defined by more than one shard")
                 self._validate(path, key, entry, len(data))
+                begin, end = entry["data_offsets"]
+                ranges.append((key, begin, end))
                 self._tensors[key] = (data, entry)
+            self._require_tiled(path, ranges, len(data))
 
     @classmethod
     def _validate(cls, path, key, entry, available):
@@ -233,6 +241,33 @@ class SafetensorsCheckpoint:
         if end - begin != expected:
             raise ValueError(f"{key} in {path} spans {end - begin} bytes, but shape "
                              f"{entry['shape']} of {dtype} needs {expected}")
+
+    @staticmethod
+    def _require_tiled(path, ranges, available):
+        """Reject a shard whose tensor byte ranges do not tile its data exactly.
+
+        Taken in order of position, each range must begin where the previous one
+        ended, the first at byte zero and the last at the end of the shard's data,
+        exactly as the Java ``SafetensorsReference`` requires. A range that
+        overlaps another would expose the same bytes as two tensors, and bytes
+        that belong to no tensor are not part of a well-formed shard; either
+        raises a ``ValueError`` naming the shard. ``ranges`` is the ``(name,
+        begin, end)`` of every tensor, including those with no values.
+        """
+        position = 0
+        previous = None
+        for name, begin, end in sorted(ranges, key=lambda r: (r[1], r[2])):
+            if begin < position:
+                raise ValueError(f"{name} in {path} occupies bytes {begin}..{end}, "
+                                 f"which overlap {previous}, ending at byte {position}")
+            if begin > position:
+                raise ValueError(f"bytes {position}..{begin} of the tensor data "
+                                 f"in {path} belong to no tensor")
+            position = end
+            previous = name
+        if position != available:
+            raise ValueError(f"bytes {position}..{available} of the tensor data "
+                             f"in {path} belong to no tensor")
 
     @staticmethod
     def _is_count(value):

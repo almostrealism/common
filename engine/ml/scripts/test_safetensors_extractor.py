@@ -463,6 +463,31 @@ def test_checkpoint_rejects_a_shape_whose_product_overflows_int64(tmp_path):
         core.SafetensorsCheckpoint(str(tmp_path))
 
 
+@pytest.mark.parametrize("header, data, message", [
+    # Two tensors claim the same four bytes: the second overlaps the first.
+    ({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+      "b": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}, b"\0" * 4,
+     "overlap"),
+    # A trailing four bytes belong to no tensor.
+    ({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}, b"\0" * 8,
+     "belong to no tensor"),
+    # A four-byte gap sits between two tensors.
+    ({"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
+      "b": {"dtype": "F32", "shape": [1], "data_offsets": [8, 12]}}, b"\0" * 12,
+     "belong to no tensor"),
+])
+def test_checkpoint_rejects_untiled_tensor_ranges(tmp_path, header, data, message):
+    """The tensors' byte ranges must tile the shard's data exactly, as the Java
+    ``SafetensorsReference`` requires. Each range passes the per-entry checks on
+    its own, so a shard whose ranges overlap, or leave bytes belonging to no
+    tensor, is rejected only by the tiling check -- not exposed as a checkpoint
+    the Java reader would reject."""
+    _write_raw_safetensors(str(tmp_path / "model.safetensors"), header, data)
+
+    with pytest.raises(ValueError, match=message):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
 def test_checkpoint_rejects_a_header_longer_than_the_file(tmp_path):
     with open(tmp_path / "model.safetensors", "wb") as f:
         f.write(struct.pack("<Q", 1000))
