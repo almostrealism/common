@@ -155,7 +155,12 @@ Notes:
 
 - Update the `Logarithm` class Javadoc: it currently says "The factory method cancels
   `log(exp(x))`"; add that it also folds a constant operand to a `DoubleConstant`, mirroring
-  `Exp`/`Absolute`.
+  `Exp`/`Absolute`. The `Logarithm.of` method Javadoc needs the same update: its summary
+  ("Creates a natural logarithm expression, cancelling `log(exp(x))` to `x`") and its
+  `@return` ("the simplified expression or a new `Logarithm`") omit the folded-constant
+  result.
+- `Logarithm`'s constructor is `protected` (unlike `Absolute`'s), so nothing outside the
+  package can bypass the factory; `Logarithm::new` remains usable from inside the class.
 
 ### Absolute — no production change
 
@@ -236,7 +241,9 @@ Add to `MathFunctionExpressionTests`:
    explicit `instanceof Logarithm` assertion for a non-constant operand so the contract is
    named, not merely implied.
 2. **Integer operand widened.** `Logarithm.of(kernel())` (a non-FP, non-constant index) is a
-   `Logarithm` whose single child is FP (`getChildren().get(0).isFP()`), mirroring
+   `Logarithm` whose single child has type `Double` (assert
+   `Double.class == getChildren().get(0).getType()`, the form `factoriesWidenIntegerOperand`
+   already uses), mirroring
    `AbsoluteExpressionTest.integerOperandIsWidened` and
    `MathFunctionExpressionTests.factoriesWidenIntegerOperand`. A *constant* integer operand
    folds: `Logarithm.of(new IntegerConstant(1))` → `doubleValue()` present and `== 0.0`.
@@ -274,7 +281,10 @@ The work is done when all of the following hold:
 - `Logarithm.of(operand())` for a non-constant operand still returns a `Logarithm` that
   renders `log(...)`, and `Logarithm.of(kernel())` has a floating-point child.
 - `Logarithm.of(Exp.of(x))` for a non-constant `x` still returns `x`.
-- The `Logarithm` class Javadoc and the rewritten test's Javadoc describe the fold.
+- The `Logarithm` class Javadoc, the `Logarithm.of` method Javadoc and the rewritten test's
+  Javadoc describe the fold.
+- No other test needs to change: apart from `MathFunctionExpressionTests`, no test under any
+  `src/test` asserts on rendered `log(` source or on a `Logarithm` node built from a constant.
 - `MathFunctionExpressionTests`, `AbsoluteExpressionTest` and
   `AbsoluteComputationTest` pass through the MCP test runner, and the build validator
   reports no `checkstyle`, `code_policy`, `test_timeouts` or `duplicate_code` violations.
@@ -287,7 +297,8 @@ The harness lands everything as one commit; the phases below are the logical str
 build and verify in order, not separate commits.
 
 1. **Fold `Logarithm.of`.** Edit `Logarithm.of` to call `of(Math::log, input, Logarithm::new)`
-   after the `log(exp(x))` check; update the `Logarithm` class Javadoc to state the fold.
+   after the `log(exp(x))` check; update the `Logarithm` class Javadoc and the `Logarithm.of`
+   method Javadoc to state the fold.
 2. **Update and extend the factory tests.** Rename/rewrite
    `logarithmFactoryKeepsNodeAndCancelsExp` → `logarithmFactoryFoldsConstantsAndCancelsExp`;
    add the `log` case to the folding-factory test; add the widening, non-folding-path, and
