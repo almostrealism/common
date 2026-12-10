@@ -21,6 +21,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.TagValidationKeys;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.line.OutputLine;
@@ -453,17 +454,127 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * @param data     the audio the estimators analyse
 	 */
 	private void estimateKeyAndTempo(WaveDetails existing, WaveData data) {
-		if (keyEstimator != null && !existing.isKeyUserSet()
-				&& !KeyEstimator.VERSION.equals(existing.getKeyEstimatorVersion())) {
+		if (!isKeyCurrent(existing)) {
 			existing.setComputedKey(keyEstimator.estimate(data));
-			existing.setKeyEstimatorVersion(KeyEstimator.VERSION);
+			existing.setKeyEstimatorVersion(keyEstimator.getVersion());
 		}
 
-		if (tempoEstimator != null && !existing.isTempoUserSet()
-				&& !TempoEstimator.VERSION.equals(existing.getTempoEstimatorVersion())) {
+		if (!isTempoCurrent(existing)) {
 			existing.setComputedTempo(tempoEstimator.estimate(data));
-			existing.setTempoEstimatorVersion(TempoEstimator.VERSION);
+			existing.setTempoEstimatorVersion(tempoEstimator.getVersion());
 		}
+	}
+
+	/**
+	 * Returns whether a record's computed key is current for this factory: there is no key estimator,
+	 * the key is a user correction (never estimated), or the record's stored
+	 * {@link WaveDetails#getKeyEstimatorVersion() key estimator version} matches the configured
+	 * estimator's {@link KeyEstimator#getVersion() version}. A record that is not current is
+	 * (re-)estimated by {@link #estimateKeyAndTempo} and is not {@link #isComplete complete}, so a
+	 * version change re-queues it for the cheap key estimation alone.
+	 *
+	 * @param details the record to test
+	 * @return true if no key estimation is owed
+	 */
+	private boolean isKeyCurrent(WaveDetails details) {
+		return keyEstimator == null || details.isKeyUserSet()
+				|| keyEstimator.getVersion().equals(details.getKeyEstimatorVersion());
+	}
+
+	/**
+	 * Returns whether a record's computed tempo is current for this factory: the tempo counterpart of
+	 * {@link #isKeyCurrent(WaveDetails)}.
+	 *
+	 * @param details the record to test
+	 * @return true if no tempo estimation is owed
+	 */
+	private boolean isTempoCurrent(WaveDetails details) {
+		return tempoEstimator == null || details.isTempoUserSet()
+				|| tempoEstimator.getVersion().equals(details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Returns the identifier of the model this factory's feature provider produces, or {@code null}
+	 * if no feature provider is configured. This is the feature-model field of both the completeness
+	 * decision and the validation key.
+	 *
+	 * @return the current feature model identifier, or {@code null}
+	 */
+	public String currentModelIdentifier() {
+		return featureProvider == null ? null : featureProvider.getModelIdentifier();
+	}
+
+	/**
+	 * Returns the version of the configured key estimator, or {@code null} when key estimation is off.
+	 * This is the key-estimator field of the completeness decision and the validation key, and the
+	 * value a library persists in its validated marker so a relaunch recognises an unchanged estimator.
+	 *
+	 * @return the current key-estimator version, or {@code null}
+	 */
+	public String currentKeyEstimatorVersion() {
+		return keyEstimator == null ? null : keyEstimator.getVersion();
+	}
+
+	/**
+	 * Returns the version of the configured tempo estimator, or {@code null} when tempo estimation is
+	 * off; the tempo counterpart of {@link #currentKeyEstimatorVersion()}.
+	 *
+	 * @return the current tempo-estimator version, or {@code null}
+	 */
+	public String currentTempoEstimatorVersion() {
+		return tempoEstimator == null ? null : tempoEstimator.getVersion();
+	}
+
+	/**
+	 * Returns whether a record holds every analysis this factory would compute, all current: frequency
+	 * data in the current {@link WaveDetails#isFrequencyLayoutCurrent() layout}; feature data for the
+	 * current feature model (or, with no feature provider, current-version tags, falling back to any
+	 * feature data only when neither a feature nor a tag provider is configured); current-version tags
+	 * when a tag provider is configured; and a computed key and tempo at the configured estimators'
+	 * versions (an un-estimated or older-version attribute that is not a user correction is not
+	 * current). A record that is not complete is recomputed by {@link #forExisting(WaveDetails)} and is
+	 * dropped from a library's complete set, so each analysis kind&mdash;including a newly configured or
+	 * version-bumped estimator&mdash;re-queues the records that lack it without redoing the analysis
+	 * they already hold.
+	 *
+	 * <p>This is the single completeness decision the library delegates to, so adding an analysis kind
+	 * registers it here rather than in the library.</p>
+	 *
+	 * @param details the record to test, or {@code null}
+	 * @return true if the record is complete and current for this factory's configuration
+	 */
+	public boolean isComplete(WaveDetails details) {
+		if (details == null || details.getFreqData() == null || !details.isFrequencyLayoutCurrent()) {
+			return false;
+		}
+
+		String modelId = currentModelIdentifier();
+		TagModelVersion tagVersion = tagProvider == null ? null : tagProvider.getTagVersion();
+
+		boolean featuresComplete = modelId != null ? details.getFeatures(modelId) != null
+				: tagVersion != null || details.getFeatureData() != null;
+		if (!featuresComplete) return false;
+
+		if (tagVersion != null && details.getTags(tagVersion) == null) return false;
+
+		return isKeyCurrent(details) && isTempoCurrent(details);
+	}
+
+	/**
+	 * Composes the validation key for this factory's current configuration: the feature model, the
+	 * serialized tag version and the key- and tempo-estimator versions. A library marks its complete
+	 * set valid under this key; a relaunch whose key matches skips the completeness scan, and a change
+	 * to any field (a new feature model, tag version, or estimator) re-opens it. Returns {@code null}
+	 * only when the factory has no feature provider, tag provider or estimator, exactly as a
+	 * {@code null} model left the set unchecked before tags and estimators participated.
+	 *
+	 * @return the validation key, or {@code null} when no analysis kind is configured
+	 */
+	public String validationKey() {
+		String keyVersion = keyEstimator == null ? null : keyEstimator.getVersion();
+		String tempoVersion = tempoEstimator == null ? null : tempoEstimator.getVersion();
+		return TagValidationKeys.validationKey(currentModelIdentifier(),
+				TagValidationKeys.currentTagVersionString(this), keyVersion, tempoVersion);
 	}
 
 	/**

@@ -161,11 +161,63 @@ always runs: when the resource directory holds no clips it finds nothing to asse
 committed tier is absent; it never becomes a skip, never fails merely because clips are absent, and,
 when clips are present, never silences a miss.
 
+## Per-sample cost
+
+`KeyTempoCostBenchmark` (`@TestDepth(2)`) times `KeyEstimator.estimate` and
+`TempoEstimator.estimate` on synthetic audio of several lengths, reporting the first call (which
+includes kernel compilation) separately from the steady-state median of subsequent calls, and
+measures the frequency-analysis pass (`WaveDetailsFactory.forExisting` with no estimators) on the
+same audio for comparison.
+
+Measured on Linux aarch64, JVM 17, with the auto-selected CPU backend (no GPU), 2026-12-10:
+
+| Length | Key first call | Key steady | Tempo first call | Tempo steady | Freq pass steady | Key+tempo vs freq pass |
+|---|---|---|---|---|---|---|
+| 0.5 s | 2034 ms | 174 ms | 1805 ms | 118 ms | 41 ms | ×7.1 |
+| 2 s | 1374 ms | 131 ms | 1211 ms | 134 ms | 45 ms | ×5.9 |
+| 8 s | 1321 ms | 232 ms | 1852 ms | 389 ms | 131 ms | ×4.7 |
+| 30 s | 1663 ms | 629 ms | 1151 ms* | 1151 ms | 381 ms | ×4.7 |
+
+(*The 30 s tempo first call was itself a steady value in this run; compilation had warmed.)
+
+**The cost does not yet fit the plan's budget, and this is reported rather than hidden.** The plan
+set a steady-state budget of at most 100 ms per estimator for a 30 s sample and at most 10% of the
+frequency pass; the measured steady-state key+tempo cost for 30 s is about 1.8 s, several times the
+frequency pass. Two things drive this:
+
+1. **No fixed-size blocks yet.** Each `estimate` call rebuilds and compiles its producer graph from
+   the signal length, so the "steady-state" figures still pay graph construction, and a one-time
+   compile of 1.3–2.6 s recurs for every sample length not seen before. The plan's mitigation —
+   processing the audio in fixed-size blocks (32 STFT frames for key, 256 for tempo) so each
+   estimator compiles a constant number of kernels once per process and caches the evaluables, the
+   way `WaveDetailsFactory.cosineCalc` already does — is **not implemented**; it is the change that
+   brings the steady-state cost down to kernel launches and is tracked as a follow-up.
+2. **CPU backend.** These numbers are from the CPU backend; the STFTs and matmuls are an order of
+   magnitude cheaper on a GPU backend, which the production library normally uses.
+
+Until the fixed-size blocks land, the **60 s analysis cap** (`KeyEstimator.MAX_ANALYSIS_SECONDS`,
+`TempoEstimator.MAX_ANALYSIS_SECONDS`) is what bounds the worst case: a long file is analysed as if
+it were 60 s, so its cost never exceeds the 60 s row's. The estimators still run on the single
+background analysis thread, inside the same job as the other analyses, so they add no thread and no
+queue; they make that per-sample job slower, not the foreground.
+
 ## Versioning
 
-Each estimator carries a version string (`KeyEstimator.VERSION`, `TempoEstimator.VERSION`) that is
-advanced whenever its method or calibration changes. The background analysis stores the version it
-computed each attribute under, re-estimates an attribute only when its stored version differs from
-the current one, and never replaces a value a person has set. The two versions are tracked per
-attribute so that a key override with a computed tempo (or the reverse) cannot mark the un-estimated
-attribute as current.
+Each estimator carries a version string (`KeyEstimator.VERSION`, `TempoEstimator.VERSION`, read
+through `getVersion()`) that is advanced whenever its method or calibration changes. The background
+analysis stores the version it computed each attribute under, re-estimates an attribute only when
+its stored version differs from the current one, and never replaces a value a person has set. The
+two versions are tracked per attribute so that a key override with a computed tempo (or the reverse)
+cannot mark the un-estimated attribute as current.
+
+The estimator versions also join the library's completeness decision and validation key, beside the
+feature model and the tag version. `WaveDetailsFactory.isComplete` treats a record whose stored key
+or tempo version differs from the configured estimator's as incomplete, and `WaveDetailsFactory.validationKey`
+folds both versions into the key the library validates its complete set under. So a library analysed
+before the estimators existed, or under an older estimator version, re-queues exactly the affected
+records on its next refresh and estimates only the stale attribute, without recomputing the features,
+frequency data or tags it already holds. A store persists the validated estimator versions in its
+marker (`ProtobufWaveDetailsStore` writes them on their own lines), so a relaunch whose feature
+model, tag version and both estimator versions are unchanged still skips the per-record scan. Because
+estimation is skipped for a user-set attribute, clearing a user override clears that attribute's
+stored version, which re-opens its estimation on the next pass.

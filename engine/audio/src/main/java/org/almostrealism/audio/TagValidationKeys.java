@@ -28,7 +28,7 @@ import org.almostrealism.audio.data.WaveTagProvider;
  * scan. The fields are joined by control characters that cannot occur in a model
  * identifier or vocabulary version.
  */
-final class TagValidationKeys {
+public final class TagValidationKeys {
 
 	/** Separates a tag version's model identifier from its vocabulary version. */
 	private static final String FIELD = "\u001f";
@@ -46,13 +46,13 @@ final class TagValidationKeys {
 	 * @param factory the analysis factory
 	 * @return the current tag version, or {@code null}
 	 */
-	static TagModelVersion currentTagVersion(WaveDetailsFactory factory) {
+	public static TagModelVersion currentTagVersion(WaveDetailsFactory factory) {
 		WaveTagProvider provider = factory.getTagProvider();
 		return provider == null ? null : provider.getTagVersion();
 	}
 
 	/** The factory's current tag version serialized, or {@code null} if none is configured. */
-	static String currentTagVersionString(WaveDetailsFactory factory) {
+	public static String currentTagVersionString(WaveDetailsFactory factory) {
 		return tagVersionString(currentTagVersion(factory));
 	}
 
@@ -71,7 +71,7 @@ final class TagValidationKeys {
 	 * @throws IllegalArgumentException if either field contains a character below
 	 *                                  {@code U+0020}
 	 */
-	static String tagVersionString(TagModelVersion version) {
+	public static String tagVersionString(TagModelVersion version) {
 		if (version == null) return null;
 		requireMarkerSafe(version.modelIdentifier(), "modelIdentifier");
 		requireMarkerSafe(version.vocabularyVersion(), "vocabularyVersion");
@@ -114,9 +114,38 @@ final class TagValidationKeys {
 	 * @param tagVersion the serialized tag version, or {@code null}
 	 * @return the combined validation key, or {@code null} if both are absent
 	 */
-	static String validationKey(String modelId, String tagVersion) {
+	public static String validationKey(String modelId, String tagVersion) {
 		if (modelId == null && tagVersion == null) return null;
 		String model = modelId == null ? "" : modelId;
 		return model.length() + RECORD + model + (tagVersion == null ? "" : tagVersion);
+	}
+
+	/**
+	 * Extends the {@code (feature model, tag version)} key with the key- and tempo-estimator
+	 * versions, so that a change to either estimator re-opens the completeness scan exactly as a
+	 * feature-model or tag-version change does. When neither estimator version is present the result
+	 * is byte-identical to {@link #validationKey(String, String)}, so a library with no estimators
+	 * (or one validated before estimators existed) keeps its previous key and is not rescanned
+	 * spuriously.
+	 *
+	 * <p>The estimator versions follow the base key after a {@link #RECORD} separator and are joined
+	 * by a {@link #FIELD} separator. {@link org.almostrealism.audio.analysis.KeyEstimator#getVersion()
+	 * estimator versions} are short controlled identifiers with no separator characters, and the base
+	 * key length-prefixes the feature model, so the four fields cannot alias a different combination.
+	 * The key is only ever compared for equality within one run.</p>
+	 *
+	 * @param modelId       the feature model, or {@code null}
+	 * @param tagVersion    the serialized tag version, or {@code null}
+	 * @param keyVersion    the key-estimator version, or {@code null} when key estimation is off
+	 * @param tempoVersion  the tempo-estimator version, or {@code null} when tempo estimation is off
+	 * @return the combined validation key, or {@code null} if every field is absent
+	 */
+	public static String validationKey(String modelId, String tagVersion,
+									   String keyVersion, String tempoVersion) {
+		String base = validationKey(modelId, tagVersion);
+		if (keyVersion == null && tempoVersion == null) return base;
+		return (base == null ? "" : base) + RECORD
+				+ (keyVersion == null ? "" : keyVersion) + FIELD
+				+ (tempoVersion == null ? "" : tempoVersion);
 	}
 }

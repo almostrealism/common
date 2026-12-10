@@ -145,6 +145,20 @@ public class TempoEstimator implements TemporalFeatures {
 	}
 
 	/**
+	 * Returns the identifier of this estimator's method and calibration, which advances when either
+	 * changes. The computed tempo and this version are stored together on a record, and the background
+	 * analysis re-estimates a record whose stored version differs from the configured estimator's, so
+	 * the version read here is what the factory writes and compares against. The default is the
+	 * class-wide {@link #VERSION}; it is an instance accessor so a differently calibrated estimator
+	 * reports its own identity rather than the current build's.
+	 *
+	 * @return this estimator's version identifier
+	 */
+	public String getVersion() {
+		return VERSION;
+	}
+
+	/**
 	 * Estimates the tempo of a mono signal.
 	 *
 	 * @param signal the mono signal, one value per sample
