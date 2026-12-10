@@ -61,16 +61,16 @@ public abstract class CollectionExtent implements Countable {
 	 * Creates an extent with the given output dimensions, validating that their total size is
 	 * non-negative, representable, and positive unless zero is tolerated.
 	 *
-	 * <p>Every dimension is validated, including the first: the first dimension is checked on
-	 * its own, and then each running product of the dimensions is checked in turn, so a
-	 * one-dimensional extent is held to the same rules as any other. The running product is
+	 * <p>The first dimension and then each running product of the dimensions is validated: the
+	 * first dimension is checked on its own, and then each running product is checked in turn, so
+	 * a one-dimensional extent is held to the same rules as any other. The running product is
 	 * accumulated with {@link Math#multiplyExact(long, long)}, so a total that cannot be
 	 * represented as a {@code long} is always rejected, even when {@code tolerateLarge} is set;
 	 * {@code tolerateLarge} relaxes only the {@link #MAX_SIZE} ceiling.</p>
 	 *
-	 * <p>Because the checks apply to the running product, a zero dimension accepted under
-	 * {@code tolerateZero} makes every later product zero, so later dimensions are not checked
-	 * individually.</p>
+	 * <p>Validation is therefore of the running total, not of each dimension individually. Because
+	 * a zero dimension accepted under {@code tolerateZero} makes every later product zero, a
+	 * negative or oversized dimension after a tolerated zero is not caught.</p>
 	 *
 	 * @param tolerateZero  {@code true} to allow zero-valued dimensions
 	 * @param tolerateLarge {@code true} to allow sizes that exceed {@link #MAX_SIZE}

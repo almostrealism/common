@@ -18,8 +18,11 @@ at index 1, so a **one-dimensional** shape skips every check. `new TraversalPoli
 `new TraversalPolicy(0)` (with `tolerateZero=false`) and a 1-D size above `MAX_SIZE` are all
 silently accepted. The running product can also wrap `long` before the `total < 0` guard sees
 it. The fix validates `dims[0]` the same way as the accumulated total and replaces `total *=
-dims[i]` with `Math.multiplyExact`, so negative, forbidden-zero, oversized and overflowing
-shapes are rejected uniformly and with descriptive messages, whatever the number of dimensions.
+dims[i]` with `Math.multiplyExact`, so a negative, forbidden-zero, oversized or overflowing
+running total is rejected with a descriptive message, whatever the number of dimensions. The
+check is on the running total, not on each dimension individually: under `tolerateZero` a
+leading zero still masks a later negative or oversized axis (`new TraversalPolicy(true, 0, -5)`
+stays accepted), as noted below and in Open question 9.
 
 **The audit is the decisive part, and its result is reassuring: no production path relies on a
 1-D zero or negative shape.** Every production call site that builds a 1-D shape from a computed
@@ -85,8 +88,8 @@ reach the constructor.
 
 | Site | Call | Dimension | Class | Notes |
 |---|---|---|---|---|
-| `studio/music/.../pattern/PatternText.java` `parseAutomation()` | `new TraversalPolicy(dims)` | parsed `int[]` from serialized text | SAFE (already rejected) | A serialized `[0]` with no values passes the `getTotalSize()==values.length` check (0==0) and builds a zero shape today. The next line, `new PackedCollection(values.length)`, then throws `Collection must have a non-zero size`, so an empty automation does **not** round-trip today. The writer emits `automation ...` only for a non-null `PackedCollection`, which can never have size zero. After the fix the same input fails one line earlier. A parsed negative (e.g. `[-2]` with no values) gets a parser `error(...)` with a source position today (the total `-2` does not match the 0 values). After the fix it gets a bare constructor exception with no position, which is a small loss of diagnostics (Open question 6). |
-| `engine/ml/.../NextTokenDataset.java` `regionTokens()` | `new PackedCollection(shape(end - start))` | `end - start` | SAFE (already rejected), improvable | The constructor rejects `start > end` but allows `start == end`, so an empty region reaches `shape(0)`. The shape is accepted today, but the enclosing `new PackedCollection(...)` already throws `Collection must have a non-zero size` the first time the region is read. After the fix it throws one call earlier, in the same place. Rejecting an empty region in the constructor is a fail-fast improvement, not a fix the tightening requires. |
+| `studio/music/.../pattern/PatternText.java` `parseAutomation()` | `new TraversalPolicy(dims)` | parsed `int[]` from serialized text | SAFE (already rejected) | A serialized `[0]` with no values passes the `getTotalSize()==values.length` check (0==0) and builds a zero shape today. The next line, `new PackedCollection(values.length)`, then throws `Collection must have a non-zero size`, so an empty automation does **not** round-trip today. The writer emits `automation ...` only for a non-null `PackedCollection`, which can never have size zero. After the fix the same input fails one line earlier. A parsed negative (e.g. `[-2]` with no values) is accepted by the constructor today (a 1-D `dims[0]` is never checked), and the parser's value-count `error(...)` is never reached because `getTotalSize()` resolves it first: `CollectionExtent.sizeLong` throws `UnsupportedOperationException` for a non-positive dimension. After the fix the shape constructor throws a descriptive `IllegalArgumentException` instead, so the net change is a clearer exception type and message, not a loss of parser-position diagnostics (Open question 6). |
+| `engine/ml/.../NextTokenDataset.java` `regionTokens()` | `new PackedCollection(shape(end - start))` | `end - start` | SAFE (never reached) | The constructor rejects `start > end` but allows `start == end`. An empty region has `getAvailableWindowCount() == 0`, and `regionTokens()` is called only while a window is being written, so `shape(0)` is never built: an empty region is a valid, window-less dataset today. The tightening does not change this path. See the resolution of Open question 7. |
 | `base/code/.../collect/TraversalPolicy.java` `load(DataInputStream)` | `new TraversalPolicy(null, dims)` | `dims[i]` from the stream | **REAL_BUG (deserialization)** | Guards only `d > Integer.MAX_VALUE` (with an `UnsupportedOperationException`). A negative or zero 1-D value is accepted by the shape constructor today. The only in-tree caller, `PackedCollection.loadCollections(InputStream)`, immediately wraps the shape in `new PackedCollection(shape)`, so a zero payload is already rejected there (`Collection must have a non-zero size`). The new rejection is therefore the negative case, which now fails in the shape constructor with a descriptive `IllegalArgumentException` instead of reaching the collection constructor. This is a strict improvement: corrupt bytes fail fast. There is no evidence that a valid serialized shape is ever 1-D zero or negative. |
 | `engine/ml/.../persist/assets/CollectionEncoder.java` `decode(...)` | `new TraversalPolicy(true, dims…)` | protobuf `getDimsList()` | SAFE (zero), improvable (negative) | Uses `tolerateZero=true`, so an intended empty tensor stays accepted, and `decode()` already maps `getTotalSizeLong()==0` to `null`. A *negative* dim would newly throw; the decoder has no negativity check. Mirroring `SafetensorsReference`'s explicit negative-axis rejection is a follow-up, not a blocker. |
 | `extern/ml-onnx/.../OnnxFeatures.java` `shape(TensorInfo)` | `new TraversalPolicy(info.getShape())` | ONNX shape `long[]` | SAFE in practice | Bypasses the `shape()` `-1` sentinel, so a dynamic (`-1`) or `0` axis on a 1-D tensor would newly throw. A multi-dimensional shape with a leading `-1` and positive remaining axes already throws today, because the running total goes negative at index 1. With an even number of `-1` axes (e.g. `[-1, -1, 768]`) the product is positive and is accepted today; the dimension-0 check rejects it. The only in-tree caller, `pack(OnnxTensor)`, reads the info of a concrete tensor, whose shape is resolved and positive. Whether to route this through `shape(long...)` is Open question 8. |
@@ -110,8 +113,9 @@ that already rejects it today:
 
 1. `PatternText.parseAutomation`: an empty serialized automation. It cannot be produced by the
    writer and already fails to parse, so no change is needed (Open question 1).
-2. `NextTokenDataset` empty region (`start == end`): it already fails the first time the region
-   is read. Rejecting it in the constructor is an optional fail-fast improvement (Open question 7).
+2. `NextTokenDataset` empty region (`start == end`): it is never read, so no `shape(0)` is ever
+   built — an empty region is a valid, window-less dataset today (see the resolution of Open
+   question 7). Rejecting it in the constructor was considered and not adopted.
 
 The remaining reachable sites (`TraversalPolicy.load`, `PdslTraceCommand`, `OnnxFeatures`) only
 reach the constructor with a zero/negative on *invalid or unresolved* input, where failing fast
@@ -327,6 +331,11 @@ to an existing set. Every new test carries `@Test(timeout = …)` per the test-t
    the existing zero and `total < 0` guards already reject those, so only a wrap into
    `(0, MAX_SIZE]` distinguishes the new behaviour.) Keep a companion case just under the limit
    (`new TraversalPolicy(Integer.MAX_VALUE)`, already present) to pin the boundary from below.
+   Because the plan changes overflow behaviour even when `tolerateLarge` is set, run the same
+   `[2^59, 33]` product through the full `tolerateLarge=true` constructor
+   (`new TraversalPolicy(null, false, true, false, 1L << 59, 33)`) and assert it is still
+   rejected, so that explicitly changed branch cannot regress to wraparound while the strict
+   case passes.
 
 5. **Regression guards for the touched callers**, in their own modules:
    - `NextTokenDatasetTest` (engine/ml): if the optional empty-region guard is adopted, an empty
