@@ -12,7 +12,7 @@
  * @module chrome
  */
 
-import { GLYPHS, LAYER_COLOURS } from './viewer.js';
+import { LAYER_COLOURS } from './viewer.js';
 
 const RELATION_KINDS = ['extends', 'implements'];
 
@@ -78,10 +78,19 @@ export function conceptEntries(envelope, id) {
  * @param {object} [options]
  * @param {string} [options.repoUrl] hosted repository base for source and doc links
  * @param {number} [options.depth] neighbourhood depth for focus (default 1)
- * @returns {{select: function(string, boolean=): void}} the selection entry point
+ * @param {function(string): Set<string>} [options.focusOf] the ids to focus for a selected
+ *   node, replacing `envelope.neighbourhood(id, depth)`; a group still focuses its members
+ * @param {function(string): (object|null)} [options.details] a node whose details replace the
+ *   default body; the default rendering is used when it returns null
+ * @param {function(object): string} [options.groupColour] colour for a legend/minimap group,
+ *   replacing the `LAYER_COLOURS` lookup
+ * @returns {{select: function(string, boolean=): void, onSelect: function(function(string): void): void}}
+ *   the selection entry point and a hook for post-selection handlers
  */
 export function createChrome(parts, envelope, viewer, options = {}) {
   const depth = options.depth ?? 1;
+  const glyphs = viewer.glyphs ?? {};
+  const selectHandlers = [];
   const history = [];
   let position = -1;
 
@@ -113,33 +122,35 @@ export function createChrome(parts, envelope, viewer, options = {}) {
   }
 
   function renderDetails(id) {
-    const item = envelope.get(id);
     parts.details.replaceChildren();
+    const override = options.details ? options.details(id) : null;
+    const item = override ?? envelope.get(id);
+    const detailId = override ? (override.id ?? id) : id;
     if (!item) return;
     parts.details.append(el('h2', { id: 'details-title' }, item.label ?? item.id));
     const facts = el('dl', {});
     const add = (term, value) => value && facts.append(el('dt', {}, term), el('dd', {}, value));
     add('Kind', item.kind);
     add('Id', item.id);
-    if (envelope.isNode(id)) {
+    if (envelope.isNode(detailId)) {
       add('Package', envelope.groups.get(item.group)?.label);
       if (item.attrs?.count !== undefined) add('Count', String(item.attrs.count));
     }
     parts.details.append(facts);
-    if (envelope.isNode(id)) {
-      const { out, in: inbound } = envelope.edgesOf(id, RELATION_KINDS);
+    if (envelope.isNode(detailId)) {
+      const { out, in: inbound } = envelope.edgesOf(detailId, RELATION_KINDS);
       const supertypes = relationList('Supertypes', out.map((e) => e.to));
       const subtypes = relationList('Subtypes', inbound.map((e) => e.from));
       if (supertypes) parts.details.append(supertypes);
       if (subtypes) parts.details.append(subtypes);
     } else {
-      const children = (envelope.children.get(id) ?? []).slice(0, 200);
-      const members = (envelope.members.get(id) ?? []).slice(0, 200);
+      const children = (envelope.children.get(detailId) ?? []).slice(0, 200);
+      const members = (envelope.members.get(detailId) ?? []).slice(0, 200);
       const childList = relationList('Contains', [...children, ...members]);
       if (childList) parts.details.append(childList);
     }
     const links = [];
-    for (const entry of conceptEntries(envelope, id)) links.push(link(entry.label, entry.path));
+    for (const entry of conceptEntries(envelope, detailId)) links.push(link(entry.label, entry.path));
     for (const doc of item.docs ?? []) links.push(link(doc.label, doc.path));
     if (item.source) links.push(link(`Source: ${item.source.path.split('/').pop()}`, item.source.path, item.source.line));
     if (links.length) {
@@ -170,11 +181,12 @@ export function createChrome(parts, envelope, viewer, options = {}) {
     const item = envelope.get(id);
     parts.live.textContent = `Selected ${item.kind} ${item.label ?? id}`;
     if (envelope.isNode(id)) {
-      viewer.setFocus(id, envelope.neighbourhood(id, depth));
+      viewer.setFocus(id, options.focusOf ? options.focusOf(id) : envelope.neighbourhood(id, depth));
     } else {
       viewer.setFocus(id, new Set(envelope.nodesUnder(id)));
     }
     viewer.flyTo(id);
+    for (const handler of selectHandlers) handler(id);
   }
 
   function renderResults() {
@@ -187,14 +199,16 @@ export function createChrome(parts, envelope, viewer, options = {}) {
 
   function renderLegend() {
     const kinds = [...new Set(envelope.data.nodes.map((n) => n.kind))].sort();
+    const shapeOf = (kind) => glyphs[kind]?.shape ?? 'cube';
     const shapes = el('ul', { class: 'legend-kinds' }, ...kinds.map((kind) => el('li', {},
-      el('span', { class: `legend-glyph legend-glyph--${GLYPHS[kind]?.shape ?? 'cube'}`, 'aria-hidden': 'true' }),
-      `${kind} — ${GLYPHS[kind]?.shape ?? 'cube'}`)));
+      el('span', { class: `legend-glyph legend-glyph--${shapeOf(kind)}`, 'aria-hidden': 'true' }),
+      `${kind} — ${shapeOf(kind)}`)));
     const roots = envelope.children.get(null) ?? [];
+    const colourOf = (group) => options.groupColour ? options.groupColour(group) : (LAYER_COLOURS[group.label] ?? '#888');
     const minimap = el('ul', { class: 'legend-minimap' }, ...roots.map((id) => {
       const group = envelope.groups.get(id);
       return el('li', {}, el('button', { type: 'button', class: 'chrome-link',
-        style: `border-left: 0.6em solid ${LAYER_COLOURS[group.label] ?? '#888'}`,
+        style: `border-left: 0.6em solid ${colourOf(group)}`,
         onclick: () => select(id) }, `${group.label} (${envelope.nodesUnder(id).length})`));
     }));
     parts.legend.replaceChildren(el('h2', {}, 'Legend'), el('h3', {}, 'Glyph shape = kind'), shapes,
@@ -220,5 +234,10 @@ export function createChrome(parts, envelope, viewer, options = {}) {
   viewer.onPick((id) => { if (id) select(id); });
   renderLegend();
   renderHistoryButtons();
-  return { select };
+  return {
+    select,
+    onSelect(handler) {
+      selectHandlers.push(handler);
+    },
+  };
 }

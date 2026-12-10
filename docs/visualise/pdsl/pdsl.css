@@ -1,0 +1,125 @@
+/*
+ * The PDSL visualiser's layout, on top of shared/chrome.css. It reuses the
+ * shell's custom properties (so light and dark themes keep their contrast) and
+ * its focus ring, and adds a stage-stepper row between the header and the 3-D
+ * view, plus the source panel, outline and generated-source styles the trace
+ * needs. Everything is a layout and panel addition; the shared rules stand.
+ */
+
+body {
+  grid-template-rows: auto auto 1fr;
+}
+
+#stepper {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 1rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+#stepper ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.stepper-step {
+  padding: 0.3rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.stepper-step[aria-current="step"] {
+  border-color: var(--accent);
+  font-weight: 700;
+}
+
+.stepper-count { color: var(--muted); }
+
+.picker { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.picker label { color: var(--muted); font-size: 0.85rem; }
+.picker select, .picker input[type="file"] {
+  padding: 0.3rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* The source panel: a monospaced page with a line-number gutter. */
+.source {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 0.75rem;
+  max-height: 30vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+}
+
+.source-gutter {
+  display: flex;
+  flex-direction: column;
+  padding: 0.5rem 0.4rem;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+  font: 13px/1.5 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+.source-text {
+  margin: 0;
+  padding: 0.5rem;
+  white-space: pre;
+  font: 13px/1.5 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+.source-token { cursor: pointer; border-radius: 2px; }
+.source-token--cursor { outline: 2px solid var(--focus); outline-offset: -1px; }
+.source-token--lineage { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.source-token--main {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+  outline: 1px solid var(--accent);
+}
+
+/* The outline tree. */
+#outline ul { list-style: none; margin: 0; padding-left: 0.9rem; }
+#outline [role="tree"] { padding-left: 0; }
+#outline [role="treeitem"] {
+  padding: 0.1rem 0.3rem;
+  border-radius: 3px;
+  cursor: pointer;
+}
+#outline [role="treeitem"]:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.outline-more, .details-stage, .details-note { color: var(--muted); }
+.outline-error {
+  color: var(--text);
+  padding: 0.4rem;
+  border-left: 3px solid var(--focus);
+  background: color-mix(in srgb, var(--focus) 12%, transparent);
+}
+
+/* Generated operation source. */
+.generated-source {
+  max-height: 24rem;
+  overflow: auto;
+  padding: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  font: 12px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  white-space: pre;
+}
+
+.generated-source--collapsed { max-height: 8rem; }

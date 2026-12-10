@@ -1,0 +1,35 @@
+[
+  {
+    "name": "swiglu_ffn",
+    "label": "SwiGLU feed-forward (layer)",
+    "document": "/pdsl/feed_forward.pdsl",
+    "sourcePath": "engine/ml/src/main/resources/pdsl/feed_forward.pdsl",
+    "entry": "swiglu_ffn",
+    "kind": "layer",
+    "compile": true,
+    "input": "1,4",
+    "bindings": "swiglu_ffn.bindings.json"
+  },
+  {
+    "name": "gated_ffn_model",
+    "label": "Gated feed-forward model",
+    "document": "docs/visualise/pdsl/samples/gated_ffn_model.pdsl",
+    "sourcePath": "docs/visualise/pdsl/samples/gated_ffn_model.pdsl",
+    "entry": "gated_ffn_model",
+    "kind": "model",
+    "compile": false,
+    "input": "1,4",
+    "bindings": "gated_ffn_model.bindings.json"
+  },
+  {
+    "name": "parse_error",
+    "label": "Parse error (missing parenthesis)",
+    "document": "docs/visualise/pdsl/samples/parse_error.pdsl",
+    "sourcePath": "docs/visualise/pdsl/samples/parse_error.pdsl",
+    "entry": "broken",
+    "kind": "layer",
+    "compile": false,
+    "input": "1,4",
+    "bindings": "parse_error.bindings.json"
+  }
+]

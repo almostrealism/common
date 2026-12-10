@@ -86,6 +86,9 @@ public class PdslTrace {
 	/** The compiled stage, or {@code null} for a layer-only trace. */
 	private CompiledStage compiled;
 
+	/** The failure that ended this run early, or {@code null} when every stage completed. */
+	private ErrorRecord error;
+
 	/** Label applied to the next {@link #recordSource} call, set by the loader before a parse. */
 	private String pendingLabel;
 
@@ -208,6 +211,26 @@ public class PdslTrace {
 	 */
 	public void recordCompiled(CompiledStage stage) { this.compiled = stage; }
 
+	/**
+	 * Records the failure that ended this run early. The {@code stage} is the processing phase the
+	 * failure was caught in — {@code "tokens"} or {@code "parse"} for lexing and parsing,
+	 * {@code "interpreted"} or {@code "built"} for interpretation and building, {@code "compiled"}
+	 * for compilation — supplied by the caller that caught it, never derived from the exception type
+	 * (the interpreter throws the same {@link PdslParseException} type the parser does). A non-positive
+	 * {@code line} records an error with no source position. Only the first failure is kept.
+	 *
+	 * @param stage   the stage the failure was caught in
+	 * @param message the failure message
+	 * @param line    the one-based source line, or {@code 0} when unknown
+	 * @param column  the one-based source column, or {@code 0} when unknown
+	 */
+	public void recordError(String stage, String message, int line, int column) {
+		if (error == null) error = new ErrorRecord(stage, message, line, column);
+	}
+
+	/** Returns the recorded failure, or {@code null} when every stage completed. */
+	public ErrorRecord getError() { return error; }
+
 	/** Returns the enclosing collection the next completed record is appended to. */
 	private List<BlockRecord> sink() {
 		return frames.isEmpty() ? built : frames.peek().children;
@@ -283,12 +306,7 @@ public class PdslTrace {
 		List<Object> parseItems = new ArrayList<>();
 		for (PdslNode.Program program : programs) {
 			for (PdslNode.Definition def : program.getDefinitions()) {
-				Map<String, Object> item = new LinkedHashMap<>();
-				item.put("id", "parse/" + def.getName());
-				item.put("kind", def.getClass().getSimpleName());
-				item.put("label", def.getName());
-				item.put("span", spanOf(def));
-				parseItems.add(item);
+				parseItems.add(parseDefinitionItem(def));
 			}
 		}
 		stages.add(stage("parse", "Parse tree", parseItems));
@@ -299,6 +317,7 @@ public class PdslTrace {
 			item.put("id", "def/" + def.getKind() + "/" + def.getName());
 			item.put("kind", def.getKind());
 			item.put("label", def.getName());
+			if (def.getNode() != null) item.put("span", spanOf(def.getNode()));
 			interpItems.add(item);
 		}
 		for (BindingRecord binding : bindings) {
@@ -306,6 +325,8 @@ public class PdslTrace {
 			item.put("id", "bind/" + binding.getName());
 			item.put("kind", binding.getKind());
 			if (binding.getShape() != null) item.put("shape", dims(binding.getShape()));
+			PdslNode.Parameter param = parameterNamed(binding.getName());
+			if (param != null) item.put("param", spanOf(param));
 			interpItems.add(item);
 		}
 		stages.add(stage("interpreted", "Interpreted", interpItems));
@@ -321,7 +342,63 @@ public class PdslTrace {
 		}
 
 		payload.put("stages", stages);
+		payload.put("documentCount", documents.size());
+		if (error != null) payload.put("error", error.toPayload());
 		return payload;
+	}
+
+	/**
+	 * Returns the first formal parameter named {@code name} declared by any recorded definition, or
+	 * {@code null} when none is. Used to place a binding beside the parameter declaration it satisfies
+	 * in the interpreted stage; a parameter's declaration carries the span the binding takes its
+	 * {@code param} position from.
+	 */
+	private PdslNode.Parameter parameterNamed(String name) {
+		for (DefinitionRecord def : definitions) {
+			if (def.getNode() == null) continue;
+			for (PdslNode.Parameter param : def.getNode().getParameterNodes()) {
+				if (param.getName().equals(name)) return param;
+			}
+		}
+		return null;
+	}
+
+	/** Renders one top-level definition as a parse item: parameters then body statements as children. */
+	private Map<String, Object> parseDefinitionItem(PdslNode.Definition def) {
+		String id = "parse/" + def.getName();
+		Map<String, Object> item = parseItemShell(def, id, def.getName());
+		List<Object> children = new ArrayList<>();
+		for (PdslNode.Parameter param : def.getParameterNodes()) {
+			children.add(parseNodeItem(param, id + "/param/" + param.getName()));
+		}
+		List<PdslNode.Statement> body = def.getBodyStatements();
+		for (int i = 0; i < body.size(); i++) {
+			children.add(parseNodeItem(body.get(i), id + "/" + i));
+		}
+		item.put("children", children);
+		return item;
+	}
+
+	/** Renders a parse node and its children recursively; each child id extends the parent's path. */
+	private Map<String, Object> parseNodeItem(PdslNode node, String id) {
+		Map<String, Object> item = parseItemShell(node, id, node.getDisplayLabel());
+		List<Object> children = new ArrayList<>();
+		List<PdslNode> childNodes = node.getChildNodes();
+		for (int i = 0; i < childNodes.size(); i++) {
+			children.add(parseNodeItem(childNodes.get(i), id + "/" + i));
+		}
+		item.put("children", children);
+		return item;
+	}
+
+	/** Builds the common fields of a parse item: id, kind (node type), label and source span. */
+	private static Map<String, Object> parseItemShell(PdslNode node, String id, String label) {
+		Map<String, Object> item = new LinkedHashMap<>();
+		item.put("id", id);
+		item.put("kind", node.getClass().getSimpleName());
+		item.put("label", label);
+		item.put("span", spanOf(node));
+		return item;
 	}
 
 	/** Builds one stage object of the payload. */
@@ -616,5 +693,56 @@ public class PdslTrace {
 
 		/** Returns the compiled items as plain JSON values. */
 		public List<Object> toItems() { return new ArrayList<>(items); }
+	}
+
+	/** One recorded failure: the stage it was caught in, its message and its source position. */
+	public static final class ErrorRecord {
+		/** The stage the failure was caught in. */
+		private final String stage;
+		/** The failure message. */
+		private final String message;
+		/** The one-based source line, or {@code 0} when unknown. */
+		private final int line;
+		/** The one-based source column, or {@code 0} when unknown. */
+		private final int column;
+
+		/**
+		 * @param stage   the stage the failure was caught in
+		 * @param message the failure message
+		 * @param line    the one-based source line, or {@code 0} when unknown
+		 * @param column  the one-based source column, or {@code 0} when unknown
+		 */
+		ErrorRecord(String stage, String message, int line, int column) {
+			this.stage = stage;
+			this.message = message;
+			this.line = line;
+			this.column = column;
+		}
+
+		/** Returns the stage the failure was caught in. */
+		public String getStage() { return stage; }
+
+		/** Returns the failure message. */
+		public String getMessage() { return message; }
+
+		/** Returns the one-based source line, or {@code 0} when unknown. */
+		public int getLine() { return line; }
+
+		/** Returns the one-based source column, or {@code 0} when unknown. */
+		public int getColumn() { return column; }
+
+		/**
+		 * Renders this error as the payload's {@code error} object: its stage, message, and — when a
+		 * position is known — a zero-width source {@code span} at that position.
+		 *
+		 * @return the error object as plain JSON values
+		 */
+		Map<String, Object> toPayload() {
+			Map<String, Object> payload = new LinkedHashMap<>();
+			payload.put("stage", stage);
+			payload.put("message", message);
+			if (line > 0) payload.put("span", span(line, column, line, column));
+			return payload;
+		}
 	}
 }

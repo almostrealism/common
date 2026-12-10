@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-09
-closed:
+closed: 2026-12-10
 tracker: [849f7861-abde-4d2f-8cc4-45e62dee2411]
 ---
 
@@ -16,8 +16,9 @@ modified checkout) was added to the release plan after this plan's first draft. 
 follows it, and the gap it exposes in the foundation, are in
 [Source links and D14](#source-links-and-d14).
 
-The task is blocked by two pieces that are still unmerged. This plan is written against their code
-as it stands on their branches:
+The task depended on two pieces that were unmerged when this plan was drafted; both have since
+merged to master and are present on this branch, so phase 1 proceeds directly against them with no
+branch merge needed. This plan was written against their code as it stood on their branches:
 
 | Dependency | Branch / PR | What this plan uses from it |
 |---|---|---|

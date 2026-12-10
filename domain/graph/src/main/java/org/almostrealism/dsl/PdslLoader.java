@@ -159,15 +159,25 @@ public class PdslLoader {
 	 * @return the parsed program
 	 */
 	public PdslNode.Program parse(String source) {
+		if (trace != null) trace.recordSource(null, source);
 		PdslLexer lexer = new PdslLexer(source);
-		List<PdslToken> tokens = lexer.tokenize();
-		PdslParser parser = new PdslParser(tokens);
-		PdslNode.Program program = parser.parse();
-		if (trace != null) {
-			trace.recordSource(null, source);
-			trace.recordTokens(tokens);
-			trace.recordParse(program);
+		List<PdslToken> tokens;
+		try {
+			tokens = lexer.tokenize();
+		} catch (PdslParseException e) {
+			if (trace != null) trace.recordError("tokens", e.getMessage(), e.getLine(), e.getColumn());
+			throw e;
 		}
+		if (trace != null) trace.recordTokens(tokens);
+		PdslParser parser = new PdslParser(tokens);
+		PdslNode.Program program;
+		try {
+			program = parser.parse();
+		} catch (PdslParseException e) {
+			if (trace != null) trace.recordError("parse", e.getMessage(), e.getLine(), e.getColumn());
+			throw e;
+		}
+		if (trace != null) trace.recordParse(program);
 		return program;
 	}
 
