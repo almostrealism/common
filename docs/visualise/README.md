@@ -19,14 +19,27 @@ The export takes a few seconds and writes `docs/visualise/data/concept-graph.jso
 git-ignored; re-run it after pulling to see the current tree. `demo.html?select=<id>` opens with a
 node or group selected, e.g. `?select=org.almostrealism.collect.PackedCollection`.
 
+The PDSL visualiser is served the same way, from its own page:
+
+```
+python3 scripts/generate-pdsl-samples.py          # needs the ar-tools build; see pdsl/README.md
+python3 -m http.server --directory docs 8000
+# then open http://localhost:8000/visualise/pdsl/
+```
+
+It traces one `.pdsl` document through the pipeline. `pdsl/README.md` covers generating a trace of
+any document, the pre-generated samples, deep links and manual acceptance.
+
 ## What is here
 
 | Path | What it is |
 |---|---|
 | `schema/envelope.schema.json` | JSON Schema (Draft 2020-12) of the envelope every view loads: `schema`, `kind`, `generated`, `groups`, `nodes`, `edges`, `payload`. |
 | `schema/concept-graph.schema.json` | The `concept-graph` payload: the concept map's spine, families (with gaps) and layers. |
+| `schema/pdsl-trace.schema.json` | The `pdsl-trace` payload: how one `.pdsl` document became a `Block` or `Model` — source, tokens, parse tree, interpreted definitions and bindings, built blocks, and (when compiled) the operation tree. |
 | `explorer/` | The concept explorer: start from a concept (spine, family or per-layer map), highlight the types that realise it, step outward through the layer → module → package → type trail, see `extends`/`implements` edges and the concept map's gaps drawn as dashed missing-link markers, and share a view by URL. `explorer/concepts.js` holds its pure entry-point/selection/URL logic. |
 | `payloads/README.md` | Where each payload kind is defined. |
+| `pdsl/` | The PDSL processing visualiser: a trace of source → parse tree → interpreted definitions → built block graph → compiled operations. See `pdsl/README.md`. |
 | `shared/viewer.js` | The 3-D shell: instanced glyphs (shape encodes kind, colour encodes layer), id-colour picking, focus+context, fly-to, level-of-detail labels. Falls back to an inert viewer without WebGL2. |
 | `shared/envelope.js` | Loads, shape-checks and indexes an envelope (neighbours, ancestors, search). Kind-agnostic; also runs under Node. |
 | `shared/chrome.js`, `shared/chrome.css` | The 2-D chrome: search, breadcrumb with back/forward, details panel, legend/minimap. Keyboard operable, announced through `aria-live`, light and dark themes. |

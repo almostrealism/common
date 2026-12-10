@@ -43,12 +43,12 @@ export const LAYER_COLOURS = {
  * `becomes`/`flows`); the shell itself stays kind-agnostic.
  *
  * @param {string} kind the edge kind
- * @returns {{color: number, dashed: boolean}} the style for that kind
+ * @returns {{colour: number, dashed: boolean}} the style for that kind
  */
 export function defaultEdgeStyle(kind) {
   return kind === 'gap'
-    ? { color: 0xcc8844, dashed: true }
-    : { color: 0x8899aa, dashed: false };
+    ? { colour: 0xcc8844, dashed: true }
+    : { colour: 0x8899aa, dashed: false };
 }
 
 const DIM = 0.18;
@@ -74,11 +74,11 @@ void main() {
 }`;
 
 /** A viewer that draws nothing, returned when WebGL2 is unavailable. */
-function inertViewer(reason) {
+function inertViewer(reason, glyphs) {
   const noop = () => {};
   return {
-    available: false, reason,
-    setGroups: noop, setNodes: noop, setEdges: noop, onPick: noop,
+    available: false, reason, glyphs,
+    setGroups: noop, setNodes: noop, setEdges: noop, setRegions: noop, onPick: noop,
     flyTo: noop, frame: noop, setFocus: noop, clearFocus: noop, dispose: noop,
   };
 }
@@ -93,9 +93,12 @@ function prefersReducedMotion() {
  *
  * The returned object has:
  * - `available` / `reason` — false and an explanation when WebGL2 is missing;
+ * - `glyphs` — the merged glyph table (the built-in {@link GLYPHS} with any app
+ *   entries laid over it), so the chrome's legend can read the shapes in use;
  * - `setGroups(groups)` — the group tree, used to colour by layer and to fly to a group;
  * - `setNodes(nodes)` — the nodes to draw, at their precomputed positions;
  * - `setEdges(edges)` — the edges; only those inside the focused neighbourhood are drawn;
+ * - `setRegions(regions)` — translucent, outlined boxes drawn under the glyphs and not pickable;
  * - `onPick(handler)` — called with the clicked node id, or null for empty space;
  * - `flyTo(id)` — move to a node or a group's centre (a cut under reduced motion);
  * - `setFocus(id, ids)` — enlarge `id`, keep the `ids` neighbourhood bright, dim the rest,
@@ -106,13 +109,17 @@ function prefersReducedMotion() {
  * @param {object} [options]
  * @param {HTMLElement} [options.labelLayer] an element over the canvas to hold labels
  * @param {function(string): string} [options.colourOf] colour for a node (by id); by layer when omitted
- * @param {function(string): {color: number, dashed: boolean}} [options.edgeStyle] style per edge kind; {@link defaultEdgeStyle} when omitted
+ * @param {object} [options.glyphs] app glyph entries laid over {@link GLYPHS}, keyed by node kind
+ * @param {function(object): number[]} [options.sizeOf] per-node scale `[sx, sy, sz]`; uniform 1 when omitted
+ * @param {function(string): {colour: *, dashed: boolean}} [options.edgeStyle] style for an edge kind;
+ *   {@link defaultEdgeStyle} when omitted
  * @returns {object} the viewer API
  */
 export function createViewer(canvas, options = {}) {
+  const glyphs = { ...GLYPHS, ...(options.glyphs ?? {}) };
   const edgeStyle = options.edgeStyle ?? defaultEdgeStyle;
   const gl = canvas.getContext('webgl2', { antialias: true });
-  if (!gl) return inertViewer('WebGL2 is not available in this browser');
+  if (!gl) return inertViewer('WebGL2 is not available in this browser', glyphs);
 
   const renderer = new THREE.WebGLRenderer({ canvas, context: gl, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -131,7 +138,7 @@ export function createViewer(canvas, options = {}) {
 
   const state = {
     groups: new Map(), nodes: [], index: new Map(), meshes: [], pickList: [],
-    edges: [], edgeLines: [], focus: null,
+    edges: [], edgeLines: null, focus: null, regions: [], regionGroup: null,
     pickHandlers: [], labels: new Map(), animation: null, disposed: false,
   };
 
@@ -155,17 +162,55 @@ export function createViewer(canvas, options = {}) {
     state.meshes = []; state.pickList = []; state.index.clear();
   }
 
+  function clearRegions() {
+    if (!state.regionGroup) return;
+    scene.remove(state.regionGroup);
+    state.regionGroup.traverse((object) => {
+      if (object.geometry) object.geometry.dispose();
+      if (object.material) object.material.dispose();
+    });
+    state.regionGroup = null;
+  }
+
+  /** Draw the regions as translucent, outlined boxes under the glyphs, added only to
+   * the drawing scene (never the pick scene), so they are not pickable. */
+  function buildRegions() {
+    clearRegions();
+    if (!state.regions.length) return;
+    const group = new THREE.Group();
+    for (const region of state.regions) {
+      const min = region.min;
+      const max = region.max;
+      const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+      const centre = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+      const colour = new THREE.Color(LAYER_COLOURS[region.kind] ?? '#6f7a8a');
+      const geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
+      const fill = new THREE.Mesh(geometry,
+        new THREE.MeshBasicMaterial({ color: colour, transparent: true, opacity: 0.08, depthWrite: false }));
+      fill.position.set(centre[0], centre[1], centre[2]);
+      fill.renderOrder = -1;
+      const outline = new THREE.LineSegments(new THREE.EdgesGeometry(geometry),
+        new THREE.LineBasicMaterial({ color: colour, transparent: true, opacity: 0.5 }));
+      outline.position.set(centre[0], centre[1], centre[2]);
+      outline.renderOrder = -1;
+      group.add(fill);
+      group.add(outline);
+    }
+    scene.add(group);
+    state.regionGroup = group;
+  }
+
   function buildMeshes() {
     clearMeshes();
     const byKind = new Map();
     for (const node of state.nodes) {
-      const kind = GLYPHS[node.kind] ? node.kind : 'class';
+      const kind = glyphs[node.kind] ? node.kind : 'class';
       if (!byKind.has(kind)) byKind.set(kind, []);
       byKind.get(kind).push(node);
     }
     const matrix = new THREE.Matrix4();
     for (const [kind, nodes] of byKind) {
-      const geometry = GLYPHS[kind].make();
+      const geometry = glyphs[kind].make();
       // Per-instance colour comes from setColorAt (instanceColor); leave vertexColors
       // off, as the glyphs have no per-vertex color attribute and enabling it would
       // multiply the surface by an absent attribute (0,0,0) and render them black.
@@ -191,10 +236,12 @@ export function createViewer(canvas, options = {}) {
     }
   }
 
-  function setScale(entry, scale) {
+  function setScale(entry, focusScale) {
     const matrix = new THREE.Matrix4();
     const p = entry.node.position;
-    matrix.makeScale(scale, scale, scale).setPosition(p[0], p[1], p[2]);
+    const base = options.sizeOf ? options.sizeOf(entry.node) : [1, 1, 1];
+    matrix.makeScale(base[0] * focusScale, base[1] * focusScale, base[2] * focusScale)
+      .setPosition(p[0], p[1], p[2]);
     entry.mesh.setMatrixAt(entry.i, matrix);
   }
 
@@ -211,38 +258,47 @@ export function createViewer(canvas, options = {}) {
       mesh.instanceColor.needsUpdate = true;
       mesh.instanceMatrix.needsUpdate = true;
     }
-    for (const line of state.edgeLines) {
-      scene.remove(line);
-      line.geometry.dispose();
-      line.material.dispose();
-    }
-    state.edgeLines = [];
-    if (focus) {
-      // Group the focused edges by their drawn style so each style is one
-      // LineSegments; gap edges end up on a dashed line, the rest on a solid one.
-      const byStyle = new Map();
-      for (const edge of state.edges) {
-        const a = state.index.get(edge.from);
-        const b = state.index.get(edge.to);
-        if (!a || !b || !focus.ids.has(edge.from) || !focus.ids.has(edge.to)) continue;
-        const style = edgeStyle(edge.kind);
-        const key = `${style.color}:${style.dashed}`;
-        if (!byStyle.has(key)) byStyle.set(key, { style, points: [] });
-        byStyle.get(key).points.push(...a.node.position, ...b.node.position);
-      }
-      for (const { style, points } of byStyle.values()) {
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
-        const material = style.dashed
-          ? new THREE.LineDashedMaterial({ color: style.color, transparent: true, opacity: 0.9, dashSize: 6, gapSize: 4 })
-          : new THREE.LineBasicMaterial({ color: style.color, transparent: true, opacity: 0.8 });
-        const line = new THREE.LineSegments(geometry, material);
-        if (style.dashed) line.computeLineDistances();
-        scene.add(line);
-        state.edgeLines.push(line);
-      }
-    }
+    clearEdgeLines();
+    if (focus) buildEdgeLines(focus);
     updateLabelSet();
+  }
+
+  function clearEdgeLines() {
+    for (const lines of state.edgeLines ?? []) {
+      scene.remove(lines);
+      lines.geometry.dispose();
+      lines.material.dispose();
+    }
+    state.edgeLines = null;
+  }
+
+  /** Draw the focused neighbourhood's edges, coloured and dashed per kind by
+   * `edgeStyle` (colour alone never carries meaning; gap edges are dashed by default). */
+  function buildEdgeLines(focus) {
+    const byStyle = new Map();
+    for (const edge of state.edges) {
+      const a = state.index.get(edge.from);
+      const b = state.index.get(edge.to);
+      if (!a || !b || !focus.ids.has(edge.from) || !focus.ids.has(edge.to)) continue;
+      const style = edgeStyle(edge.kind);
+      const key = `${style.colour}|${style.dashed ? 1 : 0}`;
+      if (!byStyle.has(key)) byStyle.set(key, { style, points: [] });
+      byStyle.get(key).points.push(...a.node.position, ...b.node.position);
+    }
+    if (!byStyle.size) return;
+    state.edgeLines = [];
+    for (const { style, points } of byStyle.values()) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
+      const material = style.dashed
+        ? new THREE.LineDashedMaterial({ color: style.colour, transparent: true, opacity: 0.8,
+          dashSize: 6, gapSize: 4 })
+        : new THREE.LineBasicMaterial({ color: style.colour, transparent: true, opacity: 0.8 });
+      const lines = new THREE.LineSegments(geometry, material);
+      if (style.dashed) lines.computeLineDistances();
+      scene.add(lines);
+      state.edgeLines.push(lines);
+    }
   }
 
   function updateLabelSet() {
@@ -319,13 +375,15 @@ export function createViewer(canvas, options = {}) {
   }
 
   let downAt = null;
-  canvas.addEventListener('pointerdown', (event) => { downAt = [event.clientX, event.clientY]; });
-  canvas.addEventListener('pointerup', (event) => {
+  const onPointerDown = (event) => { downAt = [event.clientX, event.clientY]; };
+  const onPointerUp = (event) => {
     if (!downAt || Math.hypot(event.clientX - downAt[0], event.clientY - downAt[1]) > 4) return;
     downAt = null;
     const id = pickAt(event.clientX, event.clientY);
     for (const handler of state.pickHandlers) handler(id);
-  });
+  };
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointerup', onPointerUp);
 
   function centreOf(id) {
     const entry = state.index.get(id);
@@ -367,6 +425,7 @@ export function createViewer(canvas, options = {}) {
   return {
     available: true,
     reason: '',
+    glyphs,
     setGroups(groups) {
       state.groups = new Map(groups.map((g) => [g.id, g]));
     },
@@ -386,6 +445,10 @@ export function createViewer(canvas, options = {}) {
     setEdges(edges) {
       state.edges = edges;
       applyFocus();
+    },
+    setRegions(regions) {
+      state.regions = regions ?? [];
+      buildRegions();
     },
     onPick(handler) {
       state.pickHandlers.push(handler);
@@ -438,13 +501,11 @@ export function createViewer(canvas, options = {}) {
     },
     dispose() {
       state.disposed = true;
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointerup', onPointerUp);
       clearMeshes();
-      for (const line of state.edgeLines) {
-        scene.remove(line);
-        line.geometry.dispose();
-        line.material.dispose();
-      }
-      state.edgeLines = [];
+      clearRegions();
+      clearEdgeLines();
       pickTarget.dispose();
       controls.dispose();
       renderer.dispose();

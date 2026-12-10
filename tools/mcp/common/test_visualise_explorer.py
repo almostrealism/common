@@ -189,7 +189,7 @@ const inert = viewer.createViewer({ getContext: () => null });
 
 console.log(JSON.stringify({
   gapDashed: viewer.defaultEdgeStyle('gap').dashed,
-  gapHasColour: typeof viewer.defaultEdgeStyle('gap').color === 'number',
+  gapHasColour: typeof viewer.defaultEdgeStyle('gap').colour === 'number',
   extendsDashed: viewer.defaultEdgeStyle('extends').dashed,
   implementsDashed: viewer.defaultEdgeStyle('implements').dashed,
   onSelectCaptured: captured,
