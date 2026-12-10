@@ -69,6 +69,29 @@ console.log(JSON.stringify({
 """ % (_PRODUCT_LINE, _PRODUCT_COLUMN)
 
 
+_LOGIC_RUNNER = """
+import { Trace } from '%s/trace.js';
+import { stepsFor } from '%s/stepper.js';
+
+// A parse item spanning lines 1-5 through 2-10; a selection that starts on line 1 past that
+// column and ends on line 2 before it must still resolve to the covering item (the end caret
+// must use the end line's own column, not the start column).
+const crossing = new Trace({ payload: { stages: [
+  { id: 'parse', items: [{ id: 'cross', span: [1, 5, 2, 10] }] }] } });
+const sameLine = new Trace({ payload: { stages: [
+  { id: 'parse', items: [{ id: 'same', span: [1, 1, 1, 20] }] }] } });
+
+const stages = ['source', 'tokens', 'parse', 'interpreted', 'built'];
+console.log(JSON.stringify({
+  multilineId: (crossing.smallestCoveringRange(1, 20, 2, 3) || {}).id ?? null,
+  sameLineId: (sameLine.smallestCoveringRange(1, 3, 1, 8) || {}).id ?? null,
+  stepsSuccess: stepsFor(stages, null),
+  stepsParseError: stepsFor(stages, { stage: 'parse' }),
+  stepsUnknownStage: stepsFor(['source', 'tokens', 'parse'], { stage: 'weird' }),
+}));
+""" % (_PDSL.as_uri(), _PDSL.as_uri())
+
+
 class TestWiring(unittest.TestCase):
     """The page and its entry module reference the shell and the app modules."""
 
@@ -154,6 +177,44 @@ class TestTraceUnderNode(unittest.TestCase):
         self.assertIsNotNone(token, "the error position maps to no source token to mark")
         span = out["error"]["span"]
         self.assertEqual([token["span"][0], token["span"][1]], [span[0], span[1]])
+
+
+@unittest.skipIf(_NODE is None, "node is not installed; the Node run is optional")
+class TestTraceLogicUnderNode(unittest.TestCase):
+    """``trace.js`` span arithmetic and ``stepper.js`` step selection, over synthetic inputs."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pdsl-visualiser-logic-")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self):
+        runner = os.path.join(self.tmp, "logic.mjs")
+        with open(runner, "w") as handle:
+            handle.write(_LOGIC_RUNNER)
+        result = subprocess.run([_NODE, runner], capture_output=True, text=True,
+                                timeout=120, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout.strip().splitlines()[-1])
+
+    def test_range_crossing_lines_resolves_to_covering_item(self):
+        self.assertEqual(self._run()["multilineId"], "cross")
+
+    def test_range_on_one_line_still_resolves(self):
+        self.assertEqual(self._run()["sameLineId"], "same")
+
+    def test_steps_unchanged_for_a_successful_trace(self):
+        self.assertEqual(self._run()["stepsSuccess"],
+                         ["source", "tokens", "parse", "interpreted", "built"])
+
+    def test_steps_end_at_the_failing_stage(self):
+        self.assertEqual(self._run()["stepsParseError"],
+                         ["source", "tokens", "parse", "error"])
+
+    def test_steps_fall_back_to_all_stages_for_an_unknown_failing_stage(self):
+        self.assertEqual(self._run()["stepsUnknownStage"],
+                         ["source", "tokens", "parse", "error"])
 
 
 if __name__ == "__main__":

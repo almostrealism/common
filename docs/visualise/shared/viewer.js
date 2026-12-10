@@ -250,6 +250,7 @@ export function createViewer(canvas, options = {}) {
     for (const lines of state.edgeLines ?? []) {
       scene.remove(lines);
       lines.geometry.dispose();
+      lines.material.dispose();
     }
     state.edgeLines = null;
   }
@@ -357,13 +358,15 @@ export function createViewer(canvas, options = {}) {
   }
 
   let downAt = null;
-  canvas.addEventListener('pointerdown', (event) => { downAt = [event.clientX, event.clientY]; });
-  canvas.addEventListener('pointerup', (event) => {
+  const onPointerDown = (event) => { downAt = [event.clientX, event.clientY]; };
+  const onPointerUp = (event) => {
     if (!downAt || Math.hypot(event.clientX - downAt[0], event.clientY - downAt[1]) > 4) return;
     downAt = null;
     const id = pickAt(event.clientX, event.clientY);
     for (const handler of state.pickHandlers) handler(id);
-  });
+  };
+  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointerup', onPointerUp);
 
   function centreOf(id) {
     const entry = state.index.get(id);
@@ -460,6 +463,8 @@ export function createViewer(canvas, options = {}) {
     },
     dispose() {
       state.disposed = true;
+      canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointerup', onPointerUp);
       clearMeshes();
       clearRegions();
       clearEdgeLines();

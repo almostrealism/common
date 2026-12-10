@@ -129,10 +129,13 @@ export class Trace {
   smallestCoveringRange(startLine, startColumn, endLine, endColumn) {
     let best = null;
     let bestSize = Infinity;
+    const endCaret = endLine === startLine
+      ? Math.max(startColumn, endColumn - 1)
+      : endColumn - 1;
     const visit = (item) => {
       if (item.span
           && covers(item.span, startLine, startColumn)
-          && covers(item.span, endLine, Math.max(startColumn, endColumn - 1))) {
+          && covers(item.span, endLine, endCaret)) {
         const size = spanSize(item.span);
         if (size < bestSize) { best = item; bestSize = size; }
       }

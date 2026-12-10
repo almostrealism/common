@@ -100,6 +100,18 @@ public class PdslLoader {
 	private final PdslTrace trace;
 
 	/**
+	 * Resources already parsed during one traced run, keyed by canonical resource path. A traced load
+	 * bypasses the shared {@link #RESOURCE_CACHE} so every stage is recorded, but a single run must
+	 * still record each resource exactly once: {@link #parseResource(String)} parses the root to
+	 * inspect its imports and {@link #mergeResources} parses it again, which would otherwise record the
+	 * root document, its tokens and its parse tree twice and inflate {@code documentCount}. This per-run
+	 * map returns the first parse of a resource for every later request in the same run, so the trace
+	 * holds one document per resource and the built program's nodes are the ones the trace recorded.
+	 * Left empty and unused for an untraced loader, which relies on {@link #RESOURCE_CACHE} instead.
+	 */
+	private final Map<String, PdslNode.Program> runParses = new HashMap<>();
+
+	/**
 	 * Default constructor — produces a loader that uses only the built-ins and the
 	 * {@link PdslExtension extensions} on the classpath.
 	 * Use {@link #PdslLoader(Consumer)} to register domain primitives such as the
@@ -342,10 +354,12 @@ public class PdslLoader {
 	 *
 	 * <p>A traced load bypasses the cache: a cache hit never reaches {@link #parse(String)}, so a
 	 * traced load of an already-cached resource would record no source, token or parse stage.
-	 * A traced loader parses the resource afresh, labelled by its path, and does not cache the
-	 * result. Parsing is a pure function of the text, so the fresh program is structurally
+	 * A traced loader parses the resource afresh, labelled by its path, and does not populate the
+	 * shared cache. Parsing is a pure function of the text, so the fresh program is structurally
 	 * identical to the cached one and the trace's block-to-node links point at the nodes of the
-	 * program actually built.</p>
+	 * program actually built. Within one run it memoizes that fresh parse in {@link #runParses}, so a
+	 * resource reached twice in a run (the root, parsed once to read its imports and again while
+	 * merging) is recorded once rather than duplicated in the trace.</p>
 	 *
 	 * @param classpathResource absolute classpath path to the .pdsl resource
 	 * @return the resource's own parsed program, imports unresolved
@@ -353,8 +367,12 @@ public class PdslLoader {
 	private PdslNode.Program parseSingleResource(String classpathResource) {
 		String resource = normalizeResource(classpathResource);
 		if (trace != null) {
+			PdslNode.Program already = runParses.get(resource);
+			if (already != null) return already;
 			trace.setPendingLabel(resource);
-			return parse(readResource(resource));
+			PdslNode.Program program = parse(readResource(resource));
+			runParses.put(resource, program);
+			return program;
 		}
 		return RESOURCE_CACHE.computeIfAbsent(resource,
 				r -> parse(readResource(r)));

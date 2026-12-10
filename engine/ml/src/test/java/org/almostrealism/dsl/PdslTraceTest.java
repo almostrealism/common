@@ -26,6 +26,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -300,6 +301,37 @@ public class PdslTraceTest extends TestSuiteBase {
 			}
 		}
 		Assert.assertTrue("at least one interpreted definition present", sawDefinitionSpan);
+	}
+
+	/**
+	 * A traced load of an import-bearing resource records each document exactly once. The root is
+	 * parsed first to read its imports and again while merging; because a traced loader bypasses the
+	 * shared parse cache, that second parse would otherwise record the root's source, tokens and parse
+	 * tree a second time — inflating {@code documentCount} and emitting duplicate parse ids that
+	 * collide in the envelope. The per-run parse memoization keeps each resource recorded once.
+	 */
+	@Test(timeout = 120000)
+	public void tracedImportRecordsEachDocumentOnce() {
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
+		loader.parseResource("/pdsl/imports/single.pdsl");
+
+		Assert.assertEquals("root not double-recorded: one source document per imported resource",
+				2, trace.getSource().size());
+		Assert.assertEquals("one parsed program per imported resource", 2, trace.getParse().size());
+
+		Map<String, Object> payload = trace.toPayload();
+		Assert.assertEquals("documentCount counts each resource once",
+				2, ((Number) payload.get("documentCount")).intValue());
+
+		List<String> topLevelIds = new ArrayList<>();
+		for (Map<String, Object> item : items(stage(payload, "parse"))) {
+			topLevelIds.add((String) item.get("id"));
+		}
+		Assert.assertEquals("single_wrap definition appears once in the parse stage",
+				1, topLevelIds.stream().filter("parse/single_wrap"::equals).count());
+		Assert.assertEquals("no duplicate top-level parse ids",
+				topLevelIds.size(), new HashSet<>(topLevelIds).size());
 	}
 
 	/** Returns the payload stage with the given id. */

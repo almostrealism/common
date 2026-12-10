@@ -182,7 +182,9 @@ public class PdslTraceCommand {
 	 * recorded in the trace and reported as a document failure (exit {@code 2}). A {@code layer}
 	 * compiles only when {@code compile} is set, by building the block first and then wrapping it in a
 	 * one-block {@link Model} compiled through the same path the {@code model} kind uses; the block is
-	 * built into a local before the {@code Model} is constructed, so a failed build leaks no model.
+	 * built into a local before the {@code Model} is constructed, so a failed build leaks no model. An
+	 * uncompiled {@code layer} build destroys its block once the trace has recorded it, since the block's
+	 * native resources are not otherwise released.
 	 *
 	 * @param document   the {@code .pdsl} file path or absolute classpath resource
 	 * @param entry      the layer or model name to build
@@ -223,7 +225,8 @@ public class PdslTraceCommand {
 				Block block = loader.buildLayer(program, entry, inputShape, args);
 				model = new Model(inputShape).add(block);
 			} else {
-				loader.buildLayer(program, entry, inputShape, args);
+				Block block = loader.buildLayer(program, entry, inputShape, args);
+				block.destroy();
 			}
 		} catch (PdslParseException e) {
 			trace.recordError("built", e);

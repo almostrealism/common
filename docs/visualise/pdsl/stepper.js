@@ -31,6 +31,24 @@ function el(tag, attrs = {}, ...children) {
 }
 
 /**
+ * The step ids for a trace: the stage ids as they are for a successful trace, or — for an error
+ * trace — the stages through the one the failure was caught in, followed by a synthetic `error`
+ * step. Truncating at the failing stage ends the stepper there rather than walking the user through
+ * the empty later stages `payload.stages` still carries. A failing stage the stage list does not
+ * contain falls back to every stage, so an unexpected stage name never drops a step.
+ *
+ * @param {string[]} stageIds the stage ids present, in processing order
+ * @param {object|null} error the processing error, or null when the trace succeeded
+ * @returns {string[]} the step ids to show
+ */
+export function stepsFor(stageIds, error) {
+  if (!error) return stageIds;
+  const at = stageIds.indexOf(error.stage);
+  const reached = at >= 0 ? stageIds.slice(0, at + 1) : stageIds;
+  return [...reached, 'error'];
+}
+
+/**
  * Wire the stepper and outline over a trace.
  *
  * @param {object} parts the elements: `stepper` (nav), `steps` (ol), `prev`/`next`
@@ -49,7 +67,7 @@ export function createStepper(parts, trace, onSelect, onStage, options = {}) {
   const listening = { signal: options.signal };
   const stageIds = trace.stageIds();
   const error = trace.error();
-  const steps = error ? [...stageIds, 'error'] : stageIds;
+  const steps = stepsFor(stageIds, error);
   let index = 0;
   const outlineItems = new Map();
 
