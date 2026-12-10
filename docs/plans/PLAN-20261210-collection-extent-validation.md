@@ -190,25 +190,36 @@ Notes:
   `tolerateLarge` relaxes the `MAX_SIZE` ceiling; it never makes an unrepresentable size valid.
   This is a deliberate, documented refinement of the previous `total < 0` heuristic, which caught
   only overflows that happened to land negative.
-- **Negative individual dimensions** are still rejected, though not always with the "negative"
-  message. A negative `dims[0]` is caught before the loop. A negative `dims[i]` usually produces
-  a negative product that `requireValidTotal` rejects. When the product of a large running total
-  and a negative dimension exceeds the `long` range (for example `[1L << 59, -32]`, whose true
-  product is `-2^64`), `multiplyExact` throws first and the overflow message is reported instead. Either way the shape
-  is rejected, so the tests should assert the negative message only on small shapes.
+- **Negative individual dimensions** are rejected whenever zero is not tolerated, though not
+  always with the "negative" message. A negative `dims[0]` is caught before the loop. A negative
+  `dims[i]` usually produces a negative product that `requireValidTotal` rejects. When the product
+  of a large running total and a negative dimension exceeds the `long` range (for example
+  `[1L << 59, -32]`, whose true product is `-2^64`), `multiplyExact` throws first and the
+  overflow message is reported instead. The tests should therefore assert the negative message
+  only on small shapes.
+- **With `tolerateZero`, a zero axis still masks a later negative axis.** The check runs on the
+  running product, and once that product is `0` every later product is `0`. So
+  `new TraversalPolicy(true, 0, -5)` is accepted today and stays accepted after this change. The
+  validation as proposed guarantees a valid *total*, not valid individual dimensions. See Open
+  question 9.
 - Keep inline comments within the project limits; the rationale lives in the constructor Javadoc.
 - The constructor Javadoc is updated to state that *every* dimension, including the first, is
   validated, and that overflow is always rejected.
 
 ## Error messages
 
-Current behaviour throws a message-less `IllegalArgumentException`. The fix adds messages (a
-strict improvement; existing `catch (IllegalArgumentException expected)` tests keep passing):
+Current behaviour throws a message-less `IllegalArgumentException`. The fix adds messages and
+keeps the exception type, so any caller that catches `IllegalArgumentException` is unaffected (no
+existing test exercises this path; see "Regression tests"):
 
 - Negative: `Shape <shape> has a negative size: <value>`
 - Forbidden zero: `Shape <shape> has size zero and zero is not permitted`
 - Too large: `Shape <shape> has a size of at least <total>, above the maximum of <MAX_SIZE>`
-  ("at least" because the check fires on the first running product that passes the limit)
+  ("at least" because the check fires on the first running product that passes the limit).
+  With `tolerateZero` the wording can be inexact: a later `0` axis would have brought the true
+  total to zero, e.g. `new TraversalPolicy(true, MAX_SIZE + 1, 0)`. That shape is accepted today,
+  because the oversized `dims[0]` is never checked, and is rejected after the fix. See Open
+  question 9.
 - Overflow: `Total size of <shape> overflows a 64-bit element count`
 - Empty shape when zero not tolerated: `A shape must have at least one dimension`
 
@@ -356,6 +367,22 @@ and the inline-comment / temporary-identifier diff checks.
    axes ever need support, resolve them explicitly from the bound input rather than through
    the sentinel. The only current caller passes a concrete tensor, so neither choice changes
    behaviour today.
+9. **Should each dimension be validated, not only the running total?** The proposed change
+   validates `dims[0]` and then each running product, which is what the tracker task asks for.
+   Under `tolerateZero` a zero axis absorbs everything after it, so a negative or oversized
+   later axis (`[0, -5]`, `[0, MAX_SIZE + 1]`) is still accepted. Checking every `dims[i]` for
+   negativity (and, without `tolerateLarge`, against `MAX_SIZE`) would close that too.
+   *Recommended answer:* keep this branch to the running-total check the task describes. A
+   tolerate-zero shape with a negative axis is invalid, but no audited caller builds one; the
+   only in-tree tolerate-zero construction with a leading zero, `new TraversalPolicy(true, 0, 1)`
+   in `RepeatedDeltaComputationTests`, stays valid either way. The per-axis check can be a
+   follow-up if the person approving the plan wants it, and would then need its own audit of
+   tolerate-zero callers. Most of them use the shape as a coordinate or offset vector rather
+   than a size, where a zero on any axis is normal: `ShapeFeatures.position(...)`, the `pad`
+   depths and positions in `SlicingFeatures`, `CollectionFeatures` and
+   `PackedCollectionEnumerate`. `CollectionEncoder.decode` is the deserialisation case.
+
+<!-- TODO(review): the audit covers single-argument shapes only; 1-D tolerate-zero positions (`position(n)`, 1-D `pad` depths) also get the new dims[0] negativity check and are not audited. -->
 
 ## Estimated complexity
 
