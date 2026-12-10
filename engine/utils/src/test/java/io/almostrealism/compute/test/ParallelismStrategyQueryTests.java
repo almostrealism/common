@@ -17,7 +17,9 @@
 package io.almostrealism.compute.test;
 
 import io.almostrealism.compute.ParallelProcess;
+import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.ParallelismDiversityOptimization;
+import io.almostrealism.compute.ParallelismSettings;
 import io.almostrealism.compute.ParallelismTargetOptimization;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
@@ -30,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 /**
@@ -108,6 +111,20 @@ public class ParallelismStrategyQueryTests extends TestSuiteBase {
 		 */
 		private Process<Process<?, ?>, Object> apply(ProcessOptimizationStrategy strategy) {
 			return strategy.optimize(ProcessContext.base(), this, getChildren(), Collection::stream);
+		}
+
+		/**
+		 * Applies a strategy to this stage and its children in the context that this stage
+		 * creates when it aggregates the given number of elements of its input for each output.
+		 *
+		 * @param strategy    the strategy
+		 * @param aggregation the number of input elements aggregated for each output
+		 * @return the result of the strategy, which may be {@code null}
+		 */
+		private Process<Process<?, ?>, Object> applyAggregating(ProcessOptimizationStrategy strategy,
+																long aggregation) {
+			ProcessContext context = ParallelProcessContext.of(ProcessContext.base(), this, aggregation);
+			return strategy.optimize(context, this, getChildren(), Collection::stream);
 		}
 
 		/**
@@ -338,5 +355,87 @@ public class ParallelismStrategyQueryTests extends TestSuiteBase {
 		Assert.assertEquals(1, a.outputSizeQueries);
 		Assert.assertEquals(1, b.outputSizeQueries);
 		Assert.assertEquals(1, parent.outputSizeQueries);
+	}
+
+	/**
+	 * A parent that aggregates 40 elements of its child for each of its 100 outputs, reading a
+	 * child of parallelism 4000, keeps the child inline: the fused kernel is 100 threads of 40
+	 * operations, far less work than a separate kernel and its buffer cost. The same stages in
+	 * a context with no aggregation are isolated by the scores, so the decision comes from the
+	 * aggregation recorded in the context.
+	 */
+	@Test(timeout = 10000)
+	public void targetKeepsSmallAggregatedChildrenInline() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 4000, 4000), Stage.of("b", 100, 100));
+
+		Stage aggregated = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 40);
+		Assert.assertEquals(List.of(false, false), aggregated.childIsolation());
+
+		Stage plain = (Stage) parent.apply(new ParallelismTargetOptimization());
+		Assert.assertEquals(List.of(true, true), plain.childIsolation());
+	}
+
+	/**
+	 * An aggregating parent whose fused kernel would do too much serial work per thread is
+	 * still decided by the scores: 100 outputs that each aggregate 400 elements of a child of
+	 * parallelism 40,000 exceed the serial limit, and the child is isolated.
+	 */
+	@Test(timeout = 10000)
+	public void targetIsolatesLargeAggregatedChildren() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 40_000, 40_000), Stage.of("b", 100, 100));
+
+		Stage result = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 400);
+		Assert.assertEquals(List.of(true, true), result.childIsolation());
+	}
+
+	/**
+	 * While explicit isolation targets are configured, the small-work fusion rule does not
+	 * apply: the same small aggregating stages that are otherwise kept inline are decided by
+	 * the scores, which isolate the children.
+	 */
+	@Test(timeout = 10000)
+	public void targetIgnoresFusionRuleUnderExplicitIsolation() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 4000, 4000), Stage.of("b", 100, 100));
+
+		Predicate<Process> everything = p -> true;
+		Process.explicitIsolationTargets.add(everything);
+
+		try {
+			Stage result = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 40);
+			Assert.assertEquals(List.of(true, true), result.childIsolation());
+		} finally {
+			Process.explicitIsolationTargets.remove(everything);
+		}
+
+		Stage fused = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 40);
+		Assert.assertEquals(List.of(false, false), fused.childIsolation());
+	}
+
+	/**
+	 * An aggregation over no more than {@link ParallelismSettings#fusionMinAggregationCount}
+	 * elements is left to the scores: 100 outputs that each aggregate 8 elements of a child
+	 * of parallelism 800 are isolated exactly as they are in a context with no aggregation.
+	 */
+	@Test(timeout = 10000)
+	public void targetLeavesSmallAggregationsToScores() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 800, 800), Stage.of("b", 100, 100));
+
+		Stage aggregated = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 8);
+		Stage plain = (Stage) parent.apply(new ParallelismTargetOptimization());
+		Assert.assertEquals(plain.childIsolation(), aggregated.childIsolation());
+	}
+
+	/**
+	 * A parent that is not itself the aggregation its context records, because its largest
+	 * child is not its parallelism times the aggregation count, is left to the scores: an
+	 * aggregation count of 20 with a child of parallelism 4000 under 100 outputs is an
+	 * enclosing reduction's count, and the children are isolated as in a plain context.
+	 */
+	@Test(timeout = 10000)
+	public void targetLeavesInheritedAggregationToScores() {
+		Stage parent = Stage.of("parent", 100, 100, Stage.of("a", 4000, 4000), Stage.of("b", 100, 100));
+
+		Stage aggregated = (Stage) parent.applyAggregating(new ParallelismTargetOptimization(), 20);
+		Assert.assertEquals(List.of(true, true), aggregated.childIsolation());
 	}
 }

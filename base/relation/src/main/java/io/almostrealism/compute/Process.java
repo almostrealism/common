@@ -166,14 +166,15 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	/**
 	 * Optimizes this process using the default base context.
 	 *
-	 * <p>This is a convenience method equivalent to calling
-	 * {@code optimize(ProcessContext.base())}.</p>
+	 * <p>This is the entry point of an optimization pass with this process as its root,
+	 * equivalent to calling {@code optimize(ProcessContext.base(this))}: the context carries
+	 * the {@link ProcessReaders reader counts} of the graph below this process.</p>
 	 *
 	 * @return the optimized process
 	 * @see #optimize(ProcessContext)
-	 * @see ProcessContext#base()
+	 * @see ProcessContext#base(Process)
 	 */
-	default Process<P, T> optimize() { return optimize(ProcessContext.base()); }
+	default Process<P, T> optimize() { return optimize(ProcessContext.base(this)); }
 
 	/**
 	 * Optimizes this process and its children using the given context.

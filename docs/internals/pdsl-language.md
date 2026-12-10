@@ -739,7 +739,8 @@ to route each token to the chosen experts' `swiglu` networks, and its attention 
 residual stream. `causal_lm.pdsl` is the small language model the platform trains from scratch,
 in both of its forward passes: the full window it trains with, from token ids through `embedding` to
 `log_softmax` log-probabilities, and the single position it decodes with through key/value caches.
-`midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec and mixdown assets.
+`midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec, SAME autoencoder and mixdown
+assets.
 
 ## Known limits
 

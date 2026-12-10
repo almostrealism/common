@@ -68,7 +68,8 @@ import java.io.PrintWriter;
  * @see FilterEnvelopeProcessor
  */
 // TODO  This should implement AudioProcessor
-public class MultiOrderFilterEnvelopeProcessor implements EnvelopeProcessor, Destroyable, CellFeatures, EnvelopeFeatures {
+public class MultiOrderFilterEnvelopeProcessor extends AbstractEnvelopeProcessor
+		implements Destroyable, CellFeatures {
 	/** Maximum cutoff frequency in Hz. Envelope peak maps to this frequency. */
 	public static double filterPeak = 20000;
 
@@ -89,21 +90,6 @@ public class MultiOrderFilterEnvelopeProcessor implements EnvelopeProcessor, Des
 
 	/** Pre-allocated buffer for the time-varying cutoff frequency values computed by the envelope. */
 	private final PackedCollection cutoff;
-
-	/** Single-element collection holding the total envelope duration in seconds. */
-	private final PackedCollection duration;
-
-	/** Single-element collection holding the envelope attack time in seconds. */
-	private final PackedCollection attack;
-
-	/** Single-element collection holding the envelope decay time in seconds. */
-	private final PackedCollection decay;
-
-	/** Single-element collection holding the envelope sustain level (0.0–1.0). */
-	private final PackedCollection sustain;
-
-	/** Single-element collection holding the envelope release time in seconds. */
-	private final PackedCollection release;
 
 	/** Compiled evaluable that converts envelope parameters into a time-varying cutoff frequency array. */
 	private Evaluable<PackedCollection> cutoffEnvelope;
@@ -132,13 +118,8 @@ public class MultiOrderFilterEnvelopeProcessor implements EnvelopeProcessor, Des
 		int maxFrames = (int) (maxSeconds * sampleRate);
 
 		cutoff = new PackedCollection(maxFrames);
-		duration = new PackedCollection(1);
-		attack = new PackedCollection(1);
-		decay = new PackedCollection(1);
-		sustain = new PackedCollection(1);
-		release = new PackedCollection(1);
 
-		EnvelopeSection envelope = envelope(cp(duration), cp(attack), cp(decay), cp(sustain), cp(release));
+		EnvelopeSection envelope = envelope();
 		Producer<PackedCollection> env =
 				sampling(sampleRate, () -> envelope.get().getResultant(c(filterPeak)));
 
@@ -147,76 +128,6 @@ public class MultiOrderFilterEnvelopeProcessor implements EnvelopeProcessor, Des
 								v(shape(-1, maxFrames), 1),
 								sampleRate, filterOrder)
 							.get();
-	}
-
-	/**
-	 * Sets the total duration of the envelope in seconds.
-	 * <p>
-	 * This is the total time from the start of the attack phase to the end of the release phase.
-	 * The envelope will reach 0 at this point.
-	 * </p>
-	 *
-	 * @param duration  Total envelope duration in seconds (must be positive)
-	 */
-	@Override
-	public void setDuration(double duration) {
-		this.duration.set(0, duration);
-	}
-
-	/**
-	 * Sets the attack time in seconds.
-	 * <p>
-	 * During the attack phase, the cutoff frequency ramps up from 0 Hz to {@link #filterPeak}.
-	 * The attack time is automatically clamped to 75% of the total duration.
-	 * </p>
-	 *
-	 * @param attack  Attack time in seconds (must be positive)
-	 */
-	@Override
-	public void setAttack(double attack) {
-		this.attack.set(0, attack);
-	}
-
-	/**
-	 * Sets the decay time in seconds.
-	 * <p>
-	 * During the decay phase, the cutoff frequency drops from the peak to the sustain level.
-	 * The decay time is automatically clamped to 25% of the total duration.
-	 * </p>
-	 *
-	 * @param decay  Decay time in seconds (must be positive)
-	 */
-	@Override
-	public void setDecay(double decay) {
-		this.decay.set(0, decay);
-	}
-
-	/**
-	 * Sets the sustain level as a fraction of the peak cutoff frequency.
-	 * <p>
-	 * The sustain level determines the cutoff frequency during the sustain phase,
-	 * as a proportion of {@link #filterPeak}.
-	 * </p>
-	 *
-	 * @param sustain  Sustain level (0.0 to 1.0, where 1.0 = full {@link #filterPeak})
-	 */
-	@Override
-	public void setSustain(double sustain) {
-		this.sustain.set(0, sustain);
-	}
-
-	/**
-	 * Sets the release time in seconds.
-	 * <p>
-	 * During the release phase, the cutoff frequency ramps down from the sustain level to 0 Hz.
-	 * The release begins at the envelope duration and extends backward by the release time.
-	 * </p>
-	 *
-	 * @param release  Release time in seconds (must be positive)
-	 */
-	@Override
-	public void setRelease(double release) {
-		this.release.set(0, release);
 	}
 
 	/**
@@ -406,11 +317,7 @@ public class MultiOrderFilterEnvelopeProcessor implements EnvelopeProcessor, Des
 	@Override
 	public void destroy() {
 		cutoff.destroy();
-		duration.destroy();
-		attack.destroy();
-		decay.destroy();
-		sustain.destroy();
-		release.destroy();
+		destroyParameters();
 		cutoffEnvelope = null;
 		multiOrderFilter = null;
 	}

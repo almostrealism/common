@@ -12,7 +12,8 @@ if _DIR not in sys.path:
     sys.path.insert(0, _DIR)
 
 from snapshot_index import (  # noqa: E402
-    SnapshotIndex, build, main, script_exits, script_header, script_signals,
+    INDEX_VERSION, SnapshotIndex, build, java_type_facts, main, script_exits,
+    script_header, script_signals,
 )
 
 _JAVA = '''package x;
@@ -192,6 +193,123 @@ class TestReader(_Tree):
     def test_load_of_a_missing_file_is_none(self):
         self.assertIsNone(SnapshotIndex.load(os.path.join(self.root, "none.json")))
         self.assertIsNone(SnapshotIndex.load(""))
+
+
+_SHAPES = '''package org.example.shapes;
+
+import java.util.function.Supplier;
+
+/** A shape; the word class { in a comment must not count. */
+public interface Shape<T extends Number> extends Supplier<T>, Comparable<Shape<T>> {
+    String NAME = "interface Fake {";
+}
+'''
+
+_BASE = '''package org.example.shapes;
+
+@Deprecated
+public abstract class AbstractShape<T extends Number>
+        extends Object
+        implements Shape<T>, java.io.Serializable {
+    public static class Inner implements Runnable {
+        public void run() { }
+    }
+    enum Mode { ON, OFF }
+}
+'''
+
+_OTHER = '''package org.example.other;
+
+public record Point(int x, int y) implements Comparable<Point> {
+    public int compareTo(Point p) { return 0; }
+    static class Inner { }
+}
+
+@interface Marker { }
+'''
+
+
+class TestTypeFacts(unittest.TestCase):
+    """``type_facts``: package, kind, supertypes and nesting of Java types."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="snapshot-facts-test-")
+        for rel, text in (("src/org/example/shapes/Shape.java", _SHAPES),
+                          ("src/org/example/shapes/AbstractShape.java", _BASE),
+                          ("src/org/example/other/Point.java", _OTHER)):
+            path = os.path.join(self.root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as handle:
+                handle.write(text)
+        self.data = build(self.root)
+        self.facts = self.data["type_facts"]
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_index_version_is_four(self):
+        self.assertEqual(INDEX_VERSION, 4)
+        self.assertEqual(self.data["version"], 4)
+
+    def test_kinds_and_packages(self):
+        self.assertEqual(self.facts["org.example.shapes.Shape"]["kind"], "interface")
+        self.assertEqual(self.facts["org.example.shapes.AbstractShape"]["kind"], "abstract")
+        self.assertEqual(self.facts["org.example.shapes.AbstractShape.Mode"]["kind"], "enum")
+        self.assertEqual(self.facts["org.example.other.Point"]["kind"], "record")
+        self.assertEqual(self.facts["org.example.other.Marker"]["kind"], "annotation")
+        self.assertEqual(self.facts["org.example.other.Point"]["package"],
+                         "org.example.other")
+
+    def test_supertypes_are_simple_names_with_generics_stripped(self):
+        shape = self.facts["org.example.shapes.Shape"]
+        self.assertEqual(shape["extends"], ["Supplier", "Comparable"])
+        self.assertEqual(shape["implements"], [])
+        base = self.facts["org.example.shapes.AbstractShape"]
+        self.assertEqual(base["extends"], ["Object"])
+        self.assertEqual(base["implements"], ["Shape", "java.io.Serializable"])
+        self.assertEqual(self.facts["org.example.other.Point"]["implements"],
+                         ["Comparable"])
+
+    def test_nested_types_are_keyed_by_their_enclosing_type(self):
+        inner = self.facts["org.example.shapes.AbstractShape.Inner"]
+        self.assertEqual(inner["outer"], "AbstractShape")
+        self.assertEqual(inner["simple"], "Inner")
+        self.assertEqual(inner["implements"], ["Runnable"])
+        self.assertIn("org.example.other.Point.Inner", self.facts)
+        self.assertEqual(self.facts["org.example.other.Marker"]["outer"], "")
+
+    def test_declarations_in_comments_and_literals_are_ignored(self):
+        self.assertNotIn("org.example.shapes.Fake", self.facts)
+        self.assertEqual(sorted(k for k in self.facts if k.startswith("org.example.shapes.")),
+                         ["org.example.shapes.AbstractShape",
+                          "org.example.shapes.AbstractShape.Inner",
+                          "org.example.shapes.AbstractShape.Mode",
+                          "org.example.shapes.Shape"])
+
+    def test_path_and_line_are_recorded(self):
+        fact = self.facts["org.example.shapes.AbstractShape"]
+        self.assertEqual(fact["path"], "src/org/example/shapes/AbstractShape.java")
+        self.assertEqual(fact["line"], 4)
+
+    def test_legacy_types_map_is_unchanged(self):
+        index = SnapshotIndex(self.data)
+        self.assertEqual(self.data["types"]["Inner"],
+                         ["src/org/example/other/Point.java",
+                          "src/org/example/shapes/AbstractShape.java"])
+        self.assertTrue(index.declares_type("Shape"))
+        self.assertFalse(index.declares_type("Supplier"))
+
+    def test_reader_resolves_simple_and_qualified_names(self):
+        index = SnapshotIndex(self.data)
+        self.assertEqual([f["qualified"] for f in index.type_facts("Inner")],
+                         ["org.example.other.Point.Inner",
+                          "org.example.shapes.AbstractShape.Inner"])
+        self.assertEqual(index.type_facts("org.example.other.Point")[0]["kind"], "record")
+        self.assertIn("org.example.shapes.Shape", index.qualified_names())
+        self.assertEqual(SnapshotIndex({}).type_facts("Shape"), [])
+
+    def test_a_file_without_a_package_keys_by_simple_name(self):
+        self.assertIn("Loose", java_type_facts("class Loose { }\n", "Loose.java"))
 
 
 class TestScriptParsing(unittest.TestCase):

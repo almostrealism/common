@@ -16,6 +16,7 @@
 
 package org.almostrealism.dsl;
 
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.relation.Producer;
@@ -179,12 +180,33 @@ public class PdslInterpreter {
 	private final Map<String, PdslNode.StateDef> stateDefs;
 
 	/**
+	 * The trace this interpreter records the interpreted and built stages into, or {@code null} for
+	 * an ordinary build. Every interaction with it is behind a {@code trace != null} guard and is an
+	 * observation of an already-built artefact, so a trace never changes what the interpreter builds.
+	 */
+	private final PdslTrace trace;
+
+	/**
 	 * Create an interpreter for the given parsed program, with the primitives of every
 	 * {@link PdslExtension} on the classpath registered.
 	 *
 	 * @param program the parsed AST
 	 */
 	public PdslInterpreter(PdslNode.Program program) {
+		this(program, null);
+	}
+
+	/**
+	 * Create an interpreter for the given parsed program that records one processing run into
+	 * {@code trace}. The trace observes the interpreted definitions and the blocks each statement
+	 * builds; it never decides anything the interpreter builds, so a build with a trace produces
+	 * exactly the blocks a build without one does.
+	 *
+	 * @param program the parsed AST
+	 * @param trace   the trace to record into, or {@code null} for an ordinary build
+	 */
+	public PdslInterpreter(PdslNode.Program program, PdslTrace trace) {
+		this.trace = trace;
 		this.layerDefs = new HashMap<>();
 		this.configDefs = new HashMap<>();
 		this.modelDefs = new HashMap<>();
@@ -278,7 +300,25 @@ public class PdslInterpreter {
 		if (def == null) {
 			throw new PdslParseException("Layer '" + name + "' not found");
 		}
+		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
 		return buildLayer(def, inputShape, args, programScope(args, requirements));
+	}
+
+	/**
+	 * Builds the interpreted-stage definition records for the trace: one per layer, model, config,
+	 * data and state definition the interpreter sorted from the program, each naming the definition
+	 * and its defining parse node.
+	 *
+	 * @return the definition records, in a stable order by kind
+	 */
+	private List<PdslTrace.DefinitionRecord> definitionRecords() {
+		List<PdslTrace.DefinitionRecord> records = new ArrayList<>();
+		layerDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("layer", name, def)));
+		modelDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("model", name, def)));
+		configDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("config", name, def)));
+		dataDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("data", name, def)));
+		stateDefs.forEach((name, def) -> records.add(new PdslTrace.DefinitionRecord("state", name, def)));
+		return records;
 	}
 
 	/**
@@ -398,6 +438,7 @@ public class PdslInterpreter {
 			}
 			env.set(param.getName(), args.get(param.getName()));
 		}
+		if (trace != null) trace.recordInterpreted(definitionRecords(), args);
 		Model model = new Model(inputShape);
 		interpretModelBody(def.getBody(), model, env);
 		return model;
@@ -581,8 +622,32 @@ public class PdslInterpreter {
 	private void interpretBody(List<PdslNode.Statement> stmts,
 							   SequentialBlock block, Environment env) {
 		for (PdslNode.Statement stmt : stmts) {
-			interpretStatement(stmt, block, env);
+			if (trace == null) {
+				interpretStatement(stmt, block, env);
+				continue;
+			}
+			trace.enterStatement();
+			int before = block.getBlocks().size();
+			try {
+				interpretStatement(stmt, block, env);
+			} finally {
+				trace.exitStatement(stmt, blocksAddedSince(block.getBlocks(), before));
+			}
 		}
+	}
+
+	/**
+	 * Returns the blocks appended to {@code blocks} since it held {@code before} entries, as a copy
+	 * the caller may keep. Used by the trace to attribute the blocks a statement added to that
+	 * statement's node, reading the child-block list every container (a {@link SequentialBlock} or a
+	 * {@link Model}) exposes.
+	 *
+	 * @param blocks the current child-block list
+	 * @param before the size of the list before the statement was interpreted
+	 * @return the newly appended blocks, in order
+	 */
+	private static List<Block> blocksAddedSince(List<Block> blocks, int before) {
+		return new ArrayList<>(blocks.subList(before, blocks.size()));
 	}
 
 	/**
@@ -595,32 +660,55 @@ public class PdslInterpreter {
 	private void interpretModelBody(List<PdslNode.Statement> stmts,
 									Model model, Environment env) {
 		for (PdslNode.Statement stmt : stmts) {
-			if (stmt instanceof PdslNode.ExpressionStatement) {
-				Object result = evaluateExpression(
-						((PdslNode.ExpressionStatement) stmt).getExpression(), env);
-				addToModel(model, result);
-			} else if (stmt instanceof PdslNode.LetStatement) {
-				PdslNode.LetStatement let = (PdslNode.LetStatement) stmt;
-				Object value = evaluateExpression(let.getValue(), env);
-				env.set(let.getName(), value);
-			} else if (stmt instanceof PdslNode.ForStatement) {
-				PdslNode.ForStatement forStmt = (PdslNode.ForStatement) stmt;
-				int start = toInt(evaluateExpression(forStmt.getStart(), env));
-				int end = toInt(evaluateExpression(forStmt.getEnd(), env));
-				for (int i = start; i < end; i++) {
-					Environment loopEnv = new Environment(env);
-					loopEnv.set(forStmt.getVariable(), i);
-					interpretModelBody(forStmt.getBody(), model, loopEnv);
-				}
-			} else if (stmt instanceof PdslNode.StackStatement) {
-				PdslNode.StackStatement stack = (PdslNode.StackStatement) stmt;
-				for (Environment memberEnv : stackMembers(stack, env)) {
-					interpretModelBody(stack.getBody(), model, memberEnv);
-				}
-			} else {
-				throw new PdslParseException(
-						"Unsupported statement in model body: " + stmt.getClass().getSimpleName());
+			if (trace == null) {
+				interpretModelStatement(stmt, model, env);
+				continue;
 			}
+			trace.enterStatement();
+			int before = model.getBlocks().size();
+			try {
+				interpretModelStatement(stmt, model, env);
+			} finally {
+				trace.exitStatement(stmt, blocksAddedSince(model.getBlocks(), before));
+			}
+		}
+	}
+
+	/**
+	 * Interprets a single statement of a model body, adding a block or input to the model. A model
+	 * body allows only an expression, a {@code let}, a {@code for} or a {@code stack}; any other
+	 * statement is rejected.
+	 *
+	 * @param stmt  the statement to interpret
+	 * @param model the model under construction
+	 * @param env   the current variable environment
+	 */
+	private void interpretModelStatement(PdslNode.Statement stmt, Model model, Environment env) {
+		if (stmt instanceof PdslNode.ExpressionStatement) {
+			Object result = evaluateExpression(
+					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
+			addToModel(model, result);
+		} else if (stmt instanceof PdslNode.LetStatement) {
+			PdslNode.LetStatement let = (PdslNode.LetStatement) stmt;
+			Object value = evaluateExpression(let.getValue(), env);
+			env.set(let.getName(), value);
+		} else if (stmt instanceof PdslNode.ForStatement) {
+			PdslNode.ForStatement forStmt = (PdslNode.ForStatement) stmt;
+			int start = toInt(evaluateExpression(forStmt.getStart(), env));
+			int end = toInt(evaluateExpression(forStmt.getEnd(), env));
+			for (int i = start; i < end; i++) {
+				Environment loopEnv = new Environment(env);
+				loopEnv.set(forStmt.getVariable(), i);
+				interpretModelBody(forStmt.getBody(), model, loopEnv);
+			}
+		} else if (stmt instanceof PdslNode.StackStatement) {
+			PdslNode.StackStatement stack = (PdslNode.StackStatement) stmt;
+			for (Environment memberEnv : stackMembers(stack, env)) {
+				interpretModelBody(stack.getBody(), model, memberEnv);
+			}
+		} else {
+			throw new PdslParseException(
+					"Unsupported statement in model body: " + stmt.getClass().getSimpleName());
 		}
 	}
 
@@ -1037,6 +1125,14 @@ public class PdslInterpreter {
 		List<Object> args = new ArrayList<>();
 		for (PdslNode.Expression argExpr : call.getArguments()) {
 			args.add(evaluateExpression(argExpr, env));
+		}
+
+		if (trace != null && trace.inStatement()) {
+			for (Object arg : args) {
+				if (arg instanceof Shape) {
+					trace.recordWeight(((Shape<?>) arg).getShape());
+				}
+			}
 		}
 
 		ProgramScope programScope = env.programScope();

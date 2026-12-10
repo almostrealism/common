@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.computations.test;
 
+import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
@@ -35,6 +36,16 @@ import java.util.function.Function;
  * <p>Each analytic Jacobian is checked against central differences of the forward computation,
  * evaluated at points kept away from the non-differentiable locations (the kink of {@code abs},
  * ties in {@code min}, and the integer boundaries of {@code mod} and {@code floor}).</p>
+ *
+ * <p>A second group of tests covers derivatives that reach the expression-level delta of a
+ * masked expression ({@link io.almostrealism.expression.Mask}, which
+ * {@link io.almostrealism.expression.Conditional#create} produces whenever one branch is a
+ * literal zero). These are the nested delta of an element-wise op (whose first-order Jacobian is
+ * a {@link io.almostrealism.collect.DiagonalCollectionExpression}, a diagonal of masks), the delta
+ * of {@code diagonal(...)} itself, and the full and reduced deltas of a conditional with a
+ * literal-zero branch. Before the {@code Mask.delta} fix the mask was dropped, so the derivative
+ * of the masked branch leaked into the elements the condition switches off; each test fails in
+ * that state and passes once the mask is preserved.</p>
  *
  * @author Michael Murray
  */
@@ -239,6 +250,201 @@ public class ExpressionDeltaCoverageTests extends TestSuiteBase {
 		assertDeltaMatchesCentralDifference("max(2x, w)",
 				x -> max(x.multiply(2.0), cp(w)),
 				pack(0.5, 1.5, 2.0, 3.0));
+	}
+
+	/**
+	 * Tests the second derivative of {@code tanh(x)}: the first derivative is written as
+	 * {@code (1 - tanh(x)^2) dx}, a {@link io.almostrealism.expression.Difference}, so
+	 * differentiating it again requires the derivative of a difference,
+	 * {@code d/dx (1 - tanh(x)^2) = -2 tanh(x) (1 - tanh(x)^2)}. Each point is a single-element
+	 * input, so the first derivative is a scalar and the check is the second derivative itself.
+	 */
+	@Test(timeout = 120000)
+	public void differenceDelta() {
+		for (double x0 : new double[] { -0.8, 0.3, 1.1 }) {
+			assertDeltaMatchesCentralDifference("d/dx tanh(x) at " + x0,
+					x -> tanh(x).delta(x), pack(x0));
+		}
+	}
+
+	/**
+	 * Verifies the Jacobian of a reduced delta ({@link ReduceAxis#OUT} and {@link ReduceAxis#IN})
+	 * against central differences of the forward computation.
+	 *
+	 * <p>The numerical Jacobian {@code J} is formed exactly as in
+	 * {@link #assertDeltaMatchesCentralDifference}, by perturbing each input element in the
+	 * computation graph and re-evaluating the compiled forward pass. The vector-Jacobian product
+	 * {@code gᵀJ} is then compared against {@code delta(target, OUT, g)} and the Jacobian-vector
+	 * product {@code J t} against {@code delta(target, IN, t)}. Non-uniform {@code g} and {@code t}
+	 * make a leaked derivative in any single column or row visible in the contracted result. This
+	 * is the path a training gradient takes.</p>
+	 *
+	 * @param name      a label used in assertion messages
+	 * @param build     constructs the forward computation over a given input producer
+	 * @param input     the point at which the derivative is evaluated
+	 * @param outWeight the weight {@code g} for the {@link ReduceAxis#OUT} product, shaped like the output
+	 * @param inWeight  the weight {@code t} for the {@link ReduceAxis#IN} product, shaped like the input
+	 */
+	private void assertReducedDeltaMatchesCentralDifference(String name,
+															Function<CollectionProducer, CollectionProducer> build,
+															PackedCollection input,
+															PackedCollection outWeight,
+															PackedCollection inWeight) {
+		int n = input.getShape().getTotalSize();
+		CollectionProducer xp = cp(input);
+		CollectionProducer forward = build.apply(xp);
+		int out = forward.get().evaluate().getShape().getTotalSize();
+
+		double[][] jacobian = new double[out][n];
+		for (int j = 0; j < n; j++) {
+			CollectionProducer oneHot = equals(integers(0, n), c((double) j));
+			PackedCollection plus = cp(input).add(oneHot.multiply(STEP)).get().evaluate().reshape(n);
+			PackedCollection minus = cp(input).add(oneHot.multiply(-STEP)).get().evaluate().reshape(n);
+			double[] fPlus = toArray(build.apply(cp(plus)).get().evaluate());
+			double[] fMinus = toArray(build.apply(cp(minus)).get().evaluate());
+
+			for (int i = 0; i < out; i++) {
+				jacobian[i][j] = (fPlus[i] - fMinus[i]) / (2.0 * STEP);
+			}
+		}
+
+		double[] g = toArray(outWeight);
+		double[] t = toArray(inWeight);
+
+		double[] reducedOut = toArray(forward.delta(xp, ReduceAxis.OUT, cp(outWeight)).evaluate());
+		for (int j = 0; j < n; j++) {
+			double expected = 0.0;
+			for (int i = 0; i < out; i++) {
+				expected += g[i] * jacobian[i][j];
+			}
+			assertEquals(name + " OUT d[" + j + "]", expected, reducedOut[j], TOLERANCE);
+		}
+
+		double[] reducedIn = toArray(forward.delta(xp, ReduceAxis.IN, cp(inWeight)).evaluate());
+		for (int i = 0; i < out; i++) {
+			double expected = 0.0;
+			for (int j = 0; j < n; j++) {
+				expected += jacobian[i][j] * t[j];
+			}
+			assertEquals(name + " IN d[" + i + "]", expected, reducedIn[i], TOLERANCE);
+		}
+	}
+
+	/**
+	 * Tests the second derivative of {@code tanh(x)} for a multi-element input, where the first
+	 * derivative is a diagonal Jacobian of masks. The second derivative is zero everywhere except
+	 * {@code [a][a][a] = f''(x_a)}; a dropped mask leaks {@code f''(x_a)} into every off-diagonal
+	 * row, so the first off-diagonal entry (central difference zero) catches the defect.
+	 */
+	@Test(timeout = 240000)
+	public void nestedTanhDelta() {
+		assertDeltaMatchesCentralDifference("tanh(x).delta(x)",
+				x -> tanh(x).delta(x), pack(-0.8, 0.3, 1.1));
+	}
+
+	/** Tests the nested delta of {@code sin(x)} for a multi-element input (diagonal of masks). */
+	@Test(timeout = 240000)
+	public void nestedSineDelta() {
+		assertDeltaMatchesCentralDifference("sin(x).delta(x)",
+				x -> sin(x).delta(x), pack(-0.8, 0.3, 1.1));
+	}
+
+	/** Tests the nested delta of {@code cos(x)} for a multi-element input (diagonal of masks). */
+	@Test(timeout = 240000)
+	public void nestedCosineDelta() {
+		assertDeltaMatchesCentralDifference("cos(x).delta(x)",
+				x -> cos(x).delta(x), pack(-0.8, 0.3, 1.1));
+	}
+
+	/** Tests the nested delta of {@code exp(x)} for a multi-element input (diagonal of masks). */
+	@Test(timeout = 240000)
+	public void nestedExpDelta() {
+		assertDeltaMatchesCentralDifference("exp(x).delta(x)",
+				x -> x.exp().delta(x), pack(-0.8, 0.3, 1.1));
+	}
+
+	/** Tests the nested delta of {@code sigmoid(x)} for a multi-element input (diagonal of masks). */
+	@Test(timeout = 240000)
+	public void nestedSigmoidDelta() {
+		assertDeltaMatchesCentralDifference("sigmoid(x).delta(x)",
+				x -> x.sigmoid().delta(x), pack(-0.8, 0.3, 1.1));
+	}
+
+	/**
+	 * Tests the nested delta of {@code x * x}, whose first-order Jacobian is built by the product
+	 * rule as a sum of diagonals (each a diagonal of masks). The second derivative is a constant
+	 * two on the {@code [a][a][a]} diagonal and zero elsewhere.
+	 */
+	@Test(timeout = 240000)
+	public void nestedProductDelta() {
+		assertDeltaMatchesCentralDifference("(x*x).delta(x)",
+				x -> x.multiply(x).delta(x), pack(-0.8, 0.3, 1.1));
+	}
+
+	/**
+	 * Tests the first-order Jacobian of {@code diagonal(sin(x))}, whose entries are masks
+	 * ({@code row == col ? sin(x) : 0}) built through the chain-rule {@code InputStub} path.
+	 * A dropped mask fills the off-diagonal entries with {@code cos(x)}.
+	 */
+	@Test(timeout = 120000)
+	public void diagonalChainDelta() {
+		assertDeltaMatchesCentralDifference("diagonal(sin(x))",
+				x -> diagonal(sin(x)), pack(-0.8, 0.3, 1.1));
+	}
+
+	/**
+	 * Tests the first-order Jacobian of {@code diagonal(x)} itself, taking the expression-level
+	 * delta of a diagonal of masks directly ({@code deltaMatrix} path).
+	 */
+	@Test(timeout = 120000)
+	public void diagonalDelta() {
+		assertDeltaMatchesCentralDifference("diagonal(x)",
+				x -> diagonal(x), pack(-0.8, 0.3, 1.1));
+	}
+
+	/**
+	 * Tests the full Jacobian of a zero-branch conditional {@code x > 1 ? 2x : 0}: the false
+	 * branch is a literal zero, so each element is a {@link io.almostrealism.expression.Mask}.
+	 * Where the condition is false the derivative must be zero; a dropped mask yields {@code 2}
+	 * there. Evaluation points straddle the threshold and none sits on the boundary.
+	 */
+	@Test(timeout = 120000)
+	public void zeroBranchConditionalDelta() {
+		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
+		assertDeltaMatchesCentralDifference("x > 1 ? 2x : 0",
+				x -> greaterThanConditional(x, cp(threshold), x.multiply(2.0), c(0.0)),
+				pack(0.2, 0.7, 1.5, 2.5));
+	}
+
+	/**
+	 * Tests the full Jacobian of the relu-like zero-branch conditional {@code x > 0 ? x : 0},
+	 * where the true branch is the differentiated input itself. Its derivative is the step function
+	 * (one where {@code x > 0}, zero elsewhere); a dropped mask makes it one everywhere. The
+	 * conditional form is used (rather than {@code greaterThan(x, 0, x, 0)}, which lowers to a
+	 * {@code GreaterThanCollection} that never builds a {@link io.almostrealism.expression.Mask})
+	 * so the masked-expression delta path is exercised.
+	 */
+	@Test(timeout = 120000)
+	public void reluConditionalDelta() {
+		PackedCollection threshold = pack(0.0, 0.0, 0.0, 0.0);
+		assertDeltaMatchesCentralDifference("x > 0 ? x : 0",
+				x -> greaterThanConditional(x, cp(threshold), x, c(0.0)),
+				pack(-1.5, -0.5, 0.7, 2.5));
+	}
+
+	/**
+	 * Tests the reduced ({@link ReduceAxis#OUT} and {@link ReduceAxis#IN}) deltas of the zero-branch
+	 * conditional {@code x > 1 ? 2x : 0} — the gradient path taken during training. Before the fix
+	 * both contractions leak the masked branch's derivative through the switched-off elements.
+	 */
+	@Test(timeout = 120000)
+	public void zeroBranchConditionalReducedDelta() {
+		PackedCollection threshold = pack(1.0, 1.0, 1.0, 1.0);
+		assertReducedDeltaMatchesCentralDifference("x > 1 ? 2x : 0",
+				x -> greaterThanConditional(x, cp(threshold), x.multiply(2.0), c(0.0)),
+				pack(0.2, 0.7, 1.5, 2.5),
+				pack(0.5, -1.0, 2.0, 1.5),
+				pack(1.0, -2.0, 0.5, 3.0));
 	}
 
 	/**
