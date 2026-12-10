@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-10
 closed:
 tracker: [130005e1-0dad-45d6-ae16-2d050fcf4f99]
@@ -64,7 +64,7 @@ every edge of ≥ 1 synapse at annotation minconf 0.5, sign −1 for GABA/glutam
 | Sugar (`LB3a`–`LB3d`, both sides, 77 neurons), 100 Hz, AR / Brian2 | 145.60 / 143.73 | 31.60 / 30.70 |
 | Sugar, 150 Hz, AR / Brian2 | 154.77 / 156.10 | 37.47 / 37.93 |
 | Sugar, 200 Hz, AR / Brian2 | 159.40 / 159.37 | 40.27 / 40.53 |
-| Control (77 positions spread, less the gustatory class), 150 Hz, AR | 3.77 | ≈ 0 |
+| Control (77 positions spread, less the gustatory class), 150 Hz, AR | 3.77 | 0.83 (measured in the verification run) |
 | Control, 150 Hz, Brian2 (two independent runs) | 1.17, 1.50 | 0.0, 0.07 |
 | Control without `GNG103` (body 162461), 150 Hz, Brian2 | 6.97 | 1.33 |
 
@@ -189,7 +189,7 @@ Measured against this criterion:
 
 | | Left: control / bound | Right: control / bound |
 |---|---|---|
-| AR (the failing run) | 3.77 / 7.81 (2.4%) | ≈ 0 / 1.90 |
+| AR (the failing run, and the verification run) | 3.77 / 7.81 (2.4%) | 0.83 / 1.90 (2.2%) |
 | Brian2, run 1 / run 2 | 1.17, 1.50 / 7.81 (0.7–1.0%) | 0.0, 0.07 / 1.90 |
 | Brian2 without `GNG103` (not the test's set) | 6.97 / 7.81 (4.5%) | 1.33 / 1.90 (3.5%) |
 
@@ -312,7 +312,10 @@ ignites within 30–90 ms and is steady.
   doc) silently change subject as well. A new CSR directory and a property for it would avoid
   that, at the cost of a second MaleCNS dataset that every MaleCNS consumer has to choose between.
 - The cell-type rate work's assets under `male-cns/cell-type-matrix` and
-  `cell-type-rate-reference` derive from the current CSR and would need a decision of their own.
+  `cell-type-rate-reference` are built by `male_cns_cell_types.py` from the raw MaleCNS release, not
+  from the neuron-level CSR, so a `--min-count` threshold or a `w_syn` change leaves them as they
+  are. Only a restricted body set implemented in the shared `male_cns.py` reading code could reach
+  them, and would then need a decision of its own.
 - The internals doc's MaleCNS numbers (sections 6 and 7, the throughput figures) are rewritten.
 
 ### What has to be regenerated and rerun
@@ -320,8 +323,9 @@ ignites within 30–90 ms and is steady.
 On the macOS/Metal host that holds the data, written by the owner or by an account that can write
 the shared directory:
 
-1. Reconvert (only for the threshold or body-set levers): `connectome_csr.py --dataset male-cns --min-count <k>`
-   to a new directory, then `NeuronConnectomeDatasetTest.maleCnsTotals`/`maleCnsSpotChecks` against it.
+1. Reconvert (only for the threshold or body-set levers): `connectome_csr.py --dataset male-cns
+   --source <MaleCNS release dir> --output <new csr dir> --min-count <k>` (`--source` and `--output`
+   are required), then `NeuronConnectomeDatasetTest.maleCnsTotals`/`maleCnsSpotChecks` against it.
 2. Regenerate the three Brian2 references (`brian2_reference.py experiment --repo <model repo>
    --connectome <new csr dir> --name male-cns_<rate>Hz --stimulate-types LB3a,LB3b,LB3c,LB3d
    [--synapse-weight <mV>] --rate 100|150|200 --trials 30 --processes 15 --output <dir>`), about 6 minutes each.
@@ -370,11 +374,12 @@ letting it decide whether a test passes.
 
 ## Implementation steps (option 1, after the owner records the decision)
 
-1. **Record the decision** on tracker task `130005e1-0dad-45d6-ae16-2d050fcf4f99`: the option, the
-   fraction (5% unless the owner sets another), the denominator (the Brian2 150 Hz reference),
-   and that FlyWire keeps its silence assertion. Store it as an ar-manager memory as well.
-2. **Confirm the citations** about the authors' calibration and controls (see "What the original
-   model's authors validated"), and cite them in the internals doc.
+1. **Confirm the citations** about the authors' calibration and controls (see "What the original
+   model's authors validated") and show them to the owner, since they can change the
+   recommendation; cite them in the internals doc.
+2. **Record the decision** on tracker task `130005e1-0dad-45d6-ae16-2d050fcf4f99`, after step 1:
+   the option, the fraction (5% unless the owner sets another), the denominator (the Brian2 150 Hz
+   reference), and that FlyWire keeps its silence assertion. Store it as an ar-manager memory as well.
 3. **Change the test** in `ConnectomeNetworkDatasetTest`:
    - Factor out the control run (select the evenly spread neurons outside the excluded set, run
      `ConnectomeNetwork.meanRates` at 150 Hz, destroy the network, return the rates). Keep

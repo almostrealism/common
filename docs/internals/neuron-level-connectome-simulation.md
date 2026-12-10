@@ -330,6 +330,30 @@ authors' `model.run_exp` run in Brian2 on the same connectome. It passes on Meta
 150 and 200 Hz: MN9 within 5%, a median relative difference of at most 1.3% and a 90th
 percentile of at most 4.3% over every neuron above 10 Hz.
 
+Each connectome also has a negative control: the experiment's rate (150 Hz), trials and synapse
+weight, given instead to as many positions spread evenly over the connectome, less any that fall on
+the stimulated class. The two controls carry different criteria:
+
+| Control | Input | Criterion | Measured on Metal |
+|---|---|---|---|
+| FlyWire 630, `nonGustatoryInputLeavesMn9Silent` | 21 positions, less the sugar GRNs | MN9 silent, 0 ± 0.5 Hz | 0.0 Hz |
+| MaleCNS, `maleCnsNonGustatoryInputIsSelectiveForMn9` | 77 positions, less the gustatory class (77 driven) | each MN9 at most 5% of its rate in the Brian2 150 Hz sugar reference | left 3.77 Hz (2.4% of 156.10 Hz), right 0.83 Hz (2.2% of 37.93 Hz) |
+
+MaleCNS is held to selectivity rather than silence because the published model itself is not silent
+there (section 7): the authors' `model.run_exp` in Brian2, given the identical control input, fires
+the left MN9 at 1.17 Hz and, in an independent repeat, 1.50 Hz (0.75% and 0.96% of its sugar rate),
+and no correct simulation can do better than the reference. A silence criterion on MaleCNS would test
+the model, not the platform. Shiu et al. built and checked the model on FlyWire, and what they
+validated is that the right sensory input drives MN9 and other input does not drive it comparably,
+which is what the selectivity bound expresses. The 5% fraction is the same relative scale as the MN9
+agreement tolerance above, a factor of 5–7 above both Brian2 runs, and still fails any model in which
+arbitrary input drives MN9 to a twentieth of its sugar response. The margin is not large: under this
+weaker input the activity varies widely between trials, and one Brian2 run on a different 77-neuron
+set (without the premotor neuron `GNG103`) reached a ratio of 4.5% on the left MN9. The test's input
+set and Poisson seed are fixed, so a rerun on the same host repeats its result, but a change to the
+spreading rule, the excluded class, the seed or the number of replicas puts the control on different
+input. The three MaleCNS comparisons, not the control, are what catch a platform regression.
+
 ---
 
 ## 7. Known limits
@@ -356,9 +380,12 @@ percentile of at most 4.3% over every neuron above 10 Hz.
   activity (about 13k neurons above 10 Hz) under any input of the size of the sugar GRN set. MN9
   still separates sugar input from other input by a factor of 20 or more, but the negative control
   finds it at a few hertz rather than silent, in Brian2 as in the platform. Under that weaker input
-  the trial-to-trial variance is large: two Brian2 runs differ by a median of about 24%. The
-  criterion for MaleCNS, or its adaptation (a synapse-count threshold or weight), is open tracker
-  work. The dataset tests
+  the trial-to-trial variance is large: two Brian2 runs differ by a median of about 24%. This is a
+  settled property of the published model on this connectome, not a platform defect: the MaleCNS
+  control is held to selectivity (section 6), and the model is run unchanged rather than adapted
+  with a synapse-count threshold or a MaleCNS-specific weight, neither of which the authors set or
+  the data determines. The platform's MaleCNS results are therefore "the published model on
+  MaleCNS", not a biologically calibrated MaleCNS model. The dataset tests
   (`NeuronConnectomeDatasetTest`, `ConnectomeNetworkDatasetTest`) require their curated datasets on
   every host — a missing dataset fails the test, it is never gated into a skip — and are excluded
   from the pipeline profile as long-running.
