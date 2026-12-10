@@ -138,7 +138,12 @@ public class RepositoryUrlTest extends TestSuiteBase {
      * The {@code <transport>::<address>} remote-helper form is recognised, and
      * nothing else is: a recognised remote (including an IPv6 host whose own
      * {@code ::} must not be mistaken for the helper separator), a bare local
-     * path, and an absent URL are all reported as not using it.
+     * path, and an absent URL are all reported as not using it. The transport
+     * name follows git's own scheme-character rule (an alphanumeric first
+     * character, then alphanumerics, {@code +}, {@code -} or {@code .}): git
+     * stops scanning at any other character, so a prefix such as
+     * {@code foo_bar::} never reaches the {@code ::} check and git does not
+     * start a helper for it.
      */
     @Test(timeout = 10000)
     public void usesRemoteHelperTransportFlagsOnlyTheRemoteHelperForm() {
@@ -154,6 +159,9 @@ public class RepositoryUrlTest extends TestSuiteBase {
         for (String blank : new String[] { null, "", "   " }) {
             Assert.assertFalse(String.valueOf(blank),
                     new RepositoryUrl(blank).usesRemoteHelperTransport());
+        }
+        for (String notSchemeChars : new String[] { "foo_bar::address", "+foo::address", "-foo::x" }) {
+            Assert.assertFalse(notSchemeChars, new RepositoryUrl(notSchemeChars).usesRemoteHelperTransport());
         }
     }
 
