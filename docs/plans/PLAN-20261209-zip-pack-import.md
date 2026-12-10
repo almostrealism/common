@@ -630,8 +630,10 @@ test_classes:["SamplePackArchiveTest","ArchiveEntryTest"]`.
 - **R3: stale identifiers cached by path in `FileWaveDataProvider`.** If a path is deleted and
   re-created with different bytes in the same JVM, `getIdentifier()` returns the old MD5. The
   importer never overwrites, but it can write to a path that previously held other content.
-  *Recommended:* phase 1 adds `FileWaveDataProvider.forgetIdentifier(String path)`, which removes
-  the path from the static map and is placed on the type that owns the cache. The importer calls it
+  The same holds for the static corrupt-file list: a valid file written where a malformed one once
+  failed to read would be reported unreadable. *Recommended:* phase 1 adds
+  `FileWaveDataProvider.forget(String path)`, which removes the path from both static caches and is
+  placed on the type that owns them. The importer calls it
   for each target before the move, and phase B's identifier check (§7.6) catches any remaining
   mismatch. Making the cache validate by size and modification time is a broader fix and is left
   out of scope.
@@ -669,8 +671,8 @@ The harness commits each session as a single commit. These are the logical units
 1 to 3 do not depend on `402150fe`.
 
 1. **Shared rules on existing types.** `FileWaveDataProviderNode.isSupported(String)`, with `get()`
-   delegating to it and the short-name throw fixed, and `FileWaveDataProvider.forgetIdentifier(String)`
-   (R3). Tests: the support predicate, and a forgotten identifier being recomputed.
+   delegating to it and the short-name throw fixed, and `FileWaveDataProvider.forget(String)`
+   (R3). Tests: the support predicate, and a forgotten path being re-hashed and re-read.
 2. **The archive's catalogue and its safety rules.** `ArchiveEntry` (normalisation and
    `resolveWithin`, `isSymlink`, `isMetadata`, `isDirectory`), `ArchiveLimits`, and
    `SamplePackArchive.entries()` with the central-directory read. Tests: `ArchiveEntryTest`, and the

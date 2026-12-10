@@ -951,6 +951,85 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A pre-existing symlink in the destination is rejected even when it points
+	 * inside the destination: an entry under {@code alias/}, where {@code alias}
+	 * links to {@code real/}, is unsafe rather than silently written to
+	 * {@code real/}, and an unrelated entry in the same archive still imports.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void internalSymlinkAncestorRejected() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path dest = root.toPath().resolve("incoming");
+			Path real = dest.resolve("real");
+			Files.createDirectories(real);
+
+			try {
+				Files.createSymbolicLink(dest.resolve("alias"), real);
+			} catch (UnsupportedOperationException e) {
+				return;
+			}
+
+			Map<String, byte[]> entries = new LinkedHashMap<>();
+			entries.put("alias/sub/x.wav", wavBytes(0.1, FRAMES));
+			entries.put("Pack/y.wav", wavBytes(0.2, FRAMES));
+			Path archive = newArchive("internallink", entries, StandardCharsets.UTF_8);
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertEquals(1, report.rejected().size());
+			Assert.assertEquals("alias/sub/x.wav", report.rejected().get(0).name());
+			Assert.assertEquals(Reason.UNSAFE_PATH, report.rejected().get(0).reason());
+			Assert.assertFalse("nothing may be written through the link",
+					Files.exists(real.resolve("sub")));
+			Assert.assertEquals(1, report.imported().size());
+			Assert.assertTrue(Files.isRegularFile(dest.resolve("Pack/y.wav")));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A dangling symlink in the destination is rejected as an unsafe ancestor
+	 * rather than reported as a path conflict, and the link is left untouched.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void danglingSymlinkAncestorRejected() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path dest = root.toPath().resolve("incoming");
+			Files.createDirectories(dest);
+			Path link = dest.resolve("gone");
+
+			try {
+				Files.createSymbolicLink(link, dest.resolve("nowhere"));
+			} catch (UnsupportedOperationException e) {
+				return;
+			}
+
+			Path archive = newArchive("dangling", singleEntry("gone/x.wav", wavBytes(0.1, FRAMES)),
+					StandardCharsets.UTF_8);
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertTrue(hasReason(report.rejected(), Reason.UNSAFE_PATH));
+			Assert.assertFalse(hasReason(report.rejected(), Reason.PATH_CONFLICT));
+			Assert.assertTrue(report.imported().isEmpty());
+			Assert.assertTrue("the dangling link is left in place", Files.isSymbolicLink(link));
+			Assert.assertFalse("the link target is not created", Files.exists(dest.resolve("nowhere")));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
 	 * A failure after the destination has been prepared — here an archive that is
 	 * not a readable ZIP, which fails as the catalogue is read — rolls back the
 	 * destination this import created and rethrows the documented

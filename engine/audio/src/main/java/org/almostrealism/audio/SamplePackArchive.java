@@ -747,7 +747,7 @@ public class SamplePackArchive implements ConsoleFeatures {
 					return;
 				}
 
-				FileWaveDataProvider.forgetIdentifier(target.toString());
+				FileWaveDataProvider.forget(target.toString());
 				Files.move(part, target);
 			} catch (FileAlreadyExistsException e) {
 				deleteQuietly(part);
@@ -755,7 +755,7 @@ public class SamplePackArchive implements ConsoleFeatures {
 					rejected.add(new Entry(entry.name(), Reason.PATH_CONFLICT, target, null));
 					return;
 				}
-				FileWaveDataProvider.forgetIdentifier(target.toString());
+				FileWaveDataProvider.forget(target.toString());
 				String existing = new FileWaveDataProvider(target.toString()).getIdentifier();
 				if (identity.equals(existing)) {
 					skipped.add(new Entry(entry.name(), Reason.ALREADY_PRESENT, target, identity));
@@ -777,7 +777,9 @@ public class SamplePackArchive implements ConsoleFeatures {
 		 * Returns whether a staged file is a readable WAV. A malformed header makes
 		 * {@link FileWaveDataProvider#isReadable()} throw on its first read (it marks
 		 * the file corrupt as it does so), so that throw is treated here as "not
-		 * readable" — the corrupt entry is rejected rather than propagated.
+		 * readable" — the corrupt entry is rejected rather than propagated. The
+		 * staged path is unique and is moved or deleted next, so whatever the probe
+		 * cached about it is forgotten afterwards rather than accumulating.
 		 *
 		 * @param staged the staged file
 		 * @return true if the file reads as a WAV
@@ -787,6 +789,8 @@ public class SamplePackArchive implements ConsoleFeatures {
 				return new FileWaveDataProvider(staged.toString()).isReadable();
 			} catch (RuntimeException e) {
 				return false;
+			} finally {
+				FileWaveDataProvider.forget(staged.toString());
 			}
 		}
 
@@ -811,7 +815,7 @@ public class SamplePackArchive implements ConsoleFeatures {
 		private Path knownFile(String identity) {
 			File indexed = library.indexedFileFor(identity);
 			if (indexed != null && indexed.isFile() && isWithinLibrary(indexed.toPath())) {
-				FileWaveDataProvider.forgetIdentifier(indexed.toString());
+				FileWaveDataProvider.forget(indexed.toString());
 				if (identity.equals(library.indexFile(indexed))) return indexed.toPath();
 			}
 
@@ -834,18 +838,28 @@ public class SamplePackArchive implements ConsoleFeatures {
 		}
 
 		/**
-		 * Returns whether the nearest existing ancestor of a path resolves, following
-		 * any links, to a location inside the destination. This is checked before any
-		 * directory is created so that a pre-existing symlink in the destination (for
-		 * example {@code destination/Drums -> /outside}) cannot cause a descendant
-		 * directory to be created through it outside the library and then only
-		 * discovered after the fact.
+		 * Returns whether a directory lies inside the destination with no symbolic
+		 * link between the destination and it, and its nearest existing ancestor
+		 * resolves inside the destination. This is checked before any directory is
+		 * created, so a pre-existing link in the destination can neither carry a
+		 * descendant outside the library (for example
+		 * {@code destination/Drums -> /outside}) nor silently redirect an entry to
+		 * another place inside it ({@code destination/alias -> destination/real}
+		 * would write {@code alias/x.wav} to {@code real/x.wav}). A dangling link is
+		 * rejected the same way.
 		 *
 		 * @param dir the directory whose ancestry to check
-		 * @return true if the nearest existing ancestor lies within the destination
+		 * @return true if no link lies on the path and the nearest existing ancestor
+		 *         lies within the destination
 		 * @throws IOException if a real path cannot be read
 		 */
 		private boolean ancestorWithinDestination(Path dir) throws IOException {
+			if (dir == null || !dir.startsWith(destinationReal)) return false;
+
+			for (Path p = dir; !p.equals(destinationReal); p = p.getParent()) {
+				if (Files.isSymbolicLink(p)) return false;
+			}
+
 			Path existing = dir;
 			while (existing != null && !Files.exists(existing)) {
 				existing = existing.getParent();
