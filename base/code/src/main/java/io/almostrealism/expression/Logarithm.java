@@ -28,9 +28,8 @@ import java.util.OptionalLong;
  * <p>Generates code of the form {@code log(input)}. The factory method cancels
  * {@code log(exp(x))} back to {@code x} and folds a constant operand to a
  * {@link DoubleConstant} — mirroring {@link Exp} and {@link Absolute} — but only when
- * {@code Math.log} of that constant is finite, so {@code log(0)} and {@code log(negative)}
- * keep a real {@code log()} call and retain their IEEE-754 device result rather than being
- * baked into a masked literal (see {@link #of(Expression)}). The derivative is
+ * {@code Math.log} of that constant is finite, so the fold never bakes a non-finite value
+ * into a masked literal (see {@link #of(Expression)}). The derivative is
  * {@code 1 / input}.</p>
  */
 public class Logarithm extends UnaryMathFunction {
@@ -85,8 +84,11 @@ public class Logarithm extends UnaryMathFunction {
 	 * {@link DoubleConstant} rendering masks non-finite literals (an infinity becomes the
 	 * largest finite value, a {@code NaN} becomes {@code 0.0}; see
 	 * {@link io.almostrealism.code.NumberSystem#rawStringForDouble(double)}), so folding would
-	 * silently change the value the kernel computes, whereas a retained {@code log()} call
-	 * reproduces the IEEE-754 result on the device. This finiteness guard is unique to
+	 * silently change the value the kernel computes, whereas for a finite operand a retained
+	 * {@code log()} call reproduces the IEEE-754 result on the device. The guard only keeps the
+	 * fold from introducing a masked literal: a non-finite <em>operand</em> ({@code +Infinity},
+	 * {@code NaN}) is itself a {@link DoubleConstant} and is masked by the same rendering whether
+	 * or not this factory folds. This finiteness guard is unique to
 	 * {@code Logarithm} among the {@link UnaryMathFunction} factories; the other factories fold
 	 * non-finite results unconditionally, which is the same masking issue in
 	 * {@code NumberSystem} rather than a {@code Logarithm}-specific choice.</p>

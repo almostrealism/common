@@ -7,7 +7,10 @@ tracker: [2aa2c985-1b51-4f06-83ad-45635274966b]
 
 > **Resolution (implemented).** `Logarithm.of` now folds a constant operand, but only when
 > `Math.log` of it is finite; `log(0)`, `log(negative)` and `log(+Infinity)` are kept as
-> `Logarithm` nodes so the device computes the IEEE-754 result instead of a masked literal.
+> `Logarithm` nodes so the fold never introduces a masked non-finite literal (for a finite
+> operand such as `0` or `-1` the device then computes the IEEE-754 result; a non-finite
+> *operand* such as `+Infinity` is still masked by its own rendering, the pre-existing
+> `NumberSystem` issue below).
 > This answers open question **A3** in favour of a finiteness guard (the review's preference)
 > rather than the unconditional fold this document recommended as its default, so the
 > edge-case tests assert that non-finite results are *not* folded. **A6** was answered by
@@ -272,20 +275,19 @@ Add to `MathFunctionExpressionTests`:
    checks only `Sine`, `Tangent` and `Exp`.
 3. **`log(exp(x))` cancellation, non-constant `x`** — still returns `x` (kept from the
    updated test above).
-4. **Domain edge cases — fold unconditionally, matching every other factory:**
-   - `log(1)` → `0.0` exactly (`Logarithm.of(e(1.0))` folds to `0.0`).
-   - `log(0)` → `Double.NEGATIVE_INFINITY` (`Math.log(0.0)`); assert the folded constant is
-     `-Infinity` via `Double.isInfinite` and `< 0`.
-   - `log(negative)` → `NaN` (`Math.log(-1.0)`); assert the folded constant is `NaN` via
-     `Double.isNaN(log.doubleValue().getAsDouble())`.
-   - `log(+Infinity)` → `+Infinity`.
-   These assert that `Logarithm.of` folds the IEEE-754 result with no special-casing — the
-   same policy `Exp.of` and `ArcCosine.of` already apply (`exp(1000)` folds to `+Infinity`,
-   `acos(2)` to `NaN`). They do **not** show that the kernel computes the same value the
-   unfolded `log()` call would have: the folded constant is rendered with substitution of
-   non-finite values (see A3), so `log(-1)` renders as `0.0`, not `NaN`. The edge-case test
-   documents in its Javadoc that folding here is deliberate and consistent with the other
-   factories, and that A3 governs what reaches the kernel.
+4. **Domain edge cases — fold only finite results (A3 resolved as a finiteness guard):**
+   - `log(1)` → folds to `0.0` exactly (`Logarithm.of(e(1.0))`).
+   - `log(0)` (`-Infinity`) → **not** folded; `Logarithm.of(e(0.0))` is a `Logarithm` node.
+   - `log(negative)` (`NaN`) → **not** folded; `Logarithm.of(e(-1.0))` is a `Logarithm` node.
+   - `log(+Infinity)` → **not** folded; `Logarithm.of(e(Double.POSITIVE_INFINITY))` is a
+     `Logarithm` node.
+   These assert that the fold never *introduces* a non-finite literal, which `DoubleConstant`
+   would render masked (see A3). They do not claim the retained node reproduces IEEE-754 on
+   the device for a non-finite *operand* (`+Infinity`, `NaN`): that operand is itself a
+   `DoubleConstant` and is masked by the same `NumberSystem` rendering whether or not the
+   factory folds — the pre-existing issue tracked by the `NumberSystem` follow-up. For a
+   finite operand whose `log` is non-finite (`0`, negative), the retained `log()` call does
+   compute the IEEE-754 result on the device.
 
 No non-folding assertion is removed; the only assertion that changes polarity is the
 `instanceof Logarithm` in the renamed existing test, and it is replaced by a stronger
@@ -307,16 +309,19 @@ The work is done when all of the following hold:
 - `MathFunctionExpressionTests`, `AbsoluteExpressionTest` and
   `AbsoluteComputationTest` pass through the MCP test runner, and the build validator
   reports no `checkstyle`, `code_policy`, `test_timeouts` or `duplicate_code` violations.
-- No production file other than `Logarithm.java` changes (plus `Logarithm.createNode` only if
-  A6 is answered in favour of `recreate`-folding).
+- `Logarithm.of(e(0.0))`, `Logarithm.of(e(-1.0))` and `Logarithm.of(e(Double.POSITIVE_INFINITY))`
+  remain `Logarithm` nodes (finite-only fold).
+- No production file other than `Logarithm.java` and `UnaryMathFunction.java` (the
+  `ofFinite` helper) changes; A6 was answered by leaving `Logarithm.createNode` unchanged.
 
 ## Commit breakdown
 
 The harness lands everything as one commit; the phases below are the logical structure to
 build and verify in order, not separate commits.
 
-1. **Fold `Logarithm.of`.** Edit `Logarithm.of` to call `of(Math::log, input, Logarithm::new)`
-   after the `log(exp(x))` check; update the `Logarithm` class Javadoc and the `Logarithm.of`
+1. **Fold `Logarithm.of`.** Add the finite-only sibling helper
+   `UnaryMathFunction.ofFinite(fold, input, node)` and edit `Logarithm.of` to call
+   `ofFinite(Math::log, input, Logarithm::new)` after the `log(exp(x))` check; update the `Logarithm` class Javadoc and the `Logarithm.of`
    method Javadoc to state the fold.
 2. **Update and extend the factory tests.** Rename/rewrite
    `logarithmFactoryKeepsNodeAndCancelsExp` → `logarithmFactoryFoldsConstantsAndCancelsExp`;
@@ -357,7 +362,9 @@ unfolded one: today `log(-1)` emitted as a `log()` call yields `NaN` on the devi
 the fold the kernel reads `0.0`; `log(0)` changes from `-inf` to `-FLT_MAX`. Meanwhile the
 host-side `doubleValue()` of the folded constant still reports `NaN`/`-Infinity`, so host
 simplification and the kernel disagree.
-Recommended: **fold anyway; do not special-case in this factory**, but approve this knowingly.
+*Superseded:* the implementation took the finite-only alternative described at the end of
+this item (see the resolution note at the top). Original recommendation, kept for the record:
+**fold anyway; do not special-case in this factory**, but approve this knowingly.
 The substitution is a pre-existing, shared policy — `Exp.of` already folds large operands to
 `+Infinity` (rendered as the maximum finite value) and `ArcCosine.of(e(2.0))` already folds to
 `NaN` (rendered as `0.0`) — so `Logarithm` would join the existing behaviour rather than

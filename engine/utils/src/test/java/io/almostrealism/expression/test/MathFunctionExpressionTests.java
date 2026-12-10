@@ -137,8 +137,10 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 	 * {@code log(1)} folds to {@code 0.0}, while {@code log(0)} ({@code -Infinity}) and
 	 * {@code log(negative)} ({@code NaN}) are kept as {@link Logarithm} nodes so the device
 	 * computes the IEEE-754 result rather than reading a masked literal (a non-finite
-	 * {@link io.almostrealism.expression.DoubleConstant} renders as a finite value). This
-	 * finiteness guard is specific to {@link Logarithm} among the folding factories.
+	 * {@link io.almostrealism.expression.DoubleConstant} renders as a finite value). A
+	 * {@code +Infinity} operand is likewise not folded; its own literal is still subject to
+	 * that rendering, so only the node is asserted here. This finiteness guard is specific to
+	 * {@link Logarithm} among the folding factories.
 	 */
 	@Test(timeout = 30000)
 	public void logarithmFactoryFoldsOnlyFiniteConstants() {
@@ -154,6 +156,10 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 
 		Expression<?> positiveInfinity = Logarithm.of(e(Double.POSITIVE_INFINITY));
 		Assert.assertTrue(positiveInfinity instanceof Logarithm);
+
+		Expression<?> integerZero = Logarithm.of(new IntegerConstant(0));
+		Assert.assertTrue(integerZero instanceof Logarithm);
+		Assert.assertEquals(Double.class, integerZero.getChildren().get(0).getType());
 	}
 
 	/**
