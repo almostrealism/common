@@ -42,20 +42,30 @@ import static org.junit.Assert.assertTrue;
  */
 public class HttpCommandServerTest extends TestSuiteBase {
 
-	/** The server socket under test, closed after each test to release its port. */
+	/** The server socket under test, closed after each test to stop the server. */
 	private ServerSocket serverSocket;
 
+	/** The accept-loop thread a test started, joined after each test. */
+	private Thread serverThread;
+
 	/**
-	 * Closes the server socket a test opened so its ephemeral port is released.
-	 * The daemon accept-loop thread is left to be reclaimed at JVM exit; closing
-	 * the socket here is only to free the bound port promptly.
+	 * Closes the server socket a test opened, which is the server's shutdown
+	 * mechanism: {@link HttpCommandServer#run()} sees the closed socket and exits
+	 * its accept loop rather than spinning. The thread is then joined to confirm
+	 * it terminated and does not outlive the test.
 	 */
 	@After
-	public void closeServerSocket() throws Exception {
+	public void stopServer() throws Exception {
 		if (serverSocket != null && !serverSocket.isClosed()) {
 			serverSocket.close();
 		}
+		if (serverThread != null) {
+			serverThread.join(20000);
+			assertFalse("server thread did not stop after the socket was closed",
+					serverThread.isAlive());
+		}
 		serverSocket = null;
+		serverThread = null;
 	}
 
 	/**
@@ -68,9 +78,9 @@ public class HttpCommandServerTest extends TestSuiteBase {
 	private int startServer() throws Exception {
 		serverSocket = new ServerSocket(0);
 		HttpCommandServer server = new HttpCommandServer(serverSocket);
-		Thread t = new Thread(server, "http-command-server-test");
-		t.setDaemon(true);
-		t.start();
+		serverThread = new Thread(server, "http-command-server-test");
+		serverThread.setDaemon(true);
+		serverThread.start();
 		return serverSocket.getLocalPort();
 	}
 
