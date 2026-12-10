@@ -122,6 +122,16 @@ public class SamplePackArchive implements ConsoleFeatures {
 	/** How old a leftover staging directory must be before a later import removes it. */
 	private static final long STALE_STAGING_MILLIS = 24L * 60 * 60 * 1000;
 
+	/** The name prefix of an import's staging directory. */
+	static final String STAGING_PREFIX = ".pack-import-";
+
+	/**
+	 * The file an import writes into its staging directory to mark it as owned by
+	 * the importer. Stale-staging cleanup removes only directories carrying it, so
+	 * an unrelated directory that merely shares {@link #STAGING_PREFIX} is never deleted.
+	 */
+	static final String STAGING_MARKER = ".pack-import-owner";
+
 	/** The charset used for entry names without the UTF-8 general-purpose flag. */
 	private static final Charset IBM437 = Charset.forName("IBM437");
 
@@ -514,7 +524,8 @@ public class SamplePackArchive implements ConsoleFeatures {
 				library.indexFiles();
 
 				try (ZipFile zip = new ZipFile(archive.toFile(), IBM437)) {
-					staging = Files.createTempDirectory(destinationReal, ".pack-import-");
+					staging = Files.createTempDirectory(destinationReal, STAGING_PREFIX);
+					Files.createFile(staging.resolve(STAGING_MARKER));
 
 					for (Planned planned : toStream) {
 						streamEntry(zip, planned);
@@ -559,7 +570,14 @@ public class SamplePackArchive implements ConsoleFeatures {
 			cleanStaleStaging();
 		}
 
-		/** Removes {@code .pack-import-*} directories in the destination older than a day. */
+		/**
+		 * Removes staging directories in the destination that an earlier import left
+		 * behind and that are older than a day. A directory qualifies only when its
+		 * name carries {@link #STAGING_PREFIX} and it contains the regular-file
+		 * {@link #STAGING_MARKER} an import writes on creation; a directory that only
+		 * shares the prefix belongs to someone else and is left alone. Symbolic links
+		 * are never followed.
+		 */
 		private void cleanStaleStaging() {
 			File[] children = destinationReal.toFile().listFiles();
 			if (children == null) return;
@@ -568,7 +586,8 @@ public class SamplePackArchive implements ConsoleFeatures {
 			for (File child : children) {
 				Path childPath = child.toPath();
 				if (Files.isSymbolicLink(childPath)) continue;
-				if (child.isDirectory() && child.getName().startsWith(".pack-import-")
+				if (child.isDirectory() && child.getName().startsWith(STAGING_PREFIX)
+						&& Files.isRegularFile(childPath.resolve(STAGING_MARKER), LinkOption.NOFOLLOW_LINKS)
 						&& child.lastModified() < cutoff) {
 					deleteRecursively(childPath);
 				}

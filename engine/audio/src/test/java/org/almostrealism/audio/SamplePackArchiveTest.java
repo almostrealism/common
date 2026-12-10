@@ -1267,7 +1267,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	// ── Fixtures ──────────────────────────────────────────────────────
 
 	/** Creates a fresh temporary directory to serve as a library root. */
-	private static File newRoot() throws IOException {
+	static File newRoot() throws IOException {
 		File root = Files.createTempDirectory("sample-pack-test").toFile();
 		root.deleteOnExit();
 		return root;
@@ -1282,7 +1282,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	 * @return the WAV file bytes
 	 * @throws IOException if the WAV cannot be written
 	 */
-	private static byte[] wavBytes(double value, int frames) throws IOException {
+	static byte[] wavBytes(double value, int frames) throws IOException {
 		ByteArrayOutputStream bos = new ByteArrayOutputStream();
 		try (WavFile wav = WavFile.newWavFile(bos, 1, frames, 16, 44100L)) {
 			double[][] data = new double[1][frames];
@@ -1299,7 +1299,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	 * @param data the entry bytes
 	 * @return the map
 	 */
-	private static Map<String, byte[]> singleEntry(String name, byte[] data) {
+	static Map<String, byte[]> singleEntry(String name, byte[] data) {
 		Map<String, byte[]> entries = new LinkedHashMap<>();
 		entries.put(name, data);
 		return entries;
@@ -1314,7 +1314,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	 * @return the archive path
 	 * @throws IOException if the archive cannot be written
 	 */
-	private static Path newArchive(String name, Map<String, byte[]> entries, Charset charset) throws IOException {
+	static Path newArchive(String name, Map<String, byte[]> entries, Charset charset) throws IOException {
 		Path archive = Files.createTempDirectory("archive").resolve(name + ".zip");
 		try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(archive), charset)) {
 			for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
