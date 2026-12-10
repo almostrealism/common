@@ -17,14 +17,20 @@ the same host boundary `WaveDetailsFactory` reads its similarity scores at.
 `KeyEstimator` estimates the key from the sample's chroma.
 
 1. **Spectrum.** A Hann-windowed STFT (`KeyEstimator.FFT_SIZE` / `KeyEstimator.HOP_SIZE`) of the
-   mono mixdown gives one spectrum per frame. The magnitude is log-compressed as
-   `log(1 + 100 * |X|)` so that a single loud partial does not dominate.
+   mono mixdown gives one spectrum per frame, and its linear magnitude is folded. A per-bin log
+   compression such as `log(1 + 100 * |X|)` is deliberately not applied: it lifts the Hann
+   window's leakage bins and the broadband floor to nearly the height of the partials, so each
+   note smears across its neighbouring semitones and keys a semitone apart become hard to tell
+   apart.
 2. **Chroma.** `SpectralFeatures.chromaFilterBank` folds each frame's spectrum onto the twelve pitch
    classes over the band `KeyEstimator.F_MIN` – `KeyEstimator.F_MAX`. The band starts at 100 Hz
    rather than at the lowest piano notes: below about 90 Hz the STFT bins cannot separate adjacent
    semitones, and admitting them smears bass notes across neighbouring pitch classes; bass pitch
-   still arrives through the harmonics of low notes. Frame chromas are summed over time, each
-   weighted by that frame's spectral energy, into one twelve-vector.
+   still arrives through the harmonics of low notes. Each pitch class of the chroma is divided by its
+   total weight in the bank: linearly spaced bins cover the logarithmic pitch classes unequally
+   (roughly 110 to 200 bins each at 22.05 kHz), and without the balancing the broadband floor of the
+   spectrum folds into a chroma slope that can outweigh the tonal peaks. Frame chromas are
+   summed over time, each weighted by that frame's spectral energy, into one twelve-vector.
 3. **Matching.** The twelve-vector is mean-centred and scaled to unit norm, then multiplied by the
    constant `[24, 12]` template matrix built from the `KeyProfile` probe-tone profiles (rotated
    through the twelve tonics in both modes, each row mean-centred and unit-norm). The product is

@@ -131,8 +131,11 @@ frequency data was considered and rejected for the reasons above.
    partial from landing in one pitch class until they are about two bins apart, near
    180 Hz (F♯3). At C2 (65 Hz) the spacing is 3.9 Hz, less than one bin, and one partial's
    lobe spans about five semitones. Magnitudes come from `powerSpectrum` followed by
-   `sqrt`. Each frame's magnitude is log-compressed (`log(1 + 100·|X|)`) so a single loud
-   partial does not dominate.
+   `sqrt`. The linear magnitude is folded; a per-bin log compression (`log(1 + 100·|X|)`)
+   was tried and dropped because it lifts window leakage and the spectral floor to nearly the
+   height of the partials, smearing each note across neighbouring semitones. Each pitch class
+   of the folded chroma is divided by its total filter-bank weight so a flat spectrum folds to
+   a flat chroma.
 3. **Chroma.** A constant `[fftSize/2 + 1, 12]` chroma filter-bank matrix is applied by
    `matmul` to the `[frames, fftSize/2 + 1]` spectrum, the same orientation as
    `htkMelFilterbank`. Each bin from `fMin` to 5 kHz inclusive is

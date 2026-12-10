@@ -32,12 +32,15 @@ import org.almostrealism.time.computations.WindowComputation;
  * <h2>Method</h2>
  * <ol>
  *   <li>A Hann {@link TemporalFeatures#stft STFT} ({@value #FFT_SIZE}/{@value #HOP_SIZE}) of the
- *       mono signal gives one spectrum per frame. Its magnitude is log-compressed
- *       ({@code log(1 + 100 |X|)}) so that a single loud partial does not dominate.</li>
+ *       mono signal gives one spectrum per frame, and its linear magnitude is what is folded. A
+ *       per-bin log compression is deliberately not applied: it lifts the Hann window's leakage
+ *       bins and the broadband floor to nearly the height of the partials, blurring each note
+ *       across its neighbouring semitones until keys a semitone apart become indistinguishable.</li>
  *   <li>The {@link TemporalFeatures#chromaFilterBank chroma filter bank} over
  *       {@value #F_MIN}&nbsp;Hz&ndash;{@value #F_MAX}&nbsp;Hz folds each frame's spectrum onto the
  *       twelve pitch classes. Frame chromas are summed over time, each weighted by that frame's
- *       spectral energy, into one twelve-vector.</li>
+ *       spectral energy, into one twelve-vector, and each pitch class is divided by its total weight
+ *       in the filter bank so that a flat spectrum folds to a flat chroma.</li>
  *   <li>The twelve-vector is mean-centered and scaled to unit norm, then multiplied by the
  *       {@link KeyProfile#template() template matrix} to give twenty-four Pearson correlations in
  *       one product.</li>
@@ -85,6 +88,7 @@ public class KeyEstimator implements TemporalFeatures {
 	public static final double CONFIDENCE_FLOOR = 0.20;
 
 	/** The summed-chroma-energy floor below which a sample is treated as silent. */
+	// TODO(review): recalibrate against the linear-magnitude, class-weight-balanced chroma (set for log magnitude)
 	public static final double ENERGY_FLOOR = 1e-3;
 
 	/** The longest span of a sample analysed, in seconds; longer samples are truncated. */
@@ -163,9 +167,17 @@ public class KeyEstimator implements TemporalFeatures {
 
 	/**
 	 * Computes the raw key scores of a mono signal and reads them back from the graph: the summed
-	 * chroma energy, the twelve-bin weighted chroma, and the twenty-four key correlations. This is
-	 * the estimator's host boundary, exposed package-private so a test can inspect the chroma and
-	 * correlations behind an estimate.
+	 * chroma energy, the twelve-bin weighted chroma, and the twenty-four key correlations.
+	 *
+	 * <p>Each pitch class of the weighted chroma is divided by its total weight in the chroma filter
+	 * bank. Frequency bins are linearly spaced while pitch classes are logarithmic, so within the band
+	 * the pitch classes cover unequal numbers of bins (at 22.05&nbsp;kHz, from about 110 to about 200).
+	 * Without this balancing the broadband floor of the spectrum, which every bin carries, folds
+	 * into a chroma slope that follows those bin counts and can outweigh the tonal
+	 * peaks; balanced, a flat spectrum folds to a flat chroma, which mean-centering removes.</p>
+	 *
+	 * <p>This is the estimator's host boundary, exposed package-private so a test can inspect the
+	 * chroma and correlations behind an estimate.</p>
 	 *
 	 * @param signal the mono signal, one value per sample
 	 * @param length the number of samples in {@code signal}
@@ -187,15 +199,15 @@ public class KeyEstimator implements TemporalFeatures {
 		}
 
 		CollectionProducer spectrum = stft(FFT_SIZE, HOP_SIZE, WindowComputation.Type.HANN, mono, frames);
-		CollectionProducer magnitude = sqrt(powerSpectrum(spectrum.subset(shape(frames, freqBins, 2), 0, 0, 0)));
-		CollectionProducer logMagnitude = log(magnitude.multiply(c(100.0)).add(c(1.0)));
+		CollectionProducer magnitude = sqrt(powerSpectrum(spectrum.subset(shape(frames, freqBins, 2), 0, 0, 0)))
+				.reshape(shape(frames, freqBins));
 
-		CollectionProducer chroma = matmul(logMagnitude,
-				chromaFilterBank(FFT_SIZE, sampleRate, F_MIN, F_MAX))
-				.reshape(shape(frames, KeyProfile.PITCH_CLASSES));
-		CollectionProducer frameEnergy = logMagnitude.sum(1).reshape(shape(frames, 1));
+		CollectionProducer bank = chromaFilterBank(FFT_SIZE, sampleRate, F_MIN, F_MAX);
+		CollectionProducer classWeight = bank.transpose().sum(1).reshape(shape(KeyProfile.PITCH_CLASSES));
+		CollectionProducer chroma = matmul(magnitude, bank).reshape(shape(frames, KeyProfile.PITCH_CLASSES));
+		CollectionProducer frameEnergy = magnitude.sum(1).reshape(shape(frames, 1));
 		CollectionProducer weighted = matmul(chroma.transpose(), frameEnergy)
-				.reshape(shape(KeyProfile.PITCH_CLASSES));
+				.reshape(shape(KeyProfile.PITCH_CLASSES)).divide(classWeight);
 
 		CollectionProducer energy = weighted.sum();
 		CollectionProducer centered = subtractMean(weighted);
