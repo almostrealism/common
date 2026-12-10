@@ -36,8 +36,13 @@ dimension, tolerance, timeout or `@TestDepth` is weakened, and no new skip
 marker is introduced anywhere.
 
 Expected result from the existing evidence (to be confirmed by measurement, not
-assumed): `testProfiledFineTuning` (embed=64) and `testCompilationScaling`
-(embed ≤ 256, depth=1) are very likely within budget and lose their markers;
+assumed): `testProfiledFineTuning` (embed=64) is very likely within budget and loses its
+marker. `testCompilationScaling` (embed ≤ 256, depth=1) is probably within the
+time budget but not by a wide margin: six configurations in sequence, each a
+5–14 s forward compile plus a 14–21 s cold step and a ~1 s warm step on the
+re-baseline host, comes to roughly 2–4 minutes before JVM start-up against a
+5-minute bar, and the 4-vCPU reference class may be slower than that host (see
+also Q1 on what its pass would prove);
 `testAggressiveFineTuning` (production scale embed=1024, depth=16, with
 cross-attention conditioning and inference) is the one that may legitimately
 exceed it and keep a data-backed marker.
@@ -58,9 +63,13 @@ defects, now fixed:
    `ModelOptimizer` run immediately.
 
 After the fixes, the cold first training step took 14–21 s and did **not** grow
-with embedding width from 8 to 256, each additional transformer block added
-about 1 s, and `testProfiledFineTuning` (embed=64) completed in about 35 s. On
-that basis the "infeasible" verdict was withdrawn as unsupported — but **no
+with embedding width from 8 to 256, and each additional transformer block added
+about 1 s (both recorded in `training-compile-performance.md`). The re-baseline
+commit's own working notes — a plan file since removed, not the durable doc —
+also recorded `testProfiledFineTuning` (embed=64) passing in about 35 s (8.3 s
+compile, the rest training) on the measurement host; that host was not the
+reference runner class defined below, so the figure is a prior, not a
+measurement against the threshold. On that basis the "infeasible" verdict was withdrawn as unsupported — but **no
 feasibility threshold was ever fixed**, so the three `knownIssue` markers were
 left in place with nothing to measure them against. This plan supplies that
 missing threshold and resolves the markers against it.
@@ -78,9 +87,14 @@ module.
 
 | Method | What it trains | Model / data size | Timeout today | Prior evidence |
 |---|---|---|---|---|
-| `testAggressiveFineTuning` | Full pipeline: create → `compileForTraining()` → train 5 epochs → save adapters → `DiffusionSampler` inference → write WAV | **Production scale**: io=64, embed=1024, depth=16, heads=8, cross-attn condTokenDim=768, globalCondDim=768, latentLen=4, 3 synthetic samples | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(1)` | **Not measured** by the re-baseline; the warned-about case where run time may dominate |
-| `testCompilationScaling` | Forward + backward compile and two training steps across six configs (embed 8→256, io 4→64, **depth=1**), logged as a table | Six single-block models, latentLen=2, no cross-attn | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | Per-config cold step 14–21 s in the re-baseline; six configs run sequentially |
-| `testProfiledFineTuning` | embed=64 pipeline: create → compile → train 3 epochs, saving an `OperationProfile` XML for `ar-profile-analyzer` | io=32, embed=64, depth=1, heads=2, globalCondDim=64, latentLen=2 | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | About 35 s in the re-baseline |
+| `testAggressiveFineTuning` | Full pipeline (`runFineTuningPipeline`): create → `compileForTraining()` → train 5 epochs → save adapters → `DiffusionSampler` inference (`PingPongSamplingStrategy`, **10 inference steps** over a 1000-step noise schedule) → write WAV | **Production scale**: io=64, embed=1024, depth=16, heads=8, condTokenDim=768, globalCondDim=768, latentLen=4, 3 synthetic samples, repeat factor 2. Writes its outputs under the absolute path `/workspace/project/generated_audio` | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(1)` | **Not measured** by the re-baseline; the warned-about case where run time may dominate |
+| `testCompilationScaling` | `compileForTraining()` plus two `optimize(1)` steps (cold, warm) across six configs (embed 8→256, io 4→64, heads 1→4, **depth=1**), logged as a table. **A failing configuration is caught, logged as `FAILED` and skipped**, and the method has no assertion | Six single-block models, latentLen=2, no cross-attn | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | Per-config cold step 14–21 s in the re-baseline; six configs run sequentially in one JVM |
+| `testProfiledFineTuning` | embed=64 pipeline: create → compile → train 3 epochs inside an `OperationProfileNode`, saved to `results/finetune_profile_embed64.xml` for `ar-profile-analyzer` | io=32, embed=64, depth=1, heads=2, globalCondDim=64, latentLen=2 | `@Test(timeout = 5*60000)` (5 min), `@TestDepth(2)` | About 35 s on the re-baseline measurement host (see Background) |
+
+None of the three methods asserts on a result: each passes when it completes
+without throwing, and `testCompilationScaling` passes even when every one of its
+configurations throws. See open question Q1 for what that means for "passes in
+every lane".
 
 Note the class already carries a parallel set of **individually selectable**
 measurement methods (`testScalingLockstep*`, `testScalingFixedDims*`,
@@ -100,17 +114,23 @@ Verified against `TestUtils`, `TestDepthRule`, the CI workflow and
   **and** when `getSkipLongTests()` is `true` (the default when the profile is
   not pipeline and `AR_LONG_TESTS` is unset). CI sets `AR_TEST_PROFILE=pipeline`,
   so **every `knownIssue` method is skipped in every CI lane**, via
-  `TestDepthRule` raising `Assume.assumeFalse(...)` (a JUnit *ignore*, not a
-  pass or a failure).
+  `TestDepthRule`, which for a `knownIssue` method with
+  `getSkipKnownIssues()` true returns a statement that calls
+  `Assume.assumeTrue(reason, false)` (a JUnit *ignore*, not a pass or a
+  failure). Outside the pipeline profile, `AR_LONG_TESTS=enabled` (and
+  `AR_KNOWN_ISSUES` not `disabled`) is what lets a `knownIssue` method run.
 - Under the pipeline profile `TestUtils.getTestDepth()` returns
   `Integer.MAX_VALUE`, so `@TestDepth(1)`/`@TestDepth(2)` do **not** remove these
   methods in CI — only the `knownIssue` flag does. `@TestDepth` would only skip
   under the default profile when the depth exceeds 9.
 - `studio/compose` runs in the media lanes: `test-media` (native CPU,
-  GitHub-hosted `ubuntu-latest`), `test-media-mac` (Metal, macOS),
-  `test-media-cl` (OpenCL, ROCm Linux) and `test-media-cuda` (CUDA, NVIDIA
-  Linux). All set `AR_TEST_PROFILE=pipeline`, so none runs the three methods
-  today.
+  GitHub-hosted `ubuntu-latest`, one unsharded run per module), `test-media-mac`
+  (Metal, macOS, sharded into two `AR_TEST_GROUP`s), `test-media-cl` (OpenCL,
+  ROCm Linux) and `test-media-cuda` (CUDA, NVIDIA Linux), the last two sharded
+  into five `AR_TEST_GROUP`s each. All set `AR_TEST_PROFILE=pipeline`, so none
+  runs the three methods today. In a sharded lane a method runs in exactly one
+  group, so "the method's lane result" means the surefire report of the group it
+  falls into.
 - **`test-timeout-check` does not run the `knownIssue` tests.** Although
   `.github/CI_ARCHITECTURE.md` describes a step that runs
   `@TestProperties(knownIssue = true)` tests, the actual job in
@@ -128,24 +148,30 @@ is the bar it must clear — not merely "passes once on a developer box".
 
 | Lane | Runner class | Driver | Memory settings | Linux? |
 |---|---|---|---|---|
-| `test-media` | GitHub-hosted `ubuntu-latest` (**4 vCPU, 15 GB RAM**) | `AR_HARDWARE_DRIVER=native` | default scale | yes |
-| `test-media-cl` | self-hosted `ar-ci-cl` (AMD/ROCm host) | `native,cl` | `AR_HARDWARE_MEMORY_SCALE=7` | yes |
-| `test-media-cuda` | self-hosted `ar-ci-cuda` (NVIDIA DGX Spark) | `native,cuda`, `AR_HARDWARE_PRECISION=FP32` | `AR_HARDWARE_MEMORY_SCALE=7` | yes |
-| `test-media-mac` | self-hosted macOS `ar-ci` | `*` (Metal) | tuned for Apple OpenCL | no (macOS) |
+| `test-media` | GitHub-hosted `ubuntu-latest` (**4 vCPU, 16 GB RAM**, per the job's own comment in `analysis.yaml`) | `AR_HARDWARE_DRIVER=native` | `AR_HARDWARE_MEMORY_SCALE=7`, `AR_HARDWARE_NATIVE_DIRECT_BUFFERS=disabled`, job env `_JAVA_OPTIONS=-XX:MaxDirectMemorySize=16g` | yes |
+| `test-media-cl` | self-hosted `ar-ci-cl` (AMD/ROCm host) | `native,cl`, `AR_HARDWARE_PRECISION=FP32` | `AR_HARDWARE_MEMORY_SCALE=7`, `_JAVA_OPTIONS=-XX:MaxDirectMemorySize=8g`; five groups | yes |
+| `test-media-cuda` | self-hosted `ar-ci-cuda` (NVIDIA DGX Spark) | `native,cuda`, `AR_HARDWARE_PRECISION=FP32` | `AR_HARDWARE_MEMORY_SCALE=7`, `_JAVA_OPTIONS=-XX:MaxDirectMemorySize=8g`; five groups | yes |
+| `test-media-mac` | self-hosted macOS `ar-ci` | `*` (Metal preferred) | `AR_HARDWARE_MEMORY_SCALE=7`; two groups | no (macOS) |
 
 The hosted `ubuntu-latest` class is the weakest and the most constrained: 4
-vCPU and 15 GB, shared with the rest of the `test-media` suite, and the one for
-which we have a measured whole-job memory figure (a prior lane probe peaked at
-about 7955 MB of the 15 GB on that class). The two accelerator Linux lanes have
-far more memory and GPU compute. macOS is not a Linux runner and is out of
-scope for the threshold, though a removed marker will run there too and must not
-regress it.
+vCPU and 16 GB, shared with the rest of the `test-media` suite, and the one for
+which the repository records a measured whole-job memory figure. The comment on
+the `test-media` job in `analysis.yaml` says that, run with exactly the lane's
+commands and flags, **peak memory in use was about 12 GB, reached in
+`studio/compose`** (no other module passed 5.3 GB), and the job took 36
+minutes. `studio/compose` — the module these methods live in — is therefore
+already the lane's memory high-water mark, with about 4 GB of headroom on the
+box. The two accelerator Linux lanes have more memory and GPU compute. macOS is
+not a Linux runner and is out of scope for the threshold, though a removed
+marker will run there too and must not regress it.
 
 ## Proposed definition of "feasible"
 
 A single `AggressiveFineTuningTest` method is **feasible** when, run **alone in
-a fresh JVM** under `AR_HARDWARE_DRIVER=native` on the reference runner class
-**GitHub-hosted `ubuntu-latest` (4 vCPU, 15 GB RAM)**, it satisfies both:
+a fresh JVM** with the `test-media` lane's settings (`AR_HARDWARE_DRIVER=native`,
+`AR_HARDWARE_MEMORY_SCALE=7`, `AR_HARDWARE_NATIVE_DIRECT_BUFFERS=disabled`,
+`-XX:MaxDirectMemorySize=16g`) on the reference runner class
+**GitHub-hosted `ubuntu-latest` (4 vCPU, 16 GB RAM)**, it satisfies both:
 
 - **Wall time ≤ 300 s (5 minutes).**
 - **Peak resident set size ≤ 8 GB.**
@@ -159,19 +185,24 @@ Reasons:
   test runner's 40-minute cap, and keeps any single method a small fraction of
   a media lane's total wall time. A method that needs more than its own
   declared timeout is, by its own definition, not passing.
-- **The 8 GB peak-RSS budget is a little over half of the 15 GB runner.** The
-  measured whole-`test-media` job already peaks near 8 GB on this class, and a
-  removed marker's method runs *inside* that same job alongside the rest of the
-  suite. Peak RSS (not JVM heap) is the right quantity because `PackedCollection`
-  memory is native / off-heap: the JVM heap figures the test already logs
-  (`heapUsedMb`, `heapMaxMb`) understate true footprint. A method that stays
-  under 8 GB leaves headroom for the OS and the concurrently-running suite on a
-  15 GB box; one that exceeds it risks an OOM for the whole lane, not just
-  itself.
+- **The 8 GB peak-RSS budget is half of the 16 GB runner.** Peak RSS (not JVM
+  heap) is the right quantity because `PackedCollection` memory is native /
+  off-heap: the JVM heap figures the test already logs (`heapUsedMb`,
+  `heapMaxMb`) understate true footprint. The standalone figure is a necessary
+  condition, not a sufficient one: a removed marker's method runs in the same
+  `studio/compose` test JVM as the rest of that module's suite, which the lane's
+  own record puts at a ~12 GB peak on this 16 GB box. Whether a method that
+  peaks at up to 8 GB alone still fits inside that run depends on how much of
+  its memory is released before or reused by the other compose tests, which a
+  standalone figure cannot show. The branch's CI run on `test-media` is what
+  settles coexistence (see "How each method is measured"); the 8 GB bar only
+  screens out a method that could not fit even with the rest of the module
+  released. See open question Q3 on whether 8 GB is the right figure.
 - **The reference class is deliberately the weakest Linux lane.** A method that
-  is feasible on 4 vCPU / 15 GB native is feasible on the accelerator Linux
-  fleets, which have more memory and a GPU. Defining the bar on the weakest
-  lane means "removing the marker" is safe on every lane that will then run it.
+  is feasible on 4 vCPU / 16 GB native is expected to be feasible on the
+  accelerator Linux fleets, which have more memory and a GPU — though their
+  `MaxDirectMemorySize` is 8 g rather than 16 g and their backends differ, so
+  this is confirmed from their CI groups rather than assumed (below).
 
 A removed marker must additionally not break the accelerator Linux lanes
 (`test-media-cl`, `test-media-cuda`) or the macOS lane; those are confirmed from
@@ -190,23 +221,41 @@ prescribes. Two measurement surfaces are used, each for what it can prove:
    for example:
 
    ```bash
-   /usr/bin/time -v mvn test -pl studio/compose \
+   _JAVA_OPTIONS=-XX:MaxDirectMemorySize=16g \
+   /usr/bin/time -v mvn test -Dcheckstyle.skip=true -pl studio/compose \
      -Dtest=AggressiveFineTuningTest#testProfiledFineTuning \
-     -DAR_HARDWARE_DRIVER=native -DAR_LONG_TESTS=enabled -DskipTests=false
+     -DAR_HARDWARE_DRIVER=native \
+     -DAR_HARDWARE_MEMORY_SCALE=7 \
+     -DAR_HARDWARE_NATIVE_DIRECT_BUFFERS=disabled \
+     -DAR_LONG_TESTS=enabled
    ```
 
+   The memory flags mirror the `test-media` lane, so the figure is taken under
+   the memory regime the method will actually run in. The lane's
+   `AR_TEST_PROFILE=pipeline` is deliberately **not** set, because it would skip
+   the `knownIssue` method; `AR_LONG_TESTS=enabled` is what lets it run.
+
+   This command is for an operator or a dedicated CI step on the reference
+   class. An agent session cannot run it: the `block-mvn-test-direct.sh` hook
+   refuses `mvn test` from Bash, and an agent's route to a test run is the MCP
+   test runner, which does not report peak RSS.
+
    - **Peak memory is captured from `/usr/bin/time -v`'s "Maximum resident set
-     size"** (peak RSS of the whole process — JVM heap *plus* native/off-heap
-     `PackedCollection` memory), which is the figure the threshold is stated in.
+     size"** — JVM heap *plus* native/off-heap `PackedCollection` memory —
+     which is the figure the threshold is stated in. On Linux that value for a
+     process tree is the largest single process in it, not their sum; here that
+     is the forked surefire JVM running the test, which is the process the
+     budget is about.
      In a container without `/usr/bin/time`, read the cgroup
      `memory.peak` (or `memory.max_usage_in_bytes` on cgroup v1) instead; both
      measure the same peak-RSS quantity.
+     <!-- TODO(review): cgroup memory.peak covers every process in the cgroup (Maven + surefire JVMs) plus page cache, so it is not the same quantity as single-process max RSS; reword. -->
    - **Wall time** is `/usr/bin/time -v`'s "Elapsed (wall clock) time" and is
      cross-checked against the surefire per-method timing.
    - The selection is a single `Class#method`, which is within the bounded-run
      limits; this is a measurement, not the CI suite. To run under the live CI
      constraints each measurement must be collected on the **named reference
-     runner class** (`ubuntu-latest`, 4 vCPU / 15 GB) — see Risk R1 for how to
+     runner class** (`ubuntu-latest`, 4 vCPU / 16 GB) — see Risk R1 for how to
      obtain that class — and the median of three repetitions is recorded, not a
      single sample.
 
@@ -242,8 +291,8 @@ wall time and peak RSS on the reference class and the branch CI test run:
   measured figures in the method javadoc as the evidence for the removal.
 - **Either budget exceeded, or the method fails in a lane → keep the marker**
   and add to the method javadoc: the measured wall time and peak RSS, the runner
-  class, and the specific reason it exceeds (e.g. "inference over 1000-step
-  schedule at embed=1024 dominates; wall X s > 300 s budget"). This is a
+  class, and the specific reason it exceeds (e.g. "training at embed=1024,
+  depth=16 dominates; wall X s > 300 s budget"). This is a
   data-backed justification of an existing exclusion, not a new skip.
 
 Hard constraints on the implementation, enforced by `test-integrity-check` and
@@ -265,8 +314,8 @@ restated here so the decision rule cannot be satisfied the wrong way:
 In the **`AggressiveFineTuningTest` class javadoc** (per the task's "Done
 when"). The class javadoc gains a short "Feasibility threshold" paragraph
 stating the definition above — ≤ 300 s wall time and ≤ 8 GB peak RSS on
-GitHub-hosted `ubuntu-latest` (4 vCPU, 15 GB), measured one method per fresh
-JVM under `AR_HARDWARE_DRIVER=native` — and noting that each method either meets
+GitHub-hosted `ubuntu-latest` (4 vCPU, 16 GB), measured one method per fresh
+JVM under the `test-media` lane's driver and memory settings — and noting that each method either meets
 it (no marker) or documents in its own javadoc why it does not. Each method that
 keeps a marker records its own measured figures in its own javadoc. The threshold
 lives in the test source, not in a plan document, so it persists after this plan
@@ -312,10 +361,18 @@ operator can add one on that class. If no x86 reference figure can be obtained
 for a borderline method, keep its marker and record the proxy figure plus the
 architecture caveat rather than removing a marker on an unverified number.
 
+Note the ordering this implies: the `test-media` surefire figure exists only
+after the marker has been removed on the branch, so for a method without an
+operator-run reference measurement the removal is a trial — made on the branch,
+read back from that run, and restored (with the measured figures recorded in
+the javadoc) if the run shows the method over budget or failing. Restoring a
+marker the branch itself removed is not a new skip, but the implementer should
+say so in the PR description so the integrity checks' readers see why.
+
 **R2 — `testAggressiveFineTuning` at production scale may genuinely exceed the
 budget.** It is the one configuration the re-baseline did not measure (embed=1024,
-depth=16, cross-attention conditioning, plus a 1000-step `DiffusionSampler`
-inference and WAV write), and the re-baseline warned run time may dominate
+depth=16, a model built with cross-attention (condTokenDim=768), plus a
+10-step `DiffusionSampler` inference and WAV write), and the re-baseline warned run time may dominate
 there. *Recommended answer:* measure it, and if it exceeds either budget, **keep
 its marker with the measured wall time and peak RSS and a one-line reason** in
 the javadoc. That is a successful outcome of this task, not a failure: the task
@@ -337,8 +394,10 @@ that only removes `knownIssue` from existing tests and touches no production
 code can trip `agent-commit-validation` (test-only change set) and the
 deception audit's test-only-commit finding, even though removing a skip
 *strengthens* the suite — this is recorded in prior known-issue-triage memories.
-*Recommended answer:* expect it, and resolve it through the merge-override path
-a human controls (`override_integrity_checks`), exactly as the prior
+*Recommended answer:* expect it, and resolve it through the override a human
+controls — the `override_integrity_checks` input of a manually dispatched
+(`workflow_dispatch`) `analysis.yaml` run, which `agent-commit-validation`
+honours for its test-only exit — exactly as the prior
 known-issue triage did; do not add an unrelated production edit to dodge the
 check, and do not weaken anything. Note in the PR description that the change is
 a marker removal plus javadoc and is a net strengthening.
@@ -347,11 +406,64 @@ a marker removal plus javadoc and is a net strengthening.
 tests; it does not.** This is a documentation drift, not a blocker for this
 task, but it means there is no existing CI step that would have caught these
 three methods hanging. *Recommended answer:* out of scope for this task's code
-change (the file is CI documentation). File a follow-up to correct
-`CI_ARCHITECTURE.md`'s `test-timeout-check` section so it matches the actual
-single-step job, or — a larger decision for the owner — to decide whether
-`test-timeout-check` *should* run the `knownIssue` tests as documented. Record
-the discrepancy in a branch memory either way.
+change (the file is CI documentation under `.github/`). The follow-up to
+correct `CI_ARCHITECTURE.md`'s `test-timeout-check` section so it matches the
+actual single-step job is filed as tracker task
+`741ae4f4-104a-4b37-992c-018be2267d5e`. Whether `test-timeout-check` *should*
+run the `knownIssue` tests as documented is a larger decision for the owner and
+is left open there.
+
+## Open questions found in review
+
+These came out of checking the plan against the test source and the CI
+workflow. They do not change what the plan proposes; they are for the person
+deciding whether it goes ahead.
+
+**Q1 — A green lane proves little about these methods, because none of them
+asserts anything.** `testAggressiveFineTuning` and `testProfiledFineTuning`
+pass whenever they finish without throwing, and `testCompilationScaling`
+catches the exception from each configuration, logs it as `FAILED` and moves
+on, so it passes even if all six configurations fail. Removing its marker would
+add CI time but no failure signal. The asserting equivalents already exist: the
+`testScalingLockstep*` methods measure the same six configurations one per
+method, each asserting the cold and warm steps were measured — but they are
+`excludeProfiles = PIPELINE` and do not run in CI either. The owner should
+decide, before the marker decision, whether (a) the methods should gain
+assertions (a strengthening, but test work the plan does not currently scope),
+(b) `testCompilationScaling`'s marker is better resolved by keeping it with a
+note that the asserting per-configuration methods supersede it, or (c) the
+plan proceeds as written, accepting that "passes in every lane" for these
+methods means "completes without an uncaught exception".
+
+**Q2 — `testAggressiveFineTuning` writes to an absolute path that may not be
+writable on the runners.** It calls `Files.createDirectories` on
+`/workspace/project/generated_audio` before doing anything else. That path is
+the FlowTree container's layout; on GitHub-hosted `ubuntu-latest` the runner
+user is not root, and on the macOS runner the system volume's root is
+read-only, so the method may fail at its first line in `test-media` or
+`test-media-mac` regardless of its time and memory. Check this in the
+single-method measurement; if it fails there, the fix is a test-output path
+change (a source change for the implementation task), not a marker decision.
+
+**Q3 — Is 8 GB the right peak-RSS bar?** The lane's recorded peak is already
+~12 GB of 16 GB in `studio/compose`, the module these methods join, leaving
+about 4 GB of headroom on the box. A method that alone peaks near 8 GB may well
+push the compose run over the edge if its memory is not released before other
+compose tests allocate. The plan relies on the `test-media` CI run to catch
+that; an owner preferring a standalone screen that guarantees coexistence would
+set the bar nearer the ~4 GB headroom instead. This is a judgment call; the
+plan keeps 8 GB.
+
+**Q4 — The production configuration's cross-attention is built but not fed.**
+`testAggressiveFineTuning` creates the model with `condTokenDim=768`, but the
+training dataset supplies only global conditioning (`setExtraArguments` with a
+`(1, globalCondDim)` collection) and the sampler is called with a `null`
+cross-attention input. So the method does not exercise cross-attention
+conditioning with data, and whether the model runs at all with that input
+absent is unverified. A pass therefore says nothing about conditioned
+fine-tuning at production scale, and a failure here may be a test-construction
+issue rather than a feasibility result. The measurement should distinguish
+the two before a marker is kept "with data".
 
 ## Estimated complexity
 
