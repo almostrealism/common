@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-09
-closed:
+closed: 2026-12-09
 tracker: [39c6f6dc-c0ed-400f-8d9f-f49c5d4b26f6]
 ---
 
@@ -22,6 +22,26 @@ file, so these all count as different content and are out of scope:
 - re-encoded copies (another bit depth, sample rate or format)
 - trimmed, normalised or faded copies
 - files whose audio is identical but whose metadata chunks differ
+
+## As implemented
+
+Review of this plan changed three points, and the implementation follows the review:
+
+- **Extraction.** Moving the similarity methods off `AudioLibrary` would have changed
+  where existing callers find them. Instead, the background worker (queue, executor,
+  job counts, progress and shutdown) moved to a new `WaveDetailsJobQueue` beside
+  `WaveDetailsJob`, and `AudioLibrary` keeps one-line delegates for its public methods.
+  Together with `ContentIndex.Builder` this brought `AudioLibrary` well under the limit
+  with no public API change.
+- **Contract.** A group is the files recorded under one identifier, that is, files that
+  were byte-identical when each path was hashed. A file overwritten in place keeps its
+  cached identifier until the process restarts. This is stated in the `ContentGroups`
+  javadoc and the README. The cache fix is the existing backlog task about the
+  never-invalidated path-to-MD5 cache in `FileWaveDataProvider`.
+- **Symbolic links.** The tree records canonical paths, so a link and its target are one
+  path, not a group. This is documented as part of the contract. `put` and `forget`
+  match a file by its given and its canonical form, so `indexFile` with a non-canonical
+  spelling of a walked file does not create a bogus duplicate.
 
 ## Decisions
 

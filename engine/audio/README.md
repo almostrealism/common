@@ -509,12 +509,42 @@ library.allDetails().forEach(details -> {
 });
 ```
 
+### Finding Duplicate Files
+
+The content index records every path the library found for each identifier, so the
+library can report which files hold the same content:
+
+```java
+library.indexFiles();   // or refresh(); the groups are complete only after one of them
+
+for (ContentGroup group : library.getContentGroups().duplicateGroups()) {
+    System.out.println(group.identifier() + ": " + group.files());
+}
+
+// Every existing file recorded for one identifier
+List<File> copies = library.getContentGroups().filesFor(identifier);
+```
+
+The query only reads: it never hashes a file and never deletes, moves or renames
+anything. Before the first `indexFiles()`/`refresh()` it reports no groups. Members
+are checked to exist when the groups are read, so a deleted copy disappears from its
+group (and a group with one copy left is no longer reported) without a rebuild.
+
+Groups contain byte-identical files only. Re-encoded, trimmed, normalised or
+metadata-edited copies hash differently and are not reported; near-duplicate detection
+is out of scope. More precisely, a group is the files that held the same bytes *when
+they were hashed*: the identifier of a path is cached for the life of the process, so a
+file overwritten in place stays in its old group until the process restarts. Paths are
+recorded in canonical form, so a symbolic link and its target count as one path; two
+hard links to one file are two paths and do form a group.
+
 ### Internal Data Structures
 
 - `identifiers` map: key (file path) -> identifier (MD5 hash)
 - `detailsCache`: a bounded `FrequencyCache<String, WaveDetails>` keyed by identifier
 - `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it
-- `fileIndex` (`ContentIndex`): identifier → file lookup populated by `indexFiles()` and the tree-refresh path, with a generation counter so derivations can notice when the library has moved on
+- `fileIndex` (`ContentIndex`): identifier → every recorded path for that content, populated by `indexFiles()`, the tree-refresh path and `indexFile(File)`. The first existing path is what a lookup resolves to; the rest back the duplicate-group query. A generation counter, advanced only when what an identifier resolves to changes, lets derivations notice when the library has moved on
+- `jobs` (`WaveDetailsJobQueue`): the single background worker that runs analysis jobs highest priority first, with the job counts behind `getProgress()`
 
 For detailed documentation, see [Audio Library Documentation](docs/AUDIO_LIBRARY.md).
 
