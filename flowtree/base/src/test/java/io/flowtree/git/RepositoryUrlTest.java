@@ -180,4 +180,35 @@ public class RepositoryUrlTest extends TestSuiteBase {
             new RepositoryUrl(safe).requireSafeRemote();
         }
     }
+
+    /**
+     * A {@code <scheme>://} URL whose scheme git does not serve itself makes
+     * git execute an external {@code git-remote-<scheme>} program, so it is
+     * reported as a remote-helper transport and refused. git matches its own
+     * schemes case-sensitively, so an upper-case {@code HTTPS://} is refused
+     * too, while every native scheme (including {@code http},
+     * {@code git+ssh} and {@code ssh+git}) passes.
+     */
+    @Test(timeout = 10000)
+    public void unrecognisedSchemeIsTreatedAsRemoteHelper() {
+        for (String helper : new String[] {
+                "foo://host/owner/repo", "evil+helper://x", "ftp://host/owner/repo.git",
+                "HTTPS://github.com/owner/repo.git", "  foo://host/owner/repo",
+                "1foo://host/owner/repo" }) {
+            Assert.assertTrue(helper, new RepositoryUrl(helper).usesRemoteHelperTransport());
+            try {
+                new RepositoryUrl(helper).requireSafeRemote();
+                Assert.fail("expected rejection of unrecognised scheme: " + helper);
+            } catch (IllegalArgumentException expected) {
+                Assert.assertTrue(expected.getMessage().contains("remote helper"));
+            }
+        }
+
+        for (String nativeScheme : new String[] {
+                "http://host/owner/repo.git", "git+ssh://git@host/owner/repo.git",
+                "ssh+git://git@host/owner/repo.git" }) {
+            Assert.assertFalse(nativeScheme, new RepositoryUrl(nativeScheme).usesRemoteHelperTransport());
+            new RepositoryUrl(nativeScheme).requireSafeRemote();
+        }
+    }
 }

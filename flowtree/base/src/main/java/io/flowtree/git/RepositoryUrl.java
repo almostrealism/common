@@ -16,6 +16,7 @@
 
 package io.flowtree.git;
 
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -81,6 +82,23 @@ public final class RepositoryUrl {
      */
     private static final Pattern REMOTE_HELPER_PATTERN =
             Pattern.compile("^[A-Za-z0-9][A-Za-z0-9+.-]*::");
+
+    /**
+     * Pattern matching a {@code <scheme>://} URL prefix, capturing the scheme
+     * (group 1). git serves only the schemes in {@link #NATIVE_SCHEMES} itself;
+     * for any other scheme it executes an external {@code git-remote-<scheme>}
+     * program, exactly as for the {@code <transport>::} form.
+     */
+    private static final Pattern SCHEME_PATTERN =
+            Pattern.compile("^([A-Za-z0-9][A-Za-z0-9+.-]*)://");
+
+    /**
+     * The URL schemes git handles with its own transports and bundled
+     * helpers, compared case-sensitively as git does. A scheme outside this
+     * set makes git look up and run an external {@code git-remote-<scheme>}.
+     */
+    private static final Set<String> NATIVE_SCHEMES =
+            Set.of("http", "https", "ssh", "git", "git+ssh", "ssh+git", "file");
 
     /** The URL as given; may be {@code null}. */
     private final String url;
@@ -179,20 +197,32 @@ public final class RepositoryUrl {
     }
 
     /**
-     * Returns whether this URL is in git's {@code <transport>::<address>}
-     * remote-helper form, which git resolves by executing an external
-     * {@code git-remote-<transport>} program. The built-in {@code ext::}
-     * helper runs its argument as a shell command, so a URL in this form must
-     * never be cloned or fetched from a source a caller controls:
+     * Returns whether git would resolve this URL by executing an external
+     * {@code git-remote-<name>} program. That happens for the explicit
+     * {@code <transport>::<address>} remote-helper form, and for a
+     * {@code <scheme>://} URL whose scheme is not one git serves itself
+     * ({@code http}, {@code https}, {@code ssh}, {@code git},
+     * {@code git+ssh}, {@code ssh+git}, {@code file}, matched
+     * case-sensitively as git matches them). The built-in {@code ext::} helper
+     * runs its argument as a shell command, and any other helper on the
+     * {@code PATH} is arbitrary code, so such a URL must never be cloned or
+     * fetched from a source a caller controls:
      * {@link GitOperations#cloneRepository(String, String)} rejects one. A
-     * recognised remote ({@code https://}, {@code ssh://}, {@code git://}, or
-     * the scp-like {@code user@host:owner/repo}) is not in this form, and
-     * neither is a bare local path.
+     * recognised remote, the scp-like {@code user@host:owner/repo} form, and a
+     * bare local path all return {@code false}.
      *
-     * @return {@code true} when the URL uses the remote-helper transport form
+     * @return {@code true} when git would run an external remote helper for this URL
      */
     public boolean usesRemoteHelperTransport() {
-        return url != null && REMOTE_HELPER_PATTERN.matcher(url.trim()).find();
+        if (url == null) {
+            return false;
+        }
+        String trimmed = url.trim();
+        if (REMOTE_HELPER_PATTERN.matcher(trimmed).find()) {
+            return true;
+        }
+        Matcher scheme = SCHEME_PATTERN.matcher(trimmed);
+        return scheme.find() && !NATIVE_SCHEMES.contains(scheme.group(1));
     }
 
     /**
@@ -202,8 +232,10 @@ public final class RepositoryUrl {
      * would misread must be refused before they reach the subprocess: a value
      * beginning with {@code -}, which git parses as an option rather than a URL
      * (argument injection), and the {@link #usesRemoteHelperTransport()
-     * remote-helper transport form}, whose built-in {@code ext::} helper runs
-     * its argument as a shell command. A recognised remote and a bare local
+     * remote-helper transport form} (an explicit {@code <transport>::} URL or
+     * an unrecognised {@code <scheme>://}), which makes git execute an external
+     * helper program — the built-in {@code ext::} runs its argument as a
+     * shell command. A recognised remote and a bare local
      * path pass unchanged; the check fails closed rather than proceeding.
      *
      * @throws IllegalArgumentException if the URL is null, blank, begins with
@@ -216,8 +248,8 @@ public final class RepositoryUrl {
         if (url.trim().startsWith("-") || usesRemoteHelperTransport()) {
             throw new IllegalArgumentException("refusing an unsafe git remote URL: a value "
                     + "beginning with '-' is read as a git option, and a '<transport>::' "
-                    + "remote-helper URL can run an arbitrary command. Supply an https, ssh, "
-                    + "or git URL.");
+                    + "or unrecognised '<scheme>://' URL makes git run an external remote "
+                    + "helper. Supply an https, ssh, git, or file URL, or a local path.");
         }
     }
 

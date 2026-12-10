@@ -838,7 +838,8 @@ public class GitOperationsTest extends TestSuiteBase {
      * repository URL git would execute as a command or misread as an option,
      * before it reaches the git subprocess. A {@code <transport>::} remote
      * helper (git's built-in {@code ext::} runs its argument as a shell
-     * command) and a value beginning with {@code -} are both rejected, no
+     * command), an unrecognised {@code <scheme>://} that git would also hand to
+     * an external helper, and a value beginning with {@code -} are all rejected, no
      * clone is attempted, and the would-be command never runs.
      *
      * @throws Exception if the temp directory cannot be created
@@ -853,7 +854,8 @@ public class GitOperationsTest extends TestSuiteBase {
 
         for (String unsafe : new String[] {
                 "ext::sh -c 'touch " + marker + "'",
-                "-upload-pack=touch " + marker }) {
+                "-upload-pack=touch " + marker,
+                "foo://host/owner/repo" }) {
             try {
                 git.cloneRepository(unsafe, target.toString());
                 Assert.fail("cloneRepository must reject unsafe remote URL: " + unsafe);
