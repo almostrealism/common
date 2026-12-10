@@ -134,6 +134,17 @@ public class TempoEstimator implements TemporalFeatures {
 	}
 
 	/**
+	 * Returns the sample rate, in Hz, this estimator interprets its audio at. The onset-envelope frame
+	 * rate, and so the mapping from autocorrelation lag to BPM, is derived from it, so a signal analysed
+	 * at any other rate yields a systematically wrong tempo.
+	 *
+	 * @return the sample rate in Hz
+	 */
+	public int getSampleRate() {
+		return sampleRate;
+	}
+
+	/**
 	 * Estimates the tempo of a mono signal.
 	 *
 	 * @param signal the mono signal, one value per sample

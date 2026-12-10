@@ -130,6 +130,17 @@ public class KeyEstimator implements TemporalFeatures {
 	}
 
 	/**
+	 * Returns the sample rate, in Hz, this estimator interprets its audio at. The chroma filter bank's
+	 * bin frequencies are derived from it, so a signal analysed at any other rate is mapped to the
+	 * wrong pitch classes.
+	 *
+	 * @return the sample rate in Hz
+	 */
+	public int getSampleRate() {
+		return sampleRate;
+	}
+
+	/**
 	 * Returns the profile this estimator correlates against.
 	 *
 	 * @return the key profile

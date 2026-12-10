@@ -458,6 +458,43 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * An estimator built for a different sample rate than the factory's analysis rate is rejected at
+	 * configuration time: the factory loads audio at its own rate while the estimator maps frequencies
+	 * using the rate it was constructed with, so a mismatch would persist wrong analysis as current.
+	 * An estimator at the factory's rate is accepted, and null (disabling estimation) is always allowed.
+	 */
+	@Test(timeout = 30000)
+	public void estimatorsMustMatchTheFactorySampleRate() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+
+		try {
+			factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE / 2));
+			Assert.fail("A key estimator at a mismatched sample rate was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNull("A rejected key estimator was still stored", factory.getKeyEstimator());
+		}
+
+		try {
+			factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE / 2));
+			Assert.fail("A tempo estimator at a mismatched sample rate was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNull("A rejected tempo estimator was still stored", factory.getTempoEstimator());
+		}
+
+		KeyEstimator key = new KeyEstimator(SAMPLE_RATE);
+		TempoEstimator tempo = new TempoEstimator(SAMPLE_RATE);
+		factory.setKeyEstimator(key);
+		factory.setTempoEstimator(tempo);
+		Assert.assertSame(key, factory.getKeyEstimator());
+		Assert.assertSame(tempo, factory.getTempoEstimator());
+
+		factory.setKeyEstimator(null);
+		factory.setTempoEstimator(null);
+		Assert.assertNull(factory.getKeyEstimator());
+		Assert.assertNull(factory.getTempoEstimator());
+	}
+
+	/**
 	 * Creates details for a two-second mono clip carrying a C-major triad, which resolves to a key.
 	 *
 	 * @return the details

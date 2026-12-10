@@ -193,9 +193,19 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * estimator version differs from the estimator's current {@link KeyEstimator#VERSION} and whose
 	 * key is not user-set.
 	 *
+	 * <p>The estimator must be built for this factory's {@link #getSampleRate() analysis rate}: the
+	 * factory loads every sample at that rate, while the estimator derives its chroma bin frequencies
+	 * from the rate it was constructed with, so a mismatch maps the spectrum to the wrong pitch classes
+	 * and persists a wrong key as current. A mismatched estimator is therefore rejected here rather
+	 * than silently producing wrong results.</p>
+	 *
 	 * @param keyEstimator the key estimator, or null to disable key estimation
+	 * @throws IllegalArgumentException if the estimator's sample rate differs from {@link #getSampleRate()}
 	 */
 	public void setKeyEstimator(KeyEstimator keyEstimator) {
+		if (keyEstimator != null) {
+			requireAnalysisRate("Key estimator", keyEstimator.getSampleRate());
+		}
 		this.keyEstimator = keyEstimator;
 	}
 
@@ -210,10 +220,35 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * estimator version differs from the estimator's current {@link TempoEstimator#VERSION} and whose
 	 * tempo is not user-set.
 	 *
+	 * <p>The estimator must be built for this factory's {@link #getSampleRate() analysis rate}: the
+	 * factory loads every sample at that rate, while the estimator derives its onset frame rate (and so
+	 * the lag-to-BPM mapping) from the rate it was constructed with, so a mismatch yields a
+	 * systematically wrong tempo and persists it as current. A mismatched estimator is therefore
+	 * rejected here rather than silently producing wrong results.</p>
+	 *
 	 * @param tempoEstimator the tempo estimator, or null to disable tempo estimation
+	 * @throws IllegalArgumentException if the estimator's sample rate differs from {@link #getSampleRate()}
 	 */
 	public void setTempoEstimator(TempoEstimator tempoEstimator) {
+		if (tempoEstimator != null) {
+			requireAnalysisRate("Tempo estimator", tempoEstimator.getSampleRate());
+		}
 		this.tempoEstimator = tempoEstimator;
+	}
+
+	/**
+	 * Requires that an estimator's sample rate match this factory's analysis rate, so that the samples
+	 * the factory loads are interpreted at the rate the estimator was calibrated for.
+	 *
+	 * @param estimator     the estimator's role, for the error message
+	 * @param estimatorRate the estimator's sample rate, in Hz
+	 * @throws IllegalArgumentException if {@code estimatorRate} differs from {@link #getSampleRate()}
+	 */
+	private void requireAnalysisRate(String estimator, int estimatorRate) {
+		if (estimatorRate != sampleRate) {
+			throw new IllegalArgumentException(estimator + " sample rate " + estimatorRate
+					+ " Hz does not match the factory analysis rate " + sampleRate + " Hz");
+		}
 	}
 
 	/**
