@@ -26,12 +26,17 @@ shapes are rejected uniformly and with descriptive messages, whatever the number
 value either derives it from an already-positive length/count or validates positivity upstream.
 The behaviour change lands only on (a) genuinely invalid input and (b) a small set of
 deserialisation / external-input paths that today accept a malformed 1-D shape and will instead
-fail fast. Of those, exactly one — `PatternText.parseAutomation` — could in principle round-trip
-a *legitimate* empty (`[0]`) automation, and it is the only caller that must be touched before or
-with the tightening. Everything else is either already safe or strictly improved (a clear
-exception instead of a degenerate shape). No overflow-prone 1-D product exists anywhere; the
-large multi-dimensional ML weight products are already covered by the existing loop and are only
-made stricter by `multiplyExact`.
+fail fast. The impact of the zero case is narrower than it first appears: the
+`PackedCollection(TraversalPolicy, ...)` constructor already throws `Collection must have a
+non-zero size` for any shape whose total is zero. A 1-D zero shape that goes on to back a
+collection is therefore rejected today, one call later. The tightening moves that failure into
+the shape constructor; it does not newly reject an operation that works now. That covers
+`PatternText.parseAutomation`, which looked like the one caller that could round-trip an empty
+(`[0]`) automation, and `NextTokenDataset`'s empty region. Neither caller has to change for the
+tightening to be safe (see the audit and Open question 1). Everything else is either already safe
+or strictly improved (a clear exception instead of a degenerate shape). No overflow-prone 1-D
+product exists anywhere; the large multi-dimensional ML weight products are already covered by
+the existing loop and are only made stricter by `multiplyExact`.
 
 ## The constructor as it stands
 
@@ -80,15 +85,15 @@ reach the constructor.
 
 | Site | Call | Dimension | Class | Notes |
 |---|---|---|---|---|
-| `studio/music/.../pattern/PatternText.java` `parseAutomation()` | `new TraversalPolicy(dims)` | parsed `int[]` from serialized text | **NEEDS_TOLERATE_ZERO** | A serialized automation of shape `[0]` with zero values passes the `getTotalSize()==values.length` check (0==0) and builds a zero 1-D shape today. The **only** path that may legitimately round-trip a 1-D zero. Must be addressed with the tightening. A parsed negative builds a negative total today → will throw. |
-| `engine/ml/.../NextTokenDataset.java` `regionTokens()` | `shape(end - start)` | `end - start` | **REAL_BUG (latent)** | Region constructor rejects `start > end` but allows `start == end`, so an empty region yields `shape(0)`. Silently accepted today; after the fix, reading the region throws at use. Fix the constructor to reject an empty region up front. |
+| `studio/music/.../pattern/PatternText.java` `parseAutomation()` | `new TraversalPolicy(dims)` | parsed `int[]` from serialized text | SAFE (already rejected) | A serialized `[0]` with no values passes the `getTotalSize()==values.length` check (0==0) and builds a zero shape today. The next line, `new PackedCollection(values.length)`, then throws `Collection must have a non-zero size`, so an empty automation does **not** round-trip today. The writer emits `automation ...` only for a non-null `PackedCollection`, which can never have size zero. After the fix the same input fails one line earlier. A parsed negative (e.g. `[-2]` with no values) gets a parser `error(...)` with a source position today (the total `-2` does not match the 0 values). After the fix it gets a bare constructor exception with no position, which is a small loss of diagnostics (Open question 6). |
+| `engine/ml/.../NextTokenDataset.java` `regionTokens()` | `new PackedCollection(shape(end - start))` | `end - start` | SAFE (already rejected), improvable | The constructor rejects `start > end` but allows `start == end`, so an empty region reaches `shape(0)`. The shape is accepted today, but the enclosing `new PackedCollection(...)` already throws `Collection must have a non-zero size` the first time the region is read. After the fix it throws one call earlier, in the same place. Rejecting an empty region in the constructor is a fail-fast improvement, not a fix the tightening requires. |
 | `base/code/.../collect/TraversalPolicy.java` `load(DataInputStream)` | `new TraversalPolicy(null, dims)` | `dims[i]` from the stream | **REAL_BUG (deserialization)** | Guards only `d > Integer.MAX_VALUE`; a negative or zero 1-D value is accepted today and will throw a (now descriptive) `IllegalArgumentException`. This is a strict improvement — fail fast on corrupt bytes. No evidence valid serialized shapes are ever 1-D zero/negative. |
 | `engine/ml/.../persist/assets/CollectionEncoder.java` `decode(...)` | `new TraversalPolicy(true, dims…)` | protobuf `getDimsList()` | SAFE (zero), improvable (negative) | Uses `tolerateZero=true`, so an intended empty tensor stays accepted, and `decode()` already maps `getTotalSizeLong()==0` to `null`. A *negative* dim would newly throw; the decoder has no negativity check. Mirroring `SafetensorsReference`'s explicit negative-axis rejection is a follow-up, not a blocker. |
 | `extern/ml-onnx/.../OnnxFeatures.java` `shape(TensorInfo)` | `new TraversalPolicy(info.getShape())` | ONNX shape `long[]` | SAFE in practice | Bypasses the `shape()` `-1` sentinel, so a dynamic/`-1` or `0` axis on a 1-D tensor would newly throw. Actual callers (`pack(...)`) use resolved, positive output-tensor shapes. Recommended: route through `shape(long...)` so the sentinel and validation are consistent. |
 | `tools/.../ui/PdslTraceCommand.java` `parseShape(String)` / `parseShape(JsonNode)` | `new TraversalPolicy(dims)` | CLI / JSON-supplied dims | SAFE (improved) | `Integer.parseInt` / `asInt()` accept `0` and negatives for a 1-D shape; after the fix the CLI rejects them with a clear exception instead of building a degenerate shape. A friendlier CLI-level message is optional polish. |
 | `compute/algebra/.../collect/ShapeFeatures.java` `shape(int/long...)` | `new TraversalPolicy(dims)` | caller's `dims[0]` (non-`-1`) | SAFE (gateway) | A computed `0` from any caller (`shape(0)`) is accepted today, throws after the fix. No in-tree caller passes a non-positive literal; this is the funnel the audit traced through. |
 | `compute/algebra/.../collect/PackedCollection.java` `set(int,double...)` | `new TraversalPolicy(values.length)` | varargs length | SAFE (edge) | Empty varargs → length 0 → zero 1-D shape, accepted today. No caller performs a zero-length `set`. |
-| `compute/algebra/.../PackedCollection.java` `delegate`, `factory` | `new TraversalPolicy(length/len)` | external length | SAFE | No in-tree caller supplies a non-positive length. |
+| `compute/algebra/.../PackedCollection.java` `delegate`, `factory` | `new TraversalPolicy(length/len)` | external length | SAFE | No in-tree caller supplies a non-positive length. Both pass the shape straight to a `PackedCollection` constructor, which already rejects a zero total, so the only new rejection is a negative length. |
 | `engine/ml/.../ml/CausalLanguageModelConfig.java`, `SlidingWindowAutoregressiveModel.java` | `new TraversalPolicy(dim/seqLen/vocabSize)`, `(headSize/2)` | config dims | SAFE | `TransformerConfig.validate()` enforces `dim/seqLen/vocabSize > 0` and even head dims; `headSize/2 ≥ 1`. |
 | `engine/ml/.../persist/assets/SafetensorsReference.java` | `new TraversalPolicy(shape)` | safetensors shape | SAFE | Sets `shape[0]=1`, rejects negatives/overflow, routes zero-size tensors to `null` before constructing. The model the other decoders should match. |
 | `domain/graph` layer/neuron builders (`LayerFeatures`, `ConvolutionLayerFeatures`, `ConcatenationBlock`, `LeakyIntegrateAndFirePopulation`, `RatePopulation`), `domain/biology` neurons, `domain/heredity` `ProjectedChromosome`/`Gene` | `shape(size/count/len/...)` | layer sizes / counts | SAFE | Either guarded by explicit `count > 0` / `count >= 1` checks, derived from validated matrix dimensions, or an unvalidated builder parameter whose `0` is caller misuse — made to fail earlier and more clearly by the fix. |
@@ -99,13 +104,14 @@ reach the constructor.
 
 ### Does any production path rely on a 1-D zero shape today?
 
-No path *depends on* a 1-D zero shape succeeding. Two paths can actually *reach* the constructor
-with a zero/negative 1-D value in normal operation:
+No path *depends on* a 1-D zero shape succeeding. Two paths can *reach* the constructor with a
+zero 1-D value from ordinary input, and in both the zero shape is wrapped in a `PackedCollection`
+that already rejects it today:
 
-1. `PatternText.parseAutomation` — the one case that could carry a *legitimate* zero (an empty
-   serialized automation). Treated as the "fix first" caller below.
-2. `NextTokenDataset` empty region (`start == end`) — a latent bug, fixed by rejecting the empty
-   region in the constructor.
+1. `PatternText.parseAutomation`: an empty serialized automation. It cannot be produced by the
+   writer and already fails to parse, so no change is needed (Open question 1).
+2. `NextTokenDataset` empty region (`start == end`): it already fails the first time the region
+   is read. Rejecting it in the constructor is an optional fail-fast improvement (Open question 7).
 
 The remaining reachable sites (`TraversalPolicy.load`, `PdslTraceCommand`, `OnnxFeatures`) only
 reach the constructor with a zero/negative on *invalid or unresolved* input, where failing fast
@@ -193,22 +199,21 @@ strict improvement; existing `catch (IllegalArgumentException expected)` tests k
 
 ## Callers to fix, and in which commit
 
-- **Commit 1 (pre-tighten the one caller that may hold a legitimate zero):**
-  `PatternText.parseAutomation` deserialises an automation shape from text. If an empty
-  automation (`[0]` with no values) is a form the writer can validly emit, the deserialiser must
-  keep accepting it — the correct expression of that is for the *caller to declare* it, by
-  threading `tolerateZero=true` into the `TraversalPolicy` it builds, not by weakening the shared
-  constructor. (The companion `PatternTextProtobufEquivalenceTest` round-trip must still pass.) If
-  verification shows the writer never emits an empty automation, no change is needed here and the
-  new exception is the desired failure on malformed input; resolve this in Open question 1 before
-  implementing.
+- **Commit 1 (pre-tighten `PatternText`): not needed.** The first draft of this plan proposed
+  threading `tolerateZero=true` into `PatternText.parseAutomation` in case the writer emits an
+  empty `[0]` automation. Review found it cannot. The writer emits an automation only for a
+  non-null `PackedCollection`, a `PackedCollection` cannot have size zero, and the parser's own
+  `new PackedCollection(values.length)` already rejects an empty automation today. Threading
+  `tolerateZero` into the shape would not make an empty automation parse either, because that
+  `PackedCollection` constructor would still throw. See Open question 1.
 
-- **Commit 2 (the tightening + the latent bug it exposes), landed together:**
+- **Commit 2 (the tightening), with an optional companion guard:**
   - The `CollectionExtent` constructor change above.
-  - `NextTokenDataset`: reject an empty region (`start == end`) in the public constructor with a
-    clear message, so the degenerate `shape(0)` can no longer be constructed. This is the honest
-    place for the check — the dataset declares that a region must be non-empty — rather than
-    letting `regionTokens()` throw later.
+  - Optional: `NextTokenDataset` rejects an empty region (`start == end`) in its public
+    constructor with a clear message, alongside its existing `start > end` check. An empty region
+    fails today the first time it is read, and after the tightening it still fails at the same
+    point. The guard only moves the failure to construction, where the dataset can say which
+    argument was wrong. It is not required for the tightening to be safe (Open question 7).
 
 - **Not blocking (follow-up tasks, out of scope for this branch):**
   - `CollectionEncoder.decode`: add an explicit negative-dimension rejection mirroring
@@ -251,10 +256,11 @@ Home: `engine/utils/src/test/java/org/almostrealism/collect/test/TraversalPolicy
    (`new TraversalPolicy(Integer.MAX_VALUE)`, already present) to pin the boundary from below.
 
 5. **Regression guards for the touched callers**, in their own modules:
-   - `NextTokenDatasetTest` (engine/ml): an empty region (`start == end`) is rejected by the
-     constructor.
-   - `PatternTextTest` (studio/music): round-trips the automation shapes the writer actually emits;
-     if Commit 1 threads `tolerateZero`, a case covering an empty automation.
+   - `NextTokenDatasetTest` (engine/ml): if the optional empty-region guard is adopted, an empty
+     region (`start == end`) is rejected by the constructor.
+   - `PatternTextTest` (studio/music): no new case is required. The existing automation round
+     trips must keep passing. If Open question 6 is taken up, add a case asserting that a
+     negative automation dimension is reported as a parse error with its position.
 
 ## Confirming no regression across modules
 
@@ -264,36 +270,36 @@ they exercise the heaviest concentrations of shape construction and the touched 
 - `engine/utils`: `TraversalPolicyTests`, `CollectionOrderingTests`,
   `TraversalPolicyPositionBoundsTest`, `PackedCollectionTests` (core constructor + ordering +
   position-bounds + collection construction).
-- `engine/ml`: `NextTokenDatasetTest`, `CausalLanguageModelConfigTest` (if present; otherwise a
-  synthetic config test such as `Qwen3SyntheticTest`) — exercises config-derived 1-D shapes and
-  the empty-region guard.
+- `engine/ml`: `NextTokenDatasetTest`, `Qwen3SyntheticTest`. The second covers config-derived
+  1-D shapes; there is no `CausalLanguageModelConfigTest` class.
 - `studio/music`: `PatternTextTest`; `studio/compose`: `PatternTextProtobufEquivalenceTest`
   (automation round-trip).
 
 Broad, full-matrix verification across every module is CI's job, not this session's; the classes
-above are the targeted confirmation that the constructor change and the two caller fixes hold.
+above are the targeted confirmation that the constructor change holds and that the callers
+reviewed in the audit are unaffected.
 Finish with the build validator (`checkstyle`, `code_policy`, `test_timeouts`, `duplicate_code`)
 and the inline-comment / temporary-identifier diff checks.
 
 ## Commit breakdown
 
-1. **Pre-tighten `PatternText` (conditional on Open question 1).** Thread `tolerateZero=true`
-   into the automation-shape construction iff empty automations are a legal serialized form.
-2. **Tighten `CollectionExtent` + fix `NextTokenDataset`.** The `requireValidTotal` helper,
-   dimension-0 validation, `Math.multiplyExact`, the descriptive messages and updated Javadoc;
-   plus the empty-region rejection in `NextTokenDataset`.
-3. **Regression tests.** The five groups above.
+1. ~~Pre-tighten `PatternText`.~~ Dropped: Open question 1 resolved that no change is needed.
+2. **Tighten `CollectionExtent`.** The `requireValidTotal` helper, dimension-0 validation,
+   `Math.multiplyExact`, the descriptive messages and updated Javadoc. If Open question 7 is
+   accepted, also add the empty-region rejection in `NextTokenDataset`.
+3. **Regression tests.** Groups 1–4 above, plus any caller guards from group 5 that are adopted.
 
 (All phases land in the single commit the harness produces.)
 
 ## Risks and open questions
 
-1. **Does the pattern writer ever emit an empty automation (`[0]`)?** — *Recommended answer:*
-   thread `tolerateZero=true` at `PatternText.parseAutomation` so deserialisation accepts whatever
-   was validly serialised, and add a `PatternTextTest` round-trip case for it. A deserialiser must
-   accept the full range its serialiser can produce; if inspection of the writer proves an empty
-   automation is never emitted, drop this phase and let the new exception reject the malformed
-   input. Verify against the writer and `PatternTextProtobufEquivalenceTest` before deciding.
+1. **Does the pattern writer ever emit an empty automation (`[0]`)?** — *Resolved by review: no.*
+   The writer emits `automation <dims> <values>` only when `getAutomationParameters()` is
+   non-null, and a `PackedCollection` cannot exist with total size zero: its constructor throws
+   `Collection must have a non-zero size`. On the read side, `parseAutomation` builds
+   `new PackedCollection(values.length)`, so an empty automation already fails today regardless
+   of the shape. Threading `tolerateZero=true` would therefore change nothing, and the
+   `PatternText` phase is dropped.
 2. **Behaviour change on corrupt serialized shapes** (`TraversalPolicy.load`, `CollectionEncoder`,
    `OnnxFeatures`, `PdslTraceCommand`). — *Recommended answer:* accept it. These accept a
    malformed 1-D shape today and will now fail fast with a clear message, which is the desired
@@ -308,10 +314,21 @@ and the inline-comment / temporary-identifier diff checks.
 5. **New messages breaking a test that asserts on an empty message.** — *Recommended answer:* none
    found; existing validation tests catch `IllegalArgumentException` without asserting an empty
    message, so added messages are compatible. The new tests assert on message content.
+6. **`PatternText` loses position information for a negative automation dimension.** Today a
+   malformed `automation [-2]` with no values produces a parser `error(...)` that names the
+   source position, because the negative total does not match the value count. After the
+   tightening, `new TraversalPolicy(dims)` throws first, with a constructor message and no
+   position. *Recommended answer:* acceptable for this branch, since malformed input is still
+   rejected. If parse diagnostics matter, a follow-up can reject non-positive dims inside
+   `parseAutomation` before the shape is built. That task should be filed alongside the
+   "Not blocking" follow-ups listed under "Callers to fix".
+7. **Is the `NextTokenDataset` empty-region guard in scope?** An empty region already fails the
+   first time it is read, and the tightening does not change that. *Recommended answer:* include
+   it, since it is a one-line check next to the existing region validation and gives a clearer
+   message. It can also be filed as a follow-up without affecting the tightening.
 
 ## Estimated complexity
 
-Small. One constructor plus a private helper in `CollectionExtent`, one guard in
-`NextTokenDataset`, one conditional one-line change in `PatternText`, and a handful of regression
-tests. No new Maven module, no `pom.xml` change, no public API addition beyond richer exception
-messages.
+Small. One constructor plus a private helper in `CollectionExtent`, an optional guard in
+`NextTokenDataset`, and a handful of regression tests. No new Maven module, no `pom.xml`
+change, no public API addition beyond richer exception messages.
