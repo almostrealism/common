@@ -407,6 +407,57 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Clearing a user override re-enables estimation of that attribute: removing the override drops
+	 * the stored estimator version, so the next analysis pass re-estimates the computed value rather
+	 * than treating the override-era version as current and skipping it forever.
+	 */
+	@Test(timeout = 120000)
+	public void clearingAnOverrideReEstimates() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertEquals(KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals(TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+
+		details.setKeyOverride(MusicalKey.userSet(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR));
+		details.setTempoOverride(Tempo.userSet(123.0));
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+
+		Assert.assertEquals("Clearing a key override left the estimator version current",
+				"", details.getKeyEstimatorVersion());
+		Assert.assertEquals("Clearing a tempo override left the estimator version current",
+				"", details.getTempoEstimatorVersion());
+
+		factory.forExisting(details);
+
+		Assert.assertEquals("A cleared key override was not re-estimated",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals("A cleared tempo override was not re-estimated",
+				TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Clearing an override when no override was present leaves the stored estimator version alone, so
+	 * a current computed value is not needlessly re-estimated.
+	 */
+	@Test(timeout = 120000)
+	public void clearingAnAbsentOverrideKeepsTheVersion() {
+		WaveDetails details = triadDetails();
+		details.setComputedKey(new MusicalKey(MusicalKey.Tonic.A, MusicalKey.Mode.MAJOR, 0.75));
+		details.setKeyEstimatorVersion(KeyEstimator.VERSION);
+
+		details.setKeyOverride(null);
+
+		Assert.assertEquals("Clearing an absent override dropped the estimator version",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+	}
+
+	/**
 	 * Creates details for a two-second mono clip carrying a C-major triad, which resolves to a key.
 	 *
 	 * @return the details

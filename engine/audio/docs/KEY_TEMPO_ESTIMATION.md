@@ -66,9 +66,8 @@ between them is small and genuine.
 
 1. **Onset strength.** `TemporalFeatures.onsetStrength` (`TempoEstimator.FFT_SIZE` /
    `TempoEstimator.HOP_SIZE`, `TempoEstimator.MEL_BANDS` bands) gives the log-mel spectral-flux
-   envelope, which responds to percussive and tonal note onsets alike. A local mean about
-   `TempoEstimator.LOCAL_MEAN_SECONDS` long is subtracted and the result rectified, so slow loudness
-   drift does not bias the periodicity.
+   envelope, which responds to percussive and tonal note onsets alike. The envelope's mean is
+   subtracted and the result rectified, so the envelope's DC level does not bias the periodicity.
 2. **Autocorrelation.** The envelope is zero-padded to `TempoEstimator.AUTOCORRELATION_SIZE` frames
    and its `SpectralFeatures.autocorrelation` (Wiener–Khinchin) is taken, normalised by the zero-lag
    value so `A(0) = 1`. The normalisation is *biased* (every lag divided by the same zero-lag value)

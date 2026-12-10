@@ -90,7 +90,12 @@ public class KeyEstimator implements TemporalFeatures {
 	/** The longest span of a sample analysed, in seconds; longer samples are truncated. */
 	public static final double MAX_ANALYSIS_SECONDS = 60.0;
 
-	/** The identifier of this estimator's method and calibration, advanced when either changes. */
+	/**
+	 * The identifier of this estimator's method and calibration, advanced when either changes. The
+	 * choice of {@link KeyProfile} is part of the calibration: switching the profile that estimates a
+	 * library's keys changes the computed templates and so must advance this version, otherwise records
+	 * estimated under the previous profile are treated as current and not re-estimated.
+	 */
 	public static final String VERSION = "key1";
 
 	/** The sample rate the estimator is built for, in Hz. */

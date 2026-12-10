@@ -1154,11 +1154,17 @@ public class WaveDetails implements CodeFeatures, Node {
 	public MusicalKey getKeyOverride() { return key.override(); }
 
 	/**
-	 * Sets or clears the user correction of the key.
+	 * Sets or clears the user correction of the key. Removing an existing correction
+	 * clears the stored {@link #getKeyEstimatorVersion() key estimator version}, so the
+	 * next analysis pass re-estimates the computed key rather than treating a possibly
+	 * stale or absent value as current.
 	 *
 	 * @param value the key a person assigned, or {@code null} to remove the correction
 	 */
-	public void setKeyOverride(MusicalKey value) { key = key.withOverride(value); }
+	public void setKeyOverride(MusicalKey value) {
+		if (value == null && key.isUserSet()) keyEstimatorVersion = "";
+		key = key.withOverride(value);
+	}
 
 	/**
 	 * Returns whether the resolved key is a user correction.
@@ -1205,11 +1211,17 @@ public class WaveDetails implements CodeFeatures, Node {
 	public Tempo getTempoOverride() { return tempo.override(); }
 
 	/**
-	 * Sets or clears the user correction of the tempo.
+	 * Sets or clears the user correction of the tempo. Removing an existing correction
+	 * clears the stored {@link #getTempoEstimatorVersion() tempo estimator version}, so the
+	 * next analysis pass re-estimates the computed tempo rather than treating a possibly
+	 * stale or absent value as current.
 	 *
 	 * @param value the tempo a person assigned, or {@code null} to remove the correction
 	 */
-	public void setTempoOverride(Tempo value) { tempo = tempo.withOverride(value); }
+	public void setTempoOverride(Tempo value) {
+		if (value == null && tempo.isUserSet()) tempoEstimatorVersion = "";
+		tempo = tempo.withOverride(value);
+	}
 
 	/**
 	 * Returns whether the resolved tempo is a user correction.

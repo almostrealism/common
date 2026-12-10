@@ -192,14 +192,18 @@ frequency data was considered and rejected for the reasons above.
 2. **Autocorrelation.** The envelope is zero-padded to a fixed power of two (8192 frames;
    the 60 s cap is about 5170 envelope frames). 8192 is less than twice that, so the FFT
    result is circular, but the wrap-around only reaches lags above 8192 − 5170 ≈ 3020
-   frames, far beyond the longest lag scored (`2L` at 30 BPM, about 345 frames). Then
-   `ifft(|fft(e)|²)` (Wiener–Khinchin) gives the autocorrelation. It is normalised by the overlap count at each lag (an unbiased
-   estimate) and by the zero-lag value. Commit 1 adds this to `SpectralFeatures` as
-   `autocorrelation(signal)`, because it is general signal processing.
+   frames, far beyond the longest lag scored (`3L` at 30 BPM, about 517 frames). Then
+   `ifft(|fft(e)|²)` (Wiener–Khinchin) gives the autocorrelation. It is normalised only by the
+   zero-lag value (a biased estimate): dividing instead by a per-lag overlap count, which shrinks
+   toward longer lags, would inflate the subharmonic lags and bias the estimate toward half-tempo
+   octave errors, whereas the zero-lag normalisation keeps the autocorrelation of a periodic pulse
+   train monotonically decreasing across its harmonics so the fundamental out-scores its
+   subharmonic. Commit 1 adds this to `SpectralFeatures` as `autocorrelation(signal)`, because it
+   is general signal processing.
 3. **Candidate scoring.** Over lags corresponding to 30–300 BPM, compute
-   `S(L) = A(L) + ½·A(2L) + ½·A(L/2)`, interpolating at fractional lags. Harmonic
-   enhancement favours the lag that also explains its double and half, which is the main
-   defence against octave errors. Multiply by a log-normal prior centred on 120 BPM with a
+   `S(L) = A(L) + ½·A(2L) + ½·A(3L)`, interpolating at fractional lags. Harmonic
+   enhancement favours the lag that also explains its harmonics, which is the main
+   defence against half-tempo octave errors. Multiply by a log-normal prior centred on 120 BPM with a
    standard deviation of one octave. That favours 120 over 60 or 240 when the evidence is
    equal, the same choice as the widely used default in onset-based tempo estimators.
 4. **Octave folding.** The winning tempo is folded by factors of 2 into the reporting
