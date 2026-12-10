@@ -192,7 +192,9 @@ public class SamplePackArchive implements ConsoleFeatures {
 	 *
 	 * @param library     the library to import into
 	 * @param destination the destination directory; a relative path is resolved
-	 *                    against the library root, an absolute path is used as given
+	 *                    against the library root, an absolute path is used as given.
+	 *                    The resolved path is normalized so {@code ..} segments cannot
+	 *                    direct directory creation outside the library root
 	 * @param limits      the safety bounds to enforce
 	 * @return the import report
 	 * @throws IOException              if the archive cannot be opened or the
@@ -203,7 +205,7 @@ public class SamplePackArchive implements ConsoleFeatures {
 	public PackImportReport importInto(AudioLibrary library, Path destination,
 									   ArchiveLimits limits) throws IOException {
 		Path libraryRoot = Paths.get(library.getRoot().getResourcePath());
-		Path resolved = destination.isAbsolute() ? destination : libraryRoot.resolve(destination);
+		Path resolved = (destination.isAbsolute() ? destination : libraryRoot.resolve(destination)).normalize();
 		return new PackImport(library, resolved, libraryRoot, limits).run();
 	}
 

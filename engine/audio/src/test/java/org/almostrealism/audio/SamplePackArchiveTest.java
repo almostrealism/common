@@ -951,6 +951,37 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A destination whose path uses {@code ..} segments to escape the library root
+	 * is rejected before any directory is created, rather than letting
+	 * {@code Files.createDirectories} resolve the segments into a tree outside the
+	 * library.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void destinationEscapingRootRejected() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			Path archive = newArchive("escape", singleEntry("Pack/x.wav", wavBytes(0.1, FRAMES)),
+					StandardCharsets.UTF_8);
+			Path escape = root.toPath().resolve("missing/../../outside/new");
+
+			try {
+				new SamplePackArchive(archive).importInto(library, escape);
+				Assert.fail("destination escaping the library root must be rejected");
+			} catch (IllegalArgumentException expected) {
+				// the normalized destination resolves outside the library root
+			}
+
+			Assert.assertFalse("no directory may be created outside the library root",
+					Files.exists(root.toPath().getParent().resolve("outside")));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
 	 * A pre-existing symlink in the destination is rejected even when it points
 	 * inside the destination: an entry under {@code alias/}, where {@code alias}
 	 * links to {@code real/}, is unsafe rather than silently written to
