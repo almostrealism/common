@@ -26,12 +26,9 @@ import org.almostrealism.audio.synth.InterpolatedAudioSynthesisModel;
 import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
-import org.almostrealism.io.Console;
 import org.almostrealism.persist.assets.CollectionEncoder;
 
 import java.io.IOException;
-import java.io.OutputStream;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -141,35 +138,10 @@ public class GeneratedSourceLibrary {
 	 */
 	public void save() throws IOException {
 		try (LibraryDestination.Writer out = library.out()) {
-			Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
-
-			int byteCount = 0;
-
-			List<Map.Entry<String, AudioSynthesisModel>> entries = new ArrayList<>(models.entrySet());
-
-			for (int i = 0; i < entries.size(); i++) {
-				Audio.SynthesizerModelData d = convert(entries.get(i).getKey(),
-						(InterpolatedAudioSynthesisModel) entries.get(i).getValue());
-				byteCount += d.getSerializedSize();
-				data.addModels(d);
-
-				if (byteCount > AudioLibraryPersistence.batchSize || i == entries.size() - 1) {
-					OutputStream o = out.get();
-
-					try {
-						data.build().writeTo(o);
-						Console.root.features(AudioLibraryPersistence.class)
-								.log("Wrote " + data.getRecordingsCount() +
-										" recordings (" + byteCount + " bytes)");
-
-						data = Audio.AudioLibraryData.newBuilder();
-						byteCount = 0;
-						o.flush();
-					} finally {
-						o.close();
-					}
-				}
-			}
+			AudioLibraryPersistence.writeBatches("models", models.entrySet().stream()
+							.map(e -> convert(e.getKey(), (InterpolatedAudioSynthesisModel) e.getValue()))
+							.iterator(),
+					Audio.AudioLibraryData.Builder::addModels, data -> { }, out);
 		}
 	}
 
