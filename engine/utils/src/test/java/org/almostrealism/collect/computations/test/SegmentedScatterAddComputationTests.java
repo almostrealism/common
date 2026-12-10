@@ -20,6 +20,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedScatterAddComputation;
@@ -38,6 +39,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -357,6 +359,21 @@ public class SegmentedScatterAddComputationTests extends TestSuiteBase implement
 	 * @param fraction  the fraction of active sources
 	 */
 	private void assertParity(Random random, Structure structure, double fraction) {
+		assertParity(random, structure, fraction, w -> cp(w.outgoing()));
+	}
+
+	/**
+	 * Asserts that the event-driven product of the source-major matrix the given function obtains
+	 * from a matrix of the given structure, with a random binary activity, equals, exactly, both the
+	 * segmented-sum product of the matrix and the reference product, on every available backend.
+	 *
+	 * @param random    the source of randomness
+	 * @param structure the structure of the matrix {@code W[target, source]}
+	 * @param fraction  the fraction of active sources
+	 * @param outgoing  obtains {@code transpose(W)}, the matrix the scatter reads, from {@code W}
+	 */
+	private void assertParity(Random random, Structure structure, double fraction,
+							  Function<Connectome, Producer<PackedCollection>> outgoing) {
 		try (Connectome w = new Connectome(structure);
 			 PackedCollection activity = activity(random, structure.cols(), fraction)) {
 			double[] expected = w.times(activity.toArray(0, structure.cols()));
@@ -364,7 +381,7 @@ public class SegmentedScatterAddComputationTests extends TestSuiteBase implement
 			for (ComputeRequirement backend : backends()) {
 				try (PackedCollection destination = new PackedCollection(structure.rows())) {
 					double[] forward = forwardProduct(w, activity, backend);
-					run(scatterProduct(p(destination), cp(w.outgoing()), cp(activity)), backend);
+					run(scatterProduct(p(destination), outgoing.apply(w), cp(activity)), backend);
 					double[] scattered = destination.toArray(0, structure.rows());
 
 					for (int i = 0; i < expected.length; i++) {
@@ -416,6 +433,36 @@ public class SegmentedScatterAddComputationTests extends TestSuiteBase implement
 	public void parityDenseFullActivity() {
 		Random random = new Random(15);
 		assertParity(random, Structure.random(random, 41, 97, 0.9), 1.0);
+	}
+
+	/**
+	 * The source-major matrix is the structural {@code transpose(W)} of the compressed-sparse-row
+	 * {@code W}, which reads the memory of {@code W} in place: each member of a row of the
+	 * transpose is stored at a different position of that memory, so the scatter must read each
+	 * entry at its position rather than at its index in the enumeration.
+	 */
+	@Test(timeout = 120000)
+	public void parityWithStructuralTranspose() {
+		Random random = new Random(18);
+		Structure structure = Structure.random(random, 45, 67, 0.2);
+		assertParity(random, structure, 0.5, w -> transpose(cp(w.incoming())));
+	}
+
+	/**
+	 * The scatter-add has no signature, whatever its inputs, so a compiled kernel is never shared
+	 * through the signature-keyed instruction cache with one compiled for a destination aggregated
+	 * differently or a matrix of another structure.
+	 */
+	@Test(timeout = 60000)
+	public void scatterHasNoSignature() {
+		Random random = new Random(19);
+
+		try (Connectome w = new Connectome(Structure.random(random, 12, 9, 0.3));
+			 PackedCollection activity = activity(random, 9, 0.5);
+			 PackedCollection destination = new PackedCollection(12)) {
+			Assert.assertNull(scatterAdd(p(destination), cp(w.outgoing()), cp(activity)).signature());
+			Assert.assertNull(scatterAdd(p(destination), transpose(cp(w.incoming())), cp(activity)).signature());
+		}
 	}
 
 	/**

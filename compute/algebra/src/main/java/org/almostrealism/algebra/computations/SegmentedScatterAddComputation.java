@@ -53,13 +53,19 @@ import java.util.Set;
  * <p>The matrix has shape {@code (sources, targets)} and its {@link TraversalOrdering}
  * {@link TraversalOrdering#segments(int) enumerates its rows}, so that row {@code j} lists the
  * outgoing entries of source {@code j}: the position of each entry's target is its
- * {@link OrderingSegments#offset(Expression) offset}. For every source whose activity is not
- * zero, each of its entries is added into the destination at its target:</p>
+ * {@link OrderingSegments#offset(Expression) offset}, and its value is the element of the
+ * matrix's memory at its {@link OrderingSegments#position(Expression) position}. For every
+ * source whose activity is not zero, each of its entries is added into the destination at its
+ * target:</p>
  * <pre>
  * for j with activity[j] != 0:
- *     for p = start(j) .. start(j) + length(j) - 1:
- *         destination[offset(p)] += matrix[p] * activity[j]
+ *     for q = start(j) .. start(j) + length(j) - 1:
+ *         destination[offset(q)] += matrix[position(q)] * activity[j]
  * </pre>
+ * <p>The position of a member is the member itself for a matrix stored in the order of its
+ * rows; for the structural {@code transpose(W)} of a compressed-sparse-row {@code W}, which
+ * reads the memory of {@code W} without moving it, the position maps each member to the element
+ * of {@code W} that holds it.</p>
  * <p>The amount added into the destination is therefore {@code transpose(matrix) * activity},
  * the same vector the forward product {@code matmul(transpose(matrix), activity)} produces,
  * but the work is proportional to the number of entries of the active sources rather than to
@@ -75,7 +81,7 @@ import java.util.Set;
  * <pre>
  * if (activity[j] != 0) {
  *     for (int k = 0; k &lt; length(j);) {
- *         atomic(destination[offset(start(j) + k)] += matrix[start(j) + k] * activity[j]);
+ *         atomic(destination[offset(start(j) + k)] += matrix[position(start(j) + k)] * activity[j]);
  *         k = k + 1;
  *     }
  * }
@@ -84,6 +90,11 @@ import java.util.Set;
  * the arguments of the kernel, as it is for the forward product, so the row offsets and target
  * positions of a compressed-sparse-row matrix are delivered to the kernel in the integer-exact
  * layout the ordering stores them in.</p>
+ *
+ * <p>The operation has no {@link #signature() signature}, so its compiled kernel is never shared
+ * through the signature-keyed instruction cache: whether the destination is folded into the
+ * aggregate argument, and the structure of the ordering, are both baked into the kernel, and
+ * neither is represented by the signatures of the inputs.</p>
  *
  * <h2>Accumulation, not assignment</h2>
  * <p>This operation adds into whatever its destination already holds, which is what makes it a
@@ -300,11 +311,11 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 
 		String k = getVariablePrefix() + "_k";
 		DefaultIndex entry = new DefaultIndex(k);
-		Expression<?> position = segments.start(source).add(entry);
+		Expression<?> member = segments.start(source).add(entry);
 
 		ArrayVariable<?> destination = getArgument(DESTINATION);
-		Expression contribution = getArgument(MATRIX).reference(position).multiply(activity);
-		Expression target = destination.reference(segments.offset(position));
+		Expression contribution = getArgument(MATRIX).reference(segments.position(member)).multiply(activity);
+		Expression target = destination.reference(segments.offset(member));
 
 		Scope<Void> body = new Scope<>(getFunctionName() + "_body");
 		body.getStatements().add(new AtomicAccumulation<>(target, contribution));
@@ -330,18 +341,5 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 				(Producer<PackedCollection>) children.get(DESTINATION),
 				(Producer<PackedCollection>) children.get(MATRIX),
 				(Producer<PackedCollection>) children.get(ACTIVITY));
-	}
-
-	/**
-	 * Extends the signature with the class, so that a cached kernel is never shared with another
-	 * operation of the same inputs.
-	 *
-	 * @return the signature including the class, or null when the parent signature is unavailable
-	 */
-	@Override
-	public String signature() {
-		String signature = super.signature();
-		if (signature == null) return null;
-		return signature + "{" + getClass().getName() + "}";
 	}
 }
