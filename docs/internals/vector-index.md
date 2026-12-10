@@ -59,10 +59,13 @@ serialized twice. One store directory holds:
 ```
 
 `index.bin` is loaded into memory on startup. Batches are read on demand and kept in a
-`FrequencyCache`, sized from the store's memory budget. When the cache is full and a record's
-batch is not in it, `get` reads only that one record from its offset rather than parsing the
-whole batch (the README describes the admission rule that still lets a moving hot set into a full
-cache). New records wait in a pending batch, which is written when it reaches the target batch
+`FrequencyCache`, sized from the store's memory budget. While the cache has room, `get` loads a
+record's whole batch and caches it. Once the cache is full and a record's batch is not cached,
+`get` reads only that one record from its offset rather than parsing — and evicting a cached batch
+for — the whole batch. So that a full cache still follows a hot set that moves to other batches, a
+batch read on its own often enough within an admission window is admitted anyway (loaded, evicting
+a cached batch), while reads scattered across many more batches than the cache holds leave it
+alone. New records wait in a pending batch, which is written when it reaches the target batch
 size, on `flush()`, or on `close()`. The vector index is written on `flush()` and `close()`.
 
 **What survives an interruption.** A record is durable once a flush has written and synced its
