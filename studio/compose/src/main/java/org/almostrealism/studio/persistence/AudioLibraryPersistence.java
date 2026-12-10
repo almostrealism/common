@@ -32,6 +32,7 @@ import org.almostrealism.audio.data.WaveTags;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
+import com.google.protobuf.MessageLite;
 import org.almostrealism.persist.assets.CollectionEncoder;
 
 import java.io.File;
@@ -46,11 +47,13 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -262,32 +265,21 @@ public class AudioLibraryPersistence {
 	 * @throws IOException if writing fails
 	 */
 	public static void saveLibrary(AudioLibrary library, boolean includeAudio, Supplier<OutputStream> out) throws IOException {
-		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
 		List<WaveDetails> details = library.allDetails().toList();
+		PrototypeIndexData prototypeIndex = library.getPrototypeIndex();
+		Consumer<Audio.AudioLibraryData.Builder> lastBatch = data -> {
+			if (prototypeIndex != null) data.setPrototypeIndex(encodePrototypeIndex(prototypeIndex));
+		};
 
-		int byteCount = 0;
-
-		if (details.isEmpty() && library.getPrototypeIndex() != null) {
-			data.setPrototypeIndex(encodePrototypeIndex(library.getPrototypeIndex()));
+		if (details.isEmpty() && prototypeIndex != null) {
+			Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
+			lastBatch.accept(data);
 			writeBatch(data, out);
 			return;
 		}
 
-		for (int i = 0; i < details.size(); i++) {
-			Audio.WaveDetailData d = encode(details.get(i), includeAudio);
-			byteCount += d.getSerializedSize();
-			data.putInfo(d.getIdentifier(), d);
-
-			if (byteCount > batchSize || i == details.size() - 1) {
-				if (i == details.size() - 1 && library.getPrototypeIndex() != null) {
-					data.setPrototypeIndex(encodePrototypeIndex(library.getPrototypeIndex()));
-				}
-
-				writeBatch(data, out);
-				data = Audio.AudioLibraryData.newBuilder();
-				byteCount = 0;
-			}
-		}
+		writeBatches("entries", details.stream().map(d -> encode(d, includeAudio)).iterator(),
+				(data, d) -> data.putInfo(d.getIdentifier(), d), lastBatch, out);
 	}
 
 	/**
@@ -299,30 +291,55 @@ public class AudioLibraryPersistence {
 	 * @throws IOException if writing fails
 	 */
 	public static void saveRecordings(List<Audio.WaveRecording> recordings, Supplier<OutputStream> out) throws IOException {
-		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
+		writeBatches("recordings", recordings.iterator(),
+				Audio.AudioLibraryData.Builder::addRecordings, data -> { }, out);
+	}
 
+	/**
+	 * Writes the given items into successive {@link Audio.AudioLibraryData} batches, each to the
+	 * next stream the supplier provides.
+	 *
+	 * <p>Items are added to the current batch in order. Once the serialized size of the items in
+	 * a batch exceeds {@link #batchSize}, or the last item has been added, the batch is written,
+	 * logged with the number of items it holds, and a new batch is started. Nothing is written for
+	 * an empty iterator. This is the batch layout every writer of library batch files shares, so
+	 * that {@link LibraryDestination#load()} reads them back the same way whatever they hold.</p>
+	 *
+	 * @param label     what the items are, as reported in the log line for each batch
+	 * @param items     the items to write; consumed lazily, so only one batch is held at a time
+	 * @param add       adds one item to a batch
+	 * @param lastBatch completes the final batch before it is written, for content that belongs
+	 *                  once at the end of the sequence
+	 * @param out       supplier of an output stream for each batch
+	 * @param <T>       the protobuf message type of the items
+	 * @throws IOException if writing fails
+	 */
+	static <T extends MessageLite> void writeBatches(String label, Iterator<T> items,
+													 BiConsumer<Audio.AudioLibraryData.Builder, T> add,
+													 Consumer<Audio.AudioLibraryData.Builder> lastBatch,
+													 Supplier<OutputStream> out) throws IOException {
+		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
+		int count = 0;
 		int byteCount = 0;
 
-		for (int i = 0; i < recordings.size(); i++) {
-			Audio.WaveRecording d = recordings.get(i);
-			byteCount += d.getSerializedSize();
-			data.addRecordings(d);
+		while (items.hasNext()) {
+			T item = items.next();
+			byteCount += item.getSerializedSize();
+			add.accept(data, item);
+			count++;
 
-			if (byteCount > batchSize || i == recordings.size() - 1) {
-				OutputStream o = out.get();
+			boolean last = !items.hasNext();
 
-				try {
-					data.build().writeTo(o);
-					Console.root.features(AudioLibraryPersistence.class)
-							.log("Wrote " + data.getRecordingsCount() +
-									" recordings (" + byteCount + " bytes)");
+			if (byteCount > batchSize || last) {
+				if (last) lastBatch.accept(data);
 
-					data = Audio.AudioLibraryData.newBuilder();
-					byteCount = 0;
-					o.flush();
-				} finally {
-					o.close();
-				}
+				writeBatch(data, out);
+				Console.root.features(AudioLibraryPersistence.class)
+						.log("Wrote " + count + " " + label + " (" + byteCount + " bytes)");
+
+				data = Audio.AudioLibraryData.newBuilder();
+				count = 0;
+				byteCount = 0;
 			}
 		}
 	}
