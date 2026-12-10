@@ -126,6 +126,45 @@ multi-dimensional ML weight shapes (`new TraversalPolicy(vocabSize, dim)`, `(3*d
 arithmetic that overflows does so in Java `int`/`long` math at the call site, before a value
 reaches the constructor, independent of this change.
 
+### Shapes `TraversalPolicy` derives from an existing shape
+
+The table above covers external callers. `TraversalPolicy` itself also rebuilds shapes from an
+existing policy's dimensions, and not always with that policy's flags. `traverse(...)`,
+`withOrder`, `withRate`, `permute`, `inputShape()`, `append(TraversalPolicy)`,
+`replaceDimension`, `insertDimension` (and the `prependDimension` / `appendDimension` built on
+it), `stride(int)` and `subset(int)` pass `tolerateZero=true`, so they keep accepting whatever
+the source accepted. The following go through a **strict**
+(`tolerateZero=false`) constructor even when the source was built with `tolerateZero=true`:
+
+- `item()` (unless the traversal axis equals the dimension count, where it returns an empty
+  tolerate-zero shape), `extentShape()`, `replace(TraversalPolicy)`
+- `flatten(boolean)` (`new TraversalPolicy(order, getTotalSize())` without `preserveCount`, a
+  `(count, size)` pair with it), and `flatten()` / `flatten(boolean, int...)` called with no
+  required dimensions, which delegate to `flatten(false)`. With required dimensions,
+  `flatten(boolean, int...)` builds its result with `tolerateZero=true`.
+- `inputIndex(int)` and `stream()` on an irregular policy (`new TraversalPolicy(dims)`)
+- the static `uniform(int, int)`
+
+For a source with a positive total nothing changes. For a zero-total tolerate-zero source (an
+empty tensor from `CollectionEncoder.decode`, a stride or position vector containing `0`), a
+*multi-dimensional* result is already rejected today, because the running product reaches zero
+at index 1. A *one-dimensional* result is accepted today and rejected after the fix:
+`flatten(false)` of any zero-total policy, and `item()` / `extentShape()` of a 1-D `[0]` policy.
+The previous description of these methods as "derived from an already-valid policy, so
+positive" holds only for strict sources.
+
+No in-tree caller is known to reach one of these methods with a zero-total source.
+`CollectionEncoder.decode` returns `null` for a zero total before anything derives from the
+shape. `PackedCollectionEnumerate` reads its stride with `length(j)` only. The
+`extentShape()` calls in `AlgebraFeatures.weightedSum` and
+`SubsetTraversalWeightedSumExpression` apply to the positions *iteration space*, whose
+dimensions are counts. However, this conclusion rests on a search for coordinate-named
+variables, not on a sweep of every `item()` / `flatten()` call site. The implementation should
+add a regression case (`new TraversalPolicy(true, 0).flatten(false)` and `.item()` now throw)
+so the behaviour change is pinned and visible rather than incidental. The alternative is to make
+these methods pass the source's zero tolerance through. That would change a public method's
+contract, so it is left as Open question 10 rather than folded in.
+
 ## The validation change
 
 `base/code/.../collect/CollectionExtent.java`, constructor body. Check `dims[0]` with the same
@@ -273,7 +312,9 @@ to an existing set. Every new test carries `@Test(timeout = …)` per the test-t
    zero-not-permitted message.
 3. **1-D zero with `tolerateZero`** — `new TraversalPolicy(true, 0)` (and the long overload)
    succeeds and yields `getTotalSizeLong() == 0`, matching the existing `new TraversalPolicy(true)`
-   zero-dimension behaviour.
+   zero-dimension behaviour. In the same group, pin the derived-shape change (Open question 10):
+   `new TraversalPolicy(true, 0).flatten(false)` and `new TraversalPolicy(true, 0).item()` now
+   throw the zero-not-permitted message.
 4. **Overflow (masked-positive)** — a product that wraps `long` to a *positive* value that is
    itself within the accepted range, which is the case the old `total < 0` heuristic silently
    misses. Use `new TraversalPolicy(1L << 59, 33)`: the true total `33 * 2^59 = 2^64 + 2^59`
@@ -397,6 +438,16 @@ and the inline-comment / temporary-identifier diff checks.
    only on invalid input, exactly as the rest of the audit. A complete per-caller sweep of every
    `pad` / `position` / `PackedCollectionEnumerate` site is the same follow-up audit this open
    question defers; it is not needed for the branch to be safe.
+10. **Should derived shapes inherit the source's zero tolerance?** `item()`, `extentShape()`,
+    `replace(...)`, `flatten(...)`, `inputIndex(int)` and `stream()` rebuild through a strict
+    constructor (see "Shapes `TraversalPolicy` derives from an existing shape"). After the fix,
+    a 1-D result derived from a zero-total tolerate-zero policy throws, where today it is
+    accepted. `TraversalPolicy` does not record the `tolerateZero` it was built with, so passing
+    it through would mean adding a field and changing what these public methods accept.
+    *Recommended answer:* keep the stricter behaviour, which is consistent with the rest of the
+    tightening, and pin it with the regression case named in that section. No known caller
+    derives from a zero-total source. If CI shows otherwise, the person approving the plan
+    should decide between fixing that caller and carrying the flag through.
 
 ## Estimated complexity
 
