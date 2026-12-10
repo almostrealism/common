@@ -212,20 +212,22 @@ silent loosening. (The net-assertion-loss detector counts assertion *calls* per 
 change *adds* calls, so it is clear of that detector regardless.)
 
 `trigFactoriesFoldConstants` currently folds `sin/cos/acos/tan/tanh/exp` but intentionally
-omits `log` (because log did not fold). Add the log case there, or fold it into the renamed
-test above — prefer adding it to `trigFactoriesFoldConstants` (rename that method to
-`unaryFactoriesFoldConstants`) so every folding factory is checked in one place:
+omits `log` (because log did not fold). Add the log case so every folding factory is checked
+in one place:
 
 ```java
 Assert.assertEquals(Math.log(0.5),
     ((Expression) Logarithm.of(e(0.5))).doubleValue().getAsDouble(), 1e-12);
 ```
 
-Review note: the rewritten `logarithmFactoryFoldsConstantsAndCancelsExp` above already asserts
-exactly this value, so the extra line in `trigFactoriesFoldConstants` duplicates it, and
-renaming a second existing test method adds churn without adding coverage. Adding the line
-without renaming (the method Javadoc can say "unary" instead of "trigonometric") is the smaller
-change; the implementer should pick one and not do both a rename and a duplicate assertion.
+Do **not** rename `trigFactoriesFoldConstants` to `unaryFactoriesFoldConstants` to match: a
+rename is a second existing-test-method change that adds churn without coverage, and under the
+per-job test lock a rename reads as deleting the base method (see A4). Instead add the line and
+update only the method's Javadoc to say "unary" rather than "trigonometric". Note too that the
+rewritten `logarithmFactoryFoldsConstantsAndCancelsExp` above already asserts this exact value,
+so this line is a convenience grouping rather than new coverage; the implementer may skip it
+entirely if they prefer to keep `trigFactoriesFoldConstants` unchanged, and in no case should
+they both rename the method and add the assertion.
 
 `rendersAsFunctionCall`, `evaluatesViaMath`, `reportsComputeCost`, `recreateKeepsFunctionIdentity`
 all drive `Logarithm.of(operand())` with a *non-constant* operand (`kernel().toDouble()`),
