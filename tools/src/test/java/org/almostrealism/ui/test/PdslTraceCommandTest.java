@@ -392,14 +392,11 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void brokenDocumentWritesErrorTraceAndExitsTwo() throws IOException {
-		Path document = Files.createTempFile("parse_error", ".pdsl");
 		Path bindings = Files.createTempFile("parse_error_bindings", ".json");
 		Path out = Files.createTempFile("pdsl-trace", ".json");
-		Files.write(document, ("layer broken(x: scalar) {\n    dense(x)\n"
-				+ "    product({ dense(x) }, { dense(x) }\n}\n").getBytes(StandardCharsets.UTF_8));
 		Files.write(bindings, "{}".getBytes(StandardCharsets.UTF_8));
 		try {
-			int code = PdslTraceCommand.run("--document", document.toString(), "--entry", "broken",
+			int code = PdslTraceCommand.run("--document", "/pdsl/unclosed_product.pdsl", "--entry", "broken",
 					"--kind", "layer", "--input", "1,4", "--bindings", bindings.toString(),
 					"--out", out.toString());
 			Assert.assertEquals("trace written but document failed", 2, code);
@@ -411,7 +408,32 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 			Assert.assertEquals("error span has four coordinates", 4, error.path("span").size());
 			Assert.assertTrue("error span marks a real line", error.path("span").get(0).asInt() > 0);
 		} finally {
-			Files.deleteIfExists(document);
+			Files.deleteIfExists(bindings);
+			Files.deleteIfExists(out);
+		}
+	}
+
+	/**
+	 * A document that parses but fails to build — here a model whose weights are not bound — still
+	 * writes a trace carrying {@code payload.error} in the built stage, and the command exits 2
+	 * rather than 1, whatever exception type the build failure surfaces as.
+	 */
+	@Test(timeout = 120000)
+	public void buildFailureWritesErrorTraceAndExitsTwo() throws IOException {
+		Path bindings = Files.createTempFile("unbound_bindings", ".json");
+		Path out = Files.createTempFile("pdsl-trace", ".json");
+		Files.write(bindings, "{}".getBytes(StandardCharsets.UTF_8));
+		try {
+			int code = PdslTraceCommand.run("--document", "/pdsl/tiny_mlp.pdsl", "--entry", "tiny_mlp",
+					"--kind", "model", "--input", "1,4", "--bindings", bindings.toString(),
+					"--out", out.toString());
+			Assert.assertEquals("trace written but document failed", 2, code);
+
+			JsonNode root = MAPPER.readTree(out.toFile());
+			assertEnvelope(root);
+			Assert.assertEquals("error caught in the built stage", "built",
+					root.path("payload").path("error").path("stage").asText());
+		} finally {
 			Files.deleteIfExists(bindings);
 			Files.deleteIfExists(out);
 		}
@@ -424,27 +446,20 @@ public class PdslTraceCommandTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void objectBindingReachesFieldAccess() throws IOException {
-		Path document = Files.createTempFile("config_access", ".pdsl");
-		Files.write(document, ("layer uses_config(settings: Config, norm: weight) {\n"
-				+ "    rmsnorm(norm, settings.epsilon)\n}\n").getBytes(StandardCharsets.UTF_8));
-		try {
-			Map<String, Object> config = new HashMap<>();
-			config.put("epsilon", 1e-5);
-			Map<String, Object> args = new HashMap<>();
-			args.put("settings", config);
-			args.put("norm", zeros(4));
+		Map<String, Object> config = new HashMap<>();
+		config.put("epsilon", 1e-5);
+		Map<String, Object> args = new HashMap<>();
+		args.put("settings", config);
+		args.put("norm", zeros(4));
 
-			Map<String, Object> envelope = PdslTraceCommand.trace(document.toString(), "uses_config",
-					"layer", new TraversalPolicy(1, 4), args);
-			JsonNode root = MAPPER.valueToTree(envelope);
-			Assert.assertFalse("the config-parameterised layer built without an error",
-					root.path("payload").has("error"));
-			assertEnvelope(root);
-			Assert.assertTrue("rmsnorm built from the object binding's epsilon field",
-					stage(root, "built").path("items").size() > 0);
-		} finally {
-			Files.deleteIfExists(document);
-		}
+		Map<String, Object> envelope = PdslTraceCommand.trace("/pdsl/uses_config.pdsl", "uses_config",
+				"layer", new TraversalPolicy(1, 4), args);
+		JsonNode root = MAPPER.valueToTree(envelope);
+		Assert.assertFalse("the config-parameterised layer built without an error",
+				root.path("payload").has("error"));
+		assertEnvelope(root);
+		Assert.assertTrue("rmsnorm built from the object binding's epsilon field",
+				stage(root, "built").path("items").size() > 0);
 	}
 
 	/** Collects node id to position across an envelope, for the determinism comparison. */

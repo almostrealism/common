@@ -26,6 +26,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -228,6 +229,31 @@ public class PdslTrace {
 		if (error == null) error = new ErrorRecord(stage, message, line, column);
 	}
 
+	/**
+	 * Records a {@link PdslParseException} as the failure of {@code stage}, with the source position
+	 * it carries. Only the first failure is kept.
+	 *
+	 * @param stage   the stage the failure was caught in
+	 * @param failure the failure
+	 */
+	public void recordError(String stage, PdslParseException failure) {
+		recordError(stage, failure.getMessage(), failure.getLine(), failure.getColumn());
+	}
+
+	/**
+	 * Records an unchecked failure with no source position as the failure of {@code stage}: a build or
+	 * compile failure that did not come from the PDSL parser or interpreter. Only the first failure is
+	 * kept.
+	 *
+	 * @param stage   the stage the failure was caught in
+	 * @param failure the failure
+	 */
+	public void recordError(String stage, RuntimeException failure) {
+		String message = failure.getMessage() == null
+				? failure.getClass().getSimpleName() : failure.getMessage();
+		recordError(stage, message, 0, 0);
+	}
+
 	/** Returns the recorded failure, or {@code null} when every stage completed. */
 	public ErrorRecord getError() { return error; }
 
@@ -363,17 +389,30 @@ public class PdslTrace {
 		return null;
 	}
 
-	/** Renders one top-level definition as a parse item: parameters then body statements as children. */
+	/**
+	 * Renders one top-level definition as a parse item whose children are every child node of the
+	 * definition, in {@link PdslNode#getChildNodes()} order. A parameter takes the id
+	 * {@code <def>/param/<name>} and the {@code i}th body statement {@code <def>/<i>}; any other child
+	 * — a config entry, a data or state derivation, a layer's return shape — takes
+	 * {@code <def>/expr/<n>}, numbered in order among those children.
+	 */
 	private Map<String, Object> parseDefinitionItem(PdslNode.Definition def) {
 		String id = "parse/" + def.getName();
 		Map<String, Object> item = parseItemShell(def, id, def.getName());
-		List<Object> children = new ArrayList<>();
+		Map<PdslNode, String> namedIds = new IdentityHashMap<>();
 		for (PdslNode.Parameter param : def.getParameterNodes()) {
-			children.add(parseNodeItem(param, id + "/param/" + param.getName()));
+			namedIds.put(param, id + "/param/" + param.getName());
 		}
 		List<PdslNode.Statement> body = def.getBodyStatements();
 		for (int i = 0; i < body.size(); i++) {
-			children.add(parseNodeItem(body.get(i), id + "/" + i));
+			namedIds.put(body.get(i), id + "/" + i);
+		}
+		List<Object> children = new ArrayList<>();
+		int other = 0;
+		for (PdslNode child : def.getChildNodes()) {
+			String childId = namedIds.get(child);
+			if (childId == null) childId = id + "/expr/" + other++;
+			children.add(parseNodeItem(child, childId));
 		}
 		item.put("children", children);
 		return item;

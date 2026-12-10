@@ -329,7 +329,7 @@ public class PdslTraceEnvelope {
 				}
 			}
 			if (smallest != null) {
-				edges.add(edge((String) smallest.get("id"), (String) token.get("id"), "becomes"));
+				edges.add(edge((String) token.get("id"), (String) smallest.get("id"), "becomes"));
 			}
 		}
 	}
@@ -369,17 +369,21 @@ public class PdslTraceEnvelope {
 		}
 	}
 
-	/** Emits a {@code reads} edge from each binding to the parse identifiers that name it. */
+	/**
+	 * Emits a {@code reads} edge from each binding to the parse identifiers that name it.
+	 *
+	 * <p>Only {@code Identifier} items can name a binding. A {@code weight("key")} reference
+	 * names a weight-dictionary key rather than a parameter binding, so it has no binding to
+	 * read; an identifier inside its key expression is its own {@code Identifier} item and is
+	 * linked like any other.</p>
+	 */
 	private void readsBindingToIdentifiers() {
 		for (Map<String, Object> binding : stageItems("interpreted")) {
 			String id = (String) binding.get("id");
 			if (!id.startsWith("bind/")) continue;
 			String name = id.substring("bind/".length());
 			for (Map<String, Object> parse : parseItems) {
-				String kind = (String) parse.get("kind");
-				// TODO(review): a weight[...] reference never links to its binding here (WeightRef labels as "weight", not the bound name)
-				if (("Identifier".equals(kind) || "WeightRef".equals(kind))
-						&& name.equals(parse.get("label"))) {
+				if ("Identifier".equals(parse.get("kind")) && name.equals(parse.get("label"))) {
 					edges.add(edge(id, (String) parse.get("id"), "reads"));
 				}
 			}

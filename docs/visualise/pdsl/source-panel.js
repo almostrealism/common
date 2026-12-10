@@ -133,12 +133,12 @@ export function createSourcePanel(root, trace, onSelect) {
     }
   });
 
-  /** The token ids a parse item (or the item itself) `becomes`, for the strong mark. */
+  /** The token ids that `become` a parse item (or the item itself), for the strong mark. */
   function reachableTokens(id) {
     const found = new Set();
     for (const member of trace.containsClosure(id)) {
-      for (const edge of trace.envelope.edgesOf(member, ['becomes']).out) {
-        if (trace.stageOf(edge.to) === 'tokens') found.add(edge.to);
+      for (const edge of trace.envelope.edgesOf(member, ['becomes']).in) {
+        if (trace.stageOf(edge.from) === 'tokens') found.add(edge.from);
       }
     }
     return found;

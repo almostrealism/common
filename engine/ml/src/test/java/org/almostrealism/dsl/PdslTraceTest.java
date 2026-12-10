@@ -256,6 +256,33 @@ public class PdslTraceTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A definition with no statement body still exposes its expressions in the parse stage: the
+	 * {@code sliced_weights} data block lists its three parameters under their {@code param/} ids and
+	 * its two {@code range(...)} derivations as {@code expr/} children whose own expression trees are
+	 * recorded beneath them.
+	 */
+	@Test(timeout = 120000)
+	public void dataDefinitionParseItemCarriesDerivations() {
+		PdslTrace trace = new PdslTrace();
+		PdslLoader loader = new PdslLoader(interpreter -> { }, trace);
+		loader.parse(loader.readResource("/pdsl/test_data_block.pdsl"));
+		Map<String, Object> payload = trace.toPayload();
+
+		Map<String, Object> data = findItem(items(stage(payload, "parse")), "parse/sliced_weights");
+		Assert.assertNotNull("data definition parse item present", data);
+		for (String param : List.of("stacked", "in_dim", "hid_dim")) {
+			Assert.assertNotNull("parameter " + param + " present",
+					findItem(children(data), "parse/sliced_weights/param/" + param));
+		}
+		for (String derivation : List.of("parse/sliced_weights/expr/0", "parse/sliced_weights/expr/1")) {
+			Map<String, Object> item = findItem(children(data), derivation);
+			Assert.assertNotNull("derivation " + derivation + " present", item);
+			Assert.assertFalse("derivation " + derivation + " records its expression tree",
+					children(item).isEmpty());
+		}
+	}
+
+	/**
 	 * A4: interpreted definitions carry source spans and the payload reports a single document for an
 	 * import-free load.
 	 */

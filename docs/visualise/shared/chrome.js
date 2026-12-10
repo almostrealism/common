@@ -84,11 +84,14 @@ export function conceptEntries(envelope, id) {
  *   default body; the default rendering is used when it returns null
  * @param {function(object): string} [options.groupColour] colour for a legend/minimap group,
  *   replacing the `LAYER_COLOURS` lookup
+ * @param {AbortSignal} [options.signal] removes the listeners the chrome adds to `parts` when
+ *   aborted, so a page that reloads its envelope does not leave the old one wired
  * @returns {{select: function(string, boolean=): void, onSelect: function(function(string): void): void}}
  *   the selection entry point and a hook for post-selection handlers
  */
 export function createChrome(parts, envelope, viewer, options = {}) {
   const depth = options.depth ?? 1;
+  const listening = { signal: options.signal };
   const glyphs = viewer.glyphs ?? {};
   const selectHandlers = [];
   const history = [];
@@ -215,7 +218,7 @@ export function createChrome(parts, envelope, viewer, options = {}) {
       el('h3', {}, 'Colour = layer (click to go there)'), minimap);
   }
 
-  parts.search.addEventListener('input', renderResults);
+  parts.search.addEventListener('input', renderResults, listening);
   parts.search.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       const first = envelope.search(parts.search.value, 1)[0];
@@ -224,13 +227,13 @@ export function createChrome(parts, envelope, viewer, options = {}) {
       parts.search.value = '';
       parts.results.replaceChildren();
     }
-  });
+  }, listening);
   parts.back.addEventListener('click', () => {
     if (position > 0) select(history[--position], true);
-  });
+  }, listening);
   parts.forward.addEventListener('click', () => {
     if (position < history.length - 1) select(history[++position], true);
-  });
+  }, listening);
   viewer.onPick((id) => { if (id) select(id); });
   renderLegend();
   renderHistoryButtons();

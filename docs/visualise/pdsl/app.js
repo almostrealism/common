@@ -83,6 +83,11 @@ function teardown() {
 /**
  * Wire a loaded trace into the viewer, chrome, source panel, stepper and URL.
  *
+ * Every selection goes through a local `select`, which hands envelope items to
+ * the chrome and shows the processing error (id `error`, not an envelope node,
+ * so the chrome cannot select it) directly. The listeners the chrome and
+ * stepper add are removed when the trace is replaced.
+ *
  * @param {object} parts the page elements
  * @param {import('./trace.js').Trace} trace the trace model
  * @param {object} deep the deep-link state `{stage, select}` to apply on load
@@ -100,24 +105,26 @@ function show(parts, trace, deep, hasUrl) {
   viewer.setNodes(envelope.data.nodes);
   viewer.setEdges(envelope.data.edges);
   viewer.setRegions(stageRegions(envelope));
+  const listeners = new AbortController();
 
   const details = createDetails(trace, { repoUrl: REPO_URL,
-    onItemLink: (id) => chrome.select(id),
+    onItemLink: (id) => select(id),
     onError: () => sourcePanel.focusError() });
   const chrome = createChrome({
     search: parts.search, results: parts.results, breadcrumb: parts.breadcrumb,
     back: parts.back, forward: parts.forward, details: parts.details,
     legend: parts.legend, live: parts.live,
-  }, envelope, viewer, { repoUrl: REPO_URL, focusOf: (id) => trace.lineage(id), groupColour });
+  }, envelope, viewer, { repoUrl: REPO_URL, focusOf: (id) => trace.lineage(id), groupColour,
+    signal: listeners.signal });
 
-  const sourcePanel = createSourcePanel(parts.source, trace, (id) => chrome.select(id));
+  const sourcePanel = createSourcePanel(parts.source, trace, (id) => select(id));
   const stepper = createStepper(
     { stepper: parts.stepperNav, steps: parts.steps, prev: parts.prev, next: parts.next,
       outline: parts.outline },
-    trace, (id) => chrome.select(id), (stageId) => {
+    trace, (id) => select(id), (stageId) => {
       viewer.flyTo(stageId);
       updateUrl(hasUrl, { stage: stageId });
-    });
+    }, { signal: listeners.signal });
 
   chrome.onSelect((id) => {
     sourcePanel.highlight(trace.lineage(id), id);
@@ -126,8 +133,23 @@ function show(parts, trace, deep, hasUrl) {
     updateUrl(hasUrl, { select: id });
   });
 
-  state.dispose = () => { viewer.dispose(); };
-  applyDeepLink(parts, trace, chrome, stepper, deep);
+  function select(id) {
+    if (id !== 'error') {
+      chrome.select(id);
+      return;
+    }
+    const error = trace.error();
+    if (!error) return;
+    viewer.clearFocus();
+    stepper.showItem('error');
+    parts.details.replaceChildren(details.detailsFor('error'));
+    parts.live.textContent = `Processing error in the ${error.stage} stage: ${error.message}`;
+    if (error.span) sourcePanel.focusError();
+    updateUrl(hasUrl, { select: 'error' });
+  }
+
+  state.dispose = () => { listeners.abort(); viewer.dispose(); };
+  applyDeepLink(parts, trace, select, stepper, deep);
 }
 
 /** The translucent stage planes drawn behind the glyphs (S4). */
@@ -151,15 +173,15 @@ function stageRegions(envelope) {
 }
 
 /** Apply the deep-link state: a selection wins over a stage; an unknown id is reported. */
-function applyDeepLink(parts, trace, chrome, stepper, deep) {
+function applyDeepLink(parts, trace, select, stepper, deep) {
   if (deep.select) {
-    if (trace.item(deep.select) || deep.select === 'error') chrome.select(deep.select);
+    if (trace.item(deep.select) || deep.select === 'error') select(deep.select);
     else notice(parts, `No item "${deep.select}" in this trace.`);
   } else if (deep.stage) {
     if (trace.stageById.has(deep.stage) || deep.stage === 'error') stepper.showStage(deep.stage);
     else notice(parts, `No stage "${deep.stage}" in this trace.`);
   }
-  if (trace.error() && !deep.select) chrome.select('error');
+  if (trace.error() && !deep.select) select('error');
 }
 
 /** Update the shareable URL in place (never a browser history entry). */

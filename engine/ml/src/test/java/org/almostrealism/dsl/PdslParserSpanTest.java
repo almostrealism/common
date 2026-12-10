@@ -149,8 +149,7 @@ public class PdslParserSpanTest extends TestSuiteBase {
 	public void parseErrorCarriesStructuredPosition() {
 		PdslLoader loader = new PdslLoader();
 		try {
-			loader.parse("layer broken(x: scalar) {\n    dense(x)\n"
-					+ "    product({ dense(x) }, { dense(x) }\n}\n");
+			loader.parse(loader.readResource("/pdsl/rejected/unclosed_product.pdsl"));
 			Assert.fail("a product missing its closing ) must fail to parse");
 		} catch (PdslParseException e) {
 			Assert.assertTrue("exception carries a structured position", e.hasPosition());
@@ -170,12 +169,7 @@ public class PdslParserSpanTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void expressionChainNodesSpanTheirChildren() {
 		PdslLoader loader = new PdslLoader();
-		PdslNode.Program program = loader.parse(
-				"layer spans_probe(a: scalar, b: scalar, c: scalar, m: scalar) {\n"
-						+ "    a + b + c\n"
-						+ "    m.f.g\n"
-						+ "    m[0]\n"
-						+ "}\n");
+		PdslNode.Program program = loader.parse(loader.readResource("/pdsl/spans_probe.pdsl"));
 		PdslNode.LayerDef probe = (PdslNode.LayerDef) program.getDefinitions().get(0);
 		for (PdslNode.Statement stmt : probe.getBody()) {
 			assertSpansCoverChildren(stmt);

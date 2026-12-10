@@ -196,19 +196,18 @@ def generate(root, only=None, dry_run=False, data_dir=None):
             envelope = json.load(handle)
         has_error = isinstance(envelope.get("payload"), dict) and \
             envelope["payload"].get("error") is not None
+        problems = validate_envelope(envelope, root)
+        for problem in problems[:20]:
+            print(f"{name}: {problem}", file=sys.stderr)
+        if problems:
+            print(f"{name}: the trace fails its schema "
+                  f"({len(problems)} problem(s))", file=sys.stderr)
+            failed = True
+            continue
         entry = {"name": name, "label": sample.get("label", name),
                  "file": f"{name}.json"}
         if has_error:
             entry["error"] = envelope["payload"]["error"].get("message", "")
-        else:
-            problems = validate_envelope(envelope, root)
-            for problem in problems[:20]:
-                print(f"{name}: {problem}", file=sys.stderr)
-            if problems:
-                print(f"{name}: the trace fails its schema "
-                      f"({len(problems)} problem(s))", file=sys.stderr)
-                failed = True
-                continue
         index.append(entry)
         print(f"{name}: wrote {os.path.relpath(out_path, root)}"
               f"{' (document failed)' if has_error else ''}")

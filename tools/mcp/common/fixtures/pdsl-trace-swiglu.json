@@ -3389,224 +3389,224 @@
     "to" : "op/2/2/0",
     "kind" : "contains"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/0",
+    "from" : "tok/0",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/1",
+    "from" : "tok/1",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/2",
+    "from" : "tok/2",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/norm_weights",
-    "to" : "tok/3",
+    "from" : "tok/3",
+    "to" : "parse/swiglu_ffn/param/norm_weights",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/norm_weights",
-    "to" : "tok/4",
+    "from" : "tok/4",
+    "to" : "parse/swiglu_ffn/param/norm_weights",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/norm_weights",
-    "to" : "tok/5",
+    "from" : "tok/5",
+    "to" : "parse/swiglu_ffn/param/norm_weights",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/6",
+    "from" : "tok/6",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w1",
-    "to" : "tok/7",
+    "from" : "tok/7",
+    "to" : "parse/swiglu_ffn/param/w1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w1",
-    "to" : "tok/8",
+    "from" : "tok/8",
+    "to" : "parse/swiglu_ffn/param/w1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w1",
-    "to" : "tok/9",
+    "from" : "tok/9",
+    "to" : "parse/swiglu_ffn/param/w1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/10",
+    "from" : "tok/10",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w2",
-    "to" : "tok/11",
+    "from" : "tok/11",
+    "to" : "parse/swiglu_ffn/param/w2",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w2",
-    "to" : "tok/12",
+    "from" : "tok/12",
+    "to" : "parse/swiglu_ffn/param/w2",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w2",
-    "to" : "tok/13",
+    "from" : "tok/13",
+    "to" : "parse/swiglu_ffn/param/w2",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/14",
+    "from" : "tok/14",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w3",
-    "to" : "tok/15",
+    "from" : "tok/15",
+    "to" : "parse/swiglu_ffn/param/w3",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w3",
-    "to" : "tok/16",
+    "from" : "tok/16",
+    "to" : "parse/swiglu_ffn/param/w3",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/w3",
-    "to" : "tok/17",
+    "from" : "tok/17",
+    "to" : "parse/swiglu_ffn/param/w3",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/18",
+    "from" : "tok/18",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/epsilon",
-    "to" : "tok/19",
+    "from" : "tok/19",
+    "to" : "parse/swiglu_ffn/param/epsilon",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/epsilon",
-    "to" : "tok/20",
+    "from" : "tok/20",
+    "to" : "parse/swiglu_ffn/param/epsilon",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/param/epsilon",
-    "to" : "tok/21",
+    "from" : "tok/21",
+    "to" : "parse/swiglu_ffn/param/epsilon",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/22",
+    "from" : "tok/22",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/23",
+    "from" : "tok/23",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/0",
-    "to" : "tok/24",
+    "from" : "tok/24",
+    "to" : "parse/swiglu_ffn/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/0",
-    "to" : "tok/25",
+    "from" : "tok/25",
+    "to" : "parse/swiglu_ffn/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/0/0/0",
-    "to" : "tok/26",
+    "from" : "tok/26",
+    "to" : "parse/swiglu_ffn/0/0/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/0",
-    "to" : "tok/27",
+    "from" : "tok/27",
+    "to" : "parse/swiglu_ffn/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/0/0/1",
-    "to" : "tok/28",
+    "from" : "tok/28",
+    "to" : "parse/swiglu_ffn/0/0/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/0",
-    "to" : "tok/29",
+    "from" : "tok/29",
+    "to" : "parse/swiglu_ffn/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1",
-    "to" : "tok/30",
+    "from" : "tok/30",
+    "to" : "parse/swiglu_ffn/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1",
-    "to" : "tok/31",
+    "from" : "tok/31",
+    "to" : "parse/swiglu_ffn/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0",
-    "to" : "tok/32",
+    "from" : "tok/32",
+    "to" : "parse/swiglu_ffn/1/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0/0",
-    "to" : "tok/33",
+    "from" : "tok/33",
+    "to" : "parse/swiglu_ffn/1/0/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0/0",
-    "to" : "tok/34",
+    "from" : "tok/34",
+    "to" : "parse/swiglu_ffn/1/0/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0/0/0/0",
-    "to" : "tok/35",
+    "from" : "tok/35",
+    "to" : "parse/swiglu_ffn/1/0/0/0/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0/0",
-    "to" : "tok/36",
+    "from" : "tok/36",
+    "to" : "parse/swiglu_ffn/1/0/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0",
-    "to" : "tok/37",
+    "from" : "tok/37",
+    "to" : "parse/swiglu_ffn/1/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0/1",
-    "to" : "tok/38",
+    "from" : "tok/38",
+    "to" : "parse/swiglu_ffn/1/0/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0/1",
-    "to" : "tok/39",
+    "from" : "tok/39",
+    "to" : "parse/swiglu_ffn/1/0/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0/1",
-    "to" : "tok/40",
+    "from" : "tok/40",
+    "to" : "parse/swiglu_ffn/1/0/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/0",
-    "to" : "tok/41",
+    "from" : "tok/41",
+    "to" : "parse/swiglu_ffn/1/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1",
-    "to" : "tok/42",
+    "from" : "tok/42",
+    "to" : "parse/swiglu_ffn/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/1",
-    "to" : "tok/43",
+    "from" : "tok/43",
+    "to" : "parse/swiglu_ffn/1/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/1/0",
-    "to" : "tok/44",
+    "from" : "tok/44",
+    "to" : "parse/swiglu_ffn/1/1/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/1/0",
-    "to" : "tok/45",
+    "from" : "tok/45",
+    "to" : "parse/swiglu_ffn/1/1/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/1/0/0/0",
-    "to" : "tok/46",
+    "from" : "tok/46",
+    "to" : "parse/swiglu_ffn/1/1/0/0/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/1/0",
-    "to" : "tok/47",
+    "from" : "tok/47",
+    "to" : "parse/swiglu_ffn/1/1/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1/1",
-    "to" : "tok/48",
+    "from" : "tok/48",
+    "to" : "parse/swiglu_ffn/1/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/1",
-    "to" : "tok/49",
+    "from" : "tok/49",
+    "to" : "parse/swiglu_ffn/1",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/2",
-    "to" : "tok/50",
+    "from" : "tok/50",
+    "to" : "parse/swiglu_ffn/2",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/2",
-    "to" : "tok/51",
+    "from" : "tok/51",
+    "to" : "parse/swiglu_ffn/2",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/2/0/0",
-    "to" : "tok/52",
+    "from" : "tok/52",
+    "to" : "parse/swiglu_ffn/2/0/0",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn/2",
-    "to" : "tok/53",
+    "from" : "tok/53",
+    "to" : "parse/swiglu_ffn/2",
     "kind" : "becomes"
   }, {
-    "from" : "parse/swiglu_ffn",
-    "to" : "tok/54",
+    "from" : "tok/54",
+    "to" : "parse/swiglu_ffn",
     "kind" : "becomes"
   }, {
     "from" : "parse/swiglu_ffn",

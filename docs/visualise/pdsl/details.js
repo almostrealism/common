@@ -113,8 +113,7 @@ export function createDetails(trace, options = {}) {
     }
     const children = childrenList(item);
     if (children) body.append(children);
-    const becomes = trace.envelope.edgesOf(item.id, ['becomes']).out
-      .filter((edge) => trace.stageOf(edge.to) !== 'tokens');
+    const becomes = trace.envelope.edgesOf(item.id, ['becomes']).out;
     if (becomes.length) {
       body.append(el('div', {}, el('h3', {}, 'Becomes'),
         el('ul', {}, ...becomes.map((edge) => el('li', {}, idLink(edge.to))))));

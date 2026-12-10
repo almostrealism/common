@@ -165,7 +165,7 @@ public class PdslLoader {
 		try {
 			tokens = lexer.tokenize();
 		} catch (PdslParseException e) {
-			if (trace != null) trace.recordError("tokens", e.getMessage(), e.getLine(), e.getColumn());
+			if (trace != null) trace.recordError("tokens", e);
 			throw e;
 		}
 		if (trace != null) trace.recordTokens(tokens);
@@ -174,7 +174,7 @@ public class PdslLoader {
 		try {
 			program = parser.parse();
 		} catch (PdslParseException e) {
-			if (trace != null) trace.recordError("parse", e.getMessage(), e.getLine(), e.getColumn());
+			if (trace != null) trace.recordError("parse", e);
 			throw e;
 		}
 		if (trace != null) trace.recordParse(program);

@@ -28,7 +28,6 @@ import org.almostrealism.dsl.PdslParseException;
 import org.almostrealism.dsl.PdslTrace;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.io.Console;
-import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
 
@@ -204,21 +203,37 @@ public class PdslTraceCommand {
 			throw new IllegalArgumentException("Unknown --kind '" + kind + "'; expected layer or model");
 		}
 
+		PdslNode.Program program;
 		try {
-			PdslNode.Program program = classpath
-					? loader.parseResource(document)
-					: parseFile(loader, document);
+			program = classpath ? loader.parseResource(document) : parseFile(loader, document);
+		} catch (PdslParseException e) {
+			trace.recordError("parse", e);
+			return envelope(trace, sourcePath, commit);
+		}
+
+		Model model = null;
+		try {
 			if ("model".equals(kind)) {
-				compileModel(trace, loader.buildModel(program, entry, inputShape, args), entry);
+				model = loader.buildModel(program, entry, inputShape, args);
 			} else if (compile) {
-				Block block = loader.buildLayer(program, entry, inputShape, args);
-				compileModel(trace, new Model(inputShape).add(block), entry);
+				model = new Model(inputShape).add(loader.buildLayer(program, entry, inputShape, args));
 			} else {
 				loader.buildLayer(program, entry, inputShape, args);
 			}
 		} catch (PdslParseException e) {
-			if (trace.getError() == null) {
-				trace.recordError("built", e.getMessage(), e.getLine(), e.getColumn());
+			trace.recordError("built", e);
+			return envelope(trace, sourcePath, commit);
+		} catch (RuntimeException e) {
+			// TODO(review): this also turns a bad --entry into exit 2, and an empty Model leaks when buildLayer throws
+			trace.recordError("built", e);
+			return envelope(trace, sourcePath, commit);
+		}
+
+		if (model != null) {
+			try {
+				compileModel(trace, model, entry);
+			} catch (RuntimeException e) {
+				trace.recordError("compiled", e);
 			}
 		}
 

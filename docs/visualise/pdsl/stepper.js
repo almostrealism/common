@@ -38,11 +38,15 @@ function el(tag, attrs = {}, ...children) {
  * @param {import('./trace.js').Trace} trace the trace model
  * @param {function(string): void} onSelect called with an outline item's id
  * @param {function(string): void} onStage called with the stage id when the step changes
+ * @param {object} [options]
+ * @param {AbortSignal} [options.signal] removes the listeners the stepper adds to `parts` and
+ *   `window` when aborted, so a reloaded trace does not leave the old stepper wired
  * @returns {{showStage: function(string): void, showItem: function(string): void}}
  *   `showStage(id)` moves to a stage; `showItem(id)` moves to the selected
  *   item's stage and reveals it in the outline
  */
-export function createStepper(parts, trace, onSelect, onStage) {
+export function createStepper(parts, trace, onSelect, onStage, options = {}) {
+  const listening = { signal: options.signal };
   const stageIds = trace.stageIds();
   const error = trace.error();
   const steps = error ? [...stageIds, 'error'] : stageIds;
@@ -142,21 +146,21 @@ export function createStepper(parts, trace, onSelect, onStage) {
       event.preventDefault();
       onSelect(current.dataset.item);
     }
-  });
+  }, listening);
 
-  parts.prev.addEventListener('click', () => moveTo(index - 1));
-  parts.next.addEventListener('click', () => moveTo(index + 1));
+  parts.prev.addEventListener('click', () => moveTo(index - 1), listening);
+  parts.next.addEventListener('click', () => moveTo(index + 1), listening);
   parts.stepper.addEventListener('keydown', (event) => {
     if (event.target.closest('[role="tree"]')) return;
     if (event.key === 'ArrowLeft') { event.preventDefault(); moveTo(index - 1); }
     else if (event.key === 'ArrowRight') { event.preventDefault(); moveTo(index + 1); }
-  });
+  }, listening);
   window.addEventListener('keydown', (event) => {
     const tag = event.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || event.target?.isContentEditable) return;
     if (event.key === '[') moveTo(index - 1);
     else if (event.key === ']') moveTo(index + 1);
-  });
+  }, listening);
 
   moveTo(0);
 
