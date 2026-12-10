@@ -317,6 +317,34 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * With the transform in use, a scaled and translated mesh-backed triangle maps the world
+	 * point through both the translation and the size before computing barycentric weights:
+	 * with size two and location (10, 20, 30), the world point (11, 21, 30) is the local point
+	 * (0.5, 0.5, 0) and the local vertex (2, 0, 0) appears at (14, 20, 30).
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsVertexColorsInScaledLocalSpace() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setLocation(new Vector(10.0, 20.0, 30.0));
+		t.setSize(2.0);
+		Assert.assertTrue(t.getUseTransform());
+
+		assertColor(t, vector(11.0, 21.0, 30.0), 0.5, 0.25, 0.25);
+		assertColor(t, vector(14.0, 20.0, 30.0), 0.0, 1.0, 0.0);
+		assertColor(t, vector(10.0, 24.0, 30.0), 0.0, 0.0, 1.0);
+	}
+
+	/**
 	 * With the transform in use, a translated smooth triangle interpolates its vertex normals
 	 * at the local position of the world-space point; translation leaves normals unchanged.
 	 */
