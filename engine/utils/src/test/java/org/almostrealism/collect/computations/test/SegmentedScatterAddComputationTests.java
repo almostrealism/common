@@ -538,6 +538,40 @@ public class SegmentedScatterAddComputationTests extends TestSuiteBase implement
 	}
 
 	/**
+	 * The destination is a view, at a non-zero offset, of a larger collection: the reset and the
+	 * scatter write exactly the elements of the view, at the view's offset, and leave the elements
+	 * of the collection on either side of it untouched.
+	 */
+	@Test(timeout = 120000)
+	public void productIntoOffsetDestinationView() {
+		Random random = new Random(20);
+		Structure structure = Structure.random(random, 29, 41, 0.25);
+		int before = 5;
+		int after = 3;
+		int total = before + structure.rows() + after;
+
+		try (Connectome w = new Connectome(structure);
+			 PackedCollection activity = activity(random, structure.cols(), 0.5)) {
+			double[] expected = w.times(activity.toArray(0, structure.cols()));
+
+			for (ComputeRequirement backend : backends()) {
+				try (PackedCollection bank = new PackedCollection(total)) {
+					bank.fill(-9.0);
+					PackedCollection view = bank.range(shape(structure.rows()), before);
+					run(scatterProduct(p(view), cp(w.outgoing()), cp(activity)), backend);
+
+					double[] result = bank.toArray(0, total);
+					for (int i = 0; i < total; i++) {
+						int target = i - before;
+						double want = target >= 0 && target < structure.rows() ? expected[target] : -9.0;
+						assertEquals("element " + i + " of the bank on " + backend, want, result[i]);
+					}
+				}
+			}
+		}
+	}
+
+	/**
 	 * The scatter-add alone accumulates into what its destination holds, rather than replacing
 	 * it: a destination of ones receives one plus the product.
 	 */
