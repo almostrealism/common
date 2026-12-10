@@ -87,10 +87,10 @@ reach the constructor.
 |---|---|---|---|---|
 | `studio/music/.../pattern/PatternText.java` `parseAutomation()` | `new TraversalPolicy(dims)` | parsed `int[]` from serialized text | SAFE (already rejected) | A serialized `[0]` with no values passes the `getTotalSize()==values.length` check (0==0) and builds a zero shape today. The next line, `new PackedCollection(values.length)`, then throws `Collection must have a non-zero size`, so an empty automation does **not** round-trip today. The writer emits `automation ...` only for a non-null `PackedCollection`, which can never have size zero. After the fix the same input fails one line earlier. A parsed negative (e.g. `[-2]` with no values) gets a parser `error(...)` with a source position today (the total `-2` does not match the 0 values). After the fix it gets a bare constructor exception with no position, which is a small loss of diagnostics (Open question 6). |
 | `engine/ml/.../NextTokenDataset.java` `regionTokens()` | `new PackedCollection(shape(end - start))` | `end - start` | SAFE (already rejected), improvable | The constructor rejects `start > end` but allows `start == end`, so an empty region reaches `shape(0)`. The shape is accepted today, but the enclosing `new PackedCollection(...)` already throws `Collection must have a non-zero size` the first time the region is read. After the fix it throws one call earlier, in the same place. Rejecting an empty region in the constructor is a fail-fast improvement, not a fix the tightening requires. |
-| `base/code/.../collect/TraversalPolicy.java` `load(DataInputStream)` | `new TraversalPolicy(null, dims)` | `dims[i]` from the stream | **REAL_BUG (deserialization)** | Guards only `d > Integer.MAX_VALUE`; a negative or zero 1-D value is accepted today and will throw a (now descriptive) `IllegalArgumentException`. This is a strict improvement — fail fast on corrupt bytes. No evidence valid serialized shapes are ever 1-D zero/negative. |
+| `base/code/.../collect/TraversalPolicy.java` `load(DataInputStream)` | `new TraversalPolicy(null, dims)` | `dims[i]` from the stream | **REAL_BUG (deserialization)** | Guards only `d > Integer.MAX_VALUE` (with an `UnsupportedOperationException`). A negative or zero 1-D value is accepted by the shape constructor today. The only in-tree caller, `PackedCollection.loadCollections(InputStream)`, immediately wraps the shape in `new PackedCollection(shape)`, so a zero payload is already rejected there (`Collection must have a non-zero size`). The new rejection is therefore the negative case, which now fails in the shape constructor with a descriptive `IllegalArgumentException` instead of reaching the collection constructor. This is a strict improvement: corrupt bytes fail fast. There is no evidence that a valid serialized shape is ever 1-D zero or negative. |
 | `engine/ml/.../persist/assets/CollectionEncoder.java` `decode(...)` | `new TraversalPolicy(true, dims…)` | protobuf `getDimsList()` | SAFE (zero), improvable (negative) | Uses `tolerateZero=true`, so an intended empty tensor stays accepted, and `decode()` already maps `getTotalSizeLong()==0` to `null`. A *negative* dim would newly throw; the decoder has no negativity check. Mirroring `SafetensorsReference`'s explicit negative-axis rejection is a follow-up, not a blocker. |
-| `extern/ml-onnx/.../OnnxFeatures.java` `shape(TensorInfo)` | `new TraversalPolicy(info.getShape())` | ONNX shape `long[]` | SAFE in practice | Bypasses the `shape()` `-1` sentinel, so a dynamic/`-1` or `0` axis on a 1-D tensor would newly throw. Actual callers (`pack(...)`) use resolved, positive output-tensor shapes. Recommended: route through `shape(long...)` so the sentinel and validation are consistent. |
-| `tools/.../ui/PdslTraceCommand.java` `parseShape(String)` / `parseShape(JsonNode)` | `new TraversalPolicy(dims)` | CLI / JSON-supplied dims | SAFE (improved) | `Integer.parseInt` / `asInt()` accept `0` and negatives for a 1-D shape; after the fix the CLI rejects them with a clear exception instead of building a degenerate shape. A friendlier CLI-level message is optional polish. |
+| `extern/ml-onnx/.../OnnxFeatures.java` `shape(TensorInfo)` | `new TraversalPolicy(info.getShape())` | ONNX shape `long[]` | SAFE in practice | Bypasses the `shape()` `-1` sentinel, so a dynamic (`-1`) or `0` axis on a 1-D tensor would newly throw. A multi-dimensional shape with a leading `-1` and positive remaining axes already throws today, because the running total goes negative at index 1. With an even number of `-1` axes (e.g. `[-1, -1, 768]`) the product is positive and is accepted today; the dimension-0 check rejects it. The only in-tree caller, `pack(OnnxTensor)`, reads the info of a concrete tensor, whose shape is resolved and positive. Whether to route this through `shape(long...)` is Open question 8. |
+| `tools/.../ui/PdslTraceCommand.java` `parseShape(String)` / `parseShape(JsonNode)` | `new TraversalPolicy(dims)` | CLI / JSON-supplied dims | SAFE (improved) | `Integer.parseInt` / `asInt()` accept `0` and negatives for a 1-D shape. A JSON binding shape is wrapped at once in `new PackedCollection(...)`, so a zero there is already rejected today. After the fix the shape constructor rejects both cases. `run(String...)` already catches `RuntimeException` and logs `"PdslTraceCommand failed: " + e.getMessage()` before returning exit code 1, so the new descriptive constructor message reaches the CLI user without any change to the command. |
 | `compute/algebra/.../collect/ShapeFeatures.java` `shape(int/long...)` | `new TraversalPolicy(dims)` | caller's `dims[0]` (non-`-1`) | SAFE (gateway) | A computed `0` from any caller (`shape(0)`) is accepted today, throws after the fix. No in-tree caller passes a non-positive literal; this is the funnel the audit traced through. |
 | `compute/algebra/.../collect/PackedCollection.java` `set(int,double...)` | `new TraversalPolicy(values.length)` | varargs length | SAFE (edge) | Empty varargs → length 0 → zero 1-D shape, accepted today. No caller performs a zero-length `set`. |
 | `compute/algebra/.../PackedCollection.java` `delegate`, `factory` | `new TraversalPolicy(length/len)` | external length | SAFE | No in-tree caller supplies a non-positive length. Both pass the shape straight to a `PackedCollection` constructor, which already rejects a zero total, so the only new rejection is a negative length. |
@@ -218,9 +218,11 @@ strict improvement; existing `catch (IllegalArgumentException expected)` tests k
 - **Not blocking (follow-up tasks, out of scope for this branch):**
   - `CollectionEncoder.decode`: add an explicit negative-dimension rejection mirroring
     `SafetensorsReference`, so corrupt protobuf fails with a decoder-level message.
-  - `OnnxFeatures.shape(TensorInfo)`: route through `shape(long...)` so the `-1` sentinel and
-    validation are applied consistently to ONNX tensor shapes.
-  - `PdslTraceCommand.parseShape`: optional friendlier CLI message for a non-positive shape.
+  - `OnnxFeatures.shape(TensorInfo)`: decide how a dynamic (`-1`) ONNX axis should be handled
+    (Open question 8) before changing it.
+
+  `PdslTraceCommand.parseShape` needs no follow-up. Its `run(String...)` already reports the
+  exception message, so the descriptive constructor messages reach the CLI user unchanged.
 
   File these with `tracker_create_task` (include this PR's number and the task id in the
   description) rather than widening this branch.
@@ -326,6 +328,15 @@ and the inline-comment / temporary-identifier diff checks.
    first time it is read, and the tightening does not change that. *Recommended answer:* include
    it, since it is a one-line check next to the existing region validation and gives a clearer
    message. It can also be filed as a follow-up without affecting the tightening.
+8. **Should `OnnxFeatures.shape(TensorInfo)` go through the `shape(long...)` sentinel?** An
+   earlier draft recommended it for consistency, but the sentinel does not *validate* a `-1`.
+   It rewrites it: a 1-D `[-1]` becomes `[1]` and a leading `-1` axis is dropped. Applied to
+   an ONNX tensor shape, that would quietly build a shape of a different total size or rank
+   instead of failing. *Recommended answer:* leave `shape(TensorInfo)` on the constructor,
+   which after the tightening rejects any non-positive axis with a clear message. If dynamic
+   axes ever need support, resolve them explicitly from the bound input rather than through
+   the sentinel. The only current caller passes a concrete tensor, so neither choice changes
+   behaviour today.
 
 ## Estimated complexity
 
