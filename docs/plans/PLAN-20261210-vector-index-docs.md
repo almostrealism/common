@@ -330,6 +330,9 @@ to do them:
    generation walkthrough), so the file already mixes the raw type and the wildcard form, and
    fixing only the HNSW snippet leaves that inconsistency in place.
    *Recommendation:* fix only the HNSW snippet in this cycle — it is the one in the vector-index
-   scope, and its diamond `new PackedCollection<>(...)` is the part that definitively fails to
-   compile rather than merely reading oddly. The README-wide `PackedCollection<?>` convention is
-   a separate, larger cleanup; file it as its own follow-up rather than widening this pass.
+   scope. The `PackedCollection<?>` wildcard the README uses elsewhere does not compile either:
+   `PackedCollection` is not generic, so parameterizing it is an error wherever it appears, not a
+   mere stylistic oddity (the HNSW line in fact does both, declaring `PackedCollection<?>` and
+   assigning `new PackedCollection<>(...)`). The README-wide convention is therefore a real but
+   separate, larger cleanup spanning the `StateDictionary` examples and the generation
+   walkthrough; file it as its own follow-up rather than widening this pass.
