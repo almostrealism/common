@@ -406,6 +406,35 @@ def test_checkpoint_rejects_a_malformed_tensor(tmp_path, header, data, message):
         core.SafetensorsCheckpoint(str(tmp_path))
 
 
+@pytest.mark.parametrize("header, message", [
+    ({"t": {"dtype": "F32", "shape": [1]}}, "malformed data_offsets None"),
+    ({"t": {"dtype": "F32", "shape": [1], "data_offsets": 4}}, "malformed data_offsets 4"),
+    ({"t": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4, 8]}},
+     r"malformed data_offsets \[0, 4, 8\]"),
+    ({"t": {"dtype": "F32", "shape": [1], "data_offsets": [0, "4"]}},
+     r"malformed data_offsets \[0, '4'\]"),
+    ({"t": {"dtype": "F32", "shape": [1], "data_offsets": [-4, 4]}},
+     r"malformed data_offsets \[-4, 4\]"),
+    ({"t": {"dtype": "F32", "shape": [1], "data_offsets": [False, True]}},
+     r"malformed data_offsets \[False, True\]"),
+    ({"t": {"dtype": "F32", "data_offsets": [0, 4]}}, "malformed shape None"),
+    ({"t": {"dtype": "F32", "shape": [1.0], "data_offsets": [0, 4]}},
+     r"malformed shape \[1.0\]"),
+    ({"t": {"dtype": "F32", "shape": [-1], "data_offsets": [0, 4]}},
+     r"malformed shape \[-1\]"),
+    ({"t": {"shape": [1], "data_offsets": [0, 4]}}, "unsupported dtype None"),
+    ({"t": {"dtype": ["F32"], "shape": [1], "data_offsets": [0, 4]}},
+     r"unsupported dtype \['F32'\]"),
+    ({"t": [0, 4]}, r"t in .* is not a tensor description"),
+    ([1, 2], "header that is not a JSON object"),
+])
+def test_checkpoint_rejects_a_malformed_tensor_entry(tmp_path, header, message):
+    _write_raw_safetensors(str(tmp_path / "model.safetensors"), header, b"\0" * 4)
+
+    with pytest.raises(ValueError, match=message):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
 def test_checkpoint_rejects_a_header_longer_than_the_file(tmp_path):
     with open(tmp_path / "model.safetensors", "wb") as f:
         f.write(struct.pack("<Q", 1000))

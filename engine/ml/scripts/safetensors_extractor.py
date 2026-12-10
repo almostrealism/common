@@ -158,9 +158,10 @@ class SafetensorsCheckpoint:
     is a shard, and each tensor name must belong to exactly one of them.
 
     A malformed shard is rejected with a ``ValueError`` naming the file and,
-    where one is at fault, the tensor: a header longer than the file, an
-    unknown dtype, or a byte range that lies outside the data or does not hold
-    exactly the tensor's shape. Nothing is read past the end of a file.
+    where one is at fault, the tensor: a header longer than the file or not a
+    JSON object, a tensor entry missing or mistyping its ``dtype``,
+    ``data_offsets`` or ``shape``, an unknown dtype, or a byte range that lies
+    outside the data or does not hold exactly the tensor's shape. Nothing is read past the end of a file.
     """
 
     _DTYPES = {"F64": np.float64, "F32": np.float32, "F16": np.float16,
@@ -184,6 +185,8 @@ class SafetensorsCheckpoint:
                     raise ValueError(f"{path} declares a {length}-byte header "
                                      f"but is only {size} bytes")
                 header = json.loads(handle.read(length))
+            if not isinstance(header, dict):
+                raise ValueError(f"{path} has a header that is not a JSON object")
             data = np.memmap(path, dtype=np.uint8, mode="r", offset=8 + length) \
                 if size > 8 + length else np.zeros(0, dtype=np.uint8)
             for key, entry in header.items():
@@ -196,11 +199,26 @@ class SafetensorsCheckpoint:
 
     @classmethod
     def _validate(cls, path, key, entry, available):
-        """Reject a header entry whose dtype or byte range the data cannot serve."""
+        """Reject a header entry whose fields, dtype or byte range the data cannot serve.
+
+        The entry must be an object whose ``data_offsets`` is a pair of integers
+        and whose ``shape`` is a list of non-negative integers; anything else is a
+        ``ValueError`` naming the shard and tensor, never a ``KeyError`` or
+        ``TypeError`` from unpacking it.
+        """
+        if not isinstance(entry, dict):
+            raise ValueError(f"{key} in {path} is not a tensor description: {entry!r}")
         dtype = entry.get("dtype")
-        if dtype not in cls._DTYPES:
+        if not isinstance(dtype, str) or dtype not in cls._DTYPES:
             raise ValueError(f"{key} in {path} has unsupported dtype {dtype!r}")
-        begin, end = entry["data_offsets"]
+        offsets = entry.get("data_offsets")
+        if not (isinstance(offsets, list) and len(offsets) == 2
+                and all(cls._is_count(offset) for offset in offsets)):
+            raise ValueError(f"{key} in {path} has malformed data_offsets {offsets!r}")
+        shape = entry.get("shape")
+        if not (isinstance(shape, list) and all(cls._is_count(dim) for dim in shape)):
+            raise ValueError(f"{key} in {path} has malformed shape {shape!r}")
+        begin, end = offsets
         if not 0 <= begin <= end <= available:
             raise ValueError(f"{key} in {path} spans bytes {begin}..{end}, "
                              f"outside the {available} bytes of tensor data")
@@ -209,6 +227,11 @@ class SafetensorsCheckpoint:
         if end - begin != expected:
             raise ValueError(f"{key} in {path} spans {end - begin} bytes, but shape "
                              f"{entry['shape']} of {dtype} needs {expected}")
+
+    @staticmethod
+    def _is_count(value):
+        """Return True for a non-negative JSON integer (``bool`` is not one)."""
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
     def keys(self):
         """Return the name of every tensor in the checkpoint."""
