@@ -480,10 +480,13 @@ public class SamplePackArchive implements ConsoleFeatures {
 		 * destination this import created before the exception propagates, so a
 		 * failure never leaves a half-imported pack behind. The exceptions the API
 		 * documents — an unreadable archive or destination — are preserved: they are
-		 * rethrown after the rollback rather than turned into a report. The commit
-		 * phase ({@link #commit()}) runs only once extraction has succeeded and is
-		 * best-effort, so it never throws and a placed pack is never rolled back by a
-		 * library-side indexing or analysis hiccup.</p>
+		 * rethrown after the rollback rather than turned into a report. Closing the
+		 * archive is part of extraction too, so a failure to close it rolls back the
+		 * placed-but-not-yet-committed pack while no library state references it. The
+		 * commit phase ({@link #commit()}) runs only after the archive has been closed
+		 * and extraction has succeeded, and is best-effort, so it never throws and a
+		 * placed pack is never rolled back by a library-side indexing or analysis
+		 * hiccup.</p>
 		 *
 		 * @return the import report
 		 * @throws IOException if the archive cannot be opened or the destination
@@ -519,8 +522,6 @@ public class SamplePackArchive implements ConsoleFeatures {
 					for (Planned planned : toStream) {
 						streamEntry(zip, planned);
 					}
-
-					return commit();
 				} catch (PackImportAbort abort) {
 					rollback();
 					return aborted(abort.reason, abort.entryName);
@@ -531,6 +532,8 @@ public class SamplePackArchive implements ConsoleFeatures {
 				rollback();
 				throw e;
 			}
+
+			return commit();
 		}
 
 		/**
