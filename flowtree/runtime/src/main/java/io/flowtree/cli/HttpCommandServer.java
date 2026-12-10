@@ -114,8 +114,11 @@ public class HttpCommandServer implements Runnable, ConsoleFeatures {
 	 *       body and closes the connection.</li>
 	 * </ol>
 	 * Connections that produce a null command (e.g. no GET line was found) are
-	 * logged but not responded to. IO and other errors are logged to standard
-	 * output and the loop continues.
+	 * logged but not responded to. A per-connection IO or other error is logged
+	 * and the loop continues. Closing the server socket is the shutdown
+	 * mechanism: the pending {@link ServerSocket#accept()} then throws and, with
+	 * the socket closed, the loop exits rather than spinning on a socket that can
+	 * never accept again.
 	 */
 	@Override
 	public void run() {
@@ -172,6 +175,7 @@ public class HttpCommandServer implements Runnable, ConsoleFeatures {
 				this.out.close();
 				connection.close();
 			} catch (IOException ioe) {
+				if (this.socket.isClosed()) break;
 				warn("IO error accepting connection (" + ioe.getMessage() + ")");
 			} catch (Exception e) {
 				warn(String.valueOf(e));
