@@ -114,8 +114,9 @@ in the converted form under `/Users/Shared/models-derived/{flywire/csr-630,male-
   are read from the conversion's own `connectome.json`, so they follow any reconversion.
 - `studio/bioscience/scripts/connectome_csr.py --dataset male-cns [--min-count k]` (with
   `male_cns.py` for the tables and the sign rule). `--min-count` already exists, defaulting to 1.
-- `studio/bioscience/scripts/brian2_reference.py experiment --name male-cns_<rate>Hz
-  --stimulate-types LB3a,LB3b,LB3c,LB3d [--synapse-weight mV]`. It runs the authors' `model.run_exp`
+- `studio/bioscience/scripts/brian2_reference.py experiment --repo <model repo> --connectome <csr dir>
+  --name male-cns_<rate>Hz --stimulate-types LB3a,LB3b,LB3c,LB3d [--synapse-weight mV] --output <dir>`
+  (`--repo`, `--connectome`, `--name` and `--output` are required). It runs the authors' `model.run_exp`
   unchanged and records `synapse_mv` in the manifest, which `assertMatchesBrian2` and the
   MaleCNS control both use. A MaleCNS-specific `w_syn` therefore needs no Java change.
 - The references are at `/Users/worker/models-derived/male-cns/brian2-reference` (with the
@@ -224,8 +225,10 @@ chosen is fixed before the verification run and not revised after it.
 - `docs/internals/neuron-level-connectome-simulation.md`, sections 6 and 7: the "MaleCNS is not a
   sparse regime" item changes from "open tracker work" to the settled criterion, with its
   justification and the measured margins. The durable doc does not point at this plan.
-- The gate plan's Outcome is updated to record the decision and the final run, and it is closed
-  if this was its last open item.
+- The gate plan is already `status: completed` (closed 2026-11-28), with the negative control
+  handed to this task. If it still exists when this work lands, a short note recording the
+  decision and the final run is appended to its Outcome; its header is left as it is. The durable
+  record is the internals doc and the tracker task, not the gate plan (see "Open questions").
 
 **Test contract change, which is an owner decision.** This loosens an assertion on an existing
 test, from a ±0.5 Hz absolute band to a relative bound of up to 7.8 Hz. `test-integrity-check` exists
@@ -313,8 +316,9 @@ the shared directory:
 
 1. Reconvert (only for the threshold or body-set levers): `connectome_csr.py --dataset male-cns --min-count <k>`
    to a new directory, then `NeuronConnectomeDatasetTest.maleCnsTotals`/`maleCnsSpotChecks` against it.
-2. Regenerate the three Brian2 references (`brian2_reference.py experiment ... --stimulate-types
-   LB3a,LB3b,LB3c,LB3d [--synapse-weight <mV>] --rate 100|150|200 --trials 30 --processes 15`), about 6 minutes each.
+2. Regenerate the three Brian2 references (`brian2_reference.py experiment --repo <model repo>
+   --connectome <new csr dir> --name male-cns_<rate>Hz --stimulate-types LB3a,LB3b,LB3c,LB3d
+   [--synapse-weight <mV>] --rate 100|150|200 --trials 30 --processes 15 --output <dir>`), about 6 minutes each.
 3. Regenerate at least two Brian2 control runs on the test's input set, to show the reference now
    meets the silence criterion and to re-measure Brian2-vs-Brian2 spread.
 4. Rerun all four MaleCNS tests (about 9 minutes each on Metal) and the throughput benchmark.
@@ -383,8 +387,11 @@ letting it decide whether a test passes.
    ratios and the actual control-set size from the logged `controlNeurons=` count). In section 7,
    restate the MaleCNS item as a settled limit of the model rather than open
    work. Do not cite source line numbers or this plan.
-5. **Update the gate plan's Outcome** with the decision and the verification results, and close it
-   (`status: completed`, `closed: <date>`) if nothing else in it is open.
+5. **Note the outcome in the gate plan, if it is still present.** It is already closed
+   (`status: completed`, `closed: 2026-11-28`) and the plan sweep may have removed it; if it is
+   there, append the decision and the verification results to its Outcome and leave its header
+   alone. Nothing depends on this step: the internals doc (step 4) and the tracker task (step 1)
+   carry the record.
 6. **File the non-gating calibration follow-up** described above, after checking the tracker for
    an existing one.
 
@@ -423,6 +430,30 @@ Metal, as the task requires.
 4. Rerun the four MaleCNS tests, `maleCnsTotals`/`maleCnsSpotChecks` on the new directory, and the
    throughput benchmark. Update the internals doc's MaleCNS numbers.
 5. Record in the internals doc that the MaleCNS results are for an adapted model, and how it was adapted.
+
+## Open questions
+
+- **The gate plan may be swept before this lands.** `PLAN-20261124-malecns-shiu-gate.md` is
+  `completed` with `closed: 2026-11-28`, and `tools/ci/sweep-plans.py` removes plans closed more
+  than 14 days ago. Its Outcome is the only written record of the measurements this plan quotes
+  (the per-run MN9 rates, the Brian2-vs-Brian2 spread, the `GNG103` run). The tables in "Current
+  state" carry the numbers the decision needs, but the owner may want the gate's Outcome moved
+  into the internals doc (section 6) before the sweep, independently of which option is chosen.
+- **The paper's calibration and controls are unconfirmed.** "What the original model's authors
+  validated" rests on a reading of Shiu et al. that has not been checked against the Methods and
+  supplementary material. If the paper does report a random-input control with a silence
+  criterion, the argument that selectivity is the faithful translation is weakened, and the
+  owner should see that before choosing.
+- **The 5% margin is thin against variance.** One Brian2 run on a different control set reached
+  4.5% of its bound. The test fixes both the control set (deterministic spreading) and
+  the Poisson seed (`ConnectomeNetwork` is built with seed 0), so a rerun on the same host should
+  not wander across the bound; but any change to the spreading rule, the gustatory class, the
+  seed or the number of replicas puts the control on different input, which may land nearer it. The owner may prefer to record the per-MN9 ratios as a monitored value
+  rather than treat 5% as a settled margin.
+- **The references still live in the worker account's directory.** Until the owner copies them to
+  `/Users/Shared/models-derived/male-cns/brian2-reference`, the verification depends on
+  `AR_MALE_CNS_BRIAN2_REFERENCE`. Option 1's new assertion reads that reference's rates, so the
+  dependency grows rather than shrinks.
 
 ## Estimated complexity
 
