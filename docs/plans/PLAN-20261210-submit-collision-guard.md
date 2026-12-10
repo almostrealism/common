@@ -271,8 +271,11 @@ the flag already gates) so a caller that turned the extra reads off still pays n
 **`workstream_context`** already builds a `pull_request` dict from
 `server._find_recent_pr_by_branch`. Add `labels`, `draft` and `agent_dispatched_labels`
 keys to that dict, read from the raw PR object it already has (`raw_pr.get("labels")`,
-`raw_pr.get("draft")`) — no extra GitHub call. Update the docstring's `pull_request`
-field list accordingly.
+`raw_pr.get("draft")`) — no extra GitHub call. Note that `raw_pr.get("labels")` is a list
+of label *objects* (each with a `name`), as the GitHub PR payload returns them, so extract
+the names the way `github_pr_labels` does (`[label["name"] for label in ...]`) before
+exposing `labels` and before intersecting with `AGENT_DISPATCHED_PR_LABELS` for
+`agent_dispatched_labels`. Update the docstring's `pull_request` field list accordingly.
 
 ### 3. Surfacing labels in `workstream_list`
 
@@ -404,6 +407,18 @@ Each is listed with a recommended answer.
    available. *Recommend:* duplicate the three strings in `AGENT_DISPATCHED_PR_LABELS` with
    a comment pointing at the CI constants, and pin them with the constant-intent test
    (Tests §10), matching how `github_pr_labels` already hard-codes label strings.
+
+7. **`workstream_get_status` gates the PR-label lookup behind `include_active_jobs`
+   (§2).** That flag's name is about *jobs*, but the new lookup is a GitHub PR call, so
+   reusing the flag overloads it: a caller that sets `include_active_jobs=false` to skip the
+   job reads also, and silently, loses the PR labels. *Recommend:* keep the existing flag,
+   as §2 proposes — the PR read is the same class of extra controller/GitHub work the flag
+   already gates, so a caller turning the extra reads off pays nothing either way, and no
+   new flag means no new surface. The alternative, a dedicated flag (e.g.
+   `include_pull_request_labels`, mirroring the one §3 adds to `workstream_list`), keeps the
+   two concerns separate at the cost of a second flag on `workstream_get_status`. This is a
+   naming/ergonomics call for the implementer, not a correctness one; it is recorded here so
+   the choice is explicit rather than implied by the flag reuse.
 
 ## Deferred follow-ups (not planned into this branch)
 
