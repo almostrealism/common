@@ -398,12 +398,22 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		return new double[] {1.0 - u - v, u, v};
 	}
 
+	/**
+	 * Returns the surface color at the given point, which is expected in world space and is
+	 * inverse-transformed to the triangle's local space before the barycentric weights are
+	 * computed. When vertex-color interpolation is enabled the three vertex colors are blended by
+	 * those weights and modulated by the base color; otherwise the base color is returned.
+	 *
+	 * <p>The blend is currently evaluated in host Java inside the returned {@code func}: it reads
+	 * the local point, computes {@link #barycentricWeights(Vector)} and mixes the {@link RGB}
+	 * channels. Re-expressing it as Producer math so the color path compiles to a kernel is
+	 * tracked as follow-up work in the project backlog.</p>
+	 */
 	@Override
 	public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point) {
 		Producer<PackedCollection> dcp = getColorAt(point, useT);
 		Producer<PackedCollection> local = toLocal(point, useT);
 
-		// TODO(review): barycentric color blend runs as host Java inside func(); express it as Producers.
 		return func(shape(3), args -> {
 			PackedCollection dcResult = dcp.get().evaluate(args);
 			RGB dc = RGB.of(dcResult);
@@ -492,17 +502,23 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * Returns a {@link ShadableIntersection} representing the points along the specified
 	 * {@link Ray} that intersection between the ray and the triangle represented by this
 	 * {@link Triangle} occurs.
+	 *
+	 * <p>When the transform is in use the ray is inverse-transformed into the triangle's local
+	 * space to compute the intersection distance against the local vertex data, but the original
+	 * world-space ray is handed to the {@link ShadableIntersection}. The resulting hit point is
+	 * therefore in world space, matching the contract of {@link AbstractSurface#getColorAt} and
+	 * {@link #getValueAt} (which inverse-transform the incoming point themselves) rather than
+	 * being left in local space and transformed a second time during shading.</p>
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
 		TransformMatrix t = getTransform(true);
 		boolean ut = useT && t != null;
-		Producer<Ray> r = ray;
-		if (ut) r = (Producer) t.getInverse().transform(ray);
+		Producer<Ray> local = ray;
+		if (ut) local = (Producer) t.getInverse().transform(ray);
 
-		Evaluable<Ray> er = r.get();
-		// TODO  Perhaps r should be ray...
-		return new ShadableIntersection(this, r, func(shape(1),
+		Evaluable<Ray> er = local.get();
+		return new ShadableIntersection(this, ray, func(shape(1),
 				args ->
 						new AdaptEvaluable<>(intersectAt, er, new Provider<>(data.traverse(0))).evaluate(args)));
 	}

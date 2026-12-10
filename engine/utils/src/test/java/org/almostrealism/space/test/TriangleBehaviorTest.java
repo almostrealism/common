@@ -21,6 +21,7 @@ import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.BoundingSolid;
+import org.almostrealism.geometry.Intersection;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Triangle;
 import org.almostrealism.space.Vertex;
@@ -389,6 +390,28 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Assert.assertEquals(0.25 / len, inside.toDouble(0), 1e-6);
 		Assert.assertEquals(0.25 / len, inside.toDouble(1), 1e-6);
 		Assert.assertEquals(0.5 / len, inside.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * The intersection point a transformed triangle reports is in world space. {@code intersectAt}
+	 * inverse-transforms the ray only to compute the hit distance against the local vertex data, but
+	 * the point it hands to the {@link Intersection} must come from the original world-space ray so
+	 * that the shading path (which inverse-transforms the point itself in getColorAt/getValueAt) does
+	 * not transform it a second time. A triangle translated to (10, 20, 30) struck by a downward ray
+	 * at world (10.5, 20.5) is hit at world (10.5, 20.5, 30), not at the local point (0.5, 0.5, 0).
+	 */
+	@Test(timeout = 30000)
+	public void intersectionPointIsWorldSpaceForTransformedTriangle() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0), new RGB(0.5, 0.5, 0.5));
+		t.setLocation(new Vector(10.0, 20.0, 30.0));
+		Assert.assertTrue(t.getUseTransform());
+
+		Intersection hit = (Intersection) t.intersectAt(ray(10.5, 20.5, 40.0, 0.0, 0.0, -1.0));
+		PackedCollection point = hit.getPoint().get().evaluate();
+		Assert.assertEquals(10.5, point.toDouble(0), 1e-5);
+		Assert.assertEquals(20.5, point.toDouble(1), 1e-5);
+		Assert.assertEquals(30.0, point.toDouble(2), 1e-5);
 	}
 
 	/**
