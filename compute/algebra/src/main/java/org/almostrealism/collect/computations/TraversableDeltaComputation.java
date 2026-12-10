@@ -511,12 +511,21 @@ public class TraversableDeltaComputation
 	/**
 	 * Computes the gradient of this delta computation with respect to another target.
 	 *
-	 * <p>Computing the delta of a delta (second-order derivatives/Hessian) is not currently
-	 * supported by this implementation.</p>
+	 * <p>This {@link TraversableDeltaComputation} has no derivative rule of its own, so
+	 * differentiating a first-order Jacobian that is itself represented this way is not supported
+	 * and always throws. This is a limitation of this one representation, <em>not</em> a statement
+	 * that second-order or nested deltas are unsupported: {@code op(x).delta(x).delta(x)} is
+	 * differentiated by differentiating the Jacobian of the original forward op, which for an
+	 * element-wise op is a {@link org.almostrealism.algebra.computations.DiagonalMatrixComputation}
+	 * (not a {@code TraversableDeltaComputation}) and differentiates normally. See
+	 * {@code docs/internals/automatic-differentiation.md}.</p>
 	 *
 	 * @param target The {@link Producer} to differentiate with respect to
+	 * @param axis   the axis of the Jacobian to reduce
+	 * @param weight the weight applied along the reduced axis, or null
 	 * @return Never returns (always throws exception)
-	 * @throws UnsupportedOperationException Always thrown - second-order derivatives not supported
+	 * @throws UnsupportedOperationException Always thrown - this delta representation has no
+	 *                                       derivative rule of its own
 	 */
 	@Override
 	protected CollectionProducer deltaDependent(Producer<?> target, ReduceAxis axis, Producer<PackedCollection> weight) {
