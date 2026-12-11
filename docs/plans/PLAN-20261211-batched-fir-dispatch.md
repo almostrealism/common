@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-11
 closed:
 tracker: [1f3e865d-b3d8-4c09-a9e0-35b34384d09f, d9a6a875-0028-4446-8dfa-98f1a74687ec, 944c8592-cc35-4572-a073-cc25de7923d8]
@@ -240,43 +240,39 @@ per-child optimizer hook (the default `ParallelProcess` behaviour is
 `isolate(process.optimize(ctx))`), not a manual-isolation violation.
 
 It is **dormant for `sssDispatch`** because `sssDispatch` compiles with plain
-`.get()`. It has been tried-and-reverted twice for this exact dispatch:
-
-1. Compiling `sssDispatch` through `Process.optimized(...)` first failed with
-   `Axis 2 is greater than the number of dimensions (1)` in
-   `ReshapeProducer.getShape` — reshape nodes trip the optimizer's isolation
-   pass; root cause filed separately (`CollectionComparisonComputation.generate`
-   loses its shape).
-2. With that patched, the optimizer isolates the `(264704, 41)` coefficient-sized
-   intermediate **once per consumer**, and also isolates the large constant index
-   tables the envelope/placement stages derive from `integers(...)`, and splits
-   the deep envelope expressions into further kernels. Each isolated buffer is
-   allocated **fresh per evaluation** (the optimizer owns them, not the
-   renderer), so across a few ticks native memory climbs to ≈ 8 GB →
-   `HardwareException: Memory max reached`. The `sssDispatch` javadoc records
-   the same outcome on Metal (≈ 5× slower, ≈ 200 MB of constants on first
-   evaluation, genome compile peaking at several× device memory).
+`.get()`. PR #1247 compiled `sssDispatch` through `Process.optimized(...)`, and the
+reshape-wrapped FIR input isolated cleanly there. The route was reverted on master
+by commit `bbed8195e` for a different reason: the optimizer also isolated every
+large constant index table the envelope and placement stages derive from
+`integers(...)` (the materializable-constant rule of
+`TraversableExpressionComputation`), **once per consumer**, with each consumer
+kernel evaluating and holding its own copy (≈ 135 isolations and 200 constant
+buffers per renderer), and its depth-target strategy split the deep envelope
+expressions into further kernels. Measured on Metal for one 64-note, 4096-frame
+dispatch: 15–24 ms per evaluation optimized against 3–4 ms fused, and 216 MB of
+constants allocated on the first evaluation; per-genome device memory peaked at
+several× that of the fused form. The `sssDispatch` javadoc records the same.
 
 **Trade-off:** conceptually the cleanest placement (the filter declares its own
-materialization need), but **not usable as-is**: it both (a) hits the reshape
-shape bug and (b) has no buffer-reuse story — the optimizer re-materializes per
-evaluation and per consumer, which is unbounded exactly where Candidate A is
-bounded. Making B viable needs a framework change so optimizer-isolated
-per-sample-FIR inputs are (i) shape-correct through reshape nodes and (ii) backed
-by reused buffers rather than per-eval allocation. That is a larger,
-compute-layer change than this master-blocker should carry.
+materialization need), but **not usable as-is**: the optimizer's isolation of the
+`integers()`-derived constants is per consumer and the buffers it isolates are
+its own rather than the renderer's, which is unbounded exactly where Candidate A
+is bounded. Making B viable needs a framework change so the optimizer does not
+re-materialize shared constant tables per consumer and backs isolated
+per-sample-FIR inputs with reused buffers. That is a larger, compute-layer change
+than this master-blocker should carry.
 
-**Footprint:** as observed, effectively unbounded (≈ 8 GB within a few ticks on
-native, OOM); on Metal ≈ 200 MB of constants on first evaluation plus per-shape
-recompilation blow-up. Not acceptable for the real-time lane.
+**Footprint:** as observed on Metal, 216 MB of constants on the first evaluation
+of one dispatch and per-genome device memory peaking at several× the fused form.
+Not acceptable for the real-time lane.
 
 ### Why A over B
 
 A keeps the kernel-boundary decision where the renderer already manages buffer
 lifecycle and reuse, is bounded in memory on every backend, and does not depend
-on fixing the reshape-isolation bug first. B is the better *design* but is
-blocked on two framework issues and has no reuse story; it should remain the
-dormant mechanism it is until those are addressed independently.
+on changing how the optimizer isolates constants. B is the better *design* but
+is blocked on that framework change and has no reuse story; it should remain the
+dormant mechanism it is until that is addressed independently.
 
 ---
 
@@ -334,6 +330,37 @@ acceptance gate**, with this protocol:
 Use only bounded runs: `-Dtest=BatchedRealtimeTickTest`,
 `-Dtest=BatchedSssFromScalarsTest`, `-Dtest=MultiOrderFilterConvolutionTest`.
 
+### 3.3 Phase 1 result — Candidate A1 implemented and measured
+
+Candidate A1 is implemented in `BatchedPatternRenderer.sssDispatch` as one
+compile-once `OperationList` of three assignments: the merged padded audio into a
+renderer-owned `[paddedTotal]` buffer, the padded cutoff curve into a second
+`[paddedTotal]` buffer, then the FIR + volume + scatter over those two buffers into a
+renderer-owned `[targetLength]` window. All three buffers are released in `destroy()`.
+The fused builders (`buildBatchedSssChainPlacedFromScalars` and the others) are
+unchanged in behaviour; they share the same private stage builders.
+
+Measured back-to-back on one Apple host, native driver (`AR_HARDWARE_DRIVER=native`),
+`BatchedRealtimeTickTest`, same seed:
+
+| | master | A1 |
+|---|---|---|
+| `sustainedBatchedDispatch` `avgPerTick` (3000 ticks) | 31.4 ms | **12.4 ms** |
+| `sustainedBatchedDispatch` `max` | 191.8 ms | 177.8 ms |
+| `batchedTickByTickMatchesPerNote` `perTickBatched` | 13.5 ms | **5.3 ms** |
+| equivalence `relative` (limit 0.05) | 0.0014 | 0.0023 |
+
+On the default backend of the same host (GPU), A1 measured `avgPerTick` 4.7 ms.
+`avgPerTick` is back in the pre-fix ≈ 10 ms class and at ≈ 13 % of the 92.88 ms
+budget, so per-tap sinc arithmetic does not dominate and **Phase 3 (A2) is not
+triggered**. `AudioSceneMultiGenomeTest#multiGenomePatternRender` passed on the same
+host (default backend) with all 100 genomes in 94.7 s against its 600 s limit.
+
+Correctness is pinned by `BatchedSssFromScalarsTest#testSssDispatchMatchesReference`,
+which drives the production dispatch through its bound buffers on two consecutive
+ticks against the double-precision host reference (difference RMS ≈ 3.3e-6), and
+checks the materialized buffers' pad zones and their release on `destroy()`.
+
 ---
 
 ## 4. Recommendation
@@ -344,7 +371,7 @@ ticks, and run the FIR + scatter over those buffers — with **A2 held in
 reserve** if Phase 1 shows per-tap sinc arithmetic still over budget. This is
 bounded in memory on every backend (≈ 4.2 MB per shape for A1), reuses the
 renderer's existing buffer-lifecycle machinery, and does not depend on the
-unresolved reshape-isolation bug that blocks Candidate B.
+per-consumer constant isolation that blocks Candidate B.
 
 The two owner decisions restated: **(1) A1 vs A2 granularity** (recommend A1,
 measure, escalate to A2 only if needed); **(2) placement in
@@ -419,13 +446,12 @@ None of these block the decision in §0, but each should be weighed alongside it
   expectation, not a measured result, until that gate runs on the CPU-media (and,
   for Phase 2, CUDA-media) lane. If A1 does not clear the budget, the decision
   escalates to A2 and its ≈ 91 MB-per-shape footprint (Phase 3).
-- **Candidate B stays blocked on two independent framework issues.** Reviving the
-  `MultiOrderFilter.optimize` / `Process.optimized` path needs both (i) the
-  reshape-isolation shape bug (`CollectionComparisonComputation.generate` losing
-  its shape) fixed and (ii) a buffer-reuse story so optimizer-isolated
-  per-sample-FIR inputs are not re-materialized per evaluation and per consumer.
-  Neither is in scope here; if either is addressed independently, the A-vs-B
-  trade-off is worth revisiting, because B is the cleaner placement.
+- **Candidate B stays blocked on the optimizer's constant isolation.** Reviving the
+  `MultiOrderFilter.optimize` / `Process.optimized` path needs the optimizer to
+  stop isolating the `integers()`-derived constant index tables once per consumer
+  and to back isolated per-sample-FIR inputs with reused buffers. That is not in
+  scope here; if it is addressed independently, the A-vs-B trade-off is worth
+  revisiting, because B is the cleaner placement.
 - **`PLAN-20261205-batched-fir-input-materialization.md` is marked `completed`
   while the blocker it targeted is still open.** As §1.4 records, that plan's
   optimizer route (PR #1247) was reverted, leaving `sssDispatch` on a plain
