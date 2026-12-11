@@ -136,6 +136,23 @@ churn, which is the hypothesis in the older backlog task 944c8592) and gets its
 own follow-up; it is not solved by the FIR materialization and must not be
 conflated with it.
 
+### 1.4 Relationship to the prior plan — this supersedes its direction
+
+`PLAN-20261205-batched-fir-input-materialization.md` (tracker
+`7c5c3cd0-e5b1-4b37-a03d-adb30f97b285`, marked `completed`) was the first plan for
+this same master-blocker — the same `sustainedBatchedDispatch` timeout and the same
+per-tap re-evaluation root cause. Its implementation (PR #1247) added the
+`MultiOrderFilter.optimize` / `isIsolationTarget` mechanism described in Candidate B
+below and briefly compiled `sssDispatch` through the optimizer, but that optimizer
+route proved non-viable for `sssDispatch` (the compile blow-up and per-evaluation
+memory growth documented in Candidate B and recorded in the `sssDispatch` javadoc),
+so the dispatch was reverted to a plain `producer.get()` and the mechanism is now
+dormant. The blocker it targeted is therefore still open — which is why tasks
+`1f3e865d` / `d9a6a875` exist and this plan proposes the renderer-owned-buffer
+direction (Candidate A) instead. The practical consequence for the owner: the
+optimizer direction has been **tried, not left untried**, despite PLAN-20261205's
+`completed` status, which predates the revert.
+
 ---
 
 ## 2. Candidate fixes and trade-offs
