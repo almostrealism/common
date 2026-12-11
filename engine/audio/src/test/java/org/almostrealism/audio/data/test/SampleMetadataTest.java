@@ -287,8 +287,9 @@ public class SampleMetadataTest extends TestSuiteBase {
 		try {
 			construction.run();
 		} catch (RuntimeException e) {
-			Assert.assertTrue("expected " + expected.getSimpleName() + " but got " + e.getClass().getSimpleName(),
-					expected.isInstance(e));
+			if (!expected.isInstance(e)) {
+				Assert.fail("expected " + expected.getSimpleName() + " but got " + e.getClass().getSimpleName());
+			}
 			return;
 		}
 		Assert.fail("expected the construction to be rejected");

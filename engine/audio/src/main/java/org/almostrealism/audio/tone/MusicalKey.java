@@ -23,7 +23,10 @@ import java.util.Objects;
  * (its mode), and the confidence of the estimate that produced it.
  *
  * <p>This is the general representation that replaces a Western-only tonic/mode
- * enum pair. Identity is {@code (system, tonicClass, scaleShape)}:</p>
+ * enum pair. As a record, its value identity is all four components —
+ * {@code (system, tonicClass, scaleShape, confidence)} — so a re-estimate of the
+ * same pitch at a different confidence is a distinct key. The first three carry
+ * the design properties:</p>
  * <ul>
  *   <li><b>octave-free</b> — the tonic is a pitch class in {@code [0, period())},
  *       not an absolute position, because a key has no octave (C major an octave

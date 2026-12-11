@@ -1019,8 +1019,10 @@ public class AudioLibraryPersistence {
 	 * Decodes one musical key, resolving the pitch system through the
 	 * {@link PitchSystem} registry. A key whose system is unspecified or unknown
 	 * to this build, or whose tonic falls outside that system's period, decodes to
-	 * {@code null} ("no key") rather than to a guessed value — the same policy the
-	 * narrow representation applied to an unspecified tonic.
+	 * {@code null} ("no key") rather than to a guessed value. This is a deliberate
+	 * semantic change from the narrow representation, which decoded such data to a
+	 * non-null key carrying {@code UNKNOWN} sentinels; the general model has no
+	 * sentinel, so an unreadable key is modelled as the absence of a key.
 	 *
 	 * @param data the protobuf key
 	 * @return the decoded key, or {@code null} when no key can be read
