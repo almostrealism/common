@@ -14,7 +14,10 @@ a planning task: it produces this document only. No implementation lands on this
 
 ## Outcome (read this first)
 
-Musical keys are represented twice today, in two incompatible ways. The **general** system
+Musical keys are represented in two incompatible ways in the sample-metadata model today — and
+this plan unifies those two. (A third encoding, the MIDI-native `KeySignatureEvent`, also exists
+but is deliberately left untouched; see [Deliberately out of scope](#deliberately-out-of-scope-the-midi-key-signature-event).)
+The **general** system
 (`org.almostrealism.audio.tone`: `KeyPosition`, `WesternChromatic`, `Scale`, `KeyboardTuning`,
 plus the proto `KeyPositionData` carrying a `PitchSystem`) is built to admit more than one
 pitch system; `WesternChromatic` is just one implementation. The **narrow** system — the proto
@@ -122,6 +125,24 @@ for why it replaces the representation outright rather than extending it.
 - Tests: **`SampleMetadataTest`** (`engine/audio`, `org.almostrealism.audio.data.test`) and
   **`SampleMetadataPersistenceTest`** (`studio/compose`, `org.almostrealism.studio.persistence.test`)
   assert tonic/mode numbering, round-trips and the unknown-decode behaviour.
+
+### Deliberately out of scope: the MIDI key-signature event
+
+A third proto message, **`KeySignatureEvent`** (`studio/compose/src/main/proto/audio.proto`),
+also encodes a key: `int32 sharps_flats` (SMF-native circle-of-fifths count, `-7..+7`) and
+`int32 mode` (`0 = major`, `1 = minor`). It is a verbatim Standard-MIDI-File meta-event, round-tripped
+by **`MidiPatternPersistence`** (`org.almostrealism.studio.persistence`, maps to/from
+`MidiNoteEvent.keySignature`) and tokenized by **`SkyTntTokenizerV2`** (`org.almostrealism.studio.midi`,
+`EVENT_KEY_SIGNATURE`) for the MIDI foundation model — alongside `TimeSignatureEvent`, `SetTempoEvent`
+and the other MIDI meta-events, not alongside the sample-record key.
+
+**This plan does not touch it, and it should stay separate.** It is not an estimated or assigned
+*pitch-class* key but a faithful copy of a MIDI file's key-signature byte, and its `sharps_flats`
+value carries exactly the enharmonic-spelling information (6 sharps F♯ major vs 6 flats G♭ major) that
+the general `MusicalKey` deliberately collapses to one pitch class (Design decision 1 and 6). Folding
+it into the general key would lose that byte and break MIDI round-tripping; the two serve different
+purposes. It is called out here only so the survey is complete and the "represented twice" scope is
+explicit: `MidiPatternPersistence` and `SkyTntTokenizerV2` are **not** callers of the unified key.
 
 ### Key estimation — PR #1268 (branch `project/key-tempo-estimation`)
 
@@ -480,7 +501,9 @@ so this is an import change for consumers, not a module move. See Open question 
 
 Audited non-callers (no change): `KeyPositionDeserializer` and `ScaleTraversalStrategy` (`studio/music`)
 use `KeyPosition`/`Scale`, not the narrow key; the proto `PatternElementData.ScaleTraversalStrategy`
-enum is unrelated.
+enum is unrelated. `MidiPatternPersistence` and `SkyTntTokenizerV2` (`studio/compose`) handle the
+separate `KeySignatureEvent` MIDI meta-event and are out of scope (see
+[Deliberately out of scope](#deliberately-out-of-scope-the-midi-key-signature-event)).
 
 **On PR #1268 (branch `project/key-tempo-estimation`), estimator side:**
 
