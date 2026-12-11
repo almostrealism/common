@@ -129,8 +129,12 @@ Only a dispatch returns before its work has run. A request that can deliver only
 finished (an evaluation that runs on the host, or one whose output is monitored and must be read)
 is ordered after `dependsOn` on the host and delivered once that work is done. `Delivery.request`
 then returns after the work, with no outstanding completion, and chaining on it adds no wait. If
-`dependsOn` fails first, `Delivery.request` rethrows that failure. The chained form is correct for
-both kinds of request. Only the dispatch kind overlaps its work with the caller.
+`dependsOn` fails first, `Delivery.request` rethrows that failure. If the host evaluation itself
+fails, the delivery's completion is a completion that has already failed, so the failure reaches
+the one wait at the boundary like any other failure in the chain. The chained form is correct for
+both kinds of request. Only the dispatch kind overlaps its work with the caller. A requester that
+already holds the `StreamingEvaluable` to request uses `Delivery.from(source, dependsOn, args...)`,
+which handles failures the same way.
 
 ```java
 Evaluable<PackedCollection> add = add(v(shape(-1), 0), v(shape(-1), 1)).get();

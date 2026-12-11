@@ -490,8 +490,8 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			Semaphore sourceOrder = sourceDestination == null ? order :
 					Semaphore.all(Arrays.asList(order, previousCopy));
 
-			Delivery<MemoryData> delivery = new Delivery<>();
-			((StreamingEvaluable) source).request(new Object[0], sourceOrder, delivery);
+			Delivery<MemoryData> delivery =
+					Delivery.from((StreamingEvaluable<MemoryData>) source, sourceOrder);
 
 			Semaphore copy = transfer(delivery.awaitValue(), target, delivery.getCompletion());
 			previousCopy = sourceDestination == null ? null : copy;

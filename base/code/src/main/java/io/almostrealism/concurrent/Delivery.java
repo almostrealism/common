@@ -19,6 +19,7 @@ package io.almostrealism.concurrent;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.streams.LatchSemaphore;
 import io.almostrealism.streams.Semaphore;
+import io.almostrealism.streams.StreamingEvaluable;
 
 import java.util.concurrent.Executor;
 
@@ -109,9 +110,8 @@ public class Delivery<T> implements CompletionConsumer<T> {
 	 * destination}, which reuses the evaluable's compiled work. That is why this takes the
 	 * destination: the destination-bound form is requested, never {@code evaluable} itself.</p>
 	 *
-	 * <p>A request that delivers late is ordered after {@code dependsOn} on the host; if
-	 * {@code dependsOn} fails, its failure is rethrown here instead of the request never being
-	 * delivered.</p>
+	 * <p>Failures are handled as {@link #from(StreamingEvaluable, Semaphore, Object...)}
+	 * describes.</p>
 	 *
 	 * @param evaluable   the evaluation to request
 	 * @param destination where the evaluation writes its result
@@ -124,8 +124,32 @@ public class Delivery<T> implements CompletionConsumer<T> {
 	 */
 	public static <T> Delivery<T> request(Evaluable<T> evaluable, Object destination,
 										  Semaphore dependsOn, Object... args) {
+		return from(evaluable.into(destination).async(REQUESTING_THREAD), dependsOn, args);
+	}
+
+	/**
+	 * Requests {@code source}, ordered after {@code dependsOn}, and returns the delivery once its
+	 * result has been delivered, which for a dispatch is as soon as the dispatch has been issued.
+	 * This is the form for a requester that already holds the streaming evaluation to request.
+	 *
+	 * <p>A request that delivers late is ordered after {@code dependsOn} on the host; if
+	 * {@code dependsOn} fails, its failure is rethrown here instead of the request never being
+	 * delivered. A failure of the evaluation itself is the request's to report: a host evaluation
+	 * that fails delivers a {@link #getCompletion() completion} that has failed with it, which
+	 * reaches whatever is ordered after the result.</p>
+	 *
+	 * @param source    the streaming evaluation to request
+	 * @param dependsOn completion of the work the evaluation must follow, or {@code null}
+	 * @param args      the arguments of the evaluation
+	 * @param <T>       the type of the result
+	 * @return the delivery of the result, already delivered
+	 * @throws RuntimeException the failure of {@code dependsOn}, when the request could only
+	 *                          deliver after it and it failed
+	 */
+	public static <T> Delivery<T> from(StreamingEvaluable<T> source, Semaphore dependsOn,
+									   Object... args) {
 		Delivery<T> delivery = new Delivery<>();
-		evaluable.into(destination).async(REQUESTING_THREAD).request(args, dependsOn, delivery);
+		source.request(args, dependsOn, delivery);
 		if (dependsOn != null && !delivery.delivered.isSettled()) {
 			dependsOn.onSettled(() -> delivery.failIfFailed(dependsOn));
 		}
