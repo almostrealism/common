@@ -425,6 +425,14 @@ class GitCommitHandler implements ConsoleFeatures {
      * dependent {@code commit.txt}; a dependent commit accepts no merge
      * resolution, so none is appended.
      *
+     * <p>A base-branch merge the setup left in progress is committed here, by the
+     * harness, through {@link #commitDependentMerge}. When that merge is no longer
+     * in progress the job fails instead of publishing: either the agent abandoned
+     * it ({@link GitRepositorySetup#isDependentSyncAbandoned}), leaving the branch
+     * behind its base, or the agent committed it itself
+     * ({@link GitRepositorySetup#isDependentMergeCommittedByAgent}), producing a
+     * commit that never passed the staging guardrails.</p>
+     *
      * <p>Each file is staged through {@link GitOperations#stage(String)}, which
      * passes the path after {@code --} (so a name beginning with {@code -} is
      * read as a filename, not a flag) and stages a removal with {@code git rm}.
@@ -455,10 +463,16 @@ class GitCommitHandler implements ConsoleFeatures {
             } else {
                 if (repoSetup.isDependentSyncAbandoned(depPath)) {
                     throw new RuntimeException("The base-branch synchronization of dependent repo "
-                            + depPath + " was abandoned (HEAD no longer contains the base commit "
+                            + depPath + " was abandoned (HEAD no longer contains "
                             + repoSetup.syncedBaseCommit(depPath)
                             + "); refusing to push a branch that is still behind its base");
                 }
+                if (repoSetup.isDependentMergeCommittedByAgent(depPath)) {
+                    throw new RuntimeException("The base-branch merge left in progress in dependent repo "
+                            + depPath + " was committed by the agent rather than by the harness;"
+                            + " refusing to push a merge commit that bypassed the staging guardrails");
+                }
+                // TODO(review): an agent commit on top of a clean sync is pushed if files also changed, silently left local otherwise.
                 commitDependentChanges(repoSetup, depPath, gitOps);
             }
         }
@@ -633,9 +647,9 @@ class GitCommitHandler implements ConsoleFeatures {
     /**
      * Publishes a dependent branch the setup brought up to date with its base
      * but that the agent did not otherwise change. Publishing only happens when
-     * a base-synchronization merge for this repo is in {@code HEAD} — a clean one
-     * the setup created, or a conflicting one the setup left in progress that has
-     * since been completed ({@link GitRepositorySetup#wasDependentBaseSynced}); a branch the setup reset
+     * {@code HEAD} is exactly the clean base-synchronization merge the setup
+     * created ({@link GitRepositorySetup#wasDependentBaseSynced}), so no commit the
+     * agent made itself is pushed; a branch the setup reset
      * fresh from the base, created new, or left already up to date is left alone,
      * so an unchanged reset is never pushed over {@code origin/<target>} (which
      * would resurrect stale work or reopen a finished pull request). When a sync

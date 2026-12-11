@@ -204,40 +204,13 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
 
     /**
      * A dependent repo whose recorded conflict the agent resolves and commits
-     * itself, then changes further, is not treated as abandoned: the merge commit
-     * contains the base, so the further change is committed and pushed.
+     * itself, then changes further, fails the job and pushes nothing: the merge
+     * commit was made outside the harness and never passed the staging
+     * guardrails, so publishing it alongside the further change would push
+     * content the harness never vetted.
      */
     @Test(timeout = 120000)
-    public void conflictCommittedByAgentThenChangedIsPushed()
-            throws IOException, InterruptedException {
-        GitRepositorySetup setup = prepareConflictingDependent();
-
-        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
-                StandardCharsets.UTF_8);
-        git(depClone, "add", "README.md");
-        git(depClone, "commit", "-q", "--no-edit");
-        Files.writeString(depClone.resolve("extra.txt"), "agent work\n", StandardCharsets.UTF_8);
-
-        GitCommitHandler handler = new GitCommitHandler(job());
-        handler.handleDependentRepos(setup);
-
-        Assert.assertTrue("a completed merge must not be recorded as a failure: "
-                + handler.getDependentRepoFailures(), handler.getDependentRepoFailures().isEmpty());
-        Assert.assertEquals("the completed merge and further change must be pushed",
-                1, handler.getDependentRepoPushes().size());
-        Assert.assertEquals("origin must advance to the local HEAD",
-                git(depClone, "rev-parse", "HEAD").trim(), git(depBare, "rev-parse", TARGET).trim());
-        git(depBare, "merge-base", "--is-ancestor", "master", TARGET);
-    }
-
-    /**
-     * A dependent repo whose recorded conflict the agent resolves and commits
-     * itself, changing nothing further, is still published: the completed merge
-     * is a commit {@code origin/<target>} does not carry, and leaving it local
-     * would leave the remote branch behind its base.
-     */
-    @Test(timeout = 120000)
-    public void conflictCommittedByAgentWithNoFurtherChangeIsPublished()
+    public void conflictCommittedByAgentThenChangedFailsAndPushesNothing()
             throws IOException, InterruptedException {
         GitRepositorySetup setup = prepareConflictingDependent();
         String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
@@ -246,23 +219,87 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
                 StandardCharsets.UTF_8);
         git(depClone, "add", "README.md");
         git(depClone, "commit", "-q", "--no-edit");
-        String localHead = git(depClone, "rev-parse", "HEAD").trim();
-        Assert.assertNotEquals("the completed merge must not yet be on origin",
-                remoteBefore, localHead);
-        Assert.assertTrue("a completed recorded merge counts as a base sync",
+        Files.writeString(depClone.resolve("extra.txt"), "agent work\n", StandardCharsets.UTF_8);
+
+        assertAgentCommittedMergeRefused(setup, remoteBefore);
+    }
+
+    /**
+     * A dependent repo whose recorded conflict the agent resolves and commits
+     * itself, changing nothing further, fails the job and pushes nothing: the
+     * merge commit bypassed the staging guardrails, and the failure — rather than
+     * a silent skip — keeps the unpublished merge from going unnoticed.
+     */
+    @Test(timeout = 120000)
+    public void conflictCommittedByAgentWithNoFurtherChangeFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+        git(depClone, "commit", "-q", "--no-edit");
+        Assert.assertTrue("the agent's commit is recognised as made outside the harness",
+                setup.isDependentMergeCommittedByAgent(depClone.toString()));
+        Assert.assertFalse("an agent-committed merge is not abandoned",
+                setup.isDependentSyncAbandoned(depClone.toString()));
+        Assert.assertFalse("an agent-committed merge is not a publishable sync",
                 setup.wasDependentBaseSynced(depClone.toString()));
+
+        assertAgentCommittedMergeRefused(setup, remoteBefore);
+    }
+
+    /**
+     * A recorded conflict still in progress, or aborted, is not reported as a
+     * merge the agent committed; neither is a repo whose sync did not conflict.
+     */
+    @Test(timeout = 120000)
+    public void inProgressOrAbortedConflictIsNotAgentCommitted()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        Assert.assertFalse("a merge still in progress is not agent-committed",
+                setup.isDependentMergeCommittedByAgent(depClone.toString()));
+        git(depClone, "merge", "--abort");
+        Assert.assertFalse("an aborted merge is not agent-committed",
+                setup.isDependentMergeCommittedByAgent(depClone.toString()));
+        Assert.assertFalse("an unknown path has no recorded merge",
+                setup.isDependentMergeCommittedByAgent(root.resolve("elsewhere").toString()));
+    }
+
+    /**
+     * A dependent branch the setup brought up to date with a clean base merge,
+     * on top of which the agent commits itself without leaving any working-tree
+     * change, publishes nothing: {@code HEAD} is no longer the sync merge the
+     * harness created, and the agent's commit never passed the staging guardrails.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncWithAgentCommitOnTopIsNotPublished()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertTrue("the untouched clean merge is a publishable sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        Files.writeString(depClone.resolve("unvetted.txt"), "agent commit\n", StandardCharsets.UTF_8);
+        git(depClone, "add", "unvetted.txt");
+        git(depClone, "commit", "-q", "-m", "agent commit outside the harness");
+        Assert.assertFalse("a commit on top of the sync is not the sync itself",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        Assert.assertFalse("the sync is still contained, so it is not abandoned",
+                setup.isDependentSyncAbandoned(depClone.toString()));
 
         GitCommitHandler handler = new GitCommitHandler(job());
         handler.handleDependentRepos(setup);
 
-        Assert.assertTrue("a completed merge must not be recorded as a failure: "
-                + handler.getDependentRepoFailures(), handler.getDependentRepoFailures().isEmpty());
-        List<DependentRepoPush> pushes = handler.getDependentRepoPushes();
-        Assert.assertEquals("the agent-completed merge must be published", 1, pushes.size());
-        Assert.assertEquals(localHead, pushes.get(0).commitHash());
-        Assert.assertEquals("origin must advance to the agent-completed merge commit",
-                localHead, git(depBare, "rev-parse", TARGET).trim());
-        git(depBare, "merge-base", "--is-ancestor", "master", TARGET);
+        Assert.assertTrue("an agent commit must not be published through the sync path",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance to an unvetted commit",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
     }
 
     /**
@@ -533,6 +570,29 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     // ==================== Fixture helpers ====================
+
+    /**
+     * Runs the dependent commit handling and asserts it refuses a recorded merge
+     * the agent committed itself: the job fails naming the repo, nothing is
+     * pushed, and {@code origin/<target>} stays at {@code remoteBefore}.
+     */
+    private void assertAgentCommittedMergeRefused(GitRepositorySetup setup, String remoteBefore)
+            throws IOException, InterruptedException {
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("a dependent merge committed by the agent must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the agent-committed merge and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("committed by the agent")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+        Assert.assertTrue("nothing may be pushed for an agent-committed merge",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance to an agent-committed merge",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
 
     /**
      * Sets up a dependent repo whose branch and base change {@code README.md}

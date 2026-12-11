@@ -626,14 +626,17 @@ primary repository's is.
    be determined, keeps the branch, so in-flight work is never discarded on a
    failed lookup.
 5. Otherwise `origin/<baseBranch>` is merged in. A clean merge brings the branch
-   up to date and is published even when the agent changes nothing else
-   (`wasDependentBaseSynced`). A conflict is recorded as a `DependentMergeConflict`
-   and left in progress for the agent to resolve in place; `GitCommitHandler`
-   then commits it as a two-parent merge commit through `RepositoryCommitter` and
-   pushes it. The job fails only when the agent leaves the conflict unresolved, or
-   abandons the recorded merge (removing `MERGE_HEAD`, or replacing it with a
-   different merge) so the branch would be left behind its base — then nothing is
-   pushed. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
+   up to date and is published even when the agent changes nothing else, as long
+   as `HEAD` is still exactly that merge commit (`wasDependentBaseSynced`), so a
+   commit the agent made itself is never pushed by this path. A conflict is
+   recorded as a `DependentMergeConflict` and left in progress for the agent to
+   resolve in place; `GitCommitHandler` then commits it as a two-parent merge
+   commit through `RepositoryCommitter` and pushes it. The job fails, and nothing
+   is pushed, when the agent leaves the conflict unresolved; abandons the recorded
+   merge (removing `MERGE_HEAD`, or replacing it with a different merge) so the
+   branch would be left behind its base; or runs `git commit` on the recorded
+   merge itself (`isDependentMergeCommittedByAgent`), producing a merge commit
+   that never passed the staging guardrails. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
    histories) fails the setup rather than leaving the agent a branch behind its
    base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
    (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.

@@ -106,11 +106,13 @@ class GitRepositorySetup implements ConsoleFeatures {
     /**
      * Dependent repositories this setup brought up to date with their base by
      * creating a clean base-synchronization merge commit (the no-conflict path
-     * of {@link #synchronizeDependent}), each mapped to the base commit that
-     * merge brought in. Only these may have their sync published when the agent
-     * changed nothing else, and only while that base commit is still contained
-     * in {@code HEAD} — so an agent that reset the clean merge away before a
-     * change is not published behind its base; see {@link #wasDependentBaseSynced}.
+     * of {@link #synchronizeDependent}), each mapped to the full hash of that
+     * merge commit. A change is published only while that commit is still
+     * contained in {@code HEAD}, so an agent that reset the clean merge away is
+     * not published behind its base ({@link #isDependentSyncAbandoned}); and the
+     * sync alone is published only while {@code HEAD} is exactly that commit, so
+     * no commit the agent made itself is pushed without passing the staging
+     * guardrails ({@link #wasDependentBaseSynced}).
      */
     private final Map<String, String> dependentReposBaseSynced = new LinkedHashMap<>();
 
@@ -373,13 +375,15 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
-     * Returns {@code true} when this setup brought a base commit into
-     * {@code depPath} — either a conflicting merge it left in progress for the
-     * agent or a clean merge it completed — and that base commit is neither part
+     * Returns {@code true} when this setup brought a base-synchronization commit
+     * into {@code depPath} — either a conflicting merge it left in progress for
+     * the agent or a clean merge it completed — and that commit is neither part
      * of an in-progress merge nor contained in {@code HEAD} any longer: the agent
      * aborted the recorded merge (or reset the clean one away) instead of keeping
-     * it, so the branch is still behind its base. A merge the agent completed, or
-     * a clean sync it preserved, contains the base commit and is not abandoned.
+     * it, so the branch is still behind its base. A preserved clean sync, or a
+     * recorded merge that was committed, contains the commit and is not
+     * abandoned — though a recorded merge the agent committed itself is refused
+     * separately; see {@link #isDependentMergeCommittedByAgent}.
      *
      * @param depPath a dependent repo's working directory
      * @return {@code true} when the base synchronization was abandoned
@@ -393,15 +397,36 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
-     * Returns the base-branch commit this setup brought into {@code depPath}'s
-     * {@code HEAD}, whether through a conflicting merge it left in progress for
-     * the agent (the recorded {@link DependentMergeConflict}'s merge parent) or a
-     * clean merge it completed (the recorded clean-sync base). Returns
-     * {@code null} when the setup synchronized no base commit into this repo — a
-     * branch reset fresh from the base, created new, or left already up to date.
+     * Returns {@code true} when the setup left a conflicting base-branch merge in
+     * progress in {@code depPath}, that merge is no longer in progress, and
+     * {@code HEAD} contains the recorded merge parent: the agent ran
+     * {@code git commit} itself instead of leaving the resolved merge for the
+     * harness. Such a commit never passed the staging guardrails or the
+     * {@code accepted_merge_resolutions} checks of {@link RepositoryCommitter}, so
+     * {@link GitCommitHandler} refuses to publish it.
      *
      * @param depPath a dependent repo's working directory
-     * @return the base commit the setup synchronized into {@code depPath}, or {@code null}
+     * @return {@code true} when the recorded merge was committed outside the harness
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean isDependentMergeCommittedByAgent(String depPath) throws IOException, InterruptedException {
+        String mergeParent = getDependentMergeParent(depPath);
+        if (mergeParent == null || GitOperations.isMergeInProgress(depPath)) return false;
+        return headContains(depPath, mergeParent);
+    }
+
+    /**
+     * Returns the commit this setup's base-branch synchronization requires
+     * {@code depPath}'s {@code HEAD} to contain: the recorded
+     * {@link DependentMergeConflict}'s merge parent for a conflicting merge left
+     * in progress for the agent, or the merge commit itself for a clean merge the
+     * setup completed. Returns {@code null} when the setup synchronized nothing
+     * into this repo — a branch reset fresh from the base, created new, or left
+     * already up to date.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return the commit the synchronization brought into {@code depPath}, or {@code null}
      */
     String syncedBaseCommit(String depPath) {
         String mergeParent = getDependentMergeParent(depPath);
@@ -410,31 +435,29 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
-     * Returns {@code true} when this setup's base-branch synchronization of
-     * {@code depPath} produced a merge commit that is now in {@code HEAD}: either
-     * the setup created a clean base-synchronization merge (the no-conflict path
-     * of {@link #synchronizeDependent}), or it left a conflicting merge in
-     * progress that has since been completed, so {@code HEAD} contains the
-     * recorded base commit. Such a merge is a commit {@code origin/<target>} does
-     * not yet carry, so it is published even when the agent changed nothing else.
+     * Returns {@code true} when this setup created a clean base-synchronization
+     * merge in {@code depPath} (the no-conflict path of
+     * {@link #synchronizeDependent}) and {@code HEAD} is still exactly that merge
+     * commit. Such a merge is a commit {@code origin/<target>} does not yet carry,
+     * so it is published even when the agent changed nothing else.
      *
-     * <p>A branch that was instead reset fresh from the base
-     * ({@link #shouldStartFresh}), created new, or left already up to date produced
-     * no base-synchronization merge and returns {@code false}: publishing such a
-     * checkout the agent did not change would push unrelated content over
-     * {@code origin/<target>}, resurrecting stale work or reopening a finished
-     * pull request. A recorded merge still in progress, or abandoned, also
-     * returns {@code false}.</p>
+     * <p>Exact equality is what keeps this from publishing anything the harness
+     * did not produce: a commit the agent made on top of the sync never passed
+     * the staging guardrails. A branch that was instead reset fresh from the base
+     * ({@link #shouldStartFresh}), created new, or left already up to date has no
+     * sync merge and returns {@code false}, as does a conflicting merge the setup
+     * left in progress — the harness commits and publishes that one itself.</p>
      *
      * @param depPath a dependent repo's working directory
-     * @return {@code true} when a base-synchronization merge for {@code depPath} is in {@code HEAD}
+     * @return {@code true} when {@code HEAD} is the clean sync merge this setup created
      * @throws IOException if a git command fails
      * @throws InterruptedException if a command is interrupted
      */
     boolean wasDependentBaseSynced(String depPath) throws IOException, InterruptedException {
-        String base = syncedBaseCommit(depPath);
-        if (base == null || GitOperations.isMergeInProgress(depPath)) return false;
-        return headContains(depPath, base);
+        String syncCommit = dependentReposBaseSynced.get(depPath);
+        if (syncCommit == null || GitOperations.isMergeInProgress(depPath)) return false;
+        String head = job.gitOperations(depPath).executeWithOutput("rev-parse", "HEAD").trim();
+        return syncCommit.equals(head);
     }
 
     /**
@@ -1036,8 +1059,8 @@ class GitRepositorySetup implements ConsoleFeatures {
         int mergeResult = gitOps.execute("merge", remoteBase, "--no-edit", "-m",
                 "Merge " + remoteBase + " into " + targetBranch);
         if (mergeResult == 0) {
-            String headHash = gitOps.executeWithOutput("rev-parse", "--short", "HEAD").trim();
-            dependentReposBaseSynced.put(depPath, baseHead);
+            String headHash = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
+            dependentReposBaseSynced.put(depPath, headHash);
             log("Synchronized dependent repo " + depPath + " (now at " + headHash + ")");
             return;
         }
