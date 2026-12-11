@@ -68,6 +68,12 @@ ar-audio
 |   +-- WesternChromatic  - 88-key chromatic scale enum
 |   +-- Scale             - Musical scale abstraction
 |   +-- WesternScales     - Major/minor scale factory
+|   +-- PitchSystem       - Pitch system abstraction + registry
+|   +-- WesternChromaticSystem - The 12-TET pitch system
+|   +-- MusicalKey        - A key: system + tonic pitch class + scale shape
+|   +-- ScaleShape        - A scale/mode as an interval pattern
+|   +-- KeyNaming         - Pluggable display-name convention
+|   +-- WesternKeyNaming  - Letter naming (sharps or flats)
 |
 +-- sequence/             - Timed Value Updates
     +-- ValueSequenceCell - Sequenced value playback
@@ -219,6 +225,41 @@ cMajor.forEach(note -> {
     // Process note...
 });
 ```
+
+A musical key is represented generally as a `MusicalKey`: a `PitchSystem`, a
+tonic **pitch class** within one period of that system (octave-free), and a
+`ScaleShape` (its mode, an interval pattern). Frequency is never stored on the
+key — the tonic resolves to a `KeyPosition` through the system and the system's
+`KeyboardTuning` turns that into a frequency:
+
+```java
+// C major under the Western chromatic system (pitch class 0 = C)
+MusicalKey key = new MusicalKey(WesternChromaticSystem.INSTANCE, 0,
+        WesternScales.majorShape(), 0.9);
+KeyPosition<?> tonic = key.tonicKeyPosition(4);        // C4
+Scale<?> scale = key.scale(4);                         // C major, one octave
+
+// Display name is a separate, pluggable layer — never stored on the key
+String name = WesternChromaticSystem.INSTANCE.defaultNaming().name(key);  // "C major"
+```
+
+### Adding a pitch system or a naming convention
+
+The key model is deliberately not Western-only. Identity (which pitch class,
+which scale shape) is kept separate from realisation (what frequency) and from
+display (what name), so each extends independently:
+
+- **A new pitch system** — a microtonal, just-intonation, or non-12-tone scale
+  MIDI cannot express — is a new `KeyPosition` implementation, a new
+  `KeyboardTuning`, and a `PitchSystem` that ties them together, registered with
+  `PitchSystem.register(...)` under a new `Audio.PitchSystem` proto number. The
+  `MusicalKey` record, the proto, the persistence, and the display layer are all
+  unchanged. Persistence stores only the system's proto number; it never bakes in
+  a 12-tone assumption.
+- **A new naming convention** — flats instead of sharps, or a non-letter system
+  such as solfège — is a new `KeyNaming`, chosen at the display boundary and
+  never stored. Enharmonic spelling (C♯ versus D♭) is a naming choice, not part
+  of a key's identity.
 
 ### CellList Fluent API
 
