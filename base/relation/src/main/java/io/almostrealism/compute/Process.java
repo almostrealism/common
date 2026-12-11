@@ -297,6 +297,16 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	 * parallelism accumulators to decide when isolating a subtree would
 	 * prevent catastrophic output size growth at compile time.</p>
 	 *
+	 * <p>The faithful rule is: <strong>the width is the number of children
+	 * the computation emits verbatim into its expression</strong> &mdash; the
+	 * count of operand emissions (or retained branches, or reduction terms)
+	 * that materialise at each use-site when the computation is inlined. A
+	 * computation whose output is always read from memory rather than inlined
+	 * (because its iteration count is unknown at build time, for instance)
+	 * emits nothing verbatim and keeps the default {@code 1}. The width
+	 * reflects the inlined form, not any native loop the computation compiles
+	 * to when it is isolated in its own scope.</p>
+	 *
 	 * <p>The default returns {@code 1} (no expansion). Subclasses whose
 	 * per-use-site expansion width is greater than one <strong>must</strong>
 	 * override this method with a value that approximates the width.
