@@ -81,7 +81,7 @@ public class ArchiveExtractionTest {
 	 */
 	@Test(timeout = 60000)
 	public void normalExtractionPlacesEveryEntry() throws Exception {
-		Path work = Files.createTempDirectory("archive-extract-normal");
+		Path work = Files.createTempDirectory("archive-extract-normal").toRealPath();
 		Map<String, byte[]> entries = new LinkedHashMap<>();
 		entries.put("Pack/a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
 		entries.put("Pack/sub/b.txt", "bravo".getBytes(StandardCharsets.UTF_8));
@@ -109,7 +109,7 @@ public class ArchiveExtractionTest {
 	 */
 	@Test(timeout = 60000)
 	public void nonDirectoryParentReportedAsPerEntryConflict() throws Exception {
-		Path work = Files.createTempDirectory("archive-extract-conflict");
+		Path work = Files.createTempDirectory("archive-extract-conflict").toRealPath();
 		Map<String, byte[]> entries = new LinkedHashMap<>();
 		entries.put("Pack/a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
 		entries.put("Other/b.txt", "bravo".getBytes(StandardCharsets.UTF_8));
@@ -141,7 +141,7 @@ public class ArchiveExtractionTest {
 	 */
 	@Test(timeout = 60000)
 	public void destinationThroughSymbolicLinkRejected() throws Exception {
-		Path work = Files.createTempDirectory("archive-extract-symlink");
+		Path work = Files.createTempDirectory("archive-extract-symlink").toRealPath();
 		Map<String, byte[]> entries = new LinkedHashMap<>();
 		entries.put("a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
 		Path archive = writeArchive(work, "pack.zip", entries);
@@ -160,5 +160,35 @@ public class ArchiveExtractionTest {
 
 		Assert.assertFalse("nothing is created at the link target",
 				Files.exists(outside.resolve("new")));
+	}
+
+	/**
+	 * When destination preparation fails after it has already created some of the
+	 * destination's missing ancestors, the extraction rolls those ancestors back
+	 * before rethrowing. Here the first missing ancestor is created successfully and
+	 * the next one fails because its name exceeds the file system's name-length
+	 * limit, so the failure lands between two directory creations.
+	 *
+	 * @throws Exception if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void failedPreparationRollsBackCreatedAncestors() throws Exception {
+		Path work = Files.createTempDirectory("archive-extract-prepare").toRealPath();
+		Map<String, byte[]> entries = new LinkedHashMap<>();
+		entries.put("a.txt", "alpha".getBytes(StandardCharsets.UTF_8));
+		Path archive = writeArchive(work, "pack.zip", entries);
+
+		Path created = work.resolve("created");
+		Path dest = created.resolve("n".repeat(400));
+		try {
+			new Archive(archive).extractInto(dest);
+			Assert.fail("an uncreatable destination must be reported as an IOException");
+		} catch (IOException expected) {
+			// the over-long directory name cannot be created
+		}
+
+		Assert.assertFalse("the ancestor created before the failure is rolled back",
+				Files.exists(created));
+		Assert.assertTrue("the pre-existing parent is left in place", Files.isDirectory(work));
 	}
 }

@@ -125,9 +125,9 @@ public class SamplePackArchive extends Archive {
 									   ArchiveLimits limits) throws IOException {
 		Path libraryRoot = Paths.get(library.getRoot().getResourcePath());
 		Path resolved = (destination.isAbsolute() ? destination : libraryRoot.resolve(destination)).normalize();
-		requireWithinRoot(resolved, libraryRoot);
+		Path confined = confineToRoot(resolved, libraryRoot);
 
-		PackImport extraction = new PackImport(this, library, resolved, libraryRoot, limits);
+		PackImport extraction = new PackImport(this, library, confined, libraryRoot, limits);
 		ArchiveReport report = extraction.run();
 		return new PackImportReport(getPackName(), report, extraction.commit(report));
 	}
@@ -138,26 +138,36 @@ public class SamplePackArchive extends Archive {
 	}
 
 	/**
-	 * Verifies that the resolved destination, or its nearest existing ancestor, lies
-	 * inside the library root, before any directory is created. Checking the nearest
-	 * existing ancestor's real path defeats a {@code ..} that would otherwise let
-	 * directory creation escape the root.
+	 * Verifies that the resolved destination's nearest existing ancestor lies inside
+	 * the library root, before any directory is created, and returns the destination
+	 * rebuilt on that ancestor's real path. Checking the real path defeats a
+	 * {@code ..} or a link that would otherwise let directory creation escape the root.
+	 *
+	 * <p>Rebuilding on the real path is what lets a library whose root is reached
+	 * through a symbolic link — a platform alias such as a temporary directory under a
+	 * linked system folder, or a user's linked music folder — be imported into at all:
+	 * the general extraction engine refuses any destination that crosses a symbolic
+	 * link, and the returned path crosses none among its existing components. The
+	 * components that do not yet exist are appended unchanged.</p>
 	 *
 	 * @param resolved    the normalized destination
 	 * @param libraryRoot the library root
+	 * @return the destination expressed on the real path of its nearest existing ancestor
 	 * @throws IOException              if a real path cannot be read
 	 * @throws IllegalArgumentException if the destination is outside the library
 	 */
-	private static void requireWithinRoot(Path resolved, Path libraryRoot) throws IOException {
+	private static Path confineToRoot(Path resolved, Path libraryRoot) throws IOException {
 		Path libReal = libraryRoot.toRealPath();
 		Path ancestor = resolved;
 		while (ancestor != null && !Files.exists(ancestor)) {
 			ancestor = ancestor.getParent();
 		}
-		if (ancestor == null || !ancestor.toRealPath().startsWith(libReal)) {
+		Path ancestorReal = ancestor == null ? null : ancestor.toRealPath();
+		if (ancestorReal == null || !ancestorReal.startsWith(libReal)) {
 			throw new IllegalArgumentException(
 					"Destination " + resolved + " is outside library root " + libraryRoot);
 		}
+		return ancestorReal.resolve(ancestor.relativize(resolved));
 	}
 
 	/**

@@ -34,7 +34,9 @@ import java.nio.file.attribute.FileTime;
  * importer created — one named with {@link Archive#STAGING_PREFIX} that
  * carries the {@link Archive#STAGING_MARKER} file — and that is older
  * than a day is removed. A library directory that merely shares the prefix, or a
- * marked directory that is still recent, survives the next import untouched.
+ * marked directory that is still recent, survives the next import untouched. It also
+ * verifies that the destination handed to the extraction engine is expressed on the
+ * library root's real path, so a root reached through a symbolic link is importable.
  */
 public class SamplePackArchiveStagingTest extends TestSuiteBase {
 
@@ -101,6 +103,26 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 		importOne(root, dest);
 		Assert.assertTrue("a directory named like the marker must not grant ownership",
 				Files.isDirectory(foreign.resolve(Archive.STAGING_MARKER)));
+	}
+
+	/**
+	 * A library whose root is reached through a symbolic link is still importable:
+	 * the importer expresses the destination on the root's real path before handing
+	 * it to the extraction engine, which refuses a destination crossing a link. The
+	 * extracted file lands in the linked directory and is visible through the link.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void libraryRootThroughSymbolicLinkImports() throws Exception {
+		File real = SamplePackArchiveTest.newRoot();
+		Path linked = Files.createTempDirectory("linked-library").resolve("root");
+		Files.createSymbolicLink(linked, real.toPath());
+
+		importOne(linked.toFile(), linked.resolve("incoming"));
+		Assert.assertTrue("the pack is placed in the real library directory",
+				Files.isRegularFile(real.toPath().resolve("incoming/Pack/k.wav")));
+		Assert.assertTrue("the link itself is not replaced", Files.isSymbolicLink(linked));
 	}
 
 	/**

@@ -197,6 +197,13 @@ public class Archive implements ConsoleFeatures {
 	/**
 	 * Extracts the archive into the destination under caller-set limits.
 	 *
+	 * <p>The destination must not cross a symbolic link in any of its existing
+	 * components, including platform aliases such as a temporary directory under a
+	 * linked system folder; such a destination is refused with an
+	 * {@link IOException}. A caller holding a path that may run through a link it
+	 * trusts expresses the destination on the real path of that trusted prefix
+	 * ({@link Path#toRealPath}) before calling.</p>
+	 *
 	 * @param destination the destination directory, already resolved to an absolute,
 	 *                    normalized path the caller has vetted
 	 * @param limits      the safety bounds to enforce
@@ -542,20 +549,21 @@ public class Archive implements ConsoleFeatures {
 		 * accepted entries, rolling back and reporting {@link ArchiveReport.Outcome#ABORTED}
 		 * on any archive-level problem.
 		 *
-		 * <p>Once the destination has been prepared (and possibly created by this
-		 * extraction), every later failure rolls back first, so a failure never
-		 * leaves a half-extracted archive behind. The exceptions the API documents —
-		 * an unreadable archive or destination — are rethrown after the rollback
-		 * rather than turned into a report.</p>
+		 * <p>Every failure rolls back first — including one during destination
+		 * preparation after some of the destination's ancestors were already created —
+		 * so a failure never leaves a half-extracted archive or a stray directory
+		 * behind. The exceptions the API documents — an unreadable archive or
+		 * destination — are rethrown after the rollback rather than turned into a
+		 * report.</p>
 		 *
 		 * @return the extraction report
 		 * @throws IOException if the archive cannot be opened or the destination
 		 *                     cannot be prepared
 		 */
 		public final ArchiveReport run() throws IOException {
-			prepareDestination();
-
 			try {
+				prepareDestination();
+
 				List<ArchiveEntry> catalogue = archive.entries();
 				if (catalogue.size() > limits.maxEntries()) {
 					rollback();

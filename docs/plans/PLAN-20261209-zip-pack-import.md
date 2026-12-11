@@ -192,7 +192,7 @@ public record PackImportReport(String packName, Path destination, Outcome outcom
 		UNSUPPORTED_FORMAT, METADATA, ALREADY_PRESENT,
 		// rejected
 		UNSAFE_PATH, ABSOLUTE_PATH, SYMLINK, DUPLICATE_ENTRY, PATH_CONFLICT,
-		UNREADABLE_AUDIO, CORRUPT_ENTRY,
+		INVALID_CONTENT, CORRUPT_ENTRY,   // INVALID_CONTENT: a .wav whose header cannot be read
 		// the entry at which an abort happened
 		ENTRY_LIMIT, SIZE_LIMIT, RATIO_LIMIT, IO_FAILURE
 	}
@@ -480,7 +480,7 @@ not on what gets imported.
   sits inside the library root. The normal-pack test asserts that no `.zip` exists under the
   destination.
 - A `.wav` entry whose staged bytes fail `new FileWaveDataProvider(staged).isReadable()` (the
-  header read) is rejected as `UNREADABLE_AUDIO` and not placed. The corrupt-file record that
+  header read) is rejected as `INVALID_CONTENT` and not placed. The corrupt-file record that
   `FileWaveDataProvider` keeps is keyed by the staging path, which is never reused.
 
 ### 7.6 Partial-failure behaviour and cleanup
@@ -492,7 +492,7 @@ not on what gets imported.
 2. Stream the entry to `<n>.part` with the digest and the limit counters. A `ZipException` or a CRC
    failure on read rejects the entry as `CORRUPT_ENTRY` and deletes its `.part`. A limit breach
    deletes the `.part` and **aborts**.
-3. Check the WAV header (`UNREADABLE_AUDIO`, §7.5).
+3. Check the WAV header (`INVALID_CONTENT`, §7.5).
 4. Dedup by identity (§8): if the identity is already known, record `ALREADY_PRESENT`, delete the
    `.part`, and continue.
 5. Place: `createDirectories(parent)` and the real-path check (§6.1 step 6), then
@@ -601,7 +601,7 @@ Classes go in `engine/audio/src/test/java/org/almostrealism/audio/`.
 6. **Unsupported.** `Pack/readme.txt`, `Pack/loop.mp3`, `Pack/inner.zip`, `Pack/x.mid` next to a
    real WAV. Assert: `outcome == COMPLETED`, the four are skipped as `UNSUPPORTED_FORMAT` and are
    not on disk, and the WAV is imported. Also: a `.wav` entry holding non-WAV bytes is rejected as
-   `UNREADABLE_AUDIO`.
+   `INVALID_CONTENT`.
 7. **Re-import.** Import the normal pack, join, then import it again into the same destination and
    then into another one. Assert: the second and third reports have empty `imported`, every audio
    entry is `ALREADY_PRESENT` with `file` pointing at the first import's file, the file count under
