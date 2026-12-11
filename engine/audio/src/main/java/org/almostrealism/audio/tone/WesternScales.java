@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.tone;
 
+import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -112,13 +113,22 @@ public class WesternScales {
 	/**
 	 * Registers a mode name against its interval pattern so {@link #shapeForName(String)}
 	 * can resolve it. Advisory: it never affects the authority of a
-	 * {@link ScaleShape}'s own intervals.
+	 * {@link ScaleShape}'s own intervals. Registering a name again with the same
+	 * intervals is a no-op, but redefining a name already in use (including the
+	 * built-in {@code "major"} and {@code "minor"}) is rejected, so a lookup by a
+	 * well-known name cannot silently start returning a different pattern.
 	 *
 	 * @param name      the mode name
 	 * @param intervals the interval pattern the name denotes
+	 * @throws IllegalArgumentException if {@code name} is already registered with
+	 *                                  a different interval pattern
 	 */
 	public static void registerShape(String name, int[] intervals) {
-		NAMED_SHAPES.put(name, intervals.clone());
+		int[] existing = NAMED_SHAPES.putIfAbsent(name, intervals.clone());
+		if (existing != null && !Arrays.equals(existing, intervals)) {
+			throw new IllegalArgumentException("Scale name \"" + name + "\" is already registered as "
+					+ Arrays.toString(existing) + "; refusing to redefine it");
+		}
 	}
 
 	/**

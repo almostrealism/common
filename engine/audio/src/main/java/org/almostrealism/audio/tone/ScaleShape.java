@@ -77,7 +77,7 @@ public final class ScaleShape {
 	 * @return the scale
 	 */
 	public <T extends KeyPosition<T>> Scale<T> toScale(T tonic, int octaves) {
-		return new SetIntervalScale<>(tonic, octaves, intervals);
+		return new SetIntervalScale<>(tonic, octaves, intervals.clone());
 	}
 
 	@Override
