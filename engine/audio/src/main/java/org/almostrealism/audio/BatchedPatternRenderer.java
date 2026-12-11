@@ -21,6 +21,7 @@ import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.audio.filter.MultiOrderFilterEnvelopeProcessor;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -117,7 +118,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * <p>The buffers are released here rather than left to the garbage collector because the
 	 * compiled-kernel caches keep the dispatches, and through them these buffers, reachable
 	 * after the renderer is dropped. Synchronizing on this renderer, as every dispatch does,
-	 * means a dispatch in progress finishes before its buffers are released. A dispatch that
+	 * means a dispatch in progress finishes before its buffers are released, and a dispatch
+	 * already requested into the window but not yet run is waited for first. A dispatch that
 	 * reaches a destroyed renderer, having looked it up before it was released, builds its
 	 * buffers and compiled dispatches again, as on first use.</p>
 	 *
@@ -128,6 +130,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	@Override
 	public synchronized void destroy() {
 		List<Runnable> releases = new ArrayList<>();
+		releases.add(this::awaitWindowWritten);
 		if (sssSources != null)
 			for (PackedCollection source : sssSources) releases.add(() -> Destroyable.destroy(source));
 		if (percSources != null)
@@ -162,6 +165,13 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * {@link #requestWindow(Evaluable)}; built on first use, released by {@link #destroy()}.
 	 */
 	private PackedCollection window;
+
+	/**
+	 * The completion of the last dispatch {@link #requestWindow(Evaluable) requested} into
+	 * {@link #window}, or {@code null} if it had finished when requested or has been waited for;
+	 * {@link #destroy()} waits for it before releasing anything that dispatch reads or writes.
+	 */
+	private Semaphore windowWritten;
 
 	/**
 	 * Requests the {@link #sssDispatch(int) SSS dispatch} into the window this renderer owns,
@@ -216,7 +226,23 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			window = new PackedCollection(targetLength);
 		}
 
-		return Delivery.request(dispatch, window, null);
+		Delivery<PackedCollection> delivery = Delivery.request(dispatch, window, null);
+		windowWritten = delivery.getCompletion();
+		return delivery;
+	}
+
+	/**
+	 * Waits for the last dispatch requested into the window, if it may still be running, so that
+	 * {@link #destroy()} never releases the window, or the bound buffers and dispatch working memory
+	 * that dispatch reads, while it is in flight. A request returns once its dispatch has been
+	 * issued, so a caller may destroy this renderer before the delivered window's completion has
+	 * fired. This runs as the first of {@link #destroy()}'s releases, so a failure of that
+	 * dispatch is rethrown by the destroy only after every buffer has still been released.
+	 */
+	private void awaitWindowWritten() {
+		Semaphore written = windowWritten;
+		windowWritten = null;
+		if (written != null) written.waitForUninterruptibly();
 	}
 
 	/** Compile-once fully-fused SSS dispatch, reused across ticks; built on first {@link #sssDispatch}. */

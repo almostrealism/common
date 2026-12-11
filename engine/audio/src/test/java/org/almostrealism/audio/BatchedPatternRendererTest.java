@@ -232,11 +232,7 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
 
 		try {
-			renderer.percDispatch(LAYERS, false);
-			fillNonZero(renderer.getPercSources());
-			for (PackedCollection ratio : renderer.getPercRatios()) {
-				ratio.fill(1.0);
-			}
+			prepareDryPercussion(renderer);
 
 			double[] evaluated = renderer.percDispatch(LAYERS, false).evaluate().toArray(0, TARGET_LENGTH);
 
@@ -263,6 +259,53 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 			Assert.assertFalse("the rebuilt window buffer must be usable", rebuilt.isDestroyed());
 		} finally {
 			renderer.destroy();
+		}
+	}
+
+	/**
+	 * Destroying the renderer while a requested window has not been waited for releases the
+	 * window only once that dispatch has settled: the destroy returns normally, the window is
+	 * released, and the next request rebuilds a window that again matches the evaluated dispatch.
+	 */
+	@Test(timeout = 120000)
+	public void destroyWithOutstandingWindowRequest() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			prepareDryPercussion(renderer);
+
+			PackedCollection outstanding = renderer.requestPercWindow(LAYERS, false).awaitValue();
+			renderer.destroy();
+			Assert.assertTrue("destroying the renderer must release the outstanding window",
+					outstanding.isDestroyed());
+
+			prepareDryPercussion(renderer);
+
+			double[] evaluated = renderer.percDispatch(LAYERS, false).evaluate().toArray(0, TARGET_LENGTH);
+			double[] written = renderer.requestPercWindow(LAYERS, false)
+					.awaitCompletedValue().toArray(0, TARGET_LENGTH);
+			Assert.assertTrue("the window must not be silent",
+					Arrays.stream(evaluated).anyMatch(v -> Math.abs(v) > 1e-6));
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("window frame " + i, evaluated[i], written[i]);
+			}
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
+	 * Builds the dry percussion dispatch and binds non-zero sources and unit pitch ratios to it,
+	 * so that its window is deterministic and not silent.
+	 *
+	 * @param renderer the renderer whose dry percussion dispatch is prepared
+	 */
+	private void prepareDryPercussion(BatchedPatternRenderer renderer) {
+		renderer.percDispatch(LAYERS, false);
+		fillNonZero(renderer.getPercSources());
+		for (PackedCollection ratio : renderer.getPercRatios()) {
+			ratio.fill(1.0);
 		}
 	}
 
