@@ -116,6 +116,55 @@ public interface TriangleFeatures extends VectorFeatures {
 	}
 
 	/**
+	 * Computes the barycentric weights of a point with respect to a triangle.
+	 *
+	 * <p>The point is expressed relative to the first vertex ({@link #jkl}) and decomposed along
+	 * the two edges {@link #abc} and {@link #def}: writing {@code q = point - jkl = u abc + v def},
+	 * crossing both sides with each edge and projecting onto {@code n = abc x def} gives
+	 * {@code u = ((q x def) . n) / (n . n)} and {@code v = ((abc x q) . n) / (n . n)}. The weight
+	 * of the first vertex is {@code 1 - u - v}. The result does not depend on where the triangle
+	 * sits relative to the origin, and a point off the plane is projected onto it along the
+	 * normal.</p>
+	 *
+	 * @param t      the triangle data producer, laid out as produced by {@link #triangle}
+	 * @param point  a {@code (3)} point, in the same space as the triangle
+	 * @return a {@code (3)} producer of the weights of the first, second and third vertex, in that
+	 *         order, summing to one; every weight is NaN for a degenerate triangle whose edges are
+	 *         parallel
+	 */
+	default CollectionProducer barycentricWeights(Producer<PackedCollection> t,
+												  Producer<PackedCollection> point) {
+		CollectionProducer edge1 = abc(t);
+		CollectionProducer edge2 = def(t);
+		CollectionProducer q = subtract(point, jkl(t));
+
+		CollectionProducer n = crossProduct(edge1, edge2);
+		CollectionProducer nn = dotProduct(n, n);
+		CollectionProducer u = dotProduct(crossProduct(q, edge2), n).divide(nn);
+		CollectionProducer v = dotProduct(crossProduct(edge1, q), n).divide(nn);
+		return concat(shape(3), c(1.0).subtract(u).subtract(v), u, v);
+	}
+
+	/**
+	 * Blends three per-vertex values by barycentric weights: the first value is scaled by the
+	 * first weight, the second by the second and the third by the third, and the results summed.
+	 *
+	 * @param weights  a {@code (3)} producer of barycentric weights, as returned by
+	 *                 {@link #barycentricWeights(Producer, Producer)}
+	 * @param first    the {@code (3)} value at the first vertex
+	 * @param second   the {@code (3)} value at the second vertex
+	 * @param third    the {@code (3)} value at the third vertex
+	 * @return a {@code (3)} producer of the weighted sum
+	 */
+	default CollectionProducer barycentricBlend(Producer<PackedCollection> weights,
+												Producer<PackedCollection> first,
+												Producer<PackedCollection> second,
+												Producer<PackedCollection> third) {
+		return add(add(scale(first, c(weights, 0)), scale(second, c(weights, 1))),
+				scale(third, c(weights, 2)));
+	}
+
+	/**
 	 * Creates a triangle from a collection of three points.
 	 *
 	 * @param points supplier for a packed collection containing 3 vertices (9 floats)

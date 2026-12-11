@@ -113,7 +113,7 @@ public class DefaultVertexData implements Mesh.VertexData, CodeFeatures {
 	/** {@inheritDoc} */
 	@Override
 	public RGB getColor(int index) {
-		return new RGB(colors.toDouble(index * 3), colors.toDouble(index * 3 + 1), colors.toDouble(index * 3 + 2));
+		return new RGB(colors, index * 3);
 	}
 
 	/** {@inheritDoc} */

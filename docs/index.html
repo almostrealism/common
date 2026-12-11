@@ -651,7 +651,7 @@ PackedCollection result = scaled.get().evaluate();</code></pre>
 
             <section id="visualise">
                 <h2>Visualise</h2>
-                <p>Browser views of the framework's concepts, served from this directory with no build step. See the <a href="visualise/README.md">visualisation README</a> for the launch command; once the concept graph is exported and <code>docs/</code> is served, the <a href="visualise/shared/demo.html">concept-graph demo</a> shows every layered module's types in 3-D.</p>
+                <p>Browser views of the framework's concepts, served from this directory with no build step. See the <a href="visualise/README.md">visualisation README</a> for the launch command; once the concept graph is exported and <code>docs/</code> is served, the <a href="visualise/explorer/">concept explorer</a> lets you start from a concept and browse spatially outward through layers, modules, packages and types (the <a href="visualise/shared/demo.html">shell demo</a> shows the raw 3-D graph).</p>
                 <pre><code>python3 scripts/export-concept-graph.py
 python3 -m http.server --directory docs 8000</code></pre>
                 <p>The <a href="visualise/pdsl/">PDSL processing visualiser</a> traces one <code>.pdsl</code> document through the pipeline — source and tokens, parse tree, interpreted definitions, the built block graph and the compiled operations — with linked selection across every stage. See <a href="visualise/pdsl/README.md">its README</a> for generating a trace and the pre-generated samples.</p>

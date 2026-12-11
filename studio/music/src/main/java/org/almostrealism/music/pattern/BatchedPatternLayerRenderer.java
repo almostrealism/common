@@ -618,10 +618,10 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 
 			marshalNanos.addAndGet(System.nanoTime() - marshalStart);
 
-			// The compiled kernel rereads the bound buffers; it is re-evaluated at the
-			// pipeline boundary and the window accumulates into the destination.
+			// The compiled kernel rereads the bound buffers; the renderer re-runs it into its
+			// window at the pipeline boundary and the window accumulates into the destination.
 			long evalStart = System.nanoTime();
-			accumulateBatchedOutput(renderer.sssDispatch(layers),
+			accumulateBatchedOutput(renderer.requestSssWindow(layers),
 					destination, destBaseOffset, targetLength);
 			evalNanos.addAndGet(System.nanoTime() - evalStart);
 		});
@@ -716,7 +716,7 @@ public final class BatchedPatternLayerRenderer implements PatternFeatures, Destr
 			marshalNanos.addAndGet(System.nanoTime() - marshalStart);
 
 			long evalStart = System.nanoTime();
-			accumulateBatchedOutput(renderer.percDispatch(layers, wet),
+			accumulateBatchedOutput(renderer.requestPercWindow(layers, wet),
 					destination, destBaseOffset, targetLength);
 			evalNanos.addAndGet(System.nanoTime() - evalStart);
 		});

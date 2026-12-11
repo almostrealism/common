@@ -639,15 +639,27 @@ public abstract class AbstractSurface extends TriangulatableGeometry implements 
 	public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point) { return getColorAt(point, true); }
 	
 	/**
+	 * Maps a point from world space into the local space of this surface by applying the
+	 * inverse of its transform, which is the space its intrinsic geometry is defined in.
+	 *
+	 * @param point      the point in world space
+	 * @param transform  whether the transform of this surface should be applied; when false,
+	 *                   or when the surface has no transform, the point is returned unchanged
+	 * @return the point in the local space of this surface
+	 */
+	public Producer<PackedCollection> toLocal(Producer<PackedCollection> point, boolean transform) {
+		if (transform && getTransform(true) != null)
+			return getTransform(true).getInverse().transform(point, TransformMatrix.TRANSFORM_AS_LOCATION);
+		return point;
+	}
+
+	/**
 	 * Returns the color of this AbstractSurface at the specified point as an RGB object.
 	 *
 	 * @return  The color of this AbstractSurface at the specified point as an RGB object.
 	 */
 	public Producer<PackedCollection> getColorAt(Producer<PackedCollection> point, boolean transform) {
-	    if (transform && getTransform(true) != null)
-	    	point = getTransform(true).getInverse().transform(point, TransformMatrix.TRANSFORM_AS_LOCATION);
-
-		Producer<PackedCollection> fp = point;
+		Producer<PackedCollection> fp = toLocal(point, transform);
 		Producer<PackedCollection> colorAt = v(getColor());
 	    
 	    if (textures.length > 0) {
