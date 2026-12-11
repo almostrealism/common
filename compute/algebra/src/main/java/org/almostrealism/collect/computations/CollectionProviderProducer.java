@@ -35,7 +35,7 @@ import io.almostrealism.util.DescribableParent;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
-import org.almostrealism.hardware.mem.BytesView;
+import org.almostrealism.hardware.mem.BytesMirror;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 
 import java.util.Collection;
@@ -231,6 +231,10 @@ public class CollectionProviderProducer<T extends Shape>
 	 * ordered collection (a reshape of it, or a range of it) would otherwise be read as raw backing
 	 * memory. A value whose delegates impose no ordering is delivered as it is.
 	 *
+	 * <p>When the root of the value reads its own memory through an ordering, the view addresses
+	 * that memory through a {@link BytesMirror} of the root, so the view follows the root when it
+	 * is reallocated or reassigned after this producer is created.</p>
+	 *
 	 * @return the value, or an equivalent view carrying its ordering on its shape
 	 * @throws IllegalArgumentException if the value has no physical ordering, because a view in
 	 *                                  its delegate chain also maps its dimensions
@@ -242,9 +246,8 @@ public class CollectionProviderProducer<T extends Shape>
 		if (collection.getDelegate() == null || collection.getDelegate().getMemOrdering() == null) return value;
 
 		MemoryData root = collection.getRootDelegate();
-		// TODO(review): BytesView captures value.getMem() at construction; a later reallocate/reassign of the root goes stale.
-		MemoryData base = root.getDelegateOrdering() == null ? root :
-				new BytesView(collection.getMem(), root.getOffset() + root.getDelegatedLength());
+		// TODO(review): the view is fixed at construction; a later setDelegate on the value is not followed.
+		MemoryData base = root.getDelegateOrdering() == null ? root : new BytesMirror(root);
 		TraversalPolicy shape = collection.getShape().withOrder(null);
 		return new PackedCollection(shape, shape.getTraversalAxis(), base,
 				collection.getPhysicalOffset() - base.getOffset(), collection.getPhysicalOrdering());

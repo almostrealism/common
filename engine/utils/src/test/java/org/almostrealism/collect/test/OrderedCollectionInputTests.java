@@ -18,6 +18,7 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputationBase;
+import io.almostrealism.code.Memory;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
@@ -33,6 +34,7 @@ import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
@@ -41,6 +43,7 @@ import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.jvm.JVMMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -256,6 +259,39 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 
 		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(whole)));
 		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
+	 * A view over a root that owns its memory and reads it through an ordering stays correct
+	 * when the root is moved to other memory after the view is provided to a computation: the
+	 * same provider reads the values written to the root's new memory, and moving the value the
+	 * provider delivers moves the root itself.
+	 */
+	@Test(timeout = 60000)
+	public void reallocatedOrderedRootInput() {
+		JVMMemoryProvider jvm = new JVMMemoryProvider();
+		TraversalOrdering order = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
+
+		try (PackedCollection root = new PackedCollection(new TraversalPolicy(order, 4))) {
+			root.fill(10.0, 20.0, 30.0, 40.0);
+			PackedCollection view = new PackedCollection(shape(4), 0, root, 0);
+			assertEquals("the host should read the view through its ordering", 30.0, view.toDouble(0));
+
+			Producer<PackedCollection> input = cp(view);
+			assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(input));
+
+			Memory before = root.getMem();
+			root.reallocate(jvm);
+			root.setMem(0, 50.0);
+			Assert.assertNotSame(before, root.getMem());
+			assertEvaluatesTo(new double[] { 60.0, 100.0, 80.0, 40.0 }, () -> c(2).multiply(input));
+
+			PackedCollection delivered = Provider.valueOf(input, PackedCollection.class);
+			delivered.getRootDelegate().reallocate(jvm);
+			Assert.assertSame(jvm, root.getMem().getProvider());
+			Assert.assertSame(root.getMem(), delivered.getMem());
+			assertEquals(50.0, delivered.toDouble(1));
+		}
 	}
 
 	/**
