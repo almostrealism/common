@@ -310,9 +310,13 @@ bump is correct regardless).
    Do/Di/Re/… over the *same* `WESTERN_CHROMATIC` identity, asserting the same key renders under two
    conventions. This proves naming is separable from identity with no new pitch system.
 2. **A second pitch system (24-tone quarter-tone), as a test fixture.** A test-scope `PitchSystem`
-   with `period = 24` and its own trivial `KeyPosition`/`KeyboardTuning`, registered under a test proto
-   enum number, carrying a key whose `tonicClass` (e.g. 17) and interval pattern are meaningful only in
-   24-TET. Assert it round-trips through the proto encode/decode and the Java mapping unchanged.
+   with `period = 24` and its own trivial `KeyPosition`/`KeyboardTuning`, carrying a key whose
+   `tonicClass` (e.g. 17) and interval pattern are meaningful only in 24-TET. Assert it round-trips
+   through the proto encode/decode and the Java mapping unchanged. **The fixture must not add a value to
+   the production `PitchSystem` enum** — shipping a 24-tone enum value no production code supports is
+   exactly the half-built second system this proof is meant to avoid. Instead register it in the Java
+   `PitchSystem` registry under an otherwise-unassigned proto number and carry that number on the wire
+   via `setSystemValue(...)`, relying on the proto3 open-enum semantics the next test depends on.
 
 Additionally, exploit proto3 open enums: a unit test encodes a key with `setSystemValue(<unassigned>)`
 and a tonic/interval pattern no release defines, decodes it, and asserts the raw `(systemValue, tonic,
