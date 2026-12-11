@@ -109,18 +109,48 @@ public class Delivery<T> implements CompletionConsumer<T> {
 	 * destination}, which reuses the evaluable's compiled work. That is why this takes the
 	 * destination: the destination-bound form is requested, never {@code evaluable} itself.</p>
 	 *
+	 * <p>A request that delivers late is ordered after {@code dependsOn} on the host; if
+	 * {@code dependsOn} fails, its failure is rethrown here instead of the request never being
+	 * delivered.</p>
+	 *
 	 * @param evaluable   the evaluation to request
 	 * @param destination where the evaluation writes its result
 	 * @param dependsOn   completion of the work the evaluation must follow, or {@code null}
 	 * @param args        the arguments of the evaluation
 	 * @param <T>         the type of the result
 	 * @return the delivery of the result, already delivered
+	 * @throws RuntimeException the failure of {@code dependsOn}, when the request could only
+	 *                          deliver after it and it failed
 	 */
 	public static <T> Delivery<T> request(Evaluable<T> evaluable, Object destination,
 										  Semaphore dependsOn, Object... args) {
 		Delivery<T> delivery = new Delivery<>();
 		evaluable.into(destination).async(REQUESTING_THREAD).request(args, dependsOn, delivery);
+		if (dependsOn != null && !delivery.delivered.isSettled()) {
+			dependsOn.onSettled(() -> delivery.failIfFailed(dependsOn));
+		}
+
 		delivery.awaitValue();
 		return delivery;
+	}
+
+	/**
+	 * Ends the wait for a late delivery with the failure of {@code dependency}, if it failed.
+	 *
+	 * <p>A request that can only deliver once its work has finished starts that work from
+	 * {@link Semaphore#onComplete(Runnable)} on its dependency, which does not run after the
+	 * dependency fails. Nothing would then be delivered, and {@link #awaitValue()} would wait
+	 * forever; recording the dependency's failure here makes it rethrow that failure instead.
+	 * A dependency that completed normally leaves the delivery to the request.</p>
+	 *
+	 * @param dependency the settled completion the request was ordered after
+	 */
+	private void failIfFailed(Semaphore dependency) {
+		try {
+			dependency.waitFor();
+		} catch (RuntimeException | Error e) {
+			delivered.fail(e);
+			delivered.countDown();
+		}
 	}
 }

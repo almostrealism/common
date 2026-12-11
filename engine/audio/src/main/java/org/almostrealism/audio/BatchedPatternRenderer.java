@@ -169,10 +169,13 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * once the delivery's {@link Delivery#getCompletion() completion} has fired. Every dispatch of
 	 * this renderer writes the same window, so it must be read before the next request is issued.
 	 *
+	 * <p>The dispatch is resolved and requested under this renderer's monitor, as
+	 * {@link #destroy()} is, so a concurrent destroy cannot release the dispatch in between.</p>
+	 *
 	 * @param layers the number of source layers (the SSS aggregation arity)
 	 * @return the delivery of the {@code [targetLength]} window, already delivered
 	 */
-	public Delivery<PackedCollection> requestSssWindow(int layers) {
+	public synchronized Delivery<PackedCollection> requestSssWindow(int layers) {
 		return requestWindow(sssDispatch(layers));
 	}
 
@@ -183,11 +186,14 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * completion} has fired. Every dispatch of this renderer writes the same window, so it must be
 	 * read before the next request is issued.
 	 *
+	 * <p>The dispatch is resolved and requested under this renderer's monitor, as
+	 * {@link #destroy()} is, so a concurrent destroy cannot release the dispatch in between.</p>
+	 *
 	 * @param layers the number of source layers (the percussion aggregation arity)
 	 * @param wet    whether to request the wet dispatch (with the volume envelope) or the dry dispatch
 	 * @return the delivery of the {@code [targetLength]} window, already delivered
 	 */
-	public Delivery<PackedCollection> requestPercWindow(int layers, boolean wet) {
+	public synchronized Delivery<PackedCollection> requestPercWindow(int layers, boolean wet) {
 		return requestWindow(percDispatch(layers, wet));
 	}
 
