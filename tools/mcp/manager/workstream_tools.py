@@ -23,7 +23,7 @@ import repo_config
 import server
 from memory_text import prefers_reformulated, present
 from server import mcp
-from workstream_submit_tools import AGENT_DISPATCHED_PR_LABELS
+from workstream_submit_tools import _agent_dispatched_labels
 
 
 # Fallback silence threshold, used only when talking to an older controller
@@ -48,27 +48,6 @@ def _is_unresponsive(job: dict) -> bool:
     if state is not None:
         return state == "UNRESPONSIVE"
     return job.get("sinceHeartbeatSeconds", 0) >= _STALLED_WARNING_SECONDS
-
-
-def _agent_dispatched_labels(raw_pr: dict) -> tuple:
-    """Extract a PR's label names and the agent-dispatched subset.
-
-    ``raw_pr["labels"]`` is a list of label *objects* (each with a ``name``),
-    as the GitHub PR payload returns them. The agent-dispatched subset is the
-    intersection with :data:`AGENT_DISPATCHED_PR_LABELS`
-    (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``), which each
-    mean a coding agent has already been dispatched to the branch.
-
-    Args:
-        raw_pr: The raw GitHub pull-request object.
-
-    Returns:
-        ``(label_names, agent_dispatched_label_names)``.
-    """
-    labels = [label.get("name") for label in (raw_pr.get("labels") or [])
-              if isinstance(label, dict)]
-    agent = [name for name in labels if name in AGENT_DISPATCHED_PR_LABELS]
-    return labels, agent
 
 
 def _attach_pull_request_labels(entry: dict) -> None:
@@ -118,10 +97,10 @@ def workstream_list(
     include_status: bool = False,
     include_pull_request: bool = False,
     include_pull_request_state: bool = False,
-    include_pull_request_labels: bool = False,
     include_lifecycle: bool = False,
     idle_days: int = 14,
     lifecycle: str = "",
+    include_pull_request_labels: bool = False,
 ) -> dict:
     """List all registered workstreams with their configuration and capabilities.
 
@@ -192,18 +171,6 @@ def workstream_list(
             GitHub calls, not one per workstream. Cached for 60 s by the
             controller. Off by default because the GitHub call is the
             first thing a slow listing can pay for.
-        include_pull_request_labels: When ``True``, each entry whose branch
-            has an open pull request also carries ``pullRequestLabels`` (the
-            PR's label names), ``pullRequestDraft`` (its draft flag) and
-            ``agentDispatchedLabels`` — the subset of those labels that mean a
-            coding agent is already working the branch (``ci: auto-review`` /
-            ``ci: auto-fix`` / ``ci: implementing``). This is the signal to
-            read before submitting new work to a branch: an agent-dispatched
-            label means a collision. Off by default because, unlike
-            ``include_pull_request_state`` (coalesced and cached by the
-            controller), this is a client-side lookup costing one GitHub call
-            per entry with an open PR — narrow the listing with the filters
-            above before turning it on.
         include_lifecycle: When ``True``, each entry carries ``lifecycle``
             and ``lifecycleReason``. ``lifecycle`` is one of
             ``"standing"`` / ``"orchestrator"`` / ``"active"`` /
@@ -224,6 +191,18 @@ def workstream_list(
             ``kind``. Applied server-side after enrichment. Setting this
             implies ``include_lifecycle=True`` — the classification the
             filter matches against does not exist otherwise.
+        include_pull_request_labels: When ``True``, each entry whose branch
+            has an open pull request also carries ``pullRequestLabels`` (the
+            PR's label names), ``pullRequestDraft`` (its draft flag) and
+            ``agentDispatchedLabels`` — the subset of those labels that mean a
+            coding agent is already working the branch (``ci: auto-review`` /
+            ``ci: auto-fix`` / ``ci: implementing``). This is the signal to
+            read before submitting new work to a branch: an agent-dispatched
+            label means a collision. Off by default because, unlike
+            ``include_pull_request_state`` (coalesced and cached by the
+            controller), this is a client-side lookup costing one GitHub call
+            per entry with an open PR — narrow the listing with the filters
+            above before turning it on.
 
     Returns:
         Dictionary with list of workstream summaries.

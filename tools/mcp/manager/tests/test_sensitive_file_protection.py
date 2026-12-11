@@ -46,6 +46,11 @@ class TestSubmitSensitiveFileProtectionWireFormat(unittest.TestCase):
     see no behaviour change.
     """
 
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
+
     @patch.object(server, "_controller_post")
     def test_submit_sensitive_file_protection_default_omitted(self, mock_post):
         _grant_all_scopes()
@@ -211,6 +216,11 @@ class TestSubmitUnscopedOperatorCanBypass(unittest.TestCase):
     by the presence of a workstream binding on the token, not by the
     opt-out itself.
     """
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_sensitive_bypass_unscoped_operator_is_forwarded(self, mock_post):

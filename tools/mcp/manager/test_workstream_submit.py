@@ -27,6 +27,11 @@ from inference import Synthesis  # noqa: E402
 
 class TestWorkstreamSubmitTask(unittest.TestCase):
 
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
+
     @patch.object(server, "_controller_post")
     def test_submit_basic(self, mock_post):
         _grant_all_scopes()
@@ -832,6 +837,7 @@ class TestSubmitCommitLanguageLinter(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def tearDown(self):
@@ -1164,6 +1170,7 @@ class TestWorkstreamSubmitUnscopedCallerCanOptOut(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
         # No token context — this simulates a static admin bearer that
         # is not bound to any workstream.
@@ -1189,6 +1196,7 @@ class TestWorkstreamSubmitUnscopedCallerUnaffected(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()  # no workspace scopes, no token context
 
     @patch.object(server, "_controller_post")
@@ -1216,6 +1224,7 @@ class TestWorkstreamSubmitStaticTokenIsolation(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
         # Simulate a previous HMAC-temp-token request (an in-cluster
         # Claude Code agent running on workstream "ws-prior") having
@@ -1312,6 +1321,7 @@ class TestSubmitTestExecutionLimits(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def tearDown(self):
@@ -1464,6 +1474,7 @@ class TestCollaborativeSubmission(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     @patch.object(server, "_controller_post")
@@ -1504,6 +1515,7 @@ class TestSelfNotifySubmission(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     @patch.object(server, "_controller_post")

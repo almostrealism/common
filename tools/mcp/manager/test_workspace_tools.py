@@ -22,6 +22,7 @@ from manager_test_support import (  # noqa: E402
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
 )
 from inference import Synthesis  # noqa: E402
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 class TestWorkstreamIntrospect(unittest.TestCase):
@@ -788,6 +789,7 @@ class TestArchivedWorkstreamReadOnly(unittest.TestCase):
     """
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
         _clear_workspaces()
         _reset_workspace_cache()

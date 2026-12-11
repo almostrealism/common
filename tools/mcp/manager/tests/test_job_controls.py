@@ -26,6 +26,7 @@ if _MANAGER_DIR not in sys.path:
 
 with patch.dict(os.environ, {"AR_CONTROLLER_URL": "http://test:7780"}):
     import server
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 def _grant_all_scopes():
@@ -37,6 +38,11 @@ def _grant_all_scopes():
 
 class TestDeduplicationDefaults(unittest.TestCase):
     """Deduplication is disabled by default; opt in via deduplication_mode."""
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_deduplication_mode_omitted_by_default(self, mock_post):
@@ -96,6 +102,11 @@ class TestOrganizationalPlacementDefaults(unittest.TestCase):
     """Organizational placement is disabled by default; opt in via
     organizational_placement_enabled=True."""
 
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
+
     @patch.object(server, "_controller_post")
     def test_placement_omitted_by_default(self, mock_post):
         _grant_all_scopes()
@@ -143,6 +154,11 @@ class TestOrganizationalPlacementDefaults(unittest.TestCase):
 class TestObjectOrientedReviewDefaults(unittest.TestCase):
     """Object-oriented design review is enabled by default; the value is always
     sent so an explicit object_oriented_review_enabled=False switches it off."""
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_oop_review_omitted_by_default(self, mock_post):

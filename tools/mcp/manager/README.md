@@ -472,6 +472,12 @@ the label guard cannot be bypassed by submitting to a branch no workstream was
 registered for yet. Both reads are best-effort: a transient controller or GitHub error
 contributes nothing rather than making submission impossible.
 
+The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
+from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
+tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
+alone is read only when it is in the caller's scope. Anything outside that scope is
+neither read nor described in a refusal, and the controller decides the submission.
+
 `queue_behind_inflight=true` submits anyway, for a caller who has decided the new work
 must follow the in-flight job — it does not reorder or wait, it simply submits now.
 Unlike `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a

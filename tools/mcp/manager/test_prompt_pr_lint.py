@@ -19,6 +19,7 @@ if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
 from manager_test_support import server, _grant_all_scopes  # noqa: E402
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 class TestPrInstructionMatcher(unittest.TestCase):
@@ -175,6 +176,7 @@ class TestSubmitPrInstructionLinter(unittest.TestCase):
     )
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
 
     def tearDown(self):

@@ -36,6 +36,11 @@ def _grant_all_scopes():
 class TestSubmitPermissionBypassWireFormat(unittest.TestCase):
     """The flag is off by default and only an explicit grant reaches the wire."""
 
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
+
     @patch.object(server, "_controller_post")
     def test_permission_bypass_default_omitted(self, mock_post):
         _grant_all_scopes()

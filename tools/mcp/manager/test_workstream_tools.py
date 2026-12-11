@@ -4,6 +4,7 @@ Split from ``test_server.py``, which had grown past the file-length cap. The
 tests are unchanged; shared fixtures live in ``manager_test_support``.
 """
 
+import inspect
 import json
 import os
 import subprocess
@@ -143,6 +144,17 @@ class TestWorkstreamListPullRequestLabels(unittest.TestCase):
         self.assertNotIn("pullRequestLabels", entry)
         self.assertNotIn("agentDispatchedLabels", entry)
         mock_pr.assert_not_called()
+
+    def test_labels_flag_is_appended_after_existing_parameters(self):
+        """The new flag is the last parameter, so positional callers of the
+        pre-existing options (include_lifecycle, idle_days, lifecycle) keep
+        their meaning."""
+        names = list(inspect.signature(server.workstream_list).parameters)
+        self.assertEqual("include_pull_request_labels", names[-1])
+        self.assertEqual(
+            ["include_pull_request_state", "include_lifecycle", "idle_days",
+             "lifecycle"],
+            names[names.index("include_pull_request_state"):-1])
 
 
 class TestWorkstreamList(unittest.TestCase):
@@ -499,6 +511,11 @@ class TestWorkstreamGetStatus(unittest.TestCase):
 
 
 class TestWorkstreamRegister(unittest.TestCase):
+
+    def setUp(self):
+        """Turn off the submit collision guard, whose controller and GitHub
+        reads these tests do not mock; they cover what reaches the controller."""
+        neutralize_submit_collision_guard(self)
 
     @patch.object(server, "_controller_post")
     def test_register_basic(self, mock_post):

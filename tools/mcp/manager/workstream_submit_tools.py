@@ -26,6 +26,27 @@ from server import mcp
 AGENT_DISPATCHED_PR_LABELS = ("ci: auto-review", "ci: auto-fix", "ci: implementing")
 
 
+def _agent_dispatched_labels(raw_pr: dict) -> tuple:
+    """Extract a PR's label names and the agent-dispatched subset.
+
+    ``raw_pr["labels"]`` is a list of label *objects* (each with a ``name``),
+    as the GitHub PR payload returns them. The agent-dispatched subset is the
+    intersection with :data:`AGENT_DISPATCHED_PR_LABELS`, which each mean a
+    coding agent has already been dispatched to the branch. Shared by the
+    submit-time collision guard and the read tools that surface the labels.
+
+    Args:
+        raw_pr: The raw GitHub pull-request object.
+
+    Returns:
+        ``(label_names, agent_dispatched_label_names)``.
+    """
+    labels = [label.get("name") for label in (raw_pr.get("labels") or [])
+              if isinstance(label, dict)]
+    agent = [name for name in labels if name in AGENT_DISPATCHED_PR_LABELS]
+    return labels, agent
+
+
 @mcp.tool()
 def workstream_submit_task(
     prompt: str = "",
@@ -1176,7 +1197,10 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     back to the resolved workstream's ``defaultBranch``.
 
     A failed or missing PR lookup contributes no labels and is not an error —
-    the job list alone can still block, and the override still exists.
+    the job list alone can still block, and the override still exists. With
+    no resolved workstream the org parsed from ``repo_url`` must pass
+    ``_require_org_in_scope``, as for the direct GitHub tools; an out-of-scope
+    org is not looked up and contributes no labels.
 
     Args:
         resolved_ws: The resolved workstream dict (for its ``repoUrl`` and
@@ -1206,6 +1230,12 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     if resolved_ws:
         server._set_github_org(resolved_ws)
     else:
+        # A caller-supplied repo_url must pass the same org gate as the direct
+        # GitHub tools; an out-of-scope org is simply not looked up.
+        try:
+            server._require_org_in_scope(owner)
+        except PermissionError:
+            return [], None
         server._current_github_org.set(owner)
     try:
         lookup = server._find_open_pr_by_branch(owner, repo, effective_branch)
@@ -1215,11 +1245,7 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
             or not lookup.get("found")):
         return [], None
     raw_pr = lookup.get("pr") or {}
-    label_names = [label.get("name")
-                   for label in (raw_pr.get("labels") or [])
-                   if isinstance(label, dict)]
-    blocking = [name for name in label_names
-                if name in AGENT_DISPATCHED_PR_LABELS]
+    _, blocking = _agent_dispatched_labels(raw_pr)
     if not blocking:
         return [], None
     return blocking, {"number": raw_pr.get("number"),
@@ -1238,6 +1264,10 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     submission's ``repo_url`` and ``target_branch`` — so a caller cannot
     bypass the label guard merely by submitting to an unregistered branch.
 
+    A workstream resolved from ``target_branch`` alone has not passed the
+    caller's scope check, so one outside the caller's workspace scope is
+    neither read nor described; the controller decides that submission.
+
     Both reads are best-effort: a controller or GitHub error contributes
     nothing rather than raising, so a transient outage cannot make submission
     impossible (the caller can still proceed, as with ``started_after``).
@@ -1255,6 +1285,10 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     """
     blocking_jobs = []
     if resolved_ws_id:
+        try:
+            server._require_workstream_in_scope(resolved_ws_id)
+        except PermissionError:
+            return None
         blocking_jobs = _collision_jobs(resolved_ws_id)
     labels, pr = _collision_pr_labels(resolved_ws, repo_url, branch)
     if not blocking_jobs and not labels:
@@ -1280,8 +1314,8 @@ def _collision_rejection(descriptor: dict) -> dict:
     labels = descriptor.get("labels") or []
     pr = descriptor.get("pr")
     lines = [
-        "Submission refused: this workstream already has work in flight that "
-        "the new job would collide with. Two jobs on the same branch produce "
+        "Submission refused: the target branch already has work in flight "
+        "that the new job would collide with. Two jobs on the same branch produce "
         "overlapping commits and wasted runs.",
     ]
     if jobs:
