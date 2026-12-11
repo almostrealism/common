@@ -303,7 +303,6 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 */
 	public PackedCollection getSssScalars() { return sssScalars; }
 
-	// TODO(review): reconcile the "memory grew without bound across ticks" claim below with the plan's corrected revert reason
 	/**
 	 * Returns the compile-once SSS dispatch for this renderer's fixed shape, building and
 	 * compiling it on first call and reusing it thereafter. The dispatch reads its inputs from
@@ -334,10 +333,13 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 *
 	 * <p>This kernel boundary is not left to {@link Process#optimize}: optimizing the fused graph
 	 * (see {@link org.almostrealism.time.computations.MultiOrderFilter#optimize(io.almostrealism.compute.ProcessContext, Process)})
-	 * also isolates the large constant index tables the envelope and placement stages derive from
-	 * {@code integers()}, once for each consumer, splits the deep envelope expressions into further
-	 * kernels, and allocates each isolated buffer afresh per evaluation, so memory grew without
-	 * bound across ticks and a 64-note, 4096-frame dispatch on Metal took five times as long.</p>
+	 * isolates the large constant index tables the envelope and placement stages derive from
+	 * {@code integers()} once for each consumer (on the order of a hundred constant buffers per
+	 * renderer) and splits the deep envelope expressions into further kernels. Those isolated buffers
+	 * belong to the optimizer, not to this renderer, so they are allocated afresh per evaluation
+	 * rather than reused across ticks like the buffers here, and per-genome device memory peaked at
+	 * several times that of the fused form (about 216 MB of constants on the first dispatch, measured
+	 * on Metal, where a 64-note, 4096-frame dispatch also ran about five times as long as fused).</p>
 	 *
 	 * @param layers the number of source layers (the SSS aggregation arity)
 	 * @return the compiled, reusable dispatch evaluable producing a {@code [targetLength]} window
