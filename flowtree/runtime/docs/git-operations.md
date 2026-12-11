@@ -637,8 +637,11 @@ primary repository's is.
    resolve in place; `GitCommitHandler` then commits it as a two-parent merge
    commit through `RepositoryCommitter` and pushes it. The job fails, and nothing
    is pushed, when the agent leaves the conflict unresolved; abandons the recorded
-   merge (removing `MERGE_HEAD`, or replacing it with a different merge) so the
-   branch would be left behind its base; or runs `git commit` on the recorded
+   merge by removing `MERGE_HEAD` so the branch would be left behind its base;
+   replaces it with a different merge whose `MERGE_HEAD` no longer resolves to the
+   recorded merge parent (rejected before any commit, since such a merge is not the
+   synchronization the harness started even when its other parent happens to carry
+   the base commit); or runs `git commit` on the recorded
    merge itself (`isDependentMergeCommittedByAgent`), producing a merge commit
    that never passed the staging guardrails. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
    histories) fails the setup rather than leaving the agent a branch behind its

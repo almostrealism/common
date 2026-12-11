@@ -447,9 +447,10 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
 
     /**
      * A dependent repo whose recorded base-branch conflict the agent abandons —
-     * aborting the recorded merge and committing a different, unrelated merge in
-     * its place — fails the job and pushes nothing: the replacement merge does not
-     * contain the base commit, so the branch is still behind its base.
+     * aborting the recorded merge and leaving a different, unrelated merge in its
+     * place — fails the job and pushes nothing: the active {@code MERGE_HEAD} is
+     * no longer the recorded merge parent, so the merge is rejected before any
+     * commit is made.
      */
     @Test(timeout = 120000)
     public void replacedBaseMergeFailsAndPushesNothing()
@@ -476,13 +477,62 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
         } catch (RuntimeException e) {
             Assert.assertTrue("the failure must name the replaced sync and the repo: "
                             + e.getMessage(),
-                    e.getMessage().contains("recorded base-branch synchronization")
+                    e.getMessage().contains("is not the base-branch synchronization the harness started")
                             && e.getMessage().contains(depClone.toString()));
         }
 
         Assert.assertTrue("nothing may be pushed for a replaced base merge",
                 handler.getDependentRepoPushes().isEmpty());
         Assert.assertEquals("origin must not advance while the branch is behind its base",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * A dependent repo whose recorded base-branch conflict the agent abandons —
+     * aborting the recorded merge and starting a <em>different</em> merge whose
+     * other parent already contains the base commit — fails the job and pushes
+     * nothing. The post-commit ancestry check alone cannot catch this: the
+     * replacement merge leaves the base commit in {@code HEAD}, so only verifying
+     * that the active {@code MERGE_HEAD} is still the recorded merge parent
+     * refuses the agent-started merge the harness cannot vouch for.
+     */
+    @Test(timeout = 120000)
+    public void agentStartedMergeContainingBaseFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        // The agent abandons the recorded base merge and merges a different branch
+        // that itself descends from origin/master, so the base commit still ends up
+        // in HEAD — yet MERGE_HEAD is no longer the recorded base-branch merge.
+        git(depClone, "merge", "--abort");
+        git(depClone, "checkout", "-q", "-b", "sidework", "origin/master");
+        Files.writeString(depClone.resolve("side.txt"), "side work\n", StandardCharsets.UTF_8);
+        git(depClone, "add", "side.txt");
+        git(depClone, "commit", "-q", "-m", "side work atop the base");
+        git(depClone, "merge-base", "--is-ancestor", "origin/master", "sidework");
+        git(depClone, "checkout", "-q", TARGET);
+        git(depClone, "merge", "--no-commit", "--no-ff", "-X", "theirs", "sidework");
+        Assert.assertTrue("the replacement merge must be left in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        Assert.assertNotEquals("the active MERGE_HEAD must not be the recorded base merge parent",
+                git(depClone, "rev-parse", "origin/master").trim(),
+                git(depClone, "rev-parse", "MERGE_HEAD").trim());
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("an agent-started replacement merge must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the agent-started merge and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("is not the base-branch synchronization the harness started")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed for an agent-started replacement merge",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance to an agent-started merge",
                 remoteBefore, git(depBare, "rev-parse", TARGET).trim());
     }
 

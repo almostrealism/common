@@ -494,25 +494,27 @@ class GitCommitHandler implements ConsoleFeatures {
      * parent, so the same staging guardrails, {@code accepted_merge_resolutions}
      * grants and clean-merge restoration apply. The committer fails the job when
      * the agent left the merge unresolved or produced a resolution the harness
-     * cannot settle. After the commit the recorded base commit must be contained
-     * in {@code HEAD}: if the agent abandoned the recorded merge and committed a
-     * different one in its place, the branch is still behind its base and the job
-     * fails rather than publishing it. Both are what keep a dependent branch from
-     * being pushed while it is still behind its base. The resolved merge is then
-     * pushed so it is published even when the agent changed nothing else in the
-     * repository.
+     * cannot settle. The resolved merge is then pushed so it is published even
+     * when the agent changed nothing else in the repository.
      *
-     * <p>An in-progress merge for which the setup recorded no base-branch
-     * conflict is not the synchronization the setup created — the agent started
-     * it — so this fails the job rather than committing and pushing a merge the
-     * harness did not initiate and cannot vouch for.</p>
+     * <p>Before committing, the in-progress merge is verified to be the one the
+     * setup started: the active {@code MERGE_HEAD} must still resolve to the
+     * recorded merge parent. An in-progress merge for which the setup recorded no
+     * base-branch conflict, or whose {@code MERGE_HEAD} has been replaced, is not
+     * that synchronization — the agent started it — so this fails the job rather
+     * than committing and pushing a merge the harness did not initiate and cannot
+     * vouch for. Checking {@code MERGE_HEAD} itself, rather than the committed
+     * HEAD's ancestry, is what keeps a dependent branch from being pushed behind
+     * its base: an agent-started merge whose other parent happens to contain the
+     * recorded base commit would leave it in {@code HEAD}, so a post-commit
+     * ancestry check alone would let it through.</p>
      *
      * @param repoSetup the repository setup, for the merge parent and clone URL
      * @param depPath   the dependent repository's working directory
      * @param gitOps    git operations bound to {@code depPath}
      * @throws RuntimeException if no base-branch conflict was recorded for
-     *                          {@code depPath}, or the committed merge does not
-     *                          contain the recorded base commit
+     *                          {@code depPath}, or the in-progress merge is not
+     *                          the recorded base-branch synchronization
      * @throws IOException if a git operation fails
      * @throws InterruptedException if a command is interrupted
      */
@@ -525,17 +527,17 @@ class GitCommitHandler implements ConsoleFeatures {
                     + " but the setup recorded no base-branch synchronization conflict for it;"
                     + " refusing to commit and push a merge the harness did not initiate");
         }
-        RepositoryCommitter committer = new RepositoryCommitter(job, depPath,
-                FileStagingConfig.forJob(job, mergeParent),
-                flowtreeCommitWhitelist);
-        committer.stageAndCommit();
-        if (repoSetup.isDependentSyncAbandoned(depPath)) {
-            throw new RuntimeException("The merge committed in dependent repo " + depPath
-                    + " is not the recorded base-branch synchronization (HEAD does not contain "
-                    + repoSetup.getDependentMergeParent(depPath)
-                    + "); the recorded merge was replaced by a different one, refusing to push"
-                    + " a branch that is still behind its base");
+        FileStagingConfig stagingConfig = FileStagingConfig.forJob(job, mergeParent);
+        if (FileStager.trustedMergeParent(stagingConfig, job.asGitOperations(depPath)) == null) {
+            throw new RuntimeException("The merge in progress in dependent repo " + depPath
+                    + " is not the base-branch synchronization the harness started (MERGE_HEAD does not"
+                    + " resolve to the recorded merge parent " + mergeParent + "); the agent aborted the"
+                    + " recorded merge and started a different one, refusing to commit and push a merge"
+                    + " the harness did not initiate");
         }
+        RepositoryCommitter committer = new RepositoryCommitter(job, depPath,
+                stagingConfig, flowtreeCommitWhitelist);
+        committer.stageAndCommit();
         if (committer.getCommitHash() != null) {
             dependentRepoCommits.add(depPath);
         }
