@@ -338,6 +338,12 @@ public interface VectorFeatures extends ScalarFeatures {
 	 * The direction follows the right-hand rule.
 	 * </p>
 	 *
+	 * <p>The batch row of an output element is its index divided by three in integer
+	 * arithmetic, so the operands are always addressed with an integer index. This holds even
+	 * when the index is a folded constant, which happens when a consumer such as a concatenation
+	 * reads a single element, and keeps operands that address their own inputs with integer
+	 * arithmetic (a concatenation, a transform) composable with the cross product.</p>
+	 *
 	 * @param a  the first vector
 	 * @param b  the second vector
 	 * @return a producer for the cross product vector
@@ -350,7 +356,7 @@ public interface VectorFeatures extends ScalarFeatures {
 					// For batch processing with shape (N, 3):
 					// idx ranges from 0 to N*3-1
 					// batchIdx = idx / 3, componentIdx = idx % 3
-					Expression batchIdx = idx.divide(e(3)).floor();
+					Expression batchIdx = idx.divide(3);
 					Expression componentIdx = idx.imod(3);
 
 					// Calculate base indices for this batch item
