@@ -36,6 +36,11 @@ function linkButton(label, onClick, title) {
 /**
  * Start the explorer against injected shell modules and pure concept logic.
  *
+ * On load the URL state applies `?concept=` first, else `?select=`. A concept
+ * token that no longer names anything in this graph (a family renumbered by a
+ * later export, say) is reported in the notice and dropped from the URL, and the
+ * `?select=` fallback, if any, applies instead, so a stale link is never silent.
+ *
  * @param {object} deps the injected dependencies
  * @param {string} deps.dataUrl where the concept-graph envelope is served
  * @param {string} deps.repoUrl hosted repository base for doc and source links
@@ -142,9 +147,10 @@ export async function startExplorer(deps) {
     }
   }
 
+  // Returns whether the descriptor named a concept in this graph.
   function selectConcept(descriptor) {
     const resolved = concepts.resolveConcept(points, descriptor);
-    if (!resolved) return;
+    if (!resolved) return false;
     currentConcept = resolved;
     selectedId = null;
     viewer.setEdges(concepts.drawnEdges(envelope, rel, resolved.gapEdges));
@@ -157,6 +163,18 @@ export async function startExplorer(deps) {
     renderConceptPanel(resolved);
     byId('live').textContent = resolved.announce;
     updateUrl();
+    return true;
+  }
+
+  function applyInitialState() {
+    if (initial.concept && selectConcept(initial.concept)) return;
+    if (initial.concept) {
+      const token = concepts.formatConcept(initial.concept);
+      const message = `The linked concept ${token} is not in this concept graph; choose one from the start panel.`;
+      notice.textContent = notice.textContent ? `${notice.textContent} ${message}` : message;
+      updateUrl();
+    }
+    if (initial.select) chrome.select(initial.select);
   }
 
   function buildStartPanel() {
@@ -189,6 +207,5 @@ export async function startExplorer(deps) {
   buildStartPanel();
   setRel(rel, true);
 
-  if (initial.concept) selectConcept(initial.concept);
-  else if (initial.select) chrome.select(initial.select);
+  applyInitialState();
 }

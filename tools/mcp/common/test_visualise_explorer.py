@@ -225,6 +225,60 @@ console.log(JSON.stringify({
 }));
 """
 
+_STARTUP_RUNNER = """
+const shared = process.argv[2];
+const explorerDir = process.argv[3];
+const { Envelope } = await import(shared + '/envelope.js');
+const concepts = await import(explorerDir + '/concepts.js');
+const { startExplorer } = await import(explorerDir + '/explorer.js');
+""" + _FIXTURE + """
+// A minimal DOM and a recording viewer/chrome, so the page wiring runs under Node.
+const makeEl = () => ({
+  addEventListener() {}, setAttribute() {}, append() {}, replaceChildren() {},
+  textContent: '', value: '', style: {},
+});
+
+async function start(search, viewerAvailable) {
+  const elements = new Map();
+  globalThis.document = {
+    getElementById: (id) => { if (!elements.has(id)) elements.set(id, makeEl()); return elements.get(id); },
+    querySelectorAll: () => [],
+    createElement: () => makeEl(),
+  };
+  globalThis.location = { search, pathname: '/explorer/' };
+  const urls = [];
+  globalThis.history = { replaceState: (state, title, url) => urls.push(url) };
+  const calls = [];
+  const viewer = {
+    available: viewerAvailable, reason: 'WebGL2 is not available in this browser',
+    setGroups() {}, setNodes() {}, setEdges() {},
+    setFocus: (id, ids) => calls.push(['setFocus', id, ids]),
+    frame: (ids) => calls.push(['frame', ids]),
+    clearFocus: () => calls.push(['clearFocus']),
+  };
+  let onSelect = null;
+  const createChrome = (parts, envelope, v, options) => {
+    onSelect = options.onSelect;
+    return { select: (id) => { calls.push(['select', id]); onSelect(id); } };
+  };
+  await startExplorer({
+    dataUrl: 'unused', repoUrl: 'https://example.invalid/repo',
+    loadEnvelope: async () => new Envelope(data),
+    createViewer: () => viewer, createChrome,
+    repoLink: () => null, concepts,
+  });
+  return { notice: elements.get('notice').textContent, urls, calls };
+}
+
+console.log(JSON.stringify({
+  valid: await start('?concept=family:1', true),
+  stale: await start('?concept=family:99', true),
+  staleWithSelect: await start('?concept=gap:1.7&select=x.B', true),
+  staleWithoutWebgl: await start('?concept=spine:missing', false),
+  selectOnly: await start('?select=x.C', true),
+}));
+"""
+
 
 @unittest.skipIf(_NODE is None, "node is not installed; the Node run is optional")
 class TestConceptsUnderNode(unittest.TestCase):
@@ -303,6 +357,48 @@ class TestConceptsUnderNode(unittest.TestCase):
         source = (_EXPLORER / "explorer.js").read_text()
         self.assertRegex(source, r"if \(resolved\.ids\.length\) \{\s*viewer\.setFocus\(")
         self.assertRegex(source, r"\} else \{\s*viewer\.clearFocus\(\);")
+
+    def test_deep_link_to_a_concept_selects_it(self):
+        """A ``?concept=`` that resolves focuses and frames its types, keeps
+        the token in the URL and leaves the notice empty."""
+        out = self._run(_STARTUP_RUNNER)["valid"]
+        self.assertEqual(out["notice"], "")
+        self.assertIn(["setFocus", None, ["x.A", "x.C"]], out["calls"])
+        self.assertIn(["frame", ["x.A", "x.C"]], out["calls"])
+        self.assertEqual(out["urls"][-1], "?concept=family%3A1")
+        self.assertNotIn("select", [call[0] for call in out["calls"]])
+
+    def test_stale_concept_deep_link_is_reported_and_dropped(self):
+        """A ``?concept=`` naming nothing in the graph is reported in the
+        notice, removed from the URL, and highlights nothing."""
+        out = self._run(_STARTUP_RUNNER)["stale"]
+        self.assertEqual(out["notice"], "The linked concept family:99 is not in this concept graph; "
+                                        "choose one from the start panel.")
+        self.assertEqual(out["urls"][-1], "/explorer/")
+        self.assertEqual([call for call in out["calls"] if call[0] != "clearFocus"], [])
+
+    def test_stale_concept_deep_link_falls_back_to_select(self):
+        """When the concept token is stale, a ``?select=`` in the same URL
+        still applies, and the URL ends up naming only that selection."""
+        out = self._run(_STARTUP_RUNNER)["staleWithSelect"]
+        self.assertIn("gap:1.7", out["notice"])
+        self.assertIn(["select", "x.B"], out["calls"])
+        self.assertEqual(out["urls"][-1], "?select=x.B")
+
+    def test_stale_concept_notice_keeps_the_no_webgl_notice(self):
+        """The stale-link message is appended to, not replacing, the notice the
+        page shows when WebGL is unavailable."""
+        notice = self._run(_STARTUP_RUNNER)["staleWithoutWebgl"]["notice"]
+        self.assertTrue(notice.startswith("WebGL2 is not available in this browser;"), notice)
+        self.assertTrue(notice.endswith("The linked concept spine:missing is not in this concept graph; "
+                                        "choose one from the start panel."), notice)
+
+    def test_select_deep_link_without_concept(self):
+        """A bare ``?select=`` applies through the chrome with no notice."""
+        out = self._run(_STARTUP_RUNNER)["selectOnly"]
+        self.assertEqual(out["notice"], "")
+        self.assertEqual(out["calls"], [["select", "x.C"]])
+        self.assertEqual(out["urls"][-1], "?select=x.C")
 
     def test_relationship_edge_filter(self):
         out = self._run(_CONCEPTS_RUNNER)
