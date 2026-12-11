@@ -155,6 +155,8 @@ import java.util.function.Supplier;
  *
  * // Execute (uses cached kernel if available)
  * AcceleratedProcessDetails process = op.apply(output, args);
+ * process.awaitReady();              // Dispatch has been issued
+ * process.getSemaphore().waitFor();  // Kernel has completed
  *
  * // Cleanup
  * op.destroy();
