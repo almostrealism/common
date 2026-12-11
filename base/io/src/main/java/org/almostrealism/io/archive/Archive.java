@@ -599,18 +599,47 @@ public class Archive implements ConsoleFeatures {
 		}
 
 		/**
-		 * Validates that the destination lies inside the destination's nearest
-		 * existing ancestor, creates it if missing (recording that it did so),
-		 * resolves its real path and removes any stale staging directory left by a
-		 * dead JVM.
+		 * Prepares the destination: refuses a destination reached through a
+		 * pre-existing symbolic link, creates it if missing (recording that it did
+		 * so), resolves its real path and removes any stale staging directory left by
+		 * a dead JVM.
 		 *
-		 * @throws IOException if the destination cannot be created or its real path
-		 *                     cannot be read
+		 * <p>The symbolic-link refusal gives the general archive API its own
+		 * containment guarantee: {@link #extractInto(Path)} is handed only a lexical
+		 * destination, with no notion of a surrounding root, so a symbolic link on
+		 * that path would otherwise let {@link #createDirectoriesTracking(Path)}
+		 * follow the link and materialise the destination outside the path it was
+		 * given before its real path is ever read. A specialization that confines the
+		 * destination to a root still relies on this, because an in-root link could
+		 * redirect creation elsewhere inside the root.</p>
+		 *
+		 * @throws IOException if the destination is reached through a symbolic link,
+		 *                     cannot be created, or its real path cannot be read
 		 */
 		private void prepareDestination() throws IOException {
+			if (crossesSymbolicLink(destination)) {
+				throw new IOException("Destination path crosses a symbolic link: " + destination);
+			}
 			createDirectoriesTracking(destination);
 			destinationReal = destination.toRealPath();
 			cleanStaleStaging();
+		}
+
+		/**
+		 * Returns whether any existing component of a path is a symbolic link.
+		 * Creating directories under such a component follows the link, so a
+		 * destination reached through one would be materialised outside the lexical
+		 * path the extraction was given. Components that do not exist cannot be links,
+		 * so they are skipped implicitly.
+		 *
+		 * @param path the path whose components to inspect
+		 * @return true if an existing component is a symbolic link
+		 */
+		private static boolean crossesSymbolicLink(Path path) {
+			for (Path p = path; p != null; p = p.getParent()) {
+				if (Files.isSymbolicLink(p)) return true;
+			}
+			return false;
 		}
 
 		/**
@@ -798,6 +827,13 @@ public class Archive implements ConsoleFeatures {
 					return;
 				}
 
+				Path nonDirectory = existingNonDirectoryAncestor(parent);
+				if (nonDirectory != null) {
+					deleteQuietly(part);
+					rejected.add(new ArchiveReport.Entry(entry.name(), ArchiveReport.Reason.PATH_CONFLICT, nonDirectory, null));
+					return;
+				}
+
 				createDirectoriesTracking(parent);
 
 				if (!parent.toRealPath().startsWith(destinationReal)) {
@@ -896,6 +932,35 @@ public class Archive implements ConsoleFeatures {
 				existing = existing.getParent();
 			}
 			return existing != null && existing.toRealPath().startsWith(destinationReal);
+		}
+
+		/**
+		 * Returns the nearest existing ancestor of a parent directory that is not a
+		 * directory, or {@code null} when the parent can be created. When an entry's
+		 * parent path runs through a pre-existing regular file, FIFO or device — for
+		 * example an archive carrying {@code Pack/k1.wav} while a regular file already
+		 * occupies {@code Pack} — that component cannot hold the entry. This is a
+		 * per-entry destination conflict, reported as
+		 * {@link ArchiveReport.Reason#PATH_CONFLICT} so the extraction continues with
+		 * the other entries, rather than being discovered as an {@link IOException}
+		 * from {@link Files#move(Path, Path, java.nio.file.CopyOption...)} that would
+		 * abort and roll back the whole archive. Every component above the nearest
+		 * existing ancestor necessarily exists and is a directory, so only that
+		 * ancestor can be the conflict. Symbolic-link ancestors are already refused by
+		 * {@link #ancestorWithinDestination(Path)} before this runs.
+		 *
+		 * @param parent the target's parent directory
+		 * @return the conflicting non-directory ancestor, or {@code null} if none
+		 */
+		private static Path existingNonDirectoryAncestor(Path parent) {
+			Path existing = parent;
+			while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+				existing = existing.getParent();
+			}
+			if (existing != null && !Files.isDirectory(existing, LinkOption.NOFOLLOW_LINKS)) {
+				return existing;
+			}
+			return null;
 		}
 
 		/**
