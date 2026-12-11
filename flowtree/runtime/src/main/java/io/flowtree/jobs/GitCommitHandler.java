@@ -453,6 +453,12 @@ class GitCommitHandler implements ConsoleFeatures {
             if (GitOperations.isMergeInProgress(depPath)) {
                 commitDependentMerge(repoSetup, depPath, gitOps);
             } else {
+                if (repoSetup.isDependentSyncAbandoned(depPath)) {
+                    throw new RuntimeException("The base-branch merge left in progress in dependent repo "
+                            + depPath + " was abandoned without being completed (HEAD does not contain "
+                            + repoSetup.getDependentMergeParent(depPath)
+                            + "); refusing to push a branch that is still behind its base");
+                }
                 commitDependentChanges(repoSetup, depPath, gitOps);
             }
         }

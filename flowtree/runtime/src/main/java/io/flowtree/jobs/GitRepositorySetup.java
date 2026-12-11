@@ -348,6 +348,25 @@ class GitRepositorySetup implements ConsoleFeatures {
         return null;
     }
 
+    /**
+     * Returns {@code true} when the setup left a base-branch merge in progress in
+     * {@code depPath} for the agent to resolve, and that merge is neither still in
+     * progress nor contained in {@code HEAD} — the agent aborted it (or otherwise
+     * removed {@code MERGE_HEAD}) instead of resolving it, so the branch is still
+     * behind its base. A merge the agent completed itself contains the recorded
+     * base commit and is not abandoned.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return {@code true} when the recorded synchronization was abandoned
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean isDependentSyncAbandoned(String depPath) throws IOException, InterruptedException {
+        String mergeParent = getDependentMergeParent(depPath);
+        if (mergeParent == null || GitOperations.isMergeInProgress(depPath)) return false;
+        return job.gitOperations(depPath).execute("merge-base", "--is-ancestor", mergeParent, "HEAD") != 0;
+    }
+
     // ==================== Private Helpers ====================
 
     /**
@@ -903,6 +922,11 @@ class GitRepositorySetup implements ConsoleFeatures {
      * time, which is what keeps a dependent branch from being pushed while still
      * behind its base.
      *
+     * <p>A merge that fails without starting (no {@code MERGE_HEAD}, as with
+     * unrelated histories) is not a conflict the agent can resolve: the setup
+     * fails rather than letting the agent work on a branch still behind its base
+     * under a prompt that claims a merge is in progress.</p>
+     *
      * @param gitOps       git operations bound to the dependent repo
      * @param depPath      the dependent repo's working directory
      * @param targetBranch the branch being synchronized
@@ -929,6 +953,12 @@ class GitRepositorySetup implements ConsoleFeatures {
             String headHash = gitOps.executeWithOutput("rev-parse", "--short", "HEAD").trim();
             log("Synchronized dependent repo " + depPath + " (now at " + headHash + ")");
             return;
+        }
+
+        if (!gitOps.isMergeInProgress()) {
+            throw new IOException("git merge " + remoteBase + " failed (exit " + mergeResult
+                    + ") in " + depPath + " without starting a merge; " + targetBranch
+                    + " cannot be synchronized with its base");
         }
 
         List<String> conflicted = new ArrayList<>();

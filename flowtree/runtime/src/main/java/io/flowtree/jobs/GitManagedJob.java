@@ -714,39 +714,17 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
-     * Returns whether merge conflicts were detected when synchronizing
-     * with the base branch during repository preparation.
+     * Returns the setup that prepared this job's repositories, which records
+     * the merge conflicts found while synchronizing the primary and dependent
+     * repositories with their base branch, or {@code null} before any
+     * repository has been prepared. Subclasses use it to modify their
+     * behavior, for example to add conflict-resolution instructions to a
+     * coding agent's prompt (see {@link InstructionPromptBuilder#setMergeConflicts}).
      *
-     * <p>Subclasses can use this to modify their behavior, for example
-     * by adding conflict resolution instructions to a coding agent's prompt.</p>
+     * @return the repository setup, or {@code null}
      */
-    protected boolean hasMergeConflicts() {
-        return repoSetup != null && repoSetup.hasMergeConflicts();
-    }
-
-    /**
-     * Returns the list of files with merge conflicts, detected during
-     * base branch synchronization.
-     *
-     * @return list of conflicted file paths, empty if no conflicts
-     */
-    protected List<String> getMergeConflictFiles() {
-        if (repoSetup == null) return new ArrayList<>();
-        return repoSetup.getConflictFiles();
-    }
-
-    /**
-     * Returns the dependent repositories whose base-branch synchronization
-     * conflicted and was left in progress for the agent to resolve, each with
-     * its conflicted files; see {@link GitRepositorySetup#getDependentMergeConflicts()}.
-     * A coding agent adds a conflict-resolution section to its prompt naming
-     * each one, the same way it names a primary-repo conflict.
-     *
-     * @return the dependent-repo conflicts, empty when none conflicted
-     */
-    protected List<DependentMergeConflict> getDependentMergeConflicts() {
-        if (repoSetup == null) return new ArrayList<>();
-        return repoSetup.getDependentMergeConflicts();
+    protected GitRepositorySetup getRepoSetup() {
+        return repoSetup;
     }
 
     /**

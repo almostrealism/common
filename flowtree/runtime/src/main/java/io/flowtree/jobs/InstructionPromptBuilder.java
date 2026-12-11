@@ -325,6 +325,24 @@ public class InstructionPromptBuilder {
     }
 
     /**
+     * Sets every merge conflict the repository setup recorded — whether the
+     * primary repository conflicted, its conflicted files, and each conflicted
+     * dependent repository — so the Merge Conflicts section describes exactly
+     * what the setup left in progress. A {@code null} setup (no repository was
+     * prepared) records no conflict.
+     *
+     * @param setup the setup that prepared the job's repositories, or {@code null}
+     * @return this builder for chaining
+     */
+    public InstructionPromptBuilder setMergeConflicts(GitRepositorySetup setup) {
+        // TODO(review): public method exposes package-private GitRepositorySetup; pass a public conflict summary value instead.
+        if (setup == null) return this;
+        return setHasMergeConflicts(setup.hasMergeConflicts())
+                .setMergeConflictFiles(setup.getConflictFiles())
+                .setDependentMergeConflicts(setup.getDependentMergeConflicts());
+    }
+
+    /**
      * Sets the maximum budget in USD.
      *
      * @param maxBudgetUsd the budget limit (0 or negative to omit)

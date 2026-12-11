@@ -170,6 +170,65 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     /**
+     * A dependent repo whose recorded conflict the agent aborts (removing
+     * {@code MERGE_HEAD}) while leaving other work fails the job and pushes
+     * nothing: the branch would otherwise be published without its base commit.
+     */
+    @Test(timeout = 120000)
+    public void abortedConflictWithOtherWorkFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        git(depClone, "merge", "--abort");
+        Files.writeString(depClone.resolve("extra.txt"), "agent work\n", StandardCharsets.UTF_8);
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("an abandoned dependent base-branch merge must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the abandoned merge and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("abandoned")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed for an abandoned merge",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance while the branch is behind its base",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * A dependent repo whose recorded conflict the agent resolves and commits
+     * itself, then changes further, is not treated as abandoned: the merge commit
+     * contains the base, so the further change is committed and pushed.
+     */
+    @Test(timeout = 120000)
+    public void conflictCommittedByAgentThenChangedIsPushed()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+        git(depClone, "commit", "-q", "--no-edit");
+        Files.writeString(depClone.resolve("extra.txt"), "agent work\n", StandardCharsets.UTF_8);
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("a completed merge must not be recorded as a failure: "
+                + handler.getDependentRepoFailures(), handler.getDependentRepoFailures().isEmpty());
+        Assert.assertEquals("the completed merge and further change must be pushed",
+                1, handler.getDependentRepoPushes().size());
+        Assert.assertEquals("origin must advance to the local HEAD",
+                git(depClone, "rev-parse", "HEAD").trim(), git(depBare, "rev-parse", TARGET).trim());
+        git(depBare, "merge-base", "--is-ancestor", "master", TARGET);
+    }
+
+    /**
      * A dependent branch the setup brought up to date with its base through a
      * clean merge is published even when the agent changes nothing else, so
      * {@code origin/<target>} is not left behind the base. This is the gap that
