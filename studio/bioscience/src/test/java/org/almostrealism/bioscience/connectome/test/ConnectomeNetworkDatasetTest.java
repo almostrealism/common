@@ -50,7 +50,8 @@ import java.util.stream.StreamSupport;
  *   <li>at least 48 of the 50 fastest neurons in common.</li>
  * </ul>
  * <p>As a negative control, the same input to as many neurons spread evenly over the connectome
- * leaves MN9 silent.</p>
+ * leaves MN9 silent on FlyWire 630, and on MaleCNS drives each MN9 at no more than
+ * {@link #MALE_CNS_CONTROL_FRACTION} of its sugar rate.</p>
  *
  * <p>On FlyWire 630 the references are written by {@code brian2_reference.py sugar}, which drives
  * the 21 sugar gustatory receptor neurons of the paper. On MaleCNS they are written by
@@ -86,6 +87,15 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 			720575940633143833L, 720575940612670570L, 720575940628853239L, 720575940629176663L,
 			720575940611875570L
 	};
+
+	/**
+	 * The largest fraction of its 150 Hz sugar rate at which each MaleCNS MN9 may fire under the
+	 * control input. It is the same relative scale as the MN9 agreement tolerance of
+	 * {@link #assertRatesAgree}, a factor of 5 to 7 above both Brian2 runs of the published model on
+	 * the control (0.75% and 0.96%), and it still fails any model in which arbitrary input drives
+	 * MN9 to a twentieth of its sugar response. It was fixed before the verification run.
+	 */
+	public static final double MALE_CNS_CONTROL_FRACTION = 0.05;
 
 	/** The number of trials of the experiment. */
 	public static final int TRIALS = 30;
@@ -239,19 +249,34 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	}
 
 	/**
-	 * The input of the 150 Hz MaleCNS reference, given instead to as many neurons spread evenly
-	 * over the connectome and outside the gustatory class, leaves both MN9s silent.
+	 * The input of the 150 Hz MaleCNS reference, given instead to as many positions spread evenly
+	 * over the connectome (less any that fall on the gustatory class), drives each MN9 at no more
+	 * than {@link #MALE_CNS_CONTROL_FRACTION} of its rate under sugar input in that reference.
+	 *
+	 * <p>The criterion is selectivity rather than silence, unlike the FlyWire control
+	 * ({@link #nonGustatoryInputLeavesMn9Silent()}). Under the unchanged parameters of Shiu et al.,
+	 * any such input ignites widespread activity on MaleCNS, which is denser than FlyWire, and the
+	 * authors' own Brian2 model fires the left MN9 at 1.17 and 1.50 Hz under this exact input
+	 * (0.75% and 0.96% of its 156.10 Hz sugar rate), so no correct simulation of the published model
+	 * is silent here. What the model must still do is keep the sugar-specific readout an order of
+	 * magnitude or more above the response to arbitrary input. The control drives 77 positions
+	 * less those on the gustatory class; the number actually driven is logged as
+	 * {@code controlNeurons=}.</p>
 	 */
 	@Test(timeout = 2400000)
 	@TestDepth(2)
 	@TestProperties(longRunning = true, excludeProfiles = TestUtils.PIPELINE)
-	public void maleCnsNonGustatoryInputLeavesMn9Silent() throws IOException {
-		JsonObject manifest = json(maleCnsReference(150), "manifest.json").getAsJsonObject();
-		try (NeuronConnectome connectome = NeuronConnectome.load(maleCns())) {
+	public void maleCnsNonGustatoryInputIsSelectiveForMn9() throws IOException {
+		File reference = maleCnsReference(150);
+		JsonObject manifest = json(reference, "manifest.json").getAsJsonObject();
+		try (NeuronConnectome connectome = NeuronConnectome.load(maleCns());
+			 StateDictionary brian = new StateDictionary(reference.getPath())) {
 			int[] gustatory = IntStream.range(0, connectome.getNeuronCount())
 					.filter(i -> "gustatory".equals(connectome.getNeuronClass(i))).toArray();
-			assertControlLeavesMn9Silent(connectome, manifest.getAsJsonArray("stimulated_indices").size(),
-					synapseWeight(manifest), gustatory, MALE_CNS_MN9);
+			double[] sugar = brian.get("rates").toArray();
+			Assert.assertEquals(connectome.getNeuronCount(), sugar.length);
+			assertControlIsSelectiveForMn9(connectome, manifest.getAsJsonArray("stimulated_indices").size(),
+					synapseWeight(manifest), gustatory, sugar, MALE_CNS_MN9);
 		}
 	}
 
@@ -267,19 +292,63 @@ public class ConnectomeNetworkDatasetTest extends NeuronConnectomeChecks {
 	 */
 	protected void assertControlLeavesMn9Silent(NeuronConnectome connectome, int count, double synapseWeight,
 												int[] excluded, long... mn9) {
+		double[] rates = controlRates(connectome, count, synapseWeight, excluded);
+		for (int index : connectome.indicesOf(mn9)) {
+			log("mn9Rate=" + rates[index]);
+			Assert.assertEquals(0.0, rates[index], 0.5);
+		}
+	}
+
+	/**
+	 * Gives 150 Hz Poisson input to neurons spread evenly over a connectome, other than some
+	 * excluded neurons, and asserts that each MN9 fires at no more than
+	 * {@link #MALE_CNS_CONTROL_FRACTION} of its rate under sugar input.
+	 *
+	 * @param connectome    the connectome
+	 * @param count         the number of positions the control neurons are spread over
+	 * @param synapseWeight the synaptic potential of one synapse
+	 * @param excluded      the indices of neurons the control must not drive
+	 * @param sugarRates    the rate of every neuron under sugar input at 150 Hz (the Brian2 reference)
+	 * @param mn9           the body ids of MN9
+	 */
+	protected void assertControlIsSelectiveForMn9(NeuronConnectome connectome, int count, double synapseWeight,
+												  int[] excluded, double[] sugarRates, long... mn9) {
+		double[] rates = controlRates(connectome, count, synapseWeight, excluded);
+		for (int index : connectome.indicesOf(mn9)) {
+			double bound = MALE_CNS_CONTROL_FRACTION * sugarRates[index];
+			log("mn9ControlRate=" + rates[index] + " mn9SugarReferenceRate=" + sugarRates[index]
+					+ " mn9ControlRatio=" + rates[index] / sugarRates[index]);
+			Assert.assertTrue("MN9 (neuron " + index + ") sugar reference rate " + sugarRates[index],
+					sugarRates[index] > 0);
+			Assert.assertTrue("MN9 (neuron " + index + ") control rate " + rates[index]
+					+ " exceeds " + bound, rates[index] <= bound);
+		}
+	}
+
+	/**
+	 * Gives 150 Hz Poisson input, for {@link #TRIALS} trials of {@link #STEPS} steps, to
+	 * {@code count} positions spread evenly over a connectome, dropping any that are excluded,
+	 * and returns the mean rate of every neuron. The number of neurons actually driven is logged
+	 * as {@code controlNeurons=}.
+	 *
+	 * @param connectome    the connectome
+	 * @param count         the number of positions the control neurons are spread over
+	 * @param synapseWeight the synaptic potential of one synapse
+	 * @param excluded      the indices of neurons the control must not drive
+	 * @return the mean rate of every neuron in hertz
+	 */
+	private double[] controlRates(NeuronConnectome connectome, int count, double synapseWeight, int[] excluded) {
 		int n = connectome.getNeuronCount();
 		Set<Integer> skip = new HashSet<>();
 		for (int index : excluded) skip.add(index);
 		int[] control = IntStream.range(0, count).map(i -> (int) ((i + 0.5) * n / count))
 				.filter(i -> !skip.contains(i)).toArray();
+		log("controlNeurons=" + control.length);
 
 		ConnectomeNetwork network = new ConnectomeNetwork(connectome, null, synapseWeight, REPLICAS, 150.0, 0, control);
 		double[] rates = network.meanRates(TRIALS, STEPS).evaluate().toArray();
 		network.destroy();
-		for (int index : connectome.indicesOf(mn9)) {
-			log("controlNeurons=" + control.length + " mn9Rate=" + rates[index]);
-			Assert.assertEquals(0.0, rates[index], 0.5);
-		}
+		return rates;
 	}
 
 	/**
