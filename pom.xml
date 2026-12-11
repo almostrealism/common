@@ -19,7 +19,7 @@
 		<protoc.version>3.21.7</protoc.version>
 
 		<!-- TODO - These should not be necessary -->
-		<javafx.version>21</javafx.version>
+		<javafx.version>21.0.13.1</javafx.version>
 		<javafx.classifier>mac-aarch64</javafx.classifier>
 
 		<!--
