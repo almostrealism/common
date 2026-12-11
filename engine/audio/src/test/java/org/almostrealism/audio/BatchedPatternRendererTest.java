@@ -296,6 +296,35 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 	}
 
 	/**
+	 * The SSS dispatch requested into the renderer's window ({@link BatchedPatternRenderer#requestSssWindow})
+	 * delivers the same window as evaluating it on its own, and writes the one window buffer the
+	 * percussion dispatches are also requested into.
+	 */
+	@Test(timeout = 120000)
+	public void requestedSssWindowMatchesEvaluation() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			double[] evaluated = renderer.sssDispatch(LAYERS).evaluate().toArray(0, TARGET_LENGTH);
+
+			PackedCollection window = renderer.requestSssWindow(LAYERS).awaitCompletedValue();
+			Assert.assertEquals(TARGET_LENGTH, window.getShape().getTotalSize());
+			double[] written = window.toArray(0, TARGET_LENGTH);
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("sss window frame " + i, evaluated[i], written[i]);
+			}
+
+			prepareDryPercussion(renderer);
+			PackedCollection perc = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertSame("the sss and percussion dispatches must share one window buffer",
+					window.getRootDelegate(), perc.getRootDelegate());
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
 	 * Builds the dry percussion dispatch and binds non-zero sources and unit pitch ratios to it,
 	 * so that its window is deterministic and not silent.
 	 *

@@ -119,9 +119,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * compiled-kernel caches keep the dispatches, and through them these buffers, reachable
 	 * after the renderer is dropped. Synchronizing on this renderer, as every dispatch does,
 	 * means a dispatch in progress finishes before its buffers are released, and a dispatch
-	 * already requested into the window but not yet run is waited for first. A dispatch that
-	 * reaches a destroyed renderer, having looked it up before it was released, builds its
-	 * buffers and compiled dispatches again, as on first use.</p>
+	 * already requested into the window but not yet run is waited for first. Work a requester
+	 * chained on the window is the requester's to finish: it must have read the window before
+	 * this is called, just as before its next request. A dispatch that reaches a destroyed
+	 * renderer, having looked it up before it was released, builds its buffers and compiled
+	 * dispatches again, as on first use.</p>
 	 *
 	 * <p>The releases are independent, so they are run through {@link Destroyable#releaseAll} to
 	 * attempt every one even when a native release fails: one buffer failing to release does not
@@ -177,7 +179,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * Requests the {@link #sssDispatch(int) SSS dispatch} into the window this renderer owns,
 	 * without waiting for it, and returns the window as it is delivered. Its contents are valid
 	 * once the delivery's {@link Delivery#getCompletion() completion} has fired. Every dispatch of
-	 * this renderer writes the same window, so it must be read before the next request is issued.
+	 * this renderer writes the same window, so whatever reads it must have completed before the
+	 * next request is issued or this renderer is {@link #destroy() destroyed}.
 	 *
 	 * <p>The dispatch is resolved and requested under this renderer's monitor, as
 	 * {@link #destroy()} is, so a concurrent destroy cannot release the dispatch in between.</p>
@@ -193,8 +196,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * Requests the {@link #percDispatch(int, boolean) percussion dispatch} of the given voicing into
 	 * the window this renderer owns, without waiting for it, and returns the window as it is
 	 * delivered. Its contents are valid once the delivery's {@link Delivery#getCompletion()
-	 * completion} has fired. Every dispatch of this renderer writes the same window, so it must be
-	 * read before the next request is issued.
+	 * completion} has fired. Every dispatch of this renderer writes the same window, so whatever
+	 * reads it must have completed before the next request is issued or this renderer is
+	 * {@link #destroy() destroyed}.
 	 *
 	 * <p>The dispatch is resolved and requested under this renderer's monitor, as
 	 * {@link #destroy()} is, so a concurrent destroy cannot release the dispatch in between.</p>
@@ -216,7 +220,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 *
 	 * <p>One window serves the SSS and both percussion dispatches: they produce windows of the same
 	 * width, and a renderer runs one dispatch at a time. The window must therefore be read (added
-	 * into its destination) before the next request on this renderer is issued.</p>
+	 * into its destination) before the next request on this renderer is issued. The reading is
+	 * the requester's: {@link #destroy()} waits for this dispatch, not for what reads its window.</p>
 	 *
 	 * @param dispatch the compiled dispatch, one of this renderer's own
 	 * @return the delivery of the window, already delivered
