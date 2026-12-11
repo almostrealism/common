@@ -819,6 +819,8 @@ public class AudioLibraryPersistence {
 		if (!details.getInstrumentValue().isEmpty()) data.setInstrument(encodeInstrument(details.getInstrumentValue()));
 		if (!details.getKeyValue().isEmpty()) data.setKey(encodeKey(details.getKeyValue()));
 		if (!details.getTempoValue().isEmpty()) data.setTempo(encodeTempo(details.getTempoValue()));
+		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
+		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
 		if (details.hasOrigin()) data.setOrigin(encodeOrigin(details.getOrigin()));
 		if (audioPrecision != null) {
 			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
@@ -930,6 +932,8 @@ public class AudioLibraryPersistence {
 			if (tempo.hasComputed()) details.setComputedTempo(decodeTempo(tempo.getComputed()));
 			if (tempo.hasUser()) details.setTempoOverride(decodeTempo(tempo.getUser()));
 		}
+		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
+		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
 		if (data.hasOrigin()) details.setOrigin(decodeOrigin(data.getOrigin()));
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
 		return details;

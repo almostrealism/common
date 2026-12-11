@@ -82,6 +82,15 @@ message WaveDetailData {
   // Where this sample came from, recorded as provided. Additive.
   optional SampleOrigin origin = 27;
 
+  // The key estimator version the computed key was produced under (empty when
+  // never estimated); lets an improved estimator tell which computed keys are
+  // stale. Tracked per attribute so a key override with a computed tempo (or the
+  // reverse) cannot mark the un-estimated attribute as current. Additive.
+  string key_estimator_version = 28;
+
+  // The tempo estimator version the computed tempo was produced under. Additive.
+  string tempo_estimator_version = 29;
+
   reserved 1;
 }
 

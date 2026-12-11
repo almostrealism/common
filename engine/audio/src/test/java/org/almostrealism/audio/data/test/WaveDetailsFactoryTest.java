@@ -16,8 +16,12 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.analysis.KeyEstimator;
+import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.TagModelVersion;
+import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
@@ -324,6 +328,215 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		Assert.assertSame("The details lost their own samples", own, details.getData());
 		Assert.assertEquals(364, details.getFrameCount());
 		Assert.assertFalse(own.isDestroyed());
+	}
+
+	/**
+	 * With both estimators set, the analysis pass estimates the key and tempo of a sample and records
+	 * the estimator versions it used, marking each attribute as analysed under the current estimator.
+	 * (Estimator accuracy itself is covered by the estimator tests.)
+	 */
+	@Test(timeout = 120000)
+	public void keyAndTempoRideTheAnalysisPass() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertEquals(KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals(TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * A library configured with only the estimators (no feature or tag provider) becomes complete once
+	 * the estimators have run: the completeness decision treats a configured estimator as the analysis
+	 * kind in that case rather than requiring feature data that nothing produces, so such a record is
+	 * not re-queued at every refresh.
+	 */
+	@Test(timeout = 120000)
+	public void estimatorOnlyRecordBecomesComplete() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+
+		Assert.assertFalse("An unanalysed record was reported complete", factory.isComplete(details));
+
+		factory.forExisting(details);
+
+		Assert.assertTrue("An estimator-only record stayed incomplete after estimation",
+				factory.isComplete(details));
+	}
+
+	/**
+	 * A field with a user value is never estimated: the override survives the analysis pass untouched
+	 * and no estimator version is recorded for it, so no work was spent on it.
+	 */
+	@Test(timeout = 120000)
+	public void estimationIsSkippedForUserSetFields() {
+		WaveDetails details = triadDetails();
+		MusicalKey userKey = MusicalKey.userSet(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR);
+		Tempo userTempo = Tempo.userSet(123.0);
+		details.setKeyOverride(userKey);
+		details.setTempoOverride(userTempo);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertEquals("A user key was overwritten", userKey, details.getKey());
+		Assert.assertEquals("A user tempo was overwritten", userTempo, details.getTempo());
+		Assert.assertEquals("A user-set field was estimated", "", details.getKeyEstimatorVersion());
+		Assert.assertEquals("A user-set field was estimated", "", details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * An attribute whose stored estimator version already matches the current one is not re-estimated:
+	 * a second analysis pass leaves its computed value as it is.
+	 */
+	@Test(timeout = 120000)
+	public void currentVersionIsNotReEstimated() {
+		WaveDetails details = triadDetails();
+		MusicalKey sentinel = new MusicalKey(MusicalKey.Tonic.A, MusicalKey.Mode.MAJOR, 0.75);
+		details.setComputedKey(sentinel);
+		details.setKeyEstimatorVersion(KeyEstimator.VERSION);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertSame("A current computed key was re-estimated", sentinel, details.getComputedKey());
+	}
+
+	/**
+	 * "Analysed, none found" is recorded, not left absent: a single-pitch clip resolves to no key, and
+	 * the estimator version is still stored so it is not re-estimated at the next launch.
+	 */
+	@Test(timeout = 120000)
+	public void noKeyFoundIsRecordedAndNotReQueued() {
+		WaveDetails details = monoDetails(SAMPLE_RATE * 2);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertNull("A single pitch should resolve to no key", details.getComputedKey());
+		Assert.assertEquals("The analysed-none result was not marked current",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+	}
+
+	/**
+	 * Clearing a user override re-enables estimation of that attribute: removing the override drops
+	 * the stored estimator version, so the next analysis pass re-estimates the computed value rather
+	 * than treating the override-era version as current and skipping it forever.
+	 */
+	@Test(timeout = 120000)
+	public void clearingAnOverrideReEstimates() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertEquals(KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals(TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+
+		details.setKeyOverride(MusicalKey.userSet(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR));
+		details.setTempoOverride(Tempo.userSet(123.0));
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+
+		Assert.assertEquals("Clearing a key override left the estimator version current",
+				"", details.getKeyEstimatorVersion());
+		Assert.assertEquals("Clearing a tempo override left the estimator version current",
+				"", details.getTempoEstimatorVersion());
+
+		factory.forExisting(details);
+
+		Assert.assertEquals("A cleared key override was not re-estimated",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals("A cleared tempo override was not re-estimated",
+				TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Clearing an override when no override was present leaves the stored estimator version alone, so
+	 * a current computed value is not needlessly re-estimated.
+	 */
+	@Test(timeout = 120000)
+	public void clearingAnAbsentOverrideKeepsTheVersion() {
+		WaveDetails details = triadDetails();
+		details.setComputedKey(new MusicalKey(MusicalKey.Tonic.A, MusicalKey.Mode.MAJOR, 0.75));
+		details.setKeyEstimatorVersion(KeyEstimator.VERSION);
+
+		details.setKeyOverride(null);
+
+		Assert.assertEquals("Clearing an absent override dropped the estimator version",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+	}
+
+	/**
+	 * An estimator built for a different sample rate than the factory's analysis rate is rejected at
+	 * configuration time: the factory loads audio at its own rate while the estimator maps frequencies
+	 * using the rate it was constructed with, so a mismatch would persist wrong analysis as current.
+	 * An estimator at the factory's rate is accepted, and null (disabling estimation) is always allowed.
+	 */
+	@Test(timeout = 30000)
+	public void estimatorsMustMatchTheFactorySampleRate() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+
+		try {
+			factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE / 2));
+			Assert.fail("A key estimator at a mismatched sample rate was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNull("A rejected key estimator was still stored", factory.getKeyEstimator());
+		}
+
+		try {
+			factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE / 2));
+			Assert.fail("A tempo estimator at a mismatched sample rate was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNull("A rejected tempo estimator was still stored", factory.getTempoEstimator());
+		}
+
+		KeyEstimator key = new KeyEstimator(SAMPLE_RATE);
+		TempoEstimator tempo = new TempoEstimator(SAMPLE_RATE);
+		factory.setKeyEstimator(key);
+		factory.setTempoEstimator(tempo);
+		Assert.assertSame(key, factory.getKeyEstimator());
+		Assert.assertSame(tempo, factory.getTempoEstimator());
+
+		factory.setKeyEstimator(null);
+		factory.setTempoEstimator(null);
+		Assert.assertNull(factory.getKeyEstimator());
+		Assert.assertNull(factory.getTempoEstimator());
+	}
+
+	/**
+	 * Creates details for a two-second mono clip carrying a C-major triad, which resolves to a key.
+	 *
+	 * @return the details
+	 */
+	private WaveDetails triadDetails() {
+		int frames = SAMPLE_RATE * 2;
+		int[] midi = { 48, 52, 55, 60 };
+		PackedCollection audio = null;
+		for (int note : midi) {
+			double frequency = 440.0 * Math.pow(2.0, (note - 69) / 12.0);
+			PackedCollection tone = sin(integers(0, frames)
+					.multiply(2 * Math.PI * frequency / SAMPLE_RATE)).evaluate();
+			audio = audio == null ? tone : cp(audio).add(cp(tone)).evaluate();
+		}
+
+		WaveDetails details = new WaveDetails("triad", SAMPLE_RATE);
+		details.setChannelCount(1);
+		details.setFrameCount(frames);
+		details.setData(audio);
+		return details;
 	}
 
 	/**

@@ -1277,6 +1277,48 @@ public interface TemporalFeatures extends SpectralFeatures {
 		return log(max(mel, c(1e-10))).multiply(c(10.0 / Math.log(10.0)));
 	}
 
+	// Past the 1500-line recommendation; tracked as "Split the spectrogram family out of TemporalFeatures"
+	/**
+	 * Computes a log-mel spectral-flux onset-strength envelope: the standard onset detector for
+	 * music, which responds to percussive and tonal note onsets alike. The signal's
+	 * {@link #logMelSpectrogram log-mel spectrogram} is differenced along time, the increases are
+	 * kept (half-wave {@link #rectify rectification} discards the decreases, since an onset is a rise
+	 * in energy), and the result is summed across the mel bands. The envelope has one value per
+	 * spectrogram frame after the first, so it is sampled at {@code sampleRate / hopSize} frames per
+	 * second.
+	 *
+	 * <p>This is domain-agnostic beyond music: the same flux detects the onset of any event that
+	 * raises spectral energy. The adaptive normalization an individual tempo or onset estimator
+	 * applies on top of it (subtracting a local mean, thresholding) is left to that estimator, which
+	 * owns those parameters; this method is the shared, parameter-free flux those estimators build on.</p>
+	 *
+	 * @param fftSize     the FFT and window size (a power of 2)
+	 * @param hopSize     the number of samples between frame centers
+	 * @param sampleRate  the sample rate in Hz
+	 * @param numMelBands the number of mel bands
+	 * @param fMin        the lowest mel point in Hz
+	 * @param fMax        the highest mel point in Hz
+	 * @param signal      the mono signal
+	 * @return the onset-strength envelope, shape {@code [frames - 1]} for a spectrogram of
+	 *         {@code frames} frames; element {@code t} is the flux into frame {@code t + 1}
+	 */
+	default CollectionProducer onsetStrength(int fftSize, int hopSize, int sampleRate, int numMelBands,
+											 double fMin, double fMax, Producer<PackedCollection> signal) {
+		int length = shape(signal).getTotalSize();
+		int frames = 1 + length / hopSize;
+		if (frames < 2) {
+			throw new IllegalArgumentException("Onset strength needs at least two frames, got " + frames
+					+ " for " + length + " samples at hop " + hopSize);
+		}
+
+		CollectionProducer logMel = logMelSpectrogram(fftSize, hopSize, sampleRate, numMelBands,
+				fMin, fMax, signal).reshape(shape(frames, numMelBands));
+		CollectionProducer current = logMel.subset(shape(frames - 1, numMelBands), 1, 0);
+		CollectionProducer previous = logMel.subset(shape(frames - 1, numMelBands), 0, 0);
+		CollectionProducer flux = rectify(current.subtract(previous));
+		return flux.traverse(1).sum().reshape(shape(frames - 1));
+	}
+
 	/**
 	 * Converts a frequency value from Hz to mel scale.
 	 *

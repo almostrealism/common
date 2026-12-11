@@ -23,8 +23,6 @@ import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.ContentGroups;
 import org.almostrealism.audio.data.ContentIndex;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
-import org.almostrealism.audio.data.TagModelVersion;
-import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
@@ -270,9 +268,9 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
 
 		if (store != null) {
-			String[] validated = store.getValidatedModelAndTagVersion();
+			String[] validated = store.getValidatedAnalysisVersions();
 			completeIdentifiers.restore(store.allIdentifiers(),
-					TagValidationKeys.validationKey(validated[0], validated[1]));
+					TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
 		}
 
 		start();
@@ -469,8 +467,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the current model identifier, or {@code null}
 	 */
 	public String currentModelId() {
-		WaveDataFeatureProvider provider = factory.getFeatureProvider();
-		return provider == null ? null : provider.getModelIdentifier();
+		return factory.currentModelIdentifier();
 	}
 
 	/**
@@ -925,7 +922,13 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Compute {@link WaveDetails} for the given {@link WaveDataProvider}.
+	 * Compute {@link WaveDetails} for the given {@link WaveDataProvider}, loading any stored record
+	 * first and recomputing it (without re-encoding) whenever it is not
+	 * {@link WaveDetailsFactory#isComplete(WaveDetails) complete} for the factory's current
+	 * configuration. Delegating the recompute decision to the factory's completeness check means every
+	 * analysis kind it tracks — the feature model, the frequency layout, the tag version and the
+	 * key/tempo estimator versions — triggers a recompute of the records that lack it, so a newly
+	 * configured or version-bumped estimator reaches records already on disk.
 	 *
 	 * @param provider  {@link WaveDataProvider} to retrieve details for.
 	 * @param persistent  If true, the details will be stored in the library for future use
@@ -948,11 +951,9 @@ public class AudioLibrary implements ConsoleFeatures {
 				persist(details);
 			}
 
-			String modelId = currentModelId();
-			TagModelVersion tagVersion = TagValidationKeys.currentTagVersion(factory);
-			boolean tagsMissing = tagVersion != null && details.getTags(tagVersion) == null;
-			if ((modelId != null && details.getFeatures(modelId) == null)
-					|| !details.isFrequencyLayoutCurrent() || tagsMissing) {
+			// Recompute whenever the factory's completeness decision is not satisfied, so a
+			// version-bumped estimator reaches records already on disk (see computeDetails javadoc).
+			if (!factory.isComplete(details)) {
 				details = computeDetails(provider, details, persistent);
 				persist(details);
 			}
@@ -981,28 +982,17 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns true if the given WaveDetails has frequency data (in the current
-	 * {@link WaveDetails#isFrequencyLayoutCurrent() layout}) and feature data for the
-	 * current model. With no feature provider the feature portion is satisfied instead by a
-	 * tag provider's current-version tags (a tag-only library need not carry feature
-	 * vectors), falling back to requiring any feature data only when neither provider is
-	 * configured. With a tag provider configured, completeness also requires current-version
-	 * tags. Anything incomplete is recomputed (from the file, without re-encoding).
+	 * Returns whether the given record holds every analysis the library's factory would compute, all
+	 * current for the configured feature model, tag version and key/tempo estimators. This is the
+	 * factory's {@link WaveDetailsFactory#isComplete(WaveDetails) completeness decision}: it reads only
+	 * factory configuration and record state, so the library delegates rather than duplicating it.
+	 * Anything incomplete is recomputed (from the file, without re-encoding).
 	 *
 	 * @param details the WaveDetails to check
 	 * @return true if complete
 	 */
 	public boolean isComplete(WaveDetails details) {
-		if (details == null || details.getFreqData() == null || !details.isFrequencyLayoutCurrent()) return false;
-
-		String modelId = currentModelId();
-		TagModelVersion tagVersion = TagValidationKeys.currentTagVersion(factory);
-
-		boolean featuresComplete = modelId != null ? details.getFeatures(modelId) != null
-				: tagVersion != null || details.getFeatureData() != null;
-		if (!featuresComplete) return false;
-
-		return tagVersion == null || details.getTags(tagVersion) != null;
+		return factory.isComplete(details);
 	}
 
 	/**
@@ -1016,23 +1006,29 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns whether this library's stored items must be re-analysed, for the current feature
-	 * model or, when a tag provider is configured, for the current tag version; a library with
-	 * no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary change,
-	 * and descriptive tagging first enabled over a library that predates it, re-analyses just as
-	 * a feature-model change does. The model and tag version are read from one marker snapshot
-	 * ({@link WaveDetailsStore#getValidatedModelAndTagVersion()}) so a concurrent atomic marker
-	 * replacement is never straddled into a {@code (model, tagVersion)} pair never validated together.
-	 * @return {@code true} if the stored items are re-analysed for the current model or tag version
+	 * Returns whether this library's stored items must be re-analysed: whether any analysis kind this
+	 * library's factory has configured (the feature model, the tag version, the key estimator version or
+	 * the tempo estimator version) differs from the value the store was last validated against. A
+	 * library with no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary
+	 * change, descriptive tagging first enabled over a library that predates it, and a key or tempo
+	 * estimator first configured or upgraded all re-analyse just as a feature-model change does; an
+	 * analysis kind that is not configured never requires re-analysis. The four values are read from
+	 * one marker snapshot ({@link WaveDetailsStore#getValidatedAnalysisVersions()}) so a concurrent
+	 * atomic marker replacement is never straddled into a combination that was never validated together.
+	 *
+	 * @return {@code true} if the stored items are re-analysed for a configured analysis version
 	 */
 	public boolean isReanalysisNeeded() {
 		if (store == null || store.size() == 0) return false;
 
-		String[] validated = store.getValidatedModelAndTagVersion();
-		String modelId = currentModelId();
-		if (modelId != null && !modelId.equals(validated[0])) return true;
-		String tagVersion = TagValidationKeys.currentTagVersionString(factory);
-		return tagVersion != null && !tagVersion.equals(validated[1]);
+		String[] validated = store.getValidatedAnalysisVersions();
+		String[] current = { currentModelId(), factory.currentTagVersionString(),
+				factory.currentKeyEstimatorVersion(), factory.currentTempoEstimatorVersion() };
+		for (int i = 0; i < current.length; i++) {
+			if (current[i] != null && !current[i].equals(validated[i])) return true;
+		}
+
+		return false;
 	}
 
 	/**
@@ -1411,8 +1407,10 @@ public class AudioLibrary implements ConsoleFeatures {
 	public CompletableFuture<Void> refresh() {
 		try {
 			String modelId = currentModelId();
-			String tagVersion = TagValidationKeys.currentTagVersionString(factory);
-			String validationKey = TagValidationKeys.validationKey(modelId, tagVersion);
+			String tagVersion = factory.currentTagVersionString();
+			String keyVersion = factory.currentKeyEstimatorVersion();
+			String tempoVersion = factory.currentTempoEstimatorVersion();
+			String validationKey = factory.validationKey();
 			if (store != null) store.setEmbeddingModel(modelId);
 			List<String> stale = completeIdentifiers.revalidate(validationKey, id -> isComplete(resolveDetails(id)));
 			if (!stale.isEmpty()) log(stale.size() + " stored item(s) are not complete for " + modelId
@@ -1456,7 +1454,8 @@ public class AudioLibrary implements ConsoleFeatures {
 			// The validated model is recorded only once these recompute jobs drain,
 			// so an interrupted run rescans on the next launch instead of trusting it.
 			WaveDetailsJob last = new WaveDetailsJob(this::processJob, null, false, -1.0);
-			last.getFuture().thenRun(() -> recordValidatedModel(modelId, tagVersion, validationKey)).whenComplete((v, e) -> {
+			last.getFuture().thenRun(() ->
+					recordValidatedModel(modelId, tagVersion, keyVersion, tempoVersion, validationKey)).whenComplete((v, e) -> {
 				if (e == null) future.complete(null);
 				else future.completeExceptionally(e);
 			});
@@ -1482,11 +1481,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @param modelId       the feature model validated against, or {@code null}
 	 * @param tagVersion    the tag version validated against, or {@code null}
+	 * @param keyVersion    the key-estimator version validated against, or {@code null}
+	 * @param tempoVersion  the tempo-estimator version validated against, or {@code null}
 	 * @param validationKey the combined key the completeness set was revalidated under
 	 */
-	private void recordValidatedModel(String modelId, String tagVersion, String validationKey) {
+	private void recordValidatedModel(String modelId, String tagVersion, String keyVersion,
+									  String tempoVersion, String validationKey) {
 		if (store != null) {
-			store.setValidatedModel(modelId, tagVersion, ids -> completeIdentifiers.covers(validationKey, ids));
+			store.setValidatedModel(modelId, tagVersion, keyVersion, tempoVersion,
+					ids -> completeIdentifiers.covers(validationKey, ids));
 		}
 	}
 
