@@ -214,6 +214,34 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 	}
 
 	/**
+	 * Calling {@link OperationList#subdivide()} directly on a
+	 * {@link OperationList#preserveStructure() preserved} list returns the same list even when it
+	 * contains a read-after-write hazard, rather than new segment lists that drop the mark and
+	 * could fuse its members. The members are taken from the optimized record-then-read composite,
+	 * since the hazard only exists once optimization has isolated the dense layer; the same
+	 * members in an unmarked list are subdivided, so the hazard is real. The preserved list,
+	 * dispatched member by member, computes the expected value.
+	 */
+	@Test(timeout = 120000)
+	public void preserveStructureSurvivesSubdivision() {
+		PackedCollection modelOut = new PackedCollection(shape(1));
+		OperationList optimized = (OperationList) recordThenRead(true, modelOut).optimize();
+		OperationList unmarked = optimized.flatten();
+		assertEquals(3, unmarked.size());
+		assertTrue(unmarked.subdivide() != unmarked);
+
+		OperationList op = new OperationList("preserve");
+		op.preserveStructure();
+		unmarked.forEach(op::add);
+		Assert.assertSame(op, op.subdivide());
+
+		Runnable run = op.get();
+		assertTrue(run instanceof OperationListRunner);
+		run.run();
+		assertEquals(0.35, modelOut.toDouble(0));
+	}
+
+	/**
 	 * Optimizes, with segmenting enabled, a list of two four-element assignments followed by a
 	 * one-element assignment, runs it and checks the values.
 	 *
@@ -256,12 +284,36 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 	 * @param compiled the compilation setting of the list
 	 */
 	private void subdivide(boolean compiled) {
+		PackedCollection modelOut = new PackedCollection(shape(1));
+		OperationList forward = recordThenRead(compiled, modelOut);
+
+		ParallelProcess<?, Runnable> optimized = (ParallelProcess<?, Runnable>) forward.optimize();
+		assertTrue(optimized instanceof OperationList);
+
+		List<OperationList> segments = createdSegments((OperationList) optimized);
+		assertFalse(segments.isEmpty());
+		segments.forEach(s -> assertEquals(compiled, s.isComputation()));
+
+		optimized.get().run();
+		assertEquals(0.35, modelOut.toDouble(0));
+	}
+
+	/**
+	 * Builds the record-then-read composite of {@link OperationListSubdivisionTest}: a member
+	 * records an external value, a dense layer reads it through an isolated subtree (the
+	 * read-after-write hazard {@link OperationList#subdivide()} cuts at), and a last member copies
+	 * the layer output, whose expected value is 0.35.
+	 *
+	 * @param compiled the compilation setting of the list
+	 * @param modelOut the destination of the last member
+	 * @return the composite list
+	 */
+	private OperationList recordThenRead(boolean compiled, PackedCollection modelOut) {
 		PackedCollection external = pack(2.0, 3.0);
 		PackedCollection recorded = new PackedCollection(shape(2));
 		PackedCollection weights = pack(0.5, -0.25).reshape(shape(1, 2));
 		PackedCollection bias = pack(0.1);
 		PackedCollection layerOut = new PackedCollection(shape(1));
-		PackedCollection modelOut = new PackedCollection(shape(1));
 
 		DynamicCollectionProducer input = new DynamicCollectionProducer(shape(2), args -> external);
 		CollectionProducer dense = matmul(p(weights),
@@ -273,16 +325,7 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 		forward.add(into("record", (Producer) input, p(recorded), false));
 		forward.add(into("dense out", (Producer) dense, p(layerOut), false));
 		forward.add(a("model out", p(modelOut), p(layerOut)));
-
-		ParallelProcess<?, Runnable> optimized = (ParallelProcess<?, Runnable>) forward.optimize();
-		assertTrue(optimized instanceof OperationList);
-
-		List<OperationList> segments = createdSegments((OperationList) optimized);
-		assertFalse(segments.isEmpty());
-		segments.forEach(s -> assertEquals(compiled, s.isComputation()));
-
-		optimized.get().run();
-		assertEquals(0.35, modelOut.toDouble(0));
+		return forward;
 	}
 
 	/**

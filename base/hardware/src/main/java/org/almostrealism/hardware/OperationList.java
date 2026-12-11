@@ -1358,11 +1358,16 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * resolved without running anything. A member whose destination is supplied by an
 	 * opaque function is not treated as a writer.</p>
 	 *
-	 * @return this list when no hazard boundary exists, otherwise a new sequential
+	 * <p>A {@link #preserveStructure() structure-preserving} list is returned unchanged: it
+	 * never fuses, so every member already runs as its own dispatch and no hazard can arise,
+	 * while new segment lists would not carry the mark and could fuse its members again.</p>
+	 *
+	 * @return this list when no hazard boundary exists or the list is
+	 *         {@link #preserveStructure() structure-preserving}, otherwise a new sequential
 	 *         list of segments
 	 */
 	public ParallelProcess<Process<?, ?>, Runnable> subdivide() {
-		if (size() <= 1 || sequential) return this;
+		if (size() <= 1 || sequential || preserveStructure) return this;
 
 		List<OperationList> segments = new ArrayList<>();
 		OperationList current = new OperationList(null, enableCompilation);

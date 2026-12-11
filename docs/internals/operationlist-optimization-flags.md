@@ -86,7 +86,10 @@ The boundaries also survive restructuring of a containing list. Optimizing a
 parent list optimizes each of its children, and `optimize()` returns a preserved
 list unchanged rather than segmenting or regenerating it into new lists that
 would drop the mark. `flatten()` likewise keeps a preserved list nested instead
-of inlining its members into the parent.
+of inlining its members into the parent, and returns a preserved list itself
+unchanged. `subdivide()` also returns a preserved list unchanged: its members
+already run as separate dispatches, so a read-after-write cut is unnecessary, and
+the new segment lists it would build would not carry the mark.
 
 ### What `optimize()` Does
 
