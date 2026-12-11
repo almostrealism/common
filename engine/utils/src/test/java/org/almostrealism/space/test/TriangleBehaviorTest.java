@@ -16,12 +16,15 @@
 
 package org.almostrealism.space.test;
 
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.RGB;
 import org.almostrealism.geometry.BoundingSolid;
+import org.almostrealism.geometry.Intersection;
 import org.almostrealism.space.DefaultVertexData;
 import org.almostrealism.space.Triangle;
+import org.almostrealism.space.Vertex;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -158,6 +161,376 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Assert.assertEquals(0.2, c.toDouble(0), 1e-6);
 		Assert.assertEquals(0.4, c.toDouble(1), 1e-6);
 		Assert.assertEquals(0.6, c.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * When vertex-color interpolation is on and all three vertices share the same color, the
+	 * interpolated color must equal that shared color at every point of the triangle: the
+	 * barycentric weights sum to one, so a convex combination of identical colors reproduces
+	 * the color exactly. A mesh-backed triangle (one carrying {@link org.almostrealism.space.Mesh.VertexData})
+	 * must behave identically to a {@link org.almostrealism.space.Vertex}-backed one here.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtInterpolatesVertexColorFromVertexData() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 1.0));
+		data.getVertices().set(1, new Vector(1.0, 0.0, 1.0));
+		data.getVertices().set(2, new Vector(0.0, 1.0, 1.0));
+		data.getColors().set(0, new RGB(0.3, 0.3, 0.3));
+		data.getColors().set(1, new RGB(0.3, 0.3, 0.3));
+		data.getColors().set(2, new RGB(0.3, 0.3, 0.3));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		PackedCollection c = t.getValueAt(vector(0.25, 0.25, 1.0)).get().evaluate();
+		Assert.assertEquals(0.3, c.toDouble(0), 1e-6);
+		Assert.assertEquals(0.3, c.toDouble(1), 1e-6);
+		Assert.assertEquals(0.3, c.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * The barycentric weights of a vertex select that vertex alone, the weights of an interior
+	 * point match its decomposition along the edges, and the result does not depend on where the
+	 * triangle sits relative to the origin (here its plane passes through the origin).
+	 */
+	@Test(timeout = 30000)
+	public void barycentricWeightsDecomposePointAlongEdges() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0));
+
+		Assert.assertArrayEquals(new double[] {1.0, 0.0, 0.0},
+				weightsAt(t, 0.0, 0.0, 0.0), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 1.0, 0.0},
+				weightsAt(t, 2.0, 0.0, 0.0), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 0.0, 1.0},
+				weightsAt(t, 0.0, 2.0, 0.0), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.5, 0.25, 0.25},
+				weightsAt(t, 0.5, 0.5, 0.0), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 0.5, 0.5},
+				weightsAt(t, 1.0, 1.0, 0.0), 1e-9);
+
+		Triangle shifted = new Triangle(new Vector(3.0, -1.0, 5.0),
+				new Vector(3.0, 3.0, 5.0), new Vector(3.0, -1.0, 9.0));
+		Assert.assertArrayEquals(new double[] {0.25, 0.5, 0.25},
+				weightsAt(shifted, 3.0, 1.0, 6.0), 1e-9);
+	}
+
+	/**
+	 * Evaluates the barycentric weights {@link Triangle#barycentricWeights(Producer)} reports
+	 * for the given point.
+	 *
+	 * @param t  the triangle
+	 * @param x  the x coordinate of the point
+	 * @param y  the y coordinate of the point
+	 * @param z  the z coordinate of the point
+	 * @return the weights of the first, second and third vertex
+	 */
+	private double[] weightsAt(Triangle t, double x, double y, double z) {
+		return t.barycentricWeights(vector(x, y, z)).evaluate().toArray();
+	}
+
+	/**
+	 * A point off the plane of the triangle receives the weights of its projection onto the
+	 * plane along the face normal, and a degenerate triangle whose vertices are collinear has
+	 * no barycentric decomposition, so every weight is NaN.
+	 */
+	@Test(timeout = 30000)
+	public void barycentricWeightsProjectOffPlanePointAndRejectDegenerateTriangle() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0));
+		Assert.assertArrayEquals(new double[] {0.5, 0.25, 0.25},
+				weightsAt(t, 0.5, 0.5, 3.0), 1e-9);
+		Assert.assertArrayEquals(new double[] {0.0, 0.5, 0.5},
+				weightsAt(t, 1.0, 1.0, -4.0), 1e-9);
+
+		Triangle degenerate = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(1.0, 0.0, 0.0), new Vector(2.0, 0.0, 0.0));
+		double[] weights = weightsAt(degenerate, 0.5, 0.0, 0.0);
+		Assert.assertEquals(3, weights.length);
+		for (double weight : weights) {
+			Assert.assertTrue("expected NaN but was " + weight, Double.isNaN(weight));
+		}
+	}
+
+	/**
+	 * Distinct vertex colors on a mesh-backed triangle blend by barycentric weight with the
+	 * first, second and third mesh index weighted by the first, second and third barycentric
+	 * coordinate: an interior point gets the matching blend and a vertex gets its own color.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsDistinctMeshVertexColors() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		assertColor(t, vector(0.5, 0.5, 0.0), 0.5, 0.25, 0.25);
+		assertColor(t, vector(1.0, 0.0, 0.0), 0.5, 0.5, 0.0);
+		assertColor(t, vector(2.0, 0.0, 0.0), 0.0, 1.0, 0.0);
+	}
+
+	/**
+	 * Distinct colors on {@link Vertex}-backed vertices blend by the same barycentric weights as
+	 * the mesh-backed case, for a triangle away from the origin.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsDistinctVertexColors() {
+		Vertex a = new Vertex(new Vector(1.0, 1.0, 4.0));
+		Vertex b = new Vertex(new Vector(3.0, 1.0, 4.0));
+		Vertex c = new Vertex(new Vector(1.0, 3.0, 4.0));
+		a.setColor(new RGB(1.0, 0.0, 0.0));
+		b.setColor(new RGB(0.0, 1.0, 0.0));
+		c.setColor(new RGB(0.0, 0.0, 1.0));
+
+		Triangle t = new Triangle(a, b, c, new RGB(1.0, 1.0, 1.0));
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		assertColor(t, vector(1.5, 2.0, 4.0), 0.25, 0.25, 0.5);
+	}
+
+	/**
+	 * A value producer built before a mesh vertex color changes reads the new color when it is
+	 * evaluated, because the graph reads the vertex data storage rather than a copy taken at
+	 * build time. {@link DefaultVertexData#getColor(int)} is likewise a view of that storage.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtReadsMeshVertexColorsAtEvaluation() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		RGB view = data.getColor(1);
+		Producer<PackedCollection> value = t.getValueAt(vector(0.5, 0.5, 0.0));
+		assertColor(value, 0.5, 0.25, 0.25);
+
+		data.getColors().set(1, new RGB(0.0, 0.0, 1.0));
+		Assert.assertEquals(0.0, view.getGreen(), 1e-6);
+		Assert.assertEquals(1.0, view.getBlue(), 1e-6);
+		assertColor(value, 0.5, 0.0, 0.5);
+	}
+
+	/**
+	 * A value producer built before a {@link Vertex} color changes reads the new color when it
+	 * is evaluated, and {@link Vertex#getColor()} returns the vertex's own storage.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtReadsVertexColorsAtEvaluation() {
+		Vertex a = new Vertex(new Vector(1.0, 1.0, 4.0));
+		Vertex b = new Vertex(new Vector(3.0, 1.0, 4.0));
+		Vertex c = new Vertex(new Vector(1.0, 3.0, 4.0));
+		a.setColor(new RGB(1.0, 0.0, 0.0));
+		b.setColor(new RGB(0.0, 1.0, 0.0));
+		c.setColor(new RGB(0.0, 0.0, 1.0));
+
+		Triangle t = new Triangle(a, b, c, new RGB(1.0, 1.0, 1.0));
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		Assert.assertSame(c.getColor(), c.getColor());
+		Producer<PackedCollection> value = t.getValueAt(vector(1.5, 2.0, 4.0));
+		assertColor(value, 0.25, 0.25, 0.5);
+
+		c.setColor(new RGB(1.0, 0.0, 0.0));
+		assertColor(value, 0.75, 0.25, 0.0);
+	}
+
+	/**
+	 * A smooth-normal producer built before a vertex normal changes reads the new normal when it
+	 * is evaluated.
+	 */
+	@Test(timeout = 30000)
+	public void smoothNormalReadsVertexNormalsAtEvaluation() {
+		Vertex a = new Vertex(new Vector(0.0, 0.0, 0.0));
+		Vertex b = new Vertex(new Vector(2.0, 0.0, 0.0));
+		Vertex c = new Vertex(new Vector(0.0, 2.0, 0.0));
+		a.setNormal(new Vector(0.0, 0.0, 1.0));
+		b.setNormal(new Vector(1.0, 0.0, 0.0));
+		c.setNormal(new Vector(0.0, 1.0, 0.0));
+
+		Triangle t = new Triangle(a, b, c);
+		t.setSmooth(true);
+		t.setUseTransform(false);
+
+		Producer<PackedCollection> normal = t.getNormalAt(vector(2.0, 0.0, 0.0));
+		PackedCollection before = normal.get().evaluate();
+		Assert.assertEquals(1.0, before.toDouble(0), 1e-6);
+		Assert.assertEquals(0.0, before.toDouble(2), 1e-6);
+
+		b.setNormal(new Vector(0.0, 0.0, 1.0));
+		PackedCollection after = normal.get().evaluate();
+		Assert.assertEquals(0.0, after.toDouble(0), 1e-6);
+		Assert.assertEquals(0.0, after.toDouble(1), 1e-6);
+		Assert.assertEquals(1.0, after.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * A smooth {@link Vertex}-backed triangle interpolates its vertex normals by barycentric
+	 * weight and normalizes the result; at a vertex the normal is that vertex's normal.
+	 */
+	@Test(timeout = 30000)
+	public void smoothNormalInterpolatesVertexNormals() {
+		Vertex a = new Vertex(new Vector(0.0, 0.0, 0.0));
+		Vertex b = new Vertex(new Vector(2.0, 0.0, 0.0));
+		Vertex c = new Vertex(new Vector(0.0, 2.0, 0.0));
+		a.setNormal(new Vector(0.0, 0.0, 1.0));
+		b.setNormal(new Vector(1.0, 0.0, 0.0));
+		c.setNormal(new Vector(0.0, 1.0, 0.0));
+
+		Triangle t = new Triangle(a, b, c);
+		t.setSmooth(true);
+		t.setUseTransform(false);
+
+		PackedCollection atB = t.getNormalAt(vector(2.0, 0.0, 0.0)).get().evaluate();
+		Assert.assertEquals(1.0, atB.toDouble(0), 1e-6);
+		Assert.assertEquals(0.0, atB.toDouble(1), 1e-6);
+		Assert.assertEquals(0.0, atB.toDouble(2), 1e-6);
+
+		double len = Math.sqrt(0.25 * 0.25 + 0.25 * 0.25 + 0.5 * 0.5);
+		PackedCollection inside = t.getNormalAt(vector(0.5, 0.5, 0.0)).get().evaluate();
+		Assert.assertEquals(0.25 / len, inside.toDouble(0), 1e-6);
+		Assert.assertEquals(0.25 / len, inside.toDouble(1), 1e-6);
+		Assert.assertEquals(0.5 / len, inside.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * With the transform in use, a world-space point is mapped into the local space of the
+	 * vertices before the barycentric weights are computed, so a translated mesh-backed triangle
+	 * blends its vertex colors exactly as the untranslated triangle does at the matching point.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsVertexColorsInLocalSpace() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setLocation(new Vector(10.0, 20.0, 30.0));
+		Assert.assertTrue(t.getUseTransform());
+
+		assertColor(t, vector(10.5, 20.5, 30.0), 0.5, 0.25, 0.25);
+		assertColor(t, vector(12.0, 20.0, 30.0), 0.0, 1.0, 0.0);
+	}
+
+	/**
+	 * With the transform in use, a scaled and translated mesh-backed triangle maps the world
+	 * point through both the translation and the size before computing barycentric weights:
+	 * with size two and location (10, 20, 30), the world point (11, 21, 30) is the local point
+	 * (0.5, 0.5, 0) and the local vertex (2, 0, 0) appears at (14, 20, 30).
+	 */
+	@Test(timeout = 30000)
+	public void valueAtWeightsVertexColorsInScaledLocalSpace() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setLocation(new Vector(10.0, 20.0, 30.0));
+		t.setSize(2.0);
+		Assert.assertTrue(t.getUseTransform());
+
+		assertColor(t, vector(11.0, 21.0, 30.0), 0.5, 0.25, 0.25);
+		assertColor(t, vector(14.0, 20.0, 30.0), 0.0, 1.0, 0.0);
+		assertColor(t, vector(10.0, 24.0, 30.0), 0.0, 0.0, 1.0);
+	}
+
+	/**
+	 * With the transform in use, a translated smooth triangle interpolates its vertex normals
+	 * at the local position of the world-space point; translation leaves normals unchanged.
+	 */
+	@Test(timeout = 30000)
+	public void smoothNormalInterpolatesInLocalSpace() {
+		Vertex a = new Vertex(new Vector(0.0, 0.0, 0.0));
+		Vertex b = new Vertex(new Vector(2.0, 0.0, 0.0));
+		Vertex c = new Vertex(new Vector(0.0, 2.0, 0.0));
+		a.setNormal(new Vector(0.0, 0.0, 1.0));
+		b.setNormal(new Vector(1.0, 0.0, 0.0));
+		c.setNormal(new Vector(0.0, 1.0, 0.0));
+
+		Triangle t = new Triangle(a, b, c);
+		t.setSmooth(true);
+		t.setLocation(new Vector(-4.0, 7.0, 3.0));
+
+		double len = Math.sqrt(0.25 * 0.25 + 0.25 * 0.25 + 0.5 * 0.5);
+		PackedCollection inside = t.getNormalAt(vector(-3.5, 7.5, 3.0)).get().evaluate();
+		Assert.assertEquals(0.25 / len, inside.toDouble(0), 1e-6);
+		Assert.assertEquals(0.25 / len, inside.toDouble(1), 1e-6);
+		Assert.assertEquals(0.5 / len, inside.toDouble(2), 1e-6);
+	}
+
+	/**
+	 * The intersection point a transformed triangle reports is in world space. {@code intersectAt}
+	 * inverse-transforms the ray only to compute the hit distance against the local vertex data, but
+	 * the point it hands to the {@link Intersection} must come from the original world-space ray so
+	 * that the shading path (which inverse-transforms the point itself in getColorAt/getValueAt) does
+	 * not transform it a second time. A triangle translated to (10, 20, 30) struck by a downward ray
+	 * at world (10.5, 20.5) is hit at world (10.5, 20.5, 30), not at the local point (0.5, 0.5, 0).
+	 */
+	@Test(timeout = 30000)
+	public void intersectionPointIsWorldSpaceForTransformedTriangle() {
+		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
+				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0), new RGB(0.5, 0.5, 0.5));
+		t.setLocation(new Vector(10.0, 20.0, 30.0));
+		Assert.assertTrue(t.getUseTransform());
+
+		Intersection hit = (Intersection) t.intersectAt(ray(10.5, 20.5, 40.0, 0.0, 0.0, -1.0));
+		PackedCollection point = hit.getPoint().get().evaluate();
+		Assert.assertEquals(10.5, point.toDouble(0), 1e-5);
+		Assert.assertEquals(20.5, point.toDouble(1), 1e-5);
+		Assert.assertEquals(30.0, point.toDouble(2), 1e-5);
+	}
+
+	/**
+	 * Asserts the color {@link Triangle#getValueAt} reports at the given point.
+	 *
+	 * @param t      the triangle to sample
+	 * @param point  the point to sample at
+	 * @param r      the expected red channel
+	 * @param g      the expected green channel
+	 * @param b      the expected blue channel
+	 */
+	private void assertColor(Triangle t, Producer<PackedCollection> point, double r, double g, double b) {
+		assertColor(t.getValueAt(point), r, g, b);
+	}
+
+	/** Evaluates a color producer and asserts its three channels. */
+	private void assertColor(Producer<PackedCollection> value, double r, double g, double b) {
+		PackedCollection c = value.get().evaluate();
+		Assert.assertEquals(r, c.toDouble(0), 1e-6);
+		Assert.assertEquals(g, c.toDouble(1), 1e-6);
+		Assert.assertEquals(b, c.toDouble(2), 1e-6);
 	}
 
 	/** A default triangle has all vertices at the origin and bounds to a zero-sized box. */
