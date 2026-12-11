@@ -12,6 +12,11 @@ maps name — the orientation map's spine and family members
 Supertypes that do not resolve to a node are reported, not failed on, so an
 unrelated unresolved import cannot wedge the check.
 
+It also checks the PDSL visualiser samples: when the ar-tools build is present
+it regenerates them into a temporary directory and validates each trace; when
+the build is absent it reports that the PDSL samples were skipped and does not
+fail, since the samples need a compiled ``PdslTraceCommand``.
+
 It is deliberately not wired into any CI workflow on this branch; run it
 directly:
 
@@ -23,8 +28,10 @@ declared, ``1`` for a schema-invalid export or an undeclared concept-map type
 document is missing.
 """
 
+import importlib.util
 import os
 import sys
+import tempfile
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_REPO_ROOT, "tools", "mcp", "common"))
@@ -32,6 +39,42 @@ sys.path.insert(0, os.path.join(_REPO_ROOT, "tools", "mcp", "common"))
 from concept_graph import build_concept_graph, unresolved_concept_types  # noqa: E402
 from concept_map import ALIGNMENT_MAP_RELATIVE, AlignmentMap, ConceptMap  # noqa: E402
 from visualise_schema import ENVELOPE_SCHEMA, schema_dir, validate_envelope  # noqa: E402
+
+
+def _pdsl_samples_module():
+    """``generate-pdsl-samples.py`` loaded as a module (its name has a dash)."""
+    path = os.path.join(_REPO_ROOT, "scripts", "generate-pdsl-samples.py")
+    spec = importlib.util.spec_from_file_location("generate_pdsl_samples", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_pdsl(root: str) -> int:
+    """Check the PDSL visualiser samples of the repository at ``root``.
+
+    When the ar-tools build is present, regenerates every sample into a
+    temporary directory (never touching the working tree) and validates each
+    trace. When it is absent, reports that the samples were skipped and does not
+    fail, since they need a compiled ``PdslTraceCommand``.
+
+    Args:
+        root: The repository root.
+
+    Returns:
+        ``0`` when the samples validate or are skipped, ``1`` when one fails.
+    """
+    generate = _pdsl_samples_module()
+    if not generate.build_present(root):
+        print("PDSL samples skipped: ar-tools not built")
+        return 0
+    with tempfile.TemporaryDirectory(prefix="pdsl-samples-") as data_dir:
+        code = generate.generate(root, data_dir=data_dir)
+    if code == 0:
+        print("PDSL samples OK")
+        return 0
+    print("the PDSL samples do not regenerate and validate", file=sys.stderr)
+    return 1
 
 
 def check(root: str) -> int:
@@ -84,6 +127,10 @@ def check(root: str) -> int:
     print(f"concept graph: {len(envelope['nodes'])} nodes, {len(envelope['edges'])} edges; "
           f"{dropped['external']} external and {dropped['unresolved']} unresolved "
           "supertypes left out (reported, not failed on)")
+
+    if check_pdsl(root) != 0:
+        failed = True
+
     if not failed:
         print("visualisation data OK")
     return 1 if failed else 0
