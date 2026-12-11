@@ -1,12 +1,8 @@
 ---
-title: Batched FIR dispatch — stop re-evaluating the upstream chain per FIR tap
 status: proposed
 created: 2026-12-11
-release: Common (see root pom.xml)
-tracker_tasks:
-  - 1f3e865d-b3d8-4c09-a9e0-35b34384d09f  # Batched SSS dispatch 4x slower since the per-sample FIR fix (master-blocking)
-  - d9a6a875-0028-4446-8dfa-98f1a74687ec  # AudioSceneMultiGenomeTest#multiGenomePatternRender CUDA media timeout (master-blocking)
-  - 944c8592-cc35-4572-a073-cc25de7923d8  # older intermittent report of the same CUDA media timeout (likely closed by this fix)
+closed:
+tracker: [1f3e865d-b3d8-4c09-a9e0-35b34384d09f, d9a6a875-0028-4446-8dfa-98f1a74687ec, 944c8592-cc35-4572-a073-cc25de7923d8]
 ---
 
 # Batched FIR dispatch — stop re-evaluating the upstream chain per FIR tap
@@ -29,8 +25,9 @@ policy with real trade-offs rather than correctness questions:
      shape (≈ **4.2 MB** at the 64-note / 4096-frame reference shape).
    - **A2 (series + full coefficient bank):** additionally materialize the whole
      `[paddedTotal, filterOrder+1]` coefficient bank, so nothing is recomputed
-     per tap. Footprint ≈ `(filterOrder+2) × paddedTotal` doubles per renderer
-     shape (≈ **91 MB** at the reference shape).
+     per tap. A2 keeps A1's two buffers (audio + cutoff) and adds the bank, so
+     its footprint ≈ `(filterOrder+3) × paddedTotal` doubles per renderer shape
+     (≈ **91 MB** at the reference shape).
 
    A1 is far cheaper on memory and is expected to be sufficient; A2 is the
    fallback if per-tap sinc arithmetic still dominates after A1. The
@@ -177,8 +174,15 @@ every tick, all released in `destroy()`:
 | | buffers | reference shape |
 |---|---|---|
 | A1 | `2 × paddedTotal` doubles | ≈ 4.2 MB |
-| A2 | `(filterOrder+2) × paddedTotal` doubles | ≈ 91 MB |
-<!-- TODO(review): A2 footprint formula (42×≈89MB) and the ≈91MB figure (43×) disagree; reconcile whether the cutoff buffer persists alongside the full bank when A2 is scoped. -->
+| A2 | `(filterOrder+3) × paddedTotal` doubles | ≈ 91 MB |
+
+A2's `(filterOrder+3)` counts A1's audio and cutoff buffers plus the
+`[paddedTotal, filterOrder+1]` bank: the materialize stage still produces the
+cutoff buffer, and the bank-expansion kernel reads it (step 1, A2 above), so the
+cutoff buffer persists alongside the bank rather than being subsumed by it. If a
+future implementation produced the bank directly from scalars without a
+persistent cutoff buffer, the footprint would drop to `(filterOrder+2) ×
+paddedTotal` (≈ 89 MB); the plan assumes the simpler A1-plus-bank layout.
 
 Both are **bounded** — one allocation per distinct renderer shape, reused across
 all 3000+ ticks — which is the decisive difference from Candidate B (see below).
