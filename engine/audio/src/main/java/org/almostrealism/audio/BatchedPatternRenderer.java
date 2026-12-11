@@ -17,9 +17,11 @@
 package org.almostrealism.audio;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.audio.filter.MultiOrderFilterEnvelopeProcessor;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -48,7 +50,10 @@ import java.util.List;
  *
  * <p>All four kernels are expressed as a single composed
  * {@link CollectionProducer} that the framework compiles to one native kernel.
- * No {@code evaluate()} calls occur inside any of the builder methods.</p>
+ * No {@code evaluate()} calls occur inside any of the builder methods. A compiled
+ * dispatch runs when its caller, at the pipeline boundary, requests it into the
+ * window this renderer owns ({@link #requestSssWindow(int)},
+ * {@link #requestPercWindow(int, boolean)}).</p>
  *
  * <p>The construction parameters ({@code n}, {@code sourceLength},
  * {@code targetLength}, {@code sampleRate}, {@code filterOrder}) are fixed at
@@ -113,9 +118,12 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * <p>The buffers are released here rather than left to the garbage collector because the
 	 * compiled-kernel caches keep the dispatches, and through them these buffers, reachable
 	 * after the renderer is dropped. Synchronizing on this renderer, as every dispatch does,
-	 * means a dispatch in progress finishes before its buffers are released. A dispatch that
-	 * reaches a destroyed renderer, having looked it up before it was released, builds its
-	 * buffers and compiled dispatches again, as on first use.</p>
+	 * means a dispatch in progress finishes before its buffers are released, and a dispatch
+	 * already requested into the window but not yet run is waited for first. Work a requester
+	 * chained on the window is the requester's to finish: it must have read the window before
+	 * this is called, just as before its next request. A dispatch that reaches a destroyed
+	 * renderer, having looked it up before it was released, builds its buffers and compiled
+	 * dispatches again, as on first use.</p>
 	 *
 	 * <p>The releases are independent, so they are run through {@link Destroyable#releaseAll} to
 	 * attempt every one even when a native release fails: one buffer failing to release does not
@@ -124,12 +132,15 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	@Override
 	public synchronized void destroy() {
 		List<Runnable> releases = new ArrayList<>();
+		releases.add(this::awaitWindowWritten);
 		if (sssSources != null)
 			for (PackedCollection source : sssSources) releases.add(() -> Destroyable.destroy(source));
 		if (percSources != null)
 			for (PackedCollection source : percSources) releases.add(() -> Destroyable.destroy(source));
 		releases.add(() -> Destroyable.destroy(sssScalars));
 		releases.add(() -> Destroyable.destroy(percScalars));
+		releases.add(() -> Destroyable.destroy(window));
+		releases.add(() -> Destroyable.destroy(sssDispatch));
 		releases.add(() -> Destroyable.destroy(sssStages));
 		releases.add(() -> Destroyable.destroy(sssPaddedAudio));
 		releases.add(() -> Destroyable.destroy(sssPaddedCutoff));
@@ -146,6 +157,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssScalars = null;
 			percSources = null;
 			percScalars = null;
+			window = null;
 			sssDispatch = null;
 			sssStages = null;
 			sssPaddedAudio = null;
@@ -156,6 +168,94 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			percDispatchWet = null;
 			percSourcesClear = null;
 		}
+	}
+
+	/**
+	 * The {@code [targetLength]} buffer every dispatch of this renderer is requested into by
+	 * {@link #requestWindow(Evaluable)}; built on first use, released by {@link #destroy()}.
+	 */
+	private PackedCollection window;
+
+	/**
+	 * The completion of the last dispatch {@link #requestWindow(Evaluable) requested} into
+	 * {@link #window}, or {@code null} if it had finished when requested or has been waited for;
+	 * {@link #destroy()} waits for it before releasing anything that dispatch reads or writes.
+	 */
+	private Semaphore windowWritten;
+
+	/**
+	 * Requests the {@link #sssDispatch(int) SSS dispatch} into the window this renderer owns,
+	 * without waiting for it, and returns the window as it is delivered. Its contents are valid
+	 * once the delivery's {@link Delivery#getCompletion() completion} has fired. Every dispatch of
+	 * this renderer writes the same window, so whatever reads it must have completed before the
+	 * next request is issued or this renderer is {@link #destroy() destroyed}.
+	 *
+	 * <p>The dispatch is resolved and requested under this renderer's monitor, as
+	 * {@link #destroy()} is, so a concurrent destroy cannot release the dispatch in between.</p>
+	 *
+	 * @param layers the number of source layers (the SSS aggregation arity)
+	 * @return the delivery of the {@code [targetLength]} window, already delivered
+	 */
+	public synchronized Delivery<PackedCollection> requestSssWindow(int layers) {
+		return requestWindow(sssDispatch(layers));
+	}
+
+	/**
+	 * Requests the {@link #percDispatch(int, boolean) percussion dispatch} of the given voicing into
+	 * the window this renderer owns, without waiting for it, and returns the window as it is
+	 * delivered. Its contents are valid once the delivery's {@link Delivery#getCompletion()
+	 * completion} has fired. Every dispatch of this renderer writes the same window, so whatever
+	 * reads it must have completed before the next request is issued or this renderer is
+	 * {@link #destroy() destroyed}.
+	 *
+	 * <p>The dispatch is resolved and requested under this renderer's monitor, as
+	 * {@link #destroy()} is, so a concurrent destroy cannot release the dispatch in between.</p>
+	 *
+	 * @param layers the number of source layers (the percussion aggregation arity)
+	 * @param wet    whether to request the wet dispatch (with the volume envelope) or the dry dispatch
+	 * @return the delivery of the {@code [targetLength]} window, already delivered
+	 */
+	public synchronized Delivery<PackedCollection> requestPercWindow(int layers, boolean wet) {
+		return requestWindow(percDispatch(layers, wet));
+	}
+
+	/**
+	 * Requests one of this renderer's compiled dispatches {@link Evaluable#into(Object) into} the
+	 * window this renderer owns, so that the window is written to the same memory every tick rather
+	 * than to a newly allocated result, and returns the delivery once the dispatch has been issued.
+	 * Its contents are valid once the delivery's {@link Delivery#getCompletion() completion} has
+	 * fired, and a reader chains on that completion rather than waiting for the dispatch.
+	 *
+	 * <p>One window serves the SSS and both percussion dispatches: they produce windows of the same
+	 * width, and a renderer runs one dispatch at a time. The window must therefore be read (added
+	 * into its destination) before the next request on this renderer is issued. The reading is
+	 * the requester's: {@link #destroy()} waits for this dispatch, not for what reads its window.</p>
+	 *
+	 * @param dispatch the compiled dispatch, one of this renderer's own
+	 * @return the delivery of the window, already delivered
+	 */
+	private synchronized Delivery<PackedCollection> requestWindow(Evaluable<PackedCollection> dispatch) {
+		if (window == null) {
+			window = new PackedCollection(targetLength);
+		}
+
+		Delivery<PackedCollection> delivery = Delivery.request(dispatch, window, null);
+		windowWritten = delivery.getCompletion();
+		return delivery;
+	}
+
+	/**
+	 * Waits for the last dispatch requested into the window, if it may still be running, so that
+	 * {@link #destroy()} never releases the window, or the bound buffers and dispatch working memory
+	 * that dispatch reads, while it is in flight. A request returns once its dispatch has been
+	 * issued, so a caller may destroy this renderer before the delivered window's completion has
+	 * fired. This runs as the first of {@link #destroy()}'s releases, so a failure of that
+	 * dispatch is rethrown by the destroy only after every buffer has still been released.
+	 */
+	private void awaitWindowWritten() {
+		Semaphore written = windowWritten;
+		windowWritten = null;
+		if (written != null) written.waitForUninterruptibly();
 	}
 
 	/**

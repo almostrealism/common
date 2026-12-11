@@ -209,6 +209,23 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		}
 	}
 
+	/**
+	 * Returns a producer of this audio mixed down to one channel: the mean of its channels at
+	 * each frame. Single-channel audio is returned as its own channel data, without a mixdown.
+	 *
+	 * @return a producer of the mono signal, shaped {@code [frames]}, one value per frame
+	 */
+	public CollectionProducer mono() {
+		int channels = getChannelCount();
+		int frames = getFrameCount();
+		if (channels <= 1) {
+			return cp(getChannelData(0));
+		}
+
+		CollectionProducer samples = cp(getData()).reshape(shape(channels, frames));
+		return samples.transpose().sum(1).reshape(shape(frames)).divide(c(channels));
+	}
+
 	/** Returns the sample rate of this audio data in Hz. */
 	public int getSampleRate() { return sampleRate; }
 

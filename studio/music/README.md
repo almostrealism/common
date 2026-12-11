@@ -272,6 +272,16 @@ default void render(AudioSceneContext sceneContext, NoteAudioContext audioContex
 }
 ```
 
+The additions into the destination are not waited for one at a time. `PatternFeatures.renderNotes`
+issues each note's addition with `AudioSumProvider.sum(dest, in, dependsOn)`, ordered after the
+addition before it, and waits once for the last before it returns, so the destination is complete
+when the render returns. A batched window (`BatchedPatternLayerRenderer`) is requested by its
+renderer into a window buffer the renderer owns (`BatchedPatternRenderer.requestSssWindow`,
+`requestPercWindow`) and added into the destination in the same chain, with one wait per window. Under Metal every wait commits the open
+command buffer and blocks until the GPU has run it, so a window that overlaps many cached notes
+used to cost a GPU round trip per note. See
+[asynchronous submission](../../docs/internals/asynchronous-submission.md#evaluations-with-arguments).
+
 ## Note Audio Pipeline
 
 ### NoteAudioProvider
