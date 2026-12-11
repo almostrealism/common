@@ -1408,6 +1408,8 @@ public class AudioLibrary implements ConsoleFeatures {
 		try {
 			String modelId = currentModelId();
 			String tagVersion = factory.currentTagVersionString();
+			String keyVersion = factory.currentKeyEstimatorVersion();
+			String tempoVersion = factory.currentTempoEstimatorVersion();
 			String validationKey = factory.validationKey();
 			if (store != null) store.setEmbeddingModel(modelId);
 			List<String> stale = completeIdentifiers.revalidate(validationKey, id -> isComplete(resolveDetails(id)));
@@ -1452,8 +1454,6 @@ public class AudioLibrary implements ConsoleFeatures {
 			// The validated model is recorded only once these recompute jobs drain,
 			// so an interrupted run rescans on the next launch instead of trusting it.
 			WaveDetailsJob last = new WaveDetailsJob(this::processJob, null, false, -1.0);
-			String keyVersion = factory.currentKeyEstimatorVersion();
-			String tempoVersion = factory.currentTempoEstimatorVersion();
 			last.getFuture().thenRun(() ->
 					recordValidatedModel(modelId, tagVersion, keyVersion, tempoVersion, validationKey)).whenComplete((v, e) -> {
 				if (e == null) future.complete(null);

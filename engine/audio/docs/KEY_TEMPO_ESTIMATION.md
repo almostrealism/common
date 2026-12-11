@@ -7,10 +7,16 @@ the sample's own audio by `org.almostrealism.audio.analysis.KeyEstimator` and
 than guess.** Atonal, percussive, single-pitch and silent material gets no key; one-shots and
 material without a steady pulse get no tempo.
 
-Both estimators express all of their spectral work as computation graphs (producer compositions);
-the only values read back to the host are the small score vectors at the end — the twenty-four key
-correlations and the autocorrelation lag scores — from which the final decisions are made. This is
-the same host boundary `WaveDetailsFactory` reads its similarity scores at.
+Both estimators express their spectral work — the STFT, chroma folding, template correlation, onset
+envelope and autocorrelation — as computation graphs (producer compositions). `KeyEstimator` reads
+back only a small score vector at the end (the signal level, the twelve-bin chroma and the
+twenty-four key correlations), the same host boundary `WaveDetailsFactory` reads its similarity
+scores at. `TempoEstimator` currently reads back more: the full onset envelope (to count onset peaks
+and to gate on its length before autocorrelation) and the full autocorrelation array (scored against
+the candidate lags on the host). On a long input those are the envelope's per-frame values and the
+fixed `TempoEstimator.AUTOCORRELATION_SIZE` lag array rather than a small vector, so the tempo pass
+transfers and scores more per sample than the key pass. Folding the onset count and the lag scoring
+into the graph is part of the fixed-size-block follow-up.
 
 ## Key estimation
 

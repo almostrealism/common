@@ -111,20 +111,29 @@ public final class TagValidationKeys {
 	 *
 	 * <p>The estimator versions follow the base key after a {@link #RECORD} separator and are joined
 	 * by a {@link #FIELD} separator. {@link org.almostrealism.audio.analysis.KeyEstimator#getVersion()
-	 * estimator versions} are short controlled identifiers with no separator characters, and the base
-	 * key length-prefixes the feature model, so the four fields cannot alias a different combination.
-	 * The key is only ever compared for equality within one run.</p>
+	 * estimator versions} are expected to be short controlled identifiers, but {@code getVersion()} is
+	 * overridable and returns an arbitrary {@link String}, so each estimator field is rejected here if
+	 * it carries a separator or other control character. Without that check a version containing a
+	 * {@link #FIELD} separator could shift the key/tempo boundary and alias a different pair (for
+	 * example key {@code a} with tempo {@code <FIELD>b} against key {@code a<FIELD>} with tempo
+	 * {@code b}). With the fields constrained, and the base key length-prefixing the feature model, the
+	 * four fields cannot alias a different combination. The key is only ever compared for equality
+	 * within one run.</p>
 	 *
 	 * @param modelId       the feature model, or {@code null}
 	 * @param tagVersion    the serialized tag version, or {@code null}
 	 * @param keyVersion    the key-estimator version, or {@code null} when key estimation is off
 	 * @param tempoVersion  the tempo-estimator version, or {@code null} when tempo estimation is off
 	 * @return the combined validation key, or {@code null} if every field is absent
+	 * @throws IllegalArgumentException if either estimator version contains a character below
+	 *                                  {@code U+0020}
 	 */
 	public static String validationKey(String modelId, String tagVersion,
 									   String keyVersion, String tempoVersion) {
 		String base = validationKey(modelId, tagVersion);
 		if (keyVersion == null && tempoVersion == null) return base;
+		if (keyVersion != null) requireMarkerSafe(keyVersion, "keyEstimatorVersion");
+		if (tempoVersion != null) requireMarkerSafe(tempoVersion, "tempoEstimatorVersion");
 		return (base == null ? "" : base) + RECORD
 				+ (keyVersion == null ? "" : keyVersion) + FIELD
 				+ (tempoVersion == null ? "" : tempoVersion);
