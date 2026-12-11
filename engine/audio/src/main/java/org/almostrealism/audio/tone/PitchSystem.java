@@ -17,6 +17,7 @@
 package org.almostrealism.audio.tone;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -49,11 +50,20 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public interface PitchSystem<T extends KeyPosition<T>> {
 	/**
-	 * The registry of pitch systems keyed by {@link #protoNumber()}. Open by
-	 * design: a test fixture or a third-party system registers itself here under
-	 * an otherwise-unassigned number without editing any enum.
+	 * Holds the registry of pitch systems keyed by {@link #protoNumber()}. The
+	 * registry is open to new systems — a test fixture or a third-party system
+	 * registers itself under an otherwise-unassigned number without editing any
+	 * enum — but only through {@link PitchSystem#register(PitchSystem)}, so the
+	 * stability checks that method applies cannot be bypassed. An interface field
+	 * would be public and mutable, which is why the map lives here instead.
 	 */
-	Map<Integer, PitchSystem<?>> REGISTRY = new ConcurrentHashMap<>();
+	final class Registry {
+		/** The registered systems, keyed by persisted number. */
+		private static final Map<Integer, PitchSystem<?>> SYSTEMS = new ConcurrentHashMap<>();
+
+		/** Not instantiable. */
+		private Registry() { }
+	}
 
 	/**
 	 * Returns the number of distinct pitch classes in one period (one octave):
@@ -128,12 +138,30 @@ public interface PitchSystem<T extends KeyPosition<T>> {
 	 * identity that persisted positions and keys are decoded against, so silently
 	 * replacing it would reinterpret every value already persisted under it.
 	 *
+	 * <p>Number 0 is {@code PITCH_SYSTEM_UNSPECIFIED}, the value an unset field
+	 * reads as, and negative numbers are never written, so a system registered
+	 * under either would turn data that names no system into a key. Both are
+	 * rejected, as is a system whose {@link #period()} is not positive.</p>
+	 *
 	 * @param system the system to register
-	 * @throws IllegalArgumentException if a different system is already registered
+	 * @throws NullPointerException     if {@code system} is {@code null}
+	 * @throws IllegalArgumentException if {@link #protoNumber()} or
+	 *                                  {@link #period()} is not positive, or if a
+	 *                                  different system is already registered
 	 *                                  under the same {@link #protoNumber()}
 	 */
 	static void register(PitchSystem<?> system) {
-		PitchSystem<?> existing = REGISTRY.putIfAbsent(system.protoNumber(), system);
+		Objects.requireNonNull(system, "system");
+		if (system.protoNumber() <= 0) {
+			throw new IllegalArgumentException("Pitch system number " + system.protoNumber()
+					+ " is reserved; a registered system needs a positive number");
+		}
+
+		if (system.period() <= 0) {
+			throw new IllegalArgumentException("Pitch system period " + system.period() + " is not positive");
+		}
+
+		PitchSystem<?> existing = Registry.SYSTEMS.putIfAbsent(system.protoNumber(), system);
 		if (existing != null && existing != system) {
 			throw new IllegalArgumentException("A different pitch system is already registered under number "
 					+ system.protoNumber() + " (" + existing + "); refusing to replace a stable mapping");
@@ -150,6 +178,6 @@ public interface PitchSystem<T extends KeyPosition<T>> {
 	 */
 	static PitchSystem<?> forNumber(int protoNumber) {
 		WesternChromaticSystem.ensureRegistered();
-		return REGISTRY.get(protoNumber);
+		return Registry.SYSTEMS.get(protoNumber);
 	}
 }

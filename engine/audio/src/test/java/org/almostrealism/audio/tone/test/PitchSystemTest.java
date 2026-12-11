@@ -69,18 +69,41 @@ public class PitchSystemTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A fixture system that deliberately claims the built-in Western proto number,
-	 * so registering it must be refused.
+	 * A fixture system whose number and period are chosen by the test, so it can
+	 * claim the built-in Western number or a reserved number, or declare an
+	 * invalid period; registering it in any of those forms must be refused.
 	 */
 	private static final class ImpostorSystem implements PitchSystem<StubPosition> {
+		/** The persisted number this fixture claims. */
+		private final int number;
+
+		/** The period this fixture declares. */
+		private final int period;
+
+		/** Creates a fixture claiming the built-in Western number with period 12. */
+		private ImpostorSystem() {
+			this(WESTERN_NUMBER, 12);
+		}
+
+		/**
+		 * Creates a fixture claiming the given number and period.
+		 *
+		 * @param number the persisted number to claim
+		 * @param period the period to declare
+		 */
+		private ImpostorSystem(int number, int period) {
+			this.number = number;
+			this.period = period;
+		}
+
 		@Override
 		public int period() {
-			return 12;
+			return period;
 		}
 
 		@Override
 		public int protoNumber() {
-			return WESTERN_NUMBER;
+			return number;
 		}
 
 		@Override
@@ -93,7 +116,7 @@ public class PitchSystemTest extends TestSuiteBase {
 
 				@Override
 				public int length() {
-					return 12;
+					return period;
 				}
 			};
 		}
@@ -155,5 +178,55 @@ public class PitchSystemTest extends TestSuiteBase {
 
 		Assert.assertSame("the stable mapping must survive a rejected registration",
 				WesternChromaticSystem.INSTANCE, PitchSystem.forNumber(WESTERN_NUMBER));
+	}
+
+	/**
+	 * Number 0 is the unspecified system and negative numbers are never written;
+	 * registering under either is refused and leaves them unresolvable, so data
+	 * naming no system still decodes to no key.
+	 */
+	@Test(timeout = 10000)
+	public void registeringReservedNumberIsRejected() {
+		for (int number : new int[] {0, -1, Integer.MIN_VALUE}) {
+			try {
+				PitchSystem.register(new ImpostorSystem(number, 12));
+				Assert.fail("expected registration under reserved number " + number + " to be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue("the message should name the reserved number",
+						expected.getMessage().contains(String.valueOf(number)));
+			}
+
+			Assert.assertNull("a rejected registration must not become resolvable",
+					PitchSystem.forNumber(number));
+		}
+	}
+
+	/** A system whose period is not positive cannot hold any pitch class and is refused. */
+	@Test(timeout = 10000)
+	public void registeringNonPositivePeriodIsRejected() {
+		int unusedNumber = 977;
+		for (int period : new int[] {0, -12}) {
+			try {
+				PitchSystem.register(new ImpostorSystem(unusedNumber, period));
+				Assert.fail("expected a period of " + period + " to be rejected");
+			} catch (IllegalArgumentException expected) {
+				Assert.assertTrue("the message should name the bad period",
+						expected.getMessage().contains(String.valueOf(period)));
+			}
+		}
+
+		Assert.assertNull("a rejected registration must not claim its number",
+				PitchSystem.forNumber(unusedNumber));
+	}
+
+	/** A null system is refused outright rather than failing later on lookup. */
+	@Test(timeout = 10000)
+	public void registeringNullIsRejected() {
+		try {
+			PitchSystem.register(null);
+			Assert.fail("expected a null registration to be rejected");
+		} catch (NullPointerException expected) {
+			Assert.assertSame(WesternChromaticSystem.INSTANCE, PitchSystem.forNumber(WESTERN_NUMBER));
+		}
 	}
 }
