@@ -271,7 +271,8 @@ public class PdslLexer {
 					advance();
 					return new PdslToken(PdslToken.Type.NEQ, "!=", startLine, startCol);
 				}
-				throw new PdslParseException("Unexpected character '!' at " + startLine + ":" + startCol);
+				throw new PdslParseException("Unexpected character '!' at " + startLine + ":" + startCol,
+						startLine, startCol);
 			case '<':
 				if (pos < source.length() && source.charAt(pos) == '=') {
 					advance();
@@ -286,7 +287,8 @@ public class PdslLexer {
 				return new PdslToken(PdslToken.Type.GT, ">", startLine, startCol);
 			default:
 				throw new PdslParseException(
-						"Unexpected character '" + ch + "' at " + startLine + ":" + startCol);
+						"Unexpected character '" + ch + "' at " + startLine + ":" + startCol,
+						startLine, startCol);
 		}
 	}
 

@@ -1,0 +1,4 @@
+layer broken(x: scalar) {
+    dense(x)
+    product({ dense(x) }, { dense(x) }
+}
