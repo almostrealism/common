@@ -472,7 +472,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param copy If true and count is 1, uses memory copy; otherwise uses assignment
 	 * @param requirements Optional compute requirements for the operation
 	 * @return A supplier that produces the copy operation
-	 * @throws IllegalArgumentException if shapes do not match
+	 * @throws IllegalArgumentException if the input and output total sizes differ
 	 * @see #isShapeCompatible(TraversalPolicy, TraversalPolicy)
 	 */
 	default Supplier<Runnable> into(String name,
@@ -483,12 +483,14 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	}
 
 	/**
-	 * Creates an operation that copies data from one producer to another with strict shape validation.
+	 * Creates an operation that copies data from one producer to another with total-size validation.
 	 *
-	 * <p>This method enforces that the input and output shapes match exactly (ignoring traversal axis).
-	 * If shapes do not match, an {@link IllegalArgumentException} is thrown immediately rather than
-	 * allowing silent reshaping. This strict enforcement ensures shape bugs are caught at layer
-	 * creation time rather than causing subtle numerical errors at runtime.</p>
+	 * <p>When the input and output shapes match exactly (ignoring traversal axis), the assignment is
+	 * emitted directly. When they differ but describe the same total number of elements, the source is
+	 * reshaped into the destination layout before the assignment, so an equal-size copy between
+	 * compatible layouts is permitted. Only a genuine total-size mismatch — where the element counts
+	 * differ — throws an {@link IllegalArgumentException} immediately, ensuring real shape bugs are
+	 * caught at layer creation time rather than causing subtle numerical errors at runtime.</p>
 	 *
 	 * @param name Operation name for error messages
 	 * @param in The source producer
@@ -496,7 +498,7 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 	 * @param copy If true and count is 1, uses memory copy; otherwise uses assignment
 	 * @param requirements Optional list of compute requirements for the operation
 	 * @return A supplier that produces the copy operation
-	 * @throws IllegalArgumentException if shapes do not match
+	 * @throws IllegalArgumentException if the input and output total sizes differ
 	 * @see #isShapeCompatible(TraversalPolicy, TraversalPolicy)
 	 */
 	default Supplier<Runnable> into(String name,
@@ -510,15 +512,19 @@ public interface LayerFeatures extends ConvolutionLayerFeatures, NormalizationLa
 		op.setComputeRequirements(requirements);
 
 		if (!copy || shape.getCountLong() > 1) {
-			int axis = shape.alignCount(Countable.countLong(in)).getTraversalAxis();
-
 			if (shape.equalsIgnoreAxis(outShape)) {
+				int axis = shape.alignCount(Countable.countLong(in)).getTraversalAxis();
 				op.add(a(name, traverse(axis, out), traverse(axis, in)));
+			} else if (shape.getTotalSizeLong() == outShape.getTotalSizeLong()) {
+				Producer<PackedCollection> reshaped = reshape(outShape, in);
+				int axis = outShape.alignCount(Countable.countLong(reshaped)).getTraversalAxis();
+				op.add(a(name, traverse(axis, out), traverse(axis, reshaped)));
 			} else {
-				// Fail fast on shape mismatch
+				// Fail fast on a genuine total-size mismatch
 				throw new IllegalArgumentException(
-						"Shape mismatch in '" + name + "': " +
-								shape + " does not match " + outShape);
+						"Size mismatch in '" + name + "': " +
+								shape + " (" + shape.getTotalSizeLong() + " elements) does not match " +
+								outShape + " (" + outShape.getTotalSizeLong() + " elements)");
 			}
 		} else {
 			if (!DefaultCellularLayer.enableMemoryDataCopy)

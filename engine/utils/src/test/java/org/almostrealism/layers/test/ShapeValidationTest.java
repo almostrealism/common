@@ -138,21 +138,42 @@ public class ShapeValidationTest extends TestSuiteBase implements LayerFeatures 
 	}
 
 	/**
-	 * Test strict mode flag with into() method.
-	 * When strict mode is enabled, into() should throw for mismatched shapes.
+	 * Test that into() reshapes the source when the source and destination differ in shape but
+	 * describe the same total number of elements. The copy must preserve element order, so a
+	 * (2, 3) source produces a (3, 2) destination with identical flattened contents.
 	 */
 	@Test(timeout = 10000)
-	public void testInto_strictMode() {
-		// If strict mode is enabled, verify exception behavior
+	public void testInto_equalSizeReshape() {
+		PackedCollection in = new PackedCollection(shape(2, 3)).fill(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+		PackedCollection out = new PackedCollection(shape(3, 2)).fill(-1.0);
+
+		// Equal total size, different shape: should reshape rather than throw
+		into("test_reshape", cp(in), cp(out), false).get().run();
+
+		double[] expected = in.toArray(0, 6);
+		double[] actual = out.toArray(0, 6);
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals(expected[i], actual[i]);
+		}
+	}
+
+	/**
+	 * Test that into() still throws for a genuine total-size mismatch, where the source and
+	 * destination describe a different number of elements.
+	 */
+	@Test(timeout = 10000)
+	public void testInto_sizeMismatchThrows() {
 		Producer<PackedCollection> in = cp(new PackedCollection(shape(1, 4)));
-		Producer<PackedCollection> out = cp(new PackedCollection(shape(4, 1)));  // Transposed
+		Producer<PackedCollection> out = cp(new PackedCollection(shape(1, 8)));  // Twice the size
 
 		try {
-			into("test_strict", in, out, false);
-			Assert.fail("Should have thrown for mismatched shapes in strict mode");
+			into("test_mismatch", in, out, false);
+			Assert.fail("Should have thrown for a genuine total-size mismatch");
 		} catch (IllegalArgumentException e) {
-			// Expected
-			Assert.assertTrue(e.getMessage().contains("Shape mismatch"));
+			Assert.assertTrue("Error message should identify a size mismatch",
+					e.getMessage().contains("Size mismatch"));
+			Assert.assertTrue("Error message should mention the operation name",
+					e.getMessage().contains("test_mismatch"));
 		}
 	}
 
