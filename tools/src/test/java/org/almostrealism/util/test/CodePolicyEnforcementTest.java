@@ -298,8 +298,11 @@ public class CodePolicyEnforcementTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Verifies that the detector allows literal {@code setMem} writes (at both fixed and variable
-	 * offsets) and does not flag a {@code setFrom} MemoryData copy.
+	 * Verifies that the detector allows a single literal {@code setMem} write at a fixed or
+	 * non-loop-derived offset, a whole-content literal array write, and a {@code setFrom} MemoryData
+	 * copy. The {@code setMem(i, 0.0)} here is a single write at a method-parameter offset, not an
+	 * index derived from an enclosing loop, so it must draw neither
+	 * {@code SETMEM_NON_LITERAL_ARGUMENT} nor the loop-index rule {@code SETMEM_LOOP_INDEX}.
 	 */
 	@Test
 	public void testDetectorAllowsLiteralSetMemAndSetFrom() throws IOException {
@@ -326,10 +329,91 @@ public class CodePolicyEnforcementTest extends TestSuiteBase {
 			detector.scan();
 
 			boolean flagged = detector.getViolations().stream()
-					.anyMatch(v -> "SETMEM_NON_LITERAL_ARGUMENT".equals(v.getRule()));
-			Assert.assertFalse("Should not flag literal setMem writes or a setFrom copy", flagged);
+					.anyMatch(v -> "SETMEM_NON_LITERAL_ARGUMENT".equals(v.getRule())
+							|| "SETMEM_LOOP_INDEX".equals(v.getRule()));
+			Assert.assertFalse("Should not flag a single literal setMem write or a setFrom copy",
+					flagged);
 
-			log("Detector correctly allowed literal setMem writes and a setFrom copy.");
+			log("Detector correctly allowed a single literal setMem write and a setFrom copy.");
+
+		} finally {
+			Files.deleteIfExists(testFile);
+			Files.deleteIfExists(tempDir);
+		}
+	}
+
+	/**
+	 * Verifies that the detector flags a literal {@code setMem} written at a loop-derived index —
+	 * {@code setMem(i, 0.5)} inside a {@code for} loop over {@code i} — as {@code SETMEM_LOOP_INDEX}.
+	 * A per-iteration host write fills the whole buffer from the host and is a bulk transfer spelled
+	 * element by element, forbidden even though the value is a literal.
+	 */
+	@Test
+	public void testDetectorCatchesLiteralSetMemInLoop() throws IOException {
+		Path tempDir = Files.createTempDirectory("policy-test-setmem-loop");
+		Path testFile = tempDir.resolve("SetMemLoop.java");
+
+		String violatingCode = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class SetMemLoop {
+				    public void fill(PackedCollection dest, int n) {
+				        for (int i = 0; i < n; i++) {
+				            dest.setMem(i, 0.5);
+				        }
+				    }
+				}
+				""";
+
+		Files.writeString(testFile, violatingCode);
+
+		try {
+			CodePolicyViolationDetector detector = new CodePolicyViolationDetector(tempDir);
+			detector.scan();
+
+			boolean flagged = detector.getViolations().stream()
+					.anyMatch(v -> "SETMEM_LOOP_INDEX".equals(v.getRule()));
+			Assert.assertTrue("Should flag a literal setMem at a loop-derived index", flagged);
+
+			log("Detector correctly identified a literal setMem at a loop-derived index.");
+
+		} finally {
+			Files.deleteIfExists(testFile);
+			Files.deleteIfExists(tempDir);
+		}
+	}
+
+	/**
+	 * Verifies that a single literal {@code setMem} at a computed offset that is <em>not</em> a loop
+	 * variable is allowed — it is one write, not a loop filling the whole buffer from the host.
+	 */
+	@Test
+	public void testDetectorAllowsSingleLiteralSetMem() throws IOException {
+		Path tempDir = Files.createTempDirectory("policy-test-setmem-single");
+		Path testFile = tempDir.resolve("SingleSetMem.java");
+
+		String cleanCode = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class SingleSetMem {
+				    public void write(PackedCollection dest, int offset) {
+				        dest.setMem(offset, 1.0);
+				    }
+				}
+				""";
+
+		Files.writeString(testFile, cleanCode);
+
+		try {
+			CodePolicyViolationDetector detector = new CodePolicyViolationDetector(tempDir);
+			detector.scan();
+
+			boolean flagged = detector.getViolations().stream()
+					.anyMatch(v -> "SETMEM_LOOP_INDEX".equals(v.getRule())
+							|| "SETMEM_NON_LITERAL_ARGUMENT".equals(v.getRule()));
+			Assert.assertFalse("Should not flag a single literal setMem outside a loop", flagged);
+
+			log("Detector correctly allowed a single literal setMem outside a loop.");
 
 		} finally {
 			Files.deleteIfExists(testFile);

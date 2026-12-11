@@ -40,7 +40,8 @@ import java.util.regex.Pattern;
  * <p>Exactly three kinds of numbers may cross from the JVM into device memory:
  * <ul>
  *   <li>numeric literals written directly in the source, which is convenient
- *       for small constant vectors: {@code setMem(0, 1.0, 2.0)} / {@code setMem(i, 0.0)}
+ *       for small constant vectors: {@code setMem(0, 1.0, 2.0)} / a single
+ *       {@code setMem(i, 0.0)} at a fixed or non-loop-derived offset
  *       / {@code PackedCollection.of(1.0, 2.0)};</li>
  *   <li>data copied from another {@link org.almostrealism.hardware.MemoryData} — expressed
  *       through the distinctly-named {@code setFrom(...)} surface (or, better, a tracked
@@ -59,6 +60,15 @@ import java.util.regex.Pattern;
  * originated, but whether Java code computed it; a table of {@code Math.cos} results is
  * computed data no matter how few parameters it derives from, and shipping it in one bulk
  * transfer is the same violation as writing it element by element.
+ *
+ * <p>The index is scrutinised as well as the value. A {@code setMem(index, value)} whose index
+ * derives from a variable declared by an enclosing {@code for} loop ({@link #LOOP_RULE}) writes
+ * one element per iteration — a bulk host&rarr;device transfer spelled out by hand — and is a
+ * violation even when {@code value} is a literal, because the loop fills the whole buffer from the
+ * host. A constant reset belongs in one {@code fill(value)}; an index-varying value is produced on
+ * the device from {@code integers()} ramps, producer arithmetic, {@code rand(...)}, or a
+ * device&rarr;device copy. A single {@code setMem(i, literal)} at an offset that is not a loop
+ * variable remains permitted.
  *
  * <p>Unlike {@link PackedCollectionDetector}, this rule has <b>no exemptions</b>: it applies
  * to test sources as well as main sources, honours no initialization-method or domain
@@ -96,6 +106,13 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	/** Rule code reported for a non-literal {@code setMem} argument. */
 	public static final String RULE = "SETMEM_NON_LITERAL_ARGUMENT";
 
+	/**
+	 * Rule code reported for a {@code setMem(index, value)} whose index derives from an enclosing
+	 * loop variable — a host write issued once per iteration, i.e. a bulk host&rarr;device transfer
+	 * spelled element by element, whether or not the value is a literal.
+	 */
+	public static final String LOOP_RULE = "SETMEM_LOOP_INDEX";
+
 	/** Rule code reported for a non-literal {@code PackedCollection.of} argument. */
 	public static final String OF_RULE = "PACKED_COLLECTION_OF_NON_LITERAL";
 
@@ -122,6 +139,17 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 					+ "outside the system enters through the sanctioned ingest surface. Staging "
 					+ "computed values in a double[] and shipping them in one transfer is the same "
 					+ "violation as writing them element by element.";
+
+	/** Guidance appended to every {@link #LOOP_RULE} violation. */
+	private static final String LOOP_GUIDANCE =
+			"setMem(index, value) with an index derived from an enclosing loop variable writes "
+					+ "one element per iteration — a bulk host write spelled out by hand, forbidden "
+					+ "even when the value is a literal because the loop fills the whole buffer from "
+					+ "the host. A constant reset belongs in one fill(value) over the collection; a "
+					+ "value that varies with the index is produced on the device from integers() "
+					+ "(a ramp), producer arithmetic, rand(...), or a device->device copy, written "
+					+ "with cp(src).into(dest).evaluate() rather than a loop of scatter writes. Read "
+					+ "the shape of what the loop computes, not how to spell the per-element write.";
 
 	/** Rule code reported for a {@code fill} or {@code pack} call outside the scalar allowance. */
 	public static final String INGEST_RULE = "FILL_PACK_BEYOND_SCALAR_ALLOWANCE";
@@ -292,6 +320,15 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 
 	/** Locates the start of each {@code .setMem(} call. */
 	private static final Pattern SETMEM_CALL = Pattern.compile("\\.setMem\\s*\\(");
+
+	/** Locates the start of each {@code for (} loop header. */
+	private static final Pattern FOR_HEADER = Pattern.compile("\\bfor\\s*\\(");
+
+	/** Extracts the name assigned in each {@code <var> =} clause of a traditional {@code for} init. */
+	private static final Pattern FOR_INIT_VARIABLE = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*=");
+
+	/** Extracts the loop variable of an enhanced {@code for (Type x : iterable)} header. */
+	private static final Pattern FOR_EACH_VARIABLE = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*:");
 
 	/** Locates the start of each {@code PackedCollection.of(} call. */
 	private static final Pattern OF_CALL = Pattern.compile("PackedCollection\\s*\\.\\s*of\\s*\\(");
@@ -518,8 +555,7 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 			}
 
 			String masked = maskCommentsAndStrings(content);
-			scanCalls(file, content, masked, SETMEM_CALL,
-					args -> isSanctioned(args, masked), RULE, GUIDANCE);
+			scanSetMemCalls(file, content, masked);
 			scanCalls(file, content, masked, OF_CALL,
 					args -> isWithinScalarAllowance(args, masked), OF_RULE, OF_GUIDANCE);
 			scanCalls(file, content, masked, RANGE_FILL_CALL,
@@ -609,6 +645,183 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 				violations.add(new Violation(file, lineNum, line, rule, guidance));
 			}
 		}
+	}
+
+	/**
+	 * Scans the masked file content for every {@code .setMem(} call, reporting at most one
+	 * violation per call. A call whose argument shape is not {@linkplain #isSanctioned sanctioned}
+	 * draws {@link #RULE}; an otherwise-sanctioned {@code setMem(index, value)} whose index
+	 * {@linkplain #isLoopDerivedIndex derives from an enclosing loop variable} draws
+	 * {@link #LOOP_RULE} — a per-iteration host write is a bulk transfer spelled element by element,
+	 * forbidden even for a literal value. A single literal write at a fixed or non-loop-derived
+	 * offset remains permitted. Violations acknowledged in {@link #KNOWN_EXCLUSIONS} or still within
+	 * their {@linkplain #BASELINE_RESOURCE grandfathered} budget are not reported.
+	 *
+	 * @param file     the file being scanned
+	 * @param content  the raw file content, used for line numbers and display text
+	 * @param masked   the comment- and string-masked content, used for matching
+	 */
+	private void scanSetMemCalls(Path file, String content, String masked) {
+		Matcher m = SETMEM_CALL.matcher(masked);
+		while (m.find()) {
+			int argsStart = m.end();
+			int argsEnd = matchingParen(masked, argsStart);
+			if (argsEnd < 0) continue;
+
+			String argString = masked.substring(argsStart, argsEnd);
+
+			String rule;
+			String guidance;
+			if (!isSanctioned(argString, masked)) {
+				rule = RULE;
+				guidance = GUIDANCE;
+			} else if (isLoopDerivedIndex(argString, masked, m.start())) {
+				rule = LOOP_RULE;
+				guidance = LOOP_GUIDANCE;
+			} else {
+				continue;
+			}
+
+			int lineNum = countLines(content, m.start());
+			String line = lineText(content, lineNum);
+			if (isKnownExclusion(file, line) || consumeBaseline(file, line)) continue;
+			violations.add(new Violation(file, lineNum, line, rule, guidance));
+		}
+	}
+
+	/**
+	 * Returns {@code true} if a sanctioned {@code setMem(index, value)} is an index-derived bulk
+	 * write: a two-argument call whose first argument is a non-literal index referencing a variable
+	 * declared by an enclosing {@code for} loop. Only this shape is considered — the whole-content
+	 * and literal-varargs forms carry no separate index, a numeric-literal index is a fixed offset
+	 * rather than a loop stride, and the five-argument low-level primitive is not an indexed write.
+	 *
+	 * @param argString  the raw text between the call's parentheses (comment/string masked)
+	 * @param masked     the whole masked file, used to locate enclosing loop headers
+	 * @param callStart  the character offset of the {@code .setMem(} call in {@code masked}
+	 * @return           whether the call is a per-iteration host write at a loop-derived index
+	 */
+	private boolean isLoopDerivedIndex(String argString, String masked, int callStart) {
+		List<String> args = splitTopLevel(argString);
+		if (args.size() != 2) return false;
+
+		String index = args.get(0).trim();
+		if (isNumericLiteral(index)) return false;
+
+		for (String variable : enclosingLoopVariables(masked, callStart)) {
+			if (referencesIdentifier(index, variable)) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Collects the variables declared by every {@code for} loop whose body encloses {@code pos}.
+	 * A loop's body is the braced block or, for a brace-less single-statement loop, the statement
+	 * ending at the next top-level {@code ;}; nested loops both contribute, since both bodies
+	 * enclose the position. A traditional header contributes every name assigned in its init clause
+	 * ({@code for (int i = 0, j = n; ...)}); an enhanced header contributes its element variable
+	 * ({@code for (Type x : iterable)}).
+	 *
+	 * @param masked  the comment- and string-masked file content
+	 * @param pos     the character offset enclosed by the loops sought
+	 * @return        the names of the enclosing loops' variables (possibly empty)
+	 */
+	private Set<String> enclosingLoopVariables(String masked, int pos) {
+		Set<String> variables = new HashSet<>();
+
+		// TODO(review): only for-loops are scanned; while/do-while and externally-incremented indices are not yet covered.
+		Matcher m = FOR_HEADER.matcher(masked);
+		while (m.find() && m.start() < pos) {
+			int headerEnd = matchingParen(masked, m.end());
+			if (headerEnd < 0) continue;
+
+			int bodyStart = headerEnd + 1;
+			while (bodyStart < masked.length() && Character.isWhitespace(masked.charAt(bodyStart))) {
+				bodyStart++;
+			}
+
+			int bodyEnd = bodyStart < masked.length() && masked.charAt(bodyStart) == '{'
+					? matchingBrace(masked, bodyStart + 1)
+					: statementEnd(masked, bodyStart);
+			if (bodyEnd < 0) continue;
+
+			if (pos > headerEnd && pos < bodyEnd) {
+				collectLoopVariables(masked.substring(m.end(), headerEnd), variables);
+			}
+		}
+
+		return variables;
+	}
+
+	/**
+	 * Adds the loop variables declared in a {@code for} header (the text between its parentheses)
+	 * to {@code variables}.
+	 *
+	 * @param header     the header text, without the enclosing parentheses
+	 * @param variables  the accumulating set of loop-variable names
+	 */
+	private void collectLoopVariables(String header, Set<String> variables) {
+		int semicolon = header.indexOf(';');
+		if (semicolon < 0) {
+			Matcher each = FOR_EACH_VARIABLE.matcher(header);
+			if (each.find()) variables.add(each.group(1));
+			return;
+		}
+
+		Matcher init = FOR_INIT_VARIABLE.matcher(header.substring(0, semicolon));
+		while (init.find()) variables.add(init.group(1));
+	}
+
+	/**
+	 * Returns {@code true} if {@code identifier} appears as a whole word in {@code expression} —
+	 * used to decide whether an index expression references a given loop variable.
+	 *
+	 * @param expression  the index expression text
+	 * @param identifier  the loop-variable name
+	 * @return            whether the expression references the identifier
+	 */
+	private boolean referencesIdentifier(String expression, String identifier) {
+		return Pattern.compile("\\b" + Pattern.quote(identifier) + "\\b").matcher(expression).find();
+	}
+
+	/**
+	 * Returns the index of the {@code \}} that closes the {@code \{} preceding {@code start},
+	 * accounting for nested braces. Assumes the opening brace has already been consumed.
+	 *
+	 * @param text   the text to scan
+	 * @param start  index of the first character after the opening {@code \{}
+	 * @return       index of the matching {@code \}}, or {@code -1} if unbalanced
+	 */
+	private int matchingBrace(String text, int start) {
+		int depth = 1;
+		for (int i = start; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (c == '{') depth++;
+			else if (c == '}') {
+				depth--;
+				if (depth == 0) return i;
+			}
+		}
+		return -1;
+	}
+
+	/**
+	 * Returns the index of the first {@code ;} at or after {@code start} that is outside any
+	 * nested parentheses, brackets, or braces — the end of a brace-less loop's single statement.
+	 *
+	 * @param text   the text to scan
+	 * @param start  index to scan from
+	 * @return       index of the statement-terminating {@code ;}, or {@code -1} if none
+	 */
+	private int statementEnd(String text, int start) {
+		int depth = 0;
+		for (int i = start; i < text.length(); i++) {
+			char c = text.charAt(i);
+			if (c == '(' || c == '[' || c == '{') depth++;
+			else if (c == ')' || c == ']' || c == '}') depth--;
+			else if (c == ';' && depth == 0) return i;
+		}
+		return -1;
 	}
 
 
@@ -960,6 +1173,10 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	 * rule, which governs writes into a {@link org.almostrealism.hardware.MemoryData}. No
 	 * instance overload takes five arguments; the widest takes two. If one is ever added,
 	 * this allowance has to be revisited, because arity is what distinguishes them.</p>
+	 *
+	 * <p>This test governs only the argument <em>shape</em>; whether a sanctioned
+	 * {@code setMem(index, value)} is nonetheless a per-iteration bulk write is decided
+	 * separately by {@link #isLoopDerivedIndex}.</p>
 	 *
 	 * @param argString  the raw text between the call's parentheses (comment/string masked)
 	 * @param masked     the whole masked file, used to resolve a leading identifier's type
