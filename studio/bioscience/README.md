@@ -178,10 +178,12 @@ rates agree with Brian2's within the tolerance above at 100, 150 and 200 Hz. A M
 takes about 9 minutes on Metal and needs `AR_HARDWARE_MEMORY_SCALE=6`.
 
 On MaleCNS the model is not as sparse as on FlyWire. At the model's own synapse weight, any input of
-this size (sugar GRNs or not) ignites widespread activity across about 13k neurons. The negative
-control (`maleCnsNonGustatoryInputLeavesMn9Silent`) therefore finds MN9 at a few hertz rather than
-silent, in Brian2 as well as on the platform, and that test fails until the criterion for MaleCNS is
-settled.
+this size (sugar GRNs or not) ignites widespread activity across about 13k neurons, so the published
+model fires MN9 at a few hertz under the negative control's input, in Brian2 as well as on the
+platform. The MaleCNS control (`maleCnsNonGustatoryInputIsSelectiveForMn9`) is therefore held to
+selectivity rather than silence: each MN9 at no more than 5% of its rate in the Brian2 150 Hz sugar
+reference. The FlyWire control still requires MN9 silent. See
+[the internals page](../../docs/internals/neuron-level-connectome-simulation.md), section 6.
 
 ## Tests
 
