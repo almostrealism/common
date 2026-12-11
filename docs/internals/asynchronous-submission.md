@@ -114,6 +114,36 @@ pending = step.submit(pending);
 Work that a listener would do on the device belongs in a compiled operation submitted next to it,
 not inside the listener, so that only the code that truly runs on the host makes the host wait.
 
+## Evaluations with arguments
+
+`Submittable` is the contract for operations, which take no arguments. An evaluation that takes
+arguments or writes into a destination it is given (an addition into a range of a buffer, a
+compiled kernel re-run into a window it owns) is submitted through its `StreamingEvaluable` form
+instead: `Delivery.request(evaluable, destination, dependsOn, args...)` requests the evaluation
+bound to the destination, ordered after `dependsOn`, and returns once the dispatch has been
+issued; the delivery's `getCompletion()` is what the next step chains on, exactly as a
+`submit` result is. It requests `evaluable.into(destination)`, never `evaluable` itself, so the
+compiled work is reused rather than built again for the request.
+
+```java
+Evaluable<PackedCollection> add = add(v(shape(-1), 0), v(shape(-1), 1)).get();
+
+Semaphore pending = null;
+for (PackedCollection note : notes) {
+    PackedCollection window = destination.range(note.getShape());
+    pending = Delivery.request(add, window, pending, window, note).getCompletion();
+}
+if (pending != null) pending.waitFor();   // one wait, where the destination is read
+```
+
+`AudioSumProvider.sum(dest, in, dependsOn)` is this for audio additions, and the pattern renderer
+uses it: the cached notes a render adds into its destination, and each batched window, are chained
+and waited once, where they had been waited one addition at a time. On Metal every wait commits the
+open command buffer and blocks until the GPU has run it, so this is one GPU round trip per render
+instead of one per note. For the curated real-time scene (`GenerateAudioFileTest`, four minutes of
+audio in 1024-frame buffers) it removed about 45 of the 99 waits per buffer, and on an M1 Ultra the
+render took 405 seconds instead of 467.
+
 ## Operations with no data dependency
 
 `Submittable.unordered()` returns an operation that is issued at once, with no dependency, and

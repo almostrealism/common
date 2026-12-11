@@ -17,6 +17,7 @@
 package org.almostrealism.audio;
 
 import io.almostrealism.compute.Process;
+import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
@@ -48,7 +49,10 @@ import java.util.List;
  *
  * <p>All four kernels are expressed as a single composed
  * {@link CollectionProducer} that the framework compiles to one native kernel.
- * No {@code evaluate()} calls occur inside any of the builder methods.</p>
+ * No {@code evaluate()} calls occur inside any of the builder methods. A compiled
+ * dispatch runs when its caller, at the pipeline boundary, requests it into the
+ * window this renderer owns ({@link #requestSssWindow(int)},
+ * {@link #requestPercWindow(int, boolean)}).</p>
  *
  * <p>The construction parameters ({@code n}, {@code sourceLength},
  * {@code targetLength}, {@code sampleRate}, {@code filterOrder}) are fixed at
@@ -130,6 +134,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			for (PackedCollection source : percSources) releases.add(() -> Destroyable.destroy(source));
 		releases.add(() -> Destroyable.destroy(sssScalars));
 		releases.add(() -> Destroyable.destroy(percScalars));
+		releases.add(() -> Destroyable.destroy(window));
 		releases.add(() -> Destroyable.destroy(sssDispatch));
 		releases.add(() -> Destroyable.destroy(sssSourcesClear));
 		releases.add(() -> Destroyable.destroy(percDispatchDry));
@@ -143,12 +148,69 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssScalars = null;
 			percSources = null;
 			percScalars = null;
+			window = null;
 			sssDispatch = null;
 			sssSourcesClear = null;
 			percDispatchDry = null;
 			percDispatchWet = null;
 			percSourcesClear = null;
 		}
+	}
+
+	/**
+	 * The {@code [targetLength]} buffer every dispatch of this renderer is requested into by
+	 * {@link #requestWindow(Evaluable)}; built on first use, released by {@link #destroy()}.
+	 */
+	private PackedCollection window;
+
+	/**
+	 * Requests the {@link #sssDispatch(int) SSS dispatch} into the window this renderer owns,
+	 * without waiting for it, and returns the window as it is delivered. Its contents are valid
+	 * once the delivery's {@link Delivery#getCompletion() completion} has fired. Every dispatch of
+	 * this renderer writes the same window, so it must be read before the next request is issued.
+	 *
+	 * @param layers the number of source layers (the SSS aggregation arity)
+	 * @return the delivery of the {@code [targetLength]} window, already delivered
+	 */
+	public Delivery<PackedCollection> requestSssWindow(int layers) {
+		return requestWindow(sssDispatch(layers));
+	}
+
+	/**
+	 * Requests the {@link #percDispatch(int, boolean) percussion dispatch} of the given voicing into
+	 * the window this renderer owns, without waiting for it, and returns the window as it is
+	 * delivered. Its contents are valid once the delivery's {@link Delivery#getCompletion()
+	 * completion} has fired. Every dispatch of this renderer writes the same window, so it must be
+	 * read before the next request is issued.
+	 *
+	 * @param layers the number of source layers (the percussion aggregation arity)
+	 * @param wet    whether to request the wet dispatch (with the volume envelope) or the dry dispatch
+	 * @return the delivery of the {@code [targetLength]} window, already delivered
+	 */
+	public Delivery<PackedCollection> requestPercWindow(int layers, boolean wet) {
+		return requestWindow(percDispatch(layers, wet));
+	}
+
+	/**
+	 * Requests one of this renderer's compiled dispatches {@link Evaluable#into(Object) into} the
+	 * window this renderer owns, so that the window is written to the same memory every tick rather
+	 * than to a newly allocated result, and returns the delivery once the dispatch has been issued.
+	 * Its contents are valid once the delivery's {@link Delivery#getCompletion() completion} has
+	 * fired, and a reader chains on that completion rather than waiting for the dispatch.
+	 *
+	 * <p>One window serves the SSS and both percussion dispatches: they produce windows of the same
+	 * width, and a renderer runs one dispatch at a time. The window must therefore be read (added
+	 * into its destination) before the next request on this renderer is issued.</p>
+	 *
+	 * @param dispatch the compiled dispatch, one of this renderer's own
+	 * @return the delivery of the window, already delivered
+	 */
+	private synchronized Delivery<PackedCollection> requestWindow(Evaluable<PackedCollection> dispatch) {
+		if (window == null) {
+			window = new PackedCollection(targetLength);
+		}
+
+		return Delivery.request(dispatch, window, null);
 	}
 
 	/** Compile-once fully-fused SSS dispatch, reused across ticks; built on first {@link #sssDispatch}. */

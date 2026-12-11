@@ -26,6 +26,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Random;
 
 /**
@@ -216,6 +217,53 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 		fillNonZero(percSources);
 		renderer.clearPercSources();
 		assertAllZero("perc", percSources);
+	}
+
+	/**
+	 * A dispatch requested into the renderer's window ({@link BatchedPatternRenderer#requestPercWindow})
+	 * delivers the same window as evaluating it on its own. The window belongs to the renderer:
+	 * every request writes the same {@code [targetLength]} buffer, destroying the renderer releases
+	 * it, and the next request builds a new one, as the renderer's other buffers are rebuilt after
+	 * a release.
+	 */
+	@Test(timeout = 120000)
+	public void requestedWindowMatchesEvaluation() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			renderer.percDispatch(LAYERS, false);
+			fillNonZero(renderer.getPercSources());
+			for (PackedCollection ratio : renderer.getPercRatios()) {
+				ratio.fill(1.0);
+			}
+
+			double[] evaluated = renderer.percDispatch(LAYERS, false).evaluate().toArray(0, TARGET_LENGTH);
+
+			PackedCollection window = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertEquals(TARGET_LENGTH, window.getShape().getTotalSize());
+			double[] written = window.toArray(0, TARGET_LENGTH);
+
+			Assert.assertTrue("the window must not be silent",
+					Arrays.stream(evaluated).anyMatch(v -> Math.abs(v) > 1e-6));
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("window frame " + i, evaluated[i], written[i]);
+			}
+
+			PackedCollection again = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertSame("the renderer must own one window buffer",
+					window.getRootDelegate(), again.getRootDelegate());
+
+			renderer.destroy();
+			Assert.assertTrue("destroying the renderer must release the window buffer", window.isDestroyed());
+
+			PackedCollection rebuilt = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertNotSame("a released window buffer must be rebuilt",
+					window.getRootDelegate(), rebuilt.getRootDelegate());
+			Assert.assertFalse("the rebuilt window buffer must be usable", rebuilt.isDestroyed());
+		} finally {
+			renderer.destroy();
+		}
 	}
 
 	/** Fills every element of each buffer with distinct non-zero values. */
