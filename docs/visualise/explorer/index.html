@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Concept explorer — Almost Realism</title>
+  <link rel="stylesheet" href="../shared/chrome.css">
+  <link rel="stylesheet" href="explorer.css">
+</head>
+<body>
+  <header>
+    <h1>Concept explorer</h1>
+    <div class="search" role="search">
+      <label class="visually-hidden" for="search">Search types, packages and modules</label>
+      <input id="search" type="search" placeholder="Search types, packages, modules…" autocomplete="off">
+      <ul id="results" aria-label="Search results"></ul>
+    </div>
+    <button id="back" type="button" aria-label="Back">←</button>
+    <button id="forward" type="button" aria-label="Forward">→</button>
+    <nav class="breadcrumb" aria-label="Breadcrumb"><ol id="breadcrumb"></ol></nav>
+  </header>
+
+  <main aria-label="3-D view">
+    <canvas id="viewer-canvas" aria-label="Concept graph; select glyphs with the mouse or use search and the start panel"></canvas>
+    <div id="labels"></div>
+    <fieldset id="relationship" class="rel-toggle" aria-label="Relationship edges">
+      <legend>Relationships</legend>
+      <label><input type="radio" name="rel" value="all"> All</label>
+      <label><input type="radio" name="rel" value="inheritance" checked> Inheritance</label>
+      <label><input type="radio" name="rel" value="off"> Off</label>
+    </fieldset>
+    <p id="notice" class="notice" role="status"></p>
+  </main>
+
+  <aside aria-label="Concept and details">
+    <nav id="start" aria-label="Concept start panel">
+      <h2>Start from a concept</h2>
+      <h3>Foundational spine</h3>
+      <ul id="start-spine" class="start-list"></ul>
+      <h3>Alignment families</h3>
+      <ul id="start-families" class="start-list"></ul>
+      <h3>Per-layer maps</h3>
+      <ul id="start-layers" class="start-list"></ul>
+    </nav>
+    <section id="details" aria-label="Details" aria-labelledby="details-title">
+      <p>Choose a concept above, or search, to begin.</p>
+    </section>
+    <section id="legend"></section>
+  </aside>
+
+  <div id="live" class="visually-hidden" aria-live="polite"></div>
+
+  <script type="module">
+    import { loadEnvelope } from '../shared/envelope.js';
+    import { createViewer } from '../shared/viewer.js';
+    import { createChrome, repoLink } from '../shared/chrome.js';
+    import * as concepts from './concepts.js';
+    import { startExplorer } from './explorer.js';
+
+    startExplorer({
+      dataUrl: '../data/concept-graph.json',
+      repoUrl: 'https://github.com/almostrealism/common',
+      loadEnvelope, createViewer, createChrome, repoLink, concepts,
+    });
+  </script>
+</body>
+</html>
