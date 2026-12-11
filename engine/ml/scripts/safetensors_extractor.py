@@ -159,7 +159,8 @@ class SafetensorsCheckpoint:
     is a shard, and each tensor name must belong to exactly one of them.
 
     A malformed shard is rejected with a ``ValueError`` naming the file and,
-    where one is at fault, the tensor: a header longer than the file, not valid
+    where one is at fault, the tensor: a header longer than the file or than the
+    safe cap this reader will allocate for a header, not valid
     JSON, or not a JSON object, a tensor entry missing or mistyping its ``dtype``,
     ``data_offsets`` or ``shape``, an unknown dtype, or a byte range that lies
     outside the data or does not hold exactly the tensor's shape. The tensors'
@@ -172,6 +173,16 @@ class SafetensorsCheckpoint:
     _DTYPES = {"F64": np.float64, "F32": np.float32, "F16": np.float16,
                "BF16": np.uint16, "I64": np.int64, "I32": np.int32,
                "I16": np.int16, "I8": np.int8, "U8": np.uint8, "BOOL": np.bool_}
+
+    # The largest header this reader will read into memory. The declared header
+    # length is read before any of the header is parsed, so an untrusted shard
+    # can name a length of nearly the file's size and, if the file is long enough
+    # (a sparse file costs almost nothing), force a huge allocation before a
+    # single JSON byte is validated. A header is a small JSON object naming each
+    # tensor; no genuine checkpoint comes near this cap, which matches the Java
+    # SafetensorsReference.MAX_SAFE_HEADER_LENGTH and the reference safetensors
+    # implementation's 100 MB limit.
+    MAX_SAFE_HEADER_LENGTH = 100_000_000
 
     def __init__(self, directory):
         import json
@@ -189,6 +200,10 @@ class SafetensorsCheckpoint:
                 if length > size - 8:
                     raise ValueError(f"{path} declares a {length}-byte header "
                                      f"but is only {size} bytes")
+                if length > self.MAX_SAFE_HEADER_LENGTH:
+                    raise ValueError(f"{path} declares a {length}-byte header, which "
+                                     f"exceeds the {self.MAX_SAFE_HEADER_LENGTH}-byte "
+                                     f"limit this reader will allocate for a header")
                 raw = handle.read(length)
                 try:
                     header = json.loads(raw)

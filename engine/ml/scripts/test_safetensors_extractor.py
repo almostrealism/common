@@ -501,6 +501,21 @@ def test_checkpoint_rejects_a_header_longer_than_the_file(tmp_path):
         core.SafetensorsCheckpoint(str(tmp_path))
 
 
+def test_checkpoint_rejects_a_header_over_the_safe_cap(tmp_path):
+    """A header length within the file but above the safe cap is rejected before it
+    is read, so a sparse shard cannot force a huge allocation before any JSON is
+    validated. The file is written sparse (seek past the declared header) so the
+    test does not materialize the full header on disk."""
+    length = core.SafetensorsCheckpoint.MAX_SAFE_HEADER_LENGTH + 1
+    with open(tmp_path / "model.safetensors", "wb") as f:
+        f.write(struct.pack("<Q", length))
+        f.seek(8 + length - 1)
+        f.write(b"\0")
+
+    with pytest.raises(ValueError, match="exceeds the .* limit this reader will allocate"):
+        core.SafetensorsCheckpoint(str(tmp_path))
+
+
 def test_checkpoint_reads_an_empty_tensor_at_the_end(tmp_path):
     header = {"a": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]},
               "e": {"dtype": "F32", "shape": [0], "data_offsets": [4, 4]}}
