@@ -276,6 +276,8 @@ console.log(JSON.stringify({
   staleWithSelect: await start('?concept=gap:1.7&select=x.B', true),
   staleWithoutWebgl: await start('?concept=spine:missing', false),
   selectOnly: await start('?select=x.C', true),
+  malformed: await start('?concept=garbage', true),
+  malformedWithSelect: await start('?concept=gap:1&select=x.B', true),
 }));
 """
 
@@ -399,6 +401,23 @@ class TestConceptsUnderNode(unittest.TestCase):
         self.assertEqual(out["notice"], "")
         self.assertEqual(out["calls"], [["select", "x.C"]])
         self.assertEqual(out["urls"][-1], "?select=x.C")
+
+    def test_malformed_concept_deep_link_is_reported_and_dropped(self):
+        """A ``?concept=`` that does not parse as a concept token is reported
+        verbatim, removed from the URL, and highlights nothing."""
+        out = self._run(_STARTUP_RUNNER)["malformed"]
+        self.assertEqual(out["notice"], "The linked concept garbage is not in this concept graph; "
+                                        "choose one from the start panel.")
+        self.assertEqual(out["urls"][-1], "/explorer/")
+        self.assertEqual(out["calls"], [])
+
+    def test_malformed_concept_deep_link_falls_back_to_select(self):
+        """A gap token missing its index is reported, and the ``?select=``
+        beside it still applies and becomes the only state in the URL."""
+        out = self._run(_STARTUP_RUNNER)["malformedWithSelect"]
+        self.assertIn("The linked concept gap:1 is not", out["notice"])
+        self.assertEqual(out["calls"], [["select", "x.B"]])
+        self.assertEqual(out["urls"][-1], "?select=x.B")
 
     def test_relationship_edge_filter(self):
         out = self._run(_CONCEPTS_RUNNER)

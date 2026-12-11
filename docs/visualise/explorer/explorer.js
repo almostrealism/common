@@ -38,7 +38,8 @@ function linkButton(label, onClick, title) {
  *
  * On load the URL state applies `?concept=` first, else `?select=`. A concept
  * token that no longer names anything in this graph (a family renumbered by a
- * later export, say) is reported in the notice and dropped from the URL, and the
+ * later export, say), or that does not parse as a concept at all, is reported
+ * verbatim in the notice and dropped from the URL, and the
  * `?select=` fallback, if any, applies instead, so a stale link is never silent.
  *
  * @param {object} deps the injected dependencies
@@ -168,8 +169,8 @@ export async function startExplorer(deps) {
 
   function applyInitialState() {
     if (initial.concept && selectConcept(initial.concept)) return;
-    if (initial.concept) {
-      const token = concepts.formatConcept(initial.concept);
+    const token = new URLSearchParams(location.search).get('concept');
+    if (token) {
       const message = `The linked concept ${token} is not in this concept graph; choose one from the start panel.`;
       notice.textContent = notice.textContent ? `${notice.textContent} ${message}` : message;
       updateUrl();
