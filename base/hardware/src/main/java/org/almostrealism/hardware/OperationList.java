@@ -955,7 +955,9 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * kernel either, since {@link #isComputation()} reports {@code false} for a preserved list.
 	 * Fusing would run every member per kernel index, so a member reading an element another
 	 * index of an earlier member writes could observe it before it is written. For the same
-	 * reason, a list that contains a preserved list is not compiled as a single kernel.</p>
+	 * reason, a list that contains a preserved list is not compiled as a single kernel. The
+	 * boundaries also survive a containing list's restructuring: {@link #optimize(ProcessContext)}
+	 * returns a preserved list unchanged, and {@link #flatten()} keeps it nested.</p>
 	 *
 	 * @return this list
 	 */
@@ -1167,14 +1169,18 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * Flattens nested operation lists into a single level where possible.
 	 *
 	 * <p>Nested lists that have no specific compute requirements are inlined into the parent.
-	 * Lists with explicit requirements are kept as nested entries.</p>
+	 * Lists with explicit requirements are kept as nested entries, and a
+	 * {@link #preserveStructure() structure-preserving} list is kept as it is, since inlining
+	 * its members would let them fuse with the parent's.</p>
 	 *
 	 * @return A new flattened {@link OperationList}
 	 */
 	public OperationList flatten() {
 		OperationList flat = stream()
 				.flatMap(o -> {
-					if (o instanceof OperationList) {
+					if (o instanceof OperationList && ((OperationList) o).preserveStructure) {
+						return Stream.of(o);
+					} else if (o instanceof OperationList) {
 						OperationList original = (OperationList) o;
 						OperationList op = original.flatten();
 
@@ -1259,6 +1265,11 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * <p><strong>Note:</strong> This method only groups consecutive same-count operations.
 	 * It does <em>not</em> reorder operations. Execution order is always preserved.</p>
 	 *
+	 * <p>A {@link #preserveStructure() structure-preserving} list is returned unchanged. A
+	 * parent list's optimization optimizes each of its children, so without this a preserved
+	 * list nested in an optimized parent would be segmented or regenerated into new lists that
+	 * no longer preserve its member boundaries.</p>
+	 *
 	 * @param context The process context for optimization decisions
 	 * @return The optimized process, potentially restructured with sub-lists
 	 * @see #enableSegmenting
@@ -1266,6 +1277,7 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 */
 	@Override
 	public ParallelProcess<Process<?, ?>, Runnable> optimize(ProcessContext context) {
+		if (preserveStructure) return this;
 		if (!enableSegmenting || size() <= 1 || isUniform()) return optimizeAndSubdivide(context);
 
 		boolean match = IntStream.range(1, size()).anyMatch(i -> Countable.countLong(get(i - 1)) == Countable.countLong(get(i)));

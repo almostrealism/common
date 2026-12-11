@@ -26,6 +26,7 @@ import org.almostrealism.hardware.OperationList;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
@@ -155,6 +156,59 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 		assertEquals(8.0, first.toDouble(3));
 		assertEquals(3.0, second.toDouble(0));
 		assertEquals(9.0, second.toDouble(3));
+	}
+
+	/**
+	 * A {@link OperationList#preserveStructure() preserved} list keeps its member boundaries when
+	 * a containing list is restructured. With segmenting enabled, optimizing the preserved list
+	 * itself (as a parent's optimization does for each child) returns the same list rather than
+	 * grouping its two four-element members into a new, fusible sub-list; flattening a parent
+	 * keeps the preserved list nested rather than inlining its members; and the parent,
+	 * automatically optimized by {@code get()}, still computes every value, including the second
+	 * member's read of what the first writes.
+	 */
+	@Test(timeout = 120000)
+	public void preserveStructureSurvivesParentRestructuring() {
+		boolean segmenting = OperationList.enableSegmenting;
+		boolean auto = OperationList.enableAutomaticOptimization;
+		OperationList.enableSegmenting = true;
+		OperationList.enableAutomaticOptimization = true;
+
+		PackedCollection source = pack(1.0, 2.0, 3.0, 4.0);
+		PackedCollection first = new PackedCollection(4);
+		PackedCollection second = new PackedCollection(4);
+		PackedCollection scalar = new PackedCollection(1);
+		PackedCollection last = new PackedCollection(3);
+
+		try {
+			OperationList op = new OperationList("preserve");
+			op.preserveStructure();
+			op.add(a("first", cp(first.traverseEach()), cp(source.traverseEach()).multiply(2.0)));
+			op.add(a("second", cp(second.traverseEach()), cp(first.traverseEach()).add(1.0)));
+			op.add(a("scalar", cp(scalar), c(5.0)));
+			Assert.assertSame(op, op.optimize());
+
+			OperationList parent = new OperationList("parent");
+			parent.add(op);
+			parent.add(a("last", cp(last.traverseEach()), cp(pack(1.0, 2.0, 3.0).traverseEach()).add(6.0)));
+			assertFalse(parent.isUniform());
+
+			OperationList flat = parent.flatten();
+			assertEquals(2, flat.size());
+			Assert.assertSame(op, flat.get(0));
+
+			parent.get().run();
+			assertEquals(2.0, first.toDouble(0));
+			assertEquals(8.0, first.toDouble(3));
+			assertEquals(3.0, second.toDouble(0));
+			assertEquals(9.0, second.toDouble(3));
+			assertEquals(5.0, scalar.toDouble(0));
+			assertEquals(7.0, last.toDouble(0));
+			assertEquals(9.0, last.toDouble(2));
+		} finally {
+			OperationList.enableSegmenting = segmenting;
+			OperationList.enableAutomaticOptimization = auto;
+		}
 	}
 
 	/**

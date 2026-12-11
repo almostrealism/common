@@ -82,6 +82,12 @@ kernel either (fusing would run every member per kernel index, letting a member
 read an element another index of an earlier member has not yet written), and a
 list that contains a preserved list is not compiled as a single kernel.
 
+The boundaries also survive restructuring of a containing list. Optimizing a
+parent list optimizes each of its children, and `optimize()` returns a preserved
+list unchanged rather than segmenting or regenerating it into new lists that
+would drop the mark. `flatten()` likewise keeps a preserved list nested instead
+of inlining its members into the parent.
+
 ### What `optimize()` Does
 
 `optimize()` is the entry point to the Process optimization pipeline. It:
