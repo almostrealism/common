@@ -19,6 +19,7 @@ package io.almostrealism.scope.test;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.Statement;
 import io.almostrealism.expression.Cosine;
+import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.Sine;
 import io.almostrealism.expression.StaticReference;
@@ -26,6 +27,7 @@ import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
 import io.almostrealism.scope.ExpressionCache;
 import io.almostrealism.scope.Scope;
+import io.almostrealism.scope.ScopeSettings;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -114,6 +116,34 @@ public class TranscendentalReplacementTest extends TestSuiteBase {
 					cache.getFrequentExpressions().contains(cos));
 			Assert.assertTrue("recreated sin(x) should be a frequent expression",
 					cache.getFrequentExpressions().contains(sin));
+		});
+	}
+
+	/**
+	 * A function whose recreation folds through its factory, as {@link Exp} does, is counted once
+	 * for each recreation and not twice. Recreated alongside {@code cos(x)}, whose node is built
+	 * directly, {@code exp(x)} must become frequent after exactly as many recreations; counting
+	 * each of its recreations twice would make it frequent sooner.
+	 */
+	@Test(timeout = 60000)
+	public void recreatedFunctionsAreCountedOnce() {
+		Expression<Double> exp = Exp.of(new StaticReference<>(Double.class, "x"));
+		Expression<Double> cos = Cosine.of(new StaticReference<>(Double.class, "x"));
+		int rounds = 2 * ScopeSettings.getExpressionCacheFrequencyThreshold() + 2;
+		ExpressionCache cache = new ExpressionCache();
+
+		cache.use(() -> {
+			for (int k = 0; k < rounds; k++) {
+				exp.generate(List.of(new StaticReference<>(Double.class, "x")));
+				cos.generate(List.of(new StaticReference<>(Double.class, "x")));
+
+				List<Expression<?>> frequent = cache.getFrequentExpressions();
+				Assert.assertEquals("exp(x) and cos(x) after " + (k + 1) + " recreations",
+						frequent.contains(cos), frequent.contains(exp));
+			}
+
+			Assert.assertTrue("recreated exp(x) should be a frequent expression",
+					cache.getFrequentExpressions().contains(exp));
 		});
 	}
 

@@ -74,7 +74,9 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 
 	/**
 	 * Builds a new node of this function's type around the given operand, as used by
-	 * {@link #recreate(List)}.
+	 * {@link #recreate(List)}. The node must not be {@link Expression#process() processed}, because
+	 * {@link #recreate(List)} processes it; an implementation that also folds a constant operand
+	 * uses {@link #foldOrCreate(DoubleUnaryOperator, Expression, Function)} rather than its factory.
 	 *
 	 * @param input the operand for the new node
 	 * @return a new expression of this function's type
@@ -94,9 +96,10 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>The new node is {@link Expression#process() processed}, as the node built by
-	 * {@link #of(DoubleUnaryOperator, Expression, Function)} is, so that a function
-	 * recreated while a kernel is simplified is counted by the active expression cache.</p>
+	 * <p>The new node is {@link Expression#process() processed} exactly once, as the node built by
+	 * {@link #of(DoubleUnaryOperator, Expression, Function)} is, so that a function recreated while
+	 * a kernel is simplified is counted by the active expression cache. {@link #createNode(Expression)}
+	 * therefore returns an unprocessed node; a constant it folds to is returned as it is.</p>
 	 */
 	@Override
 	public Expression<Double> recreate(List<Expression<?>> children) {
@@ -104,7 +107,8 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 			throw new UnsupportedOperationException();
 		}
 
-		return createNode(children.get(0)).process();
+		// TODO(review): Floor/Ceiling.createNode call of() (already processed), so recreate counts them twice.
+		return processUnlessConstant(createNode(children.get(0)));
 	}
 
 	/**
@@ -181,6 +185,43 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 	private static Expression<Double> foldOrBuild(DoubleUnaryOperator fold, DoublePredicate accept,
 												  Expression<?> input,
 												  Function<Expression<Double>, ? extends Expression<Double>> node) {
+		return processUnlessConstant(foldOrCreate(fold, accept, input, node));
+	}
+
+	/**
+	 * Folds a constant operand to a {@link DoubleConstant} like
+	 * {@link #of(DoubleUnaryOperator, Expression, Function)}, but returns a built node without
+	 * {@link Expression#process() processing} it. This is the form a {@link #createNode(Expression)}
+	 * implementation uses when its recreation should fold a constant operand, since
+	 * {@link #recreate(List)} processes the result itself and a second lookup would count the node
+	 * twice in the active {@link io.almostrealism.scope.ExpressionCache}.
+	 *
+	 * @param fold  the {@link Math} operation applied when the operand is a compile-time constant
+	 * @param input the operand
+	 * @param node  builds the function node from the widened operand when folding does not apply
+	 * @return a {@link DoubleConstant} when the operand is constant, otherwise {@code node}'s
+	 *         unprocessed result
+	 */
+	protected static Expression<Double> foldOrCreate(DoubleUnaryOperator fold, Expression<?> input,
+													 Function<Expression<Double>, ? extends Expression<Double>> node) {
+		return foldOrCreate(fold, v -> true, input, node);
+	}
+
+	/**
+	 * Folds a constant operand to a {@link DoubleConstant} when {@code accept} admits the folded
+	 * value, and otherwise widens the operand with {@link Expression#toDouble()} and lets
+	 * {@code node} build the expression, without processing it.
+	 *
+	 * @param fold   the {@link Math} operation applied when the operand is a compile-time constant
+	 * @param accept decides which folded values are kept as a constant rather than built as a node
+	 * @param input  the operand
+	 * @param node   builds the function node from the widened operand when folding does not apply
+	 * @return a {@link DoubleConstant} when the operand is constant and {@code accept} admits its
+	 *         folded value, otherwise {@code node}'s unprocessed result
+	 */
+	private static Expression<Double> foldOrCreate(DoubleUnaryOperator fold, DoublePredicate accept,
+												   Expression<?> input,
+												   Function<Expression<Double>, ? extends Expression<Double>> node) {
 		OptionalDouble d = input.doubleValue();
 
 		if (d.isPresent()) {
@@ -190,6 +231,17 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 			}
 		}
 
-		return node.apply(input.toDouble()).process();
+		return node.apply(input.toDouble());
+	}
+
+	/**
+	 * {@link Expression#process() Processes} a built function node so the active expression cache
+	 * counts it, and returns a folded constant unchanged.
+	 *
+	 * @param expression a folded constant or a newly built, unprocessed function node
+	 * @return the constant, or the processed node
+	 */
+	private static Expression<Double> processUnlessConstant(Expression<Double> expression) {
+		return expression.doubleValue().isPresent() ? expression : expression.process();
 	}
 }

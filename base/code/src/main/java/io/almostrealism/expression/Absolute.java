@@ -82,9 +82,15 @@ public class Absolute extends UnaryMathFunction {
 	@Override
 	protected double applyToDouble(double operand) { return Math.abs(operand); }
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Folds a constant operand as {@link #of(Expression)} does, but leaves processing to
+	 * {@link #recreate(java.util.List)}.</p>
+	 */
 	@Override
 	protected Expression<Double> createNode(Expression<?> input) {
-		return of(input);
+		return foldOrCreate(Math::abs, input, Absolute::new);
 	}
 
 	/**
