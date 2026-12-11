@@ -59,30 +59,29 @@ Production melodic rendering flows:
 → `buildBatchedSssChainPlacedFromScalars(...)` → `voicedSss(...)` → `filterVolume2D(...)`.
 
 - `sssDispatch` compiles the whole chain with **plain `producer.get()`**, not the
-  optimizing entry point
-  (`BatchedPatternRenderer.java:338`, and the method javadoc at
-  `BatchedPatternRenderer.java:281-303` states this deliberately).
-- `filterVolume2D` (`BatchedPatternRenderer.java:1239-1259`) builds the FIR as
+  optimizing entry point (`BatchedPatternRenderer.sssDispatch`, whose javadoc
+  states this deliberately).
+- `filterVolume2D` in `BatchedPatternRenderer` builds the FIR as
   `lowPass(traverseEach(flatPaddedAudio), flatPaddedCutoff, sampleRate, filterOrder)`.
   Here:
   - `flatPaddedAudio` is the **merged SSS chain** — three per-layer
     `resampleFlat(...)` gathers (`buildResampleProducer`-style fractional lerp,
     two gathers each) multiplied by three per-layer ADSR envelope curves
     (`buildLayerEnvelopeCurve`), summed — all **composite producers**, nothing
-    materialized (`voicedSss`, `BatchedPatternRenderer.java:832-854`).
+    materialized (`voicedSss` in `BatchedPatternRenderer`).
   - `flatPaddedCutoff` feeds `lowPass` → `MultiOrderFilter.create(series,
     lowPassCoefficients(cutoff, sampleRate, order))`
-    (`TemporalFeatures.java:645-654`). `lowPassCoefficients`
-    (`TemporalFeatures.java:576-599`) is a windowed-sinc composite
+    (`lowPass` in `TemporalFeatures`). `lowPassCoefficients`
+    in `TemporalFeatures` is a windowed-sinc composite
     (`sin(...)/k`, Hamming `cos(...)` window) over the cutoff curve, which is
     itself `buildVolumeEnvelopeCurve(filterAdsr...).multiply(filterPeak)` — another
-    ADSR composite (`buildBatchedSssChainPlacedFromScalars`,
-    `BatchedPatternRenderer.java:966-968`).
-- `MultiOrderFilter.getScope` (`MultiOrderFilter.java:320-383`) runs a
+    ADSR composite (`buildBatchedSssChainPlacedFromScalars` in
+    `BatchedPatternRenderer`).
+- `MultiOrderFilter.getScope` runs a
   `Repeated` loop `i = 0 .. filterOrder` per output sample, and **inside the
   loop body** reads both the input series (`input.getValueAt(index)`) and the
-  coefficient (`coefficients.getValue(kernel(), i)` on the per-sample branch,
-  `MultiOrderFilter.java:361-362`). Because both operands are inline composites,
+  coefficient (`coefficients.getValue(kernel(), i)` on the per-sample branch).
+  Because both operands are inline composites,
   the compiler re-emits the entire gather-and-envelope expression **`filterOrder + 1`
   times per output sample** — 41 times for the production order-40 filter.
 
@@ -91,10 +90,10 @@ gathers, three per-layer ADSR envelopes, the filter-cutoff ADSR envelope, and
 the windowed-sinc evaluation. That is the 4× regression.
 
 `MultiOrderFilter` already *knows* this shape: `perSampleTimeVarying`
-(`MultiOrderFilter.java:236-246, 316-317`) is set when the coefficient bank is
+in `MultiOrderFilter` is set when the coefficient bank is
 `[samples, taps]` with one row per output sample, which is exactly what a cutoff
-*curve* produces. The constructor and `create` (`MultiOrderFilter.java:468-480`)
-classify the bank correctly; this is the correct per-sample FIR that commit
+*curve* produces. The constructor and `create` classify the bank correctly;
+this is the correct per-sample FIR that commit
 `2b1b38b08` restored and that **must stay**.
 
 ### 1.2 Why the fix is correct and must stay
@@ -114,7 +113,6 @@ d9a6a875. The percussion dispatch
 
 `BatchedPatternLayerRenderer.dispatchWindowPercussion` →
 `BatchedPatternRenderer.percDispatch` → `buildBatchedPercussionChainPlaced`
-(`BatchedPatternRenderer.java:648-666`)
 
 has **no FIR stage at all**: it is resample + (optional wet volume envelope) +
 `scatterAddFlat`. There is no `filterVolume2D`, no `MultiOrderFilter`, no
@@ -122,8 +120,8 @@ per-tap loop. The per-tap re-evaluation that slows the SSS path **cannot** occur
 on the percussion path.
 
 Therefore the 600 s timeout in `AudioSceneMultiGenomeTest#multiGenomePatternRender`,
-whose captured stack happens to sit in `dispatchWindowPercussion:719 →
-accumulateBatchedOutput:198`, is best explained not by percussion being slow in
+whose captured stack happens to sit in `dispatchWindowPercussion →
+accumulateBatchedOutput`, is best explained not by percussion being slow in
 itself but by the **melodic SSS dispatches dominating total render time across
 100 genomes** — the single stack snapshot at the 600 s mark is wherever the last
 tick's thread happened to be parked, not proof that percussion is the
@@ -187,9 +185,8 @@ paddedTotal` (≈ 89 MB); the plan assumes the simpler A1-plus-bank layout.
 Both are **bounded** — one allocation per distinct renderer shape, reused across
 all 3000+ ticks — which is the decisive difference from Candidate B (see below).
 The existing source/scalar buffers are already renderer-owned on exactly this
-basis (`sssSources`, `sssScalars`, freed in `destroy()`,
-`BatchedPatternRenderer.java:124-152`); the new buffers slot into the same
-lifecycle.
+basis (`sssSources`, `sssScalars`, freed in `destroy()`); the new buffers slot
+into the same lifecycle.
 
 **Ownership / freeing:** `BatchedPatternRenderer` allocates the buffers lazily in
 `sssDispatch(layers)` (as it already does for `sssScalars`/`sssSources`) and
@@ -206,7 +203,7 @@ the same lock with no new concurrency surface.
   launches per tick instead of 1. The launch overhead is negligible against the
   41× compute saved. The materialize stage writes contiguous buffers and
   batches into one command-buffer commit (the same pattern `clearSssSources`
-  already uses to avoid per-layer commits, `BatchedPatternRenderer.java:357-369`).
+  already uses to avoid per-layer commits).
   No per-eval allocation on any backend — the win that matters on Metal/CUDA,
   where the reverted optimizer path exhausted device memory.
 
@@ -219,7 +216,7 @@ because it predates the per-sample FIR becoming a real 41-tap filter.
 
 This mechanism **already exists in the tree** (merged from
 PLAN-20261205 / PR #1247): `MultiOrderFilter.optimize(ProcessContext, Process)`
-(`MultiOrderFilter.java:410-418`) isolates the non-destination children of a
+isolates the non-destination children of a
 `perSampleTimeVarying` filter, so `Process.optimize` materializes the
 repeatedly-read series and coefficients at a kernel boundary. It is a sanctioned
 per-child optimizer hook (the default `ParallelProcess` behaviour is
