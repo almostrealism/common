@@ -16,93 +16,78 @@
 
 package org.almostrealism.audio;
 
+import org.almostrealism.io.archive.ArchiveReport;
+
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * The result of importing a {@link SamplePackArchive} into an audio library: the
- * fate of every examined entry, split into what was imported, skipped and
- * rejected, plus a promise that completes once the imported samples have been
- * analysed.
+ * The result of importing a {@link SamplePackArchive} into an audio library. It is
+ * the general {@link ArchiveReport} of the extraction, enriched with the two things
+ * that are specific to a sample-pack import: the pack name recorded for it, and a
+ * promise that completes once the imported samples have been analysed.
  *
- * <p>On {@link Outcome#COMPLETED} every entry was examined and placed, skipped or
- * rejected on its own merits. On {@link Outcome#ABORTED} an archive-level problem
- * (a limit, a destination I/O failure, or interruption) stopped the import: the
- * files it had placed were rolled back, so {@link #imported()} is empty, while
- * {@link #skipped()} and {@link #rejected()} still describe what was examined
- * before the abort — including the entry at which it aborted — so a caller can
- * show why it stopped.</p>
+ * <p>The extraction's own vocabulary carries over unchanged: on
+ * {@link ArchiveReport.Outcome#COMPLETED} every entry was examined and placed,
+ * skipped or rejected on its own merits; on {@link ArchiveReport.Outcome#ABORTED}
+ * an archive-level problem rolled the placed files back, so {@link #imported()} is
+ * empty while {@link #skipped()} and {@link #rejected()} still describe what was
+ * examined. An entry rejected as {@link ArchiveReport.Reason#INVALID_CONTENT} is one
+ * whose bytes are not a readable WAV.</p>
  *
- * @param packName    the pack name recorded for this import
- * @param destination the directory the archive was expanded into
- * @param outcome     whether the import completed or was aborted
- * @param imported    entries placed as new library files
- * @param skipped     entries not placed because they were unsupported, OS
- *                    metadata, or already present by content
- * @param rejected    entries refused as unsafe or unusable, and on an abort the
- *                    entry that triggered it
- * @param analysis    completes once every imported and already-present sample has
- *                    been analysed; never {@code null}
+ * @param packName the pack name recorded for this import
+ * @param archive  the general extraction report: the fate of every examined entry
+ * @param analysis completes once every imported and already-present sample has been
+ *                 analysed; never {@code null}
  */
-public record PackImportReport(String packName, Path destination, Outcome outcome,
-							   List<Entry> imported, List<Entry> skipped, List<Entry> rejected,
+public record PackImportReport(String packName, ArchiveReport archive,
 							   CompletableFuture<Void> analysis) {
 
-	/** Whether the import ran to the end or was aborted and rolled back. */
-	public enum Outcome {
-		/** Every entry was examined; placed files remain in the library. */
-		COMPLETED,
-		/** An archive-level problem rolled the import back; nothing was placed. */
-		ABORTED
-	}
-
-	/** Why an entry was skipped or rejected, or why an import aborted. */
-	public enum Reason {
-		// skipped
-		/** Not a format the library reads (not a {@code .wav}). */
-		UNSUPPORTED_FORMAT,
-		/** An OS metadata entry ({@code __MACOSX}, {@code .DS_Store}, …). */
-		METADATA,
-		/** Content already in the library or earlier in this archive. */
-		ALREADY_PRESENT,
-		// rejected
-		/** A path that escapes the destination, or a NUL in the name. */
-		UNSAFE_PATH,
-		/** An absolute path (leading slash, drive prefix, or UNC prefix). */
-		ABSOLUTE_PATH,
-		/** A symbolic-link entry; links are never followed or written. */
-		SYMLINK,
-		/** Two entries share a name, so neither can be read unambiguously. */
-		DUPLICATE_ENTRY,
-		/** A different file already sits at the entry's destination path. */
-		PATH_CONFLICT,
-		/** A {@code .wav} entry whose bytes are not a readable WAV. */
-		UNREADABLE_AUDIO,
-		/** An entry that could not be inflated, is encrypted, or is inconsistent. */
-		CORRUPT_ENTRY,
-		// the entry at which an abort happened
-		/** The archive declares or contains more entries than allowed. */
-		ENTRY_LIMIT,
-		/** A size limit (total or per entry) was crossed. */
-		SIZE_LIMIT,
-		/** An entry expanded beyond the allowed compression ratio. */
-		RATIO_LIMIT,
-		/** The destination could not be written, or the import was interrupted. */
-		IO_FAILURE
+	/**
+	 * Returns the directory the archive was expanded into.
+	 *
+	 * @return the destination
+	 */
+	public Path destination() {
+		return archive.destination();
 	}
 
 	/**
-	 * One archive entry's fate.
+	 * Returns whether the import completed or was aborted and rolled back.
 	 *
-	 * @param name       the entry's name as the archive spells it
-	 * @param reason     why it was skipped or rejected, or {@code null} for an
-	 *                   imported entry
-	 * @param file       the library file: the newly placed file for an imported
-	 *                   entry, the existing file for an already-present one, or
-	 *                   {@code null} when not applicable
-	 * @param identifier the entry's content identifier, or {@code null} when it
-	 *                   was never computed
+	 * @return the outcome
 	 */
-	public record Entry(String name, Reason reason, Path file, String identifier) { }
+	public ArchiveReport.Outcome outcome() {
+		return archive.outcome();
+	}
+
+	/**
+	 * Returns the entries placed as new library files.
+	 *
+	 * @return the imported entries
+	 */
+	public List<ArchiveReport.Entry> imported() {
+		return archive.extracted();
+	}
+
+	/**
+	 * Returns the entries not placed because they were unsupported, OS metadata, or
+	 * already present by content.
+	 *
+	 * @return the skipped entries
+	 */
+	public List<ArchiveReport.Entry> skipped() {
+		return archive.skipped();
+	}
+
+	/**
+	 * Returns the entries refused as unsafe or unusable, and on an abort the entry
+	 * that triggered it.
+	 *
+	 * @return the rejected entries
+	 */
+	public List<ArchiveReport.Entry> rejected() {
+		return archive.rejected();
+	}
 }

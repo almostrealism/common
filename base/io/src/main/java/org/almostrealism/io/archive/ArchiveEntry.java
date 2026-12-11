@@ -14,9 +14,7 @@
  * limitations under the License.
  */
 
-package org.almostrealism.audio;
-
-import org.almostrealism.audio.data.FileWaveDataProviderNode;
+package org.almostrealism.io.archive;
 
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -24,11 +22,16 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 
 /**
- * One entry of a {@link SamplePackArchive} as its central directory lists it. An
- * entry knows its own name, its declared sizes and its unix mode, and from those
- * it can classify itself (directory, metadata, symbolic link, supported audio)
- * and resolve itself to a safe destination path. These are the archive's own
- * state, which is why the rules live here rather than in a separate validator.
+ * One entry of an {@link Archive} as its central directory lists it. An entry
+ * knows its own name, its declared sizes and its unix mode, and from those it can
+ * classify itself (directory, metadata, symbolic link) and resolve itself to a
+ * safe destination path. These are the archive's own state, which is why the rules
+ * live here rather than in a separate validator.
+ *
+ * <p>Whether an entry is a <em>format</em> an extraction wants is not asked here,
+ * because that is not a property of the entry — it is a decision of the extraction
+ * (see {@link Archive.Extraction#accepts(ArchiveEntry)}). An entry only reports what
+ * it unambiguously is.</p>
  *
  * @param name           the entry name as the archive spells it, separators and all
  * @param compressedSize the compressed size the central directory declares
@@ -63,7 +66,7 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	/**
 	 * Returns whether this entry is a symbolic link, from the unix mode bits read
 	 * out of the central directory. Links are rejected and never followed, so a
-	 * link whose data is a path can never reach the file system or analysis.
+	 * link whose data is a path can never reach the file system.
 	 *
 	 * @return true if the unix mode marks a symbolic link
 	 */
@@ -74,7 +77,7 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	/**
 	 * Returns whether either declared size is the ZIP64 sentinel, meaning the real
 	 * compressed or uncompressed size lives in a ZIP64 extra field rather than in
-	 * the central-directory record. The importer rejects such an entry because the
+	 * the central-directory record. An extraction rejects such an entry because the
 	 * declared sizes it reads then understate the entry and cannot be trusted for
 	 * the up-front size and compression-ratio bounds.
 	 *
@@ -85,8 +88,8 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	}
 
 	/**
-	 * Returns whether this entry is operating-system metadata the library has no
-	 * use for: anything under a {@code __MACOSX} folder, a {@code .DS_Store}, an
+	 * Returns whether this entry is operating-system metadata that an extraction has
+	 * no use for: anything under a {@code __MACOSX} folder, a {@code .DS_Store}, an
 	 * AppleDouble ({@code ._*}) sidecar, or a Windows {@code Thumbs.db} /
 	 * {@code desktop.ini}.
 	 *
@@ -103,17 +106,6 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 				|| fileName.startsWith("._")
 				|| fileName.equalsIgnoreCase("Thumbs.db")
 				|| fileName.equalsIgnoreCase("desktop.ini");
-	}
-
-	/**
-	 * Returns whether this entry is an audio file the library reads, deferring to
-	 * {@link FileWaveDataProviderNode#isSupported(String)} so the tree and the
-	 * importer share one definition of "supported".
-	 *
-	 * @return true if the file name is a supported audio format
-	 */
-	public boolean isSupported() {
-		return FileWaveDataProviderNode.isSupported(fileName());
 	}
 
 	/**
@@ -137,7 +129,7 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	 *
 	 * <p>This covers only what the name alone can prove. The containment check
 	 * against the real path of the created parent — which a pre-existing symlink in
-	 * the destination could otherwise defeat — is made by {@link SamplePackArchive}
+	 * the destination could otherwise defeat — is made by the {@link Archive.Extraction}
 	 * at placement, because it needs the directory to exist first.</p>
 	 *
 	 * @param destinationReal the real path of the destination directory
@@ -146,13 +138,13 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	 */
 	public Resolution resolveWithin(Path destinationReal) {
 		if (name.indexOf('\0') >= 0) {
-			return Resolution.rejected(PackImportReport.Reason.UNSAFE_PATH);
+			return Resolution.rejected(ArchiveReport.Reason.UNSAFE_PATH);
 		}
 
 		String normalised = name.replace('\\', '/');
 
 		if (normalised.startsWith("/") || normalised.matches("^[A-Za-z]:.*")) {
-			return Resolution.rejected(PackImportReport.Reason.ABSOLUTE_PATH);
+			return Resolution.rejected(ArchiveReport.Reason.ABSOLUTE_PATH);
 		}
 
 		Deque<String> stack = new ArrayDeque<>();
@@ -161,7 +153,7 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 
 			if (segment.equals("..")) {
 				if (stack.isEmpty()) {
-					return Resolution.rejected(PackImportReport.Reason.UNSAFE_PATH);
+					return Resolution.rejected(ArchiveReport.Reason.UNSAFE_PATH);
 				}
 				stack.removeLast();
 			} else {
@@ -170,13 +162,13 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 		}
 
 		if (stack.isEmpty()) {
-			return Resolution.rejected(PackImportReport.Reason.UNSAFE_PATH);
+			return Resolution.rejected(ArchiveReport.Reason.UNSAFE_PATH);
 		}
 
 		Path relative = Paths.get(String.join("/", stack));
 		Path target = destinationReal.resolve(relative).normalize();
 		if (!target.startsWith(destinationReal)) {
-			return Resolution.rejected(PackImportReport.Reason.UNSAFE_PATH);
+			return Resolution.rejected(ArchiveReport.Reason.UNSAFE_PATH);
 		}
 
 		return Resolution.accepted(target);
@@ -189,7 +181,7 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 	 * @param target    the resolved absolute target, or {@code null} when rejected
 	 * @param rejection the rejection reason, or {@code null} when accepted
 	 */
-	public record Resolution(Path target, PackImportReport.Reason rejection) {
+	public record Resolution(Path target, ArchiveReport.Reason rejection) {
 		/**
 		 * Returns an accepted resolution for the given target path.
 		 *
@@ -206,7 +198,7 @@ public record ArchiveEntry(String name, long compressedSize, long size, int unix
 		 * @param reason why the entry is refused
 		 * @return the rejected resolution
 		 */
-		public static Resolution rejected(PackImportReport.Reason reason) {
+		public static Resolution rejected(ArchiveReport.Reason reason) {
 			return new Resolution(null, reason);
 		}
 

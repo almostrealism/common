@@ -16,7 +16,9 @@
 
 package org.almostrealism.audio;
 
-import org.almostrealism.audio.PackImportReport.Reason;
+import org.almostrealism.audio.data.FileWaveDataProviderNode;
+import org.almostrealism.io.archive.ArchiveEntry;
+import org.almostrealism.io.archive.ArchiveReport.Reason;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -105,13 +107,16 @@ public class ArchiveEntryTest extends TestSuiteBase {
 				new ArchiveEntry("file.wav", 4, 4, 0, false).isSymlink());
 	}
 
-	/** The support predicate accepts only a case-insensitive {@code .wav} name. */
+	/**
+	 * The tree's support predicate, which {@link SamplePackArchive} uses to decide
+	 * which entries it accepts, admits only a case-insensitive {@code .wav} name.
+	 */
 	@Test(timeout = 60000)
 	public void supportFollowsTreePredicate() {
-		Assert.assertTrue(entry("Pack/kick.wav").isSupported());
-		Assert.assertTrue(entry("Pack/kick.WAV").isSupported());
-		Assert.assertFalse(entry("Pack/readme.txt").isSupported());
-		Assert.assertFalse(entry("Pack/inner.zip").isSupported());
+		Assert.assertTrue(FileWaveDataProviderNode.isSupported("kick.wav"));
+		Assert.assertTrue(FileWaveDataProviderNode.isSupported("kick.WAV"));
+		Assert.assertFalse(FileWaveDataProviderNode.isSupported("readme.txt"));
+		Assert.assertFalse(FileWaveDataProviderNode.isSupported("inner.zip"));
 	}
 
 	/** A directory entry (trailing separator) is recognised as such. */

@@ -11,6 +11,17 @@ tracker: [a51e22b8-dac4-4318-8d38-de51c2a04637]
 > outstanding because it depends on the `SampleOrigin` metadata model, which is not
 > yet on this branch; it adds a `SampleOrigin` overload and changes no existing
 > signature, so it can land once that migration merges.
+>
+> **Update — general-purpose archive layer.** Following review, the content-neutral
+> ZIP reading and safe-extraction engine was extracted out of `engine/audio` into a
+> general layer, `org.almostrealism.io.archive` in `ar-io`: `Archive` (catalogue read
+> plus the `Archive.Extraction` engine), `ArchiveEntry`, `ArchiveLimits` and
+> `ArchiveReport`. `SamplePackArchive` is now a specialization of `Archive` whose
+> `PackImport extends Archive.Extraction` supplies the audio hooks (accept `.wav`,
+> validate the WAV header, deduplicate against the library). The general report names
+> its content-rejection reason `INVALID_CONTENT` (the audio meaning is "not a readable
+> WAV"), and the staging-directory prefix is `.archive-extract-`; the `D1`/§3 text
+> below predates this move.
 
 # ZIP-aware import of sample-pack archives into the audio library
 

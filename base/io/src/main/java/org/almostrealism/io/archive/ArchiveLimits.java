@@ -14,21 +14,22 @@
  * limitations under the License.
  */
 
-package org.almostrealism.audio;
+package org.almostrealism.io.archive;
 
 /**
- * The bounds a {@link SamplePackArchive} import enforces against a potentially
- * hostile or malformed archive. Crossing any of these aborts the whole import
- * (see {@link SamplePackArchive}) rather than rejecting a single entry, because a
+ * The bounds an {@link Archive} extraction enforces against a potentially hostile
+ * or malformed archive. Crossing any of these aborts the whole extraction (see
+ * {@link Archive.Extraction}) rather than rejecting a single entry, because a
  * breach means the archive as a whole cannot be trusted.
  *
- * <p>Limits are part of the import call, so two callers cannot change each other's
- * bounds — there is no system property and no global. Start from {@link #DEFAULT}
- * and derive a variant with the {@code with…} copies. A caller needing "unlimited"
- * for a dimension passes {@link Long#MAX_VALUE} (or {@link Integer#MAX_VALUE}).</p>
+ * <p>Limits are part of the extraction call, so two callers cannot change each
+ * other's bounds — there is no system property and no global. Start from
+ * {@link #DEFAULT} and derive a variant with the {@code with…} copies. A caller
+ * needing "unlimited" for a dimension passes {@link Long#MAX_VALUE} (or
+ * {@link Integer#MAX_VALUE}).</p>
  *
  * @param maxEntries          the most entries the archive may declare and contain
- * @param maxExpandedBytes    the most bytes the import may write in total
+ * @param maxExpandedBytes    the most bytes the extraction may write in total
  * @param maxEntryBytes       the most bytes a single entry may expand to
  * @param maxCompressionRatio the most an entry may expand relative to its
  *                            compressed size, checked once it passes 1 MiB written
@@ -37,8 +38,8 @@ public record ArchiveLimits(int maxEntries, long maxExpandedBytes, long maxEntry
 							int maxCompressionRatio) {
 	/**
 	 * The default bounds: 10 000 entries, 8 GiB expanded in total, 2 GiB per entry,
-	 * and a 100:1 compression ratio. They sit well above large commercial packs and
-	 * well below an archive sized to fill a disk.
+	 * and a 100:1 compression ratio. They sit well above large commercial archives
+	 * and well below an archive sized to fill a disk.
 	 */
 	public static final ArchiveLimits DEFAULT =
 			new ArchiveLimits(10_000, 8L << 30, 2L << 30, 100);

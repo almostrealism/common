@@ -420,6 +420,14 @@ which expands the archive into a destination directory inside the library, place
 every supported audio file, indexes it by content and queues it for analysis
 through the library's existing path. The archive is never stored as a library item.
 
+`SamplePackArchive` is a specialization of the general-purpose archive layer in
+`org.almostrealism.io.archive` (`ar-io`): `Archive` owns the ZIP central-directory
+reading and the safe streaming extraction engine, and `SamplePackArchive` teaches
+that engine what a sample pack is — which entries are audio the library reads, how
+a streamed file is validated as a WAV, and how content already in the library is
+recognised — then runs the audio-side indexing and analysis once the files are
+placed.
+
 ```java
 SamplePackArchive archive = new SamplePackArchive(Paths.get("/downloads/MyPack.zip"));
 PackImportReport report = archive.importInto(library, Paths.get("Packs/MyPack"));
@@ -444,8 +452,9 @@ have been analysed:
   (content already in the library or earlier in this archive — `file` points at
   the existing file).
 - `rejected` — `UNSAFE_PATH`, `ABSOLUTE_PATH`, `SYMLINK`, `DUPLICATE_ENTRY`,
-  `PATH_CONFLICT`, `UNREADABLE_AUDIO`, `CORRUPT_ENTRY`, and on an abort the entry
-  at which it stopped.
+  `PATH_CONFLICT`, `INVALID_CONTENT` (for a sample pack, a `.wav` whose bytes are
+  not a readable WAV), `CORRUPT_ENTRY`, and on an abort the entry at which it
+  stopped.
 
 The `outcome` is `COMPLETED` when every entry was examined on its own merits, or
 `ABORTED` when an archive-level problem (a limit, a destination I/O failure, or
@@ -457,10 +466,13 @@ describe what was examined before the abort.
 
 Entry paths are checked for zip-slip, absolute names and pre-existing symlinks in
 the destination; symbolic-link, encrypted and duplicate-name entries are rejected
-from the archive's central directory before any data is read; and `ArchiveLimits`
-bounds the import. `ArchiveLimits.DEFAULT` allows 10 000 entries, 8 GiB expanded
-in total, 2 GiB per entry and a 100:1 compression ratio; derive a variant with the
-`with…` copies and pass it to `importInto`. A limit breach aborts and rolls back.
+from the archive's central directory before any data is read; and
+`org.almostrealism.io.archive.ArchiveLimits` bounds the import. `ArchiveLimits.DEFAULT`
+allows 10 000 entries, 8 GiB expanded in total, 2 GiB per entry and a 100:1
+compression ratio; derive a variant with the `with…` copies and pass it to
+`importInto`. A limit breach aborts and rolls back. These defences live in the
+general `Archive` layer, so any archive extraction gets them, not only sample-pack
+import.
 
 ### Re-import is idempotent
 
@@ -476,10 +488,8 @@ and adds no records; the report points each entry at the existing file.
 audio/
 ├── src/main/java/org/almostrealism/audio/
 │   ├── AudioLibrary.java              # Main library class
-│   ├── SamplePackArchive.java         # ZIP sample-pack import
-│   ├── ArchiveEntry.java              # One archive entry + path safety
-│   ├── ArchiveLimits.java             # Import safety bounds
-│   ├── PackImportReport.java          # Import result
+│   ├── SamplePackArchive.java         # ZIP sample-pack import (extends ar-io Archive)
+│   ├── PackImportReport.java          # Import result (wraps ar-io ArchiveReport)
 │   ├── data/
 │   │   ├── WaveDataProvider.java      # Provider interface
 │   │   ├── FileWaveDataProvider.java  # File-based provider

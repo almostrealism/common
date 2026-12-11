@@ -16,9 +16,12 @@
 
 package org.almostrealism.audio;
 
-import org.almostrealism.audio.PackImportReport.Entry;
-import org.almostrealism.audio.PackImportReport.Outcome;
-import org.almostrealism.audio.PackImportReport.Reason;
+import org.almostrealism.io.archive.Archive;
+import org.almostrealism.io.archive.ArchiveEntry;
+import org.almostrealism.io.archive.ArchiveLimits;
+import org.almostrealism.io.archive.ArchiveReport.Entry;
+import org.almostrealism.io.archive.ArchiveReport.Outcome;
+import org.almostrealism.io.archive.ArchiveReport.Reason;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.util.TestSuiteBase;
@@ -101,7 +104,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			Assert.assertEquals("archive must not be stored as a library item",
 					0, countMatching(dest, ".zip"));
 			Assert.assertEquals("staging must be cleaned up",
-					0, countMatching(dest, ".pack-import-"));
+					0, countMatching(dest, Archive.STAGING_PREFIX));
 
 			report.analysis().join();
 			for (Entry entry : report.imported()) {
@@ -437,7 +440,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
 			Assert.assertEquals(3, report.skipped().stream()
 					.filter(e -> e.reason() == Reason.UNSUPPORTED_FORMAT).count());
-			Assert.assertTrue(hasReason(report.rejected(), Reason.UNREADABLE_AUDIO));
+			Assert.assertTrue(hasReason(report.rejected(), Reason.INVALID_CONTENT));
 			Assert.assertEquals(1, report.imported().size());
 			Assert.assertEquals("real.wav", report.imported().get(0).name().substring(
 					report.imported().get(0).name().lastIndexOf('/') + 1));
@@ -882,7 +885,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A stale {@code .pack-import-*} entry that is a symbolic link to an external
+	 * A stale staging-prefixed entry that is a symbolic link to an external
 	 * directory is removed as a link, never descended into, so files outside the
 	 * library are not deleted by stale-staging cleanup.
 	 *
@@ -899,7 +902,7 @@ public class SamplePackArchiveTest extends TestSuiteBase {
 			Path outsideFile = outside.resolve("keep.wav");
 			Files.write(outsideFile, wavBytes(0.9, FRAMES));
 
-			Path link = dest.resolve(".pack-import-stale");
+			Path link = dest.resolve(Archive.STAGING_PREFIX + "stale");
 			try {
 				Files.createSymbolicLink(link, outside);
 			} catch (UnsupportedOperationException e) {

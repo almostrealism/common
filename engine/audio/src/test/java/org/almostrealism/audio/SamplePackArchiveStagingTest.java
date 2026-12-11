@@ -16,7 +16,8 @@
 
 package org.almostrealism.audio;
 
-import org.almostrealism.audio.PackImportReport.Outcome;
+import org.almostrealism.io.archive.Archive;
+import org.almostrealism.io.archive.ArchiveReport.Outcome;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -30,8 +31,8 @@ import java.nio.file.attribute.FileTime;
 /**
  * Verifies how {@link SamplePackArchive} cleans up staging directories that an
  * earlier, interrupted import left in the destination. Only a directory the
- * importer created — one named with {@link SamplePackArchive#STAGING_PREFIX} that
- * carries the {@link SamplePackArchive#STAGING_MARKER} file — and that is older
+ * importer created — one named with {@link Archive#STAGING_PREFIX} that
+ * carries the {@link Archive#STAGING_MARKER} file — and that is older
  * than a day is removed. A library directory that merely shares the prefix, or a
  * marked directory that is still recent, survives the next import untouched.
  */
@@ -51,7 +52,7 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 180000)
 	public void markedStaleStagingRemoved() throws Exception {
-		Path stale = runImportBeside(SamplePackArchive.STAGING_PREFIX + "dead", true, ANCIENT);
+		Path stale = runImportBeside(Archive.STAGING_PREFIX + "dead", true, ANCIENT);
 		Assert.assertFalse("an importer-owned stale staging directory must be removed",
 				Files.exists(stale));
 	}
@@ -64,7 +65,7 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 180000)
 	public void unmarkedPrefixedDirectoryKept() throws Exception {
-		Path foreign = runImportBeside(SamplePackArchive.STAGING_PREFIX + "user", false, ANCIENT);
+		Path foreign = runImportBeside(Archive.STAGING_PREFIX + "user", false, ANCIENT);
 		Assert.assertTrue("a prefixed directory without the marker must not be deleted",
 				Files.isRegularFile(foreign.resolve("keep.wav")));
 	}
@@ -77,7 +78,7 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 180000)
 	public void recentMarkedStagingKept() throws Exception {
-		Path recent = runImportBeside(SamplePackArchive.STAGING_PREFIX + "live", true,
+		Path recent = runImportBeside(Archive.STAGING_PREFIX + "live", true,
 				FileTime.fromMillis(System.currentTimeMillis()));
 		Assert.assertTrue("a recent staging directory must not be deleted",
 				Files.isRegularFile(recent.resolve("keep.wav")));
@@ -93,13 +94,13 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 	public void markerDirectoryDoesNotEstablishOwnership() throws Exception {
 		File root = SamplePackArchiveTest.newRoot();
 		Path dest = root.toPath().resolve("incoming");
-		Path foreign = dest.resolve(SamplePackArchive.STAGING_PREFIX + "odd");
-		Files.createDirectories(foreign.resolve(SamplePackArchive.STAGING_MARKER));
+		Path foreign = dest.resolve(Archive.STAGING_PREFIX + "odd");
+		Files.createDirectories(foreign.resolve(Archive.STAGING_MARKER));
 		Files.setLastModifiedTime(foreign, ANCIENT);
 
 		importOne(root, dest);
 		Assert.assertTrue("a directory named like the marker must not grant ownership",
-				Files.isDirectory(foreign.resolve(SamplePackArchive.STAGING_MARKER)));
+				Files.isDirectory(foreign.resolve(Archive.STAGING_MARKER)));
 	}
 
 	/**
@@ -119,7 +120,7 @@ public class SamplePackArchiveStagingTest extends TestSuiteBase {
 		Path dir = dest.resolve(name);
 		Files.createDirectories(dir);
 		Files.write(dir.resolve("keep.wav"), SamplePackArchiveTest.wavBytes(0.7, FRAMES));
-		if (marked) Files.createFile(dir.resolve(SamplePackArchive.STAGING_MARKER));
+		if (marked) Files.createFile(dir.resolve(Archive.STAGING_MARKER));
 		Files.setLastModifiedTime(dir, modified);
 
 		importOne(root, dest);
