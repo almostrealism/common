@@ -16,9 +16,9 @@
 
 package org.almostrealism.audio.analysis;
 
-import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.audio.tone.MusicalKey;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -29,6 +29,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -45,6 +46,14 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 
 	/** The accuracy-1 tempo tolerance: an estimate within this fraction of the truth is correct. */
 	private static final double TEMPO_TOLERANCE = 0.02;
+
+	/**
+	 * The manifest's tonic vocabulary, indexed by Western chromatic pitch class (0 = C). A manifest
+	 * row's {@code tonic} column names one of these; its index is the expected
+	 * {@link MusicalKey#tonicClass()}.
+	 */
+	private static final List<String> TONIC_NAMES = Arrays.asList(
+			"C", "C_SHARP", "D", "D_SHARP", "E", "F", "F_SHARP", "G", "G_SHARP", "A", "A_SHARP", "B");
 
 	/**
 	 * Asserts every clip in the committed manifest against its expected key and tempo, or logs the
@@ -119,8 +128,9 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 		}
 
 		return key != null
-				&& key.tonic() == MusicalKey.Tonic.valueOf(expectedTonic)
-				&& key.mode() == MusicalKey.Mode.valueOf(expectedMode.toUpperCase());
+				&& key.tonicClass() == TONIC_NAMES.indexOf(expectedTonic)
+				&& key.scaleShape() != null
+				&& expectedMode.equalsIgnoreCase(key.scaleShape().name());
 	}
 
 	/**

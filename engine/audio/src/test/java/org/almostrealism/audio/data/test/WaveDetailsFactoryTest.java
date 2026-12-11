@@ -19,8 +19,10 @@ package org.almostrealism.audio.data.test;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProvider;
-import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.TagModelVersion;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
@@ -377,7 +379,7 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void estimationIsSkippedForUserSetFields() {
 		WaveDetails details = triadDetails();
-		MusicalKey userKey = MusicalKey.userSet(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR);
+		MusicalKey userKey = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, 6, WesternScales.minorShape());
 		Tempo userTempo = Tempo.userSet(123.0);
 		details.setKeyOverride(userKey);
 		details.setTempoOverride(userTempo);
@@ -400,7 +402,7 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void currentVersionIsNotReEstimated() {
 		WaveDetails details = triadDetails();
-		MusicalKey sentinel = new MusicalKey(MusicalKey.Tonic.A, MusicalKey.Mode.MAJOR, 0.75);
+		MusicalKey sentinel = new MusicalKey(WesternChromaticSystem.INSTANCE, 9, WesternScales.majorShape(), 0.75);
 		details.setComputedKey(sentinel);
 		details.setKeyEstimatorVersion(KeyEstimator.VERSION);
 
@@ -445,7 +447,7 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		Assert.assertEquals(KeyEstimator.VERSION, details.getKeyEstimatorVersion());
 		Assert.assertEquals(TempoEstimator.VERSION, details.getTempoEstimatorVersion());
 
-		details.setKeyOverride(MusicalKey.userSet(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR));
+		details.setKeyOverride(MusicalKey.userSet(WesternChromaticSystem.INSTANCE, 6, WesternScales.minorShape()));
 		details.setTempoOverride(Tempo.userSet(123.0));
 		details.setKeyOverride(null);
 		details.setTempoOverride(null);
@@ -470,7 +472,7 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void clearingAnAbsentOverrideKeepsTheVersion() {
 		WaveDetails details = triadDetails();
-		details.setComputedKey(new MusicalKey(MusicalKey.Tonic.A, MusicalKey.Mode.MAJOR, 0.75));
+		details.setComputedKey(new MusicalKey(WesternChromaticSystem.INSTANCE, 9, WesternScales.majorShape(), 0.75));
 		details.setKeyEstimatorVersion(KeyEstimator.VERSION);
 
 		details.setKeyOverride(null);
