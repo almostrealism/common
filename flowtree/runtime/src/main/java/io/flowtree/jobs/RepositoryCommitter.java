@@ -255,6 +255,12 @@ class RepositoryCommitter implements ConsoleFeatures {
      * branch's own version is committed; every other rejected path fails the
      * commit.
      *
+     * <p>A FlowTree artifact the base merge carried is the one exception: it
+     * sits in the merge index at the base version, and the structural guard
+     * never commits such a path, so it is settled back to the target branch's
+     * own version ({@code HEAD}) rather than restored to the base version or
+     * refused — the merge commit then introduces no change to it.</p>
+     *
      * @param candidates   every file that was evaluated for staging
      * @param mergedCommit the commit {@code MERGE_HEAD} names
      * @throws IOException if a git command fails to execute
@@ -291,10 +297,17 @@ class RepositoryCommitter implements ConsoleFeatures {
                 }
                 continue;
             }
-            String source = sides.cleanSource(file);
-            if (source == null && trusted && git.matchesCommit(file, mergedCommit)) {
-                log("Accepting resolution equal to the base branch's version: " + file);
-                source = mergedCommit;
+            String source;
+            if (FlowtreeArtifacts.isExcludedFromCommit(file, flowtreeCommitWhitelist)) {
+                // A base-carried FlowTree artifact is never committed; keep the
+                // target's own version so the merge introduces no change to it.
+                source = "HEAD";
+            } else {
+                source = sides.cleanSource(file);
+                if (source == null && trusted && git.matchesCommit(file, mergedCommit)) {
+                    log("Accepting resolution equal to the base branch's version: " + file);
+                    source = mergedCommit;
+                }
             }
             if (source == null) {
                 refusals.add(describeRefusal(file, sides));

@@ -669,6 +669,14 @@ class GitCommitHandler implements ConsoleFeatures {
      * the base. A branch with no unpushed commit, or one with no remote to be
      * behind, publishes nothing.
      *
+     * <p>The sync merge is a real commit this handler is responsible for, so it
+     * is recorded as a dependent commit once the base-sync gate passes — before
+     * any push or dry-run gate — so {@link #hasAnyCommit()} reflects it. Without
+     * that, a dependent-only sync reads as having published nothing, and
+     * {@link JobWorkOutcome#allChangesDropped()} can report a job whose only
+     * other change was a skipped primary artifact as having dropped all its
+     * work, even though the dependent branch was pushed.</p>
+     *
      * @param repoSetup the repository setup, for the clone URL
      * @param depPath   the dependent repository's working directory
      * @param gitOps    git operations bound to {@code depPath}
@@ -679,6 +687,10 @@ class GitCommitHandler implements ConsoleFeatures {
                                         GitOperations gitOps) throws IOException, InterruptedException {
         if (!repoSetup.wasDependentBaseSynced(depPath)) {
             return;
+        }
+        // Record the setup's base-sync merge before any push/dry-run gate.
+        if (!dependentRepoCommits.contains(depPath)) {
+            dependentRepoCommits.add(depPath);
         }
         if (!job.isPushToOrigin() || job.isDryRun() || !dependentBranchAhead(gitOps)) {
             return;

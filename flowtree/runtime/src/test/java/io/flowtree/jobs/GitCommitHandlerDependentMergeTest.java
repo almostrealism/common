@@ -146,6 +146,63 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     /**
+     * A base-branch merge that carries a change to a tracked {@code .flowtree/}
+     * artifact must not commit that change: the structural guard never commits a
+     * FlowTree artifact, so the resolved merge keeps the target branch's own
+     * version of it rather than the base version the merge placed in the index.
+     */
+    @Test(timeout = 120000)
+    public void baseCarriedFlowtreeArtifactIsNotCommittedOnMerge()
+            throws IOException, InterruptedException {
+        // Track a .flowtree artifact in the common ancestor so a one-sided base
+        // change to it merges cleanly into the index.
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.createDirectories(depPublisher.resolve(".flowtree"));
+        Files.writeString(depPublisher.resolve(".flowtree/kept.txt"), "target version\n",
+                StandardCharsets.UTF_8);
+        git(depPublisher, "add", ".flowtree/kept.txt");
+        git(depPublisher, "commit", "-q", "-m", "track a flowtree artifact");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        git(depClone, "fetch", "-q", "origin");
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve("README.md"), "branch side\n", StandardCharsets.UTF_8);
+        git(depClone, "commit", "-q", "-am", "branch edits README");
+        git(depClone, "push", "-q", "origin", TARGET);
+
+        // The base conflicts on README and changes the flowtree artifact.
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.writeString(depPublisher.resolve("README.md"), "base side\n", StandardCharsets.UTF_8);
+        Files.writeString(depPublisher.resolve(".flowtree/kept.txt"), "base version\n",
+                StandardCharsets.UTF_8);
+        git(depPublisher, "commit", "-q", "-am", "base edits README and the flowtree artifact");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertTrue("the setup must leave the merge in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        Assert.assertEquals("the merge must place the base version of the artifact in the index",
+                "base version\n", git(depClone, "show", ":.flowtree/kept.txt"));
+
+        // The agent resolves only the README conflict.
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("the resolved merge must not be recorded as a failure: "
+                + handler.getDependentRepoFailures(), handler.getDependentRepoFailures().isEmpty());
+        Assert.assertEquals("the resolved merge must be pushed",
+                1, handler.getDependentRepoPushes().size());
+        Assert.assertEquals("the committed merge must keep the target branch's version of the"
+                        + " flowtree artifact, not the base version the merge staged",
+                "target version\n", git(depClone, "show", "HEAD:.flowtree/kept.txt"));
+    }
+
+    /**
      * A dependent repo whose conflict the agent leaves unresolved fails the job
      * and pushes nothing — the branch is never pushed while still behind its base.
      */
@@ -420,6 +477,33 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
         Assert.assertEquals("origin must advance to the sync merge commit",
                 localHead, git(depBare, "rev-parse", TARGET).trim());
         Assert.assertEquals(localHead, pushes.get(0).commitHash());
+    }
+
+    /**
+     * A dependent-only base synchronization the agent does not otherwise change
+     * is recorded as a commit, so {@link GitCommitHandler#hasAnyCommit()} is true.
+     * Without it a job whose only other change was a skipped primary artifact
+     * would read as having published nothing and be reported as all-dropped even
+     * though the dependent branch was pushed.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncWithNoAgentChangeRecordsACommit()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        Assert.assertFalse("nothing is committed before handling the dependent repos",
+                handler.hasAnyCommit());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("the published base sync must count as a committed change",
+                handler.hasAnyCommit());
+        Assert.assertEquals("the published base sync must count as a committed change",
+                1, handler.getDependentRepoPushes().size());
     }
 
     /**
