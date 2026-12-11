@@ -125,12 +125,24 @@ function spineRow(points, rowId) {
  * A gap on a single type has no edge to draw, so it names that type as the
  * `focusId` the viewer enlarges and labels, with a `note` saying why; every
  * other concept has a null `focusId` (a highlighted set, no single node).
+ * A concept none of whose named types resolved to the graph (the exporter
+ * drops names it cannot resolve) has empty `ids` and a `note` saying so, and
+ * the explorer leaves the scene undimmed rather than highlighting nothing.
  *
  * @param {{spine: object[], families: object[], layers: object[]}} points the entry points
  * @param {object} descriptor a descriptor from {@link parseConcept}
  * @returns {object|null} the resolved concept, or null when it names nothing
  */
 export function resolveConcept(points, descriptor) {
+  const resolved = resolveDescriptor(points, descriptor);
+  if (resolved && !resolved.ids.length) {
+    resolved.note = 'None of the types this concept names are in the graph, so nothing is highlighted.';
+  }
+  return resolved;
+}
+
+/** The {@link resolveConcept} result for a descriptor, before the no-types note. */
+function resolveDescriptor(points, descriptor) {
   if (!descriptor) return null;
   if (descriptor.kind === 'spine') {
     const row = spineRow(points, descriptor.rowId);

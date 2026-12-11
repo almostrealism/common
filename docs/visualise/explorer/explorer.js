@@ -148,8 +148,12 @@ export async function startExplorer(deps) {
     currentConcept = resolved;
     selectedId = null;
     viewer.setEdges(concepts.drawnEdges(envelope, rel, resolved.gapEdges));
-    viewer.setFocus(resolved.focusId, resolved.ids);
-    viewer.frame(resolved.ids);
+    if (resolved.ids.length) {
+      viewer.setFocus(resolved.focusId, resolved.ids);
+      viewer.frame(resolved.ids);
+    } else {
+      viewer.clearFocus();
+    }
     renderConceptPanel(resolved);
     byId('live').textContent = resolved.announce;
     updateUrl();

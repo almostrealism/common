@@ -156,6 +156,10 @@ console.log(JSON.stringify({
   gapNote: gap.note,
   spineFocusId: spineRow.focusId,
   familyFocusId: family.focusId,
+  unresolvedSpineNote: spineHash.note,
+  unresolvedSpineFocusId: spineHash.focusId,
+  spineNote: spineRow.note,
+  familyNote: family.note,
   missing: missing,
   relAll: c.relationshipEdges(envelope, 'all').map((e) => e.kind).sort(),
   relInh: c.relationshipEdges(envelope, 'inheritance').map((e) => e.kind).sort(),
@@ -279,6 +283,26 @@ class TestConceptsUnderNode(unittest.TestCase):
         self.assertIsNone(out["gapNote"])
         self.assertIsNone(out["spineFocusId"])
         self.assertIsNone(out["familyFocusId"])
+
+    def test_concept_with_no_resolved_types_says_so(self):
+        """A concept none of whose types resolved has empty ids, so it carries a
+        note explaining why nothing is highlighted; concepts that resolved to
+        types (spine row, family) carry no note."""
+        out = self._run(_CONCEPTS_RUNNER)
+        self.assertEqual(out["spineHashResolveIds"], [])
+        self.assertEqual(out["unresolvedSpineNote"],
+                         "None of the types this concept names are in the graph, "
+                         "so nothing is highlighted.")
+        self.assertIsNone(out["unresolvedSpineFocusId"])
+        self.assertIsNone(out["spineNote"])
+        self.assertIsNone(out["familyNote"])
+
+    def test_explorer_leaves_the_scene_undimmed_for_an_empty_concept(self):
+        """The explorer only focuses and frames a concept that has types; an
+        empty one clears the focus instead of dimming every node."""
+        source = (_EXPLORER / "explorer.js").read_text()
+        self.assertRegex(source, r"if \(resolved\.ids\.length\) \{\s*viewer\.setFocus\(")
+        self.assertRegex(source, r"\} else \{\s*viewer\.clearFocus\(\);")
 
     def test_relationship_edge_filter(self):
         out = self._run(_CONCEPTS_RUNNER)
