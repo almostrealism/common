@@ -25,6 +25,12 @@ The system uses a **two-level identification scheme**:
 2. **File movement detection**: If a file moves, the identifier stays the same
 3. **Efficient storage**: Protobuf stores only the identifier; file paths are resolved at runtime
 
+Because the identifier is the MD5 of the whole file, files that share it are byte-identical,
+and `AudioLibrary.getContentGroups()` reports them as groups (see
+[Finding Duplicate Files](../README.md#finding-duplicate-files)). Groups contain
+byte-identical files only. Re-encoded, trimmed, normalised or metadata-edited copies hash
+differently and are not reported; near-duplicate detection is out of scope.
+
 ## Core Classes
 
 ### AudioLibrary

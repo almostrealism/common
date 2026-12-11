@@ -35,6 +35,46 @@ export const LAYER_COLOURS = {
   engine: '#b8951a', extern: '#5a6fd6', studio: '#9a4fb0',
 };
 
+/**
+ * How an edge of a given kind is drawn: its colour and whether it is dashed.
+ * The default keeps every edge solid grey except `gap` edges, which are
+ * dashed so a "missing link" reads without relying on colour. An app passes
+ * its own `options.edgeStyle` to style other kinds (the PDSL visualiser's
+ * `becomes`/`flows`); the shell itself stays kind-agnostic.
+ *
+ * @param {string} kind the edge kind
+ * @returns {{colour: number, dashed: boolean}} the style for that kind
+ */
+export function defaultEdgeStyle(kind) {
+  return kind === 'gap'
+    ? { colour: 0xcc8844, dashed: true }
+    : { colour: 0x8899aa, dashed: false };
+}
+
+/** Unit direction from a framed set's centre to the camera: slightly above, mostly in front. */
+const FRAME_DIRECTION = Object.freeze([0, 0.35 / Math.hypot(0.35, 0.9), 0.9 / Math.hypot(0.35, 0.9)]);
+
+/** Extra room around a framed bounding sphere, so its glyphs are not flush with the edges. */
+const FRAME_MARGIN = 1.15;
+
+/**
+ * The camera distance at which a bounding sphere of `radius` fits the view.
+ * The narrower of the vertical field of view and the horizontal one derived
+ * from `aspect` decides, so a portrait viewport backs off further than a
+ * landscape one; the sphere fits when its tangent lines lie inside that half
+ * angle, i.e. at `radius / sin(halfAngle)`, scaled by a small margin.
+ *
+ * @param {number} radius the bounding sphere's radius, in scene units
+ * @param {number} fovDegrees the camera's vertical field of view, in degrees
+ * @param {number} aspect the viewport's width / height
+ * @returns {number} the distance from the sphere's centre to place the camera
+ */
+export function frameDistance(radius, fovDegrees, aspect) {
+  const halfVertical = (fovDegrees * Math.PI) / 360;
+  const halfHorizontal = Math.atan(Math.tan(halfVertical) * (aspect > 0 ? aspect : 1));
+  return (radius / Math.sin(Math.min(halfVertical, halfHorizontal))) * FRAME_MARGIN;
+}
+
 const DIM = 0.18;
 const FLY_MS = 650;
 const LABEL_CAP = 40;
@@ -63,7 +103,7 @@ function inertViewer(reason, glyphs) {
   return {
     available: false, reason, glyphs,
     setGroups: noop, setNodes: noop, setEdges: noop, setRegions: noop, onPick: noop,
-    flyTo: noop, setFocus: noop, clearFocus: noop, dispose: noop,
+    flyTo: noop, frame: noop, setFocus: noop, clearFocus: noop, dispose: noop,
   };
 }
 
@@ -85,6 +125,8 @@ function prefersReducedMotion() {
  * - `setRegions(regions)` — translucent, outlined boxes drawn under the glyphs and not pickable;
  * - `onPick(handler)` — called with the clicked node id, or null for empty space;
  * - `flyTo(id)` — move to a node or a group's centre (a cut under reduced motion);
+ * - `frame(ids)` — move so the bounding sphere of those nodes fits the view at the camera's
+ *   field of view and aspect ({@link frameDistance}); unknown ids are ignored;
  * - `setFocus(id, ids)` — enlarge `id`, keep the `ids` neighbourhood bright, dim the rest,
  *   draw the neighbourhood's edges and label it (labels capped per frame);
  * - `clearFocus()` — undo the focus; `dispose()` — release GPU resources.
@@ -96,11 +138,12 @@ function prefersReducedMotion() {
  * @param {object} [options.glyphs] app glyph entries laid over {@link GLYPHS}, keyed by node kind
  * @param {function(object): number[]} [options.sizeOf] per-node scale `[sx, sy, sz]`; uniform 1 when omitted
  * @param {function(string): {colour: *, dashed: boolean}} [options.edgeStyle] style for an edge kind;
- *   a single solid colour when omitted
+ *   {@link defaultEdgeStyle} when omitted
  * @returns {object} the viewer API
  */
 export function createViewer(canvas, options = {}) {
   const glyphs = { ...GLYPHS, ...(options.glyphs ?? {}) };
+  const edgeStyle = options.edgeStyle ?? defaultEdgeStyle;
   const gl = canvas.getContext('webgl2', { antialias: true });
   if (!gl) return inertViewer('WebGL2 is not available in this browser', glyphs);
 
@@ -255,15 +298,15 @@ export function createViewer(canvas, options = {}) {
     state.edgeLines = null;
   }
 
-  /** Draw the focused neighbourhood's edges, per-kind coloured and dashed when
-   * `edgeStyle` is given (colour alone never carries meaning), else one solid colour. */
+  /** Draw the focused neighbourhood's edges, coloured and dashed per kind by
+   * `edgeStyle` (colour alone never carries meaning; gap edges are dashed by default). */
   function buildEdgeLines(focus) {
     const byStyle = new Map();
     for (const edge of state.edges) {
       const a = state.index.get(edge.from);
       const b = state.index.get(edge.to);
       if (!a || !b || !focus.ids.has(edge.from) || !focus.ids.has(edge.to)) continue;
-      const style = options.edgeStyle ? options.edgeStyle(edge.kind) : { colour: 0x8899aa, dashed: false };
+      const style = edgeStyle(edge.kind);
       const key = `${style.colour}|${style.dashed ? 1 : 0}`;
       if (!byStyle.has(key)) byStyle.set(key, { style, points: [] });
       byStyle.get(key).points.push(...a.node.position, ...b.node.position);
@@ -443,6 +486,32 @@ export function createViewer(canvas, options = {}) {
       const distance = state.index.has(id) ? 40 : Math.max(120, offset.length() * 0.6);
       offset.setLength(distance);
       const to = centre.clone().add(offset);
+      if (prefersReducedMotion()) {
+        controls.target.copy(centre);
+        camera.position.copy(to);
+        return;
+      }
+      state.animation = {
+        from: camera.position.clone(), to,
+        fromTarget: controls.target.clone(), toTarget: centre, start: performance.now(),
+      };
+    },
+    frame(ids) {
+      const box = new THREE.Box3();
+      let any = false;
+      for (const id of ids ?? []) {
+        const entry = state.index.get(id);
+        if (entry) { box.expandByPoint(new THREE.Vector3(...entry.node.position)); any = true; }
+      }
+      if (!any) return;
+      // A deep link frames synchronously before the first animation frame runs
+      // resize(), so refresh the viewport here or the camera aspect is still 1
+      // and a portrait view is fitted at the landscape distance, clipping the set.
+      resize();
+      const centre = box.getCenter(new THREE.Vector3());
+      const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1);
+      const distance = frameDistance(radius, camera.fov, camera.aspect);
+      const to = centre.clone().add(new THREE.Vector3(...FRAME_DIRECTION).multiplyScalar(distance));
       if (prefersReducedMotion()) {
         controls.target.copy(centre);
         camera.position.copy(to);
