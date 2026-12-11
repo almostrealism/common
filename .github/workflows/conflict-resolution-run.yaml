@@ -24,6 +24,9 @@ name: "Conflict Resolution (reusable)"
 #         statuses: write
 #       with:
 #         cf-access-client-id: ${{ vars.FLOWTREE_CF_ACCESS_CLIENT_ID }}
+#         # Optional: act only on branches that already have a registered
+#         # workstream, rather than registering one for every dirty branch.
+#         registered-workstreams-only: true
 #       secrets:
 #         FLOWTREE_CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
 #
@@ -75,6 +78,11 @@ on:
         required: false
         default: 3
         type: number
+      registered-workstreams-only:
+        description: "Consider only pull requests whose branch already has a registered workstream, skipping the rest instead of registering a workstream for them"
+        required: false
+        default: false
+        type: boolean
       dry-run:
         description: "Report what would be dispatched without submitting anything"
         required: false
@@ -119,6 +127,7 @@ jobs:
           CONTROLLER_URL: ${{ inputs.controller-url || 'https://flowtree.almostrealism.ai' }}
           CF_ACCESS_CLIENT_ID: ${{ inputs.cf-access-client-id }}
           CF_ACCESS_CLIENT_SECRET: ${{ secrets.FLOWTREE_CF_ACCESS_CLIENT_SECRET }}
+          REGISTERED_WORKSTREAMS_ONLY: ${{ inputs.registered-workstreams-only }}
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
           ARGS=()

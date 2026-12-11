@@ -27,6 +27,12 @@ network (``test_dispatch_conflict_resolution.py``):
 - a pull request **targeting a base other than** the configured base branch is
   skipped — resolving it against the wrong base would add unrelated changes
   without fixing the reported conflict;
+- when the caller asks for **registered workstreams only**
+  (``REGISTERED_WORKSTREAMS_ONLY=true``), a pull request whose branch has no
+  live workstream registered for this repository is skipped, rather than having
+  a workstream created for it — for a repository that wants only branches the
+  controller already knows about handled automatically (off by default, where
+  every dirty branch is registered on demand);
 - a pull request whose branch belongs to a **workstream another repository
   owns** is skipped: this repository is only a dependent there, and the owning
   repository's job resolves both sides, matching how auto-review stands down
@@ -197,7 +203,15 @@ class Controller:
             return {"CF-Access-Client-Id": cid, "CF-Access-Client-Secret": secret}
         return {}
 
-    def _controller_json(self, path, method="GET", body=None):
+    @property
+    def registered_only(self):
+        """Whether only branches that already have a registered workstream are
+        considered (``REGISTERED_WORKSTREAMS_ONLY=true``). Off by default, where
+        :meth:`register` finds or creates the branch's workstream."""
+        return self.env.get("REGISTERED_WORKSTREAMS_ONLY", "").strip().lower() \
+            == "true"
+
+    def _controller_json(self, path, method="GET", body=None, expect=dict):
         """Send one request to the controller and return its parsed JSON body.
 
         Sends the explicit :data:`CONTROLLER_USER_AGENT` so the Cloudflare
@@ -208,10 +222,11 @@ class Controller:
         contract the other controller-facing scripts carry. Raises
         :class:`urllib.error.HTTPError` for a non-2xx answer, a connection error
         (``URLError``/``OSError``/timeout) when the controller is unreachable, and
-        :class:`ValueError` when the body is not JSON — or is JSON that is not an
-        object, which the callers read with ``.get`` — so the caller can tell the
-        three outcomes apart rather than raising :class:`AttributeError` past the
-        fail-closed warning path."""
+        :class:`ValueError` when the body is not JSON — or is JSON of a type
+        other than ``expect`` (an object unless the caller reads a list), which
+        the callers would otherwise trip over with ``.get`` — so the caller can
+        tell the three outcomes apart rather than raising
+        :class:`AttributeError` past the fail-closed warning path."""
         request = urllib.request.Request(
             "%s%s" % (self._controller_base(), path),
             data=json.dumps(body).encode("utf-8") if body is not None else None,
@@ -228,12 +243,13 @@ class Controller:
                                    flakes.REQUEST_RETRY_DELAY_SECONDS))
         raw = flakes.read_with_retry(request, attempts=attempts, delay=delay)
         if not raw:
-            return {}
+            return expect()
         parsed = json.loads(raw.decode("utf-8"))
-        if not isinstance(parsed, dict):
+        if not isinstance(parsed, expect):
             raise ValueError(
-                "controller answer was not a JSON object (got %s)"
-                % type(parsed).__name__)
+                "controller answer was not a JSON %s (got %s)"
+                % ("object" if expect is dict else expect.__name__,
+                   type(parsed).__name__))
         return parsed
 
     def accepts_automated(self):
@@ -274,6 +290,25 @@ class Controller:
                  "malformed (acceptAutomatedJobs=%s) — dispatching no "
                  "conflict-resolution job." % self._redact(repr(accept)))
         return False
+
+    def registered(self, branch):
+        """Whether a live (not archived) workstream is already registered for
+        ``branch`` on this repository, without creating one. Returns None, with
+        a warning naming the HTTP status or the exception (never the
+        service-token credential), when the controller could not be asked, so
+        the caller skips the branch this round rather than guessing."""
+        path = "/api/workstreams?repoUrl=%s" % urllib.parse.quote(
+            self.repo_url, safe="")
+        try:
+            listing = self._controller_json(path, expect=list)
+        except (urllib.error.URLError, OSError, ValueError) as error:
+            self.log("::warning::Could not look up the workstream for %s (%s) "
+                     "— skipping it this round."
+                     % (branch, controller_error_detail(error)))
+            return None
+        return any(isinstance(entry, dict)
+                   and entry.get("defaultBranch") == branch
+                   for entry in listing)
 
     def register(self, branch):
         """Find-or-create the branch's workstream, returning
@@ -539,6 +574,15 @@ def _dispatch_one(github, controller, repo, pr, branch, poll_attempts, sleep,
     if has_status(statuses, CAP_STATUS_CONTEXT, states=("failure",)):
         skip(branch, "remediation-cap")
         return
+
+    if getattr(controller, "registered_only", False):
+        known = controller.registered(branch)
+        if known is None:
+            skip(branch, "lookup-failed")
+            return
+        if not known:
+            skip(branch, "unregistered")
+            return
 
     workstream_id, matched_dependent = controller.register(branch)
     if matched_dependent:

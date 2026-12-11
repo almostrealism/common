@@ -79,8 +79,11 @@ class FakeGitHub:
 
 class FakeController:
     def __init__(self, accepts=True, workstream_id="ws-1",
-                 matched_dependent=False, idle=True, submit_ok=True):
+                 matched_dependent=False, idle=True, submit_ok=True,
+                 registered_only=False, registered=True):
         self.base_branch = "master"
+        self.registered_only = registered_only
+        self._registered = registered
         self.run_url = ""
         self._accepts = accepts
         self._workstream_id = workstream_id
@@ -91,6 +94,9 @@ class FakeController:
 
     def accepts_automated(self):
         return self._accepts
+
+    def registered(self, branch):
+        return self._registered
 
     def register(self, branch):
         return (self._workstream_id, self._matched_dependent)
@@ -213,6 +219,35 @@ class DispatchTests(unittest.TestCase):
         summary = run(github, controller)
         self.assertEqual("dependent-repo", reasons(summary)["dep"])
         self.assertEqual([], controller.submitted)
+
+    def test_registered_only_dispatches_a_registered_branch(self):
+        github = FakeGitHub([pr(branch="feature", sha="s")],
+                            details={1: detail(sha="s")})
+        controller = FakeController(registered_only=True, registered=True)
+        summary = run(github, controller)
+        self.assertEqual(["feature"], summary["dispatched"])
+
+    def test_registered_only_skips_an_unregistered_branch(self):
+        github = FakeGitHub([pr(branch="human")], details={1: detail()})
+        controller = FakeController(registered_only=True, registered=False)
+        summary = run(github, controller)
+        self.assertEqual({"human": "unregistered"}, reasons(summary))
+        self.assertEqual([], controller.submitted)
+        self.assertEqual([], github.set_statuses)
+
+    def test_registered_only_skips_when_the_lookup_fails(self):
+        github = FakeGitHub([pr(branch="feature")], details={1: detail()})
+        controller = FakeController(registered_only=True, registered=None)
+        summary = run(github, controller)
+        self.assertEqual({"feature": "lookup-failed"}, reasons(summary))
+        self.assertEqual([], controller.submitted)
+
+    def test_without_registered_only_the_lookup_is_not_consulted(self):
+        # The default behaviour registers every dirty branch on demand.
+        github = FakeGitHub([pr(branch="feature")], details={1: detail()})
+        controller = FakeController(registered=False)
+        summary = run(github, controller)
+        self.assertEqual(["feature"], summary["dispatched"])
 
     def test_a_busy_workstream_is_skipped(self):
         github = FakeGitHub([pr(branch="busy")], details={1: detail()})
@@ -564,6 +599,61 @@ class ControllerRegisterTests(unittest.TestCase):
         self.assertEqual((None, False), controller.register("feature"))
         self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
                         self.messages)
+
+
+class ControllerRegisteredTests(unittest.TestCase):
+    """The real ``Controller.registered`` against a controller stub: a lookup
+    that never creates a workstream, filtered to this repository, which fails
+    to None with a warning when the controller cannot answer."""
+
+    def _controller(self, stub, env=None):
+        self.addCleanup(stub.close)
+        self.messages = []
+        base = {"CONTROLLER_URL": stub.url, "CF_ACCESS_CLIENT_ID": "cid",
+                "CF_ACCESS_CLIENT_SECRET": "sekret",
+                "GITHUB_API_RETRY_ATTEMPTS": "1", "GITHUB_API_RETRY_DELAY": "0"}
+        base.update(env or {})
+        return dispatch_mod.Controller(
+            "git@github.com:almostrealism/common.git", "master", env=base,
+            log=lambda message: self.messages.append(message))
+
+    def test_a_listed_branch_is_registered(self):
+        stub = _ControllerStub(get=(200, [
+            {"workstreamId": "ws-1", "defaultBranch": "other"},
+            {"workstreamId": "ws-2", "defaultBranch": "feature"}]))
+        controller = self._controller(stub)
+        self.assertTrue(controller.registered("feature"))
+        method, path, _ = stub.seen[0]
+        self.assertEqual("GET", method)
+        self.assertEqual(
+            "/api/workstreams?repoUrl=git%40github.com%3Aalmostrealism%2Fcommon.git",
+            path)
+        # A lookup never posts, so it never creates a workstream.
+        self.assertFalse(any(seen[0] == "POST" for seen in stub.seen))
+
+    def test_an_unlisted_branch_is_not_registered(self):
+        controller = self._controller(_ControllerStub(
+            get=(200, [{"workstreamId": "ws-1", "defaultBranch": "other"}])))
+        self.assertFalse(controller.registered("feature"))
+
+    def test_a_failed_lookup_is_a_warning(self):
+        controller = self._controller(_ControllerStub(get=(500, {"ok": False})))
+        self.assertIsNone(controller.registered("feature"))
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
+    def test_a_non_list_answer_is_a_warning(self):
+        controller = self._controller(_ControllerStub(get=(200, {"ok": True})))
+        self.assertIsNone(controller.registered("feature"))
+        self.assertTrue(any(m.startswith("::warning::") for m in self.messages),
+                        self.messages)
+
+    def test_registered_only_is_read_from_the_environment(self):
+        stub = _ControllerStub()
+        self.assertFalse(self._controller(stub).registered_only)
+        self.assertTrue(self._controller(
+            _ControllerStub(),
+            env={"REGISTERED_WORKSTREAMS_ONLY": "true"}).registered_only)
 
 
 class ControllerErrorDetailTests(unittest.TestCase):
