@@ -21,7 +21,6 @@ import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.InstrumentClassification;
-import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.OverridableValue;
 import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.Tempo;
@@ -31,6 +30,9 @@ import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.data.WaveTags;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.PitchSystem;
+import org.almostrealism.audio.tone.ScaleShape;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.persist.assets.CollectionEncoder;
@@ -988,33 +990,59 @@ public class AudioLibraryPersistence {
 	}
 
 	/**
-	 * Encodes one musical key. Each Java tonic and mode carries the stable number it
-	 * is persisted under, matching the protobuf enum numbers, with {@code UNKNOWN} at
-	 * the zero value.
+	 * Encodes one musical key: its pitch system (as the stable proto number), its
+	 * tonic pitch class, its scale shape (interval pattern plus advisory name) and
+	 * confidence. The pitch-class-to-frequency mapping is not written — it is
+	 * reconstructed on demand from the system's {@code KeyboardTuning}.
 	 *
 	 * @param key the key to encode
 	 * @return the encoded key
 	 */
 	private static Audio.MusicalKey encodeKey(MusicalKey key) {
 		Audio.MusicalKey.Builder out = Audio.MusicalKey.newBuilder()
-				.setTonicValue(key.tonic().getNumber())
-				.setModeValue(key.mode().getNumber());
+				.setSystemValue(key.system().protoNumber())
+				.setTonic(key.tonicClass());
+
+		ScaleShape shape = key.scaleShape();
+		if (shape != null) {
+			Audio.ScaleReference.Builder scale = Audio.ScaleReference.newBuilder();
+			for (int interval : shape.intervals()) scale.addIntervals(interval);
+			if (shape.name() != null) scale.setName(shape.name());
+			out.setScale(scale);
+		}
+
 		if (key.confidence() != null) out.setConfidence(key.confidence());
 		return out.build();
 	}
 
 	/**
-	 * Decodes one musical key. An unset enum decodes to {@code UNKNOWN}, as does a
-	 * value written by a later release that this release does not recognise.
+	 * Decodes one musical key, resolving the pitch system through the
+	 * {@link PitchSystem} registry. A key whose system is unspecified or unknown
+	 * to this build, or whose tonic falls outside that system's period, decodes to
+	 * {@code null} ("no key") rather than to a guessed value. This is a deliberate
+	 * semantic change from the narrow representation, which decoded such data to a
+	 * non-null key carrying {@code UNKNOWN} sentinels; the general model has no
+	 * sentinel, so an unreadable key is modelled as the absence of a key.
 	 *
 	 * @param data the protobuf key
-	 * @return the decoded key
+	 * @return the decoded key, or {@code null} when no key can be read
 	 */
 	private static MusicalKey decodeKey(Audio.MusicalKey data) {
-		return new MusicalKey(
-				MusicalKey.Tonic.forNumber(data.getTonicValue()),
-				MusicalKey.Mode.forNumber(data.getModeValue()),
-				data.hasConfidence() ? data.getConfidence() : null);
+		PitchSystem<?> system = PitchSystem.forNumber(data.getSystemValue());
+		if (system == null) return null;
+
+		int tonic = data.getTonic();
+		if (tonic < 0 || tonic >= system.period()) return null;
+
+		ScaleShape shape = null;
+		if (data.hasScale()) {
+			Audio.ScaleReference scale = data.getScale();
+			int[] intervals = new int[scale.getIntervalsCount()];
+			for (int i = 0; i < intervals.length; i++) intervals[i] = scale.getIntervals(i);
+			shape = new ScaleShape(intervals, scale.hasName() ? scale.getName() : null);
+		}
+
+		return new MusicalKey(system, tonic, shape, data.hasConfidence() ? data.getConfidence() : null);
 	}
 
 	/**

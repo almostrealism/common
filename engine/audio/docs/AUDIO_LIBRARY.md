@@ -180,7 +180,7 @@ Besides tags, a `WaveDetails` carries optional descriptive metadata, each piece 
 | Attribute | Java value type | Written by |
 |---|---|---|
 | Instrument/type | `InstrumentClassification(label, confidence, classifierIdentifier)` | a classifier, or a user correction |
-| Musical key | `MusicalKey(tonic, mode, confidence)` with nested `Tonic`/`Mode` enums | a key estimator, or a user correction |
+| Musical key | `MusicalKey(system, tonicClass, scaleShape, confidence)` — a pitch system, a tonic pitch class, and a scale shape | a key estimator, or a user correction |
 | Tempo | `Tempo(bpm, confidence)` | a tempo estimator, or a user correction |
 | Origin | `SampleOrigin(sourceName, packName, sourceUrl)` | the importer |
 
@@ -196,9 +196,13 @@ comparison.
 
 **Conventions.** Confidences are documented to lie in [0, 1] (not enforced) and describe
 an estimate, so a user-set value leaves `confidence` (and an instrument's classifier
-identifier) `null`. A key's tonic is a pitch class, not a key signature; "no key" is the
-absence of a key, never a sentinel, and `Tonic.UNKNOWN`/`Mode.UNKNOWN` stand only for an
-unspecified component. Instrument/type is a single, correctable label and is a separate
+identifier) `null`. A key is `(system, tonic pitch class, scale shape, confidence)`:
+its tonic is a pitch class within one period of the pitch system — octave-free and
+spelling-free — not a key signature, and its mode is a `ScaleShape` (an interval pattern)
+rather than a fixed major/minor enum. Display names (and the C♯-versus-D♭ enharmonic
+choice) are a separate, display-time `KeyNaming` layer, never stored. "No key" is the
+absence of a key, never a sentinel; a key whose pitch system is unspecified or unknown to
+this build decodes to no key. Instrument/type is a single, correctable label and is a separate
 concept from the multi-label, scored tag sets above. An origin is recorded exactly as the
 importer supplied it, with no licence assertion, validation or normalisation.
 
@@ -367,9 +371,15 @@ message KeyEstimate {                    // InstrumentEstimate and TempoEstimate
 }
 
 message MusicalKey {
-  Tonic tonic = 1;                       // TONIC_UNSPECIFIED = 0, then C .. B
-  Mode mode = 2;                         // MODE_UNSPECIFIED = 0, MAJOR, MINOR
-  optional double confidence = 3;        // unset for a user correction
+  PitchSystem system = 1;                // top-level enum; shared with KeyPositionData
+  int32 tonic = 2;                       // tonic PITCH CLASS in [0, period); 0 = C for WESTERN_CHROMATIC
+  optional ScaleReference scale = 3;     // mode as a shape (intervals authoritative, name advisory)
+  optional double confidence = 4;        // unset for a user correction
+}
+
+message ScaleReference {
+  repeated int32 intervals = 1;          // step sizes from the tonic, in system steps
+  optional string name = 2;              // advisory label, e.g. "major"/"minor"
 }
 
 message TagSet {

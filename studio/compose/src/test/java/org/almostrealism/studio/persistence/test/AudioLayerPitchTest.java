@@ -102,7 +102,7 @@ public class AudioLayerPitchTest {
 	@Test(timeout = 30000)
 	public void unreconstructableStructuredFieldFallsBackToLayerId() {
 		Audio.KeyPositionData outOfRange = Audio.KeyPositionData.newBuilder()
-				.setSystem(Audio.KeyPositionData.PitchSystem.WESTERN_CHROMATIC)
+				.setSystem(Audio.PitchSystem.WESTERN_CHROMATIC)
 				.setPosition(-1)
 				.build();
 		Audio.AudioLayer layer = Audio.AudioLayer.newBuilder()
@@ -117,7 +117,7 @@ public class AudioLayerPitchTest {
 	public void keyPositionDataRoundTripsEveryWesternChromatic() {
 		for (WesternChromatic key : WesternChromatic.values()) {
 			Audio.KeyPositionData data = AudioLayerPitch.toKeyPositionData(key);
-			assertSame(Audio.KeyPositionData.PitchSystem.WESTERN_CHROMATIC, data.getSystem());
+			assertSame(Audio.PitchSystem.WESTERN_CHROMATIC, data.getSystem());
 			assertEquals(key.position(), data.getPosition());
 			assertSame("Round-trip must recover the identical key for " + key,
 					key, AudioLayerPitch.fromKeyPositionData(data));
@@ -147,7 +147,7 @@ public class AudioLayerPitchTest {
 				AudioLayerPitch.fromKeyPositionData(unspecified));
 
 		Audio.KeyPositionData tooHigh = Audio.KeyPositionData.newBuilder()
-				.setSystem(Audio.KeyPositionData.PitchSystem.WESTERN_CHROMATIC)
+				.setSystem(Audio.PitchSystem.WESTERN_CHROMATIC)
 				.setPosition(88)
 				.build();
 		assertNull("Position 88 is past C8 (87)",
