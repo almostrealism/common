@@ -231,6 +231,58 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     /**
+     * A dependent repo whose recorded conflict the agent resolves and commits
+     * itself, changing nothing further, is still published: the completed merge
+     * is a commit {@code origin/<target>} does not carry, and leaving it local
+     * would leave the remote branch behind its base.
+     */
+    @Test(timeout = 120000)
+    public void conflictCommittedByAgentWithNoFurtherChangeIsPublished()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+        git(depClone, "commit", "-q", "--no-edit");
+        String localHead = git(depClone, "rev-parse", "HEAD").trim();
+        Assert.assertNotEquals("the completed merge must not yet be on origin",
+                remoteBefore, localHead);
+        Assert.assertTrue("a completed recorded merge counts as a base sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("a completed merge must not be recorded as a failure: "
+                + handler.getDependentRepoFailures(), handler.getDependentRepoFailures().isEmpty());
+        List<DependentRepoPush> pushes = handler.getDependentRepoPushes();
+        Assert.assertEquals("the agent-completed merge must be published", 1, pushes.size());
+        Assert.assertEquals(localHead, pushes.get(0).commitHash());
+        Assert.assertEquals("origin must advance to the agent-completed merge commit",
+                localHead, git(depBare, "rev-parse", TARGET).trim());
+        git(depBare, "merge-base", "--is-ancestor", "master", TARGET);
+    }
+
+    /**
+     * While the recorded conflict is still in progress, or once it has been
+     * aborted, the dependent repo has no base sync in {@code HEAD}.
+     */
+    @Test(timeout = 120000)
+    public void recordedConflictInProgressOrAbortedIsNotASync()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        Assert.assertFalse("a merge still in progress is not yet a sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        git(depClone, "merge", "--abort");
+        Assert.assertFalse("an aborted merge is not a sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        Assert.assertTrue("an aborted merge is abandoned",
+                setup.isDependentSyncAbandoned(depClone.toString()));
+    }
+
+    /**
      * A dependent branch the setup brought up to date with its base through a
      * clean merge is published even when the agent changes nothing else, so
      * {@code origin/<target>} is not left behind the base. This is the gap that

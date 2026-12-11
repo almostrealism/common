@@ -108,7 +108,8 @@ class RepositoryCommitter implements ConsoleFeatures {
      * than the one being committed.
      *
      * @param job       the owning job, for identity, commit message, and grants
-     * @param repoPath  the repository's working directory
+     * @param repoPath  the repository's working directory, or {@code null} for the
+     *                  current directory (as {@link GitManagedJob#gitOperations} treats it)
      * @param config    the staging configuration, carrying {@code repoPath}'s merge parent
      * @param flowtreeCommitWhitelist the {@link FlowtreeArtifacts#DIRECTORY} paths that may be committed
      */
@@ -406,7 +407,7 @@ class RepositoryCommitter implements ConsoleFeatures {
      */
     private void stageFiles(List<String> files) throws IOException, InterruptedException {
         FileStager stager = new FileStager();
-        File workDir = new File(repoPath);
+        File workDir = new File(repoPath != null ? repoPath : ".");
 
         StagingResult result = stager.evaluateFiles(files, config, workDir, stagerOps);
 

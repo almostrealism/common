@@ -619,8 +619,9 @@ class GitCommitHandler implements ConsoleFeatures {
     /**
      * Publishes a dependent branch the setup brought up to date with its base
      * but that the agent did not otherwise change. Publishing only happens when
-     * the setup actually created a base-synchronization merge for this repo
-     * ({@link GitRepositorySetup#wasDependentBaseSynced}); a branch the setup reset
+     * a base-synchronization merge for this repo is in {@code HEAD} — a clean one
+     * the setup created, or a conflicting one the setup left in progress that has
+     * since been completed ({@link GitRepositorySetup#wasDependentBaseSynced}); a branch the setup reset
      * fresh from the base, created new, or left already up to date is left alone,
      * so an unchanged reset is never pushed over {@code origin/<target>} (which
      * would resurrect stale work or reopen a finished pull request). When a sync

@@ -386,28 +386,52 @@ class GitRepositorySetup implements ConsoleFeatures {
     boolean isDependentSyncAbandoned(String depPath) throws IOException, InterruptedException {
         String mergeParent = getDependentMergeParent(depPath);
         if (mergeParent == null || GitOperations.isMergeInProgress(depPath)) return false;
-        return job.gitOperations(depPath).execute("merge-base", "--is-ancestor", mergeParent, "HEAD") != 0;
+        return !headContains(depPath, mergeParent);
     }
 
     /**
-     * Returns {@code true} when this setup brought {@code depPath}'s target branch
-     * up to date with its base by creating a clean base-synchronization merge
-     * commit — the no-conflict path of {@link #synchronizeDependent}. Such a merge
-     * is a commit {@code origin/<target>} does not yet carry, so it is published
-     * even when the agent changed nothing else.
+     * Returns {@code true} when this setup's base-branch synchronization of
+     * {@code depPath} produced a merge commit that is now in {@code HEAD}: either
+     * the setup created a clean base-synchronization merge (the no-conflict path
+     * of {@link #synchronizeDependent}), or it left a conflicting merge in
+     * progress that has since been completed, so {@code HEAD} contains the
+     * recorded base commit. Such a merge is a commit {@code origin/<target>} does
+     * not yet carry, so it is published even when the agent changed nothing else.
      *
      * <p>A branch that was instead reset fresh from the base
      * ({@link #shouldStartFresh}), created new, or left already up to date produced
      * no base-synchronization merge and returns {@code false}: publishing such a
      * checkout the agent did not change would push unrelated content over
      * {@code origin/<target>}, resurrecting stale work or reopening a finished
-     * pull request.</p>
+     * pull request. A recorded merge still in progress, or abandoned, also
+     * returns {@code false}.</p>
      *
      * @param depPath a dependent repo's working directory
-     * @return {@code true} when a clean base-synchronization merge was created for {@code depPath}
+     * @return {@code true} when a base-synchronization merge for {@code depPath} is in {@code HEAD}
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
      */
-    boolean wasDependentBaseSynced(String depPath) {
-        return dependentReposBaseSynced.contains(depPath);
+    boolean wasDependentBaseSynced(String depPath) throws IOException, InterruptedException {
+        if (dependentReposBaseSynced.contains(depPath)) return true;
+        String mergeParent = getDependentMergeParent(depPath);
+        if (mergeParent == null || GitOperations.isMergeInProgress(depPath)) return false;
+        return headContains(depPath, mergeParent);
+    }
+
+    /**
+     * Returns whether {@code HEAD} of the repository at {@code repoPath} contains
+     * {@code commit} (it is an ancestor of, or the same commit as, {@code HEAD}).
+     * Any non-zero exit of {@code git merge-base --is-ancestor}, including an
+     * unknown revision, is reported as {@code false}.
+     *
+     * @param repoPath the repository's working directory
+     * @param commit   the commit to look for
+     * @return {@code true} when {@code HEAD} contains {@code commit}
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    private boolean headContains(String repoPath, String commit) throws IOException, InterruptedException {
+        return job.gitOperations(repoPath).execute("merge-base", "--is-ancestor", commit, "HEAD") == 0;
     }
 
     // ==================== Private Helpers ====================
