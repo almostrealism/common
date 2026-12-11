@@ -23,6 +23,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -75,6 +76,43 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 	@Test(timeout = 120000)
 	public void subdivisionOfCompiledListStaysCompiled() {
 		subdivide(true);
+	}
+
+	/**
+	 * A non-uniform list marked {@link OperationList#preserveStructure()} is compiled as
+	 * structured even when {@link OperationList#enableAutomaticOptimization} is enabled: its
+	 * {@code get()} returns an {@link OperationListRunner} that dispatches each member in order,
+	 * rather than routing the list through {@code optimize()}. This is the guarantee the batched
+	 * pattern renderer's SSS dispatch relies on, so its deliberate per-stage kernel boundaries
+	 * hold regardless of the process-wide flag. The list still computes every value.
+	 */
+	@Test(timeout = 120000)
+	public void preserveStructureSkipsAutomaticOptimization() {
+		boolean auto = OperationList.enableAutomaticOptimization;
+		OperationList.enableAutomaticOptimization = true;
+
+		PackedCollection source = pack(1.0, 2.0, 3.0, 4.0);
+		PackedCollection four = new PackedCollection(4);
+		PackedCollection scalar = new PackedCollection(1);
+
+		try {
+			OperationList op = new OperationList("preserve");
+			op.preserveStructure();
+			op.add(a("four", cp(four.traverseEach()), cp(source.traverseEach()).multiply(2.0)));
+			op.add(a("scalar", cp(scalar), c(5.0)));
+
+			assertFalse(op.isUniform());
+
+			Runnable run = op.get();
+			assertTrue(run instanceof OperationListRunner);
+
+			run.run();
+			assertEquals(2.0, four.toDouble(0));
+			assertEquals(8.0, four.toDouble(3));
+			assertEquals(5.0, scalar.toDouble(0));
+		} finally {
+			OperationList.enableAutomaticOptimization = auto;
+		}
 	}
 
 	/**

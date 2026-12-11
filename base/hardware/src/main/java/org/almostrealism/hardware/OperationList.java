@@ -325,7 +325,8 @@ import java.util.stream.Stream;
  *
  * <h3>Flag Precedence in {@code get()}</h3>
  * <ol>
- *   <li>If {@code enableAutomaticOptimization && !isUniform()} → call {@code optimize().get()}</li>
+ *   <li>If {@code enableAutomaticOptimization && !isUniform()} and the list is not
+ *       {@link #preserveStructure() structure-preserving} → call {@code optimize().get()}</li>
  *   <li>If {@link #isUniformComputation()} → compile to single kernel</li>
  *   <li>Otherwise → sequential {@link OperationListRunner} execution</li>
  * </ol>
@@ -695,6 +696,14 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	private boolean autoOptimized;
 
 	/**
+	 * Marks a list whose member grouping is intentional and final, so
+	 * {@link #get(OperationProfile)} compiles it as structured and never routes it through
+	 * {@link #optimize()}, regardless of the process-wide {@link #enableAutomaticOptimization}
+	 * flag. Set by {@link #preserveStructure()}.
+	 */
+	private boolean preserveStructure;
+
+	/**
 	 * Marks an instance whose members must execute as separately-dispatched units, in
 	 * order, rather than fusing into a single compiled kernel. Set by
 	 * {@link #subdivide()} when a member's {@link Isolated} subtree reads memory that an
@@ -886,7 +895,7 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 				profile.include(getMetadata());
 			}
 
-			if (!autoOptimized && enableAutomaticOptimization && !isUniform()) {
+			if (!autoOptimized && !preserveStructure && enableAutomaticOptimization && !isUniform()) {
 				Supplier<Runnable> opt = optimize();
 				if (opt instanceof OperationList && opt != this) {
 					((OperationList) opt).autoOptimized = true;
@@ -931,6 +940,22 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 */
 	public boolean isUniformComputation() {
 		return isComputation() && isUniform();
+	}
+
+	/**
+	 * Declares that this list's member grouping is intentional and final, so {@link #get()}
+	 * compiles it as structured — each member dispatched in order by an
+	 * {@link OperationListRunner} — and never routes it through {@link #optimize()}, even when the
+	 * process-wide {@link #enableAutomaticOptimization} flag is enabled. Use this when the kernel
+	 * boundaries are a deliberate part of the design, such as stages that materialize into shared
+	 * buffers a later stage reads, rather than a decision to leave to the optimizer. A uniform list
+	 * is unaffected either way, since it bypasses automatic optimization already.
+	 *
+	 * @return this list
+	 */
+	public OperationList preserveStructure() {
+		this.preserveStructure = true;
+		return this;
 	}
 
 	/**

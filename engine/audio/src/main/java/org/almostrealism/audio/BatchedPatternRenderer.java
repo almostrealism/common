@@ -331,7 +331,10 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * released by {@link #destroy()}, so the extra memory is bounded at
 	 * {@code 2 * n * (targetLength + filterOrder)} values.</p>
 	 *
-	 * <p>This kernel boundary is not left to {@link Process#optimize}: optimizing the fused graph
+	 * <p>These kernel boundaries are a deliberate part of the design, so the list declares
+	 * {@link OperationList#preserveStructure()}: {@code get()} compiles its stages as structured
+	 * and never routes them through {@link Process#optimize}, even when the process-wide
+	 * {@link OperationList#enableAutomaticOptimization} flag is enabled. Left to the optimizer, the fused graph
 	 * (see {@link org.almostrealism.time.computations.MultiOrderFilter#optimize(io.almostrealism.compute.ProcessContext, Process)})
 	 * isolates the large constant index tables the envelope and placement stages derive from
 	 * {@code integers()} once for each consumer (on the order of a hundred constant buffers per
@@ -385,6 +388,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 					sssDestOffsets, n, targetLength, targetLength);
 
 			OperationList stages = new OperationList("sssDispatch");
+			stages.preserveStructure();
 			stages.add(a(traverseEach(cp(sssPaddedAudio)), padFlat(merged2D)));
 			stages.add(a(traverseEach(cp(sssPaddedCutoff)),
 					padFlat(filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
