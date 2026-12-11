@@ -74,9 +74,13 @@ in order by an `OperationListRunner` — and is never auto-optimized even when
 `enableAutomaticOptimization` is `true`. The field defaults to `false`, so lists
 that do not call it are unaffected. Use it when the kernel boundaries are a
 deliberate part of the design — for example, stages that materialize into shared
-buffers a later stage reads — rather than a decision to leave to the optimizer. A
-uniform list is unaffected either way, since it bypasses automatic optimization
-already.
+buffers a later stage reads — rather than a decision to leave to the optimizer.
+
+The boundaries hold whatever the members' counts. `isComputation()` returns
+`false` for a preserved list, so a uniform preserved list is not fused into one
+kernel either (fusing would run every member per kernel index, letting a member
+read an element another index of an earlier member has not yet written), and a
+list that contains a preserved list is not compiled as a single kernel.
 
 ### What `optimize()` Does
 
@@ -277,7 +281,7 @@ OperationList.get()
 │               └── NO → ParallelProcess.super.optimize()
 │                         (handles isolation, strategy delegation)
 │
-├── isUniformComputation()?
+├── isUniformComputation()?   (always false when preserveStructure)
 │   └── YES → compile to single AcceleratedOperation kernel
 │
 └── Otherwise

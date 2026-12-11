@@ -116,6 +116,48 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 	}
 
 	/**
+	 * A uniform list marked {@link OperationList#preserveStructure()} keeps its member
+	 * boundaries too: it is not a computation, so {@code get()} dispatches each member in order
+	 * through an {@link OperationListRunner} instead of fusing the members into one kernel, and a
+	 * list containing it cannot be fused either. The same list without the mark is a uniform
+	 * computation. The second member reads what the first writes, and the values are checked.
+	 */
+	@Test(timeout = 120000)
+	public void preserveStructureKeepsUniformMembersSeparate() {
+		PackedCollection source = pack(1.0, 2.0, 3.0, 4.0);
+		PackedCollection first = new PackedCollection(4);
+		PackedCollection second = new PackedCollection(4);
+
+		OperationList fused = new OperationList("fused");
+		fused.add(a("first", cp(first.traverseEach()), cp(source.traverseEach()).multiply(2.0)));
+		fused.add(a("second", cp(second.traverseEach()), cp(first.traverseEach()).add(1.0)));
+		assertTrue(fused.isUniformComputation());
+
+		OperationList op = new OperationList("preserve");
+		op.preserveStructure();
+		op.add(a("first", cp(first.traverseEach()), cp(source.traverseEach()).multiply(2.0)));
+		op.add(a("second", cp(second.traverseEach()), cp(first.traverseEach()).add(1.0)));
+
+		assertTrue(op.isUniform());
+		assertFalse(op.isComputation());
+		assertFalse(op.isUniformComputation());
+		assertEquals(2, op.getExecutionSteps().size());
+
+		OperationList parent = new OperationList("parent");
+		parent.add(op);
+		assertFalse(parent.isComputation());
+
+		Runnable run = op.get();
+		assertTrue(run instanceof OperationListRunner);
+
+		run.run();
+		assertEquals(2.0, first.toDouble(0));
+		assertEquals(8.0, first.toDouble(3));
+		assertEquals(3.0, second.toDouble(0));
+		assertEquals(9.0, second.toDouble(3));
+	}
+
+	/**
 	 * Optimizes, with segmenting enabled, a list of two four-element assignments followed by a
 	 * one-element assignment, runs it and checks the values.
 	 *

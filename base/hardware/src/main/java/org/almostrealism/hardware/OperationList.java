@@ -697,9 +697,10 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 
 	/**
 	 * Marks a list whose member grouping is intentional and final, so
-	 * {@link #get(OperationProfile)} compiles it as structured and never routes it through
-	 * {@link #optimize()}, regardless of the process-wide {@link #enableAutomaticOptimization}
-	 * flag. Set by {@link #preserveStructure()}.
+	 * {@link #get(OperationProfile)} dispatches its members one by one, in order, and neither
+	 * fuses them into one kernel ({@link #isComputation()} returns {@code false}) nor routes the
+	 * list through {@link #optimize()}, regardless of the process-wide
+	 * {@link #enableAutomaticOptimization} flag. Set by {@link #preserveStructure()}.
 	 */
 	private boolean preserveStructure;
 
@@ -948,8 +949,13 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * {@link OperationListRunner} — and never routes it through {@link #optimize()}, even when the
 	 * process-wide {@link #enableAutomaticOptimization} flag is enabled. Use this when the kernel
 	 * boundaries are a deliberate part of the design, such as stages that materialize into shared
-	 * buffers a later stage reads, rather than a decision to leave to the optimizer. A uniform list
-	 * is unaffected either way, since it bypasses automatic optimization already.
+	 * buffers a later stage reads, rather than a decision to leave to the optimizer.
+	 *
+	 * <p>The boundaries hold whatever the members' counts: a uniform list is not fused into one
+	 * kernel either, since {@link #isComputation()} reports {@code false} for a preserved list.
+	 * Fusing would run every member per kernel index, so a member reading an element another
+	 * index of an earlier member writes could observe it before it is written. For the same
+	 * reason, a list that contains a preserved list is not compiled as a single kernel.</p>
 	 *
 	 * @return this list
 	 */
@@ -986,15 +992,15 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	/**
 	 * Returns whether this list can be compiled as a single computation.
 	 *
-	 * <p>Returns true if compilation is enabled, depth is within limits,
-	 * and all operations (including nested OperationLists) implement
-	 * {@link Computation}. Compiled operation lists execute as a single
-	 * hardware kernel dispatch.</p>
+	 * <p>Returns true if compilation is enabled, depth is within limits, the list is neither
+	 * sequential nor {@link #preserveStructure() structure-preserving}, and all operations
+	 * (including nested OperationLists) implement {@link Computation}. Compiled operation
+	 * lists execute as a single hardware kernel dispatch.</p>
 	 *
 	 * @return true if this list can be compiled to a hardware kernel
 	 */
 	public boolean isComputation() {
-		if (sequential) return false;
+		if (sequential || preserveStructure) return false;
 		if (!enableCompilation) return false;
 		if (getDepth() > maxDepth) return false;
 
