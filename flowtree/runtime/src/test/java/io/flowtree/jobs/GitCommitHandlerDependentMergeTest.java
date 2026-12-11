@@ -38,12 +38,14 @@ import java.util.stream.Stream;
  * through {@link GitCommitHandler#handleDependentRepos(GitRepositorySetup)},
  * against real local git repositories.
  *
- * <p>Three outcomes are pinned: a dependent base-branch conflict the agent
- * resolves is committed as a merge commit and pushed; a conflict the agent
- * leaves unresolved fails the job and pushes nothing (the branch is never left
- * behind its base); and a clean synchronization the agent does not otherwise
- * change is still published so the remote is not left behind the base — the gap
- * that otherwise left a synchronized dependent branch unpushed.</p>
+ * <p>The pinned outcomes: a dependent base-branch conflict the agent resolves is
+ * committed as a merge commit and pushed; a conflict the agent leaves unresolved,
+ * abandons, or replaces with a different merge fails the job and pushes nothing
+ * (the branch is never left behind its base); a clean synchronization the agent
+ * does not otherwise change is still published so the remote is not left behind
+ * the base — the gap that otherwise left a synchronized dependent branch unpushed;
+ * and a branch the setup reset fresh or left already up to date, which the agent
+ * does not change, publishes nothing so a finished branch is not resurrected.</p>
  */
 public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
 
@@ -280,6 +282,77 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
                 handler.getDependentRepoPushes().isEmpty());
         Assert.assertEquals("origin must not advance", remoteBefore,
                 git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * A dependent repo whose recorded base-branch conflict the agent abandons —
+     * aborting the recorded merge and committing a different, unrelated merge in
+     * its place — fails the job and pushes nothing: the replacement merge does not
+     * contain the base commit, so the branch is still behind its base.
+     */
+    @Test(timeout = 120000)
+    public void replacedBaseMergeFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        // The agent abandons the recorded base merge and merges unrelated work
+        // instead, leaving that different merge in progress for the harness.
+        git(depClone, "merge", "--abort");
+        git(depClone, "checkout", "-q", "-b", "sidework");
+        Files.writeString(depClone.resolve("side.txt"), "side work\n", StandardCharsets.UTF_8);
+        git(depClone, "add", "side.txt");
+        git(depClone, "commit", "-q", "-m", "unrelated side work");
+        git(depClone, "checkout", "-q", TARGET);
+        git(depClone, "merge", "--no-commit", "--no-ff", "sidework");
+        Assert.assertTrue("the replacement merge must be left in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("a replaced base-branch merge must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the replaced sync and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("recorded base-branch synchronization")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed for a replaced base merge",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance while the branch is behind its base",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * A dependent branch the setup reset fresh from the base (its pull request had
+     * merged) and the agent then left unchanged publishes nothing: there is no
+     * base-synchronization merge to carry, and pushing the bare reset would
+     * overwrite {@code origin/<target>} and resurrect the finished branch.
+     */
+    @Test(timeout = 120000)
+    public void staleBranchResetFreshWithNoChangePushesNothing()
+            throws IOException, InterruptedException {
+        // A divergent branch exists on origin, and the base has advanced past it.
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        // Its pull request merged, so the setup resets the branch to origin/master.
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.MERGED);
+        setup.prepareDependentReposBranches();
+        Assert.assertEquals("the stale branch must be reset fresh to origin/master",
+                git(depClone, "rev-parse", "origin/master").trim(),
+                git(depClone, "rev-parse", "HEAD").trim());
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("a reset-fresh, unchanged branch publishes nothing",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not be rewritten by an unchanged reset",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
     }
 
     // ==================== Fixture helpers ====================

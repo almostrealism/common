@@ -607,8 +607,9 @@ for details.
 
 Each dependent repository checked out beside the primary one is prepared on the
 same target branch by `GitRepositorySetup.prepareDependentReposBranches()`, with
-two differences from the primary sequence: a stale branch is restarted, and a
-base-branch conflict fails the job instead of being left for the agent.
+one difference from the primary sequence: a stale branch is restarted. A
+base-branch conflict is left in progress for the agent to resolve, exactly as the
+primary repository's is.
 
 1. Residual changes are stashed (the working tree is wiped if the stash fails).
 2. When the repository has an `origin` remote (`GitOperations.hasOriginRemote()`),
@@ -624,9 +625,18 @@ base-branch conflict fails the job instead of being left for the agent.
    behind `origin/<baseBranch>`. An open pull request, or a state that could not
    be determined, keeps the branch, so in-flight work is never discarded on a
    failed lookup.
-5. Otherwise `origin/<baseBranch>` is merged in. A conflict aborts the merge
-   (falling back to `git reset --hard HEAD` if the abort fails) and fails the job
-   with the conflicted files listed, rather than pushing a branch behind its base.
+5. Otherwise `origin/<baseBranch>` is merged in. A clean merge brings the branch
+   up to date and is published even when the agent changes nothing else
+   (`wasDependentBaseSynced`). A conflict is recorded as a `DependentMergeConflict`
+   and left in progress for the agent to resolve in place; `GitCommitHandler`
+   then commits it as a two-parent merge commit through `RepositoryCommitter` and
+   pushes it. The job fails only when the agent leaves the conflict unresolved, or
+   abandons the recorded merge (removing `MERGE_HEAD`, or replacing it with a
+   different merge) so the branch would be left behind its base — then nothing is
+   pushed. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
+   histories) fails the setup rather than leaving the agent a branch behind its
+   base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
+   (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
 
 Steps 4 and 5 are skipped when there is no base branch, when it equals the target
 branch, or when `origin/<baseBranch>` does not exist.

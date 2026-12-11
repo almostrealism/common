@@ -24,6 +24,7 @@ import org.almostrealism.io.ConsoleFeatures;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -102,6 +103,14 @@ class GitRepositorySetup implements ConsoleFeatures {
      * {@link #synchronizeDependent} and {@link DependentMergeConflict}.
      */
     private final List<DependentMergeConflict> dependentMergeConflicts = new ArrayList<>();
+
+    /**
+     * Dependent repositories this setup brought up to date with their base by
+     * creating a clean base-synchronization merge commit (the no-conflict path
+     * of {@link #synchronizeDependent}). Only these may have their sync published
+     * when the agent changed nothing else; see {@link #wasDependentBaseSynced}.
+     */
+    private final Set<String> dependentReposBaseSynced = new HashSet<>();
 
     /**
      * Resolved dependent-repo filesystem path to its clone URL, in clone order.
@@ -378,6 +387,27 @@ class GitRepositorySetup implements ConsoleFeatures {
         String mergeParent = getDependentMergeParent(depPath);
         if (mergeParent == null || GitOperations.isMergeInProgress(depPath)) return false;
         return job.gitOperations(depPath).execute("merge-base", "--is-ancestor", mergeParent, "HEAD") != 0;
+    }
+
+    /**
+     * Returns {@code true} when this setup brought {@code depPath}'s target branch
+     * up to date with its base by creating a clean base-synchronization merge
+     * commit — the no-conflict path of {@link #synchronizeDependent}. Such a merge
+     * is a commit {@code origin/<target>} does not yet carry, so it is published
+     * even when the agent changed nothing else.
+     *
+     * <p>A branch that was instead reset fresh from the base
+     * ({@link #shouldStartFresh}), created new, or left already up to date produced
+     * no base-synchronization merge and returns {@code false}: publishing such a
+     * checkout the agent did not change would push unrelated content over
+     * {@code origin/<target>}, resurrecting stale work or reopening a finished
+     * pull request.</p>
+     *
+     * @param depPath a dependent repo's working directory
+     * @return {@code true} when a clean base-synchronization merge was created for {@code depPath}
+     */
+    boolean wasDependentBaseSynced(String depPath) {
+        return dependentReposBaseSynced.contains(depPath);
     }
 
     // ==================== Private Helpers ====================
@@ -964,6 +994,7 @@ class GitRepositorySetup implements ConsoleFeatures {
                 "Merge " + remoteBase + " into " + targetBranch);
         if (mergeResult == 0) {
             String headHash = gitOps.executeWithOutput("rev-parse", "--short", "HEAD").trim();
+            dependentReposBaseSynced.add(depPath);
             log("Synchronized dependent repo " + depPath + " (now at " + headHash + ")");
             return;
         }

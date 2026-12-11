@@ -471,9 +471,13 @@ class GitCommitHandler implements ConsoleFeatures {
      * parent, so the same staging guardrails, {@code accepted_merge_resolutions}
      * grants and clean-merge restoration apply. The committer fails the job when
      * the agent left the merge unresolved or produced a resolution the harness
-     * cannot settle, which is what keeps a dependent branch from being pushed
-     * while it is still behind its base. The resolved merge is then pushed so it
-     * is published even when the agent changed nothing else in the repository.
+     * cannot settle. After the commit the recorded base commit must be contained
+     * in {@code HEAD}: if the agent abandoned the recorded merge and committed a
+     * different one in its place, the branch is still behind its base and the job
+     * fails rather than publishing it. Both are what keep a dependent branch from
+     * being pushed while it is still behind its base. The resolved merge is then
+     * pushed so it is published even when the agent changed nothing else in the
+     * repository.
      *
      * @param repoSetup the repository setup, for the merge parent and clone URL
      * @param depPath   the dependent repository's working directory
@@ -488,6 +492,13 @@ class GitCommitHandler implements ConsoleFeatures {
                 FileStagingConfig.forJob(job, repoSetup.getDependentMergeParent(depPath)),
                 flowtreeCommitWhitelist);
         committer.stageAndCommit();
+        if (repoSetup.isDependentSyncAbandoned(depPath)) {
+            throw new RuntimeException("The merge committed in dependent repo " + depPath
+                    + " is not the recorded base-branch synchronization (HEAD does not contain "
+                    + repoSetup.getDependentMergeParent(depPath)
+                    + "); the recorded merge was replaced by a different one, refusing to push"
+                    + " a branch that is still behind its base");
+        }
         if (committer.getCommitHash() != null) {
             dependentRepoCommits.add(depPath);
         }
@@ -607,10 +618,15 @@ class GitCommitHandler implements ConsoleFeatures {
 
     /**
      * Publishes a dependent branch the setup brought up to date with its base
-     * but that the agent did not otherwise change. When the local branch is
-     * ahead of its remote — the base-branch merge the setup committed is still
-     * unpushed — it is pushed so {@code origin/<target>} is not left behind the
-     * base. A branch with no unpushed commit, or one with no remote to be
+     * but that the agent did not otherwise change. Publishing only happens when
+     * the setup actually created a base-synchronization merge for this repo
+     * ({@link GitRepositorySetup#wasDependentBaseSynced}); a branch the setup reset
+     * fresh from the base, created new, or left already up to date is left alone,
+     * so an unchanged reset is never pushed over {@code origin/<target>} (which
+     * would resurrect stale work or reopen a finished pull request). When a sync
+     * merge was made and the local branch is ahead of its remote — that merge is
+     * still unpushed — it is pushed so {@code origin/<target>} is not left behind
+     * the base. A branch with no unpushed commit, or one with no remote to be
      * behind, publishes nothing.
      *
      * @param repoSetup the repository setup, for the clone URL
@@ -621,6 +637,9 @@ class GitCommitHandler implements ConsoleFeatures {
      */
     private void publishSyncedDependent(GitRepositorySetup repoSetup, String depPath,
                                         GitOperations gitOps) throws IOException, InterruptedException {
+        if (!repoSetup.wasDependentBaseSynced(depPath)) {
+            return;
+        }
         if (!job.isPushToOrigin() || job.isDryRun() || !dependentBranchAhead(gitOps)) {
             return;
         }
