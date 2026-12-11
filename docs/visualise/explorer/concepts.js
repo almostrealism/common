@@ -81,6 +81,16 @@ export function gapEdgesFor(gap) {
   return edges;
 }
 
+/**
+ * Parse a strictly decimal non-negative integer, or null. Unlike
+ * `Number.parseInt`, this rejects a trailing remainder (`1x`, `1.5`), so a
+ * malformed token is reported as a dead link rather than silently resolving to
+ * the integer prefix (`family:1x` to family 1).
+ */
+function parseInteger(text) {
+  return /^\d+$/.test(text) ? Number.parseInt(text, 10) : null;
+}
+
 /** Parse a `?concept=` token into a descriptor, or null when malformed. */
 export function parseConcept(token) {
   if (!token) return null;
@@ -89,14 +99,15 @@ export function parseConcept(token) {
     return rowId ? { kind: 'spine', rowId } : null;
   }
   if (token.startsWith('family:')) {
-    const number = Number.parseInt(token.slice('family:'.length), 10);
-    return Number.isNaN(number) ? null : { kind: 'family', number };
+    const number = parseInteger(token.slice('family:'.length));
+    return number === null ? null : { kind: 'family', number };
   }
   if (token.startsWith('gap:')) {
-    const [rawNumber, rawIndex] = token.slice('gap:'.length).split('.');
-    const number = Number.parseInt(rawNumber, 10);
-    const index = Number.parseInt(rawIndex, 10);
-    return Number.isNaN(number) || Number.isNaN(index) ? null : { kind: 'gap', number, index };
+    const parts = token.slice('gap:'.length).split('.');
+    if (parts.length !== 2) return null;
+    const number = parseInteger(parts[0]);
+    const index = parseInteger(parts[1]);
+    return number === null || index === null ? null : { kind: 'gap', number, index };
   }
   return null;
 }

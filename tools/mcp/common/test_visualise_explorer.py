@@ -178,6 +178,14 @@ console.log(JSON.stringify({
   rtSpine: roundTrip({ concept: { kind: 'spine', rowId: 'x.A' }, rel: 'inheritance' }),
   rtFamily: roundTrip({ concept: { kind: 'family', number: 1 }, rel: 'inheritance' }),
   rtGap: roundTrip({ concept: { kind: 'gap', number: 1, index: 0 }, rel: 'all' }),
+  parseFamilyClean: c.parseConcept('family:1'),
+  parseFamilyTrailing: c.parseConcept('family:1x'),
+  parseFamilyDecimal: c.parseConcept('family:1.5'),
+  parseGapClean: c.parseConcept('gap:1.0'),
+  parseGapTrailing: c.parseConcept('gap:1.0x'),
+  parseGapTrailingNumber: c.parseConcept('gap:1x.0'),
+  parseGapExtraDot: c.parseConcept('gap:1.0.2'),
+  parseGapNoIndex: c.parseConcept('gap:1'),
 }));
 """
 
@@ -278,6 +286,7 @@ console.log(JSON.stringify({
   selectOnly: await start('?select=x.C', true),
   malformed: await start('?concept=garbage', true),
   malformedWithSelect: await start('?concept=gap:1&select=x.B', true),
+  malformedTrailing: await start('?concept=family:1x', true),
 }));
 """
 
@@ -418,6 +427,31 @@ class TestConceptsUnderNode(unittest.TestCase):
         self.assertIn("The linked concept gap:1 is not", out["notice"])
         self.assertEqual(out["calls"], [["select", "x.B"]])
         self.assertEqual(out["urls"][-1], "?select=x.B")
+
+    def test_parse_concept_rejects_malformed_numeric_tokens(self):
+        """A family or gap token whose numeric part carries a trailing
+        remainder (``family:1x``, ``gap:1.0x``, ``gap:1.0.2``) is malformed and
+        parses to null, so it is never silently resolved to the integer prefix;
+        a clean token still parses."""
+        out = self._run(_CONCEPTS_RUNNER)
+        self.assertEqual(out["parseFamilyClean"], {"kind": "family", "number": 1})
+        self.assertIsNone(out["parseFamilyTrailing"])
+        self.assertIsNone(out["parseFamilyDecimal"])
+        self.assertEqual(out["parseGapClean"], {"kind": "gap", "number": 1, "index": 0})
+        self.assertIsNone(out["parseGapTrailing"])
+        self.assertIsNone(out["parseGapTrailingNumber"])
+        self.assertIsNone(out["parseGapExtraDot"])
+        self.assertIsNone(out["parseGapNoIndex"])
+
+    def test_malformed_trailing_token_is_reported_not_silently_resolved(self):
+        """A ``family:1x`` token (a real family number with a trailing
+        remainder) is reported as a dead link and dropped from the URL rather
+        than silently selecting family 1."""
+        out = self._run(_STARTUP_RUNNER)["malformedTrailing"]
+        self.assertEqual(out["notice"], "The linked concept family:1x is not in this concept graph; "
+                                        "choose one from the start panel.")
+        self.assertEqual(out["urls"][-1], "/explorer/")
+        self.assertEqual(out["calls"], [])
 
     def test_relationship_edge_filter(self):
         out = self._run(_CONCEPTS_RUNNER)
