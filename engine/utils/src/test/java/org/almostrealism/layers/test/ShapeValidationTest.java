@@ -178,6 +178,27 @@ public class ShapeValidationTest extends TestSuiteBase implements LayerFeatures 
 	}
 
 	/**
+	 * Test that into() throws for a genuine total-size mismatch on the single-count copy path too
+	 * (copy = true), not only on the assignment path. The size check is applied before the copy
+	 * mode is selected, so a memory copy cannot silently copy a truncated source length.
+	 */
+	@Test(timeout = 10000)
+	public void testInto_copyPathSizeMismatchThrows() {
+		Producer<PackedCollection> in = cp(new PackedCollection(shape(1, 4)));
+		Producer<PackedCollection> out = cp(new PackedCollection(shape(1, 8)));  // Twice the size
+
+		try {
+			into("test_copy_mismatch", in, out, true);
+			Assert.fail("Should have thrown for a genuine total-size mismatch on the copy path");
+		} catch (IllegalArgumentException e) {
+			Assert.assertTrue("Error message should identify a size mismatch",
+					e.getMessage().contains("Size mismatch"));
+			Assert.assertTrue("Error message should mention the operation name",
+					e.getMessage().contains("test_copy_mismatch"));
+		}
+	}
+
+	/**
 	 * Test into() with matching shapes works in all modes.
 	 */
 	@Test(timeout = 10000)
