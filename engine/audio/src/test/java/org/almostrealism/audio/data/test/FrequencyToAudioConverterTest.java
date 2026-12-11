@@ -425,7 +425,7 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 		int frames = (audio.length - window) / hop + 1;
 
 		double[] spectra = stft(window, hop, WindowComputation.Type.HANN_PERIODIC,
-				cp(PackedCollection.of(audio)), frames).evaluate().toArray();
+				cp(details.getData()), frames).evaluate().toArray();
 
 		// Band widened by one bin on each side; span widened by half an analysis window.
 		double lowHz = (lowBin - 1) * STEADY_SAMPLE_RATE / (double) STEADY_FFT;
