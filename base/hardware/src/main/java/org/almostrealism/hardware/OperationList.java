@@ -1171,11 +1171,17 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * <p>Nested lists that have no specific compute requirements are inlined into the parent.
 	 * Lists with explicit requirements are kept as nested entries, and a
 	 * {@link #preserveStructure() structure-preserving} list is kept as it is, since inlining
-	 * its members would let them fuse with the parent's.</p>
+	 * its members would let them fuse with the parent's. A preserved list flattened directly
+	 * is returned unchanged for the same reason, mirroring {@link #optimize(ProcessContext)};
+	 * the mark is a public contract about intentional member grouping that flattening must
+	 * not discard.</p>
 	 *
-	 * @return A new flattened {@link OperationList}
+	 * @return A new flattened {@link OperationList}, or this list unchanged when it is
+	 *         {@link #preserveStructure() structure-preserving}
 	 */
 	public OperationList flatten() {
+		if (preserveStructure) return this;
+
 		OperationList flat = stream()
 				.flatMap(o -> {
 					if (o instanceof OperationList && ((OperationList) o).preserveStructure) {

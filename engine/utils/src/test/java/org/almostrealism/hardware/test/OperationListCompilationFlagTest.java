@@ -162,10 +162,11 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 	 * A {@link OperationList#preserveStructure() preserved} list keeps its member boundaries when
 	 * a containing list is restructured. With segmenting enabled, optimizing the preserved list
 	 * itself (as a parent's optimization does for each child) returns the same list rather than
-	 * grouping its two four-element members into a new, fusible sub-list; flattening a parent
-	 * keeps the preserved list nested rather than inlining its members; and the parent,
-	 * automatically optimized by {@code get()}, still computes every value, including the second
-	 * member's read of what the first writes.
+	 * grouping its two four-element members into a new, fusible sub-list; flattening the
+	 * preserved list directly returns the same list rather than inlining its members into a new,
+	 * unmarked list that could fuse; flattening a parent keeps the preserved list nested rather
+	 * than inlining its members; and the parent, automatically optimized by {@code get()}, still
+	 * computes every value, including the second member's read of what the first writes.
 	 */
 	@Test(timeout = 120000)
 	public void preserveStructureSurvivesParentRestructuring() {
@@ -187,6 +188,7 @@ public class OperationListCompilationFlagTest extends TestSuiteBase implements M
 			op.add(a("second", cp(second.traverseEach()), cp(first.traverseEach()).add(1.0)));
 			op.add(a("scalar", cp(scalar), c(5.0)));
 			Assert.assertSame(op, op.optimize());
+			Assert.assertSame(op, op.flatten());
 
 			OperationList parent = new OperationList("parent");
 			parent.add(op);
