@@ -19,10 +19,14 @@ package io.flowtree.jobs;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 /**
  * Tests for {@link InstructionPromptBuilder} verifying that conditional
@@ -301,6 +305,96 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 			.build();
 		assertFalse("Expected no Merge Conflicts section for a null summary",
 			result.contains("## Merge Conflicts"));
+	}
+
+	/**
+	 * setMergeConflicts(null) clears conflict state a prior summary left on the
+	 * builder, so a reused builder does not emit a stale Merge Conflicts section.
+	 */
+	@Test(timeout = 30000)
+	public void setMergeConflictsNullSummaryClearsStaleConflicts() {
+		InstructionPromptBuilder builder = new InstructionPromptBuilder()
+			.setPrompt("test")
+			.setBaseBranch("master")
+			.setTargetBranch("feature/work")
+			.setMergeConflicts(new MergeConflictSummary(true,
+				Arrays.asList("src/Main.java"),
+				Arrays.asList(new DependentMergeConflict(
+					"/workspace/project/dep", Arrays.asList("src/Lib.java"), "abc123"))));
+		assertTrue("Expected a Merge Conflicts section before clearing",
+			builder.build().contains("## Merge Conflicts"));
+
+		String cleared = builder.setMergeConflicts(null).build();
+		assertFalse("Expected no Merge Conflicts section after a null summary clears state",
+			cleared.contains("## Merge Conflicts"));
+		assertFalse("Expected the stale primary conflict file to be gone",
+			cleared.contains("src/Main.java"));
+		assertFalse("Expected the stale dependent repo path to be gone",
+			cleared.contains("/workspace/project/dep"));
+	}
+
+	/**
+	 * MergeConflictSummary defensively copies its list components, so mutating the
+	 * source lists after construction does not change the summary, and its
+	 * accessors return lists that cannot be mutated.
+	 */
+	@Test(timeout = 30000)
+	public void mergeConflictSummaryIsImmutable() {
+		List<String> primaryFiles = new ArrayList<>(Arrays.asList("src/Main.java"));
+		List<DependentMergeConflict> dependents = new ArrayList<>(Arrays.asList(
+			new DependentMergeConflict("/workspace/project/dep",
+				Arrays.asList("src/Lib.java"), "abc123")));
+		MergeConflictSummary summary = new MergeConflictSummary(true, primaryFiles, dependents);
+
+		primaryFiles.add("src/Injected.java");
+		dependents.clear();
+		assertEquals("Mutating the source primary list must not affect the summary",
+			1, summary.primaryConflictFiles().size());
+		assertEquals("Mutating the source dependent list must not affect the summary",
+			1, summary.dependentConflicts().size());
+
+		try {
+			summary.primaryConflictFiles().add("src/Hacked.java");
+			fail("Expected the summary's primary file list to be unmodifiable");
+		} catch (UnsupportedOperationException expected) {
+			// the accessor returns an unmodifiable copy
+		}
+	}
+
+	/**
+	 * A null list passed to MergeConflictSummary is treated as empty, so the
+	 * accessors never return null.
+	 */
+	@Test(timeout = 30000)
+	public void mergeConflictSummaryNullListsBecomeEmpty() {
+		MergeConflictSummary summary = new MergeConflictSummary(false, null, null);
+		assertTrue("Expected an empty primary file list for a null argument",
+			summary.primaryConflictFiles().isEmpty());
+		assertTrue("Expected an empty dependent list for a null argument",
+			summary.dependentConflicts().isEmpty());
+	}
+
+	/**
+	 * DependentMergeConflict defensively copies its file list, so mutating the
+	 * source list after construction does not change the record and its accessor
+	 * returns an unmodifiable list.
+	 */
+	@Test(timeout = 30000)
+	public void dependentMergeConflictIsImmutable() {
+		List<String> files = new ArrayList<>(Arrays.asList("src/Lib.java"));
+		DependentMergeConflict conflict =
+			new DependentMergeConflict("/workspace/project/dep", files, "abc123");
+
+		files.add("src/Injected.java");
+		assertEquals("Mutating the source list must not affect the record",
+			1, conflict.conflictFiles().size());
+
+		try {
+			conflict.conflictFiles().add("src/Hacked.java");
+			fail("Expected the record's file list to be unmodifiable");
+		} catch (UnsupportedOperationException expected) {
+			// the accessor returns an unmodifiable copy
+		}
 	}
 
 	/** InstructionPromptBuilder includes Branch Awareness section when targetBranch is set. */

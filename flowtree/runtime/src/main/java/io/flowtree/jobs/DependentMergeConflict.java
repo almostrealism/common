@@ -38,4 +38,16 @@ import java.util.List;
  * @param mergeParent   the base-branch commit merged in (the merge's second parent)
  */
 public record DependentMergeConflict(String repoPath, List<String> conflictFiles, String mergeParent) {
+    /**
+     * Makes the conflict record genuinely immutable by taking an unmodifiable
+     * copy of the caller-supplied file list, so a caller cannot mutate it through
+     * the accessor after construction. A {@code null} list is treated as empty.
+     *
+     * @param repoPath      the dependent repository's working directory
+     * @param conflictFiles the files left with conflict markers
+     * @param mergeParent   the base-branch commit merged in
+     */
+    public DependentMergeConflict {
+        conflictFiles = conflictFiles == null ? List.of() : List.copyOf(conflictFiles);
+    }
 }

@@ -329,13 +329,18 @@ public class InstructionPromptBuilder {
      * primary repository conflicted, its conflicted files, and each conflicted
      * dependent repository — so the Merge Conflicts section describes exactly
      * what the setup left in progress. A {@code null} summary (no repository was
-     * prepared) records no conflict.
+     * prepared) clears every conflict field, so a reused builder emits no stale
+     * Merge Conflicts section.
      *
      * @param summary the conflicts the repository setup recorded, or {@code null}
      * @return this builder for chaining
      */
     public InstructionPromptBuilder setMergeConflicts(MergeConflictSummary summary) {
-        if (summary == null) return this;
+        if (summary == null) {
+            return setHasMergeConflicts(false)
+                    .setMergeConflictFiles(null)
+                    .setDependentMergeConflicts(null);
+        }
         return setHasMergeConflicts(summary.primaryConflict())
                 .setMergeConflictFiles(summary.primaryConflictFiles())
                 .setDependentMergeConflicts(summary.dependentConflicts());

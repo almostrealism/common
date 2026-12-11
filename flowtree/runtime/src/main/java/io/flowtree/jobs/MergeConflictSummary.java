@@ -39,4 +39,21 @@ import java.util.List;
  */
 public record MergeConflictSummary(boolean primaryConflict, List<String> primaryConflictFiles,
                                    List<DependentMergeConflict> dependentConflicts) {
+    /**
+     * Makes the summary genuinely immutable by taking unmodifiable copies of the
+     * caller-supplied lists, so a caller cannot mutate the recorded conflicts
+     * through the accessors after construction. A {@code null} list is treated as
+     * empty.
+     *
+     * @param primaryConflict      whether the primary repository's base-branch
+     *                             synchronization conflicted
+     * @param primaryConflictFiles the primary repository's conflicted files
+     * @param dependentConflicts   the dependent repositories whose synchronization conflicted
+     */
+    public MergeConflictSummary {
+        primaryConflictFiles = primaryConflictFiles == null
+                ? List.of() : List.copyOf(primaryConflictFiles);
+        dependentConflicts = dependentConflicts == null
+                ? List.of() : List.copyOf(dependentConflicts);
+    }
 }
