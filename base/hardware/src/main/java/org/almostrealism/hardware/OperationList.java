@@ -121,6 +121,9 @@ import java.util.stream.Stream;
  *       {@link Computation} or be an {@link OperationList} that is itself compilable</li>
  *   <li><strong>Compilation is enabled:</strong> Constructor parameter {@code enableCompilation} is true</li>
  *   <li><strong>Depth is within limits:</strong> Nested {@link OperationList} depth &lt;= {@code maxDepth} (default: 500)</li>
+ *   <li><strong>Structure is not preserved:</strong> The list is neither {@code sequential} nor
+ *       {@link #preserveStructure() structure-preserving}; either marking keeps the members as
+ *       separate, ordered dispatches through an {@link OperationListRunner}</li>
  * </ol>
  *
  * <p><strong>Example - Non-Compilable List:</strong></p>
