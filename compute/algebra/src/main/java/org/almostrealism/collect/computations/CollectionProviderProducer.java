@@ -233,7 +233,11 @@ public class CollectionProviderProducer<T extends Shape>
 	 *
 	 * <p>When the root of the value reads its own memory through an ordering, the view addresses
 	 * that memory through a {@link BytesMirror} of the root, so the view follows the root when it
-	 * is reallocated or reassigned after this producer is created.</p>
+	 * is reallocated or reassigned after this producer is created. The view is nonetheless derived
+	 * once, from the value's delegate chain as it stands when this producer is created: a later
+	 * {@link MemoryData#setDelegate(MemoryData, int) setDelegate} that repoints the value onto a
+	 * different root or ordering is not followed, and the delivered view keeps reading the original
+	 * root. Repointing a provided value this way is not supported.</p>
 	 *
 	 * @return the value, or an equivalent view carrying its ordering on its shape
 	 * @throws IllegalArgumentException if the value has no physical ordering, because a view in
@@ -246,7 +250,6 @@ public class CollectionProviderProducer<T extends Shape>
 		if (collection.getDelegate() == null || collection.getDelegate().getMemOrdering() == null) return value;
 
 		MemoryData root = collection.getRootDelegate();
-		// TODO(review): the view is fixed at construction; a later setDelegate on the value is not followed.
 		MemoryData base = root.getDelegateOrdering() == null ? root : new BytesMirror(root);
 		TraversalPolicy shape = collection.getShape().withOrder(null);
 		return new PackedCollection(shape, shape.getTraversalAxis(), base,
