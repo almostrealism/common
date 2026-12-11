@@ -519,6 +519,60 @@ library.allDetails().forEach(details -> {
 For detailed documentation, see [Audio Library Documentation](docs/AUDIO_LIBRARY.md).
 
 
+## Time-Stretch and Pitch-Shift
+
+`TimeStretchFeatures` provides two general audio primitives that run in both the preview and
+render paths, operating on `WaveData` and returning new `WaveData` at the same sample rate:
+
+- **`timeStretch(source, ratio)`** changes duration (and so tempo) by `ratio` without changing
+  pitch. `ratio = 2.0` doubles the length (half tempo); `0.5` halves it.
+- **`pitchShift(source, semitones)`** changes pitch by a number of semitones (fractional allowed)
+  without changing duration. Pitch-shift is implemented as a time-stretch by `2^(semitones/12)`
+  followed by a resample back to the original length, so it reuses the stretch core and
+  `WaveData.resample`.
+
+Both are built on the domain-agnostic phase-vocoder core in the time module
+([`ResynthesisFeatures`](../../compute/time/README.md)): each channel is analysed with an STFT,
+re-phased by `phaseVocoder` for the target hop ratio (propagating the instantaneous-frequency
+phase so pitch is preserved), and resynthesised by a COLA-normalised inverse STFT (`istft`). The
+STFT frame size and overlap default to 2048 and 4x and are overridable. The synthesis hop
+(`ratio × fftSize / overlap`) must be at most half the frame size, so every output sample is covered
+by at least two synthesis windows; explicit settings that break this are rejected, and the default
+overload doubles the overlap as needed for large ratios (8x at a ratio of 4). Pitch-shift returns
+exactly the source's frame count: the frame-quantised intermediate stretch is resampled and then
+cropped or zero-extended to the source length.
+
+### Quality on tonal vs percussive material
+
+The method is a phase vocoder with a transient-aware hop reset. On **tonal** material it preserves
+frequency closely: a stretched sine holds its pitch to within a few cents across ratios from 0.25x
+to 4x, and a pitch-shifted sine lands within ~30 cents of `440 · 2^(s/12)` over ±24 semitones (see
+`TimeStretchFeaturesTest`). On **percussive** material a spectral-flux onset detector resets the
+synthesis phase at each onset, so transients stay temporally resolvable and their energy stays
+concentrated near each onset: a stretched click train keeps its impulse count, scales their spacing
+by the ratio, and keeps most of its energy within one window of each onset rather than smeared
+across the gap. The onset detector is conservative, so steady tonal material is not disturbed by
+spurious resets. Further reducing tonal "phasiness" (identity phase locking of peak side-bins) is a
+tracked refinement that does not change the API.
+
+### Performance
+
+Stretching is comfortably batched: each heavy step (STFT, the phase-propagation scan, the inverse
+STFT) is a single compiled kernel, not a per-frame loop. `TimeStretchPerformanceTest` measures a
+warm run of a one-second mono 1.5x stretch and saves an operation profile for `ar-profile-analyzer`.
+It asserts only a generous floor (well within a few times real time) that catches a gross regression
+such as per-frame recompilation, rather than promising a specific speed, since the wall-clock figure
+depends on the hardware lane.
+
+The phase-propagation scan is a lower-triangular matrix multiply, so it is quadratic in the frame
+count and per-second cost grows for very long inputs; the transient-onset segment lookup does the
+same running-maximum over frames with a second frame-by-frame matrix, so it is quadratic in both
+time and memory as well. Whole-song offline processing at a flat per-second cost needs a
+non-quadratic scan or block-wise processing for both (tracked follow-up). The
+resample used by pitch-shift is linear with no anti-aliasing, so an upward shift (which downsamples)
+can fold content above the target Nyquist frequency; a higher-quality resampler is a tracked
+follow-up.
+
 ## See Also
 
 - [Audio Library Documentation](docs/AUDIO_LIBRARY.md) - Detailed AudioLibrary system docs
