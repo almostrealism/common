@@ -122,13 +122,22 @@ public interface PitchSystem<T extends KeyPosition<T>> {
 	T tonic(int pitchClass, int octave);
 
 	/**
-	 * Registers a pitch system under its {@link #protoNumber()}, replacing any
-	 * system already registered under that number.
+	 * Registers a pitch system under its {@link #protoNumber()}. Registering the
+	 * same instance again is a harmless no-op, but registering a <em>different</em>
+	 * system under a number already in use is rejected: the number is the stable
+	 * identity that persisted positions and keys are decoded against, so silently
+	 * replacing it would reinterpret every value already persisted under it.
 	 *
 	 * @param system the system to register
+	 * @throws IllegalArgumentException if a different system is already registered
+	 *                                  under the same {@link #protoNumber()}
 	 */
 	static void register(PitchSystem<?> system) {
-		REGISTRY.put(system.protoNumber(), system);
+		PitchSystem<?> existing = REGISTRY.putIfAbsent(system.protoNumber(), system);
+		if (existing != null && existing != system) {
+			throw new IllegalArgumentException("A different pitch system is already registered under number "
+					+ system.protoNumber() + " (" + existing + "); refusing to replace a stable mapping");
+		}
 	}
 
 	/**
