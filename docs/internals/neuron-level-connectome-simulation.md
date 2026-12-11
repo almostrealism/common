@@ -343,12 +343,20 @@ MaleCNS is held to selectivity rather than silence because the published model i
 there (section 7): the authors' `model.run_exp` in Brian2, given the identical control input, fires
 the left MN9 at 1.17 Hz and, in an independent repeat, 1.50 Hz (0.75% and 0.96% of its sugar rate),
 and no correct simulation can do better than the reference. A silence criterion on MaleCNS would test
-the model, not the platform. Shiu et al. built and checked the model on FlyWire; on this project's
-current reading of the paper, what they validated is that the right sensory input drives MN9 and
-other input does not drive it comparably, which is what the selectivity bound expresses. That
-reading, and how the single-synapse weight was calibrated, have not yet been confirmed against the
-paper's Methods and supplement; if a random- or shuffled-input silence control turns out to be
-reported there, the selectivity interpretation is weaker than stated here. The 5% fraction is the
+the model, not the platform. Shiu et al. (Nature, 2024) built and calibrated the model on FlyWire:
+the single-synapse weight `w_syn` is the model's only free parameter, and they chose it so that
+activating the sugar GRNs at 100 Hz drove MN9 to roughly 80% of its maximal firing. That one
+FlyWire-calibrated weight, applied unchanged to the denser MaleCNS connectome, is why MaleCNS
+ignites activity across much of the network under any input of the sugar-set size. What the paper
+validated is **input selectivity**, checked experimentally rather than against a silence criterion:
+of 11 predicted MN9 activators, 10 were confirmed in a 106-cell-type optogenetic screen, and 91%
+of 164 testable predictions held. The selectivity bound here is the faithful translation of that to
+a new connectome. The authors' own control is **shuffled connectivity** — the connectivity weights
+shuffled at random while preserving the global weight distribution — against which MN9 was activated
+in 100% of real-connectome simulations and in only 1 of 100 shuffled ones; **the paper reports no
+control that drives random non-gustatory neurons and requires MN9 to stay silent.** The authors also
+caution that absolute firing-rate predictions are unlikely to be accurate, so a criterion resting on
+the ratio of two rates, rather than on an absolute rate, is the appropriate one. The 5% fraction is the
 same relative scale as the MN9
 agreement tolerance above, a factor of 5–7 above both Brian2 runs, and still fails any model in which
 arbitrary input drives MN9 to a twentieth of its sugar response. The margin is not large: under this

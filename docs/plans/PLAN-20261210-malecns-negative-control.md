@@ -1,7 +1,7 @@
 ---
-status: in-progress
+status: completed
 created: 2026-12-10
-closed:
+closed: 2026-12-11
 tracker: [130005e1-0dad-45d6-ae16-2d050fcf4f99]
 ---
 
@@ -151,12 +151,23 @@ with optogenetics and calcium imaging. Their free parameters, above all the sing
   distribute contain them, as the table above shows), and they used one `w_syn` for every
   synapse. Re-adapting MaleCNS with a threshold or a weight departs from their published method.
 
-Before the decision is recorded on the tracker, the implementation session must confirm two
-statements against the paper's Methods and supplementary material: how `w_syn` was calibrated,
-and whether any random-input or shuffled-input control was reported. Both should then be cited
-in the durable doc. This plan relies on them only in the direction stated above (the authors'
-validation was experimental and selective, on FlyWire), and nothing below depends on the exact
-calibration procedure.
+These statements were confirmed against the paper (Shiu et al., Nature 2024, main text and
+Methods) and are cited in the durable doc:
+
+- **`w_syn` calibration.** `w_syn` is the model's only free parameter, calibrated on FlyWire:
+  the authors chose it so that activating the sugar GRNs at 100 Hz drove MN9 to roughly 80% of its
+  maximal firing. There is no density-matching or MaleCNS-specific derivation; the single
+  FlyWire-calibrated weight applied unchanged to the denser MaleCNS connectome is why MaleCNS
+  ignites activity across much of the network.
+- **Controls.** The paper's control is *shuffled connectivity* — the connectivity weights shuffled
+  at random while preserving the global weight distribution. MN9 was activated in 100% of
+  real-connectome simulations and in only 1 of 100 shuffled ones. The paper reports **no** control
+  that drives random non-gustatory neurons and requires MN9 to stay silent, so the silence criterion
+  this project wrote for the gate has no counterpart in the paper, and the selectivity reading stands.
+- **Validation.** Input selectivity was checked experimentally: 10 of 11 predicted MN9 activators
+  were confirmed in a 106-cell-type optogenetic screen, and 91% of 164 testable predictions held.
+  The authors caution that absolute firing-rate predictions are unlikely to be accurate, which is
+  why a ratio-based selectivity bound, not an absolute-rate bound, is the appropriate criterion.
 
 ## Option 1: restate criterion 2 as selectivity
 
@@ -407,6 +418,36 @@ letting it decide whether a test passes.
 6. **File the non-gating calibration follow-up** described above, after checking the tracker for
    an existing one.
 
+## As built
+
+Option 1 was implemented as planned. What each step delivered:
+
+1. **Citations confirmed.** The `w_syn` calibration (FlyWire, 80%-of-maximal-MN9 rule), the
+   shuffled-connectivity control (MN9 in 100% of real vs. 1 of 100 shuffled simulations), the
+   experimental input-selectivity validation (10 of 11 activators, 91% of 164 predictions) and the
+   authors' caution on absolute rates were confirmed against Shiu et al. (Nature 2024) and cited in
+   the internals doc. The paper reports no random-input silence control.
+2. **Decision recorded.** The owner confirmed option 1 at 5%, with the Brian2 150 Hz reference as
+   the denominator and FlyWire keeping its silence assertion, on tracker task `130005e1`.
+3. **Test changed** (commit `d4f7ee164`, `ConnectomeNetworkDatasetTest`). The control run was
+   factored into `controlRates(...)`, shared by both controls. `maleCnsNonGustatoryInputLeavesMn9Silent`
+   became `maleCnsNonGustatoryInputIsSelectiveForMn9`, asserting each MN9 at no more than
+   `MALE_CNS_CONTROL_FRACTION` (0.05) of its Brian2 150 Hz sugar rate via
+   `assertControlIsSelectiveForMn9`. The FlyWire `assertControlLeavesMn9Silent` keeps its 0 ± 0.5 Hz
+   assertion. Annotations, timeout and profile exclusions are unchanged.
+4. **Durable doc updated.** `docs/internals/neuron-level-connectome-simulation.md` states both
+   control criteria in section 6 (with the citations above) and the settled MaleCNS limit in
+   section 7; the `studio/bioscience` README matches.
+5. **Gate plan noted.** The decision and verification were appended to the Outcome of
+   `PLAN-20261124-malecns-shiu-gate.md`.
+6. **Follow-up filed.** The non-gating calibration study is tracker task `064d0c80`, which also
+   covers reproducing the paper's 80%-of-maximal rule on MaleCNS.
+
+**Metal verification** (commit `d4f7ee164`, `AR_LONG_TESTS=enabled`, `AR_HARDWARE_MEMORY_SCALE=6`):
+77 control neurons; left MN9 3.77 Hz (2.4% of 156.10 Hz), right MN9 0.83 Hz (2.2% of 37.93 Hz), both
+inside the 5% bound. `maleCns100Hz`, `maleCns150Hz` and `maleCns200Hz` pass, and the FlyWire
+`nonGustatoryInputLeavesMn9Silent` control still passes at 0.0 Hz after the shared-helper refactor.
+
 ## Verification
 
 On the macOS/Metal host with the MaleCNS data, with `AR_LONG_TESTS=enabled`, `AR_HARDWARE_MEMORY_SCALE=6`, and
@@ -451,11 +492,13 @@ Metal, as the task requires.
   (the per-run MN9 rates, the Brian2-vs-Brian2 spread, the `GNG103` run). The tables in "Current
   state" carry the numbers the decision needs, but the owner may want the gate's Outcome moved
   into the internals doc (section 6) before the sweep, independently of which option is chosen.
-- **The paper's calibration and controls are unconfirmed.** "What the original model's authors
-  validated" rests on a reading of Shiu et al. that has not been checked against the Methods and
-  supplementary material. If the paper does report a random-input control with a silence
-  criterion, the argument that selectivity is the faithful translation is weakened, and the
-  owner should see that before choosing.
+- **The paper's calibration and controls are confirmed (closed).** The reading of Shiu et al. was
+  checked against the paper (main text and Methods). `w_syn` is the only free parameter, calibrated
+  on FlyWire by the 80%-of-maximal-MN9 rule; the paper's control is shuffled connectivity (MN9
+  activated in 100% of real vs. 1 of 100 shuffled simulations), and it reports no random-input
+  silence control. Selectivity is therefore the faithful translation, as the recommendation
+  assumed. These facts are cited in the durable doc. The owner saw them and confirmed option 1 at
+  5%, recorded on the tracker task.
 - **The 5% margin is thin against variance.** One Brian2 run on a different control set (without
   `GNG103`) reached a ratio of 4.5% on the left MN9, about nine-tenths of the 5% bound. The test
   fixes both the control set (deterministic spreading) and the Poisson seed (`ConnectomeNetwork`
