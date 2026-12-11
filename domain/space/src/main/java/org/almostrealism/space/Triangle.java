@@ -367,126 +367,70 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	}
 
 	/**
-	 * Computes the barycentric weights of a point lying in the plane of this triangle.
+	 * Returns a producer of the barycentric weights of a point with respect to this triangle,
+	 * computed by {@link TriangleFeatures#barycentricWeights(Producer, Producer)} over the
+	 * precomputed triangle data. The weights compile into the kernel of whatever consumes them.
 	 *
-	 * <p>The point is expressed relative to the first vertex and decomposed along the two
-	 * edges {@code p2 - p1} and {@code p3 - p1} stored in {@link #getData()}: writing
-	 * {@code q = point - p1 = u (p2 - p1) + v (p3 - p1)}, crossing both sides with each edge
-	 * and projecting onto the face normal {@code n} gives
-	 * {@code u = ((q x (p3 - p1)) . n) / (n . n)} and {@code v = (((p2 - p1) x q) . n) / (n . n)}.
-	 * The weight of the first vertex is {@code 1 - u - v}. The result does not depend on where
-	 * the triangle sits relative to the origin, and a point off the plane is projected onto it
-	 * along the normal.</p>
-	 *
-	 * @param point  a point in the plane of this triangle, in the same space as the vertices
-	 * @return the weights of the first, second and third vertex, in that order, summing to one;
-	 *         every weight is NaN for a degenerate triangle whose edges are parallel
+	 * @param point  a {@code (3)} point in the local space of this triangle
+	 * @return a {@code (3)} producer of the weights of the first, second and third vertex
 	 */
-	public double[] barycentricWeights(Vector point) {
-		Vector edge1 = new Vector(data.get(0), 0);
-		Vector edge2 = new Vector(data.get(1), 0);
-		Vector origin = new Vector(data.get(2), 0);
-
-		Vector n = edge1.crossProduct(edge2);
-		Vector q = point.subtract(origin);
-		Vector qe2 = q.crossProduct(edge2);
-		Vector e1q = edge1.crossProduct(q);
-
-		double nn = n.getX() * n.getX() + n.getY() * n.getY() + n.getZ() * n.getZ();
-		double u = (qe2.getX() * n.getX() + qe2.getY() * n.getY() + qe2.getZ() * n.getZ()) / nn;
-		double v = (e1q.getX() * n.getX() + e1q.getY() * n.getY() + e1q.getZ() * n.getZ()) / nn;
-		return new double[] {1.0 - u - v, u, v};
+	public CollectionProducer barycentricWeights(Producer<PackedCollection> point) {
+		return barycentricWeights(cp(data), point);
 	}
 
 	/**
 	 * Returns the surface color at the given point, which is expected in world space and is
 	 * inverse-transformed to the triangle's local space before the barycentric weights are
 	 * computed. When vertex-color interpolation is enabled the three vertex colors are blended by
-	 * those weights and modulated by the base color; otherwise the base color is returned.
+	 * those weights and modulated by the base color; otherwise the base color is returned. A base
+	 * color whose length is below {@code 100 * Intersection.e} yields black.
 	 *
-	 * <p>The blend is currently evaluated in host Java inside the returned {@code func}: it reads
-	 * the local point, computes {@link #barycentricWeights(Vector)} and mixes the {@link RGB}
-	 * channels. Re-expressing it as Producer math so the color path compiles to a kernel is
-	 * tracked as follow-up work in the project backlog.</p>
+	 * <p>The whole computation, including the blend and the threshold, is a single
+	 * {@link CollectionProducer} graph.</p>
 	 */
 	@Override
 	public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point) {
-		Producer<PackedCollection> dcp = getColorAt(point, useT);
-		Producer<PackedCollection> local = toLocal(point, useT);
+		Producer<PackedCollection> base = getColorAt(point, useT);
+		Producer<PackedCollection> color = base;
 
-		return func(shape(3), args -> {
-			PackedCollection dcResult = dcp.get().evaluate(args);
-			RGB dc = RGB.of(dcResult);
+		if (intcolor) {
+			// TODO(review): vertex colors and data are snapshotted at graph-build time, not read at evaluation time as before
+			CollectionProducer weights = barycentricWeights(toLocal(point, useT));
+			CollectionProducer blend;
 
-			Vector triple = new Vector(local.get().evaluate(args), 0);
-			if (dc.length() < Intersection.e * 100) return new RGB(0.0, 0.0, 0.0);
-
-			if (intcolor) {
-				double[] weights = barycentricWeights(triple);
-				double w = weights[0];
-				double u = weights[1];
-				double v = weights[2];
-
-				RGB color = null;
-
-				if (vertexData == null) {
-					color = new RGB(0.0, 0.0, 0.0);
-					color.addTo(((Vertex) p1).getColor(w));
-					color.addTo(((Vertex) p2).getColor(u));
-					color.addTo(((Vertex) p3).getColor(v));
-				} else {
-					double cr = vertexData.getRed(ind1) * w +
-							vertexData.getRed(ind2) * u +
-							vertexData.getRed(ind3) * v;
-					double cg = vertexData.getGreen(ind1) * w +
-							vertexData.getGreen(ind2) * u +
-							vertexData.getGreen(ind3) * v;
-					double cb = vertexData.getBlue(ind1) * w +
-							vertexData.getBlue(ind2) * u +
-							vertexData.getBlue(ind3) * v;
-
-					color = new RGB(cr, cg, cb);
-				}
-
-				color.multiplyBy(dc);
-
-				return color;
+			if (vertexData == null) {
+				blend = barycentricBlend(weights, cp(((Vertex) p1).getColor()),
+						cp(((Vertex) p2).getColor()), cp(((Vertex) p3).getColor()));
 			} else {
-				return dc;
+				blend = barycentricBlend(weights, cp(vertexData.getColor(ind1)),
+						cp(vertexData.getColor(ind2)), cp(vertexData.getColor(ind3)));
 			}
-		});
+
+			color = multiply(blend, base);
+		}
+
+		return greaterThan(length(base), c(Intersection.e * 100), color,
+				vector(0.0, 0.0, 0.0), true);
 	}
-	
+
 	/**
-	 * Returns a {@link Vector} {@link Evaluable} that represents the vector normal to this sphere
-	 * at the point represented by the specified {@link Vector} {@link Evaluable}.
+	 * Returns a producer of the unit vector normal to this triangle at the given world-space
+	 * point. For a smooth triangle the vertex normals are blended by the barycentric weights of
+	 * the point in local space; otherwise the face normal is used. Either way the normal is
+	 * mapped back to world space by the transform when it is in use.
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> p) {
 		if (smooth && vertexData == null) {
-			Producer<PackedCollection> local = toLocal(p, useT);
+			Producer<PackedCollection> n = barycentricBlend(barycentricWeights(toLocal(p, useT)),
+					cp(((Vertex) p1).getNormal()), cp(((Vertex) p2).getNormal()),
+					cp(((Vertex) p3).getNormal()));
 
-			return func(shape(3), args -> {
-				Vector point = new Vector(local.get().evaluate(args), 0);
+			if (useT && getTransform(true) != null) {
+				n = getTransform(true).getInverse().transform(n, TransformMatrix.TRANSFORM_AS_NORMAL);
+			}
 
-				double[] weights = barycentricWeights(point);
-				double w = weights[0];
-				double u = weights[1];
-				double v = weights[2];
-
-				Vector n = new Vector(0.0, 0.0, 0.0);
-				n.addTo(((Vertex) p1).getNormal(w));
-				n.addTo(((Vertex) p2).getNormal(u));
-				n.addTo(((Vertex) p3).getNormal(v));
-
-				if (useT && getTransform(true) != null)
-					n = getTransform(true).getInverse().transformAsNormal(n);
-
-
-				n.divideBy(n.length());
-
-				return n;
-			});
+			return normalize(n);
 		} else {
 			if (useT && getTransform(true) != null) {
 				return getTransform(true).getInverse().transform(

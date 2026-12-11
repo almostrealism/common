@@ -202,20 +202,34 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0));
 
 		Assert.assertArrayEquals(new double[] {1.0, 0.0, 0.0},
-				t.barycentricWeights(new Vector(0.0, 0.0, 0.0)), 1e-9);
+				weightsAt(t, 0.0, 0.0, 0.0), 1e-9);
 		Assert.assertArrayEquals(new double[] {0.0, 1.0, 0.0},
-				t.barycentricWeights(new Vector(2.0, 0.0, 0.0)), 1e-9);
+				weightsAt(t, 2.0, 0.0, 0.0), 1e-9);
 		Assert.assertArrayEquals(new double[] {0.0, 0.0, 1.0},
-				t.barycentricWeights(new Vector(0.0, 2.0, 0.0)), 1e-9);
+				weightsAt(t, 0.0, 2.0, 0.0), 1e-9);
 		Assert.assertArrayEquals(new double[] {0.5, 0.25, 0.25},
-				t.barycentricWeights(new Vector(0.5, 0.5, 0.0)), 1e-9);
+				weightsAt(t, 0.5, 0.5, 0.0), 1e-9);
 		Assert.assertArrayEquals(new double[] {0.0, 0.5, 0.5},
-				t.barycentricWeights(new Vector(1.0, 1.0, 0.0)), 1e-9);
+				weightsAt(t, 1.0, 1.0, 0.0), 1e-9);
 
 		Triangle shifted = new Triangle(new Vector(3.0, -1.0, 5.0),
 				new Vector(3.0, 3.0, 5.0), new Vector(3.0, -1.0, 9.0));
 		Assert.assertArrayEquals(new double[] {0.25, 0.5, 0.25},
-				shifted.barycentricWeights(new Vector(3.0, 1.0, 6.0)), 1e-9);
+				weightsAt(shifted, 3.0, 1.0, 6.0), 1e-9);
+	}
+
+	/**
+	 * Evaluates the barycentric weights {@link Triangle#barycentricWeights(Producer)} reports
+	 * for the given point.
+	 *
+	 * @param t  the triangle
+	 * @param x  the x coordinate of the point
+	 * @param y  the y coordinate of the point
+	 * @param z  the z coordinate of the point
+	 * @return the weights of the first, second and third vertex
+	 */
+	private double[] weightsAt(Triangle t, double x, double y, double z) {
+		return t.barycentricWeights(vector(x, y, z)).evaluate().toArray();
 	}
 
 	/**
@@ -228,13 +242,13 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 		Triangle t = new Triangle(new Vector(0.0, 0.0, 0.0),
 				new Vector(2.0, 0.0, 0.0), new Vector(0.0, 2.0, 0.0));
 		Assert.assertArrayEquals(new double[] {0.5, 0.25, 0.25},
-				t.barycentricWeights(new Vector(0.5, 0.5, 3.0)), 1e-9);
+				weightsAt(t, 0.5, 0.5, 3.0), 1e-9);
 		Assert.assertArrayEquals(new double[] {0.0, 0.5, 0.5},
-				t.barycentricWeights(new Vector(1.0, 1.0, -4.0)), 1e-9);
+				weightsAt(t, 1.0, 1.0, -4.0), 1e-9);
 
 		Triangle degenerate = new Triangle(new Vector(0.0, 0.0, 0.0),
 				new Vector(1.0, 0.0, 0.0), new Vector(2.0, 0.0, 0.0));
-		double[] weights = degenerate.barycentricWeights(new Vector(0.5, 0.0, 0.0));
+		double[] weights = weightsAt(degenerate, 0.5, 0.0, 0.0);
 		Assert.assertEquals(3, weights.length);
 		for (double weight : weights) {
 			Assert.assertTrue("expected NaN but was " + weight, Double.isNaN(weight));
