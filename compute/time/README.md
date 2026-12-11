@@ -352,6 +352,28 @@ allTicks.get().run();
 group.reset();
 ```
 
+## Resynthesis: Inverse STFT and Phase Vocoder
+
+`ResynthesisFeatures` (a mixin extending `TemporalFeatures`) inverts and re-times a
+Short-Time Fourier Transform, as domain-agnostic frequency-domain operations expressed as
+`CollectionProducer` graphs:
+
+- **`istft(frames, windowType, hopSize)`** — a phase-preserving inverse STFT whose overlap-add is
+  normalised by its own window sum (the constant-overlap-add, or COLA, correction). It divides the
+  overlap-added frames by the overlap-added squared synthesis window (floored by a small epsilon at
+  the signal ends), so reconstruction is flat for any window and hop, not only for a COLA-exact
+  pair. This is the reusable normalised overlap-add that general resynthesis needs; the
+  magnitude-only `FrequencyToAudioConverter` in the audio module is a separate random-phase tool
+  whose overlap-add is not window-sum normalised.
+- **`phaseVocoder(frames, analysisHop, synthesisHop)`** — re-phases a spectrogram for a time-stretch
+  by the hop ratio: it keeps the magnitudes, measures each bin's instantaneous-frequency phase
+  advance, accumulates it along the frame axis with a per-bin cumulative sum
+  (`MatrixFeatures.cumulativeRowSum`) and scales it by the hop ratio, so every partial keeps its
+  frequency while the duration changes.
+
+The audio-facing `WaveData` time-stretch and pitch-shift primitives in the audio module are built
+on these; see [Audio Module](../../engine/audio/README.md).
+
 ## Common Patterns
 
 ### Audio Processing Pipeline

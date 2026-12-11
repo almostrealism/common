@@ -77,6 +77,7 @@ import java.util.stream.Stream;
  * <pre>{@code
  * // If operation is an accelerated kernel:
  * AcceleratedProcessDetails details = operation.apply(destination, args);
+ * details.awaitReady();              // Dispatch has been issued
  * details.getSemaphore().waitFor();  // Single kernel invocation writes to bank
  * }</pre>
  *

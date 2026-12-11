@@ -20,6 +20,7 @@ import io.almostrealism.util.FrequencyCache;
 import org.almostrealism.audio.data.DynamicWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
+import org.almostrealism.audio.data.ContentGroups;
 import org.almostrealism.audio.data.ContentIndex;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
 import org.almostrealism.audio.data.TagModelVersion;
@@ -29,19 +30,18 @@ import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.audio.data.WaveDetailsJob;
+import org.almostrealism.audio.data.WaveDetailsJobQueue;
 import org.almostrealism.audio.similarity.AudioSimilarityGraph;
 import org.almostrealism.audio.similarity.IncrementalSimilarityComputation;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
 import org.almostrealism.audio.similarity.SimilaritySearch;
-import org.almostrealism.concurrent.SuspendableThreadPoolExecutor;
 import org.almostrealism.io.ConsoleFeatures;
 
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -51,7 +51,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.PriorityBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
@@ -190,10 +189,8 @@ public class AudioLibrary implements ConsoleFeatures {
 
 	/** Factory for computing WaveDetails for each audio file. */
 	private final WaveDetailsFactory factory;
-	/** Queue of pending analysis jobs, ordered by priority. */
-	private final PriorityBlockingQueue<WaveDetailsJob> queue;
-	/** Total number of jobs submitted since the last reset. */
-	private int totalJobs;
+	/** The background worker running analysis jobs, highest priority first. */
+	private final WaveDetailsJobQueue jobs;
 
 	/**
 	 * Optional external store for persisting and retrieving {@link WaveDetails}.
@@ -215,10 +212,6 @@ public class AudioLibrary implements ConsoleFeatures {
 	private DoubleConsumer progressListener;
 	/** Listener notified when an analysis job throws an exception. */
 	private Consumer<Exception> errorListener;
-	/** Thread pool for running analysis jobs in the background. */
-	private SuspendableThreadPoolExecutor executor;
-	/** The executor last shut down by {@link #stop(int)}, whose worker may still run. */
-	private SuspendableThreadPoolExecutor stoppedExecutor;
 
 	/**
 	 * The most recent {@link CompletableFuture} returned by {@link #refresh()}.
@@ -274,8 +267,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.completeIdentifiers = new CompleteIdentifierSet();
 		this.persistentIdentifiers = new HashSet<>();
 		this.factory = new WaveDetailsFactory(sampleRate);
-		this.queue = new PriorityBlockingQueue<>(100,
-				Comparator.comparing(WaveDetailsJob::getPriority).reversed());
+		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
 
 		if (store != null) {
 			String[] validated = store.getValidatedModelAndTagVersion();
@@ -289,39 +281,25 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Starts the background analysis executor if it is not already running.
 	 */
-	public void start() {
-		if (executor != null) return;
-
-		executor = new SuspendableThreadPoolExecutor(1, 1,
-				60, TimeUnit.MINUTES, queue);
-		executor.setPriority(job -> ((WaveDetailsJob) job).getPriority());
-	}
+	public void start() { jobs.start(); }
 
 	/**
 	 * Returns true if background analysis is paused (priority threshold at HIGH_PRIORITY or higher).
 	 *
 	 * @return true if paused
 	 */
-	public boolean isPaused() {
-		return executor == null || executor.getPriorityThreshold() >= HIGH_PRIORITY;
-	}
+	public boolean isPaused() { return jobs.isPaused(); }
 
 	/**
 	 * Pauses background analysis by setting the priority threshold to HIGH_PRIORITY,
 	 * which blocks all standard and background jobs.
 	 */
-	public void pause() {
-		if (executor != null) {
-			executor.setPriorityThreshold(HIGH_PRIORITY);
-		}
-	}
+	public void pause() { jobs.pause(); }
 
 	/**
 	 * Resumes all suspended background analysis tasks.
 	 */
-	public void resume() {
-		executor.resumeAllTasks();
-	}
+	public void resume() { jobs.resume(); }
 
 	/**
 	 * Returns a {@link CompletableFuture} that completes when the most recent
@@ -442,8 +420,8 @@ public class AudioLibrary implements ConsoleFeatures {
 		return Collections.unmodifiableSet(persistentIdentifiers);
 	}
 
-	public int getTotalJobs() { return totalJobs; }
-	public int getPendingJobs() { return queue.size(); }
+	public int getTotalJobs() { return jobs.getTotalJobs(); }
+	public int getPendingJobs() { return jobs.getPendingJobs(); }
 
 	/**
 	 * Returns a stream of all {@link WaveDetails} whose identifiers are known
@@ -630,15 +608,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the number of identifiers indexed
 	 */
 	public int indexFiles() {
-		Map<String, File> index = new HashMap<>();
-
-		root.children()
-				.map(Supplier::get)
-				.filter(Objects::nonNull)
-				.forEach(provider -> ContentIndex.record(index, provider.getIdentifier(), provider));
-
-		fileIndex.replace(index);
-		return index.size();
+		ContentIndex.Builder index = fileIndex.builder();
+		root.children().map(Supplier::get).filter(Objects::nonNull).forEach(index::record);
+		return index.install();
 	}
 
 	/**
@@ -661,6 +633,15 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * the tree for every lookup.
 	 */
 	public void clearFileIndex() { fileIndex.clear(); }
+
+	/**
+	 * Returns a read-only view of which indexed files share content, answered from the
+	 * index alone (nothing is hashed). It is complete only after {@link #refresh()} or
+	 * {@link #indexFiles()}; before either it reports no groups.
+	 *
+	 * @return the groups of files recorded under the same content identifier
+	 */
+	public ContentGroups getContentGroups() { return fileIndex; }
 
 	/**
 	 * Returns how many times the index has been replaced, so anything derived from it
@@ -1298,9 +1279,7 @@ public class AudioLibrary implements ConsoleFeatures {
 			identifiers.computeIfAbsent(job.getTarget().getKey(), k -> job.getTarget().getIdentifier());
 		}
 
-		executor.execute(job);
-		totalJobs++;
-		return job;
+		return jobs.submit(job);
 	}
 
 	/**
@@ -1308,22 +1287,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *
 	 * @return the progress fraction
 	 */
-	public double getProgress() {
-		int totalJobs = getTotalJobs();
-		int queueSize = getPendingJobs();
-
-		double total = totalJobs <= 0 ? 1.0 : totalJobs;
-		double remaining = queueSize / total;
-		double progress = remaining <= 0.0 ? 1.0 : 1.0 - remaining;
-
-		if (queueSize == 0 && progress != 1.0) {
-			warn("Progress != 1.0 despite no jobs in progress (" +
-					progress + ", " + totalJobs + " total)");
-			progress = 1.0;
-		}
-
-		return progress;
-	}
+	public double getProgress() { return jobs.getProgress(); }
 
 	/**
 	 * Notifies the progress listener with the current analysis progress.
@@ -1351,31 +1315,11 @@ public class AudioLibrary implements ConsoleFeatures {
 	 *         it may still be running
 	 */
 	public boolean stop(int timeout) {
-		boolean terminated = true;
-
 		try {
-			queue.clear();
-			if (executor == null) return stoppedExecutor == null || stoppedExecutor.isTerminated();
-
-			stoppedExecutor = executor;
-			executor.resumeAllTasks();
-			executor.shutdown();
-			if (!executor.awaitTermination(timeout, TimeUnit.SECONDS)) {
-				executor.shutdownNow();
-				terminated = executor.awaitTermination(timeout, TimeUnit.SECONDS);
-				if (!terminated) warn("Analysis did not stop within " + 2 * timeout +
-						" seconds; the job in flight may still write to the store");
-			}
-		} catch (InterruptedException e) {
-			warn("Interrupted waiting for executor to shut down", e);
-			Thread.currentThread().interrupt();
-			terminated = executor.isTerminated();
+			return jobs.stop(timeout);
 		} finally {
-			executor = null;
 			if (store != null) store.flush();
 		}
-
-		return terminated;
 	}
 
 	/**
@@ -1478,7 +1422,7 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			// Indexed here rather than by a walk of its own: this walk already
 			// visits every provider and asks each for its identifier.
-			Map<String, File> index = new HashMap<>();
+			ContentIndex.Builder index = fileIndex.builder();
 			List<WaveDataProvider> recompute = new ArrayList<>();
 			// Content under several paths is queued once, so "n of N" counts items; unreadable files (null id) each count.
 			Set<String> queued = new HashSet<>();
@@ -1487,18 +1431,17 @@ public class AudioLibrary implements ConsoleFeatures {
 				FileWaveDataProvider provider = f.get();
 				if (provider == null) return;
 
-				String identifier = provider.getIdentifier();
-				ContentIndex.record(index, identifier, provider);
+				String identifier = index.record(provider);
 				if (!completeIdentifiers.contains(identifier) && (identifier == null || queued.add(identifier))) recompute.add(provider);
 			});
 
-			fileIndex.replace(index);
+			index.install();
 
 			// A stale record with no file is recomputed from stored data only when it
 			// is a persistent item that never needed a file (a drawing or generated
 			// source); an orphaned non-persistent file record is skipped, not resynthesised.
 			stale.stream()
-					.filter(id -> !index.containsKey(id))
+					.filter(id -> !index.contains(id))
 					.map(this::resolveDetails)
 					.filter(d -> d != null && d.isPersistent())
 					.map(d -> resolveProvider(d.getIdentifier()))
@@ -1518,7 +1461,7 @@ public class AudioLibrary implements ConsoleFeatures {
 				else future.completeExceptionally(e);
 			});
 			latestRefresh = future;
-			executor.execute(last);
+			jobs.submitMarker(last);
 			return future;
 		} finally {
 			reportProgress();

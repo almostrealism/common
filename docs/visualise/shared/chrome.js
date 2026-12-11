@@ -86,6 +86,9 @@ export function conceptEntries(envelope, id) {
  *   replacing the `LAYER_COLOURS` lookup
  * @param {AbortSignal} [options.signal] removes the listeners the chrome adds to `parts` when
  *   aborted, so a page that reloads its envelope does not leave the old one wired
+ * @param {function(string): void} [options.onSelect] called with the id after each selection,
+ *   so an app can reflect it into the URL; not called for an empty selection. Registered as the
+ *   first post-selection handler, the same as passing it to the returned `onSelect` hook
  * @returns {{select: function(string, boolean=): void, onSelect: function(function(string): void): void}}
  *   the selection entry point and a hook for post-selection handlers
  */
@@ -93,7 +96,7 @@ export function createChrome(parts, envelope, viewer, options = {}) {
   const depth = options.depth ?? 1;
   const listening = { signal: options.signal };
   const glyphs = viewer.glyphs ?? {};
-  const selectHandlers = [];
+  const selectHandlers = options.onSelect ? [options.onSelect] : [];
   const history = [];
   let position = -1;
 
