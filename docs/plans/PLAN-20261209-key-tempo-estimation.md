@@ -553,7 +553,7 @@ and block sums, at the estimator's boundary. This is the same position
 | `KeyEstimatorTest` (`engine/audio`) | The synthetic tonal and atonal sets against the key targets. Confidence decreases monotonically as noise is added. Silent input gives no key. |
 | `TempoEstimatorTest` (`engine/audio`) | The synthetic tempo and none sets against the tempo targets, including the octave-error rate. The loop snap gives an exact BPM on whole-bar loops. One-shots give none. |
 | `KeyTempoRealSampleTest` (`engine/audio`, only if the committed clips exist) | The committed real-sample tier against its targets. |
-| `KeyTempoCostBenchmark` (`engine/audio`, `@TestDepth(2)`) | The cost measurement and budget assertions. Compiled kernel count stays constant across sample lengths. |
+| `KeyTempoCostBenchmark` (`engine/audio`, `@TestDepth(2)`) | The cost measurement, recorded against the budget rather than asserted (see "As built"). **Not yet covered:** a constant compiled kernel count across sample lengths depends on the fixed-size blocks, which are not implemented (see "As built"); that check is part of the fixed-size-block follow-up. |
 | `WaveDetailsFactoryTest` additions (`engine/audio`) | Estimation runs once. It is skipped for fields with a user value. A version bump re-estimates computed values only. "None" is recorded and not re-queued. |
 | A store round-trip test beside `TagProvenanceTest` (`studio/compose`) | Computed estimates, including "none" and the version, survive `ProtobufWaveDetailsStore`. A user value survives a refresh with a new estimator version. Old records without the fields load and are estimated once. |
 

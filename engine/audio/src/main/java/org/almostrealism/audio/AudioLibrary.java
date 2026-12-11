@@ -1006,23 +1006,29 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns whether this library's stored items must be re-analysed, for the current feature
-	 * model or, when a tag provider is configured, for the current tag version; a library with
-	 * no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary change,
-	 * and descriptive tagging first enabled over a library that predates it, re-analyses just as
-	 * a feature-model change does. The model and tag version are read from one marker snapshot
-	 * ({@link WaveDetailsStore#getValidatedModelAndTagVersion()}) so a concurrent atomic marker
-	 * replacement is never straddled into a {@code (model, tagVersion)} pair never validated together.
-	 * @return {@code true} if the stored items are re-analysed for the current model or tag version
+	 * Returns whether this library's stored items must be re-analysed: whether any analysis kind this
+	 * library's factory has configured (the feature model, the tag version, the key estimator version or
+	 * the tempo estimator version) differs from the value the store was last validated against. A
+	 * library with no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary
+	 * change, descriptive tagging first enabled over a library that predates it, and a key or tempo
+	 * estimator first configured or upgraded all re-analyse just as a feature-model change does; an
+	 * analysis kind that is not configured never requires re-analysis. The four values are read from
+	 * one marker snapshot ({@link WaveDetailsStore#getValidatedAnalysisVersions()}) so a concurrent
+	 * atomic marker replacement is never straddled into a combination that was never validated together.
+	 *
+	 * @return {@code true} if the stored items are re-analysed for a configured analysis version
 	 */
 	public boolean isReanalysisNeeded() {
 		if (store == null || store.size() == 0) return false;
 
-		String[] validated = store.getValidatedModelAndTagVersion();
-		String modelId = currentModelId();
-		if (modelId != null && !modelId.equals(validated[0])) return true;
-		String tagVersion = factory.currentTagVersionString();
-		return tagVersion != null && !tagVersion.equals(validated[1]);
+		String[] validated = store.getValidatedAnalysisVersions();
+		String[] current = { currentModelId(), factory.currentTagVersionString(),
+				factory.currentKeyEstimatorVersion(), factory.currentTempoEstimatorVersion() };
+		for (int i = 0; i < current.length; i++) {
+			if (current[i] != null && !current[i].equals(validated[i])) return true;
+		}
+
+		return false;
 	}
 
 	/**
