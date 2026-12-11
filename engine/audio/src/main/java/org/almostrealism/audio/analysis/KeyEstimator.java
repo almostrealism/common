@@ -244,24 +244,7 @@ public class KeyEstimator implements TemporalFeatures {
 	 * @return the estimated key, or {@code null} for no key
 	 */
 	public MusicalKey estimate(WaveData data) {
-		return estimate(mono(data), data.getFrameCount());
-	}
-
-	/**
-	 * Mixes an audio sample down to one mono channel: the mean of its channels.
-	 *
-	 * @param data the audio sample
-	 * @return a producer of the mono signal, one value per frame
-	 */
-	private CollectionProducer mono(WaveData data) {
-		int channels = data.getChannelCount();
-		int frames = data.getFrameCount();
-		if (channels <= 1) {
-			return cp(data.getChannelData(0));
-		}
-
-		CollectionProducer samples = cp(data.getData()).reshape(shape(channels, frames));
-		return samples.transpose().sum(1).reshape(shape(frames)).divide(c(channels));
+		return estimate(data.mono(), data.getFrameCount());
 	}
 
 	/**

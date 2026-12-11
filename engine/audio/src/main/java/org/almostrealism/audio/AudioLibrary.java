@@ -1040,7 +1040,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		String[] validated = store.getValidatedModelAndTagVersion();
 		String modelId = currentModelId();
 		if (modelId != null && !modelId.equals(validated[0])) return true;
-		String tagVersion = TagValidationKeys.currentTagVersionString(factory);
+		String tagVersion = factory.currentTagVersionString();
 		return tagVersion != null && !tagVersion.equals(validated[1]);
 	}
 
@@ -1457,7 +1457,7 @@ public class AudioLibrary implements ConsoleFeatures {
 	public CompletableFuture<Void> refresh() {
 		try {
 			String modelId = currentModelId();
-			String tagVersion = TagValidationKeys.currentTagVersionString(factory);
+			String tagVersion = factory.currentTagVersionString();
 			String validationKey = factory.validationKey();
 			if (store != null) store.setEmbeddingModel(modelId);
 			List<String> stale = completeIdentifiers.revalidate(validationKey, id -> isComplete(resolveDetails(id)));

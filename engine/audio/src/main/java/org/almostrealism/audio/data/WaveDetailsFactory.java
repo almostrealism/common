@@ -505,6 +505,27 @@ public class WaveDetailsFactory implements CodeFeatures {
 	}
 
 	/**
+	 * Returns the {@code (tagging model, vocabulary version)} key this factory's tag provider writes,
+	 * or {@code null} if no tag provider is configured. This is the tag field of the completeness
+	 * decision and the validation key.
+	 *
+	 * @return the current tag version, or {@code null}
+	 */
+	public TagModelVersion currentTagVersion() {
+		return tagProvider == null ? null : tagProvider.getTagVersion();
+	}
+
+	/**
+	 * Returns {@link #currentTagVersion()} in its {@link TagValidationKeys#tagVersionString serialized}
+	 * form, the value a library persists in its validated marker.
+	 *
+	 * @return the serialized current tag version, or {@code null} if no tag provider is configured
+	 */
+	public String currentTagVersionString() {
+		return TagValidationKeys.tagVersionString(currentTagVersion());
+	}
+
+	/**
 	 * Returns the version of the configured key estimator, or {@code null} when key estimation is off.
 	 * This is the key-estimator field of the completeness decision and the validation key, and the
 	 * value a library persists in its validated marker so a relaunch recognises an unchanged estimator.
@@ -550,7 +571,7 @@ public class WaveDetailsFactory implements CodeFeatures {
 		}
 
 		String modelId = currentModelIdentifier();
-		TagModelVersion tagVersion = tagProvider == null ? null : tagProvider.getTagVersion();
+		TagModelVersion tagVersion = currentTagVersion();
 
 		boolean analysisConfigured = tagVersion != null || keyEstimator != null || tempoEstimator != null;
 		boolean featuresComplete = modelId != null ? details.getFeatures(modelId) != null
@@ -573,10 +594,8 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * @return the validation key, or {@code null} when no analysis kind is configured
 	 */
 	public String validationKey() {
-		String keyVersion = keyEstimator == null ? null : keyEstimator.getVersion();
-		String tempoVersion = tempoEstimator == null ? null : tempoEstimator.getVersion();
-		return TagValidationKeys.validationKey(currentModelIdentifier(),
-				TagValidationKeys.currentTagVersionString(this), keyVersion, tempoVersion);
+		return TagValidationKeys.validationKey(currentModelIdentifier(), currentTagVersionString(),
+				currentKeyEstimatorVersion(), currentTempoEstimatorVersion());
 	}
 
 	/**

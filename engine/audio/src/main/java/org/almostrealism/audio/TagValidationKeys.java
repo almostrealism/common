@@ -17,8 +17,6 @@
 package org.almostrealism.audio;
 
 import org.almostrealism.audio.data.TagModelVersion;
-import org.almostrealism.audio.data.WaveDetailsFactory;
-import org.almostrealism.audio.data.WaveTagProvider;
 
 /**
  * Serializes an {@link org.almostrealism.audio.AudioLibrary}'s current feature model
@@ -38,23 +36,6 @@ public final class TagValidationKeys {
 
 	/** Not instantiable: the type is a holder for static key helpers. */
 	private TagValidationKeys() {}
-
-	/**
-	 * Returns the {@code (tagging model, vocabulary version)} key the factory's tag
-	 * provider writes, or {@code null} if none is configured.
-	 *
-	 * @param factory the analysis factory
-	 * @return the current tag version, or {@code null}
-	 */
-	public static TagModelVersion currentTagVersion(WaveDetailsFactory factory) {
-		WaveTagProvider provider = factory.getTagProvider();
-		return provider == null ? null : provider.getTagVersion();
-	}
-
-	/** The factory's current tag version serialized, or {@code null} if none is configured. */
-	public static String currentTagVersionString(WaveDetailsFactory factory) {
-		return tagVersionString(currentTagVersion(factory));
-	}
 
 	/**
 	 * Serializes a tag version into its stable string form, or {@code null} if absent.
