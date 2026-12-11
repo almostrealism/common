@@ -454,9 +454,9 @@ class GitCommitHandler implements ConsoleFeatures {
                 commitDependentMerge(repoSetup, depPath, gitOps);
             } else {
                 if (repoSetup.isDependentSyncAbandoned(depPath)) {
-                    throw new RuntimeException("The base-branch merge left in progress in dependent repo "
-                            + depPath + " was abandoned without being completed (HEAD does not contain "
-                            + repoSetup.getDependentMergeParent(depPath)
+                    throw new RuntimeException("The base-branch synchronization of dependent repo "
+                            + depPath + " was abandoned (HEAD no longer contains the base commit "
+                            + repoSetup.syncedBaseCommit(depPath)
                             + "); refusing to push a branch that is still behind its base");
                 }
                 commitDependentChanges(repoSetup, depPath, gitOps);
@@ -479,17 +479,31 @@ class GitCommitHandler implements ConsoleFeatures {
      * pushed so it is published even when the agent changed nothing else in the
      * repository.
      *
+     * <p>An in-progress merge for which the setup recorded no base-branch
+     * conflict is not the synchronization the setup created — the agent started
+     * it — so this fails the job rather than committing and pushing a merge the
+     * harness did not initiate and cannot vouch for.</p>
+     *
      * @param repoSetup the repository setup, for the merge parent and clone URL
      * @param depPath   the dependent repository's working directory
      * @param gitOps    git operations bound to {@code depPath}
+     * @throws RuntimeException if no base-branch conflict was recorded for
+     *                          {@code depPath}, or the committed merge does not
+     *                          contain the recorded base commit
      * @throws IOException if a git operation fails
      * @throws InterruptedException if a command is interrupted
      */
     private void commitDependentMerge(GitRepositorySetup repoSetup, String depPath,
                                       GitOperations gitOps) throws IOException, InterruptedException {
         log("Resolving in-progress base-branch merge in dependent repo: " + depPath);
+        String mergeParent = repoSetup.getDependentMergeParent(depPath);
+        if (mergeParent == null) {
+            throw new RuntimeException("A merge is in progress in dependent repo " + depPath
+                    + " but the setup recorded no base-branch synchronization conflict for it;"
+                    + " refusing to commit and push a merge the harness did not initiate");
+        }
         RepositoryCommitter committer = new RepositoryCommitter(job, depPath,
-                FileStagingConfig.forJob(job, repoSetup.getDependentMergeParent(depPath)),
+                FileStagingConfig.forJob(job, mergeParent),
                 flowtreeCommitWhitelist);
         committer.stageAndCommit();
         if (repoSetup.isDependentSyncAbandoned(depPath)) {

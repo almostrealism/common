@@ -407,6 +407,131 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
                 remoteBefore, git(depBare, "rev-parse", TARGET).trim());
     }
 
+    /**
+     * A merge the agent starts in a dependent repo for which the setup recorded
+     * no base-branch conflict is not the synchronization the harness created, so
+     * it fails the job and pushes nothing: committing and pushing an
+     * agent-initiated merge the harness cannot vouch for could leave the branch
+     * behind its base or publish unrelated content.
+     */
+    @Test(timeout = 120000)
+    public void unrecordedDependentMergeFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        // The branch is up to date with its base, so the setup records no conflict.
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertNull("the setup must have recorded no base sync for this repo",
+                setup.syncedBaseCommit(depClone.toString()));
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        // The agent starts an unrelated merge the setup never initiated.
+        git(depClone, "checkout", "-q", "-b", "sidework");
+        Files.writeString(depClone.resolve("side.txt"), "side work\n", StandardCharsets.UTF_8);
+        git(depClone, "add", "side.txt");
+        git(depClone, "commit", "-q", "-m", "unrelated side work");
+        git(depClone, "checkout", "-q", TARGET);
+        git(depClone, "merge", "--no-commit", "--no-ff", "sidework");
+        Assert.assertTrue("the unrelated merge must be left in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("an unrecorded in-progress dependent merge must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the unrecorded merge and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("recorded no base-branch synchronization conflict")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed for an unrecorded merge",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance for an agent-initiated merge",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * A dependent branch the setup brought up to date with a clean base merge,
+     * which the agent then resets away before making a change, fails the job and
+     * pushes nothing: the base commit is no longer in {@code HEAD}, so the branch
+     * is behind its base exactly as an aborted conflict merge would be. The
+     * clean-sync marker alone must not let that change be published.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncResetAwayThenChangedFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        // The branch and the base advance different files, so the base merge is clean.
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertFalse("a clean sync leaves no merge in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        Assert.assertTrue("a completed clean merge is a base sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        // The agent resets the clean base-sync merge away, then makes a change.
+        git(depClone, "reset", "-q", "--hard", "HEAD~1");
+        Assert.assertTrue("resetting the sync away abandons it",
+                setup.isDependentSyncAbandoned(depClone.toString()));
+        Assert.assertFalse("a reset-away sync is no longer a base sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        Files.writeString(depClone.resolve("dep-only.txt"), "edited after reset\n",
+                StandardCharsets.UTF_8);
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("a reset-away clean base sync must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the abandoned sync and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("abandoned")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed for an abandoned clean sync",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance while the branch is behind its base",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * A dependent branch the setup brought up to date with a clean base merge,
+     * which the agent keeps and then changes further, is committed and pushed:
+     * the base commit is still in {@code HEAD}, so the branch is not behind its
+     * base and the generalized abandonment check does not reject it.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncPreservedThenChangedIsPushed()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertFalse("a clean sync leaves no merge in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+
+        Files.writeString(depClone.resolve("extra.txt"), "agent work\n", StandardCharsets.UTF_8);
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertTrue("a preserved clean sync with a change must not be a failure: "
+                + handler.getDependentRepoFailures(), handler.getDependentRepoFailures().isEmpty());
+        Assert.assertEquals("the clean sync plus further change must be pushed",
+                1, handler.getDependentRepoPushes().size());
+        Assert.assertEquals("origin must advance to the local HEAD",
+                git(depClone, "rev-parse", "HEAD").trim(), git(depBare, "rev-parse", TARGET).trim());
+        git(depBare, "merge-base", "--is-ancestor", "master", TARGET);
+    }
+
     // ==================== Fixture helpers ====================
 
     /**
