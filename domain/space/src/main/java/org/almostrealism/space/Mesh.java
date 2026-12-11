@@ -96,9 +96,11 @@ public class Mesh extends SpacePartition<Triangle> implements Graph<Vector>, Con
 		double getBlue(int index);
 
 		/**
-		 * Returns the color for the vertex at the specified index.
+		 * Returns the color for the vertex at the specified index, as a view of the stored color
+		 * rather than a copy: a later change to the stored color is visible through the returned
+		 * {@link RGB}, including to a producer built over it before the change.
 		 * @param index the vertex index
-		 * @return the vertex color as an RGB object
+		 * @return the vertex color as an RGB view of the vertex data
 		 */
 		RGB getColor(int index);
 

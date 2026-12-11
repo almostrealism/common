@@ -23,6 +23,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.DynamicCollectionProducer;
 import org.almostrealism.collect.computations.Random;
+import org.almostrealism.geometry.TransformMatrix;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -313,6 +314,30 @@ public class VectorMathTest extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue(expected.getMessage().contains("out of range"));
 		}
+	}
+
+	/**
+	 * Tests cross products of a transformed point embedded, without optimization, in a
+	 * concatenation that is read one element at a time. The concatenation addresses every member
+	 * at once, so the second member is asked for a constant index, and the cross product inside it
+	 * must still address the transform, which splits its index with integer arithmetic, with an
+	 * integer index. The inverse of a translation by (10, 20, 30) maps (10.5, 20.5, 30) to
+	 * p = (0.5, 0.5, 0), so (p x (1, 0, 0)) . (0, 0, 1) = -0.5 and
+	 * ((0, 0, 1) x p) . (0, 1, 0) = 0.5.
+	 */
+	@Test(timeout = 30000)
+	public void crossProductOfTransformInsideConcatenationReadByElement() {
+		TransformMatrix translation = new TransformMatrix(
+				translationMatrix(vector(10.0, 20.0, 30.0)).evaluate(), 0);
+		Producer<PackedCollection> p = translation.getInverse()
+				.transform(vector(10.5, 20.5, 30.0), TransformMatrix.TRANSFORM_AS_LOCATION);
+
+		CollectionProducer first = dotProduct(crossProduct(p, vector(1.0, 0.0, 0.0)), vector(0.0, 0.0, 1.0));
+		CollectionProducer second = dotProduct(crossProduct(vector(0.0, 0.0, 1.0), p), vector(0.0, 1.0, 0.0));
+		Producer<PackedCollection> pair = concat(shape(3), first, second, c(0.0));
+
+		Assert.assertEquals(-0.5, c(pair, 0).get().evaluate().toDouble(0), 1e-9);
+		Assert.assertEquals(0.5, c(pair, 1).get().evaluate().toDouble(0), 1e-9);
 	}
 
 	/**
