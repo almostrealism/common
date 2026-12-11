@@ -89,8 +89,7 @@ public final class PdslRoutedMember implements CollectionFeatures {
 	 */
 	public Object field(String field) {
 		String path = prefix + field;
-		// TODO(review): use group.firstMember(...) so an empty expert group fails clearly, not with IndexOutOfBoundsException
-		WeightGroup first = group.group(group.members().get(0));
+		WeightGroup first = group.group(group.firstMember("read a mixture member's weights"));
 		if (first.containsKey(path)) return selected(path);
 		if (first.group(path).size() > 0) {
 			return new PdslRoutedMember(group, path + ".", stacks, position);

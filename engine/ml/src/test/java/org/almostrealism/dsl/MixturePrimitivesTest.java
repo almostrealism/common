@@ -134,6 +134,27 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 		Assert.assertFalse("expert weights survive the failed build", anExpert.isDestroyed());
 	}
 
+	/**
+	 * Reading a field of a routed member whose group has no members fails with a clear
+	 * {@link IllegalArgumentException} naming what was being read, rather than an
+	 * {@link IndexOutOfBoundsException} from indexing an empty member list. This is the failure a
+	 * hand-authored mixture reaches when its {@code top_k_router} weight has members but the expert
+	 * group paired with it is empty.
+	 */
+	@Test(timeout = 60000)
+	public void routedMemberOfEmptyGroupFailsClearly() {
+		PdslRoutedMember member = new PdslRoutedMember(new StateDictionary(new HashMap<>()),
+				new HashMap<>(), new PackedCollection(shape(1)));
+		try {
+			member.field("gate_proj");
+			Assert.fail("a field of a routed member over an empty group was read");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("no members"));
+			Assert.assertTrue(expected.getMessage(),
+					expected.getMessage().contains("read a mixture member's weights"));
+		}
+	}
+
 	/** A dense layer whose weight producer is not a matrix is rejected before any layer is built. */
 	@Test(timeout = 60000)
 	public void denseRejectsNonMatrixWeightProducer() {
