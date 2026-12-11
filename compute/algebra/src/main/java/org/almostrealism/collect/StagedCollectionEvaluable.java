@@ -1,0 +1,145 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.collect;
+
+import io.almostrealism.concurrent.CompletionConsumer;
+import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Evaluable;
+import io.almostrealism.streams.Semaphore;
+import io.almostrealism.streams.StreamingEvaluable;
+import io.almostrealism.streams.StreamingEvaluableBase;
+
+import java.util.concurrent.Executor;
+
+/**
+ * An {@link Evaluable} whose result is a fixed {@link PackedCollection} written by a compiled
+ * sequence of stages, such as the {@link Runnable} of an {@code OperationList} that keeps its
+ * stages as separate dispatches because a later stage reads buffers an earlier stage writes.
+ *
+ * <p>Evaluating it runs the stages and returns the output buffer. Evaluating it
+ * {@link #into(Object) into} a destination runs the stages and then copies the output buffer into
+ * that destination, so the evaluable still honors the destination contract even though its last
+ * stage writes a buffer the caller cannot redirect. The destination-bound form is asynchronous:
+ * its {@link Evaluable#async(Executor) streaming form} {@link Submittable#submit(Semaphore)
+ * submits} the stages and the copy, ordered after the request's dependency, and delivers the
+ * destination together with the completion of that work to a {@link CompletionConsumer}, rather
+ * than running the stages on the requesting thread before delivering.</p>
+ *
+ * <p>The stages and the output buffer belong to the caller, which releases them; this evaluable
+ * releases only the copy it compiles, in {@link #destroy()}. The copy is compiled once per
+ * destination and reused while the destination is unchanged.</p>
+ */
+public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, CollectionFeatures, Destroyable {
+	/** The compiled stages, the last of which writes {@link #output}. */
+	private final Runnable stages;
+
+	/** The buffer the last stage writes. */
+	private final PackedCollection output;
+
+	/** Compiled copy of {@link #output} into {@link #copyTarget}; built on first use. */
+	private Runnable copy;
+
+	/** The destination {@link #copy} was compiled for. */
+	private PackedCollection copyTarget;
+
+	/**
+	 * Creates an evaluable over compiled stages whose last stage writes {@code output}.
+	 *
+	 * @param stages the compiled stages, run in order on every evaluation
+	 * @param output the buffer the last stage writes, returned by {@link #evaluate(Object...)}
+	 */
+	public StagedCollectionEvaluable(Runnable stages, PackedCollection output) {
+		this.stages = stages;
+		this.output = output;
+	}
+
+	/**
+	 * Runs the stages and returns the output buffer they write.
+	 *
+	 * @param args ignored; the stages read only the buffers they were compiled against
+	 * @return the output buffer
+	 */
+	@Override
+	public PackedCollection evaluate(Object... args) {
+		stages.run();
+		return output;
+	}
+
+	/**
+	 * Returns the evaluation of the stages followed by a copy of the output buffer into
+	 * {@code destination}. Its streaming form submits that work without waiting for it.
+	 *
+	 * @param destination the {@link PackedCollection} to copy the output buffer into
+	 * @return the destination-bound evaluable
+	 */
+	@Override
+	public Evaluable<PackedCollection> into(Object destination) {
+		PackedCollection target = (PackedCollection) destination;
+
+		return new Evaluable<>() {
+			@Override
+			public PackedCollection evaluate(Object... args) {
+				Semaphore written = submit(target, null);
+				if (written != null) written.waitFor();
+				return target;
+			}
+
+			@Override
+			public StreamingEvaluable<PackedCollection> async(Executor executor) {
+				return new StreamingEvaluableBase<>() {
+					@Override
+					public void request(Object[] args, Semaphore dependsOn) {
+						CompletionConsumer<PackedCollection> downstream = CompletionConsumer.of(getDownstream());
+						executor.execute(() -> downstream.accept(target, submit(target, dependsOn)));
+					}
+
+					@Override
+					public boolean isDispatchBacked() { return true; }
+				};
+			}
+		};
+	}
+
+	/**
+	 * Submits the stages and then the copy of the output buffer into {@code target}, ordered
+	 * after {@code dependsOn}, without waiting for either.
+	 *
+	 * @param target    the destination of the copy
+	 * @param dependsOn completion of the work the stages must follow, or {@code null}
+	 * @return the completion of the copy, or {@code null} if it has already finished
+	 */
+	public synchronized Semaphore submit(PackedCollection target, Semaphore dependsOn) {
+		if (copy == null || copyTarget != target) {
+			// TODO(review): destroying the old copy may race a still-pending asynchronous submission of it
+			Destroyable.destroy(copy);
+			copyTarget = target;
+			copy = a(traverseEach(cp(target)), cp(output)).get();
+		}
+
+		Semaphore written = Submittable.of(stages).submit(dependsOn);
+		return Submittable.of(copy).submit(written);
+	}
+
+	/** Releases the compiled copy; the stages and the output buffer belong to the caller. */
+	@Override
+	public synchronized void destroy() {
+		Destroyable.destroy(copy);
+		copy = null;
+		copyTarget = null;
+	}
+}

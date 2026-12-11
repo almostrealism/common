@@ -26,6 +26,7 @@ import org.almostrealism.audio.filter.MultiOrderFilterEnvelopeProcessor;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.StagedCollectionEvaluable;
 import org.almostrealism.collect.computations.AggregatedProducerComputation;
 import org.almostrealism.hardware.OperationList;
 import org.almostrealism.time.TemporalFeatures;
@@ -149,7 +150,6 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		releases.add(() -> Destroyable.destroy(sssPaddedAudio));
 		releases.add(() -> Destroyable.destroy(sssPaddedCutoff));
 		releases.add(() -> Destroyable.destroy(sssOutput));
-		releases.add(() -> Destroyable.destroy(sssDeliver));
 		releases.add(() -> Destroyable.destroy(sssSourcesClear));
 		releases.add(() -> Destroyable.destroy(percDispatchDry));
 		releases.add(() -> Destroyable.destroy(percDispatchWet));
@@ -168,8 +168,6 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssPaddedAudio = null;
 			sssPaddedCutoff = null;
 			sssOutput = null;
-			sssDeliver = null;
-			sssDeliverTarget = null;
 			sssSourcesClear = null;
 			percDispatchDry = null;
 			percDispatchWet = null;
@@ -267,7 +265,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 
 	/**
 	 * Compile-once SSS dispatch, reused across ticks; built on first {@link #sssDispatch}. It runs
-	 * {@link #sssStages} and yields {@link #sssOutput}.
+	 * {@link #sssStages} and yields {@link #sssOutput}; requested into the window, it submits the
+	 * stages and a copy into the window without waiting for them.
 	 */
 	private Evaluable<PackedCollection> sssDispatch;
 
@@ -286,15 +285,6 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 
 	/** Renderer-owned placed SSS window written by the filter-and-place stage, {@code [targetLength]}. */
 	private PackedCollection sssOutput;
-
-	/**
-	 * Compile-once copy of {@link #sssOutput} into the destination the SSS dispatch is
-	 * {@link Evaluable#into(Object) requested} into; built on first request, reused across ticks.
-	 */
-	private Runnable sssDeliver;
-
-	/** The destination {@link #sssDeliver} was compiled for; its compilation is reused while it is unchanged. */
-	private PackedCollection sssDeliverTarget;
 
 	/** Bound per-layer source buffers read by {@link #sssDispatch}, each {@code [n, sourceLength]}. */
 	private PackedCollection[] sssSources;
@@ -510,46 +500,10 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 					padFlat(envelopeCurves.filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
 			stages.add(a(traverseEach(cp(output)), placed));
 
-			Runnable run = stages.get();
-			sssStages = run;
-			sssDispatch = new Evaluable<>() {
-				@Override
-				public PackedCollection evaluate(Object... args) {
-					run.run();
-					return output;
-				}
-
-				@Override
-				public Evaluable<PackedCollection> into(Object destination) {
-					PackedCollection target = (PackedCollection) destination;
-					return args -> {
-						run.run();
-						deliverSssOutput(target);
-						return target;
-					};
-				}
-			};
+			sssStages = stages.get();
+			sssDispatch = new StagedCollectionEvaluable(sssStages, output);
 		}
 		return sssDispatch;
-	}
-
-	/**
-	 * Copies {@link #sssOutput} into the destination the SSS dispatch was
-	 * {@link Evaluable#into(Object) requested} into, so the two-stage dispatch — whose final stage
-	 * writes {@link #sssOutput} rather than an output a caller can redirect — still honors the
-	 * destination contract {@link #requestWindow(Evaluable)} relies on. The copy compiles once per
-	 * destination and is reused across ticks, as the destination is the one renderer-owned window.
-	 *
-	 * @param target the destination buffer, {@code [targetLength]}
-	 */
-	private void deliverSssOutput(PackedCollection target) {
-		if (sssDeliver == null || sssDeliverTarget != target) {
-			sssDeliverTarget = target;
-			OperationList deliver = new OperationList("sssDeliver");
-			deliver.add(a(traverseEach(cp(target)), cp(sssOutput)));
-			sssDeliver = deliver.get();
-		}
-		sssDeliver.run();
 	}
 
 	/**
