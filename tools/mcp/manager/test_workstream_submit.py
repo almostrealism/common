@@ -20,6 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
+    neutralize_submit_collision_guard,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -993,6 +994,12 @@ class TestWorkstreamSubmitSelfCollision(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # These tests mock _controller_get with a blanket workstream list; the
+        # collision guard would otherwise read that list as the workstream's
+        # active jobs and refuse a submission the test expects to reach the
+        # controller. The behaviour under test precedes the guard, so
+        # neutralise it here.
+        neutralize_submit_collision_guard(self)
         server._set_workspace_scopes(["TAAA"])
         server._set_token_context(workstream_id="ws-self", job_id="job-self")
         server._workspace_map_cache["map"] = None
@@ -1078,6 +1085,12 @@ class TestWorkstreamSubmitAgentSensitiveFileProtectionGuard(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # These tests mock _controller_get with a blanket workstream list; the
+        # collision guard would otherwise read that list as the workstream's
+        # active jobs and refuse a submission the test expects to reach the
+        # controller. The behaviour under test precedes the guard, so
+        # neutralise it here.
+        neutralize_submit_collision_guard(self)
         server._set_workspace_scopes(["TAAA"])
         server._set_token_context(workstream_id="ws-self", job_id="job-self")
         server._workspace_map_cache["map"] = None

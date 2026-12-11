@@ -20,7 +20,7 @@ if _MANAGER_DIR not in sys.path:
 from manager_test_support import (  # noqa: E402
     server, _grant_all_scopes, _grant_scopes, _clear_scopes,
     _set_workspaces, _clear_workspaces, _reset_workspace_cache,
-    NEW_PROJECT_JUSTIFICATION,
+    NEW_PROJECT_JUSTIFICATION, neutralize_submit_collision_guard,
 )
 from inference import Synthesis  # noqa: E402
 
@@ -100,6 +100,49 @@ class TestWorkstreamListFilters(unittest.TestCase):
                           return_value=[]) as mock_scope:
             server.workstream_list(workspace_id="ws-a")
             mock_scope.assert_called_once()
+
+
+class TestWorkstreamListPullRequestLabels(unittest.TestCase):
+    """Client-side open-PR label enrichment of workstream_list entries."""
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    def test_labels_attached_when_flag_set(self, mock_get, mock_pr):
+        mock_get.return_value = [
+            {"workstreamId": "ws-1",
+             "repoUrl": "git@github.com:org/repo.git",
+             "defaultBranch": "feature/x"},
+        ]
+        mock_pr.return_value = {"ok": True, "found": True, "pr": {
+            "number": 7,
+            "html_url": "https://github.com/org/repo/pull/7",
+            "draft": False,
+            "labels": [{"name": "ci: auto-fix"}, {"name": "ci: validating"}],
+        }}
+        result = server.workstream_list(include_pull_request_labels=True)
+        entry = result["workstreams"][0]
+        self.assertEqual(["ci: auto-fix", "ci: validating"],
+                         entry["pullRequestLabels"])
+        self.assertFalse(entry["pullRequestDraft"])
+        self.assertEqual(["ci: auto-fix"], entry["agentDispatchedLabels"])
+        mock_pr.assert_called_once()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    def test_labels_not_attached_by_default(self, mock_get, mock_pr):
+        mock_get.return_value = [
+            {"workstreamId": "ws-1",
+             "repoUrl": "git@github.com:org/repo.git",
+             "defaultBranch": "feature/x"},
+        ]
+        result = server.workstream_list()
+        entry = result["workstreams"][0]
+        self.assertNotIn("pullRequestLabels", entry)
+        self.assertNotIn("agentDispatchedLabels", entry)
+        mock_pr.assert_not_called()
 
 
 class TestWorkstreamList(unittest.TestCase):
@@ -402,6 +445,57 @@ class TestWorkstreamGetStatus(unittest.TestCase):
         result = server.workstream_get_status(workstream_id="ws-test")
         self.assertIn("active_jobs_warning", result)
         self.assertIn("j-old", result["active_jobs_warning"])
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("org", "repo", "feature/x", None))
+    @patch.object(server, "_controller_get")
+    def test_pull_request_labels_included_when_open_pr(
+            self, mock_get, _resolve, mock_pr):
+        _grant_all_scopes()
+        mock_get.side_effect = lambda path, *a, **k: (
+            [] if "/jobs/" in path else {"thisWeek": {}, "lastWeek": {}})
+        mock_pr.return_value = {
+            "ok": True, "found": True,
+            "pr": {"number": 7,
+                   "html_url": "https://github.com/org/repo/pull/7",
+                   "draft": True,
+                   "labels": [{"name": "ci: auto-review"},
+                              {"name": "ci: validating"}]},
+        }
+        result = server.workstream_get_status(workstream_id="ws-test")
+        pr = result["pull_request"]
+        self.assertEqual(pr["number"], 7)
+        self.assertTrue(pr["draft"])
+        self.assertIn("ci: auto-review", pr["labels"])
+        self.assertIn("ci: validating", pr["labels"])
+        self.assertEqual(["ci: auto-review"], pr["agent_dispatched_labels"])
+
+    @patch.object(server, "_find_open_pr_by_branch",
+                  return_value={"ok": True, "found": False})
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("org", "repo", "feature/x", None))
+    @patch.object(server, "_controller_get")
+    def test_pull_request_omitted_when_no_open_pr(
+            self, mock_get, _resolve, _pr):
+        _grant_all_scopes()
+        mock_get.side_effect = lambda path, *a, **k: (
+            [] if "/jobs/" in path else {"thisWeek": {}, "lastWeek": {}})
+        result = server.workstream_get_status(workstream_id="ws-test")
+        self.assertNotIn("pull_request", result)
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("org", "repo", "feature/x", None))
+    @patch.object(server, "_controller_get",
+                  return_value={"thisWeek": {}, "lastWeek": {}})
+    def test_pull_request_labels_skipped_without_active_jobs_flag(
+            self, _get, _resolve, mock_pr):
+        # The PR read is gated behind include_active_jobs, like the job reads.
+        _grant_all_scopes()
+        server.workstream_get_status(
+            workstream_id="ws-test", include_active_jobs=False)
+        mock_pr.assert_not_called()
 
 
 class TestWorkstreamRegister(unittest.TestCase):
@@ -1017,6 +1111,38 @@ class TestWorkstreamContextPullRequest(unittest.TestCase):
     @patch.object(server, "_find_recent_pr_by_branch")
     @patch.object(server, "_github_request", return_value={"ok": False, "error": "off"})
     @patch.object(server, "_get_memory_client")
+    def test_pull_request_labels_and_draft(self, mock_client_fn, _gh, mock_find_pr):
+        """pull_request carries draft, labels and the agent-dispatched subset."""
+        _grant_all_scopes()
+        client = MagicMock()
+        client.search_by_branch.return_value = []
+        mock_client_fn.return_value = client
+
+        mock_find_pr.return_value = {"ok": True, "found": True, "pr": {
+            "number": 42,
+            "html_url": "https://github.com/org/repo/pull/42",
+            "state": "open",
+            "draft": True,
+            "labels": [{"name": "ci: implementing"},
+                       {"name": "ci: ready for review"}],
+            "base": {"ref": "master"},
+            "head": {"ref": "feature/x"},
+        }}
+
+        result = server.workstream_context(
+            repo_url="https://github.com/org/repo",
+            branch="feature/x",
+            include_commits=False,
+        )
+        pr = result["pull_request"]
+        self.assertTrue(pr["draft"])
+        self.assertIn("ci: implementing", pr["labels"])
+        self.assertIn("ci: ready for review", pr["labels"])
+        self.assertEqual(["ci: implementing"], pr["agent_dispatched_labels"])
+
+    @patch.object(server, "_find_recent_pr_by_branch")
+    @patch.object(server, "_github_request", return_value={"ok": False, "error": "off"})
+    @patch.object(server, "_get_memory_client")
     def test_pr_error_is_recorded(self, mock_client_fn, _gh, mock_find_pr):
         """When PR lookup fails, pr_error field is included."""
         _grant_all_scopes()
@@ -1106,6 +1232,10 @@ class TestWorkstreamWriteEnforcement(unittest.TestCase):
 
     def setUp(self):
         _grant_all_scopes()
+        # The in-scope submit test mocks _controller_get with a blanket
+        # workstream list, which the collision guard would read as active
+        # jobs; the scope behaviour under test precedes the guard.
+        neutralize_submit_collision_guard(self)
         _clear_workspaces()
         _reset_workspace_cache()
 
