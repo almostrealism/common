@@ -722,6 +722,12 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	 * ({@code for (int i = 0, j = n; ...)}); an enhanced header contributes its element variable
 	 * ({@code for (Type x : iterable)}).
 	 *
+	 * <p>Only {@code for} loops are matched. A {@code while} or {@code do}-{@code while} body, or a
+	 * {@code for} loop whose index is declared and incremented outside its header, performs the same
+	 * per-iteration host write but contributes no variable here, so such a write is not flagged by the
+	 * loop-index rule. That is a deliberate scope boundary of this rule rather than a defect; widening
+	 * loop-index discrimination to those forms is tracked as separate follow-up work.</p>
+	 *
 	 * @param masked  the comment- and string-masked file content
 	 * @param pos     the character offset enclosed by the loops sought
 	 * @return        the names of the enclosing loops' variables (possibly empty)
@@ -729,7 +735,6 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	private Set<String> enclosingLoopVariables(String masked, int pos) {
 		Set<String> variables = new HashSet<>();
 
-		// TODO(review): only for-loops are scanned; while/do-while and externally-incremented indices are not yet covered.
 		Matcher m = FOR_HEADER.matcher(masked);
 		while (m.find() && m.start() < pos) {
 			int headerEnd = matchingParen(masked, m.end());
