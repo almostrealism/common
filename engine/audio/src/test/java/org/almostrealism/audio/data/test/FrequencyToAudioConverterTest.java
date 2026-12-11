@@ -52,13 +52,15 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	/** Rate at which analysis frames occur. */
 	private static final double FREQ_SAMPLE_RATE = 500.0;
 
-	// A second fixture at a window/hop pair that does NOT give a constant overlap-add.
-	// 256 bins at 44100 Hz, 100 frames/s, is a 512-point transform at a 441-sample hop:
-	// the periodic Hann window sum dips between frames, so it exposes a missing weighted
-	// overlap-add, which the BINS/SAMPLE_RATE/FREQ_SAMPLE_RATE fixture (a half-window hop,
-	// already constant overlap-add) cannot.
-
-	/** Frequency bins per frame in the non-constant-overlap fixture. */
+	/**
+	 * Frequency bins per frame in the non-constant-overlap fixture.
+	 *
+	 * <p>This second fixture uses a window/hop pair that does NOT give a constant
+	 * overlap-add: 256 bins at 44100 Hz, 100 frames/s, is a 512-point transform at a
+	 * 441-sample hop. The periodic Hann window sum dips between frames, so it exposes a
+	 * missing weighted overlap-add, which the BINS/SAMPLE_RATE/FREQ_SAMPLE_RATE fixture
+	 * (a half-window hop, already constant overlap-add) cannot.</p>
+	 */
 	private static final int STEADY_BINS = 256;
 
 	/** Sample rate of the non-constant-overlap fixture, as the drawing canvas uses. */
