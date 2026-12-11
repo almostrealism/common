@@ -714,17 +714,17 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
-     * Returns the setup that prepared this job's repositories, which records
-     * the merge conflicts found while synchronizing the primary and dependent
-     * repositories with their base branch, or {@code null} before any
-     * repository has been prepared. Subclasses use it to modify their
-     * behavior, for example to add conflict-resolution instructions to a
-     * coding agent's prompt (see {@link InstructionPromptBuilder#setMergeConflicts}).
+     * Summarizes the base-branch merge conflicts the repository setup left in
+     * progress while synchronizing the primary and dependent repositories, or
+     * {@code null} before any repository has been prepared. Subclasses use it,
+     * for example to add conflict-resolution instructions to a coding agent's
+     * prompt (see {@link InstructionPromptBuilder#setMergeConflicts(MergeConflictSummary)});
+     * the summary is a public value readable from any package.
      *
-     * @return the repository setup, or {@code null}
+     * @return the recorded conflicts, or {@code null} when no repository was prepared
      */
-    protected GitRepositorySetup getRepoSetup() {
-        return repoSetup;
+    protected MergeConflictSummary getMergeConflicts() {
+        return repoSetup != null ? repoSetup.mergeConflictSummary() : null;
     }
 
     /**

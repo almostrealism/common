@@ -933,7 +933,7 @@ public class CodingAgentJob extends GitManagedJob {
                 .setBaseBranch(getBaseBranch())
                 .setTargetBranch(getTargetBranch())
                 .setWorkingDirectory(getWorkingDirectory())
-                .setMergeConflicts(getRepoSetup())
+                .setMergeConflicts(getMergeConflicts())
                 .setMaxBudgetUsd(maxBudgetUsd)
                 .setMaxTurns(maxTurns)
                 .setTaskId(getTaskId())

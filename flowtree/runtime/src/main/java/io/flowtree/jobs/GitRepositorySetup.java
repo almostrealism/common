@@ -330,6 +330,19 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
+     * Summarizes every base-branch merge conflict this setup left in progress —
+     * the primary repository's conflict state and files, and each conflicted
+     * dependent repository — as a single setup-independent value for the agent's
+     * prompt; see {@link InstructionPromptBuilder#setMergeConflicts(MergeConflictSummary)}.
+     *
+     * @return the recorded conflicts, with no primary conflict and no dependents when none occurred
+     */
+    MergeConflictSummary mergeConflictSummary() {
+        return new MergeConflictSummary(hasMergeConflicts(), getConflictFiles(),
+                getDependentMergeConflicts());
+    }
+
+    /**
      * Returns the base-branch commit the setup merged into {@code depPath}'s
      * target branch and left in progress, or {@code null} when that dependent
      * repo's synchronization did not conflict. {@link GitCommitHandler} uses it

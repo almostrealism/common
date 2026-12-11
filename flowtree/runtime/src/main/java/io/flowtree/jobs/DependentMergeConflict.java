@@ -37,5 +37,5 @@ import java.util.List;
  * @param conflictFiles the files left with conflict markers, in status order
  * @param mergeParent   the base-branch commit merged in (the merge's second parent)
  */
-record DependentMergeConflict(String repoPath, List<String> conflictFiles, String mergeParent) {
+public record DependentMergeConflict(String repoPath, List<String> conflictFiles, String mergeParent) {
 }

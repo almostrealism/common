@@ -261,6 +261,48 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 			result.contains("pom.xml"));
 	}
 
+	/**
+	 * setMergeConflicts(MergeConflictSummary) fans a single summary value into the
+	 * primary flag, primary files and dependent conflicts, so both a primary and a
+	 * dependent conflict from one summary appear in the Merge Conflicts section.
+	 */
+	@Test(timeout = 30000)
+	public void setMergeConflictsFromSummary() {
+		String result = new InstructionPromptBuilder()
+			.setPrompt("test")
+			.setBaseBranch("master")
+			.setTargetBranch("feature/work")
+			.setMergeConflicts(new MergeConflictSummary(true,
+				Arrays.asList("src/Main.java"),
+				Arrays.asList(new DependentMergeConflict(
+					"/workspace/project/dep", Arrays.asList("src/Lib.java"), "abc123"))))
+			.build();
+		assertTrue("Expected Merge Conflicts section",
+			result.contains("## Merge Conflicts"));
+		assertTrue("Expected the primary conflict file from the summary",
+			result.contains("src/Main.java"));
+		assertTrue("Expected the dependent repo path from the summary",
+			result.contains("/workspace/project/dep"));
+		assertTrue("Expected the dependent conflict file from the summary",
+			result.contains("src/Lib.java"));
+	}
+
+	/**
+	 * setMergeConflicts(null) records no conflict, so no Merge Conflicts section is
+	 * emitted when no repository setup produced a summary.
+	 */
+	@Test(timeout = 30000)
+	public void setMergeConflictsNullSummaryRecordsNothing() {
+		String result = new InstructionPromptBuilder()
+			.setPrompt("test")
+			.setBaseBranch("master")
+			.setTargetBranch("feature/work")
+			.setMergeConflicts(null)
+			.build();
+		assertFalse("Expected no Merge Conflicts section for a null summary",
+			result.contains("## Merge Conflicts"));
+	}
+
 	/** InstructionPromptBuilder includes Branch Awareness section when targetBranch is set. */
 	@Test(timeout = 30000)
 	public void includesBranchCatchupSection() {
