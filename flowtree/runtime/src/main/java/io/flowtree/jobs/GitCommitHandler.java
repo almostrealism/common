@@ -427,11 +427,15 @@ class GitCommitHandler implements ConsoleFeatures {
      *
      * <p>A base-branch merge the setup left in progress is committed here, by the
      * harness, through {@link #commitDependentMerge}. When that merge is no longer
-     * in progress the job fails instead of publishing: either the agent abandoned
+     * in progress the job fails instead of publishing: the agent abandoned
      * it ({@link GitRepositorySetup#isDependentSyncAbandoned}), leaving the branch
-     * behind its base, or the agent committed it itself
-     * ({@link GitRepositorySetup#isDependentMergeCommittedByAgent}), producing a
-     * commit that never passed the staging guardrails.</p>
+     * behind its base; or the agent committed a conflicting merge itself
+     * ({@link GitRepositorySetup#isDependentMergeCommittedByAgent}); or the agent
+     * committed on top of a clean synchronization the setup completed
+     * ({@link GitRepositorySetup#isDependentCleanSyncCommittedByAgent}). Each of
+     * the last two produces a commit that never passed the staging guardrails,
+     * so the harness refuses to push it rather than publishing it or — as the
+     * clean-sync case did before this guard — leaving it silently local.</p>
      *
      * <p>Each file is staged through {@link GitOperations#stage(String)}, which
      * passes the path after {@code --} (so a name beginning with {@code -} is
@@ -472,7 +476,12 @@ class GitCommitHandler implements ConsoleFeatures {
                             + depPath + " was committed by the agent rather than by the harness;"
                             + " refusing to push a merge commit that bypassed the staging guardrails");
                 }
-                // TODO(review): an agent commit on top of a clean sync is pushed if files also changed, silently left local otherwise.
+                if (repoSetup.isDependentCleanSyncCommittedByAgent(depPath)) {
+                    throw new RuntimeException("The clean base-branch synchronization of dependent repo "
+                            + depPath + " carries a commit the agent made on top of it (HEAD is beyond "
+                            + repoSetup.syncedBaseCommit(depPath) + "); refusing to push a commit that"
+                            + " bypassed the staging guardrails");
+                }
                 commitDependentChanges(repoSetup, depPath, gitOps);
             }
         }

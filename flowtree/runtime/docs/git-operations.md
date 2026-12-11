@@ -627,8 +627,12 @@ primary repository's is.
    failed lookup.
 5. Otherwise `origin/<baseBranch>` is merged in. A clean merge brings the branch
    up to date and is published even when the agent changes nothing else, as long
-   as `HEAD` is still exactly that merge commit (`wasDependentBaseSynced`), so a
-   commit the agent made itself is never pushed by this path. A conflict is
+   as `HEAD` is still exactly that merge commit (`wasDependentBaseSynced`). A
+   commit the agent made itself on top of that clean merge
+   (`isDependentCleanSyncCommittedByAgent`) is never published by this path;
+   instead the job fails, since that commit never passed the staging guardrails,
+   mirroring the conflict case below rather than leaving the commit silently
+   local. A conflict is
    recorded as a `DependentMergeConflict` and left in progress for the agent to
    resolve in place; `GitCommitHandler` then commits it as a two-parent merge
    commit through `RepositoryCommitter` and pushes it. The job fails, and nothing

@@ -461,6 +461,38 @@ class GitRepositorySetup implements ConsoleFeatures {
     }
 
     /**
+     * Returns {@code true} when this setup created a clean base-synchronization
+     * merge in {@code depPath} (the no-conflict path of
+     * {@link #synchronizeDependent}), no merge is in progress, and {@code HEAD}
+     * contains that merge commit but is not equal to it: the agent ran
+     * {@code git commit} itself on top of the clean sync. Such a commit never
+     * passed the staging guardrails, so {@link GitCommitHandler} refuses to
+     * publish it — exactly as it refuses a conflicting merge the agent committed
+     * itself; see {@link #isDependentMergeCommittedByAgent}.
+     *
+     * <p>This is the complement of {@link #wasDependentBaseSynced} above the sync
+     * commit: a preserved clean sync has {@code HEAD} exactly at the merge commit
+     * and returns {@code false} here, and one the agent reset away no longer
+     * contains it ({@link #isDependentSyncAbandoned}) and also returns
+     * {@code false} here. A conflicting merge is recorded in
+     * {@code dependentMergeConflicts} rather than here, so it too returns
+     * {@code false} and is handled by {@link #isDependentMergeCommittedByAgent}.</p>
+     *
+     * @param depPath a dependent repo's working directory
+     * @return {@code true} when the agent committed on top of the clean sync merge
+     * @throws IOException if a git command fails
+     * @throws InterruptedException if a command is interrupted
+     */
+    boolean isDependentCleanSyncCommittedByAgent(String depPath)
+            throws IOException, InterruptedException {
+        String syncCommit = dependentReposBaseSynced.get(depPath);
+        if (syncCommit == null || GitOperations.isMergeInProgress(depPath)) return false;
+        if (!headContains(depPath, syncCommit)) return false;
+        String head = job.gitOperations(depPath).executeWithOutput("rev-parse", "HEAD").trim();
+        return !syncCommit.equals(head);
+    }
+
+    /**
      * Returns whether {@code HEAD} of the repository at {@code repoPath} contains
      * {@code commit} (it is an ancestor of, or the same commit as, {@code HEAD}).
      * Any non-zero exit of {@code git merge-base --is-ancestor}, including an

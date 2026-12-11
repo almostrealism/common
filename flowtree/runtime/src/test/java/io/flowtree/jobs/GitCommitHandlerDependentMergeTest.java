@@ -42,6 +42,8 @@ import java.util.stream.Stream;
  * committed as a merge commit and pushed; a conflict the agent leaves unresolved,
  * abandons, or replaces with a different merge fails the job and pushes nothing
  * (the branch is never left behind its base); a clean synchronization the agent
+ * commits on top of itself likewise fails the job and pushes nothing, since that
+ * commit never passed the staging guardrails; a clean synchronization the agent
  * does not otherwise change is still published so the remote is not left behind
  * the base — the gap that otherwise left a synchronized dependent branch unpushed;
  * and a branch the setup reset fresh or left already up to date, which the agent
@@ -270,11 +272,13 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     /**
      * A dependent branch the setup brought up to date with a clean base merge,
      * on top of which the agent commits itself without leaving any working-tree
-     * change, publishes nothing: {@code HEAD} is no longer the sync merge the
-     * harness created, and the agent's commit never passed the staging guardrails.
+     * change, fails the job and pushes nothing: {@code HEAD} is beyond the sync
+     * merge the harness created, the agent's commit never passed the staging
+     * guardrails, and the failure — rather than a silent skip — keeps the
+     * unpublished commit from going unnoticed, mirroring the conflict path.
      */
     @Test(timeout = 120000)
-    public void cleanSyncWithAgentCommitOnTopIsNotPublished()
+    public void cleanSyncWithAgentCommitOnTopFailsAndPushesNothing()
             throws IOException, InterruptedException {
         pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
         advanceDependentMaster("from-base.txt", "base advanced\n");
@@ -292,14 +296,82 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
                 setup.wasDependentBaseSynced(depClone.toString()));
         Assert.assertFalse("the sync is still contained, so it is not abandoned",
                 setup.isDependentSyncAbandoned(depClone.toString()));
+        Assert.assertTrue("a commit on top of the clean sync is recognised as agent-committed",
+                setup.isDependentCleanSyncCommittedByAgent(depClone.toString()));
 
-        GitCommitHandler handler = new GitCommitHandler(job());
-        handler.handleDependentRepos(setup);
+        assertAgentCommittedCleanSyncRefused(setup, remoteBefore);
+    }
 
-        Assert.assertTrue("an agent commit must not be published through the sync path",
-                handler.getDependentRepoPushes().isEmpty());
-        Assert.assertEquals("origin must not advance to an unvetted commit",
-                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    /**
+     * A dependent branch the setup brought up to date with a clean base merge, on
+     * top of which the agent commits itself and then also leaves further
+     * working-tree changes, fails the job and pushes nothing: committing and
+     * pushing the working-tree changes would carry the agent's own commit — which
+     * never passed the staging guardrails — along with them.
+     */
+    @Test(timeout = 120000)
+    public void cleanSyncWithAgentCommitThenFurtherChangeFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertTrue("the untouched clean merge is a publishable sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        Files.writeString(depClone.resolve("unvetted.txt"), "agent commit\n", StandardCharsets.UTF_8);
+        git(depClone, "add", "unvetted.txt");
+        git(depClone, "commit", "-q", "-m", "agent commit outside the harness");
+        Files.writeString(depClone.resolve("extra.txt"), "further agent work\n",
+                StandardCharsets.UTF_8);
+        Assert.assertTrue("a commit on top of the clean sync is recognised as agent-committed",
+                setup.isDependentCleanSyncCommittedByAgent(depClone.toString()));
+
+        assertAgentCommittedCleanSyncRefused(setup, remoteBefore);
+    }
+
+    /**
+     * An unchanged clean sync and a path with no recorded sync are not reported as
+     * a clean sync the agent committed on top of: the first has {@code HEAD}
+     * exactly at the sync merge, and the second has no entry in the clean-sync map.
+     */
+    @Test(timeout = 120000)
+    public void onlyACommitOnTopOfACleanSyncIsAgentCommitted()
+            throws IOException, InterruptedException {
+        pushDependentBranchWithOwnCommit("dep-only.txt", "dependent change\n");
+        advanceDependentMaster("from-base.txt", "base advanced\n");
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+
+        Assert.assertTrue("the fixture must leave an unchanged clean sync",
+                setup.wasDependentBaseSynced(depClone.toString()));
+        Assert.assertFalse("an unchanged clean sync is HEAD-exact, not committed on top of",
+                setup.isDependentCleanSyncCommittedByAgent(depClone.toString()));
+        Assert.assertFalse("a path with no recorded sync is not agent-committed",
+                setup.isDependentCleanSyncCommittedByAgent(root.resolve("elsewhere").toString()));
+    }
+
+    /**
+     * A recorded base-branch conflict the agent commits itself is handled by
+     * {@link GitRepositorySetup#isDependentMergeCommittedByAgent}, not reported as
+     * a clean sync committed on top of: the conflict path records no entry in the
+     * clean-sync map.
+     */
+    @Test(timeout = 120000)
+    public void committedConflictIsNotReportedAsCleanSyncCommit()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+        git(depClone, "commit", "-q", "--no-edit");
+
+        Assert.assertFalse("a committed conflict is not a clean sync committed on top of",
+                setup.isDependentCleanSyncCommittedByAgent(depClone.toString()));
+        Assert.assertTrue("a committed conflict is reported through the merge path",
+                setup.isDependentMergeCommittedByAgent(depClone.toString()));
     }
 
     /**
@@ -591,6 +663,30 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
         Assert.assertTrue("nothing may be pushed for an agent-committed merge",
                 handler.getDependentRepoPushes().isEmpty());
         Assert.assertEquals("origin must not advance to an agent-committed merge",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+    }
+
+    /**
+     * Runs the dependent commit handling and asserts it refuses a clean base
+     * synchronization the agent committed on top of: the job fails naming the
+     * repo, nothing is pushed, and {@code origin/<target>} stays at
+     * {@code remoteBefore}.
+     */
+    private void assertAgentCommittedCleanSyncRefused(GitRepositorySetup setup, String remoteBefore)
+            throws IOException, InterruptedException {
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("a commit the agent made on top of a clean sync must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the agent commit on the clean sync and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("on top of it")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+        Assert.assertTrue("nothing may be pushed for an agent commit on a clean sync",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance to an agent commit on a clean sync",
                 remoteBefore, git(depBare, "rev-parse", TARGET).trim());
     }
 
