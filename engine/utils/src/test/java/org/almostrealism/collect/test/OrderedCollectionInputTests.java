@@ -42,6 +42,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -217,6 +218,62 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		PackedCollection mask = mask();
 		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(reshape(shape(4), cp(compact))));
 		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(reshape(shape(4, 1), cp(mask))));
+	}
+
+	/**
+	 * A {@link PackedCollection#reshape(TraversalPolicy) reshape} of an ordered collection is a view
+	 * whose own shape is regular but whose memory is read through the ordering it inherits from its
+	 * delegate. A kernel reading that view must give the values the host reads, not the raw
+	 * backing memory.
+	 */
+	@Test(timeout = 60000)
+	public void reshapedOrderedViewInput() {
+		PackedCollection compact = compact().reshape(shape(4));
+		PackedCollection mask = mask().reshape(shape(4));
+		PackedCollection permutation = permutation().reshape(shape(2, 2));
+		assertEquals("the host should read the view through its ordering", 3.0, compact.toDouble(3));
+		assertEquals(30.0, permutation.toDouble(0));
+
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(compact)));
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(mask)));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation)));
+	}
+
+	/**
+	 * A view created directly over an ordered collection, with a regular shape and no ordering of
+	 * its own, inherits the ordering of its delegate. A kernel reading it must give the values the
+	 * host reads, including when the view starts part way into the ordered collection.
+	 */
+	@Test(timeout = 60000)
+	public void rawOrderedViewInput() {
+		PackedCollection compact = compact();
+		PackedCollection permutation = permutation();
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact, 0);
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation, 2);
+		assertTrue("the view's own shape should be regular", whole.getShape().getOrder() == null);
+		assertEquals("the host should read the view through its ordering", 3.0, whole.toDouble(3));
+		assertEquals(40.0, tail.toDouble(0));
+
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(whole)));
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
+	 * A view over an ordered collection whose own shape also permutes its dimensions cannot carry
+	 * both mappings as a single ordering, so providing it to a computation is refused with a clear
+	 * error rather than read as raw backing memory.
+	 */
+	@Test(timeout = 10000)
+	public void permutedOrderedViewIsRefused() {
+		PackedCollection permuted = new PackedCollection(shape(2, 2).permute(1, 0), 0, compact(), 0);
+		assertFalse("the view's own shape should map its dimensions", permuted.getShape().isRegular());
+
+		try {
+			cp(permuted);
+			Assert.fail("a permuted view of an ordered collection should be refused");
+		} catch (IllegalArgumentException e) {
+			assertTrue(e.getMessage(), e.getMessage().contains("ordering"));
+		}
 	}
 
 	/** A subset of an ordered input selects the logical elements, not the stored ones. */

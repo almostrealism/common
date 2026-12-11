@@ -18,6 +18,7 @@ package org.almostrealism.hardware;
 
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
+import io.almostrealism.collect.OffsetTraversalOrdering;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.expression.DoubleConstant;
@@ -678,6 +679,42 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 		} else {
 			return getDelegateOrdering().compose(getDelegate().getMemOrdering());
 		}
+	}
+
+	/**
+	 * Returns the ordering that maps a logical index of this data directly to a position in
+	 * {@link #getMem() memory}, relative to the {@link #getPhysicalOffset() physical offset}:
+	 * element {@code i} is stored at {@code getPhysicalOffset() + getPhysicalOrdering().indexOf(i)}.
+	 *
+	 * <p>Unlike {@link #getMemOrdering()}, this accounts for the offset of a view into the logical
+	 * elements of an ordered delegate. Such an offset counts logical elements of the delegate, so it
+	 * is applied before the delegate's ordering, by an {@link OffsetTraversalOrdering}, rather than
+	 * added to a memory position as {@link #getOffset()} adds it.</p>
+	 *
+	 * @return the physical ordering, or {@code null} if this data reads its memory in order
+	 */
+	default TraversalOrdering getPhysicalOrdering() {
+		if (getMemOrdering() == null) {
+			return null;
+		} else if (getDelegate() == null || getDelegate().getMemOrdering() == null) {
+			return getDelegateOrdering();
+		}
+
+		TraversalOrdering delegate = getDelegateOffset() == 0 ? getDelegate().getPhysicalOrdering() :
+				new OffsetTraversalOrdering(getDelegateOffset()).compose(getDelegate().getPhysicalOrdering());
+		return getDelegateOrdering() == null ? delegate : getDelegateOrdering().compose(delegate);
+	}
+
+	/**
+	 * Returns the position in {@link #getMem() memory} from which the
+	 * {@link #getPhysicalOrdering() physical ordering} of this data counts. When this data reads its
+	 * memory in order, this is its {@link #getOffset() offset}.
+	 *
+	 * @return the physical offset in double-sized elements from the start of memory
+	 */
+	default int getPhysicalOffset() {
+		return getDelegate() == null || getDelegate().getMemOrdering() == null ?
+				getOffset() : getDelegate().getPhysicalOffset();
 	}
 
 	/**

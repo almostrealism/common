@@ -35,6 +35,7 @@ import io.almostrealism.util.DescribableParent;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.MemoryData;
+import org.almostrealism.hardware.mem.BytesView;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 
 import java.util.Collection;
@@ -89,6 +90,13 @@ import java.util.List;
  * bound ordering when it is created, so a kernel keeps reading through its own arguments even
  * if this producer is later prepared for another kernel. The {@link #getShape() shape} is
  * unaffected, so the value reads the same way on the host.</p>
+ *
+ * <p>A {@link PackedCollection} can also read its memory through an ordering it inherits from its
+ * delegates while its own shape is regular, as a reshape or a range of an ordered collection does.
+ * Generated code consults only the ordering of an argument's shape, so this producer delivers the
+ * {@link #physicalView() equivalent view} that carries the inherited ordering on its
+ * shape, and its {@link #getShape() shape} is that view's. A view that also maps its dimensions
+ * cannot be expressed this way, and is refused when the producer is created.</p>
  *
  * <h2>Equality and Hashing</h2>
  * <p>Two {@code CollectionProviderProducer} instances are considered equal if they provide
@@ -185,6 +193,13 @@ public class CollectionProviderProducer<T extends Shape>
 	private final Shape value;
 
 	/**
+	 * The value as it is delivered to a kernel: the value itself, or, for a
+	 * {@link PackedCollection} that inherits an ordering from its delegates, the
+	 * {@link #physicalView() equivalent view} carrying that ordering on its shape.
+	 */
+	private final Shape provided;
+
+	/**
 	 * The ordering of the value's shape, {@link TraversalOrdering#bind(ArgumentProvider) bound}
 	 * to the arguments of the kernel being compiled, or {@code null} if the scope has not been
 	 * prepared since the arguments were last reset.
@@ -204,6 +219,35 @@ public class CollectionProviderProducer<T extends Shape>
 		this.metadata = new OperationMetadata("collection", OperationInfo.name(value),
 				"Provide a collection " + value.getShape().toStringDetail());
 		this.value = value;
+		this.provided = physicalView();
+	}
+
+	/**
+	 * Returns the value of this producer as it is delivered to a kernel: for a
+	 * {@link PackedCollection}, a view that carries, on its own shape, the ordering through which
+	 * the value reads its memory (its {@link MemoryData#getPhysicalOrdering() physical ordering},
+	 * counted from its {@link MemoryData#getPhysicalOffset() physical offset}). Generated code reads
+	 * an argument through the ordering of its shape alone, so a view with a regular shape over an
+	 * ordered collection (a reshape of it, or a range of it) would otherwise be read as raw backing
+	 * memory. A value whose delegates impose no ordering is delivered as it is.
+	 *
+	 * @return the value, or an equivalent view carrying its ordering on its shape
+	 * @throws IllegalArgumentException if the value has no physical ordering, because a view in
+	 *                                  its delegate chain also maps its dimensions
+	 */
+	private Shape physicalView() {
+		if (!(value instanceof PackedCollection)) return value;
+
+		PackedCollection collection = (PackedCollection) value;
+		if (collection.getDelegate() == null || collection.getDelegate().getMemOrdering() == null) return value;
+
+		MemoryData root = collection.getRootDelegate();
+		// TODO(review): BytesView captures value.getMem() at construction; a later reallocate/reassign of the root goes stale.
+		MemoryData base = root.getDelegateOrdering() == null ? root :
+				new BytesView(collection.getMem(), root.getOffset() + root.getDelegatedLength());
+		TraversalPolicy shape = collection.getShape().withOrder(null);
+		return new PackedCollection(shape, shape.getTraversalAxis(), base,
+				collection.getPhysicalOffset() - base.getOffset(), collection.getPhysicalOrdering());
 	}
 
 	/**
@@ -233,8 +277,8 @@ public class CollectionProviderProducer<T extends Shape>
 	 */
 	@Override
 	public Evaluable get() {
-		return value instanceof PackedCollection ?
-				new CollectionProvider((PackedCollection) value) : new Provider(value);
+		return provided instanceof PackedCollection ?
+				new CollectionProvider((PackedCollection) provided) : new Provider(provided);
 	}
 
 	/**
@@ -246,7 +290,7 @@ public class CollectionProviderProducer<T extends Shape>
 	 * @return The {@link TraversalPolicy} of the provided value
 	 */
 	@Override
-	public TraversalPolicy getShape() { return value.getShape(); }
+	public TraversalPolicy getShape() { return provided.getShape(); }
 
 	@Override
 	public boolean isProvider() { return true; }
@@ -407,14 +451,14 @@ public class CollectionProviderProducer<T extends Shape>
 	 */
 	@Override
 	public String signature() {
-		TraversalOrdering order = value.getShape().getOrder();
+		TraversalOrdering order = provided.getShape().getOrder();
 		String ordering = order == null ? "" : order.signature();
 		if (ordering == null) return null;
 
-		String shape = "|" + value.getShape().toStringDetail() + (ordering.isEmpty() ? "" : "|order=" + ordering);
+		String shape = "|" + provided.getShape().toStringDetail() + (ordering.isEmpty() ? "" : "|order=" + ordering);
 
-		if (value instanceof MemoryData) {
-			MemoryData md = (MemoryData) value;
+		if (provided instanceof MemoryData) {
+			MemoryData md = (MemoryData) provided;
 			String sig = md.getOffset() + ":" + md.getMemLength() + shape;
 
 			// Aggregation-eligible: scope reuse to compatible aggregate layouts (see javadoc).
