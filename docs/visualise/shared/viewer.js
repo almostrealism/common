@@ -504,6 +504,10 @@ export function createViewer(canvas, options = {}) {
         if (entry) { box.expandByPoint(new THREE.Vector3(...entry.node.position)); any = true; }
       }
       if (!any) return;
+      // A deep link frames synchronously before the first animation frame runs
+      // resize(), so refresh the viewport here or the camera aspect is still 1
+      // and a portrait view is fitted at the landscape distance, clipping the set.
+      resize();
       const centre = box.getCenter(new THREE.Vector3());
       const radius = Math.max(box.getSize(new THREE.Vector3()).length() / 2, 1);
       const distance = frameDistance(radius, camera.fov, camera.aspect);

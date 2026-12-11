@@ -101,6 +101,7 @@ After changing the explorer, check `/visualise/explorer/` by hand:
    as well as a landscape one.
 5. The relationship toggle switches between all edges, inheritance only, and none.
 6. `?concept=spine:<id>` / `?concept=family:<n>` / `?select=<id>` restore the view on load, and the
-   URL updates as you navigate.
+   URL updates as you navigate. Opening a `?concept=` deep link in a portrait window frames the
+   restored concept without clipping it (the first fit reads the real viewport, not a square one).
 7. Tab through the start panel, trail, details and toggle: every control is reachable without the
    3-D view.
