@@ -301,6 +301,90 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A value producer built before a mesh vertex color changes reads the new color when it is
+	 * evaluated, because the graph reads the vertex data storage rather than a copy taken at
+	 * build time. {@link DefaultVertexData#getColor(int)} is likewise a view of that storage.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtReadsMeshVertexColorsAtEvaluation() {
+		DefaultVertexData data = new DefaultVertexData(3, 1);
+		data.getVertices().set(0, new Vector(0.0, 0.0, 0.0));
+		data.getVertices().set(1, new Vector(2.0, 0.0, 0.0));
+		data.getVertices().set(2, new Vector(0.0, 2.0, 0.0));
+		data.getColors().set(0, new RGB(1.0, 0.0, 0.0));
+		data.getColors().set(1, new RGB(0.0, 1.0, 0.0));
+		data.getColors().set(2, new RGB(0.0, 0.0, 1.0));
+		data.setTriangle(0, 0, 1, 2);
+
+		Triangle t = new Triangle(0, 1, 2, new RGB(1.0, 1.0, 1.0), data);
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		RGB view = data.getColor(1);
+		Producer<PackedCollection> value = t.getValueAt(vector(0.5, 0.5, 0.0));
+		assertColor(value, 0.5, 0.25, 0.25);
+
+		data.getColors().set(1, new RGB(0.0, 0.0, 1.0));
+		Assert.assertEquals(0.0, view.getGreen(), 1e-6);
+		Assert.assertEquals(1.0, view.getBlue(), 1e-6);
+		assertColor(value, 0.5, 0.0, 0.5);
+	}
+
+	/**
+	 * A value producer built before a {@link Vertex} color changes reads the new color when it
+	 * is evaluated, and {@link Vertex#getColor()} returns the vertex's own storage.
+	 */
+	@Test(timeout = 30000)
+	public void valueAtReadsVertexColorsAtEvaluation() {
+		Vertex a = new Vertex(new Vector(1.0, 1.0, 4.0));
+		Vertex b = new Vertex(new Vector(3.0, 1.0, 4.0));
+		Vertex c = new Vertex(new Vector(1.0, 3.0, 4.0));
+		a.setColor(new RGB(1.0, 0.0, 0.0));
+		b.setColor(new RGB(0.0, 1.0, 0.0));
+		c.setColor(new RGB(0.0, 0.0, 1.0));
+
+		Triangle t = new Triangle(a, b, c, new RGB(1.0, 1.0, 1.0));
+		t.setInterpolateVertexColor(true);
+		t.setUseTransform(false);
+
+		Assert.assertSame(c.getColor(), c.getColor());
+		Producer<PackedCollection> value = t.getValueAt(vector(1.5, 2.0, 4.0));
+		assertColor(value, 0.25, 0.25, 0.5);
+
+		c.setColor(new RGB(1.0, 0.0, 0.0));
+		assertColor(value, 0.75, 0.25, 0.0);
+	}
+
+	/**
+	 * A smooth-normal producer built before a vertex normal changes reads the new normal when it
+	 * is evaluated.
+	 */
+	@Test(timeout = 30000)
+	public void smoothNormalReadsVertexNormalsAtEvaluation() {
+		Vertex a = new Vertex(new Vector(0.0, 0.0, 0.0));
+		Vertex b = new Vertex(new Vector(2.0, 0.0, 0.0));
+		Vertex c = new Vertex(new Vector(0.0, 2.0, 0.0));
+		a.setNormal(new Vector(0.0, 0.0, 1.0));
+		b.setNormal(new Vector(1.0, 0.0, 0.0));
+		c.setNormal(new Vector(0.0, 1.0, 0.0));
+
+		Triangle t = new Triangle(a, b, c);
+		t.setSmooth(true);
+		t.setUseTransform(false);
+
+		Producer<PackedCollection> normal = t.getNormalAt(vector(2.0, 0.0, 0.0));
+		PackedCollection before = normal.get().evaluate();
+		Assert.assertEquals(1.0, before.toDouble(0), 1e-6);
+		Assert.assertEquals(0.0, before.toDouble(2), 1e-6);
+
+		b.setNormal(new Vector(0.0, 0.0, 1.0));
+		PackedCollection after = normal.get().evaluate();
+		Assert.assertEquals(0.0, after.toDouble(0), 1e-6);
+		Assert.assertEquals(0.0, after.toDouble(1), 1e-6);
+		Assert.assertEquals(1.0, after.toDouble(2), 1e-6);
+	}
+
+	/**
 	 * A smooth {@link Vertex}-backed triangle interpolates its vertex normals by barycentric
 	 * weight and normalizes the result; at a vertex the normal is that vertex's normal.
 	 */
@@ -438,7 +522,12 @@ public class TriangleBehaviorTest extends TestSuiteBase {
 	 * @param b      the expected blue channel
 	 */
 	private void assertColor(Triangle t, Producer<PackedCollection> point, double r, double g, double b) {
-		PackedCollection c = t.getValueAt(point).get().evaluate();
+		assertColor(t.getValueAt(point), r, g, b);
+	}
+
+	/** Evaluates a color producer and asserts its three channels. */
+	private void assertColor(Producer<PackedCollection> value, double r, double g, double b) {
+		PackedCollection c = value.get().evaluate();
 		Assert.assertEquals(r, c.toDouble(0), 1e-6);
 		Assert.assertEquals(g, c.toDouble(1), 1e-6);
 		Assert.assertEquals(b, c.toDouble(2), 1e-6);

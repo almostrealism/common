@@ -386,7 +386,11 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * color whose length is below {@code 100 * Intersection.e} yields black.
 	 *
 	 * <p>The whole computation, including the blend and the threshold, is a single
-	 * {@link CollectionProducer} graph.</p>
+	 * {@link CollectionProducer} graph. The graph reads the vertex colors from their storage
+	 * ({@link Vertex#getColor()} or {@link Mesh.VertexData#getColor(int)}), so a color changed
+	 * after the producer is built is reflected when it is evaluated. Replacing the vertices with
+	 * {@link #setVertices(Vector, Vector, Vector)} replaces the triangle data and the vertex
+	 * objects themselves, so, as with {@link #intersectAt}, producers must be rebuilt after it.</p>
 	 */
 	@Override
 	public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point) {
@@ -394,7 +398,6 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		Producer<PackedCollection> color = base;
 
 		if (intcolor) {
-			// TODO(review): vertex colors and data are snapshotted at graph-build time, not read at evaluation time as before
 			CollectionProducer weights = barycentricWeights(toLocal(point, useT));
 			CollectionProducer blend;
 
@@ -418,6 +421,10 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * point. For a smooth triangle the vertex normals are blended by the barycentric weights of
 	 * the point in local space; otherwise the face normal is used. Either way the normal is
 	 * mapped back to world space by the transform when it is in use.
+	 *
+	 * <p>The vertex normals are read from each {@link Vertex}'s own storage, so a normal changed
+	 * with {@link Vertex#setNormal(Vector)} after the producer is built is reflected when it is
+	 * evaluated. Producers must be rebuilt after {@link #setVertices(Vector, Vector, Vector)}.</p>
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> p) {
