@@ -90,17 +90,18 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 	 */
 	private boolean check(File directory, String[] row) throws Exception {
 		String file = row[0].trim();
-		WaveData data = WaveData.load(new File(directory, file));
-		KeyEstimator keyEstimator = new KeyEstimator(data.getSampleRate());
-		TempoEstimator tempoEstimator = new TempoEstimator(data.getSampleRate());
+		try (WaveData data = WaveData.load(new File(directory, file))) {
+			KeyEstimator keyEstimator = new KeyEstimator(data.getSampleRate());
+			TempoEstimator tempoEstimator = new TempoEstimator(data.getSampleRate());
 
-		boolean keyOk = keyMatches(keyEstimator.estimate(data), row[1].trim(), row[2].trim());
-		boolean tempoOk = tempoMatches(tempoEstimator.estimate(data), row[3].trim());
-		if (!keyOk || !tempoOk) {
-			log("missed clip=" + file + " keyOk=" + keyOk + " tempoOk=" + tempoOk);
+			boolean keyOk = keyMatches(keyEstimator.estimate(data), row[1].trim(), row[2].trim());
+			boolean tempoOk = tempoMatches(tempoEstimator.estimate(data), row[3].trim());
+			if (!keyOk || !tempoOk) {
+				log("missed clip=" + file + " keyOk=" + keyOk + " tempoOk=" + tempoOk);
+			}
+
+			return keyOk && tempoOk;
 		}
-
-		return keyOk && tempoOk;
 	}
 
 	/**

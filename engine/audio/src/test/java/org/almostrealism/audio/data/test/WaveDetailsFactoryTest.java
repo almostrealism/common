@@ -349,6 +349,28 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A library configured with only the estimators (no feature or tag provider) becomes complete once
+	 * the estimators have run: the completeness decision treats a configured estimator as the analysis
+	 * kind in that case rather than requiring feature data that nothing produces, so such a record is
+	 * not re-queued at every refresh.
+	 */
+	@Test(timeout = 120000)
+	public void estimatorOnlyRecordBecomesComplete() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+
+		Assert.assertFalse("An unanalysed record was reported complete", factory.isComplete(details));
+
+		factory.forExisting(details);
+
+		Assert.assertTrue("An estimator-only record stayed incomplete after estimation",
+				factory.isComplete(details));
+	}
+
+	/**
 	 * A field with a user value is never estimated: the override survives the analysis pass untouched
 	 * and no estimator version is recorded for it, so no work was spent on it.
 	 */

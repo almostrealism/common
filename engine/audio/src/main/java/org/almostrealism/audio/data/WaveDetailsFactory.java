@@ -528,8 +528,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/**
 	 * Returns whether a record holds every analysis this factory would compute, all current: frequency
 	 * data in the current {@link WaveDetails#isFrequencyLayoutCurrent() layout}; feature data for the
-	 * current feature model (or, with no feature provider, current-version tags, falling back to any
-	 * feature data only when neither a feature nor a tag provider is configured); current-version tags
+	 * current feature model (or, with no feature provider, current-version tags or a configured
+	 * estimator, falling back to any feature data only when no feature provider, tag provider or
+	 * estimator is configured); current-version tags
 	 * when a tag provider is configured; and a computed key and tempo at the configured estimators'
 	 * versions (an un-estimated or older-version attribute that is not a user correction is not
 	 * current). A record that is not complete is recomputed by {@link #forExisting(WaveDetails)} and is
@@ -551,8 +552,9 @@ public class WaveDetailsFactory implements CodeFeatures {
 		String modelId = currentModelIdentifier();
 		TagModelVersion tagVersion = tagProvider == null ? null : tagProvider.getTagVersion();
 
+		boolean analysisConfigured = tagVersion != null || keyEstimator != null || tempoEstimator != null;
 		boolean featuresComplete = modelId != null ? details.getFeatures(modelId) != null
-				: tagVersion != null || details.getFeatureData() != null;
+				: analysisConfigured || details.getFeatureData() != null;
 		if (!featuresComplete) return false;
 
 		if (tagVersion != null && details.getTags(tagVersion) == null) return false;
