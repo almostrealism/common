@@ -89,6 +89,34 @@ public class TranscendentalReplacementTest extends TestSuiteBase {
 		Assert.assertEquals(1, rendered.stream().filter(s -> s.contains("sin(")).count());
 	}
 
+	/**
+	 * A function rebuilt from new children by {@link Expression#generate(List)}, which
+	 * recreates the node as happens when a kernel is simplified, is counted by the active cache
+	 * just as one built by {@code of} is. The original node is built with no cache active, so
+	 * every occurrence the cache sees comes from the recreated nodes.
+	 */
+	@Test(timeout = 60000)
+	public void recreatedFunctionsAreCounted() {
+		Expression<Double> angle = new StaticReference<>(Double.class, "x");
+		Expression<Double> cos = Cosine.of(angle);
+		Expression<Double> sin = Sine.of(angle);
+		ExpressionCache cache = new ExpressionCache();
+
+		cache.use(() -> {
+			Assert.assertFalse(cache.getFrequentExpressions().contains(cos));
+
+			for (int k = 0; k < STATEMENTS; k++) {
+				cos.generate(List.of(new StaticReference<>(Double.class, "x")));
+				sin.generate(List.of(new StaticReference<>(Double.class, "x")));
+			}
+
+			Assert.assertTrue("recreated cos(x) should be a frequent expression",
+					cache.getFrequentExpressions().contains(cos));
+			Assert.assertTrue("recreated sin(x) should be a frequent expression",
+					cache.getFrequentExpressions().contains(sin));
+		});
+	}
+
 	/** A {@link Scope} that exposes its replacement step to this test. */
 	private static class ReplacementScope extends Scope<Void> {
 		/** Creates a scope with a fixed name, so declared references are named alike. */
