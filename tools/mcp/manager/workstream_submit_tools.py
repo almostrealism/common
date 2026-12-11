@@ -1192,15 +1192,16 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     unregistered branch (no resolved workstream) just as it does for a
     registered one — an agent CI dispatched to a branch is a collision whether
     or not a workstream exists for it yet. The repository is taken from the
-    resolved workstream when there is one, otherwise from the submission's
+    resolved workstream when it supplies one, otherwise from the submission's
     ``repo_url``; the branch is the submission's ``target_branch``, falling
     back to the resolved workstream's ``defaultBranch``.
 
     A failed or missing PR lookup contributes no labels and is not an error —
-    the job list alone can still block, and the override still exists. With
-    no resolved workstream the org parsed from ``repo_url`` must pass
-    ``_require_org_in_scope``, as for the direct GitHub tools; an out-of-scope
-    org is not looked up and contributes no labels.
+    the job list alone can still block, and the override still exists. When the
+    repository comes from the caller's ``repo_url`` (no workstream, or a
+    repo-less one), the parsed org must pass ``_require_org_in_scope``, as for
+    the direct GitHub tools; an out-of-scope org is not looked up and
+    contributes no labels.
 
     Args:
         resolved_ws: The resolved workstream dict (for its ``repoUrl`` and
@@ -1214,8 +1215,8 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
         ``AGENT_DISPATCHED_PR_LABELS`` and a ``{"number", "url"}`` descriptor,
         or ``([], None)`` when nothing blocks or no PR was found.
     """
-    effective_repo_url = (
-        (resolved_ws.get("repoUrl") if resolved_ws else "") or repo_url)
+    ws_repo_url = (resolved_ws.get("repoUrl") if resolved_ws else "") or ""
+    effective_repo_url = ws_repo_url or repo_url
     effective_branch = (
         branch or (resolved_ws.get("defaultBranch") if resolved_ws else ""))
     if not effective_branch:
@@ -1224,10 +1225,11 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     if not owner_repo:
         return [], None
     owner, repo = owner_repo
-    # Route the proxy at the right org: from the resolved workstream when there
-    # is one (it may carry an explicit githubOrg), otherwise the owner parsed
-    # from the repository URL.
-    if resolved_ws:
+    # Route the proxy at the right org by where the repository came from, not
+    # merely by whether a workstream resolved: a repo-less workstream still
+    # falls back to the caller's repo_url above, and routing by its (empty)
+    # context would both skip the caller-org scope gate and clear the org.
+    if ws_repo_url:
         server._set_github_org(resolved_ws)
     else:
         # A caller-supplied repo_url must pass the same org gate as the direct

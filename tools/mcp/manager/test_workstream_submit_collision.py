@@ -345,6 +345,61 @@ class TestSubmitCollisionGuard(unittest.TestCase):
         mock_scope.assert_any_call("ws-x")
         mock_post.assert_not_called()
 
+    @patch.object(server, "_require_workstream_in_scope")
+    @patch.object(server, "_require_org_in_scope",
+                  side_effect=PermissionError("org not in scope"))
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_repo_less_workstream_applies_caller_org_scope_gate(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org,
+            mock_scope):
+        """A resolved but repo-less workstream falls back to the caller's
+        repo_url for the PR lookup, so the parsed org must still pass the
+        org-scope gate; an out-of-scope caller org is never looked up."""
+        mock_by_branch.return_value = {"workstreamId": "ws-x",
+                                       "defaultBranch": "feature/x"}
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-review"])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+        )
+        self.assertTrue(result["ok"])
+        mock_org.assert_called_once_with("org")
+        mock_pr.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_require_workstream_in_scope")
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_repo_less_workstream_routes_lookup_at_caller_org(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org,
+            mock_scope):
+        """When the repo-less workstream's caller org is in scope, the PR
+        lookup is routed at the parsed caller owner/repo and a blocking label
+        there still refuses the submission."""
+        mock_by_branch.return_value = {"workstreamId": "ws-x",
+                                       "defaultBranch": "feature/x"}
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-review"])
+        result = server.workstream_submit_task(
+            prompt="Fix the bug",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("ci: auto-review", result["error"])
+        mock_org.assert_called_once_with("org")
+        mock_pr.assert_called_once_with("org", "repo", "feature/x")
+        mock_post.assert_not_called()
+
     @patch.object(server, "_find_open_pr_by_branch")
     @patch.object(server, "_controller_get")
     @patch.object(server, "_find_workstream_by_branch")
