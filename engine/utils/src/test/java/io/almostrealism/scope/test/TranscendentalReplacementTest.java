@@ -1,0 +1,109 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package io.almostrealism.scope.test;
+
+import io.almostrealism.code.ExpressionAssignment;
+import io.almostrealism.code.Statement;
+import io.almostrealism.expression.Cosine;
+import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.Sine;
+import io.almostrealism.expression.StaticReference;
+import io.almostrealism.lang.LanguageOperations;
+import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.scope.ExpressionCache;
+import io.almostrealism.scope.Scope;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Tests that a transcendental function evaluated by many statements of a kernel is declared
+ * once, as the common-subexpression replacement of {@link Scope} does for any frequent
+ * expression.
+ *
+ * <p>An unrolled assignment writes one element per statement, and every statement may apply
+ * the same {@code cos} or {@code sin} to the same operand while the expressions around it differ
+ * from one statement to the next. Only an expression the active {@link ExpressionCache} has seen
+ * often enough is offered for replacement, so the functions themselves must be counted by it,
+ * not only the statements that contain them.</p>
+ */
+public class TranscendentalReplacementTest extends TestSuiteBase {
+	/** Language operations used to render the statements. */
+	private static final LanguageOperations lang = new LanguageOperationsStub();
+
+	/** Number of statements, as many as an unrolled assignment of a 256-element item writes. */
+	private static final int STATEMENTS = 256;
+
+	/**
+	 * Statements of the form {@code out_k = (cos(x) * a_k) + (sin(x) * b_k)} declare {@code cos(x)}
+	 * and {@code sin(x)} once each, and no statement evaluates either function again.
+	 */
+	@Test(timeout = 60000)
+	public void repeatedFunctionsAreDeclaredOnce() {
+		ExpressionCache cache = new ExpressionCache();
+		List<Statement<?>> result = new ArrayList<>();
+
+		cache.use(() -> {
+			Expression<Double> angle = new StaticReference<>(Double.class, "x");
+			List<Statement<?>> statements = new ArrayList<>();
+
+			for (int k = 0; k < STATEMENTS; k++) {
+				Expression<?> value = Cosine.of(angle).multiply(new StaticReference<>(Double.class, "a" + k))
+						.add(Sine.of(angle).multiply(new StaticReference<>(Double.class, "b" + k)));
+				statements.add(new ExpressionAssignment(false, new StaticReference<>(Double.class, "out" + k), value));
+			}
+
+			Assert.assertTrue("cos(x) should be a frequent expression",
+					cache.getFrequentExpressions().contains(Cosine.of(angle)));
+			Assert.assertTrue("sin(x) should be a frequent expression",
+					cache.getFrequentExpressions().contains(Sine.of(angle)));
+
+			result.addAll(new ReplacementScope().replace(statements));
+		});
+
+		List<String> rendered = new ArrayList<>();
+		for (Statement<?> statement : result) {
+			rendered.add(((ExpressionAssignment<?>) statement).getExpression().getExpression(lang));
+		}
+
+		Assert.assertEquals("one declaration for each function, then the statements",
+				STATEMENTS + 2, rendered.size());
+		Assert.assertEquals(1, rendered.stream().filter(s -> s.contains("cos(")).count());
+		Assert.assertEquals(1, rendered.stream().filter(s -> s.contains("sin(")).count());
+	}
+
+	/** A {@link Scope} that exposes its replacement step to this test. */
+	private static class ReplacementScope extends Scope<Void> {
+		/** Creates a scope with a fixed name, so declared references are named alike. */
+		ReplacementScope() {
+			super("transcendentalReplacement");
+		}
+
+		/**
+		 * Replaces the frequent expressions of the active cache in the given statements.
+		 *
+		 * @param statements the statements to process
+		 * @return the declarations followed by the rewritten statements
+		 */
+		List<Statement<?>> replace(List<Statement<?>> statements) {
+			return processReplacements(statements, ExpressionCache::getCurrentFrequentExpressions);
+		}
+	}
+}

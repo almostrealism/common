@@ -91,13 +91,20 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 		return applyToDouble(children[0].doubleValue());
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The new node is {@link Expression#process() processed}, as the node built by
+	 * {@link #of(DoubleUnaryOperator, Expression, Function)} is, so that a function
+	 * recreated while a kernel is simplified is counted by the active expression cache.</p>
+	 */
 	@Override
 	public Expression<Double> recreate(List<Expression<?>> children) {
 		if (children.size() != 1) {
 			throw new UnsupportedOperationException();
 		}
 
-		return createNode(children.get(0));
+		return createNode(children.get(0)).process();
 	}
 
 	/**
@@ -157,6 +164,13 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 	 * to {@code node} so the emitted call always has a floating-point argument — Metal's math overloads
 	 * are FP-only and an integer operand triggers a compile ambiguity.</p>
 	 *
+	 * <p>A built node is {@link Expression#process() processed}, as {@link Sum}, {@link Product}
+	 * and {@link Exponent} nodes are, so the active {@link io.almostrealism.scope.ExpressionCache}
+	 * counts every occurrence of it. A transcendental function is the costliest kind of node, and a
+	 * kernel that evaluates the same one in many statements (one for each element an unrolled
+	 * assignment writes, for example) can declare it once only if the cache has seen it that often;
+	 * the statements around it differ, so their own occurrences cannot stand in for it.</p>
+	 *
 	 * @param fold   the {@link Math} operation applied when the operand is a compile-time constant
 	 * @param accept decides which folded values are kept as a constant rather than built as a node
 	 * @param input  the operand
@@ -176,6 +190,6 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 			}
 		}
 
-		return node.apply(input.toDouble());
+		return node.apply(input.toDouble()).process();
 	}
 }
