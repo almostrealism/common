@@ -404,3 +404,32 @@ measure, escalate to A2 only if needed); **(2) placement in
   lane (closes d9a6a875; likely closes 944c8592).
 - `BatchedSssFromScalarsTest` and `MultiOrderFilterConvolutionTest` pass — the
   per-sample FIR fix from `2b1b38b08` is preserved exactly.
+
+---
+
+## 6. Open questions and risks for the owner
+
+None of these block the decision in §0, but each should be weighed alongside it:
+
+- **The measurement that recommends A1 over A2 has not been taken on a
+  representative host.** The §3.1 baseline comes from an aarch64 CPU docker host,
+  which reproduces the *direction* of the regression but not the absolute
+  real-time budget, which is calibrated for the Apple / CI lanes. The §3.2 Phase 1
+  gate is therefore a real dependency: "A1 is expected to be sufficient" is an
+  expectation, not a measured result, until that gate runs on the CPU-media (and,
+  for Phase 2, CUDA-media) lane. If A1 does not clear the budget, the decision
+  escalates to A2 and its ≈ 91 MB-per-shape footprint (Phase 3).
+- **Candidate B stays blocked on two independent framework issues.** Reviving the
+  `MultiOrderFilter.optimize` / `Process.optimized` path needs both (i) the
+  reshape-isolation shape bug (`CollectionComparisonComputation.generate` losing
+  its shape) fixed and (ii) a buffer-reuse story so optimizer-isolated
+  per-sample-FIR inputs are not re-materialized per evaluation and per consumer.
+  Neither is in scope here; if either is addressed independently, the A-vs-B
+  trade-off is worth revisiting, because B is the cleaner placement.
+- **`PLAN-20261205-batched-fir-input-materialization.md` is marked `completed`
+  while the blocker it targeted is still open.** As §1.4 records, that plan's
+  optimizer route (PR #1247) was reverted, leaving `sssDispatch` on a plain
+  `producer.get()` and the per-tap re-evaluation in place. Correcting another
+  plan's status is out of scope for this branch, but the owner may want to do so:
+  a `completed` plan for an unsolved blocker is easy to mistake for a solved
+  problem.
