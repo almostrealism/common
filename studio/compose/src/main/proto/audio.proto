@@ -110,39 +110,38 @@ message KeyEstimate {
   optional MusicalKey user = 2;
 }
 
-// An estimated or user-set musical key. Absence of the enclosing value means
-// "no key known"; atonal or percussive material is left unset, never guessed.
+// A musical key: a tonic pitch class within a pitch system, and a scale/mode.
+// Absence of the enclosing value means "no key known"; atonal or percussive
+// material is left unset, never guessed.
+//
+// Identity is (system, tonic, scale): octave-free (a key has no octave) and
+// spelling-free (C# vs Db is a display-time naming choice, not stored). This is
+// the general representation — a future non-12-tone system is a new PitchSystem
+// value, a new KeyPosition implementation and a new KeyboardTuning, with no
+// change to this message. The pitch-class-to-frequency mapping lives in the
+// system's KeyboardTuning, never here.
 message MusicalKey {
-  // Tonic as a pitch class; TONIC_UNSPECIFIED when unknown.
-  Tonic tonic = 1;
-  // Major/minor (extensible); MODE_UNSPECIFIED when unknown.
-  Mode mode = 2;
+  // The pitch system the tonic is expressed in.
+  PitchSystem system = 1;
+  // Tonic as a zero-based PITCH CLASS within one period of `system`
+  // ([0, period); 0..11 for WESTERN_CHROMATIC, with 0 = C). Distinct from the
+  // absolute KeyPositionData.position: a key carries no octave.
+  int32 tonic = 2;
+  // The scale/mode as a shape, through the Scale abstraction. Absent for a key
+  // whose scale is unknown.
+  optional ScaleReference scale = 3;
   // Estimator confidence in [0, 1]. Unset for a user correction.
-  optional double confidence = 3;
+  optional double confidence = 4;
+}
 
-  // Twelve pitch classes. Enharmonic spelling (C# vs Db) is not distinguished.
-  enum Tonic {
-    TONIC_UNSPECIFIED = 0;
-    C = 1;
-    C_SHARP = 2;
-    D = 3;
-    D_SHARP = 4;
-    E = 5;
-    F = 6;
-    F_SHARP = 7;
-    G = 8;
-    G_SHARP = 9;
-    A = 10;
-    A_SHARP = 11;
-    B = 12;
-  }
-
-  // Mode. Further modes slot in as new values without disturbing existing data.
-  enum Mode {
-    MODE_UNSPECIFIED = 0;
-    MAJOR = 1;
-    MINOR = 2;
-  }
+// A scale shape, system-independent. `intervals` is authoritative and lets any
+// reader reconstruct a Scale by walking those step sizes (in system steps) from
+// the tonic; `name` is an advisory display label for well-known modes (e.g.
+// "major", "minor") and is not part of identity — an unrecognised name never
+// blocks reconstruction.
+message ScaleReference {
+  repeated int32 intervals = 1;   // step sizes from the tonic, in system steps
+  optional string name = 2;
 }
 
 // Tempo: the machine estimate and, independently, any user correction.
@@ -301,19 +300,20 @@ message AudioLayer {
 // chromatically from A0 = 0 (so C4 = 39, A4 = 48, C8 = 87) and reconstructs
 // via WesternChromatic.scale().valueAt(position).
 message KeyPositionData {
-  // The pitch system `position` is expressed in. Additional systems (e.g.
-  // microtonal or just-intonation scales that MIDI cannot represent) slot in
-  // as new enum values without disturbing existing data.
-  enum PitchSystem {
-    PITCH_SYSTEM_UNSPECIFIED = 0;
-    WESTERN_CHROMATIC = 1;
-  }
-
   // Which pitch system `position` is expressed in.
   PitchSystem system = 1;
 
   // Zero-based position within the system's scale (KeyPosition.position()).
   int32 position = 2;
+}
+
+// The pitch system a position or a key's tonic is expressed in. Shared by
+// KeyPositionData (an absolute position) and MusicalKey (a tonic pitch class).
+// Additional systems (microtonal, just-intonation, non-12-tone scales that MIDI
+// cannot represent) slot in as new values without disturbing existing data.
+enum PitchSystem {
+  PITCH_SYSTEM_UNSPECIFIED = 0;
+  WESTERN_CHROMATIC = 1;
 }
 
 // LayerRef points at an AudioLayer by id, optionally narrowing to a subset

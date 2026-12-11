@@ -1,0 +1,146 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.tone;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * A pitch system: the single place that ties a persisted pitch-system number to
+ * its {@link KeyPosition} type, its period, its chromatic {@link Scale}, its
+ * default {@link KeyboardTuning} and its default {@link KeyNaming}.
+ *
+ * <p>This is what makes the musical-key model general rather than Western-only.
+ * A {@link MusicalKey} names a tonic as a pitch class <em>within one period</em>
+ * of a pitch system; the system knows how to turn that pitch class, at a chosen
+ * octave, into a concrete {@link KeyPosition} ({@link #tonic(int, int)}), and a
+ * {@link KeyboardTuning} turns that position into a frequency. Introducing a new
+ * pitch system — a microtonal scale, a just-intonation scale, a non-12-tone
+ * scale MIDI cannot express — is therefore a new {@code KeyPosition}
+ * implementation, a new {@code KeyboardTuning} and a new {@code PitchSystem}
+ * registered under a new persisted number: the key model, the proto, the
+ * persistence and the display layer are all unchanged.</p>
+ *
+ * <h2>Persistence</h2>
+ * <p>{@link #protoNumber()} is the stable integer a position or key is persisted
+ * under (the {@code Audio.PitchSystem} enum number). The {@linkplain
+ * #forNumber(int) registry} maps that number back to the system, so persistence
+ * stays a number while the Java side stays open to new implementations,
+ * including test fixtures and third-party systems.</p>
+ *
+ * @param <T> the concrete {@link KeyPosition} type of this system
+ * @see WesternChromaticSystem
+ * @see MusicalKey
+ * @see KeyNaming
+ */
+public interface PitchSystem<T extends KeyPosition<T>> {
+	/**
+	 * The registry of pitch systems keyed by {@link #protoNumber()}. Open by
+	 * design: a test fixture or a third-party system registers itself here under
+	 * an otherwise-unassigned number without editing any enum.
+	 */
+	Map<Integer, PitchSystem<?>> REGISTRY = new ConcurrentHashMap<>();
+
+	/**
+	 * Returns the number of distinct pitch classes in one period (one octave):
+	 * 12 for the Western chromatic system.
+	 *
+	 * @return the period, in pitch classes
+	 */
+	int period();
+
+	/**
+	 * Returns the stable {@code Audio.PitchSystem} enum number this system is
+	 * persisted under.
+	 *
+	 * @return the persisted number
+	 */
+	int protoNumber();
+
+	/**
+	 * Returns the full chromatic scale of this system — every representable
+	 * position in order.
+	 *
+	 * @return the chromatic scale
+	 */
+	Scale<T> chromatic();
+
+	/**
+	 * Returns the default tuning that turns a position of this system into a
+	 * frequency.
+	 *
+	 * @return the default {@link KeyboardTuning}
+	 */
+	KeyboardTuning defaultTuning();
+
+	/**
+	 * Returns the default naming convention for rendering a pitch class or a key
+	 * of this system as a display string. Callers that want another convention
+	 * (flats, solfège) supply their own at the display boundary.
+	 *
+	 * @return the default {@link KeyNaming}
+	 */
+	KeyNaming defaultNaming();
+
+	/**
+	 * Returns the position at the given absolute, zero-based coordinate within
+	 * this system's chromatic scale (the value of {@link KeyPosition#position()}).
+	 *
+	 * @param absolutePosition the absolute position
+	 * @return the key position at that coordinate
+	 * @throws RuntimeException if {@code absolutePosition} is outside the
+	 *                          system's range
+	 */
+	T keyPosition(int absolutePosition);
+
+	/**
+	 * Resolves a tonic pitch class, at a chosen octave, to a concrete position.
+	 * A key stores only a pitch class (it has no octave); this maps that pitch
+	 * class to a real {@link KeyPosition} for rendering, applying the system's
+	 * pitch-class origin.
+	 *
+	 * @param pitchClass the tonic pitch class, in {@code [0, period())}
+	 * @param octave     the octave to render the tonic at
+	 * @return the key position of the tonic at that octave
+	 * @throws RuntimeException if the resulting position is outside the system's
+	 *                          range
+	 */
+	T tonic(int pitchClass, int octave);
+
+	/**
+	 * Registers a pitch system under its {@link #protoNumber()}, replacing any
+	 * system already registered under that number.
+	 *
+	 * @param system the system to register
+	 */
+	static void register(PitchSystem<?> system) {
+		REGISTRY.put(system.protoNumber(), system);
+	}
+
+	/**
+	 * Returns the pitch system registered under the given persisted number, or
+	 * {@code null} when no system this build knows is registered under it. The
+	 * built-in {@link WesternChromaticSystem} is always available.
+	 *
+	 * @param protoNumber the persisted {@code Audio.PitchSystem} number
+	 * @return the pitch system, or {@code null} when unknown
+	 */
+	static PitchSystem<?> forNumber(int protoNumber) {
+		WesternChromaticSystem.ensureRegistered();
+		return REGISTRY.get(protoNumber);
+	}
+}

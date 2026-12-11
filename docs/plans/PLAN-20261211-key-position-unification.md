@@ -1,7 +1,7 @@
 ---
-status: proposed
+status: completed
 created: 2026-12-11
-closed:
+closed: 2026-12-11
 tracker: [6dec8e1b-37d3-4391-aeaa-2a7b318a3ad6]
 ---
 
@@ -9,8 +9,11 @@ tracker: [6dec8e1b-37d3-4391-aeaa-2a7b318a3ad6]
 
 Plans tracker task **6dec8e1b-37d3-4391-aeaa-2a7b318a3ad6** — *"Represent musical keys
 through KeyPosition and Tuning; retire the Western-only MusicalKey enum"* — in the
-release currently under development (the `common` version in the root `pom.xml`). This is
-a planning task: it produces this document only. No implementation lands on this branch.
+release currently under development (the `common` version in the root `pom.xml`). This document
+was written as the plan; the implementation it describes has since landed on this same branch
+(proto, the `tone` Java types, persistence, migrated callers, tests and docs), so the plan is now
+`completed`. The estimator migration (phase 6, `KeyEstimator` on PR #1268) is the one part left for
+when that branch lands, since that code is not present here.
 
 ## Outcome (read this first)
 
@@ -443,10 +446,12 @@ so this is an import change for consumers, not a module move. See Open question 
    (the stable `Audio.PitchSystem` enum number); `Scale<?> chromatic()`; `KeyboardTuning defaultTuning()`;
    `KeyNaming defaultNaming()`; `KeyPosition<?> keyPosition(int absolutePosition)` and a convenience
    `KeyPosition<?> tonic(int pitchClass, int octave)`. For `WesternChromaticSystem`, `tonic(...)` must
-   map the pitch-class origin chosen in Open question I onto `WesternChromatic`'s A0-based positions
-   (a C-origin pitch class 0 resolves to `keyPosition(octave*period + pitchClass + 3)`, since `C` sits
-   three semitones above `A0`); it is *not* the identity `keyPosition(octave*period + pitchClass)` unless
-   the origin is deliberately set to A.
+   map the pitch-class origin chosen in Open question I onto `WesternChromatic`'s A0-based positions.
+   As implemented, `octave` is the standard scientific-pitch octave (octave 4 is the middle-C octave,
+   consistent with `MidiNotes` and the `WesternChromatic` constant names), and a C-origin pitch class 0
+   resolves to `keyPosition((octave - 1) * period + pitchClass + 3)`, since `C` sits three semitones
+   above `A0` and `C4` is absolute position 39. A plain `keyPosition(octave * period + pitchClass)` is
+   wrong twice over: it drops the C-origin offset and transposes every key up one octave.
    A `WesternChromaticSystem` implementation wraps `WesternChromatic.scale()` + `DefaultKeyboardTuning`
    + `WesternKeyNaming`. A small registry (static, on `PitchSystem`) maps `protoNumber()` → system and
    is **extensible** (a test fixture registers a second system). This is the single place that knows
@@ -488,8 +493,10 @@ so this is an import change for consumers, not a module move. See Open question 
 - `studio/compose` `org.almostrealism.studio.persistence.AudioLibraryPersistence` — rewrite `encodeKey`/
   `decodeKey` for the new message: write `system`/`tonic`/`scale(intervals,name)`/`confidence`; read them
   back, resolving `system` via the `PitchSystem` registry and the scale via the name/interval pattern.
-  An unset/unknown system or an empty key decodes to "no key" (absent), consistent with today's
-  unknown-decode behaviour.
+  An unset/unknown system, an empty key, or a tonic outside the resolved system's period decodes to
+  "no key" (`null`/absent). This is a deliberate semantic change from the narrow representation, whose
+  decoder returned a non-null key with `Tonic.UNKNOWN`/`Mode.UNKNOWN`: the general model has no such
+  sentinel, so "no key" is the only honest decode, and the persistence tests assert the `null` result.
 - `studio/compose` `org.almostrealism.studio.persistence.AudioLayerPitch` — update references from
   `Audio.KeyPositionData.PitchSystem` to the top-level `Audio.PitchSystem`; ideally route its
   `WESTERN_CHROMATIC` handling through the new `PitchSystem` registry so there is one place that knows

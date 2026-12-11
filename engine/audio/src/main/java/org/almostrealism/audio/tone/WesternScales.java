@@ -16,6 +16,9 @@
 
 package org.almostrealism.audio.tone;
 
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
 /**
  * Factory class for creating common Western musical scales.
  *
@@ -50,8 +53,73 @@ package org.almostrealism.audio.tone;
  * @see WesternChromatic
  */
 public class WesternScales {
+	/** Major-scale interval pattern (W-W-H-W-W-W-H). */
+	private static final int[] MAJOR_INTERVALS = {2, 2, 1, 2, 2, 2, 1};
+
+	/** Natural-minor interval pattern (W-H-W-W-H-W-W). */
+	private static final int[] MINOR_INTERVALS = {2, 1, 2, 2, 1, 2, 2};
+
+	/**
+	 * Advisory name-to-intervals registry, so a caller can name a mode without
+	 * spelling its intervals and a decoded name can be recognised. Advisory and
+	 * additive: an unknown name simply has no entry, and the interval pattern on
+	 * a {@link ScaleShape} remains authoritative regardless. Extend it with
+	 * {@link #registerShape(String, int[])}.
+	 */
+	private static final Map<String, int[]> NAMED_SHAPES = new ConcurrentHashMap<>();
+
+	static {
+		NAMED_SHAPES.put("major", MAJOR_INTERVALS);
+		NAMED_SHAPES.put("minor", MINOR_INTERVALS);
+	}
+
 	/** Private constructor — this class is a static factory and is not meant to be instantiated. */
 	private WesternScales() { }
+
+	/**
+	 * Returns the major scale shape (intervals {@code 2,2,1,2,2,2,1}, name
+	 * {@code "major"}).
+	 *
+	 * @return the major {@link ScaleShape}
+	 */
+	public static ScaleShape majorShape() {
+		return new ScaleShape(MAJOR_INTERVALS, "major");
+	}
+
+	/**
+	 * Returns the natural-minor scale shape (intervals {@code 2,1,2,2,1,2,2},
+	 * name {@code "minor"}).
+	 *
+	 * @return the minor {@link ScaleShape}
+	 */
+	public static ScaleShape minorShape() {
+		return new ScaleShape(MINOR_INTERVALS, "minor");
+	}
+
+	/**
+	 * Returns the scale shape registered under the given mode name, or
+	 * {@code null} when no shape this build knows is registered under it. The
+	 * returned shape carries the looked-up name.
+	 *
+	 * @param name the mode name, e.g. {@code "major"}
+	 * @return the scale shape, or {@code null} when the name is unknown
+	 */
+	public static ScaleShape shapeForName(String name) {
+		int[] intervals = NAMED_SHAPES.get(name);
+		return intervals == null ? null : new ScaleShape(intervals, name);
+	}
+
+	/**
+	 * Registers a mode name against its interval pattern so {@link #shapeForName(String)}
+	 * can resolve it. Advisory: it never affects the authority of a
+	 * {@link ScaleShape}'s own intervals.
+	 *
+	 * @param name      the mode name
+	 * @param intervals the interval pattern the name denotes
+	 */
+	public static void registerShape(String name, int[] intervals) {
+		NAMED_SHAPES.put(name, intervals.clone());
+	}
 
 	/**
 	 * Creates a Western major scale starting at the given root note.

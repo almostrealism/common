@@ -1,0 +1,123 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.tone;
+
+import java.util.Objects;
+
+/**
+ * A musical key: a tonic pitch class within a {@link PitchSystem}, a scale shape
+ * (its mode), and the confidence of the estimate that produced it.
+ *
+ * <p>This is the general representation that replaces a Western-only tonic/mode
+ * enum pair. Identity is {@code (system, tonicClass, scaleShape)}:</p>
+ * <ul>
+ *   <li><b>octave-free</b> — the tonic is a pitch class in {@code [0, period())},
+ *       not an absolute position, because a key has no octave (C major an octave
+ *       up is the same key);</li>
+ *   <li><b>spelling-free</b> — the tonic is a number, not a letter; C♯ versus D♭
+ *       is a display choice applied by a {@link KeyNaming}, never stored;</li>
+ *   <li><b>mode as a shape</b> — the mode is a {@link ScaleShape} (an interval
+ *       pattern), so major and minor are two Western shapes and any further mode
+ *       or non-12-tone scale slots in with no change here.</li>
+ * </ul>
+ *
+ * <p>The key never computes frequencies itself. To sound it, resolve the tonic
+ * (and, for a scale, each scale note) to a {@link KeyPosition} through the
+ * system and hand that to the system's {@link KeyboardTuning} — see
+ * {@link #tonicKeyPosition(int)} and {@link #scale(int)}. "No key known" —
+ * including atonal or percussive material — is the <em>absence</em> of a
+ * {@code MusicalKey}, never a sentinel.</p>
+ *
+ * @param system     the pitch system the tonic is expressed in
+ * @param tonicClass the tonic pitch class, in {@code [0, system.period())}
+ * @param scaleShape the mode as a scale shape, or {@code null} when unknown
+ * @param confidence the estimator confidence, or {@code null} for a user correction
+ */
+public record MusicalKey(PitchSystem<?> system, int tonicClass, ScaleShape scaleShape, Double confidence) {
+
+	/**
+	 * Creates a key, rejecting a missing system or an out-of-range tonic class.
+	 *
+	 * @throws NullPointerException     if {@code system} is {@code null}
+	 * @throws IllegalArgumentException if {@code tonicClass} is outside
+	 *                                  {@code [0, system.period())}
+	 */
+	public MusicalKey {
+		Objects.requireNonNull(system, "system");
+		if (tonicClass < 0 || tonicClass >= system.period()) {
+			throw new IllegalArgumentException(
+					"tonicClass " + tonicClass + " is outside [0, " + system.period() + ")");
+		}
+	}
+
+	/**
+	 * Resolves the tonic to a concrete {@link KeyPosition} at the given octave,
+	 * for rendering. The octave is supplied by the caller because a key carries
+	 * none of its own.
+	 *
+	 * @param octave the octave to render the tonic at
+	 * @return the tonic's key position
+	 */
+	public KeyPosition<?> tonicKeyPosition(int octave) {
+		return system.tonic(tonicClass, octave);
+	}
+
+	/**
+	 * Reconstructs this key's {@link Scale}, spanning a single octave, with its
+	 * tonic rendered at the given octave: the scale shape walked from that tonic
+	 * through the system's positions. The {@code octave} selects where the tonic
+	 * sounds (the system's octave convention — scientific pitch for the Western
+	 * system); it is not a count of octave spans. Returns {@code null} when the
+	 * key carries no scale shape.
+	 *
+	 * @param octave the octave to render the tonic (and hence the scale) at
+	 * @return the one-octave scale, or {@code null} when the scale is unknown
+	 */
+	public Scale<?> scale(int octave) {
+		if (scaleShape == null) return null;
+		return scaleFrom(system, scaleShape, tonicClass, octave);
+	}
+
+	/**
+	 * Builds the scale for a captured system type, so the tonic the system
+	 * produces ({@code T}) feeds {@link ScaleShape#toScale(KeyPosition, int)}
+	 * without an unchecked cast.
+	 *
+	 * @param <T>        the system's key-position type
+	 * @param system     the pitch system
+	 * @param shape      the scale shape
+	 * @param tonicClass the tonic pitch class
+	 * @param octave     the octave to render at
+	 * @return the scale
+	 */
+	private static <T extends KeyPosition<T>> Scale<T> scaleFrom(
+			PitchSystem<T> system, ScaleShape shape, int tonicClass, int octave) {
+		return shape.toScale(system.tonic(tonicClass, octave), 1);
+	}
+
+	/**
+	 * Creates a user-set key, which carries no confidence.
+	 *
+	 * @param system     the pitch system
+	 * @param tonicClass the tonic pitch class a person assigned
+	 * @param scaleShape the scale shape a person assigned, or {@code null}
+	 * @return the key
+	 */
+	public static MusicalKey userSet(PitchSystem<?> system, int tonicClass, ScaleShape scaleShape) {
+		return new MusicalKey(system, tonicClass, scaleShape, null);
+	}
+}
