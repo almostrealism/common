@@ -85,6 +85,53 @@ public abstract class PdslNode {
 		this.endColumn = last.getEndColumn();
 	}
 
+	/**
+	 * Returns this node's child nodes in source order: the sub-statements and sub-expressions it
+	 * contains. A leaf (a literal, an identifier) has none. This is the structural traversal a
+	 * consumer walks to describe a parse tree — the trace's parse stage, and any later PDSL tool that
+	 * needs the tree's shape — without each consumer re-deriving the children of every node type.
+	 *
+	 * @return the child nodes in source order, or an empty list for a leaf
+	 */
+	public List<PdslNode> getChildNodes() {
+		return Collections.emptyList();
+	}
+
+	/**
+	 * Returns a short human-readable label for this node: the called function for a
+	 * {@link FunctionCall}, the name for an {@link Identifier}, the operator for an operation, the
+	 * literal value for a literal, and the node's type name otherwise. Used to label a parse item in
+	 * the trace and wherever a parse node is shown to a developer.
+	 *
+	 * @return the display label
+	 */
+	public String getDisplayLabel() {
+		return getClass().getSimpleName();
+	}
+
+	/**
+	 * Builds a {@link #getChildNodes()} result by concatenating the given groups of children in
+	 * order, skipping any group that is {@code null}. Each group is an ordered list of this node's
+	 * children — its statement body, its argument expressions, a single optional expression wrapped
+	 * as a one-element list, and so on — so an override states its children as a single expression
+	 * without repeating the list-building boilerplate.
+	 *
+	 * @param groups the ordered child groups
+	 * @return the concatenated, unmodifiable child list
+	 */
+	protected static List<PdslNode> childNodes(List<? extends PdslNode>... groups) {
+		List<PdslNode> collected = new ArrayList<>();
+		for (List<? extends PdslNode> group : groups) {
+			if (group != null) collected.addAll(group);
+		}
+		return Collections.unmodifiableList(collected);
+	}
+
+	/** Wraps a single, possibly {@code null}, child as an ordered group for {@link #childNodes}. */
+	protected static List<PdslNode> only(PdslNode child) {
+		return child == null ? Collections.emptyList() : Collections.singletonList(child);
+	}
+
 	// ---- Top-level structures ----
 
 	/** A complete PDSL program: the resources it imports and its own definitions. */
@@ -174,6 +221,25 @@ public abstract class PdslNode {
 
 		/** Returns the definition's identifier name. */
 		public String getName() { return name; }
+
+		/**
+		 * Returns this definition's formal parameter declarations, or an empty list for a definition
+		 * kind that declares none. A consumer that walks a definition's parts — the trace's parse
+		 * stage, giving each parameter a stable {@code param/<name>} path distinct from the statement
+		 * indices — reads parameters and body through these two accessors rather than casting to the
+		 * concrete definition type.
+		 *
+		 * @return the parameter declarations in source order
+		 */
+		public List<Parameter> getParameterNodes() { return Collections.emptyList(); }
+
+		/**
+		 * Returns this definition's statement body, or an empty list for a definition kind that has
+		 * none (a {@code config} or {@code data} block).
+		 *
+		 * @return the body statements in source order
+		 */
+		public List<Statement> getBodyStatements() { return Collections.emptyList(); }
 	}
 
 	/** A config block defining named constants. */
@@ -196,6 +262,11 @@ public abstract class PdslNode {
 
 		/** Returns the named constant entries in this config block. */
 		public Map<String, Expression> getEntries() { return entries; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(new ArrayList<>(entries.values()));
+		}
 	}
 
 	/**
@@ -252,6 +323,14 @@ public abstract class PdslNode {
 
 		/** Returns the derived bindings in declaration order. */
 		public Map<String, Expression> getDerivations() { return derivations; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(parameters, new ArrayList<>(derivations.values()));
+		}
+
+		@Override
+		public List<Parameter> getParameterNodes() { return parameters; }
 	}
 
 	/**
@@ -329,6 +408,17 @@ public abstract class PdslNode {
 
 		/** Returns the statements that form the layer body. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(parameters, only(returnShape), body);
+		}
+
+		@Override
+		public List<Parameter> getParameterNodes() { return parameters; }
+
+		@Override
+		public List<Statement> getBodyStatements() { return body; }
 	}
 
 	/** A model definition: top-level model builder. */
@@ -360,6 +450,17 @@ public abstract class PdslNode {
 
 		/** Returns the statements that form the model body. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(parameters, body);
+		}
+
+		@Override
+		public List<Parameter> getParameterNodes() { return parameters; }
+
+		@Override
+		public List<Statement> getBodyStatements() { return body; }
 	}
 
 	// ---- Parameters ----
@@ -398,6 +499,16 @@ public abstract class PdslNode {
 
 		/** Shape annotation (for weight parameters), or null. */
 		public Expression getShape() { return shape; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return only(shape);
+		}
+
+		@Override
+		public String getDisplayLabel() {
+			return name;
+		}
 	}
 
 	// ---- Statements ----
@@ -442,6 +553,11 @@ public abstract class PdslNode {
 
 		/** Returns the bound expression. */
 		public Expression getValue() { return value; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return only(value);
+		}
 	}
 
 	/** Return statement: {@code return expression}. */
@@ -463,6 +579,11 @@ public abstract class PdslNode {
 
 		/** Returns the expression being returned. */
 		public Expression getValue() { return value; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return only(value);
+		}
 	}
 
 	/** Branch statement: {@code branch name { body }}. */
@@ -493,6 +614,11 @@ public abstract class PdslNode {
 
 		/** Returns the statements forming the branch body. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(body);
+		}
 	}
 
 	/** Accumulation (residual connection): {@code accum { body }}. */
@@ -514,6 +640,11 @@ public abstract class PdslNode {
 
 		/** Returns the statements forming the accum body. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(body);
+		}
 	}
 
 	/**
@@ -547,6 +678,11 @@ public abstract class PdslNode {
 
 		/** Returns the right-hand sub-block expression. */
 		public Expression getRight() { return right; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(List.of(left, right));
+		}
 	}
 
 	/**
@@ -572,6 +708,11 @@ public abstract class PdslNode {
 
 		/** Returns the list of sub-block expressions to be concatenated. */
 		public List<Expression> getBlocks() { return blocks; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(blocks);
+		}
 	}
 
 	/**
@@ -597,6 +738,11 @@ public abstract class PdslNode {
 
 		/** Returns the list of sub-block expressions to be summed. */
 		public List<Expression> getBlocks() { return blocks; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(blocks);
+		}
 	}
 
 	/**
@@ -642,6 +788,11 @@ public abstract class PdslNode {
 
 		/** Returns the repeated body. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(only(group), body);
+		}
 	}
 
 	/** For-loop: {@code for i in start..end { body }}. */
@@ -688,6 +839,11 @@ public abstract class PdslNode {
 
 		/** Returns the loop body statements. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(List.of(start, end), body);
+		}
 	}
 
 	/**
@@ -717,6 +873,11 @@ public abstract class PdslNode {
 
 		/** Returns the statements forming the per-channel body. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(body);
+		}
 	}
 
 	/**
@@ -752,6 +913,11 @@ public abstract class PdslNode {
 
 		/** Returns the index expression. */
 		public Expression getIndex() { return index; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(List.of(object, index));
+		}
 	}
 
 	/** An expression used as a statement (typically a function call that adds a block). */
@@ -773,6 +939,16 @@ public abstract class PdslNode {
 
 		/** Returns the wrapped expression. */
 		public Expression getExpression() { return expression; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return only(expression);
+		}
+
+		@Override
+		public String getDisplayLabel() {
+			return expression.getDisplayLabel();
+		}
 	}
 
 	// ---- Expressions ----
@@ -885,6 +1061,11 @@ public abstract class PdslNode {
 
 		/** Returns the identifier name. */
 		public String getName() { return name; }
+
+		@Override
+		public String getDisplayLabel() {
+			return name;
+		}
 	}
 
 	/** Shape literal: {@code [dim1, dim2, ...]}. */
@@ -906,6 +1087,11 @@ public abstract class PdslNode {
 
 		/** Returns the per-dimension expressions. */
 		public List<Expression> getDimensions() { return dimensions; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(dimensions);
+		}
 	}
 
 	/** Function call: {@code name(arg1, arg2, ...)}. */
@@ -936,6 +1122,16 @@ public abstract class PdslNode {
 
 		/** Returns the argument expressions. */
 		public List<Expression> getArguments() { return arguments; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(arguments);
+		}
+
+		@Override
+		public String getDisplayLabel() {
+			return name;
+		}
 	}
 
 	/** Binary operation: {@code left op right}. */
@@ -974,6 +1170,16 @@ public abstract class PdslNode {
 
 		/** Returns the right-hand operand. */
 		public Expression getRight() { return right; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(List.of(left, right));
+		}
+
+		@Override
+		public String getDisplayLabel() {
+			return operator;
+		}
 	}
 
 	/** Unary operation: {@code -expr}. */
@@ -1003,6 +1209,16 @@ public abstract class PdslNode {
 
 		/** Returns the operand expression. */
 		public Expression getOperand() { return operand; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return only(operand);
+		}
+
+		@Override
+		public String getDisplayLabel() {
+			return operator;
+		}
 	}
 
 	/** Field access: {@code expr.field}. */
@@ -1032,6 +1248,16 @@ public abstract class PdslNode {
 
 		/** Returns the field name. */
 		public String getField() { return field; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return only(object);
+		}
+
+		@Override
+		public String getDisplayLabel() {
+			return field;
+		}
 	}
 
 	/**
@@ -1056,6 +1282,11 @@ public abstract class PdslNode {
 
 		/** Returns the statements forming the block body. */
 		public List<Statement> getBody() { return body; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return childNodes(body);
+		}
 	}
 
 	/**
@@ -1080,5 +1311,15 @@ public abstract class PdslNode {
 
 		/** Returns the expression that evaluates to the weight key. */
 		public Expression getKeyExpression() { return keyExpression; }
+
+		@Override
+		public List<PdslNode> getChildNodes() {
+			return only(keyExpression);
+		}
+
+		@Override
+		public String getDisplayLabel() {
+			return "weight";
+		}
 	}
 }

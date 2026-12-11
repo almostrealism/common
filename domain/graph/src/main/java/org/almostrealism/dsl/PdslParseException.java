@@ -21,22 +21,54 @@ package org.almostrealism.dsl;
  */
 public class PdslParseException extends RuntimeException {
 
+	/** One-based source line of the offending token, or {@code 0} when no position is known. */
+	private final int line;
+
+	/** One-based source column of the offending token, or {@code 0} when no position is known. */
+	private final int column;
+
 	/**
-	 * Create a parse exception with the given message.
+	 * Create a parse exception with the given message and no structured position.
 	 *
 	 * @param message description of the parse error
 	 */
 	public PdslParseException(String message) {
-		super(message);
+		this(message, 0, 0);
 	}
 
 	/**
-	 * Create a parse exception with message and cause.
+	 * Create a parse exception with message and cause and no structured position.
 	 *
 	 * @param message description of the parse error
 	 * @param cause   the underlying cause
 	 */
 	public PdslParseException(String message, Throwable cause) {
 		super(message, cause);
+		this.line = 0;
+		this.column = 0;
 	}
+
+	/**
+	 * Create a parse exception carrying the source position of the offending token. The position is
+	 * exposed structurally so a trace can mark the error at its source location; the message is left
+	 * exactly as the caller composed it (it already carries the position in prose).
+	 *
+	 * @param message description of the parse error
+	 * @param line    one-based source line, or {@code 0} when unknown
+	 * @param column  one-based source column, or {@code 0} when unknown
+	 */
+	public PdslParseException(String message, int line, int column) {
+		super(message);
+		this.line = line;
+		this.column = column;
+	}
+
+	/** One-based source line of the offending token, or {@code 0} when no position is known. */
+	public int getLine() { return line; }
+
+	/** One-based source column of the offending token, or {@code 0} when no position is known. */
+	public int getColumn() { return column; }
+
+	/** Whether this exception carries a structured source position (a non-zero line). */
+	public boolean hasPosition() { return line > 0; }
 }
