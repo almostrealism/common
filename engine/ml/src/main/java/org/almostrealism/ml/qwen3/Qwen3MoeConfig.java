@@ -103,21 +103,22 @@ public class Qwen3MoeConfig extends Qwen3Config {
 	 * @param epsilon         epsilon of every RMS normalization
 	 * @param seqLen          number of positions the key and value caches hold
 	 * @return the configuration
-	 * @throws IllegalArgumentException if a weight the sizes are read from is missing
+	 * @throws IllegalArgumentException if a weight the sizes are read from is missing, or the
+	 *                                  {@code model.layers} or {@code mlp.experts} group is empty
 	 */
 	public static Qwen3MoeConfig fromCheckpoint(WeightGroup weights, int expertsPerToken,
 												boolean renormalize, double ropeTheta,
 												double epsilon, int seqLen) {
 		TraversalPolicy embeddings = weights.require("model.embed_tokens.weight").getShape();
 		WeightGroup layers = weights.group("model.layers");
-		WeightGroup first = layers.group(layers.members().get(0));
+		WeightGroup first = layers.group(layers.firstMember("read the decoder sizes from model.layers"));
 		WeightGroup experts = first.group("mlp.experts");
 
 		TraversalPolicy queryNorm = first.require("self_attn.q_norm.weight").getShape();
 		int headSize = queryNorm.length(queryNorm.getDimensions() - 1);
 		int heads = first.require("self_attn.q_proj.weight").getShape().length(0) / headSize;
 		int kvHeads = first.require("self_attn.k_proj.weight").getShape().length(0) / headSize;
-		int hiddenDim = experts.group(experts.members().get(0))
+		int hiddenDim = experts.group(experts.firstMember("read the expert hidden size from mlp.experts"))
 				.require("gate_proj.weight").getShape().length(0);
 
 		return new Qwen3MoeConfig(embeddings.length(1), hiddenDim, layers.members().size(),

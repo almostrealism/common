@@ -74,6 +74,24 @@ public interface WeightGroup {
 	List<String> members();
 
 	/**
+	 * Returns the first member of this group, failing when the group has no members. This is for a
+	 * reader that derives sizes from a representative member — the first layer of a checkpoint, say
+	 * — and needs a clear failure, rather than an index error, when the group it expected is absent
+	 * or empty.
+	 *
+	 * @param operation what the member is needed for, named in the failure message
+	 * @return the first member's name, in {@link #members()} order
+	 * @throws IllegalArgumentException if this group has no members
+	 */
+	default String firstMember(String operation) {
+		List<String> members = members();
+		if (members.isEmpty()) {
+			throw new IllegalArgumentException("Cannot " + operation + ": the group has no members");
+		}
+		return members.get(0);
+	}
+
+	/**
 	 * Returns whether this group holds a weight with the given name.
 	 *
 	 * @param key the weight's name within this group

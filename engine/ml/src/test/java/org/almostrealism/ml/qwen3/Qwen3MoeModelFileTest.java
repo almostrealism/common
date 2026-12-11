@@ -151,6 +151,46 @@ public class Qwen3MoeModelFileTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A checkpoint whose {@code model.layers} group is empty is rejected with the documented
+	 * {@link IllegalArgumentException} naming the group, rather than an index error.
+	 */
+	@Test(timeout = 60000)
+	public void missingLayersGroupIsRejected() {
+		Random random = new Random(11);
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("model.embed_tokens.weight", random(random, 50, 16));
+
+		try (StateDictionary checkpoint = new StateDictionary(weights)) {
+			Qwen3MoeConfig.fromCheckpoint(checkpoint, 2, false, 1e6, 1e-6, 32);
+			Assert.fail("a checkpoint with no model.layers members was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("model.layers"));
+		}
+	}
+
+	/**
+	 * A checkpoint whose {@code mlp.experts} group is empty is rejected with the documented
+	 * {@link IllegalArgumentException} naming the group, rather than an index error.
+	 */
+	@Test(timeout = 60000)
+	public void missingExpertsGroupIsRejected() {
+		Random random = new Random(12);
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("model.embed_tokens.weight", random(random, 50, 16));
+		String prefix = "model.layers.0.";
+		weights.put(prefix + "self_attn.q_norm.weight", random(random, 8));
+		weights.put(prefix + "self_attn.q_proj.weight", random(random, 4 * 8, 16));
+		weights.put(prefix + "self_attn.k_proj.weight", random(random, 2 * 8, 16));
+
+		try (StateDictionary checkpoint = new StateDictionary(weights)) {
+			Qwen3MoeConfig.fromCheckpoint(checkpoint, 2, false, 1e6, 1e-6, 32);
+			Assert.fail("a checkpoint with no mlp.experts members was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("mlp.experts"));
+		}
+	}
+
 	/** Choosing more experts than a layer has is rejected. */
 	@Test(timeout = 60000)
 	public void choosingTooManyExpertsIsRejected() {
