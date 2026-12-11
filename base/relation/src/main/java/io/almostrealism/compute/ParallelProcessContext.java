@@ -177,6 +177,32 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	public long getExpansionWidth() { return expansionWidth; }
 
 	/**
+	 * The expansion width this context accumulated from the ancestors of the process that
+	 * created it, leaving out that process's own {@link Process#getExpansionWidth() width}.
+	 *
+	 * <p>A context a process creates for its children folds the process's own width into
+	 * {@link #getExpansionWidth()}. When the caller already accounts for that width in
+	 * another way (an aggregation whose {@link #getAggregationCount() aggregation count}
+	 * is the number of terms it emits, for instance), counting it again would square it.
+	 * Under product propagation (see {@link #enableProductExpansionWidth}) the owner's
+	 * width is divided out. Under max propagation the ancestors' width cannot be separated
+	 * from the owner's once they are equal, so the accumulated width is returned only when
+	 * it exceeds the owner's and {@code 1} otherwise.</p>
+	 *
+	 * @param owner the process that created this context
+	 * @return the width accumulated by the ancestors of {@code owner}, always &ge; 1
+	 */
+	public long getInheritedExpansionWidth(Process<?, ?> owner) {
+		long own = Process.expansionWidth(owner);
+		// TODO(review): if of(ctx, c, n) returned the ancestor context unchanged, owner's width was never folded in
+		if (enableProductExpansionWidth) {
+			return Math.max(1L, expansionWidth / own);
+		}
+
+		return expansionWidth > own ? expansionWidth : 1L;
+	}
+
+	/**
 	 * Converts a {@link ProcessContext} to a {@link ParallelProcessContext}.
 	 *
 	 * <p>If the context is already a {@code ParallelProcessContext}, it is returned directly.
