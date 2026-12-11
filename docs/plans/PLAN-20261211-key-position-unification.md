@@ -162,9 +162,19 @@ would force the writer to invent an octave and would make two equal keys compare
 they picked different octaves — the classic pitch-vs-pitch-class error. Representing the tonic as a
 pitch class in `[0, period)` matches what a chroma estimate actually produces (a pitch class) and
 what the display wants, and it keeps key equality correct. The system still carries enough to turn a
-pitch class into real frequencies on demand: the tonic at a chosen octave is
-`systemPosition = octave * period + tonic`, which is a `KeyPosition`, which a `KeyboardTuning` turns
-into a `Frequency` (Design decision 5).
+pitch class into real frequencies on demand: the tonic at a chosen octave resolves through the
+system's `tonic(pitchClass, octave)` to a `KeyPosition`, which a `KeyboardTuning` turns into a
+`Frequency` (Design decision 5).
+
+**Open question I settles which pitch class `tonic == 0` denotes**, and the resolution above is only
+correct once it is fixed: `WesternChromatic` numbers `A0 = position 0`, so its *native*
+position-mod-12 makes `0 = A` and `3 = C`, whereas the narrow `Tonic` enum and the estimator are
+C-based (`0 = C`). A naive `tonic(pitchClass, octave) = keyPosition(octave * period + pitchClass)`
+(the sketch in [Java type changes](#java-type-changes-all-in-module-engineaudio) item 1) therefore
+uses the A-origin, while the estimator migration in Design decision 7 produces C-origin values —
+these disagree by three semitones. `WesternChromaticSystem.tonic(...)` must apply the chosen origin
+offset rather than passing the pitch class straight through, and the implementer must fix the origin
+before writing either side.
 
 The Java mirror stores the tonic the same way (an `int tonicClass` plus its `PitchSystem`), with a
 helper `tonicKeyPosition(int octave)` that produces a `KeyPosition` for rendering. The period is a
@@ -290,7 +300,10 @@ is the note-level precedent the Western naming should stay consistent with.
 Only `KeyEstimator.decide(...)` changes: instead of `new MusicalKey(Tonic.forNumber(pitchClass+1), mode, confidence)`
 it builds the general key for the `WESTERN_CHROMATIC` system with `tonicClass = pitchClass` (no `+1`:
 the old `+1` only skipped the `UNKNOWN=0` slot, which no longer exists) and the major or minor scale
-shape. `VERSION` advances because the method's output representation changed.
+shape. `VERSION` advances because the method's output representation changed. **`tonicClass = pitchClass`
+holds only if the general tonic uses the estimator's C-origin pitch class** (chroma bin `0 = C`, as the
+old `Tonic.C = 1` mapping did); if Open question I fixes a different origin, this line gains the
+corresponding offset. See [Design decision 1](#design-decision-1--identity-vs-pitch-the-tonic-is-a-pitch-class-not-an-absolute-pitch).
 
 **Reasoning.** The chroma, the filter bank and the probe-tone templates are inherently Western 12-TET
 (12 pitch classes, 24 keys); there is no honest way to make *them* general, and pretending otherwise
@@ -408,7 +421,11 @@ so this is an import change for consumers, not a module move. See Open question 
    types. Minimal contract: `int period()` (notes per octave: 12 for Western); `int protoNumber()`
    (the stable `Audio.PitchSystem` enum number); `Scale<?> chromatic()`; `KeyboardTuning defaultTuning()`;
    `KeyNaming defaultNaming()`; `KeyPosition<?> keyPosition(int absolutePosition)` and a convenience
-   `KeyPosition<?> tonic(int pitchClass, int octave)` = `keyPosition(octave*period + pitchClass)`.
+   `KeyPosition<?> tonic(int pitchClass, int octave)`. For `WesternChromaticSystem`, `tonic(...)` must
+   map the pitch-class origin chosen in Open question I onto `WesternChromatic`'s A0-based positions
+   (a C-origin pitch class 0 resolves to `keyPosition(octave*period + pitchClass + 3)`, since `C` sits
+   three semitones above `A0`); it is *not* the identity `keyPosition(octave*period + pitchClass)` unless
+   the origin is deliberately set to A.
    A `WesternChromaticSystem` implementation wraps `WesternChromatic.scale()` + `DefaultKeyboardTuning`
    + `WesternKeyNaming`. A small registry (static, on `PitchSystem`) maps `protoNumber()` → system and
    is **extensible** (a test fixture registers a second system). This is the single place that knows
@@ -594,3 +611,20 @@ must not merge in a state where one half of the key types exists without the oth
 - **H. `VERSION` bump re-estimates records.** *Recommended: bump it.* The output representation changes,
   so the version must advance for correctness. In practice no shipped library has a computed key, so
   nothing is actually re-estimated; the bump is correct regardless and costs nothing.
+
+- **I. Which pitch class does `tonic == 0` denote?** *Recommended: C-origin (`0 = C`), the convention
+  the estimator and the narrow `Tonic` enum already use and the one humans expect.* This is the one
+  unresolved arithmetic hazard in the design, and it must be settled before implementation because the
+  concrete formulas above currently disagree. `WesternChromatic` numbers `A0 = position 0`, so its
+  native `position() % 12` puts `A = 0` and `C = 3`. The narrow system is C-based instead: proto
+  `Tonic.C = 1 … B = 12`, and the estimator writes `Tonic.forNumber(pitchClass + 1)` so its chroma bin
+  `0` is C. Design decision 7's migration keeps that C-origin (`tonicClass = pitchClass`, dropping only
+  the `+1`), but Design decision 1's rendering and the Java `tonic(pitchClass, octave)` sketch resolve
+  the tonic through `WesternChromatic`'s A-origin positions. Taken literally together they render every
+  estimated key three semitones flat (C stored, A sounded). The fix is to make the tonic's origin an
+  explicit, documented property of the `PitchSystem`: with C-origin, `WesternChromaticSystem.tonic(...)`
+  adds the `A0 → C` offset of three semitones, and the estimator needs no rotation; equality and the
+  proto encoding are unaffected either way, since both sides store the same integer under one agreed
+  origin. This is the exact "pitch vs pitch class" class of error the plan sets out to avoid, surfacing
+  one level down as an origin offset — worth pinning explicitly so the implementer does not rediscover
+  it as a failing round-trip test.
