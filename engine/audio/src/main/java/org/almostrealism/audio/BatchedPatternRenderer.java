@@ -88,6 +88,9 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	/** Half the filter order; used for per-row padding in the filter kernel. */
 	private final int padHalf;
 
+	/** Generates the batched ADSR envelope curves this renderer's chains apply. */
+	private final BatchedEnvelopeCurves envelopeCurves;
+
 	/**
 	 * Constructs a renderer for batches of {@code n} notes.
 	 *
@@ -105,6 +108,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		this.sampleRate = sampleRate;
 		this.filterOrder = filterOrder;
 		this.padHalf = filterOrder / 2;
+		this.envelopeCurves = new BatchedEnvelopeCurves(n, targetLength, sampleRate);
 	}
 
 	/**
@@ -145,6 +149,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		releases.add(() -> Destroyable.destroy(sssPaddedAudio));
 		releases.add(() -> Destroyable.destroy(sssPaddedCutoff));
 		releases.add(() -> Destroyable.destroy(sssOutput));
+		releases.add(() -> Destroyable.destroy(sssDeliver));
 		releases.add(() -> Destroyable.destroy(sssSourcesClear));
 		releases.add(() -> Destroyable.destroy(percDispatchDry));
 		releases.add(() -> Destroyable.destroy(percDispatchWet));
@@ -163,6 +168,8 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssPaddedAudio = null;
 			sssPaddedCutoff = null;
 			sssOutput = null;
+			sssDeliver = null;
+			sssDeliverTarget = null;
 			sssSourcesClear = null;
 			percDispatchDry = null;
 			percDispatchWet = null;
@@ -279,6 +286,15 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 
 	/** Renderer-owned placed SSS window written by the filter-and-place stage, {@code [targetLength]}. */
 	private PackedCollection sssOutput;
+
+	/**
+	 * Compile-once copy of {@link #sssOutput} into the destination the SSS dispatch is
+	 * {@link Evaluable#into(Object) requested} into; built on first request, reused across ticks.
+	 */
+	private Runnable sssDeliver;
+
+	/** The destination {@link #sssDeliver} was compiled for; its compilation is reused while it is unchanged. */
+	private PackedCollection sssDeliverTarget;
 
 	/** Bound per-layer source buffers read by {@link #sssDispatch}, each {@code [n, sourceLength]}. */
 	private PackedCollection[] sssSources;
@@ -480,10 +496,10 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			sssOutput = output;
 
 			CollectionProducer merged2D = mergedSss(sssSources, sssRatios,
-					layerEnvelopeCurves(sssLayerEnv, sssSamplingOffsets),
+					envelopeCurves.layerEnvelopeCurves(sssLayerEnv, sssSamplingOffsets),
 					sssSamplingOffsets, sssSourceOffsets);
 			CollectionProducer voiced2D = filterVolumePadded(cp(sssPaddedAudio), cp(sssPaddedCutoff),
-					volumeEnvelopeCurve(sssVolumeAdsr, sssSamplingOffsets));
+					envelopeCurves.volumeEnvelopeCurve(sssVolumeAdsr, sssSamplingOffsets));
 			CollectionProducer placed = scatterAddFlat(voiced2D.reshape(shape(n * targetLength)),
 					sssDestOffsets, n, targetLength, targetLength);
 
@@ -491,17 +507,49 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 			stages.preserveStructure();
 			stages.add(a(traverseEach(cp(sssPaddedAudio)), padFlat(merged2D)));
 			stages.add(a(traverseEach(cp(sssPaddedCutoff)),
-					padFlat(filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
+					padFlat(envelopeCurves.filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
 			stages.add(a(traverseEach(cp(output)), placed));
 
 			Runnable run = stages.get();
 			sssStages = run;
-			sssDispatch = args -> {
-				run.run();
-				return output;
+			sssDispatch = new Evaluable<>() {
+				@Override
+				public PackedCollection evaluate(Object... args) {
+					run.run();
+					return output;
+				}
+
+				@Override
+				public Evaluable<PackedCollection> into(Object destination) {
+					PackedCollection target = (PackedCollection) destination;
+					return args -> {
+						run.run();
+						deliverSssOutput(target);
+						return target;
+					};
+				}
 			};
 		}
 		return sssDispatch;
+	}
+
+	/**
+	 * Copies {@link #sssOutput} into the destination the SSS dispatch was
+	 * {@link Evaluable#into(Object) requested} into, so the two-stage dispatch — whose final stage
+	 * writes {@link #sssOutput} rather than an output a caller can redirect — still honors the
+	 * destination contract {@link #requestWindow(Evaluable)} relies on. The copy compiles once per
+	 * destination and is reused across ticks, as the destination is the one renderer-owned window.
+	 *
+	 * @param target the destination buffer, {@code [targetLength]}
+	 */
+	private void deliverSssOutput(PackedCollection target) {
+		if (sssDeliver == null || sssDeliverTarget != target) {
+			sssDeliverTarget = target;
+			OperationList deliver = new OperationList("sssDeliver");
+			deliver.add(a(traverseEach(cp(target)), cp(sssOutput)));
+			sssDeliver = deliver.get();
+		}
+		sssDeliver.run();
 	}
 
 	/**
@@ -1162,53 +1210,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 																	PackedCollection[] sourceOffsets,
 																	int windowWidth) {
 		CollectionProducer voiced2D = voicedSss(sources, ratios,
-				layerEnvelopeCurves(layerEnvParams, samplingOffsets),
-				filterCutoffCurve(filterAdsr, samplingOffsets),
-				volumeEnvelopeCurve(volumeAdsr, samplingOffsets), samplingOffsets, sourceOffsets);
+				envelopeCurves.layerEnvelopeCurves(layerEnvParams, samplingOffsets),
+				envelopeCurves.filterCutoffCurve(filterAdsr, samplingOffsets),
+				envelopeCurves.volumeEnvelopeCurve(volumeAdsr, samplingOffsets), samplingOffsets, sourceOffsets);
 		return scatterAddFlat(voiced2D.reshape(shape(n * targetLength)),
 				destOffsets, n, targetLength, windowWidth);
-	}
-
-	/**
-	 * Generates every layer's envelope curve from its per-note scalars with
-	 * {@link #buildLayerEnvelopeCurve}.
-	 *
-	 * @param layerEnvParams  per-layer envelope scalars, {@code [layer][8]}, each {@code [n]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @return one uncompiled {@code [n, targetLength]} curve per layer
-	 */
-	private CollectionProducer[] layerEnvelopeCurves(PackedCollection[][] layerEnvParams,
-													 PackedCollection samplingOffsets) {
-		CollectionProducer[] curves = new CollectionProducer[layerEnvParams.length];
-		for (int i = 0; i < layerEnvParams.length; i++) {
-			PackedCollection[] p = layerEnvParams[i];
-			curves[i] = buildLayerEnvelopeCurve(p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], samplingOffsets);
-		}
-		return curves;
-	}
-
-	/**
-	 * Generates the per-sample filter cutoff curve in Hz: the ADSR shape of
-	 * {@link #buildVolumeEnvelopeCurve} scaled to {@link MultiOrderFilterEnvelopeProcessor#filterPeak}.
-	 *
-	 * @param filterAdsr      filter-envelope scalars {@code [5]}, each {@code [n]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	private CollectionProducer filterCutoffCurve(PackedCollection[] filterAdsr, PackedCollection samplingOffsets) {
-		return volumeEnvelopeCurve(filterAdsr, samplingOffsets)
-				.multiply(c(MultiOrderFilterEnvelopeProcessor.filterPeak));
-	}
-
-	/**
-	 * Generates an ADSR curve from its five per-note scalars with {@link #buildVolumeEnvelopeCurve}.
-	 *
-	 * @param adsr            ADSR scalars {@code [5]} = (attack, decay, sustain, release, duration), each {@code [n]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @return an uncompiled {@link CollectionProducer} of shape {@code [n, targetLength]}
-	 */
-	private CollectionProducer volumeEnvelopeCurve(PackedCollection[] adsr, PackedCollection samplingOffsets) {
-		return buildVolumeEnvelopeCurve(adsr[0], adsr[1], adsr[2], adsr[3], adsr[4], samplingOffsets);
 	}
 
 	/**
@@ -1266,34 +1272,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 													   PackedCollection release,
 													   PackedCollection duration,
 													   PackedCollection samplingOffsets) {
-		int total = n * targetLength;
-
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) targetLength)));
-		CollectionProducer sampleIdx = effectiveSampleIdx(
-				t.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, total);
-		CollectionProducer time = sampleIdx.divide(c((double) sampleRate));
-
-		CollectionProducer att = c(shape(total), cp(attack), noteIdx);
-		CollectionProducer dec = c(shape(total), cp(decay), noteIdx);
-		CollectionProducer sus = c(shape(total), cp(sustain), noteIdx);
-		CollectionProducer rel = c(shape(total), cp(release), noteIdx);
-		CollectionProducer dur = c(shape(total), cp(duration), noteIdx);
-
-		// Clamp attack to 75% and decay to 25% of the duration.
-		CollectionProducer a = min(att, dur.multiply(c(0.75)));
-		CollectionProducer d = min(dec, dur.multiply(c(0.25)));
-
-		CollectionProducer attackGain = min(time.divide(a), c(1.0));
-		CollectionProducer decayGain = linearSegment(time, a, d, c(1.0), sus);
-		CollectionProducer releaseGain = linearSegment(time, dur, rel, sus, c(0.0));
-
-		// Piecewise selection (strict >): t>dur ? release : t>a+d ? sustain : t>a ? decay : attack
-		CollectionProducer afterAttack = time.greaterThan(a, decayGain, attackGain);
-		CollectionProducer afterDecay = time.greaterThan(a.add(d), sus, afterAttack);
-		CollectionProducer gain = time.greaterThan(dur, releaseGain, afterDecay);
-
-		return gain.reshape(shape(n, targetLength));
+		return envelopeCurves.volume(attack, decay, sustain, release, duration, samplingOffsets);
 	}
 
 	/**
@@ -1346,76 +1325,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 													  PackedCollection v0, PackedCollection v1,
 													  PackedCollection v2, PackedCollection v3,
 													  PackedCollection samplingOffsets) {
-		int total = n * targetLength;
-
-		CollectionProducer t = integers(0, total);
-		CollectionProducer noteIdx = floor(t.divide(c((double) targetLength)));
-		CollectionProducer sampleIdx = effectiveSampleIdx(
-				t.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, total);
-		CollectionProducer time = sampleIdx.divide(c((double) sampleRate));
-
-		CollectionProducer dr = c(shape(total), cp(mainDuration), noteIdx);
-		CollectionProducer fr0 = c(shape(total), cp(f0), noteIdx);
-		CollectionProducer fr1 = c(shape(total), cp(f1), noteIdx);
-		CollectionProducer fr2 = c(shape(total), cp(f2), noteIdx);
-		CollectionProducer vol0 = c(shape(total), cp(v0), noteIdx);
-		CollectionProducer vol1 = c(shape(total), cp(v1), noteIdx);
-		CollectionProducer vol2 = c(shape(total), cp(v2), noteIdx);
-		CollectionProducer vol3 = c(shape(total), cp(v3), noteIdx);
-
-		CollectionProducer d0 = dr.multiply(fr0);
-		CollectionProducer d1 = dr.multiply(fr1);
-		CollectionProducer d2 = dr.multiply(fr2);
-
-		CollectionProducer seg0 = linearSegment(time, c(0.0), d0, vol0, vol1);
-		CollectionProducer seg1 = linearSegment(time, d0, d1.subtract(d0), vol1, vol2);
-		CollectionProducer seg2 = linearSegment(time, d1, d2.subtract(d1), vol2, vol3);
-
-		CollectionProducer afterFirst = time.greaterThan(d0, seg1, seg0);
-		CollectionProducer gain = time.greaterThan(d1, seg2, afterFirst);
-
-		return gain.reshape(shape(n, targetLength));
-	}
-
-	/**
-	 * One clamped linear envelope segment, matching
-	 * {@code EnvelopeFeatures.linear(offset, duration, startVolume, endVolume)}:
-	 * {@code max(0, (1 - p)*startVolume + p*endVolume)} with
-	 * {@code p = (time - offset) / duration}. All inputs are flat producers of
-	 * the same length (or scalars to broadcast).
-	 *
-	 * @param time     per-sample time in seconds
-	 * @param offset   segment start time in seconds
-	 * @param duration segment duration in seconds
-	 * @param startV   level at the segment start
-	 * @param endV     level at the segment end
-	 * @return an uncompiled {@link CollectionProducer} of the segment level
-	 */
-	private CollectionProducer linearSegment(CollectionProducer time, CollectionProducer offset,
-											 CollectionProducer duration, CollectionProducer startV,
-											 CollectionProducer endV) {
-		CollectionProducer pos = time.subtract(offset).divide(duration);
-		CollectionProducer oneMinusPos = pos.multiply(c(-1.0)).add(c(1.0));
-		return max(oneMinusPos.multiply(startV).add(pos.multiply(endV)), c(0.0));
-	}
-
-	/**
-	 * Adds the per-note sampling offset to the within-row sample index so a note
-	 * that began in an earlier window is read (and enveloped) from its current
-	 * within-note position rather than from sample 0. With {@code samplingOffsets}
-	 * {@code null} the index is returned unchanged (a sample-0 origin), preserving
-	 * the single-window behavior of every existing caller.
-	 *
-	 * @param sampleIdx       within-row sample index, flat shape {@code [total]}
-	 * @param noteIdx         per-sample note index, flat shape {@code [total]}
-	 * @param samplingOffsets per-note sampling offsets in frames, shape {@code [n]}, or {@code null}
-	 * @param total           flat length {@code n * targetLength}
-	 * @return the effective within-note sample index, flat shape {@code [total]}
-	 */
-	private CollectionProducer effectiveSampleIdx(CollectionProducer sampleIdx, CollectionProducer noteIdx,
-												  PackedCollection samplingOffsets, int total) {
-		if (samplingOffsets == null) return sampleIdx;
-		return sampleIdx.add(c(shape(total), cp(samplingOffsets), noteIdx));
+		return envelopeCurves.layer(mainDuration, f0, f1, f2, v0, v1, v2, v3, samplingOffsets);
 	}
 
 	/**
@@ -1440,7 +1350,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		// noteIdx = floor(outIdx / targetLength)
 		CollectionProducer noteIdx = floor(outIdx.multiply(c(1.0 / targetLength)));
 		// sampleIdx = outIdx - noteIdx * targetLength, shifted by the note's sampling offset
-		CollectionProducer sampleIdx = effectiveSampleIdx(
+		CollectionProducer sampleIdx = envelopeCurves.effectiveSampleIdx(
 				outIdx.subtract(noteIdx.multiply(c((double) targetLength))), noteIdx, samplingOffsets, totalSamples);
 		// Per-row ratio: ratios[noteIdx]
 		CollectionProducer perNoteRatio = c(shape(totalSamples), cp(ratios), noteIdx);
