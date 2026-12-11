@@ -94,6 +94,14 @@ All in module **`engine/audio`**, package `org.almostrealism.audio.tone` unless 
 
 ### The narrow system (replace)
 
+This representation was introduced only days before this plan, by the sample-metadata
+record work in [`PLAN-20261209-sample-metadata-model.md`](PLAN-20261209-sample-metadata-model.md)
+(commit `b3fb1cb50`). That plan deliberately scoped the key to a pitch-class tonic plus a
+major/minor enum and recorded richer representation — enharmonic spelling, extended modes
+— as additive work *for later* (its open question 5). This plan is that deferred
+generalisation; see [Timing](#design-decision-4--timing-replace-outright-no-data-migration)
+for why it replaces the representation outright rather than extending it.
+
 - Proto **`MusicalKey`** nested in **`KeyEstimate`** on `WaveDetailData.key = 25`
   (`studio/compose/src/main/proto/audio.proto`): `KeyEstimate { MusicalKey computed; MusicalKey user; }`;
   `MusicalKey { Tonic tonic; Mode mode; optional double confidence; }` with
@@ -215,6 +223,16 @@ an earlier framework version, so none can have persisted a `MusicalKey`. The fie
 every real library on disk simply has no `key` set. Therefore the replacement is safe to make outright,
 and it must land before this framework version ships. (`KeyPositionData`/`PitchSystem` were added in
 `9211e3211`, also within this cycle and also unshipped — so lifting `PitchSystem` is equally safe.)
+
+That introducing commit is the implementation of
+[`PLAN-20261209-sample-metadata-model.md`](PLAN-20261209-sample-metadata-model.md) (it added the
+`MusicalKey`/`KeyEstimate` proto, `MusicalKey.java`, `WaveDetails` key accessors and
+`SampleMetadataTest`). That plan scoped the key narrowly on purpose and deferred richer representation
+to later additive work; this unification is that later work, except that it **replaces** rather than
+extends. The churn therefore falls entirely on code added within the current cycle — a point in its
+favour (nothing persisted depends on the old shape), but one to state plainly: the implementer is
+revising a design that was merged only days earlier, so the two plans' intent must be read together
+rather than the newer one silently overriding the older.
 
 **If this turns out to be false** (a persisted `MusicalKey` is found in any shipped artifact), fall
 back to a read-compatible migration: keep the old `MusicalKey`/`Tonic`/`Mode` declarations as
