@@ -24,7 +24,7 @@ name: "Deploy Controller Stack"
 #
 # Two jobs, two runners, one approval gate. `deploy` rebuilds the containers
 # and needs Docker, so it runs as the account that administers Docker on the
-# host. `deploy-macos-agent` redeploys a native agent that runs as `worker`:
+# host. `deploy-macos-agent` reinstalls the host Server that runs as `worker`:
 # it writes worker's install directory and restarts worker's process, and
 # only the owner of each can do that, so the job has to run as `worker` —
 # which is not the Docker account and must not be. The agent itself is a
@@ -38,7 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       redeploy_agents:
-        description: 'Rebuild and recreate the agent pool (flowtree-agent-1/-2 and the native macOS agent) as well as the controller stack'
+        description: 'Rebuild the agent worker image, retire any Server-in-a-container agents, and reinstall the host Server (deploy-macos-agent)'
         required: false
         default: 'true'
         type: choice
@@ -74,7 +74,7 @@ jobs:
       # Reads the rehearsal result of the commit being deployed.
       actions: read
     env:
-      # The agent pool is rebuilt alongside the controller stack by default;
+      # The agent deploy runs alongside the controller stack by default;
       # answer 'false' to the redeploy_agents input to deploy the stack alone.
       DEPLOY_AGENTS: ${{ github.event.inputs.redeploy_agents }}
     steps:
@@ -122,23 +122,16 @@ jobs:
           DRAIN_TIMEOUT_SECONDS: '1800'
         run: ./tools/ci/drain-agent-jobs.sh
 
-      - name: Record the agent containers being replaced
-        # force-recreate always yields a NEW container id, so comparing ids
-        # across the rebuild is what proves the pool was actually replaced
-        # rather than left running on the previous image. Timestamps would be
-        # equally valid but need RFC3339 parsing that differs between BSD and
-        # GNU date.
-        id: agents_before
-        if: env.DEPLOY_AGENTS == 'true'
-        run: |
-          for n in 1 2; do
-            name="flowtree-agent-${n}"
-            id="$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null || echo none)"
-            # Underscored output names: GitHub expressions read a hyphen in a
-            # property name as subtraction.
-            echo "agent_${n}=${id}" >> "$GITHUB_OUTPUT"
-            echo "::notice::${name} before deploy: ${id}"
-          done
+      # Belt and braces: re-read the in-flight count once, strictly, so a
+      # drain that read an unreadable answer as zero never proceeds into live
+      # work. A drain that timed out has already failed the job.
+      - name: Confirm no agent job is in flight
+        if: >-
+          steps.quiesce.outputs.reopen == 'true' &&
+          github.event.inputs.skip_drain != 'true'
+        env:
+          CONTROLLER_URL: ${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
+        run: ./tools/ci/drain-agent-jobs.sh --confirm
 
       - name: Rebuild and restart the controller stack
         # rebuild.sh owns the whole build: it runs `mvn install -pl
@@ -154,11 +147,10 @@ jobs:
         # docs layer would leave ar-manager answering from an old corpus while
         # reporting a successful deploy.
         #
-        # --agents extends the same rebuild to the agent pool. The agent image
-        # bundles the flowtree JARs, so any change under flowtree/agents (the
-        # tool policy an agent session runs under, for instance) reaches a
-        # running agent ONLY through this flag; a controller-only deploy leaves
-        # flowtree-agent-1/-2 on the JARs they were last built with.
+        # --agents builds the worker image and retires old agent containers
+        # (the flowtree-agent-N Server containers of the retired layout). A
+        # running agent changes only when deploy-macos-agent reinstalls the
+        # host Server.
         #
         # rebuild.sh stops nothing until every image is built and the new
         # controller-stack images have passed a preflight in an isolated
@@ -166,10 +158,6 @@ jobs:
         # rolled back to the previous images and fails this step, so a
         # failed deploy leaves the previous stack running.
         env:
-          # The agent .env is gitignored and therefore absent from this
-          # checkout. Point rebuild.sh at the host's copy, which lives beside
-          # the other deploy secrets.
-          FLOWTREE_AGENT_ENV: ${{ vars.FLOWTREE_AGENT_ENV }}
           # The controller stack's operator settings (AR_CONSULTANT_BACKEND and
           # the rest) live in a file outside the checkout, beside the deploy
           # secrets, so a checkout clean does not erase them the way it erases
@@ -178,14 +166,10 @@ jobs:
           # unset, rebuild.sh defaults to ${SECRETS_DIR}/controller.env.
           FLOWTREE_CONTROLLER_ENV: ${{ vars.FLOWTREE_CONTROLLER_ENV }}
         run: |
-          if [ -z "${FLOWTREE_AGENT_ENV}" ] \
-             && [ -f /Users/Shared/flowtree/secrets/agent.env ]; then
-            export FLOWTREE_AGENT_ENV=/Users/Shared/flowtree/secrets/agent.env
-          fi
           if [ "${DEPLOY_AGENTS}" = 'true' ]; then
             ./flowtree/runtime/rebuild.sh --agents
           else
-            echo "::notice::Agent pool left untouched (DEPLOY_AGENTS=${DEPLOY_AGENTS})"
+            echo "::notice::Agent worker image left untouched (DEPLOY_AGENTS=${DEPLOY_AGENTS})"
             ./flowtree/runtime/rebuild.sh
           fi
 
@@ -273,34 +257,20 @@ jobs:
           report ar-manager AR_CONSULTANT_OPENROUTER_URL
           report flowtree-controller AR_MANAGER_URL
 
-      - name: Verify the agent pool was replaced
+      - name: Verify no Server-in-a-container agent remains
         if: env.DEPLOY_AGENTS == 'true'
-        env:
-          BEFORE_AGENT_1: ${{ steps.agents_before.outputs.agent_1 }}
-          BEFORE_AGENT_2: ${{ steps.agents_before.outputs.agent_2 }}
         run: |
-          # A rebuild that "succeeded" while the old containers kept running is
-          # the failure this option exists to fix; assert the replacement
-          # instead of trusting the exit code.
-          status=0
-          for name in flowtree-agent-1 flowtree-agent-2; do
-            case "$name" in
-              flowtree-agent-1) before="$BEFORE_AGENT_1" ;;
-              flowtree-agent-2) before="$BEFORE_AGENT_2" ;;
-            esac
-            after="$(docker inspect -f '{{.Id}}' "$name" 2>/dev/null || echo none)"
-            running="$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)"
-            if [ "$after" = none ] || [ "$running" != true ]; then
-              echo "::error::$name is not running after the deploy"
-              status=1
-            elif [ "$after" = "$before" ]; then
-              echo "::error::$name was not recreated — still container $after, running the previous image"
-              status=1
-            else
-              echo "::notice::$name recreated as $after"
-            fi
-          done
-          exit $status
+          # Agents run as one host Server per machine, whose container Nodes
+          # start one container per job. rebuild.sh --agents retires the
+          # flowtree-agent-N Server containers of the old layout; assert that
+          # none is left rather than trusting the script's exit code.
+          remaining="$(docker ps -aq --filter 'name=^flowtree-agent-')"
+          if [ -n "$remaining" ]; then
+            echo "::error::Server-in-a-container agents remain after the deploy:"
+            docker ps -a --filter 'name=^flowtree-agent-' --format '{{.Names}} {{.ID}} {{.Status}}'
+            exit 1
+          fi
+          echo "::notice::No flowtree-agent-N container remains"
 
       - name: Resume accepting agent jobs
         # always(): intake must be reopened even when a step above failed,
@@ -315,18 +285,21 @@ jobs:
             || echo "::error::FAILED to reopen job intake — do this manually: POST {\"accept\":true} to $CONTROLLER_URL/api/config/accept-automated-jobs"
 
   # ── Native macOS agent ────────────────────────────────────────────
-  # The Docker pool has no GPU. This job keeps a third agent — a plain JVM
-  # under launchd on a Mac, with Metal — on the same JARs as the pool, so
-  # jobs that require `platform=macos` (the performance round, anything
-  # that must measure on a GPU) have somewhere to run without anyone
-  # starting an agent by hand after every deploy or reboot.
+  # The machine runs ONE FlowTree host Server — a JVM under launchd, as a
+  # LaunchDaemon — with a native Node (Metal, for jobs that require
+  # `platform=macos`) plus Colima Nodes that start one worker container per
+  # job. This job is the whole agent deploy for the host: macos/install.sh
+  # rebuilds the JARs and the worker image (built into the Colima context
+  # the node list names, in the agent account's Colima) and restarts the
+  # host Server, so no one restarts an agent by hand after a deploy or
+  # reboot.
   #
   # It follows `deploy` rather than running beside it. Both jobs drain the
   # controller before replacing an agent, and two drains racing each other
   # would let the first job reopen intake while the second is still
   # rebuilding — a fresh job would then land on the native agent moments
   # before it was restarted. Sequenced, each quiesce sees a settled
-  # controller. Skipped, like the pool rebuild, when DEPLOY_AGENTS is
+  # controller. Skipped, like the worker-image build, when DEPLOY_AGENTS is
   # false; a controller-only deploy leaves every agent alone.
   #
   # The runner label is the load-bearing part. `ar-deploy-agent` is
@@ -354,10 +327,10 @@ jobs:
       deployed-sha: ${{ steps.provenance.outputs.sha }}
     env:
       CONTROLLER_URL: ${{ vars.FLOWTREE_LOCAL_CONTROLLER_URL || 'http://localhost:7780' }}
-      # Where the agent is installed, as seen by the runner's account. The
-      # env file the service loads lives beside it (agent.env) unless
+      # Where the host Server is installed, as seen by the runner's account.
+      # The env file the service loads lives beside it (agent.env) unless
       # FLOWTREE_MACOS_AGENT_ENV points elsewhere. Both are locations
-      # outside the checkout, like the pool's agent.env.
+      # outside the checkout.
       FLOWTREE_AGENT_HOME: ${{ vars.FLOWTREE_MACOS_AGENT_HOME || '' }}
       FLOWTREE_AGENT_ENV: ${{ vars.FLOWTREE_MACOS_AGENT_ENV || '' }}
       # The account the runner is documented to run as (see
@@ -395,6 +368,12 @@ jobs:
         env:
           DRAIN_TIMEOUT_SECONDS: '1800'
         run: ./tools/ci/drain-agent-jobs.sh
+
+      - name: Confirm no agent job is in flight
+        if: >-
+          steps.quiesce.outputs.reopen == 'true' &&
+          github.event.inputs.skip_drain != 'true'
+        run: ./tools/ci/drain-agent-jobs.sh --confirm
 
       - name: Verify the runner account and report the host
         run: |
