@@ -34,6 +34,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -330,6 +331,54 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 		Assert.assertEquals("Expansion width including the sum", 40, context.getExpansionWidth());
 		Assert.assertEquals("Expansion width inherited from the sum's ancestors",
 				1, context.getInheritedExpansionWidth(sum));
+	}
+
+	/**
+	 * A context records which process it was created for so that
+	 * {@link ParallelProcessContext#getInheritedExpansionWidth(Process)} can tell its own
+	 * context from an ancestor's, but it must not keep that process alive. Once the sum is
+	 * unreachable except through the context, it is collected; while it is still held, the
+	 * context continues to recognise it as its source.
+	 */
+	@Test(timeout = 60000)
+	public void contextDoesNotRetainSourceProcess() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+
+		AggregatedProducerComputation sum = similaritySum(a, b);
+		ParallelProcessContext context = sum.createContext(ProcessContext.base());
+		Assert.assertEquals("Inherited width while the sum is held", 1,
+				context.getInheritedExpansionWidth(sum));
+		Assert.assertEquals("Another process is not the context's source", 40,
+				context.getInheritedExpansionWidth(similaritySum(a, b)));
+		Assert.assertEquals("A null owner is not the context's source", 40,
+				context.getInheritedExpansionWidth(null));
+
+		WeakReference<AggregatedProducerComputation> reference = new WeakReference<>(sum);
+		sum = null;
+
+		for (int i = 0; i < 50 && reference.get() != null; i++) {
+			System.gc();
+			Thread.yield();
+		}
+
+		Assert.assertNull("The context kept its source process reachable", reference.get());
+		Assert.assertEquals("Expansion width after the source is collected", 40,
+				context.getExpansionWidth());
+	}
+
+	/**
+	 * Builds the reduction of the similarity graph {@code sum(a * b, 1)}.
+	 *
+	 * @param a the first operand
+	 * @param b the second operand
+	 * @return the sum computation of the graph
+	 */
+	private AggregatedProducerComputation similaritySum(PackedCollection a, PackedCollection b) {
+		return Process.asProcess(multiply(cp(a), cp(b)).sum(1)).all()
+				.filter(p -> p instanceof AggregatedProducerComputation)
+				.map(p -> (AggregatedProducerComputation) p)
+				.findFirst().orElseThrow();
 	}
 
 	/**

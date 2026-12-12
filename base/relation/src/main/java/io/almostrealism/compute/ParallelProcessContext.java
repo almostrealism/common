@@ -18,6 +18,7 @@ package io.almostrealism.compute;
 
 import io.almostrealism.relation.Countable;
 
+import java.lang.ref.WeakReference;
 import java.util.Optional;
 
 /**
@@ -96,13 +97,17 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 */
 	private long inheritedExpansionWidth;
 	/**
-	 * The process this context was created for, or {@code null} when the context does not
-	 * originate from a specific process. Distinguishes a context a process built for its own
-	 * children &mdash; whose own width is folded into {@link #expansionWidth} &mdash; from an
-	 * ancestor context handed back unchanged by {@link #of(ProcessContext, ParallelProcess,
-	 * long)}, for which the descendant's width was never folded in.
+	 * A weak reference to the process this context was created for, or {@code null} when the
+	 * context does not originate from a specific process. Distinguishes a context a process
+	 * built for its own children &mdash; whose own width is folded into {@link #expansionWidth}
+	 * &mdash; from an ancestor context handed back unchanged by {@link #of(ProcessContext,
+	 * ParallelProcess, long)}, for which the descendant's width was never folded in.
+	 *
+	 * <p>The reference is weak because a context must never keep the process tree it
+	 * describes alive: it is used only for an identity comparison against a process the
+	 * caller already holds, and a cleared reference can never equal such a live process.</p>
 	 */
-	private Process<?, ?> source;
+	private WeakReference<Process<?, ?>> source;
 	/** Whether the parallelism count is fixed and must not be modified by optimization. */
 	private boolean fixed;
 
@@ -213,11 +218,32 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 * @return the width accumulated by the ancestors of {@code owner}, always &ge; 1
 	 */
 	public long getInheritedExpansionWidth(Process<?, ?> owner) {
-		if (source == owner) {
+		if (isSource(owner)) {
 			return Math.max(1L, inheritedExpansionWidth);
 		}
 
 		return Math.max(1L, expansionWidth);
+	}
+
+	/**
+	 * Returns whether this context was created for the specified process.
+	 *
+	 * @param process the process to compare against, may be {@code null}
+	 * @return {@code true} if {@code process} is non-null and is the process this context
+	 *         was created for
+	 */
+	private boolean isSource(Process<?, ?> process) {
+		return process != null && source != null && source.get() == process;
+	}
+
+	/**
+	 * Records the process this context was created for, without retaining a strong
+	 * reference to it.
+	 *
+	 * @param process the process this context was created for
+	 */
+	private void setSource(Process<?, ?> process) {
+		this.source = process == null ? null : new WeakReference<>(process);
 	}
 
 	/**
@@ -281,7 +307,7 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	public static ParallelProcessContext of(int depth, ParallelProcess c, long aggregationCount) {
 		ParallelProcessContext result = new ParallelProcessContext(depth, c.getParallelism(),
 				aggregationCount, Process.expansionWidth(c), c.isFixedCount());
-		result.source = c;
+		result.setSource(c);
 		return result;
 	}
 
@@ -346,7 +372,7 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 				c.getParallelism(), aggregationCount,
 				accumulatedExpansionWidth, c.isFixedCount());
 		result.inheritedExpansionWidth = Math.max(1L, inheritedExpansionWidth);
-		result.source = c;
+		result.setSource(c);
 		result.inheritReaders(ctx);
 		return result;
 	}
