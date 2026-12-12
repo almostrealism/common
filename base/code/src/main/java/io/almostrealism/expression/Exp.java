@@ -54,12 +54,12 @@ public class Exp extends UnaryMathFunction {
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Rebuilds through {@link #of(Expression)} so that a constant operand folds, matching
-	 * the factory rather than merely reconstructing the node.</p>
+	 * <p>Folds a constant operand as {@link #of(Expression)} does, rather than merely
+	 * reconstructing the node, but leaves processing to {@link #recreate(java.util.List)}.</p>
 	 */
 	@Override
 	protected Expression<Double> createNode(Expression<?> input) {
-		return Exp.<Double>of(input);
+		return foldOrCreate(Math::exp, input, Exp::new);
 	}
 
 	@Override
