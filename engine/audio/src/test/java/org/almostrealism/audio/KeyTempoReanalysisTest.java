@@ -18,13 +18,13 @@ package org.almostrealism.audio;
 
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
-import org.almostrealism.audio.tone.MusicalKey;
-import org.almostrealism.audio.tone.WesternChromaticSystem;
-import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;

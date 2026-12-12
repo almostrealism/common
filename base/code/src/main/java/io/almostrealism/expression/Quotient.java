@@ -282,6 +282,15 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 	 * and must be non-negative with known upper bounds summing to less than {@code c}.
 	 * Any term that may be negative disqualifies the rule.
 	 *
+	 * <p>Constant terms are added together and placed in {@code R} when that keeps it below
+	 * {@code c}, and in {@code T} otherwise. A constant is not classified by its factors as
+	 * the other terms are: an even offset such as the {@code 2} of {@code (256 * i + 2) / 512}
+	 * shares a factor with the divisor, yet it is the remainder that has to be dropped for the
+	 * quotient to become {@code i / 2}, as it is for an odd offset. Classifying it as part of
+	 * {@code T} left such quotients unsimplified for every even offset, so a kernel unrolled over
+	 * consecutive offsets carried two forms of the same index and its common sub-expressions were
+	 * split between them.</p>
+	 *
 	 * <p>Only an integer quotient qualifies; a floating-point quotient keeps its
 	 * remainder, and a floating-point constant with an integral value must not be
 	 * mistaken for an integer term.</p>
@@ -296,28 +305,43 @@ public class Quotient<T extends Number> extends NAryExpression<T> {
 		List<Expression<?>> coarse = new ArrayList<>();
 		long c = divisor;
 		long remainder = 0;
+		long constant = 0;
+		boolean dropped = false;
 
-		for (Expression<?> term : sum.getChildren()) {
-			if (term.isPossiblyNegative()) return null;
+		try {
+			for (Expression<?> term : sum.getChildren()) {
+				if (term.isPossiblyNegative()) return null;
 
-			long factor = term.constantIntegerFactor();
-			long shared = ExpressionFeatures.gcd(factor, divisor);
+				OptionalLong value = term.longValue();
+				long shared = ExpressionFeatures.gcd(term.constantIntegerFactor(), divisor);
 
-			if (shared > 1) {
-				coarse.add(term);
-				c = ExpressionFeatures.gcd(c, shared);
-			} else if (term.upperBound().isEmpty()) {
-				return null;
-			} else {
-				try {
-					remainder = Math.addExact(remainder, term.upperBound().getAsLong());
-				} catch (ArithmeticException e) {
+				if (value.isPresent()) {
+					constant = Math.addExact(constant, value.getAsLong());
+				} else if (shared > 1) {
+					coarse.add(term);
+					c = ExpressionFeatures.gcd(c, shared);
+				} else if (term.upperBound().isEmpty()) {
 					return null;
+				} else {
+					remainder = Math.addExact(remainder, term.upperBound().getAsLong());
+					dropped = true;
 				}
 			}
+
+			if (coarse.isEmpty()) return null;
+
+			if (constant != 0 && Math.addExact(remainder, constant) < c) {
+				remainder += constant;
+				dropped = true;
+			} else if (constant != 0) {
+				coarse.add(ExpressionFeatures.getInstance().e(constant));
+				c = ExpressionFeatures.gcd(c, constant);
+			}
+		} catch (ArithmeticException e) {
+			return null;
 		}
 
-		if (coarse.isEmpty() || coarse.size() == sum.getChildren().size() || remainder >= c) return null;
+		if (!dropped || remainder >= c) return null;
 		return Quotient.of(Sum.of(coarse.toArray(new Expression[0])), ExpressionFeatures.getInstance().e(divisor));
 	}
 
