@@ -58,6 +58,13 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	private PackedCollection copyTarget;
 
 	/**
+	 * Completion of the last {@link #copy} submission, awaited before {@link #copy} is destroyed so
+	 * that its working memory is not released while an asynchronous submission of it is still in
+	 * flight; {@code null} once that submission has been awaited or none is outstanding.
+	 */
+	private Semaphore copyPending;
+
+	/**
 	 * Creates an evaluable over compiled stages whose last stage writes {@code output}.
 	 *
 	 * @param stages the compiled stages, run in order on every evaluation
@@ -125,21 +132,35 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	 */
 	public synchronized Semaphore submit(PackedCollection target, Semaphore dependsOn) {
 		if (copy == null || copyTarget != target) {
-			// TODO(review): destroying the old copy may race a still-pending asynchronous submission of it
+			awaitCopyPending();
 			Destroyable.destroy(copy);
 			copyTarget = target;
 			copy = a(traverseEach(cp(target)), cp(output)).get();
 		}
 
 		Semaphore written = Submittable.of(stages).submit(dependsOn);
-		return Submittable.of(copy).submit(written);
+		copyPending = Submittable.of(copy).submit(written);
+		return copyPending;
 	}
 
 	/** Releases the compiled copy; the stages and the output buffer belong to the caller. */
 	@Override
 	public synchronized void destroy() {
+		awaitCopyPending();
 		Destroyable.destroy(copy);
 		copy = null;
 		copyTarget = null;
+	}
+
+	/**
+	 * Waits for the last {@link #copy} submission, if one may still be running, so that {@link #copy}
+	 * is never destroyed while an asynchronous submission of it is in flight. This is a true host
+	 * boundary: the copy's working memory is about to be released or recompiled, so the device must
+	 * be done reading the output buffer and writing the old target through it first.
+	 */
+	private void awaitCopyPending() {
+		Semaphore pending = copyPending;
+		copyPending = null;
+		if (pending != null) pending.waitForUninterruptibly();
 	}
 }

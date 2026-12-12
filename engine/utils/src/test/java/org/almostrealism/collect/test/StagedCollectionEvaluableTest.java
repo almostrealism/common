@@ -18,6 +18,7 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.streams.LatchSemaphore;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.StagedCollectionEvaluable;
 import org.almostrealism.hardware.OperationList;
@@ -131,6 +132,51 @@ public class StagedCollectionEvaluableTest extends TestSuiteBase {
 			}
 		} finally {
 			evaluable.destroy();
+		}
+	}
+
+	/**
+	 * Reusing one destination, then switching to a second, then switching back must leave
+	 * {@code 2 * source + 1} in whichever destination the latest submission targeted. Each change of
+	 * destination destroys and recompiles the copy; the recompile awaits the prior submission so it
+	 * never releases the old copy while that submission is still in flight, and the reuse of the same
+	 * destination compiles the copy once and keeps it.
+	 */
+	@Test(timeout = 60000)
+	public void retargetRecompilesCopyForEachDestination() {
+		StagedCollectionEvaluable evaluable = staged();
+		PackedCollection first = new PackedCollection(SIZE);
+		PackedCollection second = new PackedCollection(SIZE);
+
+		try {
+			fillSource();
+
+			awaitSubmit(evaluable, first);
+			assertCopied(first);
+
+			awaitSubmit(evaluable, first);
+			assertCopied(first);
+
+			awaitSubmit(evaluable, second);
+			assertCopied(second);
+
+			awaitSubmit(evaluable, first);
+			assertCopied(first);
+		} finally {
+			evaluable.destroy();
+		}
+	}
+
+	/** Submits a copy of the output into {@code target} and waits for it to finish. */
+	private void awaitSubmit(StagedCollectionEvaluable evaluable, PackedCollection target) {
+		Semaphore written = evaluable.submit(target, null);
+		if (written != null) written.waitFor();
+	}
+
+	/** Asserts that {@code target} holds {@code 2 * source + 1} for every element. */
+	private void assertCopied(PackedCollection target) {
+		for (int i = 0; i < SIZE; i++) {
+			assertEquals(2.0 * (i + 1) + 1.0, target.toDouble(i));
 		}
 	}
 }
