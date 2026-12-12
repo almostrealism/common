@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.filter.test;
 
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.audio.filter.AudioSumProvider;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
@@ -53,6 +54,57 @@ public class AudioSumProviderTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void parallelSumAndVolume() {
 		verifySumAndVolume(new AudioSumProvider(true));
+	}
+
+	/**
+	 * Sequential mode: additions submitted in a chain, each ordered after the one before it,
+	 * and waited for once, give exactly the result of waiting for each.
+	 */
+	@Test(timeout = 120000)
+	public void sequentialChainedSums() {
+		verifyChainedSums(new AudioSumProvider(false));
+	}
+
+	/**
+	 * Parallel (kernel) mode: the same chained additions, through the non-repeated path.
+	 */
+	@Test(timeout = 120000)
+	public void parallelChainedSums() {
+		verifyChainedSums(new AudioSumProvider(true));
+	}
+
+	/**
+	 * Submits several rounds of additions into overlapping ranges of one destination, each
+	 * chained on the completion of the addition before it, waits once for the last, and asserts
+	 * every frame. Overlapping in-place additions lose an update unless each one runs after the
+	 * one it is chained on, so the final values show whether the chain was honored.
+	 *
+	 * @param provider the provider under test
+	 */
+	private void verifyChainedSums(AudioSumProvider provider) {
+		int rounds = 3;
+		PackedCollection dest = new PackedCollection(2 * LEN);
+		dest.clear();
+		PackedCollection ones = new PackedCollection(LEN).fill(1.0);
+		PackedCollection twos = new PackedCollection(LEN).fill(2.0);
+		PackedCollection fours = new PackedCollection(LEN).fill(4.0);
+		int half = LEN / 2;
+
+		Semaphore pending = null;
+		for (int r = 0; r < rounds; r++) {
+			pending = provider.sum(dest.range(shape(LEN), 0), ones, pending);
+			pending = provider.sum(dest.range(shape(LEN), half), twos, pending);
+			pending = provider.sum(dest.range(shape(LEN), LEN), fours, pending);
+		}
+
+		if (pending != null) pending.waitFor();
+
+		IntStream.range(0, 2 * LEN).forEach(i -> {
+			double expected = (i < LEN ? 1.0 : 0.0)
+					+ (i >= half && i < half + LEN ? 2.0 : 0.0)
+					+ (i >= LEN ? 4.0 : 0.0);
+			assertEquals("chained sum frame " + i, rounds * expected, dest.toDouble(i));
+		});
 	}
 
 	/**

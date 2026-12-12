@@ -343,6 +343,89 @@ public class ProtobufWaveDetailsStoreTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The key- and tempo-estimator versions a library validates against are recorded in the marker
+	 * beside the feature model and tag version, read back together by
+	 * {@link org.almostrealism.audio.data.WaveDetailsStore#getValidatedAnalysisVersions()}, and
+	 * survive a reopen. A marker written without them (the model/tag form) reports no estimator
+	 * versions, so a library first configuring an estimator re-queues its records once.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void estimatorVersionsSurviveTheMarkerAndReopen() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-estimator-versions");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+
+			// The model/tag form records no estimator versions, so they read back as null.
+			store.setValidatedModel("sa3", "clap2v1", ids -> true);
+			String[] withoutEstimators = store.getValidatedAnalysisVersions();
+			Assert.assertEquals("sa3", withoutEstimators[0]);
+			Assert.assertEquals("clap2v1", withoutEstimators[1]);
+			Assert.assertNull("no key estimator version is recorded", withoutEstimators[2]);
+			Assert.assertNull("no tempo estimator version is recorded", withoutEstimators[3]);
+
+			store.setValidatedModel("sa3", "clap2v1", "key1", "tempo1", ids -> true);
+			String[] withEstimators = store.getValidatedAnalysisVersions();
+			Assert.assertEquals("sa3", withEstimators[0]);
+			Assert.assertEquals("clap2v1", withEstimators[1]);
+			Assert.assertEquals("key1", withEstimators[2]);
+			Assert.assertEquals("tempo1", withEstimators[3]);
+			Assert.assertEquals("the feature model marker is unaffected", "sa3", store.getValidatedModel());
+			Assert.assertEquals("the tag version marker is unaffected", "clap2v1",
+					store.getValidatedTagVersion());
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			String[] versions = reopened.getValidatedAnalysisVersions();
+			Assert.assertEquals("the key estimator version survives a reopen", "key1", versions[2]);
+			Assert.assertEquals("the tempo estimator version survives a reopen", "tempo1", versions[3]);
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
+	 * A library validated on estimator versions alone (no feature model and no tag version) still
+	 * records them, so a store whose only analysis kind is key/tempo estimation skips its scan on a
+	 * same-version relaunch rather than being cleared because the model and tag are absent.
+	 *
+	 * @throws IOException if the store directory cannot be created
+	 */
+	@Test(timeout = 60000)
+	public void anEstimatorOnlyValidationPersistsTheEstimatorVersions() throws IOException {
+		Path tempDir = Files.createTempDirectory("protobuf-wave-store-estimator-only");
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(tempDir.toFile());
+
+		try {
+			store.put("item", new WaveDetails("item", 44100));
+			store.setValidatedModel(null, null, "key1", "tempo1", ids -> true);
+
+			String[] versions = store.getValidatedAnalysisVersions();
+			Assert.assertNull("no feature model is recorded", versions[0]);
+			Assert.assertNull("no tag version is recorded", versions[1]);
+			Assert.assertEquals("key1", versions[2]);
+			Assert.assertEquals("tempo1", versions[3]);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(tempDir.toFile());
+		try {
+			String[] versions = reopened.getValidatedAnalysisVersions();
+			Assert.assertEquals("key1", versions[2]);
+			Assert.assertEquals("tempo1", versions[3]);
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/**
 	 * A library configured with only a tag provider (no feature model) validates on the
 	 * tag version alone: the marker records an empty feature model and the tag version,
 	 * so the tag version is persisted rather than dropped because the model is absent, and

@@ -95,4 +95,48 @@ public class TagValidationKeysTest extends TestSuiteBase {
 				TagValidationKeys.validationKey("a", "foov");
 		Assert.assertNotEquals(withSeparatorInModel, withTagVersion);
 	}
+
+	/**
+	 * With neither estimator version present the four-field key is byte-identical to the
+	 * two-field key, so a library with no estimators keeps its previous key and is not
+	 * rescanned spuriously.
+	 */
+	@Test(timeout = 60000)
+	public void absentEstimatorVersionsLeaveTheBaseKeyUnchanged() {
+		Assert.assertEquals(TagValidationKeys.validationKey("clap", "tag"),
+				TagValidationKeys.validationKey("clap", "tag", null, null));
+		Assert.assertNull(TagValidationKeys.validationKey(null, null, null, null));
+	}
+
+	/**
+	 * Distinct estimator pairs produce distinct keys, and a changed estimator version
+	 * changes the key so the completeness scan re-opens.
+	 */
+	@Test(timeout = 60000)
+	public void distinctEstimatorPairsProduceDistinctKeys() {
+		String key1 = TagValidationKeys.validationKey("clap", "tag", "key1", "tempo1");
+		String key2 = TagValidationKeys.validationKey("clap", "tag", "key2", "tempo1");
+		String key3 = TagValidationKeys.validationKey("clap", "tag", "key1", "tempo2");
+		Assert.assertNotEquals(key1, key2);
+		Assert.assertNotEquals(key1, key3);
+		Assert.assertNotEquals(key2, key3);
+		Assert.assertEquals(key1, TagValidationKeys.validationKey("clap", "tag", "key1", "tempo1"));
+	}
+
+	/**
+	 * A field separator in the key-estimator version is rejected, so an overridden version cannot
+	 * shift the key/tempo boundary and make two distinct estimator pairs alias one combined key
+	 * (key {@code "a"} + tempo {@code "b"} would otherwise equal key {@code "a"} + tempo
+	 * {@code "b"}).
+	 */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void aSeparatorInTheKeyEstimatorVersionIsRejected() {
+		TagValidationKeys.validationKey("clap", "tag", "a", "b");
+	}
+
+	/** A field separator in the tempo-estimator version is rejected for the same reason. */
+	@Test(timeout = 60000, expected = IllegalArgumentException.class)
+	public void aSeparatorInTheTempoEstimatorVersionIsRejected() {
+		TagValidationKeys.validationKey("clap", "tag", "a", "b");
+	}
 }
