@@ -221,6 +221,24 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	}
 
 	/**
+	 * Copies the expansion-width provenance &mdash; the {@link #getInheritedExpansionWidth(Process)
+	 * inherited width} and the {@link Process} it was accumulated for &mdash; from the context this
+	 * one is a re-wrapping of. A context is re-wrapped when it is copied to attach additional state
+	 * (compute requirements, for example) without re-running the propagation logic of
+	 * {@link #of(ProcessContext, ParallelProcess, long)}; carrying the provenance over keeps the
+	 * copy answering {@link #getInheritedExpansionWidth(Process)} exactly as the original did,
+	 * rather than defaulting {@code source} to {@code null} and reporting the full accumulated width.
+	 *
+	 * @param c the context this one is a re-wrapping of
+	 */
+	protected void inheritExpansionWidth(ParallelProcessContext c) {
+		if (c != null) {
+			this.inheritedExpansionWidth = c.inheritedExpansionWidth;
+			this.source = c.source;
+		}
+	}
+
+	/**
 	 * Converts a {@link ProcessContext} to a {@link ParallelProcessContext}.
 	 *
 	 * <p>If the context is already a {@code ParallelProcessContext}, it is returned directly.
