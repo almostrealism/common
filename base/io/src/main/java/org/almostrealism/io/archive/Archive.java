@@ -76,7 +76,7 @@ import java.util.zip.ZipFile;
  * <h2>Specialization</h2>
  * <p>A particular kind of archive is handled by subclassing {@link Extraction} and
  * overriding its hooks — which entries it {@link Extraction#accepts(ArchiveEntry)},
- * whether a streamed entry {@link Extraction#isValidContent(Path) holds valid
+ * whether a streamed entry {@link Extraction#isValidContent(ArchiveEntry, Path) holds valid
  * content}, and where equivalent content {@link Extraction#locateExisting(String)
  * already lives} — then returning that subclass from {@link #extraction(Path,
  * ArchiveLimits)}. The subclass owns the specialized state (for example a library to
@@ -408,7 +408,7 @@ public class Archive implements ConsoleFeatures {
 	 * than being threaded through many parameters of the enclosing archive.
 	 *
 	 * <p>A specialization overrides the hooks — {@link #accepts(ArchiveEntry)},
-	 * {@link #isValidContent(Path)}, {@link #locateExisting(String)},
+	 * {@link #isValidContent(ArchiveEntry, Path)}, {@link #locateExisting(String)},
 	 * {@link #begin()}, {@link #invalidate(Path)} — and holds any specialized state
 	 * it needs (for example a library to deduplicate against). The engine here is
 	 * unaware of what the archive contains.</p>
@@ -485,11 +485,15 @@ public class Archive implements ConsoleFeatures {
 		 * valid. A file that fails is rejected as {@link ArchiveReport.Reason#INVALID_CONTENT}
 		 * and not placed. The base implementation accepts any streamed bytes; a
 		 * specialization validates the content's format (for example a media header).
+		 * The staged file has a staging name, not the entry's name, so a
+		 * specialization that interprets content by file name or extension reads
+		 * it from {@code entry}.
 		 *
+		 * @param entry  the archive entry the staged file was streamed from
 		 * @param staged the staged file
 		 * @return true if the content is valid
 		 */
-		protected boolean isValidContent(Path staged) {
+		protected boolean isValidContent(ArchiveEntry entry, Path staged) {
 			return true;
 		}
 
@@ -794,7 +798,7 @@ public class Archive implements ConsoleFeatures {
 				throw new ArchiveAbort(ArchiveReport.Reason.IO_FAILURE, entry.name());
 			}
 
-			if (!isValidContent(part)) {
+			if (!isValidContent(entry, part)) {
 				deleteQuietly(part);
 				rejected.add(new ArchiveReport.Entry(entry.name(), ArchiveReport.Reason.INVALID_CONTENT, null, null));
 				return;

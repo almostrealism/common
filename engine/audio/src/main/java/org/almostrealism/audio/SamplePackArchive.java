@@ -18,6 +18,7 @@ package org.almostrealism.audio;
 
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.archive.Archive;
 import org.almostrealism.io.archive.ArchiveEntry;
@@ -40,7 +41,7 @@ import java.util.concurrent.CompletableFuture;
  * {@link AudioLibrary}. It is a specialization of the general-purpose
  * {@link Archive}: {@code Archive} owns the ZIP reading and the safe extraction
  * engine, and this type teaches that engine what a sample pack is — which entries
- * are audio the library reads, how a streamed file is validated as a WAV, and how
+ * are audio the library reads, how a streamed file is validated as audio of its format, and how
  * content already in the library is recognised — then runs the audio-side commit
  * (indexing and analysis) once extraction has placed the files.
  *
@@ -204,14 +205,24 @@ public class SamplePackArchive extends Archive {
 			return FileWaveDataProviderNode.isSupported(entry.fileName());
 		}
 
+		/**
+		 * Probes the staged bytes with the decoder the entry's extension selects
+		 * (the staged file itself has a staging name), reading only the header.
+		 * The content is valid when the header reads and reports a positive sample
+		 * rate — the {@link FileWaveDataProvider#isReadable()} rule — so a member
+		 * named with a supported extension but holding other bytes is rejected.
+		 * The probe goes to the decoder directly, so nothing is cached against the
+		 * temporary path.
+		 */
 		@Override
-		protected boolean isValidContent(Path staged) {
+		protected boolean isValidContent(ArchiveEntry entry, Path staged) {
+			AudioFileType type = AudioFileType.forFileName(entry.fileName());
+			if (type == null) return false;
+
 			try {
-				return new FileWaveDataProvider(staged.toString()).isReadable();
-			} catch (RuntimeException e) {
+				return type.getDecoder().readHeader(staged.toFile()).getSampleRate() > 0;
+			} catch (IOException | RuntimeException e) {
 				return false;
-			} finally {
-				FileWaveDataProvider.forget(staged.toString());
 			}
 		}
 

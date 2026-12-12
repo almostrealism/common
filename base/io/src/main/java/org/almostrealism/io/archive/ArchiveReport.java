@@ -34,7 +34,7 @@ import java.util.List;
  *
  * <p>The reasons are deliberately content-neutral: an {@link Archive} decides which
  * entries it {@link Archive.Extraction#accepts(ArchiveEntry) accepts} and whether a
- * streamed entry {@link Archive.Extraction#isValidContent(Path) holds valid content},
+ * streamed entry {@link Archive.Extraction#isValidContent(ArchiveEntry, Path) holds valid content},
  * so a specialization for a particular kind of archive reuses this vocabulary rather
  * than inventing its own.</p>
  *

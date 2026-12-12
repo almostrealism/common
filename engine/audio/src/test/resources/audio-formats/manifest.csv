@@ -1,0 +1,9 @@
+file,format,rate,channels,frames,license,provenance
+stereo-44k-16.wav,wav,44100,2,4410,CC0,generate_fixtures.py: 440 Hz left / 660 Hz-dominated right with low noise and a silent tail; 16-bit
+stereo-44k-16.flac,flac,44100,2,4410,CC0,generate_fixtures.py: stereo-44k-16.wav encoded losslessly
+stereo-44k-16.aiff,aiff,44100,2,4410,CC0,generate_fixtures.py: stereo-44k-16.wav stored as AIFF
+stereo-44k.mp3,mp3,44100,2,6912,CC0,generate_fixtures.py: stereo master encoded as MPEG-1 layer III
+mono-48k-24.wav,wav,48000,1,2400,CC0,generate_fixtures.py: 1 kHz tone with low noise; 24-bit
+mono-48k-24.flac,flac,48000,1,2400,CC0,generate_fixtures.py: mono-48k-24.wav encoded losslessly
+mono-48k-24.aiff,aiff,48000,1,2400,CC0,generate_fixtures.py: mono-48k-24.wav stored as AIFF
+mono-48k.mp3,mp3,48000,1,5760,CC0,generate_fixtures.py: mono master encoded as MPEG-1 layer III
