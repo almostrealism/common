@@ -419,12 +419,14 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * renderer-owned {@code [targetLength]} window, so a caller consumes the window before the
 	 * next evaluation, as the synchronized dispatch callers do.
 	 *
-	 * <p>The dispatch is one compile-once {@link OperationList} of two stages:</p>
+	 * <p>The dispatch is one compile-once {@link OperationList} of three assignments, each
+	 * dispatched as its own kernel in order, forming two logical phases:</p>
 	 * <ol>
-	 *   <li><b>Materialize</b> — the resampled, layer-enveloped sources are summed and padded by
-	 *       {@code filterOrder / 2} zeros per note into {@link #getSssPaddedAudio()}, and the
-	 *       filter-envelope cutoff curve is padded into {@link #getSssPaddedCutoff()}.</li>
-	 *   <li><b>Filter and place</b> — the per-sample time-varying
+	 *   <li><b>Materialize</b> (two assignments) — the resampled, layer-enveloped sources are
+	 *       summed and padded by {@code filterOrder / 2} zeros per note into
+	 *       {@link #getSssPaddedAudio()}; then the filter-envelope cutoff curve is padded into
+	 *       {@link #getSssPaddedCutoff()}.</li>
+	 *   <li><b>Filter and place</b> (one assignment) — the per-sample time-varying
 	 *       {@link org.almostrealism.time.computations.MultiOrderFilter} reads those two buffers,
 	 *       the volume envelope is applied, and the notes are scattered into the window.</li>
 	 * </ol>
