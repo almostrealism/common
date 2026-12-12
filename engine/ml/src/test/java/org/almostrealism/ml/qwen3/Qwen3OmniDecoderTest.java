@@ -44,11 +44,13 @@ import java.nio.file.Paths;
  *     --words The Ġcapital Ġof ĠFrance Ġis --generate 3
  * </pre>
  *
- * <p>The decoder has 48 layers of 128 experts; stacking each layer's experts for routing holds
- * about 116 GB of 32-bit weights, so the test needs a machine with that much memory.</p>
+ * <p>The decoder has 48 layers of 128 experts. Routing reads each layer's experts in place through
+ * a concatenation producer, so stacking copies nothing; but every expert tensor becomes an argument
+ * of the compiled kernel, and the mapped shards are widened to 32-bit floats on load. Holding all of
+ * the experts' weights resident this way — roughly 29 billion values across the 48 layers — is about
+ * 116 GB, so the test needs a machine with that much memory.</p>
  */
 public class Qwen3OmniDecoderTest extends TestSuiteBase {
-	// TODO(review): class javadoc's 116 GB stacking estimate predates lazy concat stacking; re-measure and update.
 
 	/** Directory the published checkpoint was downloaded to. */
 	private static final String CHECKPOINT = "/Users/Shared/models/Qwen3-Omni-30B-A3B-Captioner";
