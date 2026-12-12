@@ -262,6 +262,26 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The provider of a view with a regular shape over an ordered collection reports the view's own
+	 * regular shape, and reads it through the ordering inherited from the collection. A traversal or
+	 * a reshape of the provider adds no ordering of its own, so it is read through the same inherited
+	 * ordering and gives the values the host reads.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfProvidedOrderedView() {
+		PackedCollection permutation = permutation().reshape(shape(2, 2));
+		assertTrue("the view's own shape should be regular", permutation.getShape().getOrder() == null);
+
+		CollectionProducer input = cp(permutation);
+		assertTrue("the provider should keep the view's regular shape", input.getShape().getOrder() == null);
+		assertTrue("the provider should read through the inherited ordering",
+				((Shape<?>) input).getOrdering() != null);
+
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation).traverse(1)));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(reshape(shape(4), cp(permutation))));
+	}
+
+	/**
 	 * A view over a root that owns its memory and reads it through an ordering stays correct
 	 * when the root is moved to other memory after the view is provided to a computation: the
 	 * same provider reads the values written to the root's new memory, and moving the value the

@@ -93,10 +93,16 @@ import java.util.List;
  *
  * <p>A {@link PackedCollection} can also read its memory through an ordering it inherits from its
  * delegates while its own shape is regular, as a reshape or a range of an ordered collection does.
- * Generated code consults only the ordering of an argument's shape, so this producer delivers the
- * {@link #physicalView() equivalent view} that carries the inherited ordering on its
- * shape, and its {@link #getShape() shape} is that view's. A view that also maps its dimensions
- * cannot be expressed this way, and is refused when the producer is created.</p>
+ * Generated code reads an argument through the ordering of the variable created for it, so this
+ * producer delivers the {@link #physicalView() equivalent view} that carries the inherited
+ * ordering on its shape, and reports and binds that ordering through {@link #getOrdering()}. The
+ * {@link #getShape() shape} stays the value's own: a regular shape describes logical elements,
+ * which every consumer reads through {@link #getOrdering()}, so it is not presented as an
+ * ordered (for example sparse) collection. A value whose own shape already carries an ordering
+ * is described with the ordering through which it reads its memory, since a consumer that
+ * addresses memory through the ordering of the shape (a reshape with an ordering of its own, the
+ * ordering of a transpose) must address the memory that is delivered. A view that also maps its
+ * dimensions cannot be expressed this way, and is refused when the producer is created.</p>
  *
  * <h2>Equality and Hashing</h2>
  * <p>Two {@code CollectionProviderProducer} instances are considered equal if they provide
@@ -290,33 +296,41 @@ public class CollectionProviderProducer<T extends Shape>
 	/**
 	 * Returns the {@link TraversalPolicy} shape of the provided value.
 	 *
-	 * <p>This delegates to the wrapped {@link Shape} value's {@code getShape()} method,
-	 * exposing the shape information through the {@link Producer} interface.</p>
+	 * <p>A value with a regular shape keeps it, even when it reads its memory through an ordering
+	 * inherited from its delegates: its elements are logical, and every read of them goes through
+	 * {@link #getOrdering()}. A value whose shape carries an ordering of its own is described with
+	 * the ordering through which it reads its memory (the ordering of the
+	 * {@link #physicalView() delivered view}), which is its own ordering unless its delegates
+	 * impose another.</p>
 	 *
 	 * @return The {@link TraversalPolicy} of the provided value
 	 */
+	// TODO(review): for a regular value over an ordered root, getShape() differs from the shape of the value get() delivers
 	@Override
-	public TraversalPolicy getShape() { return provided.getShape(); }
+	public TraversalPolicy getShape() {
+		return value.getShape().getOrder() == null ? value.getShape() : provided.getShape();
+	}
 
 	@Override
 	public boolean isProvider() { return true; }
 
 	/**
 	 * Returns the ordering through which generated code reads the provided value: the ordering
-	 * of its shape, {@link TraversalOrdering#bind(ArgumentProvider) bound} to the kernel's
+	 * of the {@link #physicalView() delivered view}, which maps each logical element to its
+	 * position in memory, {@link TraversalOrdering#bind(ArgumentProvider) bound} to the kernel's
 	 * arguments if {@link #prepareScope(ArgumentProvider, KernelStructureContext)} has bound it.
 	 *
 	 * @return the ordering applied to reads of the value, or {@code null} if it has none
 	 */
 	@Override
 	public TraversalOrdering getOrdering() {
-		return boundOrder == null ? getShape().getOrder() : boundOrder;
+		return boundOrder == null ? provided.getShape().getOrder() : boundOrder;
 	}
 
 	/**
-	 * Binds the ordering of the value's shape to the arguments supplied by the given manager,
-	 * so that any collection the ordering reads in order to map an index is delivered to the
-	 * kernel. A value whose shape has no ordering depends on no other argument. Binding is
+	 * Binds the {@link #getOrdering() ordering through which the value is read} to the arguments
+	 * supplied by the given manager, so that any collection the ordering reads in order to map an
+	 * index is delivered to the kernel. A value read in memory order depends on no other argument. Binding is
 	 * {@link TraversalOrdering#bind(ArgumentProvider) idempotent}, so the ordering is bound
 	 * again each time the scope is prepared: the same manager yields an ordering that reads
 	 * the same argument, and the manager of another compilation yields one that reads its own.
@@ -326,19 +340,19 @@ public class CollectionProviderProducer<T extends Shape>
 	 */
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
-		TraversalOrdering order = getShape().getOrder();
+		TraversalOrdering order = provided.getShape().getOrder();
 		boundOrder = order == null ? null : order.bind(manager);
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Preparing this producer binds the ordering of the value's shape, which obtains the
-	 * {@link TraversalOrdering#getArgumentCount() arguments the ordering reads}.</p>
+	 * <p>Preparing this producer binds the ordering through which the value is read, which
+	 * obtains the {@link TraversalOrdering#getArgumentCount() arguments the ordering reads}.</p>
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
-		TraversalOrdering order = getShape().getOrder();
+		TraversalOrdering order = provided.getShape().getOrder();
 		return order == null ? 0 : order.getArgumentCount();
 	}
 

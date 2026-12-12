@@ -359,11 +359,14 @@ public class ReshapeProducer
 
 	/**
 	 * Returns the ordering through which generated code reads the elements of this reshape.
-	 * When the {@link #getShape() shape} carries the ordering of the reshaped producer, the
-	 * elements are read through that producer, so the producer's
+	 * When the {@link #getShape() shape} carries the ordering of the reshaped producer, or no
+	 * ordering where the producer's shape has none either, the reshape adds no ordering of its
+	 * own and reads the elements of the producer at the same flat index, so the producer's
 	 * {@link Shape#getOrdering() ordering} is returned, including any binding of it to the
-	 * kernel's arguments. An {@link #getOwnOrder() ordering of the explicit shape itself} is
-	 * returned as bound by {@link #prepareScope(ArgumentProvider, KernelStructureContext)}.
+	 * kernel's arguments. That covers a producer whose shape is regular but whose elements are
+	 * read through an ordering, as a provided view of an ordered collection is. An
+	 * {@link #getOwnOrder() ordering of the explicit shape itself} is returned as bound by
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}.
 	 *
 	 * @return the ordering applied to reads of this reshape, or {@code null} if it has none
 	 */
@@ -375,7 +378,7 @@ public class ReshapeProducer
 		}
 
 		TraversalOrdering order = getShape().getOrder();
-		if (order != null && order == getProducerOrder()) {
+		if (order == getProducerOrder() && producer instanceof Shape) {
 			return ((Shape<?>) producer).getOrdering();
 		}
 
