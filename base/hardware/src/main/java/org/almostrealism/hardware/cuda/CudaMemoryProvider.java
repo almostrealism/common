@@ -155,6 +155,7 @@ public class CudaMemoryProvider extends HardwareMemoryProvider<CudaMemory> {
 	public boolean isManaged() { return managed; }
 
 	/** Returns the number of bytes currently allocated. */
+	@Override
 	public synchronized long getAllocatedMemory() { return memoryUsed; }
 
 	/** Returns the fraction of the maximum reservation currently allocated. */

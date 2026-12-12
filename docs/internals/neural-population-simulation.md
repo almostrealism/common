@@ -325,8 +325,7 @@ top-level operation is still dispatched on its own.
 
 Running `step(...).get()` directly, as the population's Javadoc and its test do, does **not**
 compile the step to one kernel either. `OperationList.get()` compiles a list to a single kernel
-only when the list is uniform, or when `OperationList.enableNonUniformCompilation` is set (it
-defaults to `false`). The `lif-step` list mixes parallelisms: `count` for the five state
+only when it is a uniform computation (`OperationList.isUniformComputation()`). The `lif-step` list mixes parallelisms: `count` for the five state
 assignments, `rows * count` for the ring write, and 1 for the write-index and counter advances.
 `get()` therefore logs "OperationList was not compiled (uniform = false)" and returns an
 `OperationListRunner` that dispatches each of the eight operations separately.
@@ -485,7 +484,7 @@ matrix. Use the spiking population when spike timing, refractoriness or delays m
 | `compute/algebra/src/main/java/org/almostrealism/collect/computations/RandomProducer.java` | The random-generation concept and `AR_RANDOM` |
 | `compute/algebra/src/main/java/org/almostrealism/collect/computations/CounterRandom.java` | The in-kernel counter-based generator |
 | `compute/algebra/src/main/java/org/almostrealism/collect/computations/Random.java` | The host-drawn generator |
-| `base/hardware/src/main/java/org/almostrealism/hardware/OperationList.java` | `get()`, `flatten()`, `enableNonUniformCompilation` |
+| `base/hardware/src/main/java/org/almostrealism/hardware/OperationList.java` | `get()`, `flatten()`, `isUniformComputation()` |
 | `engine/utils/src/test/java/org/almostrealism/graph/test/NeuralPopulationSimulationExamplesTest.java` | The worked example of this page and its assertions |
 | `engine/utils/src/test/java/org/almostrealism/graph/test/LeakyIntegrateAndFirePopulationTest.java` | The LIF dynamics in isolation |
 | `engine/utils/src/test/java/org/almostrealism/collect/computations/test/CounterRandomTests.java` | `CounterRandom` and `AR_RANDOM` |

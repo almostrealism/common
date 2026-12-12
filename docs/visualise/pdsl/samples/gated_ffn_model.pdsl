@@ -1,0 +1,50 @@
+/**
+ * Gated feed-forward model — an import-free teaching sample for the PDSL visualiser.
+ *
+ * It exercises, in one compiled model, the branch/accum, product and loop structure the
+ * visualiser lays out: an RMSNorm, a SwiGLU-style product of two inline blocks, a residual
+ * accum, and a for loop of two dense+relu stages that reuse one square projection weight.
+ *
+ * A model body may only call layers, bind a let, loop with for, or repeat with stack, so the
+ * residual gated feed-forward is defined as the gated_block layer and the loop body as the
+ * refine_step layer; the model composes them. Data flow at model dim 4, hidden 8, from an
+ * input [1, 4]:
+ *
+ *   [1, 4]
+ *     gated_block(norm_weights, w1, w2, w3)                    [1, 4]
+ *     for i in 0..2 { refine_step(w_loop) }                    [1, 4]
+ */
+
+/**
+ * The residual gated feed-forward: RMSNorm, then a residual accum of a SwiGLU-style product of
+ * two inline blocks (a SiLU-gated gate path and a linear up path) followed by a down projection.
+ */
+layer gated_block(norm_weights: weight, w1: weight, w2: weight, w3: weight) {
+    rmsnorm(norm_weights, 1e-5)
+    accum {
+        product(
+            { dense(w1); silu() },
+            { dense(w3) }
+        )
+        dense(w2)
+    }
+}
+
+/** One refinement step: a square projection followed by a ReLU, reused across the loop. */
+layer refine_step(w_loop: weight) {
+    dense(w_loop)
+    relu()
+}
+
+model gated_ffn_model(
+    norm_weights: weight,
+    w1: weight,
+    w2: weight,
+    w3: weight,
+    w_loop: weight
+) {
+    gated_block(norm_weights, w1, w2, w3)
+    for i in 0..2 {
+        refine_step(w_loop)
+    }
+}

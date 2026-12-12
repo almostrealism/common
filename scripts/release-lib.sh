@@ -10,7 +10,10 @@
 #   1. Runs the release.sh of the repository this one builds on
 #      (RELEASE_UPSTREAM), so the versions it depends on exist before it is
 #      tagged. That repository does the same, so a release starts at the bottom
-#      of the dependency tree.
+#      of the dependency tree. The upstream is skipped when every property in
+#      RELEASE_DEPENDENCIES that names its checkout already holds a released
+#      (tagged) version: this release needs nothing new from it, and running
+#      it would release whatever has merged there since.
 #   2. Verifies: master is checked out, the working tree is clean, local master
 #      is exactly origin/master, the pom.xml version is a release version with
 #      no tag yet, deploy credentials are configured, and every dependency named
@@ -125,6 +128,25 @@ release_is_released() {
 	grep -qxF "$1 $2" "$RELEASE_LEDGER"
 }
 
+release_fetch_tags() {
+	git -C "$1" fetch --quiet --tags origin
+}
+
+release_upstream_needed() {
+	local upstream pair dir value named=0
+	upstream=$(cd "$RELEASE_UPSTREAM" && pwd -P) || return 0
+	for pair in ${RELEASE_DEPENDENCIES:-}; do
+		dir=$(cd "${pair#*=}" 2>/dev/null && pwd -P) || continue
+		[ "$dir" = "$upstream" ] || continue
+		named=1
+		value=$(release_pom_property "${pair%%=*}" < "$RELEASE_REPO_DIR/pom.xml")
+		[ -n "$value" ] || return 0
+		release_fetch_tags "$dir" || return 0
+		release_is_released "$dir" "$value" || return 0
+	done
+	[ $named -eq 0 ]
+}
+
 release_verify() {
 	command -v mvn >/dev/null || release_die "mvn is not on PATH"
 	command -v perl >/dev/null || release_die "perl is not on PATH"
@@ -210,7 +232,9 @@ release_main() {
 		trap 'rm -f "$RELEASE_LEDGER"' EXIT
 	fi
 
-	if [ -n "${RELEASE_UPSTREAM:-}" ]; then
+	if [ -n "${RELEASE_UPSTREAM:-}" ] && ! release_upstream_needed; then
+		release_say "not releasing $(basename "$RELEASE_UPSTREAM"): pom.xml already uses released versions of it"
+	elif [ -n "${RELEASE_UPSTREAM:-}" ]; then
 		[ -f "$RELEASE_UPSTREAM/release.sh" ] || release_die "no release.sh in $RELEASE_UPSTREAM"
 		release_say "releasing $(basename "$RELEASE_UPSTREAM") first"
 		if [ $dry_run -eq 1 ]; then
@@ -238,6 +262,7 @@ release_main() {
 	for pair in ${RELEASE_DEPENDENCIES:-}; do
 		prop=${pair%%=*}
 		dir=$(cd "${pair#*=}" && pwd -P) || release_die "checkout for $prop not found at ${pair#*=}"
+		release_fetch_tags "$dir" || release_die "could not fetch tags into $dir"
 		value=$(release_pom_property "$prop" < pom.xml)
 		[ -n "$value" ] || release_die "pom.xml has no <$prop> property"
 		if release_is_released "$dir" "$value"; then

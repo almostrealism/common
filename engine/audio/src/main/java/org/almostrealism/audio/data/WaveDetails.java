@@ -21,6 +21,7 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Node;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.tone.MusicalKey;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 
@@ -154,6 +155,24 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * unranked sample is distinguishable from one ranked at {@code 0.0}.
 	 */
 	private Double rank;
+
+	/** Instrument/type classification: computed and user-override slots. */
+	private OverridableValue<InstrumentClassification> instrument = OverridableValue.empty();
+
+	/** Musical key: computed and user-override slots. */
+	private OverridableValue<MusicalKey> key = OverridableValue.empty();
+
+	/** Tempo: computed and user-override slots. */
+	private OverridableValue<Tempo> tempo = OverridableValue.empty();
+
+	/** The key estimator version the computed key was produced under; empty when never estimated. */
+	private String keyEstimatorVersion = "";
+
+	/** The tempo estimator version the computed tempo was produced under; empty when never estimated. */
+	private String tempoEstimatorVersion = "";
+
+	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
+	private SampleOrigin origin;
 
 	/** Creates a WaveDetails with no identifier and unknown sample rate. */
 	public WaveDetails() {
@@ -1043,6 +1062,223 @@ public class WaveDetails implements CodeFeatures, Node {
 	public void setRank(Double rank) {
 		this.rank = rank;
 	}
+
+	/**
+	 * Returns both slots of the instrument/type classification. Instrument, key
+	 * and tempo share one contract, described on {@link OverridableValue}: analysis
+	 * writes only the computed slot ({@code setComputed...}), only a user correction
+	 * writes the override slot ({@code set...Override}), and the resolved accessor
+	 * ({@link #getInstrument()}, {@link #getKey()}, {@link #getTempo()}) prefers the
+	 * override. The per-attribute accessors below follow that contract.
+	 *
+	 * @return the instrument slots, never {@code null}
+	 */
+	public OverridableValue<InstrumentClassification> getInstrumentValue() { return instrument; }
+
+	/**
+	 * Returns the resolved instrument/type; see {@link #getInstrumentValue()}.
+	 *
+	 * @return the override when present, otherwise the computed value, or {@code null}
+	 */
+	public InstrumentClassification getInstrument() { return instrument.resolved(); }
+
+	/**
+	 * Returns the instrument/type produced by analysis.
+	 *
+	 * @return the computed classification, or {@code null}
+	 */
+	public InstrumentClassification getComputedInstrument() { return instrument.computed(); }
+
+	/**
+	 * Replaces the computed instrument/type, leaving any user override untouched.
+	 *
+	 * @param value the classification produced by analysis, or {@code null} to clear it
+	 */
+	public void setComputedInstrument(InstrumentClassification value) { instrument = instrument.withComputed(value); }
+
+	/**
+	 * Returns the user correction of the instrument/type.
+	 *
+	 * @return the user-set classification, or {@code null}
+	 */
+	public InstrumentClassification getInstrumentOverride() { return instrument.override(); }
+
+	/**
+	 * Sets or clears the user correction of the instrument/type.
+	 *
+	 * @param value the label a person assigned, or {@code null} to remove the correction
+	 */
+	public void setInstrumentOverride(InstrumentClassification value) { instrument = instrument.withOverride(value); }
+
+	/**
+	 * Returns whether the resolved instrument/type is a user correction.
+	 *
+	 * @return true if the override slot is populated
+	 */
+	public boolean isInstrumentUserSet() { return instrument.isUserSet(); }
+
+	/**
+	 * Returns both slots of the musical key; see {@link #getInstrumentValue()}
+	 * for the computed/override contract.
+	 *
+	 * @return the key slots, never {@code null}
+	 */
+	public OverridableValue<MusicalKey> getKeyValue() { return key; }
+
+	/**
+	 * Returns the resolved musical key; see {@link #getInstrumentValue()}.
+	 *
+	 * @return the override when present, otherwise the computed key, or {@code null}
+	 *         when no key is known
+	 */
+	public MusicalKey getKey() { return key.resolved(); }
+
+	/**
+	 * Returns the key produced by analysis.
+	 *
+	 * @return the computed key, or {@code null}
+	 */
+	public MusicalKey getComputedKey() { return key.computed(); }
+
+	/**
+	 * Replaces the computed key, leaving any user override untouched.
+	 *
+	 * @param value the key produced by analysis, or {@code null} to clear it
+	 */
+	public void setComputedKey(MusicalKey value) { key = key.withComputed(value); }
+
+	/**
+	 * Returns the user correction of the key.
+	 *
+	 * @return the user-set key, or {@code null}
+	 */
+	public MusicalKey getKeyOverride() { return key.override(); }
+
+	/**
+	 * Sets or clears the user correction of the key. Removing an existing correction
+	 * clears the stored {@link #getKeyEstimatorVersion() key estimator version}, so the
+	 * next analysis pass re-estimates the computed key rather than treating a possibly
+	 * stale or absent value as current.
+	 *
+	 * @param value the key a person assigned, or {@code null} to remove the correction
+	 */
+	public void setKeyOverride(MusicalKey value) {
+		if (value == null && key.isUserSet()) keyEstimatorVersion = "";
+		key = key.withOverride(value);
+	}
+
+	/**
+	 * Returns whether the resolved key is a user correction.
+	 *
+	 * @return true if the override slot is populated
+	 */
+	public boolean isKeyUserSet() { return key.isUserSet(); }
+
+	/**
+	 * Returns both slots of the tempo; see {@link #getInstrumentValue()} for the
+	 * computed/override contract.
+	 *
+	 * @return the tempo slots, never {@code null}
+	 */
+	public OverridableValue<Tempo> getTempoValue() { return tempo; }
+
+	/**
+	 * Returns the resolved tempo; see {@link #getInstrumentValue()}.
+	 *
+	 * @return the override when present, otherwise the computed tempo, or {@code null}
+	 *         when no tempo is known
+	 */
+	public Tempo getTempo() { return tempo.resolved(); }
+
+	/**
+	 * Returns the tempo produced by analysis.
+	 *
+	 * @return the computed tempo, or {@code null}
+	 */
+	public Tempo getComputedTempo() { return tempo.computed(); }
+
+	/**
+	 * Replaces the computed tempo, leaving any user override untouched.
+	 *
+	 * @param value the tempo produced by analysis, or {@code null} to clear it
+	 */
+	public void setComputedTempo(Tempo value) { tempo = tempo.withComputed(value); }
+
+	/**
+	 * Returns the user correction of the tempo.
+	 *
+	 * @return the user-set tempo, or {@code null}
+	 */
+	public Tempo getTempoOverride() { return tempo.override(); }
+
+	/**
+	 * Sets or clears the user correction of the tempo. Removing an existing correction
+	 * clears the stored {@link #getTempoEstimatorVersion() tempo estimator version}, so the
+	 * next analysis pass re-estimates the computed tempo rather than treating a possibly
+	 * stale or absent value as current.
+	 *
+	 * @param value the tempo a person assigned, or {@code null} to remove the correction
+	 */
+	public void setTempoOverride(Tempo value) {
+		if (value == null && tempo.isUserSet()) tempoEstimatorVersion = "";
+		tempo = tempo.withOverride(value);
+	}
+
+	/**
+	 * Returns whether the resolved tempo is a user correction.
+	 *
+	 * @return true if the override slot is populated
+	 */
+	public boolean isTempoUserSet() { return tempo.isUserSet(); }
+
+	/**
+	 * Returns the key estimator version the computed key was produced under.
+	 *
+	 * @return the key estimator version, or an empty string when the key was never estimated
+	 */
+	public String getKeyEstimatorVersion() { return keyEstimatorVersion; }
+
+	/**
+	 * Sets the key estimator version the computed key was produced under.
+	 *
+	 * @param version the key estimator version ({@code null} is stored as an empty string)
+	 */
+	public void setKeyEstimatorVersion(String version) { this.keyEstimatorVersion = version == null ? "" : version; }
+
+	/**
+	 * Returns the tempo estimator version the computed tempo was produced under.
+	 *
+	 * @return the tempo estimator version, or an empty string when the tempo was never estimated
+	 */
+	public String getTempoEstimatorVersion() { return tempoEstimatorVersion; }
+
+	/**
+	 * Sets the tempo estimator version the computed tempo was produced under.
+	 *
+	 * @param version the tempo estimator version ({@code null} is stored as an empty string)
+	 */
+	public void setTempoEstimatorVersion(String version) { this.tempoEstimatorVersion = version == null ? "" : version; }
+
+	/**
+	 * Returns whether an origin has been recorded for this sample.
+	 *
+	 * @return true if an origin is present
+	 */
+	public boolean hasOrigin() { return origin != null; }
+
+	/**
+	 * Returns where this sample came from, as recorded by the importer.
+	 *
+	 * @return the origin, or {@code null} when none was recorded
+	 */
+	public SampleOrigin getOrigin() { return origin; }
+
+	/**
+	 * Records where this sample came from, exactly as provided.
+	 *
+	 * @param origin the origin, or {@code null} to clear it
+	 */
+	public void setOrigin(SampleOrigin origin) { this.origin = origin; }
 
 	/**
 	 * Returns the number of frames in the given PackedCollection (first dimension).

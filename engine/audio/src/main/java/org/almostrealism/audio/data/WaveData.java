@@ -209,6 +209,23 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 		}
 	}
 
+	/**
+	 * Returns a producer of this audio mixed down to one channel: the mean of its channels at
+	 * each frame. Single-channel audio is returned as its own channel data, without a mixdown.
+	 *
+	 * @return a producer of the mono signal, shaped {@code [frames]}, one value per frame
+	 */
+	public CollectionProducer mono() {
+		int channels = getChannelCount();
+		int frames = getFrameCount();
+		if (channels <= 1) {
+			return cp(getChannelData(0));
+		}
+
+		CollectionProducer samples = cp(getData()).reshape(shape(channels, frames));
+		return samples.transpose().sum(1).reshape(shape(frames)).divide(c(channels));
+	}
+
 	/** Returns the sample rate of this audio data in Hz. */
 	public int getSampleRate() { return sampleRate; }
 
@@ -639,6 +656,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
 	 */
 	public boolean save(File file) {
+		return save(file, (WavFile.SamplerInfo) null);
+	}
+
+	/**
+	 * Saves this audio data to a 24-bit stereo WAV file, recording the MIDI unity (root) note the
+	 * recording represents as a standard RIFF {@code smpl} chunk, so that a sampler loading the file
+	 * plays it at the right pitch rather than assuming its own default root key.
+	 *
+	 * @param file     destination file to write
+	 * @param rootNote the MIDI unity (root) note, 0 to 127
+	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
+	 */
+	public boolean save(File file, int rootNote) {
+		return save(file, new WavFile.SamplerInfo(rootNote));
+	}
+
+	/**
+	 * Saves this audio data to a 24-bit stereo WAV file. When {@code samplerInfo} is supplied it is
+	 * recorded as a standard RIFF {@code smpl} chunk; when it is null the file is written with only
+	 * the format and data chunks.
+	 *
+	 * @param file        destination file to write
+	 * @param samplerInfo the sampler metadata to record, or null for none
+	 * @return true if the file was written successfully; false if there are no frames or an I/O error occurs
+	 */
+	public boolean save(File file, WavFile.SamplerInfo samplerInfo) {
 		if (getFrameCount() <= 0) {
 			Console.root.features(WavFile.class).log("No frames to write");
 			return false;
@@ -646,7 +689,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 		int frameCount = getFrameCount();
 
-		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate())) {
+		try (WavFile wav = WavFile.newWavFile(file, 2, frameCount, 24, getSampleRate(), samplerInfo)) {
 			double[] leftFrames = getChannelData(0).toArray(0, frameCount);
 			double[] rightFrames = getChannelData(1).toArray(0, frameCount);
 

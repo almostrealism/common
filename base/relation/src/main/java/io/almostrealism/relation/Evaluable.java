@@ -91,6 +91,43 @@ public interface Evaluable<T> extends Computable {
 	}
 
 	/**
+	 * Allocates a destination for an evaluation with the given arguments: the memory that
+	 * {@link #evaluate(Object...)} with those arguments would allocate for its result, sized
+	 * the same way, so that {@link #into(Object)} that destination produces the same result
+	 * in memory the caller owns. A caller that evaluates on behalf of something with a lifetime
+	 * of its own, such as one invocation of a dependent operation, uses this so that the result
+	 * belongs to that owner rather than to nothing.
+	 *
+	 * <p>The default returns {@code null}, meaning this evaluable cannot say how its result
+	 * would be sized, or does not allocate one; it is then evaluated as it is.</p>
+	 *
+	 * @param args the arguments the evaluation will receive
+	 * @return the destination, or {@code null} when this evaluable provides none
+	 */
+	default Multiple<T> createDestinationFor(Object... args) {
+		return null;
+	}
+
+	/**
+	 * Returns true when evaluating {@link #into(Object) into} the given destination with the given
+	 * arguments runs exactly as {@link #evaluate(Object...)} with those arguments would, sized the
+	 * same way. Supplying a destination can change how an evaluation is sized (for example, a
+	 * fixed-count kernel infers a batch from its arguments only when given one), so a destination
+	 * from {@link #createDestinationFor(Object...)}, or a view of it, is used in place of the
+	 * evaluation's own allocation only when this holds.
+	 *
+	 * <p>The default returns {@code false}: an evaluable that cannot tell is evaluated as it
+	 * is.</p>
+	 *
+	 * @param destination the destination, as it would be passed to {@link #into(Object)}
+	 * @param args        the arguments the evaluation will receive
+	 * @return whether the evaluation into {@code destination} is sized as it is without one
+	 */
+	default boolean acceptsDestination(Object destination, Object... args) {
+		return false;
+	}
+
+	/**
 	 * Evaluates this computation with no arguments.
 	 *
 	 * <p>This is a convenience method equivalent to calling

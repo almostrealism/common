@@ -673,7 +673,7 @@ kernel.execute(cpuMem1, cpuMem2, cpuMem3);  // 3 CPU->GPU transfers
 - Respects a size threshold: a root of at most `maxAggregateLength` elements (default 1024) is eligible
 - Root delegates grouped to minimize copies
 - Each root occupies, and is copied by, its physical backing length (`getDelegatedLength()`), not its logical `getMemLength()` — the two differ for a root read through a compact, sparse or gather `TraversalOrdering`
-- The copies around each dispatch are limited by what the compiled `Scope` itself reads and writes (`Scope.containsRead` / `Scope.containsAssignment`), never by anything the computation declares: only a slice the kernel may write is copied back (`getWrittenSlices`); a read-only slice the kernel does not write is copied in once; and a slice the kernel does not read (`getReadSlices`) is not copied in by a dispatch that does not copy it back. A slice that is copied back keeps its copy-in even when unread, because the copy-back moves the whole slice and the kernel is not known to write every element of it. A scope whose reads or writes cannot be enumerated copies every slice in both directions
+- The copies around each dispatch are limited by what the compiled `Scope` itself reads and writes (`Scope.containsRead` / `Scope.containsAssignment`), never by anything the computation declares: only a slice the kernel may write is copied back (`getWrittenSlices`); a read-only slice the kernel does not write is copied in once; and a slice the kernel does not read (`getReadSlices`) is not copied in by a dispatch that does not copy it back. A slice that is copied back keeps its copy-in even when unread, because the copy-back moves the whole slice and the kernel is not known to write every element of it. A scope whose reads or writes cannot be enumerated copies every slice in both directions: a metric, or a call of anything but one of the scope's required scopes. Every kernel scope is built from structured content (statements, declarations, child scopes, loops and branches), so nothing else is opaque; a plain call of a required scope (`Method.isCallOf`) is read through like any other scope
 
 **Configuration:**
 
@@ -717,6 +717,20 @@ ordered. Read-only memory is copied in but never back out, and its copy is issue
 (`Submittable.unordered()`): nothing writes it and its temporary belongs to this invocation alone,
 so the copy cannot conflict with the work the kernel depends on, while its completion still covers
 that work.
+
+Memory the kernel only reads is not copied back either, whatever its provider allows. The
+instructions compiled for a kernel record which of its arguments the compiled scope may write: the
+`ScopeInstructionsManager` reads `Scope.getWrittenArguments()` off the scope it compiles, and every
+operation dispatching those instructions, the one that compiled them or one reusing them, asks it
+(`ComputableInstructionSetManager.isArgumentWritten`). The replacement manager registers a
+copy-back only for a staged root that one of those arguments views — the rule the aggregate
+follows for its slices. Copying back memory the kernel left alone would move nothing but a stale
+copy, on the host for memory the kernel's context cannot reach, after the kernel and ahead of
+everything ordered after the operation, and it would overwrite whatever was written to the source
+meanwhile. A cell graph on Metal that reads decoded audio samples from native memory, for example,
+stages the samples in for every dispatch but no longer copies them back out. Until the scope is
+compiled, and for an operation with no compiled scope to consult, every argument counts as
+written.
 
 A kernel can both fold small arguments into an aggregate and stage an argument from another
 provider, as a cell graph on Metal does when it reads audio samples decoded into native memory.
@@ -1167,6 +1181,28 @@ the one before it, including the earlier value a merged completion carries
 `SyntheticDenseTrainingTest#denseClassification`, 60,000 steps of about 46 dispatches each, ran in
 46 seconds instead of 59 on that machine. `getOrderingWaitCount()` reports the waits a runner
 still encodes and `getFinishedDependencyCount()` the dependencies it honored without one.
+
+### 11. Issuing a Dispatch on the Thread That Applies It
+
+`AcceleratedOperation.apply` registers the listener that issues a dispatch with the invocation's
+`AcceleratedProcessDetails` (`whenReady`), and every caller then waits in `awaitReady()` until
+that listener has run. When the arguments are already in hand as the listener is registered,
+which is the usual case, the waiting thread runs the listener itself and nothing is handed to the
+compute context's executor. Handing it over as well cost every dispatch a task that woke a pool
+thread, and, whenever that thread took the listener first, parked the caller until the pool
+thread had issued the dispatch and woken it again. The executor still runs the listeners when
+the last argument is delivered later on another thread, since the caller may already be blocked,
+for a caller that arrives interrupted, and for a listener registered after a caller has already
+entered `awaitReady()`, which has no waiter left to run it. If the executor refuses any of these
+hand-offs while no hand-off it accepted earlier is still queued to run them, the listeners are
+settled as failed, so `awaitReady()` reports the refusal instead of
+waiting forever and `whenReadyFailed` handlers release what the dispatch held. When the executor
+fails to accept a hand-off for any other reason after a caller has entered `awaitReady()`, the
+listeners are settled with that failure in the same way before it is rethrown.
+
+On an M1 Ultra, `SyntheticDenseTrainingTest#denseClassification` (60,000 steps of about 46
+dispatches each, many of them nested argument evaluations) ran in 40.0 seconds instead of 44.0
+on Metal, and in 35.5 instead of 38.3 on the native backend.
 
 ## Advanced Topics
 

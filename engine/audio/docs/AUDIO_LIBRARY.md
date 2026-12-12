@@ -25,6 +25,12 @@ The system uses a **two-level identification scheme**:
 2. **File movement detection**: If a file moves, the identifier stays the same
 3. **Efficient storage**: Protobuf stores only the identifier; file paths are resolved at runtime
 
+Because the identifier is the MD5 of the whole file, files that share it are byte-identical,
+and `AudioLibrary.getContentGroups()` reports them as groups (see
+[Finding Duplicate Files](../README.md#finding-duplicate-files)). Groups contain
+byte-identical files only. Re-encoded, trimmed, normalised or metadata-edited copies hash
+differently and are not reported; near-duplicate detection is out of scope.
+
 ## Core Classes
 
 ### AudioLibrary
@@ -165,6 +171,40 @@ model and the tag version together (`WaveDetailsStore.setValidatedModel(model, t
 read back as one snapshot by `getValidatedModelAndTagVersion()`), so
 `AudioLibrary.isReanalysisNeeded()` reports a re-analysis when either has changed,
 including when tagging is first enabled over a library that predates it.
+
+#### Instrument/type, key, tempo and origin
+
+Besides tags, a `WaveDetails` carries optional descriptive metadata, each piece absent
+(`null`) until something writes it:
+
+| Attribute | Java value type | Written by |
+|---|---|---|
+| Instrument/type | `InstrumentClassification(label, confidence, classifierIdentifier)` | a classifier, or a user correction |
+| Musical key | `MusicalKey(system, tonicClass, scaleShape, confidence)` — a pitch system, a tonic pitch class, and a scale shape | a key estimator, or a user correction |
+| Tempo | `Tempo(bpm, confidence)` | a tempo estimator, or a user correction |
+| Origin | `SampleOrigin(sourceName, packName, sourceUrl)` | the importer |
+
+**Computed versus user values.** Instrument, key and tempo each hold two independent
+slots in an `OverridableValue`: a *computed* slot that background analysis writes
+(`setComputedKey`, `setComputedTempo`, `setComputedInstrument`) and a *user override*
+slot that only an explicit correction writes (`setKeyOverride`, ...). The resolved
+accessors (`getKey()`, `getTempo()`, `getInstrument()`) return the override when present,
+otherwise the computed value, and `isKeyUserSet()` etc. report which slot won. Analysis
+has no way to reach the override slot, so re-analysis can never overwrite a person's
+correction, and the machine estimate is kept beside the correction for re-estimation or
+comparison.
+
+**Conventions.** Confidences are documented to lie in [0, 1] (not enforced) and describe
+an estimate, so a user-set value leaves `confidence` (and an instrument's classifier
+identifier) `null`. A key is `(system, tonic pitch class, scale shape, confidence)`:
+its tonic is a pitch class within one period of the pitch system — octave-free and
+spelling-free — not a key signature, and its mode is a `ScaleShape` (an interval pattern)
+rather than a fixed major/minor enum. Display names (and the C♯-versus-D♭ enharmonic
+choice) are a separate, display-time `KeyNaming` layer, never stored. "No key" is the
+absence of a key, never a sentinel; a key whose pitch system is unspecified or unknown to
+this build decodes to no key. Instrument/type is a single, correctable label and is a separate
+concept from the multi-label, scored tag sets above. An origin is recorded exactly as the
+importer supplied it, with no licence assertion, validation or normalisation.
 
 ### AudioLibraryPersistence
 
@@ -319,6 +359,27 @@ message WaveDetailData {
   repeated FeatureSet feature_sets = 21; // Model-keyed feature analyses
   repeated TagSet tag_sets = 22;         // Tags keyed by (model, vocabulary version)
   int32 freq_layout_version = 23;        // WaveDetails.FREQUENCY_LAYOUT_VERSION; 0 = unrecorded
+  optional InstrumentEstimate instrument = 24; // computed + user InstrumentClassification
+  optional KeyEstimate key = 25;         // computed + user MusicalKey
+  optional TempoEstimate tempo = 26;     // computed + user TempoValue
+  optional SampleOrigin origin = 27;     // source_name, pack_name, source_url
+}
+
+message KeyEstimate {                    // InstrumentEstimate and TempoEstimate have the same shape
+  optional MusicalKey computed = 1;      // written by analysis
+  optional MusicalKey user = 2;          // written only by a user correction
+}
+
+message MusicalKey {
+  PitchSystem system = 1;                // top-level enum; shared with KeyPositionData
+  int32 tonic = 2;                       // tonic PITCH CLASS in [0, period); 0 = C for WESTERN_CHROMATIC
+  optional ScaleReference scale = 3;     // mode as a shape (intervals authoritative, name advisory)
+  optional double confidence = 4;        // unset for a user correction
+}
+
+message ScaleReference {
+  repeated int32 intervals = 1;          // step sizes from the tonic, in system steps
+  optional string name = 2;              // advisory label, e.g. "major"/"minor"
 }
 
 message TagSet {
@@ -355,12 +416,96 @@ This is acceptable: the keyed data is derived, recomputable feature data (the
 cost of the loss is recomputation on the next launch of the newer application),
 while the legacy unkeyed slot the old release understands survives intact.
 
+### Sample metadata and backward compatibility
+
+The instrument, key, tempo and origin fields (24–27) are additive in the same way: a
+record written before they existed decodes with all four absent, and an earlier release
+reads a record carrying them without error. The re-save caveat above applies with a
+harder consequence, however. The computed slots are recomputable, but a **user
+override** and an **origin** are not: if an earlier release re-saves a record (for
+example after its own background analysis touches it), it drops those fields for good.
+This loss on a downgrade-and-resave is accepted; within a release that knows the fields,
+every write goes through `AudioLibraryPersistence.encode`, so nothing is lost.
+`AudioLayerGroupPersistence.extractChannels` copies the message with `toBuilder()` and so
+carries the fields into a channel-subset copy unchanged.
+
+## Importing Sample Packs
+
+A ZIP archive of samples — a sample pack — is imported through `SamplePackArchive`,
+which expands the archive into a destination directory inside the library, places
+every supported audio file, indexes it by content and queues it for analysis
+through the library's existing path. The archive is never stored as a library item.
+
+`SamplePackArchive` is a specialization of the general-purpose archive layer in
+`org.almostrealism.io.archive` (`ar-io`): `Archive` owns the ZIP central-directory
+reading and the safe streaming extraction engine, and `SamplePackArchive` teaches
+that engine what a sample pack is — which entries are audio the library reads, how
+a streamed file is validated as a WAV, and how content already in the library is
+recognised — then runs the audio-side indexing and analysis once the files are
+placed.
+
+```java
+SamplePackArchive archive = new SamplePackArchive(Paths.get("/downloads/MyPack.zip"));
+PackImportReport report = archive.importInto(library, Paths.get("Packs/MyPack"));
+report.analysis().join(); // optional: wait for the queued analysis to finish
+```
+
+A relative destination is resolved against the library root; an absolute one is
+used as given, and in both cases it must lie inside the library root or the call
+throws `IllegalArgumentException`. The archive's own folder structure is kept
+exactly — no level is added or stripped.
+
+### The report
+
+`PackImportReport` records the fate of every entry, split into three lists, plus
+an `analysis` future that completes once the imported and already-present samples
+have been analysed:
+
+- `imported` — entries placed as new files (`reason == null`, with `file` and
+  `identifier` set).
+- `skipped` — `UNSUPPORTED_FORMAT` (not a `.wav`), `METADATA` (`__MACOSX`,
+  `.DS_Store`, AppleDouble, `Thumbs.db`, `desktop.ini`), and `ALREADY_PRESENT`
+  (content already in the library or earlier in this archive — `file` points at
+  the existing file).
+- `rejected` — `UNSAFE_PATH`, `ABSOLUTE_PATH`, `SYMLINK`, `DUPLICATE_ENTRY`,
+  `PATH_CONFLICT`, `INVALID_CONTENT` (for a sample pack, a `.wav` whose bytes are
+  not a readable WAV), `CORRUPT_ENTRY`, and on an abort the entry at which it
+  stopped.
+
+The `outcome` is `COMPLETED` when every entry was examined on its own merits, or
+`ABORTED` when an archive-level problem (a limit, a destination I/O failure, or
+interruption) rolled the whole import back. On `ABORTED`, `imported` is empty
+because the placed files were removed, while `skipped` and `rejected` still
+describe what was examined before the abort.
+
+### Safety and limits
+
+Entry paths are checked for zip-slip, absolute names and pre-existing symlinks in
+the destination; symbolic-link, encrypted and duplicate-name entries are rejected
+from the archive's central directory before any data is read; and
+`org.almostrealism.io.archive.ArchiveLimits` bounds the import. `ArchiveLimits.DEFAULT`
+allows 10 000 entries, 8 GiB expanded in total, 2 GiB per entry and a 100:1
+compression ratio; derive a variant with the `with…` copies and pass it to
+`importInto`. A limit breach aborts and rolls back. These defences live in the
+general `Archive` layer, so any archive extraction gets them, not only sample-pack
+import.
+
+### Re-import is idempotent
+
+Every entry is identified by the MD5 of its bytes — the library's own content
+identifier — as it streams. Content already in the library, or earlier in the same
+archive, is skipped as `ALREADY_PRESENT` and no file is written. Re-importing the
+same archive, into the same destination or another, therefore places nothing new
+and adds no records; the report points each entry at the existing file.
+
 ## File Organization
 
 ```
 audio/
 ├── src/main/java/org/almostrealism/audio/
 │   ├── AudioLibrary.java              # Main library class
+│   ├── SamplePackArchive.java         # ZIP sample-pack import (extends ar-io Archive)
+│   ├── PackImportReport.java          # Import result (wraps ar-io ArchiveReport)
 │   ├── data/
 │   │   ├── WaveDataProvider.java      # Provider interface
 │   │   ├── FileWaveDataProvider.java  # File-based provider

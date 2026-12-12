@@ -6,7 +6,7 @@
 
     <groupId>org.almostrealism</groupId>
     <artifactId>common</artifactId>
-    <version>0.78</version>
+    <version>0.79</version>
 
 	<properties>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -19,7 +19,7 @@
 		<protoc.version>3.21.7</protoc.version>
 
 		<!-- TODO - These should not be necessary -->
-		<javafx.version>21</javafx.version>
+		<javafx.version>21.0.13.1</javafx.version>
 		<javafx.classifier>mac-aarch64</javafx.classifier>
 
 		<!--

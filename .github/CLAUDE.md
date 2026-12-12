@@ -1549,7 +1549,7 @@ once an hour (`schedule`), so a round that is due, or a tracker task marked
 ready, does not wait for the next merge. The jobs are `plan-next-task` (Project Manager),
 `plan-release-task` (Task Planning), `doc-qa`
 (Quality Assurance), `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective` and `backlog-triage`. The `plan-next-task`, `doc-qa` and `defect-hunt`
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage` and `security-qa`. The `plan-next-task`, `doc-qa` and `defect-hunt`
 jobs were separate workflows with byte-identical triggers; merging them keeps the
 Actions sidebar navigable without changing what any of them does, and each job
 added since — `plan-release-task` among them — lands here for the same reason.
@@ -1571,11 +1571,11 @@ the window needs a controller-side reservation that the round takes before it
 creates its branch; until one exists, this check removes the common case (a
 round that starts while intake is already closed).
 
-The eleven QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
-`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`) share a shape:
+The twelve QA-style jobs (`doc-qa`, `defect-hunt`, `flaky-qa`, `coverage-qa`,
+`consolidation-qa`, `concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`) share a shape:
 `tools/ci/qa-cadence.sh` decides whether to run from the job's own
 `BRANCH_PREFIX` (`qa/docs-`, `qa/defect-`, `qa/flaky-`, `qa/coverage-`, `qa/consolidate-`,
-`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`), `tools/ci/archive-stale-workstreams.sh` retires
+`qa/concept-`, `qa/generalize-`, `qa/performance-`, `qa/pdsl-`, `qa/retro-`, `qa/backlog-triage-`, `qa/security-`), `tools/ci/archive-stale-workstreams.sh` retires
 the previous rounds, then a branch is created, a prompt built from
 `tools/ci/prompts/`, a workstream registered, and a coding-agent job submitted with
 `AUTO_CREATE_PR`. A new QA job follows that sequence; it does not need new
@@ -1652,10 +1652,10 @@ input.
 
 Each QA job's `MIN_INTERVAL_DAYS` is 1 (`backlog-triage`), 2 (`defect-hunt`,
 `coverage-qa`, `consolidation-qa`, `performance-qa`), 5 (`doc-qa`, `concept-qa`,
-`generalization-qa`, `pdsl-qa`) or 7 (`flaky-qa`, `qa-retrospective`). Every one of
+`generalization-qa`, `pdsl-qa`) or 7 (`flaky-qa`, `qa-retrospective`, `security-qa`). Every one of
 them also has its own boolean `workflow_dispatch` input,
 `ignore_interval_<job>` (`docs`, `defect_hunt`, `flaky`, `coverage`, `consolidation`,
-`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
+`concept`, `generalization`, `performance`, `pdsl`, `retrospective`, `backlog_triage`, `security`), passed to `qa-cadence.sh` as `IGNORE_INTERVAL`. It lifts
 only the interval: a round still in progress holds it off either way — a PR from
 the job's previous round is still open, or (via `PR_GRACE_HOURS`, set to 24 on
 every QA gate) its branch is younger than that window and has not opened one yet.
@@ -1707,12 +1707,13 @@ checks that, and that neither planning job runs `open-pr-backlog.sh`.
 
 `MAX_OPEN_PRS` is the reviewer's capacity, set by the owner. It is **not** a
 count of QA rounds, so adding a round does not raise it. `flaky-qa`,
-`concept-qa`, `generalization-qa` and `backlog-triage` are **pilots**: each is
-gated by the shared value like every QA round.
+`concept-qa`, `generalization-qa`, `backlog-triage` and `security-qa` are
+**pilots**: each is gated by the shared value like every QA round.
 `test_the_flaky_pilot_does_not_raise_the_open_pr_limit`,
 `test_the_concept_pilot_does_not_raise_the_open_pr_limit`,
-`test_the_generalization_pilot_does_not_raise_the_open_pr_limit` and
-`test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit` (which read the
+`test_the_generalization_pilot_does_not_raise_the_open_pr_limit`,
+`test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit` and
+`test_the_security_pilot_does_not_raise_the_open_pr_limit` (which read the
 pilots from the test file's `_PILOTS` list) pin the value, so it changes on purpose.
 
 `plan-next-task` keeps **exactly one** planning round open, because every round
@@ -1988,17 +1989,49 @@ daily runs do not accumulate branches. Like `flaky-qa`, `concept-qa` and
 `MIN_INTERVAL_DAYS` is 1, because the backlog grows every day. Its template is
 this repository's own, passed by path.
 
+`security-qa` is the pilot security-review round
+(`tools/ci/prompts/security-review.txt`). None of the other rounds looks for
+*security* problems on purpose, so this one does: it takes ONE bounded security
+area per run (shell/process execution, path traversal, deserialization,
+authorization, secrets handling, GitHub Actions posture, dependency audit, or the
+agent-harness guardrails themselves) and goes deep, rotating across runs so the
+whole surface is covered over weeks. Its deliverable is a fix and a regression
+test that asserts the safe behaviour, never an exploit; a graceful decline of an
+item outside what the agent may help with is a first-class outcome, and an honest
+"this area is sound" is a real result. Like `flaky-qa`, `concept-qa`,
+`generalization-qa` and `backlog-triage` it is a **pilot**, gated by the shared
+`MAX_OPEN_PRS`. Its `MIN_INTERVAL_DAYS` is 7, tied with `flaky-qa` and the
+retrospective for the longest, because a security finding needs careful human
+triage and findings must not pile up faster than the owner can review and (for
+sensitive ones) handle them privately. It pins `claude/opus` at `effort: max`, as
+`generalization-qa`/`performance-qa`/`pdsl-qa` do — security reasoning (is this
+reachable? what is the real impact? is this input trusted?) is the synthesis a
+model under-thinks at lower effort — and keeps the test lock on, since a fix adds
+a regression test and must not weaken what existing tests assert. It files
+findings as ordinary backlog tracker tasks with `tracker_create_task`, which needs
+no tracker role (the same way `concept-qa` and `generalization-qa` file their
+out-of-scope follow-ups), so unlike `backlog-triage` it grants **no**
+`tracker-capabilities`. Where a finding's detail may be described is data, not a
+prompt rewrite: the caller selects the public findings fragment
+(`security-findings-public.txt`) through a `SECURITY_FINDINGS_FRAGMENT`
+template-var, the way the retrospective selects its visibility fragment, so a
+private consumer would select `security-findings-private.txt` instead. It carries
+no `ENFORCE_CHANGES` (an honestly empty-handed round is valid) and no
+`REQUIRED_LABELS` (it reads and fixes code, needing no Metal). Its template is this
+repository's own, passed by path and read as data, not offered as a built-in
+selector.
+
 Each job carries its **own** `concurrency` group — except the two planning
 jobs, which share `project-branches` because they share one limit (see above) —
 (`project-branches`, `quality-assurance`, `defect-hunt`, `flaky-qa`, `coverage-qa`, `consolidation-qa`,
-`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, none cancelling in progress), so they serialize
+`concept-qa`, `generalization-qa`, `performance-qa`, `pdsl-qa`, `qa-retrospective`, `backlog-triage`, `security-qa`, none cancelling in progress), so they serialize
 independently rather than queueing behind one another. Workflow-level
 concurrency would couple them — do not add one.
 
 A `workflow_dispatch` selects a single job via the `agent` input
 (`all` | `project-manager` | `quality-assurance` | `defect-hunt` | `flaky` | `coverage` |
 `consolidation` | `concept` | `generalization` | `performance` | `pdsl` | `retrospective` |
-`backlog-triage`); `force` is passed through to
+`backlog-triage` | `security`); `force` is passed through to
 whichever job runs, and each `ignore_interval_*` input reaches only its own job. Each job's
 `if` is written as `github.event_name != 'workflow_dispatch' || ...` so a push
 to master runs all of them. Adding a job means adding its selector to that
@@ -2172,8 +2205,8 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   `dispatch-workflow` (`verify-completion.yaml`) and `approvers` (empty — the
   caller passes its own `PLAN_APPROVERS`). It is the exception noted above: it
   checks out nothing, runs no framework script and holds no controller secret.
-  This repository's `ready-plan.yaml` is its `pull_request_target` caller; see
-  "What the `Plan Ready` workflow does" below.
+  This repository's `pr-target-ready-plan.yaml` is its `pull_request_target`
+  caller; see "What the `Plan Ready` workflow does" below.
 
 `tools/tests/test_reusable_workflows.py` pins the trust rule for the first five,
 and runs the release, plan-detection and docs-only steps for real; it pins
@@ -2190,7 +2223,7 @@ their checks still apply to the steps that run.
 It starts implementation when the owner approves a plan by marking its pull
 request **ready for review**. It is a reusable workflow
 (`.github/workflows/plan-ready.yaml`, `workflow_call`) with a thin caller:
-`.github/workflows/ready-plan.yaml` is this repository's
+`.github/workflows/pr-target-ready-plan.yaml` is this repository's
 `pull_request_target` caller, and another repository calls `plan-ready.yaml`
 the same way to get its own plans implemented on ready-for-review (see "The
 other reusable workflows" above). The caller owns the trigger, the per-head
@@ -2211,7 +2244,7 @@ keeps its ordinary meaning (work under review); such a PR is not a draft and not
 docs-only, so this workflow does nothing with it.
 
 **The caller must stay in its own file, for the same reason `Cancel Merged PR
-Runs` does.** The caller (`ready-plan.yaml`) is triggered by
+Runs` does.** The caller (`pr-target-ready-plan.yaml`) is triggered by
 `pull_request_target` (`types: [ready_for_review]`, base `master`), which grants
 a writable token in the base-repository context, so GitHub runs the base
 branch's copy of the caller and the `plan-ready.yaml` it names — the PR's branch
@@ -2273,7 +2306,7 @@ not.
 ### The `PLAN_APPROVERS` repository variable
 
 A space-, comma- or newline-separated list of GitHub logins allowed to approve a
-plan by marking its draft PR ready for review. The caller (`ready-plan.yaml`)
+plan by marking its draft PR ready for review. The caller (`pr-target-ready-plan.yaml`)
 passes it to `plan-ready.yaml` as the `approvers` input, which dispatches the
 implementation workflow only for a sender in the list. It is a
 repository **variable**, not a workflow value, so the allowlist changes without a
@@ -2281,9 +2314,39 @@ commit and is never present on a fork. **Unset means no one can approve this
 way** — the transition then dispatches nothing, which is the intended
 fail-closed default, not a misconfiguration to "fix" by dropping the check.
 
+### The `pr-target-*.yaml` naming convention
+
+Every workflow triggered by `pull_request_target` is named `pr-target-*.yaml`.
+Today that is exactly three: `pr-target-register-workstream.yaml`,
+`pr-target-ready-plan.yaml` and `pr-target-cancel-merged-pr-runs.yaml`.
+
+The convention exists because of how GitHub governs this trigger on a **public**
+repository. The default Actions event policy blocks `pull_request_target`, and
+the owner re-enables it with a single event-policy entry restricted to trusted
+actors. That entry's target field takes **one** path pattern, not a list, so
+every `pull_request_target` workflow has to share a prefix for one pattern to
+reach all of them — `.github/workflows/pr-target-*.yaml`. The shared prefix lets
+that one pattern cover exactly these workflows and nothing else, so every other
+workflow stays unrestricted.
+
+Two rules keep the pattern exact as workflows change:
+
+- a workflow that **gains** a `pull_request_target` trigger must be renamed to
+  the `pr-target-` prefix (with `git mv`, to keep history);
+- a workflow **without** that trigger must not use the prefix.
+
+`tools/tests/test_pr_target_workflow_naming.py` enforces both directions, so a
+new or retriggered workflow fails the test rather than silently falling outside
+(or inside) the owner's policy pattern. Reusable workflows triggered only by
+`workflow_call` — such as `plan-ready.yaml`, which `pr-target-ready-plan.yaml`
+calls — are **not** renamed: they carry no `pull_request_target` trigger of
+their own, and their file paths are a public interface that downstream
+repositories reference with
+`uses: almostrealism/common/.github/workflows/<file>@master`.
+
 ### What the `Cancel Merged PR Runs` workflow does
 
-Lives in `.github/workflows/cancel-merged-pr-runs.yaml`. When a PR is merged it
+Lives in `.github/workflows/pr-target-cancel-merged-pr-runs.yaml`. When a PR is merged it
 cancels that PR's still-running "Build and Test" runs, via
 `tools/ci/cancel-merged-pr-runs.sh`. Merging is already a decision that the
 checks passed, and the merge commit's own master pipeline re-runs them; the
@@ -2322,7 +2385,7 @@ or a workstream that names no repository, is never enough.
 
 ### What the `Register Workstream` workflow does
 
-Lives in `.github/workflows/register-workstream.yaml`. It registers a pull
+Lives in `.github/workflows/pr-target-register-workstream.yaml`. It registers a pull
 request's head branch as a FlowTree workstream on `pull_request_target`
 (`opened`, `reopened`, `synchronize`, base `master`), by running
 `tools/ci/register-workstream.sh`.

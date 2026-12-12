@@ -28,6 +28,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -60,8 +61,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * @see WaveData
  */
 public class FileWaveDataProvider extends WaveDataProviderAdapter implements PathResource {
-	/** Paths of files that failed to load; these are skipped on subsequent access attempts. */
-	private static final List<String> corruptFiles = new ArrayList<>();
+	/**
+	 * Paths of files that failed to load; these are skipped on subsequent access
+	 * attempts. Synchronized because analysis threads record failures while
+	 * {@link #forget(String)} removes entries.
+	 */
+	private static final List<String> corruptFiles = Collections.synchronizedList(new ArrayList<>());
 
 	/**
 	 * Cache mapping file paths to their MD5-based identifier strings. A
@@ -142,6 +147,28 @@ public class FileWaveDataProvider extends WaveDataProviderAdapter implements Pat
 				return null;
 			}
 		});
+	}
+
+	/**
+	 * Forgets everything this type has cached about the given path: its content
+	 * identifier and any record that a read of it failed. The next provider at
+	 * that path recomputes the MD5 from the file's current bytes and reads the
+	 * file again rather than reporting it corrupt.
+	 *
+	 * <p>Both path-keyed caches are otherwise never invalidated, so a path
+	 * rewritten with different content in the same JVM would report its old
+	 * identity, and a valid file written where a malformed one once failed to
+	 * read would be reported unreadable. Code that writes new content to a path a
+	 * provider may already have read (sample-pack import placing a file), or that
+	 * probes a temporary file it is about to delete, calls this. It is on this
+	 * type because this type owns the caches.</p>
+	 *
+	 * @param path the file path to forget; a null path is ignored
+	 */
+	public static void forget(String path) {
+		if (path == null) return;
+		identifiers.remove(path);
+		corruptFiles.removeIf(path::equals);
 	}
 
 	/**

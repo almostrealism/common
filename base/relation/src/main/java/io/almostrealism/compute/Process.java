@@ -131,16 +131,50 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 	}
 
 	/**
+	 * Returns the processes, among or beneath this process's children, whose memory this
+	 * process overwrites in full every time it runs, so that no value the memory held before
+	 * survives: the destination of an assignment that covers all of it, the target of a copy
+	 * that covers all of it, or the destinations of the members of a list. A wrapper reports
+	 * the destinations of the process it wraps. A write to part of some memory, or to a part
+	 * that depends on a value known only when the process runs, is not reported.
+	 *
+	 * <p>Reporting fewer destinations than a process overwrites is always safe; reporting more
+	 * is not: an analysis of which values cross from one pass of an operation to the next
+	 * treats a reported destination as holding nothing of the last pass.</p>
+	 *
+	 * <p>The collection is {@link ProcessCollection#isComplete() complete} when running this
+	 * process touches no memory, beyond that of its {@link #getChildren() children} and the
+	 * result it allocates itself, which a walk of the process tree cannot find. An analysis
+	 * that must find every region an operation touches, such as the analysis behind sharing
+	 * the memory of transient buffers, treats a process whose destinations are incomplete as
+	 * opaque.</p>
+	 *
+	 * <p>The default reports no destinations. They are complete for a process with children,
+	 * which is trusted to touch only what they produce, and incomplete for a process without
+	 * children, whose work nothing is known about (a producer created from a closure over a
+	 * collection, for example). A leaf that is known to touch nothing the tree cannot find,
+	 * such as a computation or a producer that only allocates its result, overrides it.</p>
+	 *
+	 * @return the processes whose memory this process overwrites, possibly empty, and whether
+	 *         the walk of this process's tree finds all the memory it touches
+	 */
+	default ProcessCollection getDestinations() {
+		Collection<P> children = getChildren();
+		return ProcessCollection.empty(children != null && !children.isEmpty());
+	}
+
+	/**
 	 * Optimizes this process using the default base context.
 	 *
-	 * <p>This is a convenience method equivalent to calling
-	 * {@code optimize(ProcessContext.base())}.</p>
+	 * <p>This is the entry point of an optimization pass with this process as its root,
+	 * equivalent to calling {@code optimize(ProcessContext.base(this))}: the context carries
+	 * the {@link ProcessReaders reader counts} of the graph below this process.</p>
 	 *
 	 * @return the optimized process
 	 * @see #optimize(ProcessContext)
-	 * @see ProcessContext#base()
+	 * @see ProcessContext#base(Process)
 	 */
-	default Process<P, T> optimize() { return optimize(ProcessContext.base()); }
+	default Process<P, T> optimize() { return optimize(ProcessContext.base(this)); }
 
 	/**
 	 * Optimizes this process and its children using the given context.
@@ -379,10 +413,54 @@ public interface Process<P extends Process<?, ?>, T> extends Node, Supplier<T>, 
 			}
 
 			@Override
+			public ProcessCollection getDestinations() {
+				return supplier instanceof Process ?
+						((Process<P, T>) supplier).getDestinations() : ProcessCollection.empty(false);
+			}
+
+			@Override
 			public long getOutputSize() {
 				return supplier instanceof Process ?
 						((Process<P, T>) supplier).getOutputSize() :
 						Process.super.getOutputSize();
+			}
+		};
+	}
+
+	/**
+	 * Creates a process around a supplier whose work touches only the given inputs, exposing
+	 * those inputs as its children. This is for work done on the host, such as a copy into a
+	 * caller's collection or a diagnostic that inspects a value: the work stays opaque, but an
+	 * analysis of the memory an operation touches can see what it reads and writes, which it
+	 * cannot through {@link #of(Supplier)}.
+	 *
+	 * <p>The supplier's work must not touch memory other than that of the inputs, so memory it
+	 * writes, such as the destination of a copy, is one of the inputs too. The process declares
+	 * no {@link #getDestinations() destinations}, so an analysis treats every input as read.
+	 * Inputs that are not themselves processes are wrapped by {@link #of(Supplier)}.</p>
+	 *
+	 * @param <T>      the result type
+	 * @param supplier the supplier to wrap
+	 * @param inputs   every producer whose memory the supplier's work reads or writes
+	 * @return a process that delegates to the supplier and has the inputs as its children
+	 */
+	static <T> Process<Process<?, ?>, T> of(Supplier<T> supplier, Supplier<?>... inputs) {
+		List<Process<?, ?>> children = new ArrayList<>();
+		for (Supplier<?> input : inputs) {
+			if (input != null) {
+				children.add(asProcess(input));
+			}
+		}
+
+		return new Process<>() {
+			@Override
+			public Collection<Process<?, ?>> getChildren() {
+				return Collections.unmodifiableList(children);
+			}
+
+			@Override
+			public T get() {
+				return supplier.get();
 			}
 		};
 	}

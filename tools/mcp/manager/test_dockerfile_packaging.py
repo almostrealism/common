@@ -260,9 +260,19 @@ def _repository_documents():
     return sorted(found)
 
 
+def _matches_exclusion(path, entry):
+    """Whether ``path`` is covered by a single ``INDEX_EXCLUSIONS`` entry,
+    mirroring the matching in :func:`docs_retriever.is_indexed`."""
+    if entry.endswith("/"):
+        return path.startswith(entry)
+    if "*" in entry or "?" in entry:
+        return fnmatch.fnmatch(path, entry)
+    return path == entry
+
+
 def _excluded(path):
     """Whether ``path`` is named by ``INDEX_EXCLUSIONS``."""
-    return any(path.startswith(e) if e.endswith("/") else path == e
+    return any(_matches_exclusion(path, e)
                for e in docs_retriever.INDEX_EXCLUSIONS)
 
 
@@ -301,8 +311,7 @@ class CorpusCoverageTests(unittest.TestCase):
         documents = _repository_documents()
         for entry in docs_retriever.INDEX_EXCLUSIONS:
             self.assertTrue(
-                any(_excluded(p) and (p.startswith(entry) or p == entry)
-                    for p in documents),
+                any(_matches_exclusion(p, entry) for p in documents),
                 f"INDEX_EXCLUSIONS entry {entry!r} matches no document")
 
 
