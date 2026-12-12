@@ -146,6 +146,49 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     /**
+     * An agent edit the staging guardrails reject while the agent resolves a
+     * dependent merge is left out of the merge commit, and that omission is
+     * recorded as a dependent-repo failure naming the file and its reason, as
+     * the non-merge dependent path records a skipped file. The harness's own
+     * {@code commit.txt}, which the guardrails also skip, is not reported.
+     */
+    @Test(timeout = 120000)
+    public void rejectedEditInResolvedMergeIsRecordedAsFailure()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+        Files.writeString(depClone.resolve("agent-output.log"), "excluded by pattern\n",
+                StandardCharsets.UTF_8);
+        Files.writeString(depClone.resolve("commit.txt"), "Resolve the dependent conflict\n",
+                StandardCharsets.UTF_8);
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        handler.handleDependentRepos(setup);
+
+        Assert.assertEquals("the resolved merge must still be pushed",
+                1, handler.getDependentRepoPushes().size());
+        Assert.assertEquals("the commit must be a two-parent merge commit",
+                2, git(depClone, "rev-list", "--parents", "-n", "1", "HEAD").trim().split("\\s+").length - 1);
+        Assert.assertTrue("the rejected file must not be in the merge commit",
+                git(depClone, "ls-tree", "--name-only", "HEAD").lines()
+                        .noneMatch("agent-output.log"::equals));
+
+        List<String> failures = handler.getDependentRepoFailures();
+        Assert.assertEquals("exactly one failure must record the skipped edit: " + failures,
+                1, failures.size());
+        String failure = failures.get(0);
+        Assert.assertTrue("the failure must name the repo: " + failure,
+                failure.startsWith(depClone.toString() + " (merge committed, but these files were skipped: "));
+        Assert.assertTrue("the failure must name the rejected file and its reason: " + failure,
+                failure.contains("agent-output.log (excluded pattern)"));
+        Assert.assertFalse("a harness artifact must not be reported as lost work: " + failure,
+                failure.contains("commit.txt"));
+    }
+
+    /**
      * A base-branch merge that carries a change to a tracked {@code .flowtree/}
      * artifact must not commit that change: the structural guard never commits a
      * FlowTree artifact, so the resolved merge keeps the target branch's own

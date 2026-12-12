@@ -212,6 +212,29 @@ class RepositoryCommitter implements ConsoleFeatures {
     }
 
     /**
+     * Returns the skipped entries that name the agent's work rather than a
+     * harness artifact: {@link #getSkippedFiles()} without the entries whose path
+     * {@link GitOperations#isExcludedPath(String)} names (such as
+     * {@code commit.txt}) or that are FlowTree artifacts excluded from commit.
+     * Those artifacts are never meant to be committed, so their absence from a
+     * commit is not a change the agent lost.
+     *
+     * @return the skipped entries, each with its reason suffix, that the commit dropped
+     */
+    List<String> getSkippedWork() {
+        List<String> work = new ArrayList<>();
+        for (String entry : skippedFiles) {
+            int reason = entry.indexOf(" (");
+            String path = reason < 0 ? entry : entry.substring(0, reason);
+            if (!GitOperations.isExcludedPath(path)
+                    && !FlowtreeArtifacts.isExcludedFromCommit(path, flowtreeCommitWhitelist)) {
+                work.add(entry);
+            }
+        }
+        return work;
+    }
+
+    /**
      * Returns the paths whose agent resolution was committed under the owner's
      * {@code accepted_merge_resolutions} grant, for the commit's
      * {@code Merge-Resolution-Accepted} trailer.

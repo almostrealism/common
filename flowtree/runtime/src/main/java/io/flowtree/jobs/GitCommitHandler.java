@@ -497,6 +497,13 @@ class GitCommitHandler implements ConsoleFeatures {
      * cannot settle. The resolved merge is then pushed so it is published even
      * when the agent changed nothing else in the repository.
      *
+     * <p>A guardrail-rejected agent edit that the committer settled back to a
+     * clean side of the merge is not in the commit, so it is recorded in
+     * {@link #getDependentRepoFailures()} exactly as
+     * {@link #commitDependentChanges} records a skipped file — otherwise the
+     * dropped edit would leave no trace. Harness artifacts are not reported; see
+     * {@link RepositoryCommitter#getSkippedWork()}.</p>
+     *
      * <p>Before committing, the in-progress merge is verified to be the one the
      * setup started: the active {@code MERGE_HEAD} must still resolve to the
      * recorded merge parent. An in-progress merge for which the setup recorded no
@@ -538,9 +545,13 @@ class GitCommitHandler implements ConsoleFeatures {
         RepositoryCommitter committer = new RepositoryCommitter(job, depPath,
                 stagingConfig, flowtreeCommitWhitelist);
         committer.stageAndCommit();
-        // TODO(review): committer.getSkippedFiles() is discarded here, so rejected agent edits in a dependent merge never reach dependentRepoFailures
         if (committer.getCommitHash() != null) {
             dependentRepoCommits.add(depPath);
+            List<String> skippedWork = committer.getSkippedWork();
+            if (!skippedWork.isEmpty()) {
+                dependentRepoFailures.add(depPath + " (merge committed, but these files were skipped: "
+                        + String.join(", ", skippedWork) + ")");
+            }
         }
         publishDependent(repoSetup, depPath, gitOps);
     }
