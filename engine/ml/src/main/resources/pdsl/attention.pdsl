@@ -176,7 +176,7 @@ layer attention_qk_norm(heads: int, kv_heads: int, head_size: int,
 
     branch keys {
         dense(wk, bk)
-        rmsnorm(qk_norm_k, 1e-6)
+        rmsnorm(qk_norm_k, epsilon)
         rotate_heads(kv_heads, head_size, freq_cis, position)
         repeat_each(heads / kv_heads)
         cache_write(key_cache, position)
@@ -189,7 +189,7 @@ layer attention_qk_norm(heads: int, kv_heads: int, head_size: int,
     }
 
     dense(wq, bq)
-    rmsnorm(qk_norm_q, 1e-6)
+    rmsnorm(qk_norm_q, epsilon)
     rotate_heads(heads, head_size, freq_cis, position)
     attend(heads, head_size, position, key_cache, value_cache)
     dense(wo)
