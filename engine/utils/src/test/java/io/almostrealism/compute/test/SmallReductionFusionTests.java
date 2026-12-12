@@ -371,6 +371,36 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	}
 
 	/**
+	 * A sum nested under another process builds its own context for its children rather than
+	 * handing the ancestor's context back unchanged: its input and its output destination make
+	 * two children, so its group size of 40 is folded over the width of 2 inherited from the
+	 * binary multiply above it, and the inherited width still leaves the sum's own width out.
+	 */
+	@Test(timeout = 60000)
+	public void nestedSumContextFoldsOwnExpansionWidth() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection x = new PackedCollection(shape(100)).randFill();
+		PackedCollection y = new PackedCollection(shape(100)).randFill();
+
+		ParallelProcess<?, ?> outer = (ParallelProcess<?, ?>) Process.asProcess(multiply(cp(x), cp(y)));
+		ParallelProcessContext ancestor = ParallelProcessContext.of(0, outer);
+		Assert.assertEquals("Width of the enclosing multiply", 2, ancestor.getExpansionWidth());
+
+		AggregatedProducerComputation sum = similaritySum(a, b);
+		Assert.assertTrue("The sum has more than one child", sum.getChildren().size() > 1);
+
+		ParallelProcessContext context = sum.createContext(ancestor);
+		Assert.assertNotSame("The sum builds its own context", ancestor, context);
+		Assert.assertEquals("Aggregation count recorded by the nested sum", 40,
+				context.getAggregationCount());
+		Assert.assertEquals("Expansion width including the nested sum", 80,
+				context.getExpansionWidth());
+		Assert.assertEquals("Expansion width inherited from the nested sum's ancestors", 2,
+				context.getInheritedExpansionWidth(sum));
+	}
+
+	/**
 	 * Builds the reduction of the similarity graph {@code sum(a * b, 1)}.
 	 *
 	 * @param a the first operand
