@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
 #
-# FlowTree Agent entrypoint.
+# FlowTree agent worker entrypoint.
 #
-# Starts a FlowTree Server that connects outbound to the controller
-# and executes ClaudeCodeJob instances via Claude Code CLI.
+# The agent image is the per-job worker a host Server's docker/colima Node
+# starts, once per job. This entrypoint checks the container's mounts,
+# applies the git identity, and runs one io.flowtree.jobs.CodingAgentJobWorker:
+# the worker reads the encoded job from standard input, runs it, writes its
+# framed result to standard output, and exits. It never starts a FlowTree
+# Server — the Server runs on the host and owns this container's Node.
 #
-# Required environment:
-#   CLAUDE_CODE_OAUTH_TOKEN  - OAuth token from `claude setup-token`
-#   FLOWTREE_ROOT_HOST       - Controller hostname
-#
-# Optional environment:
-#   FLOWTREE_ROOT_PORT       - Controller port (default: 7766)
-#   FLOWTREE_NODE_ID         - Human-readable node identifier
-#   FLOWTREE_WORKING_DIR     - Workspace parent for repo checkouts
-#   MAVEN_OPTS               - JVM options (default: -Xmx2048m)
-#   GIT_USER_NAME            - Git author name for commits
-#   GIT_USER_EMAIL           - Git author email for commits
+# Environment (forwarded by the Node from the host Server's environment;
+# everything else the job needs rides the serialized job itself):
+#   CLAUDE_CODE_OAUTH_TOKEN  - agent credential (or ANTHROPIC_API_KEY)
+#   FLOWTREE_ROOT_HOST       - controller hostname, for the job's tool URLs
+#   FLOWTREE_ROOT_PORT       - controller port
+#   FLOWTREE_WORKING_DIR     - container-local workspace root
+#   GIT_USER_NAME            - fallback git author name
+#   GIT_USER_EMAIL           - fallback git author email
+#   MAVEN_OPTS               - JVM options for the worker: the host's
+#                              AGENT_JVM_OPTS (default: -Xmx2048m)
 
 set -euo pipefail
 
@@ -32,10 +35,11 @@ set -euo pipefail
 # a volume. The one writable mount agents are permitted is the per-agent
 # transcript sink at /agent-transcripts, and its cross-agent isolation
 # (each agent binding a DISTINCT host subdirectory) is verified at the
-# compose level in CI by tools/ci/validate_agent_volume_isolation.py —
-# this in-container guard cannot see other containers' mounts, so it only
-# enforces the local half: the ONLY writable mount allowed here is
-# /agent-transcripts. Any other writable mount aborts startup.
+# per-job launch by the host Server's container Node, which binds a fresh
+# host subdirectory for every job — this in-container guard cannot see
+# other containers' mounts, so it only enforces the local half: the ONLY
+# writable mount allowed here is /agent-transcripts. Any other writable
+# mount aborts startup, and the Node records the job as failed.
 #
 # Read-only bind mounts (ssh keys, models, samples) are always fine — a
 # read-only mount cannot carry data from one agent to another.
@@ -74,7 +78,7 @@ _flowtree_check_mount_writability() {
 
     if [ -n "${violations}" ]; then
         cat >&2 <<EOF
-ERROR: FlowTree Agent refuses to start -- unsanctioned writable volumes are attached.
+ERROR: FlowTree agent worker refuses to start -- unsanctioned writable volumes are attached.
 
 Writable mounts detected:
 $(printf '  %s\n' ${violations})
@@ -91,12 +95,11 @@ lock file mid-job. A shared writable directory is also a cross-workstream
 data-exfiltration channel between unrelated agents.
 
 To fix the misconfiguration:
-  * Remove every 'volumes: - <path>' and 'volumes: - <src>:<dst>'
-    entry from your compose file (or '-v' flag from 'docker run')
-    that is not marked ':ro', except the per-agent transcript bind
-    '<host>/agent-N:/agent-transcripts:rw'.
-  * Each agent container must clone the repository onto its own
-    overlay filesystem. Expect a cold 'git clone' on every start --
+  * Remove every '-v' flag from 'docker run' that is not marked ':ro',
+    except the per-job transcript bind '<host>/<job>:/agent-transcripts'
+    that the host Server's container Node adds.
+  * Each job's container must clone the repository onto its own
+    overlay filesystem. Expect a cold 'git clone' for every job --
     this is deliberate: it is the only way to guarantee isolation.
   * Read-only reference mounts (ssh keys, models, samples) are fine
     and should continue to be passed as ':ro' binds.
@@ -109,21 +112,7 @@ EOF
 
 _flowtree_check_mount_writability
 
-# ── Defaults ────────────────────────────────────────────────────────
-
-export FLOWTREE_ROOT_HOST="${FLOWTREE_ROOT_HOST:?FLOWTREE_ROOT_HOST is required}"
-export FLOWTREE_ROOT_PORT="${FLOWTREE_ROOT_PORT:-7766}"
-
-# ── Auth check ──────────────────────────────────────────────────────
-
-if [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] && [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-    echo "ERROR: Neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set."
-    echo "  For Max plan: run 'claude setup-token' and set CLAUDE_CODE_OAUTH_TOKEN"
-    echo "  For API key:  set ANTHROPIC_API_KEY"
-    exit 1
-fi
-
-# ── Git identity (optional, but needed for push) ───────────────────
+# ── Git identity (fallback for repositories the job does not configure) ──
 
 if [ -n "${GIT_USER_NAME:-}" ]; then
     git config --global user.name "${GIT_USER_NAME}"
@@ -132,32 +121,16 @@ if [ -n "${GIT_USER_EMAIL:-}" ]; then
     git config --global user.email "${GIT_USER_EMAIL}"
 fi
 
-# ── Build JVM args ──────────────────────────────────────────────────
+# ── Run one job ─────────────────────────────────────────────────────
+#
+# Standard output is the worker's only channel back to the host Node, so
+# nothing above writes to it on success. The grant sits outside MAVEN_OPTS
+# so an operator setting cannot drop it. exec keeps standard input (the
+# encoded job) attached to the worker.
 
 JAVA_OPTS="${MAVEN_OPTS:--Xmx2048m}"
 
-AGENT_PROPS="/app/conf/agent.properties"
-
-# Inject the server-side working directory override if configured
-if [ -n "${FLOWTREE_WORKING_DIR:-}" ]; then
-    JAVA_OPTS="${JAVA_OPTS} -Dflowtree.workingDirectory=${FLOWTREE_WORKING_DIR}"
-fi
-
-# ── Node labels ─────────────────────────────────────────────────────
-
-if [ -n "${FLOWTREE_NODE_ID:-}" ]; then
-    export FLOWTREE_NODE_LABELS="${FLOWTREE_NODE_LABELS:-}${FLOWTREE_NODE_LABELS:+,}node-id:${FLOWTREE_NODE_ID}"
-fi
-
-# ── Launch ──────────────────────────────────────────────────────────
-
-echo "FlowTree Agent starting"
-echo "  Controller: ${FLOWTREE_ROOT_HOST}:${FLOWTREE_ROOT_PORT}"
-echo "  Node ID:    ${FLOWTREE_NODE_ID:-<auto>}"
-echo "  Workspace:  ${FLOWTREE_WORKING_DIR:-<default>}"
-
-# The grant sits outside JAVA_OPTS so an operator MAVEN_OPTS cannot drop it.
+# shellcheck disable=SC2086 # JAVA_OPTS is a list of JVM options
 exec java --enable-native-access=ALL-UNNAMED ${JAVA_OPTS} \
     -cp "/app/lib/*" \
-    io.flowtree.Server \
-    "${AGENT_PROPS}"
+    io.flowtree.jobs.CodingAgentJobWorker

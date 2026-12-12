@@ -13,6 +13,7 @@
 #   PROJECT_ROOT  the repository root
 #   AGENT_HOME    the install directory
 #   ENV_FILE      the operator's env file
+#   NODES_FILE    the operator's typed node list (optional)
 #   BUILD         true unless --no-build was given
 
 # ── Env file ───────────────────────────────────────────────────────
@@ -27,6 +28,16 @@
 read_env_key() {
     # shellcheck source=/dev/null
     ( set +u; set -a; . "${ENV_FILE}"; set +a; printf '%s' "${!1:-}" )
+}
+
+# Puts the tool path the service will run with ahead of PATH, so the tool
+# probes and the image builds find what the service finds: run.sh prepends
+# FLOWTREE_AGENT_PATH from the env file, or else its platform default, which
+# the caller passes as $1 and keeps identical to the one in its run.sh.
+apply_agent_tool_path() {
+    local agent_tool_path
+    agent_tool_path="$(read_env_key FLOWTREE_AGENT_PATH)"
+    export PATH="${agent_tool_path:-$1}:${PATH}"
 }
 
 # Fails unless the env file exists and names a controller and a credential.
@@ -186,4 +197,125 @@ stage_runtime() {
         mv "${AGENT_HOME}/lib" "${AGENT_HOME}/lib.previous"
     fi
     mv "${staging}" "${AGENT_HOME}/lib"
+}
+
+# ── Typed node list ────────────────────────────────────────────────
+#
+# A host Server runs every Node listed in NODES_FILE (see
+# ../linux/nodes.properties.example): native Nodes run jobs in-process, and
+# docker/colima Nodes start one container per job from the agent worker
+# image. The runtime reads the file with java.util.Properties, which ends a
+# key at the first `=`, `:` or whitespace; NodeKind matches the kind
+# case-insensitively while keys stay lowercase. The parser below follows the
+# same rules.
+
+# Prints one line per container Node in NODES_FILE: "<index> <kind> <context>
+# <image>", where <context> is the docker context the Node drives ("-" for the
+# ambient one) and <image> its worker image ("-" when none is configured). A
+# colima Node with no context drives Colima's own `colima` context, exactly as
+# ColimaNode resolves it. Prints nothing when there is no node list.
+container_nodes() {
+    [ -f "${NODES_FILE:-}" ] || return 0
+    awk '
+        {
+            line = $0
+            sub(/^[ \t]+/, "", line)
+            if (line == "" || line ~ /^[#!]/) next
+            if (!match(line, /^nodes\.[0-9]+\.(kind|image|context)([ \t]*[=:][ \t]*|[ \t]+)/)) next
+            key = substr(line, 1, RLENGTH)
+            value = substr(line, RLENGTH + 1)
+            sub(/[ \t]+$/, "", value)
+            sub(/[ \t]*[=:][ \t]*$/, "", key)
+            sub(/[ \t]+$/, "", key)
+            split(key, parts, ".")
+            field[parts[2] SUBSEP parts[3]] = value
+            indices[parts[2]] = 1
+        }
+        END {
+            for (i in indices) {
+                kind = tolower(field[i SUBSEP "kind"])
+                if (kind != "docker" && kind != "colima") continue
+                context = field[i SUBSEP "context"]
+                if (context == "" && kind == "colima") context = "colima"
+                if (context == "") context = "-"
+                image = field[i SUBSEP "image"]
+                if (image == "") image = "-"
+                print i, kind, context, image
+            }
+        }
+    ' "${NODES_FILE}" | sort -n
+}
+
+# Runs the docker CLI against a context, where "-" is the ambient one.
+docker_in_context() {
+    local context="$1"
+    shift
+    if [ "${context}" = "-" ]; then
+        docker "$@"
+    else
+        docker --context "${context}" "$@"
+    fi
+}
+
+# Fails unless every container Node can reach its daemon and names an image.
+# A Node whose daemon this account cannot drive would accept work it can
+# never run, so this is found out at install, not at the first job.
+require_container_runtimes() {
+    local index kind context image
+    while read -r index kind context image; do
+        if ! command -v docker >/dev/null 2>&1; then
+            echo "ERROR: ${NODES_FILE} configures a ${kind} Node, but docker is not on PATH for $(id -un)." >&2
+            exit 1
+        fi
+        if ! docker_in_context "${context}" info >/dev/null 2>&1; then
+            echo "ERROR: ${NODES_FILE} configures ${kind} Node ${index}, but 'docker info' fails for" >&2
+            echo "  $(id -un) in docker context '${context}' ('-' is the ambient context)." >&2
+            echo "  The account must be able to reach that daemon (for Docker on Linux, be in" >&2
+            echo "  the docker group; for Colima, have started 'colima start' as this account)." >&2
+            exit 1
+        fi
+        if [ "${image}" = "-" ]; then
+            echo "ERROR: ${NODES_FILE} configures ${kind} Node ${index} without nodes.${index}.image." >&2
+            exit 1
+        fi
+    done < <(container_nodes)
+}
+
+# Builds the agent worker image into every daemon a container Node drives,
+# once per distinct context and image. The image is what each Node starts per
+# job, so it must exist in that Node's own daemon — a Colima VM does not see
+# images built by Docker Desktop, nor by another account's Colima. It bundles
+# the JARs build_runtime produced, so it is rebuilt whenever they are; under
+# --no-build the images already in those daemons are left as they are.
+build_worker_images() {
+    local index kind context image built=" "
+    while read -r index kind context image; do
+        case "${built}" in
+            *" ${context}|${image} "*) continue ;;
+        esac
+        built="${built}${context}|${image} "
+        if [ "${BUILD}" != true ]; then
+            echo "Skipping the worker image ${image} for context '${context}' (--no-build)"
+            continue
+        fi
+        echo "Building the agent worker image ${image} in docker context '${context}'..."
+        docker_in_context "${context}" build \
+            -f "${PROJECT_ROOT}/flowtree/runtime/agent/Dockerfile" \
+            -t "${image}" "${PROJECT_ROOT}"
+    done < <(container_nodes)
+}
+
+# Installs the module's agent.properties with the operator's node list
+# appended. Assembled beside its destination and moved over it, so a Server
+# restarting at this moment reads either the old file or the new one.
+install_agent_properties() {
+    {
+        cat "${MODULE_DIR}/conf/agent.properties"
+        if [ -f "${NODES_FILE:-}" ]; then
+            echo ""
+            echo "# Typed node list, appended by install.sh from ${NODES_FILE}"
+            cat "${NODES_FILE}"
+        fi
+    } > "${AGENT_HOME}/conf/agent.properties.new"
+    mv "${AGENT_HOME}/conf/agent.properties.new" "${AGENT_HOME}/conf/agent.properties"
 }

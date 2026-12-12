@@ -112,7 +112,7 @@
 
                 <p>This tutorial walks through deploying the complete FlowTree coding
                 agent stack from scratch: the controller, memory server, API bridge,
-                and a pool of Claude Code agents. By the end you will have:</p>
+                and the agent host Servers that run Claude Code. By the end you will have:</p>
 
                 <ul>
                     <li>A <strong>flowtree-controller</strong> accepting agent connections and
@@ -122,8 +122,9 @@
                     <li>An <strong>ar-manager</strong> MCP server reachable from the public
                         internet via Tailscale Funnel, acting as the primary entrypoint for
                         submitting jobs and querying status</li>
-                    <li>A pool of <strong>agent containers</strong> that connect to the
-                        controller, run Claude Code headlessly, and push git changes</li>
+                    <li>An <strong>agent host Server</strong> that connects to the
+                        controller and whose Nodes run Claude Code headlessly — in-process,
+                        or in a fresh container per job — and push git changes</li>
                 </ul>
 
                 <h3>Prerequisites</h3>
@@ -165,12 +166,13 @@
               │  outbound TCP :7766
               ▼
 ┌────────────────────────────────────────────────────────┐
-│  Agent Pool  (flowtree/runtime/agent/docker-compose)           │
+│  Agent machine: one host Server (launchd / systemd)    │
 │                                                        │
 │  ┌───────────┐   ┌───────────┐   ┌───────────┐        │
-│  │  agent-1  │   │  agent-2  │   │  agent-N  │        │
-│  │  Claude   │   │  Claude   │   │  Claude   │        │
-│  │  Code CLI │   │  Code CLI │   │  Code CLI │        │
+│  │  Node 0   │   │  Node 1   │   │  Node N   │        │
+│  │  native   │   │  colima   │   │  docker   │        │
+│  │ in-process│   │ container │   │ container │        │
+│  │           │   │  per job  │   │  per job  │        │
 │  └───────────┘   └───────────┘   └───────────┘        │
 └────────────────────────────────────────────────────────┘</div>
 
@@ -199,11 +201,13 @@
                         and avoid repeating mistakes.</p>
                     </div>
                     <div class="component-card">
-                        <h4>Agent containers</h4>
+                        <h4>Agent host Servers</h4>
                         <div class="port">no inbound ports required</div>
-                        <p>Each agent connects <em>outbound</em> to the controller.
-                        Runs Claude Code headlessly, commits changes, and pushes
-                        to the target git branch. Scales horizontally.</p>
+                        <p>One host Server per agent machine connects <em>outbound</em>
+                        to the controller. Its Nodes run Claude Code headlessly —
+                        in-process, or in a fresh container per job — commit changes,
+                        and push to the target git branch. Scales by adding Nodes or
+                        machines.</p>
                     </div>
                 </div>
 
@@ -217,12 +221,12 @@
 
                 <div class="info">
                     <strong>What about jobs that need Metal?</strong>
-                    The agent pool above is Docker containers running Linux, which have
-                    no GPU. Jobs labeled <code>platform=macos</code> are instead routed to
-                    a native macOS agent running as a launchd service alongside this pool
-                    (not covered by this Docker-focused tutorial) — see
+                    Container Nodes run Linux, which has no GPU. A macOS host Server's
+                    <code>native</code> Node runs jobs in-process with Metal, and carries
+                    the host's <code>platform=macos</code> label, so a job that requires
+                    that label is routed to it — see
                     <a href="../../flowtree/runtime/docs/agent-pool.md">Agent Pool
-                    Documentation</a> for how it is deployed.
+                    Documentation</a>.
                 </div>
             </section>
 
@@ -241,10 +245,10 @@
     Dockerfile            ← flowtree-controller image
     docker-compose.yml    ← controller stack (controller + ar-memory + ar-manager)
   agent/
-    Dockerfile            ← agent image
-    docker-compose.yml    ← agent pool
-    .env.example          ← copy to .env and fill in
-    start.sh
+    Dockerfile            ← agent worker image (one container per job)
+    docker-compose.yml    ← builds the worker image
+    entrypoint.sh         ← runs one CodingAgentJobWorker
+    macos/, linux/        ← host Server installers + example env and node list
   conf/
     agent.properties      ← agent runtime configuration
   rebuild.sh              ← one-command build + deploy
@@ -458,48 +462,65 @@ AR_MANAGER_TOKEN_FILE=/Users/Shared/flowtree/manager/manager-tokens.json \
                 </div>
             </section>
 
-            <!-- ── Step 6: Agent pool ────────────────────────────────── -->
+            <!-- ── Step 6: Agent host Server ─────────────────────────── -->
             <section id="step6">
                 <h2>
                     <span class="step-number">6</span>
-                    Start the agent pool
+                    Start the agent host Server
                 </h2>
 
                 <p>Agents can run on the same machine as the controller or on a
                 separate host. They connect <em>outbound</em> to the controller, so
                 no inbound firewall rules are needed on the agent machine.</p>
 
-                <h3>6a. Configure the agent environment</h3>
-                <pre><code>cp flowtree/runtime/agent/.env.example flowtree/runtime/agent/.env</code></pre>
+                <h3>6a. Configure the host Server</h3>
+                <p>As the account the agent should run as (macOS shown; use
+                <code>agent/linux</code> on Linux):</p>
+                <pre><code>mkdir -p ~/flowtree-agent
+cp flowtree/runtime/agent/macos/agent.env.example ~/flowtree-agent/agent.env
+cp flowtree/runtime/agent/macos/nodes.properties.example ~/flowtree-agent/nodes.properties
+chmod 600 ~/flowtree-agent/agent.env</code></pre>
 
-                <p>Edit <code>flowtree/runtime/agent/.env</code>:</p>
+                <p>Edit <code>~/flowtree-agent/agent.env</code>:</p>
                 <pre><code>FLOWTREE_ROOT_HOST=my-studio.taild1234.ts.net   # controller hostname
 FLOWTREE_ROOT_PORT=7766                         # default, change if needed
 CLAUDE_CODE_OAUTH_TOKEN=&lt;token from claude setup-token&gt;
 GIT_USER_NAME=FlowTree Agent
 GIT_USER_EMAIL=agent@yourorg.com
-AGENT_COUNT=2                                   # number of parallel agents
-SSH_KEY_DIR=~/.ssh                              # SSH key for git push</code></pre>
+SSH_KEY_DIR=/Users/agent/.ssh                   # mounted read-only into containers</code></pre>
 
-                <h3>6b. Start the pool</h3>
-                <pre><code>./flowtree/runtime/rebuild.sh --agents-only</code></pre>
+                <p>Edit <code>~/flowtree-agent/nodes.properties</code> — one native
+                Node and two Colima Nodes:</p>
+                <pre><code>nodes.0.kind=native
 
-                <p>Or, to build both stacks together in one command:</p>
-                <pre><code>./flowtree/runtime/rebuild.sh --agents</code></pre>
+nodes.1.kind=colima
+nodes.1.labels.platform=linux
+nodes.1.image=flowtree/agent:latest
 
-                <h3>6c. Verify agents are connected</h3>
-                <pre><code>docker compose -f flowtree/runtime/agent/docker-compose.yml ps
-docker compose -f flowtree/runtime/agent/docker-compose.yml logs -f</code></pre>
+nodes.2.kind=colima
+nodes.2.labels.platform=linux
+nodes.2.image=flowtree/agent:latest</code></pre>
+
+                <h3>6b. Install and start it</h3>
+                <pre><code>./flowtree/runtime/agent/macos/install.sh</code></pre>
+
+                <p>The installer builds the JARs and the agent worker image (into the
+                Colima daemon the Nodes use), installs the service and restarts it, and
+                fails unless the Server connects to the controller. The first run stops
+                and prints the one administrator command that registers the service.</p>
+
+                <h3>6c. Verify the Server is connected</h3>
+                <pre><code>tail -f ~/flowtree-agent/logs/agent.log</code></pre>
 
                 <p>Look for log lines like:</p>
-                <pre><code>FlowTree Agent starting
+                <pre><code>FlowTree Agent starting (native macOS)
   Controller: my-studio.taild1234.ts.net:7766
-NodeGroup: Added relay node (index 1)
 NodeGroup: startPersistentHost connecting to my-studio.taild1234.ts.net:7766</code></pre>
 
                 <div class="tip">
-                    <strong>Scale up or down</strong> without rebuilding:
-                    <pre><code>AGENT_COUNT=4 docker compose -f flowtree/runtime/agent/docker-compose.yml up -d --scale agent=4</code></pre>
+                    <strong>Scale up or down</strong> by adding or removing
+                    <code>nodes.&lt;i&gt;</code> entries (indices contiguous from 0) and
+                    rerunning the installer.
                 </div>
             </section>
 
@@ -559,8 +580,8 @@ NodeGroup: startPersistentHost connecting to my-studio.taild1234.ts.net:7766</co
 curl -H "Authorization: Bearer armt_your_token" \
   "https://my-studio.taild1234.ts.net/api/workstreams/ws-myproject/status"
 
-# Watch agent logs in real time
-docker compose -f flowtree/runtime/agent/docker-compose.yml logs -f</code></pre>
+# Watch the agent host Server's log in real time
+tail -f ~/flowtree-agent/logs/agent.log</code></pre>
             </section>
 
             <!-- ── Step 8: Surviving reboots ─────────────────────────── -->
@@ -571,23 +592,24 @@ docker compose -f flowtree/runtime/agent/docker-compose.yml logs -f</code></pre>
                 </h2>
 
                 <p>Tailscale Funnel configuration persists across reboots automatically.
-                Docker containers do not — they need to be restarted. The simplest
-                approach is a single command:</p>
+                The controller stack's containers do not — they need to be restarted.
+                The agent host Server needs nothing: launchd or systemd starts it at
+                boot. The simplest approach for the controller stack is a single
+                command:</p>
 
-                <pre><code>./flowtree/runtime/rebuild.sh --agents</code></pre>
+                <pre><code>./flowtree/runtime/rebuild.sh</code></pre>
 
                 <p>This rebuilds nothing if the jars are already compiled and the images
                 are already built — Docker's layer cache means it completes in seconds.
                 To skip the Maven build entirely when you have not changed Java code:</p>
 
-                <pre><code>docker compose -f flowtree/runtime/controller/docker-compose.yml up -d
-docker compose -f flowtree/runtime/agent/docker-compose.yml up -d</code></pre>
+                <pre><code>docker compose -f flowtree/runtime/controller/docker-compose.yml up -d</code></pre>
 
                 <h3>Optional: launch on login (macOS)</h3>
                 <p>A launchd plist for ar-manager is provided at
                 <code>tools/mcp/manager/com.almostrealism.ar-manager.plist</code>.
                 For the full stack, a simple approach is a login item that runs
-                <code>./flowtree/runtime/rebuild.sh --agents</code> from the repository root.</p>
+                <code>./flowtree/runtime/rebuild.sh</code> from the repository root.</p>
 
                 <div class="info">
                     <strong>Verify funnel is still active after reboot:</strong>
@@ -612,7 +634,8 @@ curl https://my-studio.taild1234.ts.net/_health</code></pre>
                             <td>Agents log "connection refused" to controller</td>
                             <td>Controller container is not running or port 7766 is firewalled</td>
                             <td>Run <code>docker compose ... ps</code>; check
-                                <code>FLOWTREE_ROOT_HOST</code> in agent <code>.env</code></td>
+                                <code>FLOWTREE_ROOT_HOST</code> in
+                                <code>~/flowtree-agent/agent.env</code></td>
                         </tr>
                         <tr>
                             <td><code>/_health</code> returns 502 from public URL</td>
@@ -659,8 +682,8 @@ docker compose -f flowtree/runtime/controller/docker-compose.yml logs -f flowtre
 docker compose -f flowtree/runtime/controller/docker-compose.yml logs -f ar-manager
 docker compose -f flowtree/runtime/controller/docker-compose.yml logs -f ar-memory
 
-# Agent pool
-docker compose -f flowtree/runtime/agent/docker-compose.yml logs -f</code></pre>
+# Agent host Server
+tail -f ~/flowtree-agent/logs/agent.log</code></pre>
             </section>
 
             <!-- ── Navigation ────────────────────────────────────────── -->

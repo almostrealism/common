@@ -30,14 +30,16 @@ This rebuilds the agent image (with the opencode binary baked in) and
 also starts an ollama daemon on the host, pulls the model named by
 `LLM_MODEL` (defaults to a coder-tuned 30B variant — override
 `LLM_MODEL` at invocation to pull something else), and writes
-`OPENCODE_PROVIDER_URL` into the agent `.env` so the agent containers
-talk to it.
+`OPENCODE_PROVIDER_URL` into the host Server's `agent.env` (by default
+`~/flowtree-agent/agent.env`; override with `FLOWTREE_AGENT_ENV`). Restart
+the host Server afterwards (rerun its `install.sh`) so its container Nodes
+forward the new value to each job's container.
 
 `OPENCODE_DEFAULT_MODEL` is **not** written automatically. ollama
 dispatches by model name, so jobs submitted without an explicit model
 field would otherwise be sent to the runner's compiled-in `default`
 alias — which ollama does not recognise. The script prints the exact
-line to add to `.env` after pulling; do so before submitting jobs that
+line to add to `agent.env` after pulling; do so before submitting jobs that
 omit the model field. (llama.cpp users don't need this — see below.)
 
 The `--with-llm` flag is opt-in. Operators on hardware that cannot
@@ -112,7 +114,7 @@ export OPENCODE_DEFAULT_MODEL=<model-tag>      # required for ollama
 
 To swap the pulled model, override `LLM_MODEL` when invoking
 `rebuild.sh --with-llm` (the script `ollama pull`s whatever you set, and
-prints the matching `OPENCODE_DEFAULT_MODEL=…` line to copy into `.env`).
+prints the matching `OPENCODE_DEFAULT_MODEL=…` line to copy into `agent.env`).
 
 ### Cloud providers (OpenRouter, Anthropic)
 
@@ -218,44 +220,43 @@ and written to the first of these that applies:
 
 1. `OPENCODE_TRANSCRIPT_DIR` — an explicit operator override; wins over
    everything below.
-2. `/agent-transcripts` — the well-known per-agent mount, used automatically
-   when that directory exists. This is how the dockerized agent pool persists
-   transcripts (see [Per-agent transcript volume](#per-agent-transcript-volume)).
+2. `/agent-transcripts` — the well-known per-job mount, used automatically
+   when that directory exists. This is how a container Node persists each
+   worker's transcripts (see [Per-job transcript volume](#per-job-transcript-volume)).
 3. Next to the job's output capture file, in a `transcripts/` subdirectory.
 4. `/tmp/opencode-transcripts` — the default, which is ephemeral on most
    container runtimes.
 
-For long-running investigations under the agent pool, no configuration is
-needed — `/agent-transcripts` is mounted automatically. To point somewhere
-else (an NFS path, a one-off ad-hoc run on a developer machine), set
+For investigations under a container Node, no configuration is needed — the
+host Server binds `/agent-transcripts` into each worker automatically. To point
+somewhere else (an NFS path, a one-off ad-hoc run on a developer machine), set
 `OPENCODE_TRANSCRIPT_DIR`.
 
-#### Per-agent transcript volume
+#### Per-job transcript volume
 
-The agent `docker-compose.yml` binds a **distinct host subdirectory per agent**
-to `/agent-transcripts`:
+Each container Node binds a **fresh host subdirectory per job** to
+`/agent-transcripts`, named after the task id plus a per-launch nonce:
 
 ```
-${TRANSCRIPT_DIR_HOST:-/Users/Shared/flowtree/agent-transcripts}/agent-1 -> /agent-transcripts   (agent-1)
-${TRANSCRIPT_DIR_HOST:-/Users/Shared/flowtree/agent-transcripts}/agent-2 -> /agent-transcripts   (agent-2)
+${TRANSCRIPT_DIR_HOST:-~/.flowtree/agent-transcripts}/<task id>-<nonce> -> /agent-transcripts
 ```
 
-This is the **only writable mount** an agent is permitted, and the subdirectory
-must be distinct per agent. Two agents must never be able to share data through
-a volume — a shared writable directory is both a cross-workstream git-collision
+This is the **only writable mount** a worker is permitted, and the subdirectory
+is distinct per job. Two workers must never be able to share data through a
+volume — a shared writable directory is both a cross-workstream git-collision
 hazard (see `FLOWTREE_COLLISIONS.md`) and a data-exfiltration channel between
 unrelated workstreams. The invariant is enforced in two places:
 
-- **In-container** (`flowtree/runtime/agent/entrypoint.sh`): the agent refuses
+- **In-container** (`flowtree/runtime/agent/entrypoint.sh`): the worker refuses
   to start if any writable mount other than `/agent-transcripts` is attached.
-- **In CI** (`tools/ci/validate_agent_volume_isolation.py`, run by the
-  *Agent Volume Isolation* workflow): the compose file fails validation if any
-  two agents could share a writable source, or if a writable mount targets
-  anything other than `/agent-transcripts`.
+- **At launch** (`DockerNode`): the host Server's container Node binds a fresh
+  host subdirectory to `/agent-transcripts` for every job and adds no other
+  writable mount (asserted by `DockerNodeTest`).
 
-`start.sh` and `rebuild.sh` create the per-agent host subdirectories for you.
-To collect a job's transcript from the host, the file is under
-`${TRANSCRIPT_DIR_HOST}/<agent>/`; see [Locating transcripts for a job](#locating-transcripts-for-a-job).
+The container Node creates each job's host subdirectory itself (default root
+`~/.flowtree/agent-transcripts` of the host Server's account). To collect a
+job's transcript from the host, the file is under
+`${TRANSCRIPT_DIR_HOST}/<task id>-<nonce>/`; see [Locating transcripts for a job](#locating-transcripts-for-a-job).
 
 ### Locating transcripts for a job
 
