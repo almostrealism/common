@@ -29,29 +29,54 @@ import java.util.Random;
  * <h2>Algorithm</h2>
  * <ol>
  *   <li>For each frequency frame, extract magnitude values</li>
- *   <li>Generate random phase to create complex spectrum</li>
+ *   <li>Give each bin one phase, continued coherently from frame to frame, to
+ *       create the complex spectrum</li>
  *   <li>Ensure conjugate symmetry for real-valued output</li>
  *   <li>Apply IFFT to get time-domain frame</li>
- *   <li>Apply Hann window and overlap-add to output</li>
+ *   <li>Apply a Hann window and overlap-add the frames into the output</li>
+ *   <li>Divide the overlap-added output by the overlap-added window (weighted
+ *       overlap-add), so the synthesis window leaves no envelope ripple</li>
  * </ol>
  *
- * <p>Random phase is used because the drawing only captures magnitude
- * information. While this produces imperfect audio reconstruction, it's
- * sufficient for autoencoder feature extraction used in generation.</p>
+ * <p>The drawing captures only magnitude, so a phase is still chosen for every
+ * bin. Rather than drawing a fresh phase for each frame, which modulates the
+ * amplitude of a held band at the frame rate, each bin is given one phase and
+ * then advanced by {@code 2*pi*k*hop/fftSize} per frame. A constant bin is then
+ * one continuous sinusoid across frames, so a held band reconstructs as a steady
+ * tone rather than a train of windowed grains.</p>
  *
  * @see WaveDetails
  * @see FourierTransform
  */
 public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatures {
 
+	/**
+	 * Floor applied to the overlap-added window before dividing by it, so a sample
+	 * no synthesis window covers comes out as {@code 0 / COLA_EPSILON = 0} rather
+	 * than a division by zero. Matches the constant of the same name in Common's
+	 * {@code ResynthesisFeatures}.
+	 */
+	private static final double COLA_EPSILON = 1e-6;
+
+	/**
+	 * Seed used by the no-argument constructor. With coherent synthesis the output
+	 * depends only on the seed and the magnitudes, never on the content, so a fixed
+	 * seed makes the no-argument converter reproduce the same audio for the same
+	 * input. The value is arbitrary; it only has to be constant.
+	 */
+	private static final long DEFAULT_SEED = 0x46726571L; // "Freq"
+
 	/** Random number generator used for phase initialization during synthesis. */
 	private final Random random;
 
 	/**
-	 * Creates a converter with a new random seed.
+	 * Creates a converter with a fixed default seed, so the same magnitude frames
+	 * always synthesize the same audio.
+	 *
+	 * @see #DEFAULT_SEED
 	 */
 	public FrequencyToAudioConverter() {
-		this(new Random());
+		this(new Random(DEFAULT_SEED));
 	}
 
 	/**
@@ -86,6 +111,22 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * position in an accumulator padded so that every frame contributes a full window.
 	 * Accumulating directly into a view at each frame's start sample would compile and
 	 * load a separate native program for every frame.</p>
+	 *
+	 * <p>Overlap-add is weighted: alongside the windowed frames, the window itself is
+	 * overlap-added into a second accumulator, and the output is the frame accumulator
+	 * divided by the window accumulator (floored at {@link #COLA_EPSILON}). With
+	 * coherent phase every overlapping frame is the same periodic signal, so this
+	 * division reconstructs a held band exactly and the Hann window leaves no envelope
+	 * ripple. A synthesis-only {@code sum(w)} denominator is used, not {@code sum(w^2)},
+	 * because no analysis window was ever applied.</p>
+	 *
+	 * <p>This requires {@code hop < fftSize}, which every real caller satisfies
+	 * ({@code fftSize} is twice the bin count and the hop is below the sample rate).
+	 * Where a hop leaves a sample that no window covers — at {@code hop >= fftSize}, or
+	 * the first sample, which the periodic Hann window begins at zero — the window
+	 * accumulator is zero there, the frame accumulator is zero there too, and the sample
+	 * comes out silent rather than not-a-number. A hop at or above {@code fftSize} is
+	 * logged once per conversion.</p>
 	 *
 	 * <p>The transient buffers used for synthesis are released in a {@code finally} block,
 	 * so a failure part-way through (allocation, kernel compilation, or evaluation) does not
@@ -132,6 +173,11 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		// Hop size between frames
 		int hopSize = (int) (sampleRate / freqSampleRate);
 
+		if (hopSize >= fftSize) {
+			warn("Hop size " + hopSize + " is not smaller than the transform size " + fftSize +
+					"; samples between windows will be silent");
+		}
+
 		// Output length
 		int outputLength = details.getFrameCount();
 		if (outputLength <= 0) {
@@ -143,17 +189,20 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		int accumulatedLength = Math.max(outputLength, (freqFrames - 1) * hopSize + fftSize);
 
 		PackedCollection accumulated = null;
+		PackedCollection windowSum = null;
 		PackedCollection window = null;
 		PackedCollection spectra = null;
 		PackedCollection frameSpectrum = null;
 		PackedCollection transformed = null;
 		PackedCollection frameSamples = null;
 		PackedCollection segment = null;
+		PackedCollection windowSegment = null;
 
 		try {
 			accumulated = new PackedCollection(accumulatedLength);
+			windowSum = new PackedCollection(accumulatedLength);
 			window = createHannWindow(fftSize);
-			spectra = createComplexSpectra(freqData, freqChannels, freqFrames, freqBins);
+			spectra = createComplexSpectra(freqData, freqChannels, freqFrames, freqBins, fftSize, hopSize);
 			frameSpectrum = new PackedCollection(shape(fftSize, 2));
 
 			// Fixed-position buffers for the inverse transform, so one compiled operation serves every frame
@@ -162,11 +211,16 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			Evaluable inverse = new FourierTransform(1, fftSize, true, cp(frameSpectrum)).get().into(transformed);
 			Evaluable realPart = realPart(transformed, fftSize).into(frameSamples.traverseEach());
 
-			// Fixed-position buffer for the overlap-add, for the same reason
+			// Fixed-position buffers for the overlap-add, for the same reason: one for the
+			// windowed frames and one for the window itself (weighted overlap-add).
 			segment = new PackedCollection(fftSize);
+			windowSegment = new PackedCollection(fftSize);
 			Evaluable windowedAdd = cp(segment)
 					.add(cp(frameSamples).multiply(cp(window)))
 					.into(segment.traverseEach());
+			Evaluable windowAdd = cp(windowSegment)
+					.add(cp(window))
+					.into(windowSegment.traverseEach());
 
 			for (int frame = 0; frame < freqFrames; frame++) {
 				frameSpectrum.setFrom(0, spectra.range(shape(fftSize * 2), frame * fftSize * 2));
@@ -174,13 +228,15 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 				realPart.evaluate();
 
 				int startSample = frame * hopSize;
-				segment.setFrom(accumulated, startSample, fftSize);
-				windowedAdd.evaluate();
-				accumulated.setFrom(startSample, segment);
+				overlapAdd(accumulated, segment, windowedAdd, startSample, fftSize);
+				overlapAdd(windowSum, windowSegment, windowAdd, startSample, fftSize);
 			}
 
 			PackedCollection output = new PackedCollection(outputLength);
-			output.setFrom(accumulated, 0, outputLength);
+			PackedCollection numerator = accumulated.range(shape(outputLength));
+			PackedCollection denominator = windowSum.range(shape(outputLength));
+			cp(numerator).divide(max(cp(denominator), c(COLA_EPSILON)))
+					.into(output.traverseEach()).evaluate();
 
 			normalizeAudio(output);
 
@@ -191,7 +247,8 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		} finally {
 			List<Runnable> releases = new ArrayList<>();
 			for (PackedCollection buffer : new PackedCollection[] {
-					accumulated, window, spectra, frameSpectrum, transformed, frameSamples, segment }) {
+					accumulated, windowSum, window, spectra, frameSpectrum, transformed,
+					frameSamples, segment, windowSegment }) {
 				if (buffer != null) releases.add(buffer::destroy);
 			}
 			Destroyable.releaseAll(releases);
@@ -199,18 +256,48 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	}
 
 	/**
-	 * Creates the complex spectrum of every frame, with random phase.
+	 * Overlap-adds one frame's {@code fftSize}-length contribution into a padded
+	 * accumulator at {@code startSample}, through a fixed-position segment buffer so
+	 * that a single compiled operation serves every frame. The accumulator's current
+	 * contents at that position are gathered into the segment, {@code add} combines the
+	 * frame's contribution in place, and the segment is scattered back.
+	 *
+	 * @param accumulator the padded accumulator to add into
+	 * @param segment     the fixed-position segment buffer the {@code add} operation reads and writes
+	 * @param add         the compiled operation that adds the frame's contribution into {@code segment}
+	 * @param startSample the accumulator offset at which this frame begins
+	 * @param fftSize     the length of a frame
+	 */
+	private void overlapAdd(PackedCollection accumulator, PackedCollection segment,
+							Evaluable add, int startSample, int fftSize) {
+		segment.setFrom(accumulator, startSample, fftSize);
+		add.evaluate();
+		accumulator.setFrom(startSample, segment);
+	}
+
+	/**
+	 * Creates the complex spectrum of every frame, with phase-coherent synthesis.
 	 *
 	 * <p>For real-valued output, each spectrum must be conjugate symmetric:
-	 * X[N-k] = conj(X[k]). Random phase is assigned to the positive frequencies
-	 * and {@link #conjugateSymmetric(io.almostrealism.relation.Producer)} mirrors
-	 * them into the negative frequencies. The DC bin of each frame is given zero
-	 * phase, so that it stays real as conjugate symmetry requires.</p>
+	 * X[N-k] = conj(X[k]). A phase is assigned to the positive frequencies and
+	 * {@link #conjugateSymmetric(io.almostrealism.relation.Producer)} mirrors them into
+	 * the negative frequencies. The DC bin is given zero phase, so that it stays real as
+	 * conjugate symmetry requires.</p>
 	 *
-	 * <p>Every frame is built by the same computation rather than one at a time:
-	 * the phase draw, the polar to rectangular conversion and the symmetric
-	 * extension do not depend on each other across frames, and running them once
-	 * for the whole sequence avoids paying for a separate evaluation per frame.</p>
+	 * <p>Each bin draws one random base phase, once, which is then advanced by
+	 * {@code 2*pi*k*hop/fftSize} per frame. With the transform's {@code e^{+2*pi*i*k*n/N}}
+	 * inverse convention, frame {@code t} placed at sample {@code t*hop} is then the same
+	 * sinusoid as frame {@code t-1} continued, so a bin held constant reconstructs as one
+	 * continuous tone rather than an independently windowed grain per frame. The advance
+	 * is {@code m(t,k) = ((t mod N) * (((k mod N) * (hop mod N)) mod N)) mod N} with
+	 * {@code N = fftSize}; factoring it this way keeps every intermediate below
+	 * {@code N^2}, within the exact-integer range of single-precision kernels, where the
+	 * plain product {@code t*k*hop} would overflow for a long input.</p>
+	 *
+	 * <p>Every frame is built by the same computation rather than one at a time: the
+	 * phase table, the polar to rectangular conversion and the symmetric extension do not
+	 * depend on each other across frames, and running them once for the whole sequence
+	 * avoids paying for a separate evaluation per frame.</p>
 	 *
 	 * <p>The output is a single channel. When the magnitudes describe more than one
 	 * channel, the magnitude of each bin is averaged across the channels before the
@@ -221,17 +308,41 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * @param channels the number of channels in {@code freqData}
 	 * @param frames   the number of frames
 	 * @param bins     the number of magnitude values per frame
+	 * @param fftSize  the transform size, {@code 2 * bins}
+	 * @param hopSize  the number of samples between consecutive frames
 	 * @return the spectra, shaped (frames, 2 * bins, 2), each in interleaved
 	 *         format [re0, im0, re1, im1, ...]
 	 */
-	private PackedCollection createComplexSpectra(PackedCollection freqData, int channels, int frames, int bins) {
-		// Zero phase for the DC bin of each frame, random phase elsewhere. The draw
-		// is realized once, so the real and imaginary parts describe the same angle.
-		PackedCollection angle = rand(shape(frames, bins), random)
+	private PackedCollection createComplexSpectra(PackedCollection freqData, int channels,
+												  int frames, int bins, int fftSize, int hopSize) {
+		// One base phase per bin, drawn once and realized so the cosine and sine see the
+		// same angle. The DC bin is zeroed so that it stays real.
+		PackedCollection binPhase = rand(shape(bins), random)
 				.multiply(2 * Math.PI)
-				.multiply(greaterThan(integers(0, frames * bins).mod((double) bins),
-						c(0.5), c(1.0), c(0.0)).reshape(shape(frames, bins)))
+				.multiply(greaterThan(integers(0, bins), c(0.5), c(1.0), c(0.0)))
 				.evaluate();
+
+		// Tile the per-bin phase across every frame: basePhase[t][k] = binPhase[k]. The
+		// base phase must not vary with the frame, so that each bin is one continuous
+		// sinusoid once the per-frame advance below is added.
+		PackedCollection basePhase = new PackedCollection(shape(frames, bins));
+		for (int frame = 0; frame < frames; frame++) {
+			basePhase.setFrom(frame * bins, binPhase);
+		}
+
+		// Per (frame, bin) advance 2*pi*m/N, with m = t*k*hop mod N factored to stay exact.
+		int hopModN = hopSize % fftSize;
+		CollectionProducer index = integers(0, frames * bins).reshape(shape(frames, bins));
+		CollectionProducer binIndex = index.mod((double) bins);
+		CollectionProducer frameModN = floor(index.divide((double) bins)).mod((double) fftSize);
+		CollectionProducer binHop = binIndex.multiply((double) hopModN).mod((double) fftSize);
+		CollectionProducer advance = frameModN.multiply(binHop).mod((double) fftSize)
+				.multiply(2 * Math.PI / fftSize);
+
+		// Realize the full phase table once: the per-bin base phase plus the advance.
+		PackedCollection angle = cp(basePhase).add(advance).evaluate();
+		binPhase.destroy();
+		basePhase.destroy();
 
 		CollectionProducer magnitude = channels == 1 ? cp(freqData).reshape(shape(frames, bins, 1)) :
 				cp(freqData).reshape(shape(channels, frames * bins)).permute(1, 0)

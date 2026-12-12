@@ -19,6 +19,8 @@ package org.almostrealism.audio.data.test;
 import org.almostrealism.audio.data.FrequencyToAudioConverter;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.time.computations.WindowComputation;
+import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -49,6 +51,32 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 
 	/** Rate at which analysis frames occur. */
 	private static final double FREQ_SAMPLE_RATE = 500.0;
+
+	/**
+	 * Frequency bins per frame in the non-constant-overlap fixture.
+	 *
+	 * <p>This second fixture uses a window/hop pair that does NOT give a constant
+	 * overlap-add: 256 bins at 44100 Hz, 100 frames/s, is a 512-point transform at a
+	 * 441-sample hop. The periodic Hann window sum dips between frames, so it exposes a
+	 * missing weighted overlap-add, which the BINS/SAMPLE_RATE/FREQ_SAMPLE_RATE fixture
+	 * (a half-window hop, already constant overlap-add) cannot.</p>
+	 */
+	private static final int STEADY_BINS = 256;
+
+	/** Sample rate of the non-constant-overlap fixture, as the drawing canvas uses. */
+	private static final int STEADY_SAMPLE_RATE = 44100;
+
+	/** Frame rate of the non-constant-overlap fixture, as the drawing canvas uses. */
+	private static final double STEADY_FREQ_SAMPLE_RATE = 100.0;
+
+	/** Frames in the non-constant-overlap fixture: about two seconds. */
+	private static final int STEADY_FRAMES = 200;
+
+	/** Transform size of the non-constant-overlap fixture, {@code 2 * STEADY_BINS}. */
+	private static final int STEADY_FFT = 2 * STEADY_BINS;
+
+	/** Hop of the non-constant-overlap fixture, {@code STEADY_SAMPLE_RATE / STEADY_FREQ_SAMPLE_RATE}. */
+	private static final int STEADY_HOP = (int) (STEADY_SAMPLE_RATE / STEADY_FREQ_SAMPLE_RATE);
 
 	/**
 	 * Builds frequency data with energy concentrated in one bin.
@@ -269,5 +297,224 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 
 		Assert.assertEquals("Silent input must stay silent",
 				0.0, largestDeviation(0.0, details.getData()), 1e-9);
+	}
+
+	// ---- weighted overlap-add and phase-coherent synthesis -----------------------------
+
+	/**
+	 * Builds a fixture over {@link #STEADY_BINS} bins with the given bins held at unit
+	 * magnitude for every one of {@code frames} frames.
+	 *
+	 * @param frames number of frames to hold the magnitude
+	 * @param bins   the bins to hold
+	 * @return the details to convert
+	 */
+	private WaveDetails steadyDetails(int frames, int... bins) {
+		return bandDetails(frames, 0, frames - 1, bins);
+	}
+
+	/**
+	 * Builds a fixture over {@link #STEADY_BINS} bins with the given bins held at unit
+	 * magnitude for frames {@code firstFrame} through {@code lastFrame} inclusive, and
+	 * silent elsewhere.
+	 *
+	 * @param frames     total number of frames
+	 * @param firstFrame first frame the band is drawn in
+	 * @param lastFrame  last frame the band is drawn in
+	 * @param bins       the bins to hold within the drawn span
+	 * @return the details to convert
+	 */
+	private WaveDetails bandDetails(int frames, int firstFrame, int lastFrame, int... bins) {
+		PackedCollection freqData = new PackedCollection(shape(frames, STEADY_BINS));
+
+		for (int f = firstFrame; f <= lastFrame; f++) {
+			for (int b : bins) {
+				freqData.setMem(f * STEADY_BINS + b, 1.0);
+			}
+		}
+
+		WaveDetails details = new WaveDetails("steady", STEADY_SAMPLE_RATE);
+		details.setFreqData(freqData);
+		details.setFreqBinCount(STEADY_BINS);
+		details.setFreqFrameCount(frames);
+		details.setFreqSampleRate(STEADY_FREQ_SAMPLE_RATE);
+		details.setSampleRate(STEADY_SAMPLE_RATE);
+		return details;
+	}
+
+	/**
+	 * Asserts that the signal's envelope is flat: its RMS, measured over
+	 * {@code block}-sample windows stepped by {@code step}, varies across the interior
+	 * (one transform skipped at each edge, where the overlap-add necessarily ramps) by
+	 * less than {@code maxDb} dB.
+	 *
+	 * @param audio the samples to measure
+	 * @param block the length of each RMS window
+	 * @param step  the step between RMS windows
+	 * @param maxDb the largest permitted ripple, in dB
+	 */
+	private void assertFlatEnvelope(double[] audio, int block, int step, double maxDb) {
+		double min = Double.POSITIVE_INFINITY;
+		double max = 0.0;
+
+		for (int start = STEADY_FFT; start + block <= audio.length - STEADY_FFT; start += step) {
+			double sum = 0.0;
+			for (int n = 0; n < block; n++) sum += audio[start + n] * audio[start + n];
+			double rms = Math.sqrt(sum / block);
+			min = Math.min(min, rms);
+			max = Math.max(max, rms);
+		}
+
+		double ripple = 20 * Math.log10(max / min);
+		log(String.format("Envelope ripple %.3f dB (min %.4g, max %.4g)", ripple, min, max));
+		Assert.assertTrue("Envelope ripple " + String.format("%.3f", ripple) + " dB exceeds " +
+				maxDb + " dB", ripple < maxDb);
+	}
+
+	/**
+	 * A single bin held for every frame must synthesize a steady tone. The period
+	 * {@code STEADY_FFT / 32 = 16} divides the transform, so the per-cycle RMS of a pure
+	 * tone is constant; any ripple is the overlap-add envelope dipping between frames or
+	 * the phase being re-randomized per frame. Before the fix this fixture rippled about
+	 * 33 dB.
+	 */
+	@Test(timeout = 120000)
+	public void constantToneHasFlatEnvelope() {
+		WaveDetails details = steadyDetails(STEADY_FRAMES, 32);
+		new FrequencyToAudioConverter(new Random(1234)).convert(details);
+
+		double[] audio = details.getData().toArray(0, details.getData().getMemLength());
+		assertAllFinite("Audio contains a non-finite sample", details.getData());
+		assertFlatEnvelope(audio, 16, 16, 1.0);
+	}
+
+	/**
+	 * A band of four adjacent bins held for every frame must synthesize with a flat
+	 * envelope. The coherent output repeats every {@code STEADY_FFT} samples, so any
+	 * window of that length has the same RMS; a dip between frames would show up as
+	 * ripple across the stepped windows. Before the fix this fixture rippled about 12 dB.
+	 */
+	@Test(timeout = 120000)
+	public void constantBandHasFlatEnvelope() {
+		WaveDetails details = steadyDetails(STEADY_FRAMES, 10, 11, 12, 13);
+		new FrequencyToAudioConverter(new Random(1234)).convert(details);
+
+		double[] audio = details.getData().toArray(0, details.getData().getMemLength());
+		assertAllFinite("Audio contains a non-finite sample", details.getData());
+		assertFlatEnvelope(audio, STEADY_FFT, 64, 1.0);
+	}
+
+	/**
+	 * A band drawn only in the middle frames must keep its energy in the drawn bins and
+	 * the drawn span, and the audio before the span must be silent: the weighted
+	 * overlap-add must not spread a band's energy backwards in time.
+	 */
+	@Test(timeout = 120000)
+	public void bandEnergyStaysInItsBinsAndSpan() {
+		int firstFrame = 50;
+		int lastFrame = 149;
+		int lowBin = 10;
+		int highBin = 13;
+
+		WaveDetails details = bandDetails(STEADY_FRAMES, firstFrame, lastFrame, 10, 11, 12, 13);
+		new FrequencyToAudioConverter(new Random(1234)).convert(details);
+
+		double[] audio = details.getData().toArray(0, details.getData().getMemLength());
+		assertAllFinite("Audio contains a non-finite sample", details.getData());
+
+		int window = 2048;
+		int hop = window / 2;
+		int frames = (audio.length - window) / hop + 1;
+
+		double[] spectra = stft(window, hop, WindowComputation.Type.HANN_PERIODIC,
+				cp(details.getData()), frames).evaluate().toArray();
+
+		// Band widened by one bin on each side; span widened by half an analysis window.
+		double lowHz = (lowBin - 1) * STEADY_SAMPLE_RATE / (double) STEADY_FFT;
+		double highHz = (highBin + 2) * STEADY_SAMPLE_RATE / (double) STEADY_FFT;
+		double startSeconds = firstFrame * STEADY_HOP / (double) STEADY_SAMPLE_RATE;
+		double endSeconds = (lastFrame * STEADY_HOP + STEADY_FFT) / (double) STEADY_SAMPLE_RATE;
+		double margin = (window / 2.0) / STEADY_SAMPLE_RATE;
+
+		double inSpan = 0.0;
+		double inBand = 0.0;
+		double inBoth = 0.0;
+		for (int f = 0; f < frames; f++) {
+			double seconds = (f * hop + window / 2.0) / STEADY_SAMPLE_RATE;
+			boolean span = seconds >= startSeconds - margin && seconds <= endSeconds + margin;
+			for (int k = 1; k < window / 2; k++) {
+				int index = 2 * (f * window + k);
+				double re = spectra[index];
+				double im = spectra[index + 1];
+				double power = re * re + im * im;
+				double hz = k * STEADY_SAMPLE_RATE / (double) window;
+				boolean band = hz >= lowHz && hz <= highHz;
+				if (span) inSpan += power;
+				if (band) inBand += power;
+				if (span && band) inBoth += power;
+			}
+		}
+
+		log(String.format("%.3f of the span's energy in band, %.3f of the band's energy in span",
+				inBoth / inSpan, inBoth / inBand));
+		Assert.assertTrue("Only " + (inBoth / inSpan) + " of the span's energy is in the drawn band",
+				inBoth >= 0.95 * inSpan);
+		Assert.assertTrue("Only " + (inBoth / inBand) + " of the drawn band's energy is in the span",
+				inBoth >= 0.95 * inBand);
+
+		// The audio before the first drawn frame must be silent.
+		int spanStart = firstFrame * STEADY_HOP;
+		double before = 0.0;
+		double total = 0.0;
+		for (int n = 0; n < audio.length; n++) {
+			double sq = audio[n] * audio[n];
+			total += sq;
+			if (n < spanStart) before += sq;
+		}
+		Assert.assertTrue("Energy before the drawn span (" + before + ") is not silent",
+				before < 1e-9 * total);
+	}
+
+	/**
+	 * The same seed must reproduce the same audio, and the no-argument constructor must
+	 * be deterministic too: coherent synthesis makes the output a pure function of the
+	 * magnitudes and the seed, so the no-argument converter's fixed default seed makes
+	 * the same input always synthesize the same audio.
+	 */
+	@Test(timeout = 120000)
+	public void sameSeedReproducesOutput() {
+		WaveDetails seededA = steadyDetails(STEADY_FRAMES, 10, 11, 12, 13);
+		WaveDetails seededB = steadyDetails(STEADY_FRAMES, 10, 11, 12, 13);
+		new FrequencyToAudioConverter(new Random(1234)).convert(seededA);
+		new FrequencyToAudioConverter(new Random(1234)).convert(seededB);
+		Assert.assertEquals("The same seed must reproduce the same audio",
+				0.0, largestDeviation(seededA.getData(), seededB.getData()), 1e-9);
+
+		WaveDetails defaultA = steadyDetails(STEADY_FRAMES, 10, 11, 12, 13);
+		WaveDetails defaultB = steadyDetails(STEADY_FRAMES, 10, 11, 12, 13);
+		new FrequencyToAudioConverter().convert(defaultA);
+		new FrequencyToAudioConverter().convert(defaultB);
+		Assert.assertEquals("The no-argument constructor must be deterministic",
+				0.0, largestDeviation(defaultA.getData(), defaultB.getData()), 1e-9);
+	}
+
+	/**
+	 * A high bin held over a long input must stay coherent: the per-frame phase advance
+	 * {@code t*k*hop mod N} is factored so that no intermediate leaves the exact-integer
+	 * range of a single-precision kernel. Here {@code t*k*hop} reaches about
+	 * {@code 1099 * 128 * 441 ≈ 6.2e7}, well past {@code 2^24}, so a converter that
+	 * computed the plain product would corrupt the phase and ripple the envelope. The
+	 * period {@code STEADY_FFT / 128 = 4} divides the transform, so a coherent tone's
+	 * four-sample RMS is constant.
+	 */
+	@Test(timeout = 240000)
+	@TestDepth(1)
+	public void highBinToneStaysCoherentOverLongInput() {
+		WaveDetails details = steadyDetails(1100, 128);
+		new FrequencyToAudioConverter(new Random(1234)).convert(details);
+
+		double[] audio = details.getData().toArray(0, details.getData().getMemLength());
+		assertAllFinite("Audio contains a non-finite sample", details.getData());
+		assertFlatEnvelope(audio, 4, 4, 1.0);
 	}
 }
