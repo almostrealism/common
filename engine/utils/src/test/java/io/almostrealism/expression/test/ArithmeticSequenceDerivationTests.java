@@ -215,6 +215,35 @@ public class ArithmeticSequenceDerivationTests extends TestSuiteBase implements 
 	}
 
 	/**
+	 * A constant offset is a bounded remainder whatever its factors. The row of element
+	 * {@code 256 * i + k} of a 512-wide matrix is {@code i / 2} for every {@code k} below 256,
+	 * so an even {@code k}, which shares factors with the divisor, folds exactly as an odd one
+	 * does. An offset too large to be a remainder stays part of the quotient.
+	 */
+	@Test(timeout = 30000)
+	public void boundedRemainderDropsConstantOffsetsOfAnyParity() {
+		Expression<?> half = kernel().divide(2);
+
+		for (int k = 0; k < 256; k++) {
+			Expression<?> row = kernel().multiply(256).add(k).divide(512);
+			Assert.assertEquals("offset " + k, half.getExpression(lang), row.getExpression(lang));
+		}
+
+		Expression<?> mixed = Quotient.of(Sum.of(kernel().imod(10).multiply(8), kernel().imod(3), e(4)), e(8));
+		Assert.assertEquals(kernel().imod(10).getExpression(lang), mixed.getExpression(lang));
+
+		Expression<?> carried = Quotient.of(Sum.of(kernel().imod(10).multiply(8), kernel().imod(3), e(6)), e(8));
+		Expression<?> large = kernel().multiply(256).add(300).divide(512);
+
+		for (int i = 0; i < 200; i++) {
+			IndexValues v = new IndexValues().put(kernel(), i);
+			Assert.assertEquals("carried at " + i, ((i % 10) * 8 + (i % 3) + 6) / 8, carried.value(v).longValue());
+			Assert.assertEquals("large at " + i, (256L * i + 300) / 512, large.value(v).longValue());
+			Assert.assertEquals("mixed at " + i, ((i % 10) * 8 + (i % 3) + 4) / 8, mixed.value(v).longValue());
+		}
+	}
+
+	/**
 	 * The mixed-radix forms produced by convolution deltas fold at construction: a
 	 * modulus drops the terms that are multiples of it, and a quotient drops a
 	 * remainder term bounded below a factor of the divisor.
