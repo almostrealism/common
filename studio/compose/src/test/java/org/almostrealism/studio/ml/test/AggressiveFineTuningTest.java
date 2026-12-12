@@ -828,14 +828,14 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		log("Step 7: Writing WAV output...");
 		int totalSamples = generatedLatent.getMemLength();
 		double[] latentValues = generatedLatent.toArray();
-		File wavFile = wavPath.toFile();
-		WavFile wav = WavFile.newWavFile(wavFile, 1, totalSamples, 16, 44100);
 		double[][] buffer = new double[1][totalSamples];
 		for (int i = 0; i < totalSamples; i++) {
 			Assert.assertTrue("Generated latent is not finite at " + i,
 					Double.isFinite(latentValues[i]));
 			buffer[0][i] = Math.max(-1.0, Math.min(1.0, latentValues[i]));
 		}
+		File wavFile = wavPath.toFile();
+		WavFile wav = WavFile.newWavFile(wavFile, 1, totalSamples, 16, 44100);
 		wav.writeFrames(buffer, totalSamples);
 		wav.close();
 		log("  Saved WAV to: " + wavPath);
