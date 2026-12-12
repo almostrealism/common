@@ -33,12 +33,14 @@ import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
@@ -605,6 +607,53 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		plain.prepareScope(first, null);
 		assertTrue("an unordered value should have no ordering", plain.getOrdering() == null);
 		assertEquals(3, requested.size());
+	}
+
+	/**
+	 * A direct delegate of a provider delivers the provided value, so it reports the provider's
+	 * ordering and preparing it binds that ordering in the provider itself. Any other delegate
+	 * delivers a value computed by a kernel of its own, so it binds the ordering of its shape
+	 * itself and leaves the wrapped producer unprepared. Resetting the arguments discards either
+	 * binding, and a delegate of an unordered value binds nothing.
+	 */
+	@Test(timeout = 10000)
+	public void delegatedProducerBindsOrderingOfDeliveredValue() {
+		List<Supplier<?>> requested = new ArrayList<>();
+		ArgumentProvider first = recordingProvider(pack(1, -1, -1, 0), requested);
+		ArgumentProvider second = recordingProvider(pack(-1, 1, 0, -1), requested);
+
+		PackedCollection compact = compact();
+		TraversalOrdering original = compact.getShape().getOrder();
+
+		CollectionProducer provider = cp(compact);
+		assertTrue("the wrapped producer should be a provider", Computable.provider(provider));
+		DelegatedCollectionProducer direct = new DelegatedCollectionProducer(provider);
+		assertTrue(direct.getOrdering() == original);
+		direct.prepareScope(first, null);
+		assertEquals(1, requested.size());
+		assertEquals("the direct delegate should read through the provider's binding", 1, direct.getOrdering().indexOf(0));
+		assertTrue(direct.getOrdering() == ((Shape<?>) provider).getOrdering());
+		direct.resetArguments();
+		assertTrue("resetting should reset the prepared provider", ((Shape<?>) provider).getOrdering() == original);
+		assertTrue(direct.getOrdering() == original);
+
+		CollectionProducer wrapped = cp(compact);
+		DelegatedCollectionProducer indirect = new DelegatedCollectionProducer(wrapped, false);
+		assertTrue(indirect.getOrdering() == original);
+		assertEquals(original.getArgumentCount(), indirect.getScopeArgumentCount(Integer.MAX_VALUE));
+		indirect.prepareScope(second, null);
+		assertEquals(2, requested.size());
+		assertEquals(-1, indirect.getOrdering().indexOf(0));
+		assertEquals(1, indirect.getOrdering().indexOf(1));
+		assertTrue("the wrapped producer should not be prepared", ((Shape<?>) wrapped).getOrdering() == original);
+		indirect.resetArguments();
+		assertTrue(indirect.getOrdering() == original);
+
+		DelegatedCollectionProducer plain = new DelegatedCollectionProducer(cp(pack(1.0, 2.0)), false);
+		plain.prepareScope(first, null);
+		assertTrue("an unordered value should have no ordering", plain.getOrdering() == null);
+		assertEquals(0, plain.getScopeArgumentCount(Integer.MAX_VALUE));
+		assertEquals(2, requested.size());
 	}
 
 	/**
