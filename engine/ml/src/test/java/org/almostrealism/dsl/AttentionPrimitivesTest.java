@@ -33,7 +33,9 @@ import org.junit.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -246,6 +248,128 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 				}
 				assertClose("rotate heads=" + heads + " position " + pos, expected, actual);
 			}
+		}
+	}
+
+	/**
+	 * {@code split_half_rope_rotation} applies, as one layer, the rotation that
+	 * {@code split_half_rope}, {@code rope_rotation} and {@code merge_half_rope} apply in turn:
+	 * from a frequency table it matches the table row of the position, and from inverse
+	 * frequencies it rotates by {@code position * inv_freq}, including at positions past the end
+	 * of any table. The output is {@code [heads, head_size]}.
+	 */
+	@Test(timeout = 180000)
+	public void fusedRotationMatchesTheThreeStageRotation() {
+		int headSize = 4;
+		int seqLen = 4;
+		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, headSize, seqLen).evaluate();
+		PackedCollection invFreq = computeInvFreq(headSize, 10000.0).evaluate();
+
+		try {
+			double[] table = freqCis.toArray();
+			double[] inverse = invFreq.toArray();
+
+			for (int heads : new int[] { 2, 4 }) {
+				assertFusedRotation(heads, headSize, seqLen, freqCis, invFreq, table, inverse);
+			}
+		} finally {
+			freqCis.destroy();
+			invFreq.destroy();
+		}
+	}
+
+	/**
+	 * Compiles the fused rotation from the table and from the inverse frequencies, and the
+	 * three-stage rotation, for {@code heads} heads, checks them against a host rotation at
+	 * positions inside and past the end of the table, and releases the models and buffers.
+	 */
+	private void assertFusedRotation(int heads, int headSize, int seqLen,
+									 PackedCollection freqCis, PackedCollection invFreq,
+									 double[] table, double[] inverse) {
+		TraversalPolicy inputShape = shape(1, heads * headSize);
+		PackedCollection position = new PackedCollection(shape(1));
+		PackedCollection input = wave(inputShape, 0.7);
+		List<CompiledModel> models = new ArrayList<>();
+
+		try {
+			CompiledModel fromTable = compile("rotate_fused", inputShape,
+					args("heads", heads, "head_size", headSize, "freq_cis", freqCis, "position", p(position)));
+			models.add(fromTable);
+			CompiledModel fromInverse = compile("rotate_fused", inputShape,
+					args("heads", heads, "head_size", headSize, "freq_cis", invFreq, "position", p(position)));
+			models.add(fromInverse);
+			CompiledModel threeStage = compile("rotate", inputShape,
+					args("heads", heads, "head_size", headSize, "freq_cis", freqCis, "position", p(position)));
+			models.add(threeStage);
+			double[] x = input.toArray();
+
+			for (int pos : new int[] { 0, 2, seqLen - 1, 300 }) {
+				position.fill(pos);
+
+				double[] expected = x.clone();
+				double[] angles = angleTable(inverse, pos);
+				for (int h = 0; h < heads; h++) {
+					rotate(expected, h, headSize, angles, pos);
+				}
+
+				PackedCollection computed = fromInverse.forward(input);
+				Assert.assertEquals(shape(heads, headSize).toString(), computed.getShape().toString());
+				assertClose("inverse heads=" + heads + " position " + pos, expected, computed.toArray());
+
+				if (pos < seqLen) {
+					double[] tabulated = x.clone();
+					for (int h = 0; h < heads; h++) {
+						rotate(tabulated, h, headSize, table, pos);
+					}
+
+					double[] actual = fromTable.forward(input).toArray();
+					assertClose("table heads=" + heads + " position " + pos, tabulated, actual);
+					assertClose("three-stage heads=" + heads + " position " + pos,
+							threeStage.forward(input).toArray(), actual);
+				}
+			}
+		} finally {
+			models.forEach(CompiledModel::destroy);
+			input.destroy();
+			position.destroy();
+		}
+	}
+
+	/**
+	 * {@code split_half_rope_rotation} rejects an input that does not hold {@code heads} heads of
+	 * {@code head_size}, and the rotation it builds rejects an odd head size.
+	 */
+	@Test(timeout = 60000)
+	public void fusedRotationRejectsInvalidInput() {
+		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, 4, 4).evaluate();
+		PackedCollection positionData = new PackedCollection(shape(1));
+		Producer<PackedCollection> position = p(positionData);
+		PdslLoader loader = new PdslLoader();
+
+		try {
+			assertFusedRotationRejects(loader, freqCis, position);
+		} finally {
+			freqCis.destroy();
+			positionData.destroy();
+		}
+	}
+
+	/** Asserts the two rejections {@link #fusedRotationRejectsInvalidInput} describes. */
+	private void assertFusedRotationRejects(PdslLoader loader, PackedCollection freqCis,
+											Producer<PackedCollection> position) {
+		try {
+			loader.buildLayer(loader.parse(fixture()), "rotate_fused", shape(1, 10),
+					args("heads", 2, "head_size", 4, "freq_cis", freqCis, "position", position));
+			Assert.fail("split_half_rope_rotation should reject an input that is not heads * head_size");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("2 heads of 4"));
+		}
+
+		try {
+			splitHalfRopeRotation(2, 5, cp(freqCis), position);
+			Assert.fail("splitHalfRopeRotation should reject an odd head size");
+		} catch (IllegalArgumentException expected) {
+			// expected
 		}
 	}
 
@@ -613,6 +737,21 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 			v[base + f] = a * cos - b * sin;
 			v[base + half + f] = b * cos + a * sin;
 		}
+	}
+
+	/**
+	 * Builds a {@code [cos, sin]} table in the layout {@link #rotate} reads, holding at row
+	 * {@code position} the angles {@code position * invFreq[f]}; the other rows are unused.
+	 */
+	private static double[] angleTable(double[] invFreq, int position) {
+		int half = invFreq.length;
+		double[] table = new double[(position + 1) * half * 2];
+		for (int f = 0; f < half; f++) {
+			double angle = position * invFreq[f];
+			table[(position * half + f) * 2] = Math.cos(angle);
+			table[(position * half + f) * 2 + 1] = Math.sin(angle);
+		}
+		return table;
 	}
 
 	/** Compiles one fixture layer on its own inside a {@link Model}. */

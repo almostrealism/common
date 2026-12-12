@@ -368,6 +368,13 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * value is an {@link AcceleratedOperation} or {@link Provider}. Falls back to
 	 * standard scope compilation when shapes don't match or aggregation would cause issues.</p>
 	 *
+	 * <p>A value that is a {@link HardwareEvaluable} may wrap others, as a reshape of an isolated
+	 * computation does, so the operation it evaluates is found through every level of wrapping
+	 * ({@link HardwareEvaluable#getDestinationOperation()}). When that is an
+	 * {@link AcceleratedOperation}, the value evaluates straight into the destination through
+	 * {@link HardwareEvaluable#withDestination(MemoryBank)} instead of into memory of its own
+	 * that a second kernel would then copy.</p>
+	 *
 	 * @return a runnable that executes the assignment
 	 */
 	@Override
@@ -394,6 +401,12 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 		// options beyond compiling the Assignment Scope into a kernel
 		if (Computable.provider(out)) {
 			MemoryBank destination = (MemoryBank) out.get().evaluate();
+
+			if (ev instanceof HardwareEvaluable<?> &&
+					((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?>) {
+				Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
+				return target instanceof Runnable ? (Runnable) target : target::evaluate;
+			}
 
 			if (ev instanceof HardwareEvaluable<?>) {
 				ev = ((HardwareEvaluable<?>) ev).getKernel().getValue();

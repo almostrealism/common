@@ -64,6 +64,7 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 		interpreter.registerPrimitive("sequence_causal_mask", this::sequenceCausalMask);
 		interpreter.registerPrimitive("key_mask", this::keyMask);
 		interpreter.registerPrimitive("rope_rotation", this::ropeRotation);
+		interpreter.registerPrimitive("split_half_rope_rotation", this::splitHalfRopeRotation);
 		interpreter.registerPrimitive("sequence_rope", this::sequenceRope);
 		interpreter.registerPrimitive("mra_rope_rotation", this::mraRopeRotation);
 		interpreter.registerPrimitive("split_half_rope", this::splitHalfRope);
@@ -217,6 +218,35 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 		CollectionProducer freqCis = ctx.toProducer(args.get(1), null, "rope_rotation() freq_cis");
 		CollectionProducer position = ctx.toProducer(args.get(2), null, "rope_rotation() position");
 		return ropeRotation(shape, freqCis, position);
+	}
+
+	/**
+	 * {@code split_half_rope_rotation(heads, head_size, freq_cis, position)}: the rotary position
+	 * embedding of the single token at {@code position}, applied in the per-head layout. The flat
+	 * {@code heads * head_size} input becomes {@code [heads, head_size]}, with element {@code i} of
+	 * each head rotated together with element {@code i + head_size / 2}: the rotation
+	 * {@code split_half_rope}, {@code rope_rotation} and {@code merge_half_rope} apply in turn, as one
+	 * layer. {@code freq_cis} is as for {@code rope_rotation}.
+	 *
+	 * @param args four arguments: heads, head_size, the frequency table or inverse frequencies, and
+	 *             the position
+	 * @param ctx  the call context
+	 * @return a factory that creates the rotation for a flat input of {@code heads * head_size}
+	 * @see RotationFeatures#splitHalfRopeRotation
+	 */
+	private Function<TraversalPolicy, Block> splitHalfRopeRotation(List<Object> args, PdslPrimitiveContext ctx) {
+		requireArguments("split_half_rope_rotation", args, 4, "heads, head_size, freq_cis, position");
+		int heads = toInt(args.get(0));
+		int headSize = toInt(args.get(1));
+		CollectionProducer freqCis = ctx.toProducer(args.get(2), null, "split_half_rope_rotation() freq_cis");
+		CollectionProducer position = ctx.toProducer(args.get(3), null, "split_half_rope_rotation() position");
+		return inputShape -> {
+			if (inputShape.getTotalSize() != heads * headSize) {
+				throw new PdslParseException("split_half_rope_rotation() input " + inputShape
+						+ " does not hold " + heads + " heads of " + headSize);
+			}
+			return splitHalfRopeRotation(heads, headSize, freqCis, position);
+		};
 	}
 
 	/**

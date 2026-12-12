@@ -71,6 +71,11 @@ layer rotate(heads: int, head_size: int, freq_cis: weight, position: scalar) -> 
     merge_half_rope(heads, head_size)
 }
 
+/** The rotation of `rotate` as the single split_half_rope_rotation layer: [heads, head_size] out. */
+layer rotate_fused(heads: int, head_size: int, freq_cis: weight, position: scalar) -> [1, heads * head_size] {
+    split_half_rope_rotation(heads, head_size, freq_cis, position)
+}
+
 /** Rotary embedding with one frequency table and one position per head group. */
 layer rotate_groups(heads: int, head_size: int, groups: rope_groups) -> [1, heads * head_size] {
     split_half_rope(heads, head_size)
