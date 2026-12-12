@@ -517,7 +517,8 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/**
 	 * Return the fourier transform of this {@link WaveData}.
 	 *
-	 * @param channel  Audio channel to apply the transform to.
+	 * @param channel  Audio channel to apply the transform to, or -1 to transform the
+	 *                 {@link #mono() mono mixdown} of all channels.
 	 * @param pooling If true, the fourier transform will be pooled to reduce its size
 	 *                by {@value FFT_POOL} in each dimension.
 	 * @return The fourier transform of this {@link WaveData} over time in the
@@ -528,7 +529,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	}
 
 	/**
-	 * Return the aggregated fourier transform of this {@link WaveData}.
+	 * Return the aggregated fourier transform of this {@link WaveData}: the mean over time
+	 * of the spectrum of its {@link #mono() mono mixdown}, so every channel contributes.
+	 * Single-channel audio is transformed directly.
 	 *
 	 * @param includeAll  If true, all {@value WaveData#FFT_BINS} bins of transform data
 	 *                    will be included in the result.  If false, only the first half
@@ -543,13 +546,32 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	/**
 	 * Core FFT implementation shared by all public FFT methods.
 	 *
-	 * @param channel    channel index, or -1 to aggregate all channels
+	 * <p>Each transform frame, and each batch of the pooled spectrum, is copied into a
+	 * scratch buffer reused across frames and batches. A copy that does not fill the
+	 * buffer (the final frame of a clip shorter than one frame, or the final pooling
+	 * batch) clears it first, so the result depends only on this audio and never on
+	 * an earlier frame or batch left in the unfilled part.</p>
+	 *
+	 * @param channel    channel index, or -1 to transform the {@link #mono() mono mixdown}
+	 *                   of all channels
 	 * @param pooling    if true, applies 2D max pooling to reduce resolution
 	 * @param sum        if true, aggregates time slices into a single spectrum
 	 * @param includeAll if true, returns all FFT_BINS; otherwise returns only the first half
 	 * @return PackedCollection containing the FFT result in the appropriate shape
 	 */
 	protected PackedCollection fft(int channel, boolean pooling, boolean sum, boolean includeAll) {
+		if (channel < 0 && getChannelCount() > 1) {
+			WaveData mixdown = new WaveData(mono().evaluate(), getSampleRate());
+
+			try {
+				return mixdown.fft(0, pooling, sum, includeAll);
+			} finally {
+				mixdown.destroy();
+			}
+		} else if (channel < 0) {
+			channel = 0;
+		}
+
 		PackedCollection inRoot = new PackedCollection(FFT_BINS * FFT_BINS);
 		PackedCollection outRoot = new PackedCollection(POOL_BATCH_OUT * POOL_BATCH_OUT);
 
@@ -580,8 +602,9 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				PackedCollection frameOut = outRoot.range(shape(FFT_BINS, 2));
 
 				for (int i = 0; i < count; i++) {
-					frameIn.setFrom(0, getChannelData(channel), i * FFT_BINS,
-							Math.min(FFT_BINS, getFrameCount()- i * FFT_BINS));
+					int length = Math.min(FFT_BINS, getFrameCount() - i * FFT_BINS);
+					if (length < FFT_BINS) frameIn.clear();
+					frameIn.setFrom(0, getChannelData(channel), i * FFT_BINS, length);
 					fft.into(frameOut).evaluate(frameIn);
 
 					// TODO This may not work correctly when finalBins != FFT_BINS / 2
@@ -619,6 +642,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 
 				for (int i = 0; i < pcount; i++) {
 					int remaining = out.getMemLength() - i * window;
+					if (remaining < window) poolIn.clear();
 					poolIn.setFrom(0, out, i * window, Math.min(window, remaining));
 
 					pool2d.into(poolOut.traverseEach()).evaluate(poolIn.traverseEach());
