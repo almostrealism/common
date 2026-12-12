@@ -18,8 +18,10 @@ package org.almostrealism.audio.filter;
 
 import io.almostrealism.code.ComputationBase;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.kernel.KernelPreferences;
 import io.almostrealism.relation.Evaluable;
+import io.almostrealism.streams.Semaphore;
 import org.almostrealism.audio.CellFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -104,6 +106,36 @@ public class AudioSumProvider implements CellFeatures {
 			return dest;
 		} finally {
 			timing.addEntry("sum", System.nanoTime() - start);
+		}
+	}
+
+	/**
+	 * Adds {@code in} to {@code dest} in place, ordered after {@code dependsOn}, and returns the
+	 * completion of the addition without waiting for it.
+	 *
+	 * <p>This is the submitting form of {@link #sum(PackedCollection, PackedCollection)}: a caller
+	 * that adds several buffers into a destination chains each addition on the completion of the
+	 * one before it and waits once, where host code needs the destination, instead of waiting for
+	 * every addition. Under a batching backend (Metal) every wait commits the open command buffer
+	 * and blocks until the GPU has run it, so a sequence of additions waited one at a time costs a
+	 * round trip each, while a chained sequence shares one. Neither buffer may be read on the host,
+	 * or written by anything not ordered after the returned completion, until it has fired.</p>
+	 *
+	 * @param dest      destination buffer (also the first operand)
+	 * @param in        source buffer to add into {@code dest}
+	 * @param dependsOn completion of the work the addition must follow, such as an earlier addition
+	 *                  into {@code dest}, or {@code null} when nothing it reads is still being written
+	 * @return the completion of the addition, or {@code null} if it has already completed
+	 */
+	public Semaphore sum(PackedCollection dest, PackedCollection in, Semaphore dependsOn) {
+		long start = System.nanoTime();
+
+		try {
+			PackedCollection target = parallel ? dest.traverse(1) : dest.traverse(0);
+			PackedCollection source = parallel ? in.traverse(1) : in.traverse(0);
+			return Delivery.request(sum, target, dependsOn, target, source).getCompletion();
+		} finally {
+			timing.addEntry("submitSum", System.nanoTime() - start);
 		}
 	}
 
