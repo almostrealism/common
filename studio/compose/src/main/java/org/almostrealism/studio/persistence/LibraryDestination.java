@@ -446,6 +446,11 @@ public class LibraryDestination implements ConsoleFeatures {
 					while (append && f.exists()) {
 						f = new File(nextFile());
 					}
+
+					if (f.getParentFile() != null) {
+						f.getParentFile().mkdirs();
+					}
+
 					return new FileOutputStream(f);
 				} else {
 					// In non-append mode, write to temporary files first

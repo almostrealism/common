@@ -130,6 +130,39 @@ public class WaveDataPooledFftTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Only {@code -1} selects the mixdown: any other negative channel is rejected, for
+	 * stereo and mono audio alike, rather than silently transforming the mixdown.
+	 */
+	@Test(timeout = 60000)
+	public void otherNegativeChannelIsRejected() {
+		int frames = 4 * WaveData.FFT_BINS;
+		PackedCollection stereo = new PackedCollection(2, frames);
+		stereo.setFrom(0, tone(440.0, frames));
+		stereo.setFrom(frames, tone(1200.0, frames));
+
+		WaveData stereoData = new WaveData(stereo, SAMPLE_RATE);
+		WaveData monoData = new WaveData(tone(440.0, frames), SAMPLE_RATE);
+
+		assertChannelRejected(stereoData, -2);
+		assertChannelRejected(monoData, -2);
+	}
+
+	/**
+	 * Asserts that a pooled transform of the given channel is rejected as out of range.
+	 *
+	 * @param data    the audio
+	 * @param channel the channel to transform
+	 */
+	private static void assertChannelRejected(WaveData data, int channel) {
+		try {
+			data.fft(channel, true);
+			Assert.fail("Channel " + channel + " should be rejected");
+		} catch (IndexOutOfBoundsException expected) {
+			Assert.assertNotNull(expected);
+		}
+	}
+
+	/**
 	 * Returns a sine tone of the given frequency and length.
 	 *
 	 * @param frequency the tone frequency, in Hz

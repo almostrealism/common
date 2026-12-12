@@ -74,7 +74,66 @@ public class AudioLibraryDataWriterFlushTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 120000)
 	public void everyFlushIsKept() {
+		assertEveryRecordingKept(tempDir.resolve("recordings").toString());
+	}
+
+	/**
+	 * A prefix whose directory does not exist yet is created by the first flush, as it was
+	 * before the destination was opened in append mode, so no recording is lost.
+	 */
+	@Test(timeout = 120000)
+	public void missingParentDirectoryIsCreated() {
+		Path parent = tempDir.resolve("new-dir").resolve("nested");
+		Assert.assertFalse(Files.exists(parent));
+
+		assertEveryRecordingKept(parent.resolve("recordings").toString());
+		Assert.assertTrue(Files.isDirectory(parent));
+	}
+
+	/**
+	 * Re-opening a writer on a prefix that already holds batch files adds new files after
+	 * them instead of overwriting them, so recordings from both sessions are read back.
+	 */
+	@Test(timeout = 120000)
+	public void reopenedWriterKeepsEarlierSessions() {
 		String prefix = tempDir.resolve("recordings").toString();
+		writeRecordings(prefix);
+		writeRecordings(prefix);
+
+		Assert.assertEquals("Recordings read back after two sessions",
+				2 * RECORDINGS, countRecordings(prefix));
+	}
+
+	/**
+	 * Writes {@link #RECORDINGS} recordings to the prefix and asserts that all of them are
+	 * read back.
+	 *
+	 * @param prefix the destination path prefix
+	 */
+	private static void assertEveryRecordingKept(String prefix) {
+		writeRecordings(prefix);
+		Assert.assertEquals("Recordings read back from the destination",
+				RECORDINGS, countRecordings(prefix));
+	}
+
+	/**
+	 * Counts the recordings stored at the prefix.
+	 *
+	 * @param prefix the destination path prefix
+	 * @return the number of recordings across all batch files
+	 */
+	private static int countRecordings(String prefix) {
+		return new LibraryDestination(prefix).load().stream()
+				.mapToInt(Audio.AudioLibraryData::getRecordingsCount).sum();
+	}
+
+	/**
+	 * Writes {@link #RECORDINGS} recordings to the prefix through one writer session,
+	 * more than one flush of the write queue.
+	 *
+	 * @param prefix the destination path prefix
+	 */
+	private static void writeRecordings(String prefix) {
 		AudioLibraryDataWriter writer = new AudioLibraryDataWriter("group", prefix);
 
 		try {
@@ -86,10 +145,6 @@ public class AudioLibraryDataWriterFlushTest extends TestSuiteBase {
 		} finally {
 			writer.destroy();
 		}
-
-		int found = new LibraryDestination(prefix).load().stream()
-				.mapToInt(Audio.AudioLibraryData::getRecordingsCount).sum();
-		Assert.assertEquals("Recordings read back from the destination", RECORDINGS, found);
 	}
 
 	/**

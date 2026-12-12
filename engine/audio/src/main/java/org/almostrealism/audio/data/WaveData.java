@@ -560,7 +560,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	 * @return PackedCollection containing the FFT result in the appropriate shape
 	 */
 	protected PackedCollection fft(int channel, boolean pooling, boolean sum, boolean includeAll) {
-		if (channel < 0 && getChannelCount() > 1) {
+		if (channel == -1 && getChannelCount() > 1) {
 			WaveData mixdown = new WaveData(mono().evaluate(), getSampleRate());
 
 			try {
@@ -568,7 +568,7 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 			} finally {
 				mixdown.destroy();
 			}
-		} else if (channel < 0) {
+		} else if (channel == -1) {
 			channel = 0;
 		}
 
