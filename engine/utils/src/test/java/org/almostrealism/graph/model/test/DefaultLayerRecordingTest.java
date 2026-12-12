@@ -200,6 +200,80 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	}
 
 	/**
+	 * A layer that reads elements of the previous layer's recorded output written by other
+	 * threads (it swaps the two halves of a doubled input) produces the exact output on every
+	 * pass under the default recording mode, so the downstream layer never reads a stale or
+	 * partially written output record.
+	 */
+	@Test(timeout = 120000)
+	public void downstreamLayerReadsOutputRecordWithDefaultRecording() {
+		double[][] results = swapHalvesForward();
+
+		for (int i = 0; i < AUX_INPUTS.length; i++) {
+			double[] in = AUX_INPUTS[i];
+			double[] expected = { 2.0 * in[2], 2.0 * in[3], 2.0 * in[0], 2.0 * in[1] };
+			Assert.assertArrayEquals("pass " + (i + 1), expected, results[i], 1e-5);
+		}
+	}
+
+	/**
+	 * Copy-based recording, still available through the flag, produces the same outputs for a
+	 * layer reading other elements of the previous layer's output record as the default
+	 * assignment-based recording.
+	 */
+	@Test(timeout = 120000)
+	public void copyRecordingDownstreamMatchesDefault() {
+		double[][] assignment = swapHalvesForward();
+
+		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
+		DefaultCellularLayer.enableMemoryDataCopy = true;
+
+		double[][] copy;
+
+		try {
+			copy = swapHalvesForward();
+		} finally {
+			DefaultCellularLayer.enableMemoryDataCopy = original;
+		}
+
+		for (int i = 0; i < AUX_INPUTS.length; i++) {
+			Assert.assertArrayEquals("pass " + (i + 1), assignment[i], copy[i], 1e-5);
+		}
+	}
+
+	/**
+	 * Compiles, with backpropagation, a model of two layers: one that doubles its input and one
+	 * that swaps the two halves of the first layer's output, and runs one forward pass per row
+	 * of {@link #AUX_INPUTS}, reusing the same input buffer for every pass.
+	 *
+	 * @return the forward output of each pass, in order
+	 */
+	private double[][] swapHalvesForward() {
+		int size = 4;
+		int half = size / 2;
+
+		Model model = new Model(shape(size));
+		model.add(layer("double", shape(size), shape(size), in -> multiply(in, c(2.0))));
+		model.add(layer("swap halves", shape(size), shape(size),
+				in -> concat(subset(shape(half), in, half), subset(shape(half), in, 0))));
+
+		CompiledModel compiled = model.compile(true);
+
+		try (PackedCollection input = new PackedCollection(shape(size))) {
+			double[][] results = new double[AUX_INPUTS.length][];
+
+			for (int i = 0; i < AUX_INPUTS.length; i++) {
+				input.set(0, AUX_INPUTS[i]);
+				results[i] = compiled.forward(input).toArray();
+			}
+
+			return results;
+		} finally {
+			compiled.destroy();
+		}
+	}
+
+	/**
 	 * Compiles, with backpropagation, a model whose main chain is a composed layer reading an
 	 * auxiliary input through a branch that doubles it, with the operator
 	 * {@code x + sum(branch output)}, and runs one forward pass per row of {@link #AUX_INPUTS}
