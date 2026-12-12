@@ -240,7 +240,8 @@ public Supplier<Runnable> sum(Supplier<AudioSceneContext> context,
 
             // Render each choice's elements
             elements.keySet().forEach(choice -> {
-                render(ctx, audioContext, elements.get(choice), melodic, offset);
+                render(ctx, audioContext, elements.get(choice), melodic, offset,
+                        startFrame, frameCount, cache);
             });
         });
     });
@@ -249,26 +250,26 @@ public Supplier<Runnable> sum(Supplier<AudioSceneContext> context,
 
 ### Pattern Rendering (`PatternFeatures.render()`)
 
-The actual audio summation happens in `PatternFeatures.render()`:
+The actual audio summation happens under `PatternFeatures.render()`, which dispatches to the
+batched renderer when the `AR_PATTERN_BATCHED` flag is on (the default) and to the per-note
+path otherwise:
 
 ```java
 default void render(AudioSceneContext sceneContext, NoteAudioContext audioContext,
-                    List<PatternElement> elements, boolean melodic, double offset) {
-    PackedCollection destination = sceneContext.getDestination();
+                    List<PatternElement> elements, boolean melodic, double offset,
+                    int startFrame, int frameCount, NoteAudioCache cache) {
+    if (PatternLayerManager.enableBatched) {
+        BatchedPatternLayerRenderer batchedRenderer = getBatchedLayerRenderer();
+        if (batchedRenderer != null) {
+            batchedRenderer.render(sceneContext, audioContext, elements,
+                    melodic, offset, startFrame, frameCount, cache);
+            return;
+        }
+    }
 
-    elements.stream()
-        .map(e -> e.getNoteDestinations(melodic, offset, sceneContext, audioContext))
-        .flatMap(List::stream)
-        .forEach(note -> {
-            // Calculate frame range
-            int frames = Math.min(audio.getShape().getCount(),
-                    destination.getShape().length(0) - note.getOffset());
-
-            // Sum audio to destination
-            AudioProcessingUtils.getSum().sum(
-                destination.range(shape(frames), note.getOffset()),
-                audio.range(shape(frames)));
-        });
+    // Per-note path: evaluates each note, then sums it via renderNotes()
+    renderPerNote(sceneContext, audioContext, elements, melodic, offset,
+            startFrame, frameCount, cache);
 }
 ```
 

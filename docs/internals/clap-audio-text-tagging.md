@@ -277,6 +277,12 @@ PackedCollection other    = model.score(high, tags).evaluate();
 > clip buffer, which the next `score` (or `encodeClip`) overwrites. Evaluate it — or clone what you
 > keep — before calling again.
 
+For scoring many clips against one vocabulary, `Clap2.scores(waveform, vocabulary)` returns the
+scores already computed, through a comparison compiled once per vocabulary (for the first clip
+only). The returned collection is a buffer the model owns: the next `scores` call for the same
+vocabulary overwrites it, the caller must not destroy it, and it is released together with the
+vocabulary's cached embeddings (§4.2) or by `destroy()`.
+
 The scores are **raw cosines**, deliberately: the model's distribution over the tags is the softmax
 of `logits`, and a consumer that owns a library usually **centers** each tag's score by its mean
 over the library before thresholding, as the model card advises. Per-tag centering and thresholds
@@ -339,7 +345,7 @@ The full feasibility, memory, cost and licence study is in
 
 | File | Contents |
 |---|---|
-| `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2.java` | The model: towers, similarity/logits, `embed`, `score`, the LRU cache |
+| `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2.java` | The model: towers, similarity/logits, `embed`, `score`, `scores`, the LRU cache |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2AudioEncoder.java` | Audio tower: log-mel front end, patch/angle layout, `encode`, `encodeClip` windowing |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2TextEncoder.java` | Text tower: tokenized caption to embedding, masked padding |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2Tokenizer.java` | Native `r50k_base` tiktoken BPE caption tokenizer |

@@ -249,16 +249,26 @@ public class Mesh extends AbstractSurface {
 ### Triangle
 
 ```java
-public class Triangle extends AbstractSurface {
-    public Triangle(Vector v1, Vector v2, Vector v3);
+public class Triangle extends AbstractSurface implements ParticleGroup, TriangleFeatures {
+    public Triangle(Vector p1, Vector p2, Vector p3);
+    public Triangle(Vector p1, Vector p2, Vector p3, RGB color);
 
-    public void setColor(int vertex, RGB color);     // Per-vertex color
-    public void setNormal(int vertex, Vector normal); // Per-vertex normal
+    public void setInterpolateVertexColor(boolean vcolor); // Blend per-vertex colors
+    public void setSmooth(boolean s);                      // Blend per-vertex normals
 
-    public Vector getNormal();                        // Face normal
-    public ContinuousField intersectAt(Producer<Ray> ray);
+    // Barycentric weights of a local-space point (TriangleFeatures.barycentricWeights)
+    public CollectionProducer barycentricWeights(Producer<PackedCollection> point);
+    public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point);
+    public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> p);
+    public ContinuousField intersectAt(Producer ray);
 }
 ```
+
+Per-vertex colors and normals live on each `Vertex` (`Vertex.getColor()` and `getNormal()` return
+the vertex's own storage, not a copy). `getValueAt` and `getNormalAt` are single producer graphs
+that blend those values with `TriangleFeatures.barycentricBlend`, so a vertex color or normal
+changed after the producer is built is seen when it is evaluated; producers must be rebuilt after
+`setVertices(...)`.
 
 ## Spatial Acceleration
 
