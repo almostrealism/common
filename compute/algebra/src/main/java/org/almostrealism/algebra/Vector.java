@@ -352,7 +352,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * Creates a new vector with all components negated.
 	 *
 	 * @return a new {@link Vector} representing -this
+	 * @deprecated host-side arithmetic; use {@code minus(Producer)} on a producer instead
 	 */
+	@Deprecated(forRemoval = true)
 	public Vector minus() {
 		double[] a = toArray();
 		return new Vector(-a[0], -a[1], -a[2]);
@@ -365,7 +367,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * @param vector  the vector to add
 	 * @return a new {@link Vector} representing this + vector
 	 * @see #addTo(Vector)
+	 * @deprecated host-side arithmetic; use {@code add(Producer, Producer)} instead
 	 */
+	@Deprecated(forRemoval = true)
 	public synchronized Vector add(Vector vector) {
 		Vector v = clone();
 		v.addTo(vector);
@@ -378,7 +382,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 *
 	 * @param vector  the vector to add
 	 * @see #add(Vector)
+	 * @deprecated host-side arithmetic; use {@code add(Producer, Producer)} instead
 	 */
+	@Deprecated(forRemoval = true)
 	public void addTo(Vector vector) {
 		double[] a = toArray();
 		double[] b = vector.toArray();
@@ -393,7 +399,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * @param vector  the vector to subtract
 	 * @return a new {@link Vector} representing this - vector
 	 * @see #subtractFrom(Vector)
+	 * @deprecated host-side arithmetic; use {@code subtract(Producer, Producer)} instead
 	 */
+	@Deprecated(forRemoval = true)
 	public Vector subtract(Vector vector) {
 		Vector v = clone();
 		v.subtractFrom(vector);
@@ -406,7 +414,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 *
 	 * @param vector  the vector to subtract
 	 * @see #subtract(Vector)
+	 * @deprecated host-side arithmetic; use {@code subtract(Producer, Producer)} instead
 	 */
+	@Deprecated(forRemoval = true)
 	public synchronized void subtractFrom(Vector vector) {
 		double[] a = toArray();
 		double[] b = vector.toArray();
@@ -420,7 +430,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * @param value  the scalar to multiply by
 	 * @return a new {@link Vector} representing this * value
 	 * @see #multiplyBy(double)
+	 * @deprecated host-side arithmetic; use {@code multiply} on a producer instead
 	 */
+	@Deprecated(forRemoval = true)
 	public Vector multiply(double value) {
 		Vector v = clone();
 		v.multiplyBy(value);
@@ -433,7 +445,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 *
 	 * @param value  the scalar to multiply by
 	 * @see #multiply(double)
+	 * @deprecated host-side arithmetic; use {@code multiply} on a producer instead
 	 */
+	@Deprecated(forRemoval = true)
 	public synchronized void multiplyBy(double value) {
 		double[] a = toArray();
 		fill(a[0] * value, a[1] * value, a[2] * value);
@@ -446,7 +460,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * @param value  the scalar to divide by
 	 * @return a new {@link Vector} representing this / value
 	 * @see #divideBy(double)
+	 * @deprecated host-side arithmetic; use {@code divide} on a producer instead
 	 */
+	@Deprecated(forRemoval = true)
 	public Vector divide(double value) {
 		return clone().divideBy(value);
 	}
@@ -458,7 +474,9 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * @param value  the scalar to divide by
 	 * @return this {@link Vector} for method chaining
 	 * @see #divide(double)
+	 * @deprecated host-side arithmetic; use {@code divide} on a producer instead
 	 */
+	@Deprecated(forRemoval = true)
 	public synchronized Vector divideBy(double value) {
 		double[] a = toArray();
 		fill(a[0] / value, a[1] / value, a[2] / value);
@@ -478,7 +496,10 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 *
 	 * @param vector  the vector to compute the dot product with
 	 * @return the dot product value
+	 * @deprecated evaluates a kernel and reads the result back to the host; use
+	 *             {@link VectorFeatures#dotProduct(Producer, Producer)} instead
 	 */
+	@Deprecated(forRemoval = true)
 	public synchronized double dotProduct(Vector vector) {
 		return dotProduct(cp(this), cp(vector)).evaluate().toDouble();
 	}
@@ -498,7 +519,10 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 *
 	 * @param v  the vector to compute the cross product with
 	 * @return a new {@link Vector} representing this x v
+	 * @deprecated host-side arithmetic; use
+	 *             {@link VectorFeatures#crossProduct(Producer, Producer)} instead
 	 */
+	@Deprecated(forRemoval = true)
 	public Vector crossProduct(Vector v) {
 		double x = getY() * v.getZ() - getZ() * v.getY();
 		double y = getZ() * v.getX() - getX() * v.getZ();
@@ -523,7 +547,11 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 * <p>
 	 * Uses hardware-accelerated computation via {@link VectorFeatures#normalize(Producer)}.
 	 * </p>
+	 *
+	 * @deprecated evaluates a kernel per call from computation code; use
+	 *             {@link VectorFeatures#normalize(Producer)} in the graph instead
 	 */
+	@Deprecated(forRemoval = true)
 	public void normalize() {
 		normalize(cp(this)).into(this).evaluate();
 	}
@@ -753,118 +781,6 @@ public class Vector extends PackedCollection implements VectorFeatures, Cloneabl
 	 */
 	public static BiFunction<MemoryData, Integer, Vector> postprocessor() {
 		return (output, offset) -> new Vector(output, offset);
-	}
-
-	/**
-	 * Subtracts vector v2 from v1 and stores the result in dest.
-	 * Performs component-wise subtraction: dest = v1 - v2
-	 *
-	 * @param dest  the destination vector to store the result
-	 * @param v1    the first vector (minuend)
-	 * @param v2    the second vector (subtrahend)
-	 */
-	public static void vector3Sub(Vector dest, Vector v1, Vector v2) {
-		dest.setX(v1.getX() - v2.getX());
-		dest.setY(v1.getY() - v2.getY());
-		dest.setZ(v1.getZ() - v2.getZ());
-	}
-
-	/**
-	 * Adds two vectors and stores the result in dest.
-	 * Performs component-wise addition: dest = v1 + v2
-	 *
-	 * @param dest  the destination vector to store the result
-	 * @param v1    the first vector
-	 * @param v2    the second vector
-	 */
-	public static void add(Vector dest, Vector v1, Vector v2) {
-		dest.setX(v1.getX() + v2.getX());
-		dest.setY(v1.getY() + v2.getY());
-		dest.setZ(v1.getZ() + v2.getZ());
-	}
-
-	/**
-	 * Adds three vectors and stores the result in dest.
-	 * Performs component-wise addition: dest = v1 + v2 + v3
-	 *
-	 * @param dest  the destination vector to store the result
-	 * @param v1    the first vector
-	 * @param v2    the second vector
-	 * @param v3    the third vector
-	 */
-	public static void add(Vector dest, Vector v1, Vector v2, Vector v3) {
-		dest.setX(v1.getX() + v2.getX() + v3.getX());
-		dest.setY(v1.getY() + v2.getY() + v3.getY());
-		dest.setZ(v1.getZ() + v2.getZ() + v3.getZ());
-	}
-
-	/**
-	 * Adds four vectors and stores the result in dest.
-	 * Performs component-wise addition: dest = v1 + v2 + v3 + v4
-	 *
-	 * @param dest  the destination vector to store the result
-	 * @param v1    the first vector
-	 * @param v2    the second vector
-	 * @param v3    the third vector
-	 * @param v4    the fourth vector
-	 */
-	public static void add(Vector dest, Vector v1, Vector v2, Vector v3, Vector v4) {
-		dest.setX(v1.getX() + v2.getX() + v3.getX() + v4.getX());
-		dest.setY(v1.getY() + v2.getY() + v3.getY() + v4.getY());
-		dest.setZ(v1.getZ() + v2.getZ() + v3.getZ() + v4.getZ());
-	}
-
-	/**
-	 * Performs component-wise multiplication of two vectors and stores the result in dest.
-	 * This is the Hadamard product: dest = v1 O v2
-	 *
-	 * @param dest  the destination vector to store the result
-	 * @param v1    the first vector
-	 * @param v2    the second vector
-	 */
-	public static void mul(Vector dest, Vector v1, Vector v2) {
-		dest.setX(v1.getX() * v2.getX());
-		dest.setY(v1.getY() * v2.getY());
-		dest.setZ(v1.getZ() * v2.getZ());
-	}
-
-	/**
-	 * Performs component-wise division of v1 by v2 and stores the result in dest.
-	 *
-	 * @param dest  the destination vector to store the result
-	 * @param v1    the dividend vector
-	 * @param v2    the divisor vector
-	 */
-	public static void div(Vector dest, Vector v1, Vector v2) {
-		dest.setX(v1.getX() / v2.getX());
-		dest.setY(v1.getY() / v2.getY());
-		dest.setZ(v1.getZ() / v2.getZ());
-	}
-
-	/**
-	 * Sets vector a to the component-wise minimum of a and b.
-	 * Each component of a is set to the minimum of that component in a and b.
-	 *
-	 * @param a  the vector to modify (becomes min(a, b))
-	 * @param b  the vector to compare against
-	 */
-	public static void setMin(Vector a, Vector b) {
-		a.setX(Math.min(a.getX(), b.getX()));
-		a.setY(Math.min(a.getY(), b.getY()));
-		a.setZ(Math.min(a.getZ(), b.getZ()));
-	}
-
-	/**
-	 * Sets vector a to the component-wise maximum of a and b.
-	 * Each component of a is set to the maximum of that component in a and b.
-	 *
-	 * @param a  the vector to modify (becomes max(a, b))
-	 * @param b  the vector to compare against
-	 */
-	public static void setMax(Vector a, Vector b) {
-		a.setX(Math.max(a.getX(), b.getX()));
-		a.setY(Math.max(a.getY(), b.getY()));
-		a.setZ(Math.max(a.getZ(), b.getZ()));
 	}
 
 	/**
