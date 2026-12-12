@@ -169,9 +169,13 @@ class GitCommitHandler implements ConsoleFeatures {
         // in-progress base-branch merge when the agent was asked to.
         RepositoryCommitter committer = new RepositoryCommitter(job, job.getWorkingDirectory(),
                 FileStagingConfig.forJob(job), flowtreeCommitWhitelist);
-        committer.stageAndCommit();
-        stagedFiles.addAll(committer.getStagedFiles());
-        skippedFiles.addAll(committer.getSkippedFiles());
+        try {
+            committer.stageAndCommit();
+        } finally {
+            // Record what was staged even when the commit fails, so the failure report is complete.
+            stagedFiles.addAll(committer.getStagedFiles());
+            skippedFiles.addAll(committer.getSkippedFiles());
+        }
         commitHash = committer.getCommitHash();
 
         if (commitHash == null) {
