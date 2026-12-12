@@ -20,7 +20,7 @@ import io.almostrealism.uml.Signature;
 
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
@@ -28,6 +28,7 @@ import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -429,10 +430,16 @@ public class SystemUtils {
 	/**
 	 * Downloads a file from a URL, verifying its content against an expected digest.
 	 *
-	 * <p>Verification fails closed: when the digest of the downloaded bytes does not
-	 * equal {@code expectedDigest} (compared case-insensitively), the file written to
-	 * {@code dest} is deleted and {@code null} is returned, so a corrupted or
-	 * substituted download is never handed to the caller.</p>
+	 * <p>The content is streamed to a temporary file beside {@code dest} and moved onto
+	 * {@code dest} only once the whole stream has been read and verified. Verification
+	 * fails closed: when the digest of the downloaded bytes does not equal
+	 * {@code expectedDigest} (compared case-insensitively), or the stream fails part way
+	 * through or ends before the content length the source declared (which
+	 * {@link java.net.HttpURLConnection} reports as an ordinary end of stream rather than
+	 * an error), the temporary file is deleted, {@code dest} is left as it was, and
+	 * {@code null} is returned. A truncated, corrupted or substituted download is
+	 * therefore never handed to the caller or left at {@code dest} to be picked up
+	 * later, even by a caller that does no verification of its own.</p>
 	 *
 	 * @param url the URL to download from
 	 * @param dest the destination file path
@@ -441,24 +448,39 @@ public class SystemUtils {
 	 * @return the downloaded File, or null if the download failed or the digest did not match
 	 */
 	public static File download(String url, String dest, String algorithm, String expectedDigest) {
+		File destFile = new File(dest).getAbsoluteFile();
+		Path partial = null;
+
 		try {
-			File destFile = new File(dest);
 			URL fileUrl = new URL(url);
 			URLConnection conn = fileUrl.openConnection();
 
 			MessageDigest md = expectedDigest == null ? null : MessageDigest.getInstance(algorithm);
+			// TODO(review): createTempFile is owner-only (0600) on POSIX and the move keeps it; was umask default
+			partial =Files.createTempFile(destFile.getParentFile().toPath(), destFile.getName(), ".part");
+
+			long received = 0;
 
 			try (InputStream is = conn.getInputStream();
-					OutputStream os = new FileOutputStream(dest)) {
+					OutputStream os = Files.newOutputStream(partial)) {
 				byte[] buffer = new byte[8192]; int length;
 
 				while ((length = is.read(buffer)) != -1) {
 					os.write(buffer, 0, length);
+					received += length;
 
 					if (md != null) {
 						md.update(buffer, 0, length);
 					}
 				}
+			}
+
+			long declared = conn.getContentLengthLong();
+			if (declared >= 0 && received != declared) {
+				Console.root().features(SystemUtils.class)
+						.warn("Truncated download from " + url + " (" + received + " of "
+								+ declared + " bytes), rejecting the download");
+				return null;
 			}
 
 			if (md != null) {
@@ -468,16 +490,21 @@ public class SystemUtils {
 					Console.root().features(SystemUtils.class)
 							.warn(algorithm + " mismatch for " + url + " (" + actual + " != "
 									+ expectedDigest + "), rejecting the download");
-					Files.deleteIfExists(destFile.toPath());
 					return null;
 				}
 			}
 
+			Files.move(partial, destFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
 			return destFile;
 		} catch (Exception e) {
-			// TODO(review): a stream failure leaves a partial file at dest; a digest-less Asset later accepts it
 			Console.root().warn(e.getMessage(), e);
 			return null;
+		} finally {
+			try {
+				if (partial != null) Files.deleteIfExists(partial);
+			} catch (IOException e) {
+				Console.root().warn("Unable to remove partial download " + partial, e);
+			}
 		}
 	}
 

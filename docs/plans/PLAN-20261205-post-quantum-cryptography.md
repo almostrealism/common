@@ -22,7 +22,10 @@ platform upgrade were made here, with tests: the `Encryptor` RSA-1024 keypair
 is now RSA-3072 and `KMSEngine.genKeyPair` refuses RSA keys below 3072 bits
 (`KMSEngineKeySizeTest`, item 1/5), and asset downloads now fail closed on a
 digest mismatch and verify a SHA-256 checksum in preference to MD5
-(`AssetIntegrityTest`, item 8 / Phase 4). The remaining phases depend on owner
+(`AssetIntegrityTest`, item 8 / Phase 4). A download is streamed to a
+temporary file and moved into place only once complete and verified, so a
+stream that fails part way through no longer leaves a truncated file that a
+checksum-less asset would later accept (`SystemUtilsDownloadTest`). The remaining phases depend on owner
 decisions, on a JDK and base-image upgrade, or on external parties, and are
 tracked as follow-up tasks rather than done here.
 
