@@ -233,6 +233,14 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 	 * the entry cell copies each incoming value before forwarding it. If neither is requested
 	 * the method returns immediately without allocating buffers.</p>
 	 *
+	 * <p>With assignment-based recording the input record is a computation, and a list of
+	 * computations with one count is compiled into a single kernel whose threads run the record
+	 * and the forward computation together. A forward computation that read the recorded buffer
+	 * at an element another thread writes (a softmax reads every element) would then race with
+	 * the record, so the forward cell is given the incoming value itself and the record is only
+	 * kept for the backward pass. A memory-copy record completes before the forward computation
+	 * starts, so the forward cell reads the recorded buffer in that mode.</p>
+	 *
 	 * @param inputShape    the expected shape of data arriving at this layer's forward cell
 	 * @param inputTracking whether to capture the forward-pass input in a buffer
 	 * @param outputTracking whether to capture the forward-pass output in a buffer
@@ -264,7 +272,7 @@ public class DefaultCellularLayer implements CellularLayer, CodeFeatures, Learni
 							.push(p(input)));
 				}
 
-				op.add(next.push(p(input)));
+				op.add(next.push(enableMemoryDataCopy ? p(input) : in));
 				return op;
 			}
 		});
