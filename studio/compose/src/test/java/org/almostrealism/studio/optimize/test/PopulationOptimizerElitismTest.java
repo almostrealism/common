@@ -834,6 +834,79 @@ public class PopulationOptimizerElitismTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Resetting the genome generator between iterations, as
+	 * {@code AudioPopulationOptimizer.run} does when isolated contexts are enabled, must
+	 * not stop {@link PopulationOptimizer#iterate()} from topping the population up to
+	 * {@link PopulationOptimizer#popSize} with fresh genomes: the generator is recreated
+	 * from its supplier on demand.
+	 */
+	@Test(timeout = 60_000)
+	public void generatorResetStillTopsUpPopulation() {
+		int popSize = PopulationOptimizer.popSize;
+		int maxChildren = PopulationOptimizer.maxChildren;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.popSize = 6;
+			PopulationOptimizer.maxChildren = 1;
+			PopulationOptimizer.enableBreeding = true;
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					optimizer(0, new ArrayList<>(List.of(
+							genome(0.90, 0.1, 0.1), genome(0.80, 0.1, 0.1),
+							genome(0.70, 0.1, 0.1), genome(0.60, 0.1, 0.1))));
+
+			for (int i = 0; i < 3; i++) {
+				optimizer.resetGenerator();
+				optimizer.iterate();
+
+				Assert.assertEquals("Iteration " + i + " must top the population up to its"
+								+ " configured size after the generator was reset",
+						6, optimizer.getPopulation().size());
+			}
+		} finally {
+			PopulationOptimizer.popSize = popSize;
+			PopulationOptimizer.maxChildren = maxChildren;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
+
+	/**
+	 * Resetting the health computation between iterations, which
+	 * {@code AudioPopulationOptimizer.run} does alongside the generator reset, must not
+	 * leave {@link PopulationOptimizer#iterate()} evaluating with no health computation:
+	 * a new one is obtained from its supplier on demand and every genome is scored.
+	 */
+	@Test(timeout = 60_000)
+	public void healthResetStillEvaluatesPopulation() {
+		int popSize = PopulationOptimizer.popSize;
+		boolean breeding = PopulationOptimizer.enableBreeding;
+
+		try {
+			PopulationOptimizer.popSize = 3;
+			PopulationOptimizer.enableBreeding = false;
+
+			PopulationOptimizer<PackedCollection, PackedCollection, ScoredOrganism, HealthScore> optimizer =
+					optimizer(0, new ArrayList<>(List.of(
+							genome(0.30, 0.1, 0.1), genome(0.90, 0.1, 0.1), genome(0.60, 0.1, 0.1))));
+
+			for (int i = 0; i < 2; i++) {
+				optimizer.resetHealth();
+				optimizer.iterate();
+
+				Assert.assertEquals("Iteration " + i + " must score every genome after the"
+								+ " health computation was reset",
+						0.90, optimizer.getMaxScore(), 1e-6);
+				Assert.assertEquals("Iteration " + i + " must keep every genome",
+						3, optimizer.getPopulation().size());
+			}
+		} finally {
+			PopulationOptimizer.popSize = popSize;
+			PopulationOptimizer.enableBreeding = breeding;
+		}
+	}
+
 	/** A negative elite count is rejected. */
 	@Test(timeout = 60_000)
 	public void negativeEliteCountRejected() {
