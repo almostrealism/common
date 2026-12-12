@@ -66,7 +66,7 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 		Assert.assertEquals("indicesOfMax(x, 1) and indexOfMax(x) disagree", max, top, 0.0);
 	}
 
-	/** Choosing every position orders the whole vector; a larger vector checks against a sort on the host. */
+	/** The eight largest positions of a random 128-element vector agree with a selection made on the host. */
 	@Test(timeout = 60000)
 	public void ordersARandomVector() {
 		int size = 128;
