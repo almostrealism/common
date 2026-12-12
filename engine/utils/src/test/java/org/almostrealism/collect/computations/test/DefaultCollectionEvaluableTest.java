@@ -334,7 +334,6 @@ public class DefaultCollectionEvaluableTest extends TestSuiteBase {
 				shape.getTotalSize(), dest1.get(0).getMemLength());
 	}
 
-	// TODO(review): replace with org.junit.Assert.assertThrows if this module's JUnit is 4.13 or newer
 	/**
 	 * Runs the given action and returns the {@link IllegalArgumentException} it throws,
 	 * failing the test when the action completes without throwing one.
