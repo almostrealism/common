@@ -68,14 +68,40 @@ import java.util.Random;
  * and backward pass compilation time and memory across increasing model
  * sizes to identify where the practical limits are.
  *
+ * <h2>Feasibility threshold</h2>
+ *
+ * <p>A method of this class is <em>feasible</em> for the CI suite when, run
+ * alone in a fresh JVM with the {@code test-media} lane's driver and memory
+ * settings ({@code AR_HARDWARE_DRIVER=native}, {@code AR_HARDWARE_MEMORY_SCALE=7},
+ * {@code AR_HARDWARE_NATIVE_DIRECT_BUFFERS=disabled},
+ * {@code -XX:MaxDirectMemorySize=16g}) on the weakest Linux runner class,
+ * GitHub-hosted {@code ubuntu-latest} (4 vCPU, 16 GB RAM), it completes in at
+ * most <b>300 s wall time</b> (its own {@code @Test} timeout) with a
+ * <b>peak resident set size of at most 8 GB</b> (half the runner; resident
+ * size rather than JVM heap, because {@link PackedCollection} memory is
+ * off-heap).  A method that meets the threshold carries no
+ * {@code knownIssue} marker and runs in the media lanes; a method that keeps
+ * the marker records in its own javadoc the measured wall time and peak
+ * resident size and the reason the threshold is not met.  Figures described
+ * as proxy measurements were taken on a 20-core arm64 macOS host with the
+ * settings above, which is faster than the reference class, so a proxy figure
+ * near the threshold is treated as not meeting it.</p>
+ *
  * @see ModelOptimizer
  * @see DiffusionSampler
  * @see LoRADiffusionTransformer
  */
 public class AggressiveFineTuningTest extends TestSuiteBase {
 
-	/** Directory for generated audio output files. */
-	private static final Path OUTPUT_DIR = Path.of("/workspace/project/generated_audio");
+	/** Module-relative directory where profiles are written for ar-profile-analyzer. */
+	private static final Path RESULTS_DIR = Path.of("results");
+
+	/**
+	 * Directory for generated audio output files.  Module-relative, so it is
+	 * writable on every runner (an absolute container path is read-only on a
+	 * macOS runner and not writable by an unprivileged CI user).
+	 */
+	private static final Path OUTPUT_DIR = RESULTS_DIR.resolve("generated_audio");
 
 	// Production model parameters (from Stable Audio Open)
 	/** IO channel count for production model. */
@@ -108,9 +134,6 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 	 */
 	private static final int MEASUREMENT_TIMEOUT = 30 * 60000;
 
-	/** Module-relative directory where profiles are written for ar-profile-analyzer. */
-	private static final Path RESULTS_DIR = Path.of("results");
-
 	/**
 	 * Production-scale fine-tuning pipeline test.
 	 *
@@ -119,8 +142,17 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 	 * exercises the full pipeline: create model, compile for training,
 	 * train, save adapters, run inference, and write WAV output.
 	 *
-	 * <p>Backward-pass expression-tree compilation at this scale is
-	 * expected to take a significant amount of time.
+	 * <p>This method does not meet the class's feasibility threshold and keeps
+	 * its {@code knownIssue} marker.  Proxy measurement (one method, fresh JVM):
+	 * 195 s in the test (training compile 24 s, five epochs 156 s, ten-step
+	 * inference 13 s) and a peak resident set size of about 27.7 GiB.  Peak
+	 * memory alone exceeds the 8 GB budget more than threefold and the 16 GB
+	 * of the reference runner, and five epochs of training at embed=1024,
+	 * depth=16 already take more than half the 300 s budget on a host faster
+	 * than the reference class.  The model is built with cross-attention
+	 * ({@code condTokenDim=768}) but trained and sampled with no
+	 * cross-attention input, so a pass does not exercise conditioned
+	 * fine-tuning.</p>
 	 */
 	@Test(timeout = 5 * 60000)
 	@TestProperties(knownIssue = true)
@@ -147,15 +179,27 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 	 * at each stage.  The results are logged as a table so that scaling
 	 * trends are easy to identify.
 	 *
-	 * <p>Configurations tested (all with depth=1, heads=1, latent_len=2):
+	 * <p>Configurations tested (all with depth=1, latent_len=2):
 	 * <ul>
-	 *   <li>embed=8, io=4</li>
-	 *   <li>embed=16, io=8</li>
-	 *   <li>embed=32, io=16</li>
-	 *   <li>embed=64, io=32</li>
-	 *   <li>embed=128, io=64</li>
-	 *   <li>embed=256, io=64</li>
+	 *   <li>embed=8, io=4, heads=1</li>
+	 *   <li>embed=16, io=8, heads=1</li>
+	 *   <li>embed=32, io=16, heads=1</li>
+	 *   <li>embed=64, io=32, heads=2</li>
+	 *   <li>embed=128, io=64, heads=2</li>
+	 *   <li>embed=256, io=64, heads=4</li>
 	 * </ul>
+	 * A configuration that throws is logged and the remaining ones are still
+	 * measured; the method fails at the end if any configuration failed.
+	 *
+	 * <p>This method does not meet the class's feasibility threshold and keeps
+	 * its {@code knownIssue} marker.  Proxy measurement (one method, fresh JVM):
+	 * 266-267 s in the test over two runs, with a peak resident set size of
+	 * about 1.3 GiB.  Memory
+	 * is well within budget, but the six configurations run in sequence and each
+	 * cold first training step takes 19-26 s, so the total is within 35 s of the
+	 * 300 s budget on a host faster than the 4 vCPU reference class.  The
+	 * {@code testScalingLockstep*} methods measure the same six configurations
+	 * one per method.</p>
 	 */
 	@Test(timeout = 5 * 60000)
 	@TestProperties(knownIssue = true)
@@ -175,6 +219,7 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		log("");
 		log(ScalingMeasurement.HEADER);
 
+		List<String> failed = new ArrayList<>();
 		for (int[] cfg : configs) {
 			int embedDim = cfg[0];
 			int ioChannels = cfg[1];
@@ -188,16 +233,21 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 					+ " depth=" + depth + " heads=" + numHeads + " ---");
 
 			try {
-				measureCompilation(embedDim, ioChannels, depth, numHeads,
+				ScalingMeasurement m = measureCompilation(embedDim, ioChannels, depth, numHeads,
 						condTokenDim, globalCondDim);
+				if (m.coldMs() <= 0 || m.warmMs() <= 0) {
+					failed.add("embed=" + embedDim + " (training step not measured)");
+				}
 			} catch (Exception e) {
 				log(String.format("%-8d %-6d %-6d %-6d FAILED: %s",
 						embedDim, ioChannels, depth, numHeads, e.getMessage()));
+				failed.add("embed=" + embedDim + " (" + e.getMessage() + ")");
 			}
 		}
 
 		log("");
 		log("=== Scaling Test Complete ===");
+		Assert.assertTrue("Scaling configurations failed: " + failed, failed.isEmpty());
 	}
 
 	/*
@@ -364,9 +414,14 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 	 * relative to the module directory.  It covers model creation, forward
 	 * execution and three epochs; {@link #testProfiledBackwardEmbed64()}
 	 * produces a profile scoped to the backward pass alone.</p>
+	 *
+	 * <p>This method meets the class's feasibility threshold and runs in the
+	 * media lanes.  Proxy measurement (one method per fresh JVM, three runs
+	 * under the pipeline profile): median 56 s in the test (range 39-57 s; in
+	 * one run training compile took 25 s and three epochs 28 s) with a peak
+	 * resident set size of about 1.4 GiB in every run.</p>
 	 */
 	@Test(timeout = 5 * 60000)
-	@TestProperties(knownIssue = true)
 	@TestDepth(2)
 	public void testProfiledFineTuning() throws IOException {
 		Files.createDirectories(RESULTS_DIR);
@@ -419,38 +474,42 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		);
 		log("  Model created in " + (System.currentTimeMillis() - start) + " ms");
 
-		// Step 2: Compile for training (forward + backward)
-		log("");
-		log("Step 2: Compiling for training (forward + backward)...");
-		start = System.currentTimeMillis();
-		CompiledModel compiled = model.compileForTraining();
-		long compileMs = System.currentTimeMillis() - start;
-		log("  Compiled in " + compileMs + " ms");
-		log("  LoRA layers: " + model.getLoraLayers().size());
+		long compileMs;
+		long trainMs;
+		try {
+			// Step 2: Compile for training (forward + backward)
+			log("");
+			log("Step 2: Compiling for training (forward + backward)...");
+			start = System.currentTimeMillis();
+			CompiledModel compiled = model.compileForTraining();
+			compileMs = System.currentTimeMillis() - start;
+			log("  Compiled in " + compileMs + " ms");
+			log("  LoRA layers: " + model.getLoraLayers().size());
 
-		// Step 3: Create training data
-		log("");
-		log("Step 3: Creating training data...");
-		TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
-		DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 3);
-		log("  Created " + dataset.uniqueSize() + " training samples");
+			// Step 3: Create training data
+			log("");
+			log("Step 3: Creating training data...");
+			TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
+			DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 3);
+			log("  Created " + dataset.uniqueSize() + " training samples");
 
-		// Step 4: Train for 3 epochs
-		log("");
-		log("Step 4: Training (3 epochs)...");
-		ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
-		optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
-		optimizer.setLogFrequency(1);
-		optimizer.setLogConsumer(this::log);
+			// Step 4: Train for 3 epochs
+			log("");
+			log("Step 4: Training (3 epochs)...");
+			ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
+			optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
+			optimizer.setLogFrequency(1);
+			optimizer.setLogConsumer(this::log);
 
-		start = System.currentTimeMillis();
-		TrainingResult result = optimizer.optimize(3);
-		long trainMs = System.currentTimeMillis() - start;
-		log("  Training completed in " + trainMs + " ms");
-		log("  Final loss: " + result.getBestValidationLoss());
-
-		// Clean up
-		model.releaseCompiledModel();
+			start = System.currentTimeMillis();
+			TrainingResult result = optimizer.optimize(3);
+			trainMs = System.currentTimeMillis() - start;
+			log("  Training completed in " + trainMs + " ms");
+			log("  Final loss: " + result.getFinalTrainLoss());
+			Assert.assertTrue("Training did not produce finite losses: " + result, result.isFinite());
+		} finally {
+			model.releaseCompiledModel();
+		}
 
 		log("");
 		log("=== Profiled Run Summary ===");
@@ -504,42 +563,44 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		LoRADiffusionTransformer model = createScalingModel(embedDim, ioChannels, depth,
 				numHeads, condTokenDim, globalCondDim);
 
-		// Forward pass compilation (compileForTraining includes forward)
-		runtime.gc();
-		long startFwd = System.nanoTime();
-		CompiledModel compiled = model.compileForTraining();
-		long fwdMs = (System.nanoTime() - startFwd) / 1_000_000;
+		try {
+			// Forward pass compilation (compileForTraining includes forward)
+			runtime.gc();
+			long startFwd = System.nanoTime();
+			CompiledModel compiled = model.compileForTraining();
+			long fwdMs = (System.nanoTime() - startFwd) / 1_000_000;
 
-		runtime.gc();
+			runtime.gc();
 
-		TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
-		DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 1);
+			TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
+			DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 1);
 
-		ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
-		optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
-		optimizer.setLogFrequency(1);
-		optimizer.setLogConsumer(this::log);
+			ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
+			optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
+			optimizer.setLogFrequency(1);
+			optimizer.setLogConsumer(this::log);
 
-		// First training step (triggers lazy backward pass compilation)
-		long startCold = System.nanoTime();
-		optimizer.optimize(1);
-		long coldMs = (System.nanoTime() - startCold) / 1_000_000;
+			// First training step (triggers lazy backward pass compilation)
+			long startCold = System.nanoTime();
+			optimizer.optimize(1);
+			long coldMs = (System.nanoTime() - startCold) / 1_000_000;
 
-		// Second training step (no recompilation, measures pure runtime)
-		long startWarm = System.nanoTime();
-		optimizer.optimize(1);
-		long warmMs = (System.nanoTime() - startWarm) / 1_000_000;
+			// Second training step (no recompilation, measures pure runtime)
+			long startWarm = System.nanoTime();
+			optimizer.optimize(1);
+			long warmMs = (System.nanoTime() - startWarm) / 1_000_000;
 
-		runtime.gc();
-		long heapUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
-		long heapMaxMb = runtime.maxMemory() / (1024 * 1024);
+			runtime.gc();
+			long heapUsedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024);
+			long heapMaxMb = runtime.maxMemory() / (1024 * 1024);
 
-		ScalingMeasurement m = new ScalingMeasurement(embedDim, ioChannels, depth, numHeads,
-				fwdMs, coldMs, warmMs, heapUsedMb, heapMaxMb);
-		log(m.row());
-
-		model.releaseCompiledModel();
-		return m;
+			ScalingMeasurement m = new ScalingMeasurement(embedDim, ioChannels, depth, numHeads,
+					fwdMs, coldMs, warmMs, heapUsedMb, heapMaxMb);
+			log(m.row());
+			return m;
+		} finally {
+			model.releaseCompiledModel();
+		}
 	}
 
 	/**
@@ -667,76 +728,84 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		);
 		log("  Model object created");
 
-		// Step 3: Compile for training
-		log("");
-		log("Step 3: Compiling model for training...");
-		long compileStart = System.nanoTime();
-		CompiledModel compiledModel = loraModel.compileForTraining();
-		long compileMs = (System.nanoTime() - compileStart) / 1_000_000;
-		log("  Model compiled in " + compileMs + " ms");
-		log("  LoRA layers created: " + loraModel.getLoraLayers().size());
-
-		long trainableParams = 0;
-		for (LoRALinear layer : loraModel.getLoraLayers()) {
-			for (PackedCollection weight : layer.getWeights()) {
-				trainableParams += weight.getMemLength();
-			}
-		}
-		log("  Trainable parameters: " + trainableParams);
-
-		// Step 4: Train
-		log("");
-		log("Step 4: Starting training...");
-		log("  Epochs: " + epochs + ", repeat factor: " + repeatFactor);
-
-		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(diffusionSteps);
 		TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
+		long compileMs;
+		long trainMs;
+		try {
+			// Step 3: Compile for training
+			log("");
+			log("Step 3: Compiling model for training...");
+			long compileStart = System.nanoTime();
+			CompiledModel compiledModel = loraModel.compileForTraining();
+			compileMs = (System.nanoTime() - compileStart) / 1_000_000;
+			log("  Model compiled in " + compileMs + " ms");
+			log("  LoRA layers created: " + loraModel.getLoraLayers().size());
 
-		DiffusionTrainingDataset diffusionDataset = new DiffusionTrainingDataset(
-				syntheticLatents, scheduler, repeatFactor
-		);
-		if (globalCondDim > 0) {
-			diffusionDataset.setExtraArguments(new PackedCollection(1, globalCondDim));
+			long trainableParams = 0;
+			for (LoRALinear layer : loraModel.getLoraLayers()) {
+				for (PackedCollection weight : layer.getWeights()) {
+					trainableParams += weight.getMemLength();
+				}
+			}
+			log("  Trainable parameters: " + trainableParams);
+
+			// Step 4: Train
+			log("");
+			log("Step 4: Starting training...");
+			log("  Epochs: " + epochs + ", repeat factor: " + repeatFactor);
+
+			DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(diffusionSteps);
+
+			DiffusionTrainingDataset diffusionDataset = new DiffusionTrainingDataset(
+					syntheticLatents, scheduler, repeatFactor
+			);
+			if (globalCondDim > 0) {
+				diffusionDataset.setExtraArguments(new PackedCollection(1, globalCondDim));
+			}
+
+			ModelOptimizer optimizer = new ModelOptimizer(compiledModel, () -> {
+				diffusionDataset.shuffle();
+				return diffusionDataset;
+			});
+			optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
+			optimizer.setLogFrequency(1);
+			optimizer.setLogConsumer(this::log);
+
+			long trainStart = System.nanoTime();
+			TrainingResult result = optimizer.optimize(epochs);
+			trainMs = (System.nanoTime() - trainStart) / 1_000_000;
+
+			log("");
+			log("Training completed in " + trainMs + " ms:");
+			log("  Total steps: " + result.getTotalSteps());
+			for (int i = 0; i < result.getTrainLossHistory().size(); i++) {
+				log(String.format("  Epoch %d: %.6f", i + 1,
+						result.getTrainLossHistory().get(i)));
+			}
+			Assert.assertTrue("Training did not produce finite losses: " + result, result.isFinite());
+
+			// Step 5: Save LoRA adapters
+			log("");
+			log("Step 5: Saving LoRA adapters...");
+			loraModel.saveAdaptersBundle(
+					adaptersPath, "test-model",
+					Map.of(
+							"final_loss", result.getFinalTrainLoss(),
+							"epochs", (double) epochs,
+							"repeat_factor", (double) repeatFactor
+					),
+					"Pipeline validation test with synthetic data"
+			);
+			log("  Saved to: " + adaptersPath);
+			Assert.assertTrue("Adapter bundle was not written: " + adaptersPath,
+					Files.size(adaptersPath) > 0);
+		} finally {
+			loraModel.releaseCompiledModel();
 		}
-
-		ModelOptimizer optimizer = new ModelOptimizer(compiledModel, () -> {
-			diffusionDataset.shuffle();
-			return diffusionDataset;
-		});
-		optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
-		optimizer.setLogFrequency(1);
-		optimizer.setLogConsumer(this::log);
-
-		long trainStart = System.nanoTime();
-		TrainingResult result = optimizer.optimize(epochs);
-		long trainMs = (System.nanoTime() - trainStart) / 1_000_000;
-
-		log("");
-		log("Training completed in " + trainMs + " ms:");
-		log("  Total steps: " + result.getTotalSteps());
-		for (int i = 0; i < result.getTrainLossHistory().size(); i++) {
-			log(String.format("  Epoch %d: %.6f", i + 1,
-					result.getTrainLossHistory().get(i)));
-		}
-
-		// Step 5: Save LoRA adapters
-		log("");
-		log("Step 5: Saving LoRA adapters...");
-		loraModel.saveAdaptersBundle(
-				adaptersPath, "test-model",
-				Map.of(
-						"final_loss", result.getBestValidationLoss(),
-						"epochs", (double) epochs,
-						"repeat_factor", (double) repeatFactor
-				),
-				"Pipeline validation test with synthetic data"
-		);
-		log("  Saved to: " + adaptersPath);
 
 		// Step 6: Run inference
 		log("");
 		log("Step 6: Running inference...");
-		loraModel.releaseCompiledModel();
 
 		DiffusionSampler sampler = new DiffusionSampler(
 				loraModel, new PingPongSamplingStrategy(),
@@ -751,21 +820,27 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		long inferMs = (System.nanoTime() - inferStart) / 1_000_000;
 		log("  Inference completed in " + inferMs + " ms");
 		log("  Generated latent size: " + generatedLatent.getMemLength());
+		Assert.assertEquals("Generated latent size", latentShape.getTotalSize(),
+				generatedLatent.getMemLength());
 
 		// Step 7: Write WAV output
 		log("");
 		log("Step 7: Writing WAV output...");
 		int totalSamples = generatedLatent.getMemLength();
-		File wavFile = wavPath.toFile();
-		WavFile wav = WavFile.newWavFile(wavFile, 1, totalSamples, 16, 44100);
+		double[] latentValues = generatedLatent.toArray();
 		double[][] buffer = new double[1][totalSamples];
 		for (int i = 0; i < totalSamples; i++) {
-			buffer[0][i] = Math.max(-1.0, Math.min(1.0,
-					generatedLatent.toDouble(i)));
+			Assert.assertTrue("Generated latent is not finite at " + i,
+					Double.isFinite(latentValues[i]));
+			buffer[0][i] = Math.max(-1.0, Math.min(1.0, latentValues[i]));
 		}
+		File wavFile = wavPath.toFile();
+		WavFile wav = WavFile.newWavFile(wavFile, 1, totalSamples, 16, 44100);
 		wav.writeFrames(buffer, totalSamples);
 		wav.close();
 		log("  Saved WAV to: " + wavPath);
+		Assert.assertTrue("WAV output was not written: " + wavPath,
+				Files.size(wavPath) > 0);
 
 		// Summary
 		log("");

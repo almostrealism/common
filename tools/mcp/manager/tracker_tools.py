@@ -67,6 +67,10 @@ _ARTIFACT_CONTENT_MAX = 10_000
 # store (tools/tracker/store.py) across the service boundary.
 _ARTIFACT_TYPES = ("comment", "reference", "memory")
 
+# The stage the tracker gives every task an agent without the planner role
+# files. Naming it is accepted from such an agent because it changes nothing.
+_BACKLOG_STAGE = "backlog"
+
 # The priority sentinel meaning "leave unchanged" on update; zero is a real
 # priority (medium), so it cannot be the sentinel.
 _PRIORITY_UNCHANGED = -999
@@ -545,8 +549,9 @@ def tracker_create_task(
             to. A linked task is claimed: its branch's outcome closes it.
         status: Planner only. "open" (default) or "closed".
         priority: Planner only. Integer in [-2, 2]; 0 (medium) is the default.
-        stage: Planner only. "backlog" (the default), "ready" (may be claimed
-            by a planning round) or "declined".
+        stage: "backlog" (the default), "ready" (may be claimed by a
+            planning round) or "declined". Without the ``planner`` role only
+            "backlog" is accepted, since that is where your task goes anyway.
         source: Planner only. Provenance, e.g. ``goals:<owner>/<repo>/<doc>``
             for a task derived from goal documents. Defaults to your job.
         blocked_by: Planner only. Comma-separated ids of tasks that must close
@@ -577,7 +582,8 @@ def tracker_create_task(
     if caller_ws and not server._is_tracker_planner(caller_ws):
         refused = _planner_only_fields({
             "workstream_id": workstream_id, "status": status != "open",
-            "priority": priority != 0, "stage": stage, "source": source,
+            "priority": priority != 0, "stage": stage.strip() not in ("", _BACKLOG_STAGE),
+            "source": source,
             "blocked_by": blocked_by})
         if refused:
             return {"ok": False, "error": (

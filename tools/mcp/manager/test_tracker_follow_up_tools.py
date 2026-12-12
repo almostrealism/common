@@ -173,6 +173,31 @@ class TestPlannerOnlyFields(_FollowUpToolTestBase):
         mock_post.assert_not_called()
 
     @patch.object(server, "_tracker_post")
+    def test_naming_the_backlog_stage_files_the_task(self, mock_post):
+        # Backlog is where the tracker puts the task anyway, so a job told to
+        # file "into the backlog" that says so is not refused for it.
+        mock_post.return_value = {"ok": True, "task": {"id": "t1"}}
+        for stage in ("backlog", " backlog "):
+            with self.subTest(stage=stage):
+                result = server.tracker_create_task(project_id="p1", title="t",
+                                                    release_id="r1", stage=stage)
+                self.assertTrue(result["ok"])
+                self.assertEqual("/v1/follow-up-tasks", mock_post.call_args.args[0])
+                payload = mock_post.call_args.args[1]
+                self.assertNotIn("stage", payload)
+                self.assertEqual("follow-up:ws-1/job-1", payload["source"])
+                self.assertEqual("r1", payload["release_id"])
+
+    @patch.object(server, "_tracker_post")
+    def test_a_claimable_or_declined_stage_is_still_refused(self, mock_post):
+        for stage in ("ready", "declined", "Backlog-ish"):
+            with self.subTest(stage=stage):
+                result = server.tracker_create_task(project_id="p1", title="t", stage=stage)
+                self.assertFalse(result["ok"])
+                self.assertIn("stage", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_tracker_post")
     def test_no_description_sends_null(self, mock_post):
         mock_post.return_value = {"ok": True, "task": {"id": "t1"}}
         server.tracker_create_task(project_id="p1", title="  t  ")

@@ -140,6 +140,25 @@ public final class FileStagingConfig {
      * @return the immutable staging configuration for the job
      */
     public static FileStagingConfig forJob(GitManagedJob job) {
+        return forJob(job, job.getHarnessMergeParent());
+    }
+
+    /**
+     * Builds the staging configuration for a specific repository of {@code job},
+     * carrying {@code mergeParent} as the base-branch commit the harness left in
+     * progress there. The primary repository uses
+     * {@link GitManagedJob#getHarnessMergeParent()} (the default
+     * {@link #forJob(GitManagedJob)} overload); a dependent repository whose
+     * base-branch merge conflicted uses its own recorded merge parent, so the
+     * merge-carried exemption and the trusted-merge checks judge that repository's
+     * merge rather than the primary's.
+     *
+     * @param job         the job whose staging configuration is being built
+     * @param mergeParent the base-branch commit the harness merged in and left in
+     *                    progress in the repository being staged, or {@code null}
+     * @return the immutable staging configuration for the repository
+     */
+    public static FileStagingConfig forJob(GitManagedJob job, String mergeParent) {
         return builder()
                 .excludedPatterns(job.getAllExcludedPatterns())
                 .protectedPathPatterns(GitJobConfig.PROTECTED_PATH_PATTERNS)
@@ -149,7 +168,7 @@ public final class FileStagingConfig {
                         && !isCiBranch(job.getTargetBranch()))
                 .baseBranch(job.getBaseBranch())
                 .maxFileSizeBytes(job.getMaxFileSizeBytes())
-                .mergeParent(job.getHarnessMergeParent())
+                .mergeParent(mergeParent)
                 .newTypeRefusals(job.getNewTypeRefusals())
                 .toolingRepositories(job.getDependentRepoPaths())
                 .build();
