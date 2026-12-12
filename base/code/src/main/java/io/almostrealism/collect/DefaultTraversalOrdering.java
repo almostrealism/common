@@ -21,19 +21,30 @@ import io.almostrealism.expression.Expression;
 import java.util.OptionalInt;
 
 /**
- * A {@link TraversalOrdering} that maps every index to itself (identity ordering).
+ * A {@link TraversalOrdering} that maps every index to itself, optionally shifted by a
+ * constant number of positions: {@link #indexOf(Expression)} returns {@code idx + offset}.
+ *
+ * <p>With no offset this is the identity ordering. With an offset it describes a contiguous
+ * run of elements that starts {@code offset} positions into another sequence, which is how
+ * the start of a view into the logical elements of an ordered collection is expressed: the
+ * view's elements are the collection's elements from {@code offset} on, so composing this
+ * ordering with the collection's ordering maps each element of the view to its position in
+ * memory.</p>
  *
  * <p>Optionally records a fixed element count. When a length is provided, callers
  * can query it via {@link #getLength()}; otherwise the length is reported as empty
  * (unbounded).</p>
  */
 public class DefaultTraversalOrdering implements TraversalOrdering {
+	/** The number of positions every index is shifted by. */
+	private final int offset;
+
 	/** The optional fixed element count for this ordering. */
-	private OptionalInt length;
+	private final OptionalInt length;
 
 	/** Creates an unbounded identity ordering with no fixed element count. */
 	public DefaultTraversalOrdering() {
-		this.length = OptionalInt.empty();
+		this(0, OptionalInt.empty());
 	}
 
 	/**
@@ -42,18 +53,64 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	 * @param length the number of elements in this ordering
 	 */
 	public DefaultTraversalOrdering(int length) {
-		this.length = OptionalInt.of(length);
+		this(0, OptionalInt.of(length));
 	}
 
-	/** {@inheritDoc} Returns {@code idx} unchanged (identity mapping). */
+	/**
+	 * Creates an ordering that shifts every index by the given offset.
+	 *
+	 * @param offset the number of positions every index is shifted by
+	 * @param length the number of elements in this ordering, or empty if unbounded
+	 * @throws IllegalArgumentException if the offset is negative
+	 */
+	public DefaultTraversalOrdering(int offset, OptionalInt length) {
+		if (offset < 0) {
+			throw new IllegalArgumentException("Offset must not be negative: " + offset);
+		}
+
+		this.offset = offset;
+		this.length = length;
+	}
+
+	/**
+	 * Returns the number of positions every index is shifted by.
+	 *
+	 * @return the offset, which is zero for the identity ordering
+	 */
+	public int getOffset() {
+		return offset;
+	}
+
+	/** {@inheritDoc} Returns {@code idx + offset}, which is {@code idx} for the identity. */
 	@Override
 	public Expression<Integer> indexOf(Expression<Integer> idx) {
-		return idx;
+		return offset == 0 ? idx : (Expression<Integer>) idx.add(offset);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Every non-negative index has a position, so membership is {@code idx >= 0}.</p>
+	 */
+	@Override
+	public Expression<Boolean> containsIndex(Expression<Integer> index) {
+		return index.greaterThanOrEqual(0);
 	}
 
 	/** {@inheritDoc} */
 	@Override
 	public OptionalInt getLength() {
 		return length;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The mapping is a closed-form function of the index determined by the offset, so the
+	 * offset identifies the ordering.</p>
+	 */
+	@Override
+	public String signature() {
+		return "shift:" + offset;
 	}
 }

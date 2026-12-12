@@ -359,30 +359,44 @@ public class ReshapeProducer
 
 	/**
 	 * Returns the ordering through which generated code reads the elements of this reshape.
-	 * When the {@link #getShape() shape} carries the ordering of the reshaped producer, or no
-	 * ordering where the producer's shape has none either, the reshape adds no ordering of its
-	 * own and reads the elements of the producer at the same flat index, so the producer's
+	 * Without an {@link #getOwnOrder() ordering of the explicit shape itself}, a reshape reads
+	 * the elements of the reshaped producer at the same flat index, so the producer's
 	 * {@link Shape#getOrdering() ordering} is returned, including any binding of it to the
-	 * kernel's arguments. That covers a producer whose shape is regular but whose elements are
-	 * read through an ordering, as a provided view of an ordered collection is. An
-	 * {@link #getOwnOrder() ordering of the explicit shape itself} is returned as bound by
+	 * kernel's arguments. That is the ordering through which the producer reads its memory,
+	 * which its shape need not carry (a view of an ordered collection has a regular shape). An
+	 * ordering of the explicit shape itself is returned as bound by
 	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}.
 	 *
 	 * @return the ordering applied to reads of this reshape, or {@code null} if it has none
 	 */
 	@Override
 	public TraversalOrdering getOrdering() {
+		if (getOwnOrder() != null) {
+			return boundOrder == null ? getMemoryOrder() : boundOrder;
+		}
+
+		return producer instanceof Shape ? ((Shape<?>) producer).getOrdering() : getShape().getOrder();
+	}
+
+	/**
+	 * Returns the ordering through which this reshape reads its memory when it has an
+	 * {@link #getOwnOrder() ordering of its own}. The ordering of the explicit shape addresses the
+	 * members of the reshaped producer where they are stored, and that storage may itself be read
+	 * through an ordering (the entries of a sparse matrix can be stored in another order, or start
+	 * part way into an ordered collection): for a provided collection, that is its
+	 * {@link org.almostrealism.hardware.MemoryData#getDelegateMemOrdering() delegate's memory
+	 * ordering}, which is composed after the ordering of the explicit shape. The result of any
+	 * other producer is stored in order, so the ordering of the explicit shape alone describes it.
+	 *
+	 * @return the unbound ordering of this reshape's memory, or {@code null} if this reshape has
+	 *         no ordering of its own
+	 */
+	protected TraversalOrdering getMemoryOrder() {
 		TraversalOrdering own = getOwnOrder();
-		if (own != null) {
-			return boundOrder == null ? own : boundOrder;
-		}
+		if (own == null) return null;
 
-		TraversalOrdering order = getShape().getOrder();
-		if (order == getProducerOrder() && producer instanceof Shape) {
-			return ((Shape<?>) producer).getOrdering();
-		}
-
-		return order;
+		PackedCollection value = Provider.valueOf(producer, PackedCollection.class);
+		return value == null ? own : own.compose(value.getDelegateMemOrdering());
 	}
 
 	/**
@@ -574,8 +588,8 @@ public class ReshapeProducer
 			((ScopeLifecycle) producer).prepareScope(manager, context);
 		}
 
-		TraversalOrdering own = getOwnOrder();
-		boundOrder = own == null ? null : own.bind(manager);
+		TraversalOrdering order = getMemoryOrder();
+		boundOrder = order == null ? null : order.bind(manager);
 	}
 
 	/**
@@ -591,8 +605,8 @@ public class ReshapeProducer
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
-		TraversalOrdering own = getOwnOrder();
-		int count = own == null ? 0 : own.getArgumentCount();
+		TraversalOrdering order = getMemoryOrder();
+		int count = order == null ? 0 : order.getArgumentCount();
 		if (producer instanceof Process || count > cap) return count;
 
 		return (int) Math.min(Integer.MAX_VALUE, (long) count +

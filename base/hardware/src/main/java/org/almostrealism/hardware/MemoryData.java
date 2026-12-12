@@ -18,7 +18,7 @@ package org.almostrealism.hardware;
 
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
-import io.almostrealism.collect.OffsetTraversalOrdering;
+import io.almostrealism.collect.DefaultTraversalOrdering;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.expression.DoubleConstant;
@@ -36,6 +36,7 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.function.DoublePredicate;
 import java.util.function.Supplier;
 import java.util.stream.DoubleStream;
@@ -87,7 +88,7 @@ import java.util.stream.IntStream;
  * <h2>Memory Layout and Ordering</h2>
  *
  * <h3>Direct vs Ordered Access</h3>
- * <p>When {@link #getDelegateOrdering()} returns null, memory is accessed directly:</p>
+ * <p>When {@link #getMemOrdering()} returns null, memory is accessed directly:</p>
  * <pre>{@code
  * // Direct access: value at logical index i is at memory[offset + i]
  * double value = memData.toDouble(i);  // Direct memory[offset + i]
@@ -98,8 +99,11 @@ import java.util.stream.IntStream;
  * // Ordered access: logical index i maps through ordering
  * TraversalOrdering order = ...;  // e.g., column-major for row-major data
  * memData.setDelegate(baseData, 0, order);
- * double value = memData.toDouble(i);  // Maps i through ordering
+ * double value = memData.toDouble(i);  // memory[getOffset() + getMemOrdering().indexOf(i)]
  * }</pre>
+ *
+ * <p>A {@link MemoryData} has exactly one ordering, {@link #getMemOrdering()}, composed
+ * through its delegation chain; an offset into an ordered delegate is part of it.</p>
  *
  * <h3>Delegation Chains</h3>
  * <p>{@link MemoryData} objects can delegate to other {@link MemoryData} objects, forming
@@ -549,9 +553,13 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
-	 * Returns the offset into the underlying {@link Memory} where this data begins.
+	 * Returns the position in the underlying {@link Memory} from which the
+	 * {@link #getMemOrdering() memory ordering} of this data counts: element {@code i} is stored
+	 * at {@code getOffset() + getMemOrdering().indexOf(i)}, or at {@code getOffset() + i} when
+	 * there is no ordering.
 	 *
-	 * <p>For delegated {@link MemoryData}, offsets accumulate through the delegation chain:
+	 * <p>For delegated {@link MemoryData} whose delegates read their memory in order, offsets
+	 * accumulate through the delegation chain:
 	 * <pre>
 	 * Base Memory: [===================]
 	 * Delegate A:      [==========]       offset 100
@@ -559,7 +567,12 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * B.getOffset() returns: 100 + 50 = 150
 	 * </pre>
 	 *
-	 * @return The absolute offset in double-sized elements from the start of underlying memory
+	 * <p>When the delegate reads its memory through an ordering, the delegate offset counts the
+	 * delegate's elements, not positions in memory. It is then part of the
+	 * {@link #getMemOrdering() memory ordering} of this data, and this data counts from the
+	 * offset of the delegate.</p>
+	 *
+	 * @return The offset in double-sized elements from the start of underlying memory
 	 * @throws IllegalArgumentException If a circular delegate reference is detected
 	 */
 	default int getOffset() {
@@ -567,6 +580,8 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 			return getDelegateOffset();
 		} else if (getDelegate() == this) {
 			throw new IllegalArgumentException("Circular delegate reference");
+		} else if (getDelegate().getMemOrdering() != null) {
+			return getDelegate().getOffset();
 		} else {
 			return getDelegateOffset() + getDelegate().getOffset();
 		}
@@ -664,69 +679,45 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	TraversalOrdering getDelegateOrdering();
 
 	/**
-	 * Returns the composed memory ordering through the delegation chain.
+	 * Returns the ordering through which this data reads its memory: element {@code i} is
+	 * stored at {@code getOffset() + getMemOrdering().indexOf(i)}, and is absent (reads as
+	 * zero) when that position is negative. This is the only ordering of the data, and every
+	 * reader of it, on the host or in generated code, reads through it.
 	 *
-	 * <p>If this instance and its delegates have orderings, they are composed together
-	 * to produce a single ordering that maps logical indices through all delegation levels.</p>
+	 * <p>The ordering is composed through the delegation chain: this data's own
+	 * {@link #getDelegateOrdering() delegate ordering} is applied first, and then the
+	 * {@link #getDelegateMemOrdering() memory ordering of the region of the delegate} it
+	 * addresses.</p>
 	 *
-	 * @return The composed ordering, or null if no ordering is applied
+	 * @return The composed ordering, or null if this data reads its memory in order
 	 */
 	default TraversalOrdering getMemOrdering() {
-		if (getDelegate() == null) {
-			return getDelegateOrdering();
-		} else if (getDelegateOrdering() == null) {
-			return getDelegate().getMemOrdering();
-		} else {
-			return getDelegateOrdering().compose(getDelegate().getMemOrdering());
-		}
-	}
-
-	/**
-	 * Returns the ordering that maps a logical index of this data directly to a position in
-	 * {@link #getMem() memory}, relative to the {@link #getPhysicalOffset() physical offset}:
-	 * element {@code i} is stored at {@code getPhysicalOffset() + getPhysicalOrdering().indexOf(i)}.
-	 *
-	 * <p>Unlike {@link #getMemOrdering()}, this accounts for the offset of a view into the logical
-	 * elements of an ordered delegate. Such an offset counts logical elements of the delegate, so it
-	 * is applied before the delegate's ordering, by an {@link OffsetTraversalOrdering}, rather than
-	 * added to a memory position as {@link #getOffset()} adds it.</p>
-	 *
-	 * @return the physical ordering, or {@code null} if this data reads its memory in order
-	 */
-	default TraversalOrdering getPhysicalOrdering() {
-		if (getMemOrdering() == null) {
-			return null;
-		} else if (!hasInheritedOrdering()) {
-			return getDelegateOrdering();
-		}
-
-		TraversalOrdering delegate = getDelegateOffset() == 0 ? getDelegate().getPhysicalOrdering() :
-				new OffsetTraversalOrdering(getDelegateOffset()).compose(getDelegate().getPhysicalOrdering());
+		TraversalOrdering delegate = getDelegateMemOrdering();
+		if (delegate == null) return getDelegateOrdering();
 		return getDelegateOrdering() == null ? delegate : getDelegateOrdering().compose(delegate);
 	}
 
 	/**
-	 * Returns the position in {@link #getMem() memory} from which the
-	 * {@link #getPhysicalOrdering() physical ordering} of this data counts. When this data reads its
-	 * memory in order, this is its {@link #getOffset() offset}.
+	 * Returns the memory ordering of the region of the {@link #getDelegate() delegate} that this
+	 * data addresses through its own {@link #getDelegateOrdering() delegate ordering}: the
+	 * ordering a view of the delegate starting at the {@link #getDelegateOffset() delegate offset}
+	 * would read its memory through, counted from {@link #getOffset()}. When the delegate reads
+	 * its own memory through an ordering, the delegate offset counts the delegate's elements, so
+	 * it is applied, as a {@link DefaultTraversalOrdering shift}, before the delegate's ordering
+	 * rather than added to a memory position by {@link #getOffset()}.
 	 *
-	 * @return the physical offset in double-sized elements from the start of memory
-	 */
-	default int getPhysicalOffset() {
-		return hasInheritedOrdering() ? getDelegate().getPhysicalOffset() : getOffset();
-	}
-
-	/**
-	 * Returns whether this data reads its memory through an ordering inherited from its
-	 * delegates, as a reshape or a range of an ordered collection does. Such data has no
-	 * contiguous region of memory of its own: its {@link #getOffset() offset} and
-	 * {@link #getDelegatedLength() delegated length} count logical elements of the delegate rather
-	 * than positions in memory.
+	 * <p>This is the delegate's ordering, not a second ordering of this data: a computation that
+	 * addresses the members of this data in a different order than its own ordering does (as the
+	 * transpose of a sparse matrix reads the matrix's entries) composes that order with this one
+	 * to address memory.</p>
 	 *
-	 * @return true if a delegate of this data reads its memory through an ordering
+	 * @return the ordering of the delegate's region, or null if there is no delegate or the
+	 *         delegate reads its memory in order
 	 */
-	default boolean hasInheritedOrdering() {
-		return getDelegate() != null && getDelegate().getMemOrdering() != null;
+	default TraversalOrdering getDelegateMemOrdering() {
+		TraversalOrdering delegate = getDelegate() == null ? null : getDelegate().getMemOrdering();
+		if (delegate == null || getDelegateOffset() == 0) return delegate;
+		return new DefaultTraversalOrdering(getDelegateOffset(), OptionalInt.empty()).compose(delegate);
 	}
 
 	/**
@@ -786,36 +777,29 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	/**
 	 * Returns the double value at the specified index.
 	 *
-	 * <p>If a {@link TraversalOrdering} is set, the logical index is mapped through the ordering
-	 * to find the physical memory location. Returns 0.0 for out-of-bounds negative indices. When no
-	 * ordering is set, a positive index at or beyond {@link #getMemLength()} is out of range and is
-	 * rejected, matching {@link #toArray(int, int)}.</p>
+	 * <p>If a {@link #getMemOrdering() memory ordering} is applied, the logical index is mapped
+	 * through it to a position counted from {@link #getOffset()}, and an index it gives no
+	 * position (an absent element) reads as zero. Returns 0.0 for out-of-bounds negative indices.
+	 * When no ordering is set, a positive index at or beyond {@link #getMemLength()} is out of
+	 * range and is rejected, matching {@link #toArray(int, int)}.</p>
 	 *
 	 * @param index The logical index
 	 * @return The double value at that index
 	 * @throws IllegalArgumentException If no ordering is set and {@code index} is at or beyond the length of this data
 	 */
 	default double toDouble(int index) {
-		if (getMemOrdering() == null) {
+		TraversalOrdering order = getMemOrdering();
+
+		if (order == null) {
 			if (index < 0) return 0.0;
 			if (index >= getMemLength()) {
 				throw new IllegalArgumentException("Array extends beyond the length of this MemoryData");
 			}
-
-			return getMem().toDouble(getOffset() + index);
-		} else if (getDelegate() == null) {
-			index = getMemOrdering().indexOf(index);
-			if (index < 0) return 0.0;
-
-			return getMem().toDouble(getOffset() + index);
 		} else {
-			if (getDelegateOrdering() != null) {
-				index = getDelegateOrdering().indexOf(index);
-				if (index < 0) return 0.0;
-			}
-
-			return getDelegate().toDouble(getDelegateOffset() + index);
+			index = index < 0 ? index : order.indexOf(index);
 		}
+
+		return index < 0 ? 0.0 : getMem().toDouble(getOffset() + index);
 	}
 
 	/**

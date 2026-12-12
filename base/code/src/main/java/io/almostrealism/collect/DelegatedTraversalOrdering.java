@@ -21,6 +21,7 @@ import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Delegated;
 
+import java.util.Optional;
 import java.util.OptionalInt;
 
 /**
@@ -103,6 +104,33 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	@Override
 	public OptionalInt getLength() {
 		return getDelegate().getLength();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The composition enumerates the segments the first ordering enumerates: its members, and
+	 * their segments and offsets, are those of the first ordering, and each member is stored where
+	 * the second ordering maps the position the first ordering gives it. A sparse matrix whose
+	 * entries are themselves stored in another order is enumerated this way.</p>
+	 */
+	@Override
+	public Optional<OrderingSegments> segments(int segmentLength) {
+		return order.segments(segmentLength).map(first -> new OrderingSegments() {
+			@Override
+			public Expression<Integer> start(Expression<?> segment) { return first.start(segment); }
+
+			@Override
+			public Expression<Integer> length(Expression<?> segment) { return first.length(segment); }
+
+			@Override
+			public Expression<Integer> offset(Expression<?> member) { return first.offset(member); }
+
+			@Override
+			public Expression<Integer> position(Expression<?> member) {
+				return getDelegate().indexOf(first.position(member));
+			}
+		});
 	}
 
 	/** {@inheritDoc} Binds both of the composed orderings. */
