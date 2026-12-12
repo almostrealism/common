@@ -23,13 +23,9 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Factor;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.Ops;
-import io.almostrealism.code.MemoryProvider;
-import org.almostrealism.hardware.Hardware;
-import org.almostrealism.hardware.mem.Bytes;
-import org.almostrealism.hardware.mem.DirectMemory;
-import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.audio.SamplingFeatures;
 import org.almostrealism.audio.WavFile;
+import org.almostrealism.audio.format.AudioFileType;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.audio.sources.BufferDetails;
@@ -40,7 +36,6 @@ import org.almostrealism.graph.temporal.WaveCellData;
 import org.almostrealism.io.Console;
 
 import java.io.File;
-import java.nio.ByteBuffer;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -852,39 +847,20 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 	public static void init() { }
 
 	/**
-	 * Loads a WAV file from disk and returns its data as a WaveData instance.
+	 * Loads an audio file from disk and returns its data as a WaveData instance.
 	 *
-	 * @param f WAV file to load
+	 * <p>The file's extension selects the decoder (see {@link AudioFileType}): WAV,
+	 * AIFF/AIFF-C, FLAC and MP3 are read. Every format produces the same
+	 * representation — a {@code [channels, frames]} collection of samples
+	 * normalised to {@code [-1.0, 1.0]} at the file's native sample rate and native
+	 * channel count — so nothing downstream observes which format a file was.</p>
+	 *
+	 * @param f audio file to load
 	 * @return WaveData containing the decoded audio data and sample rate
-	 * @throws IOException if the file cannot be read or is not a valid WAV file
+	 * @throws IOException if the file cannot be read, has an unsupported
+	 *                     extension, or is not valid for the format its extension names
 	 */
 	public static WaveData load(File f) throws IOException {
-		try (WavFile w = WavFile.openWavFile(f)) {
-			int channelCount = w.getNumChannels();
-			int frames = Math.toIntExact(w.getNumFrames());
-			int total = channelCount * frames;
-
-			// The standard ByteBuffer ingest sequence: decoded samples land in a
-			// native buffer staging allocation, and the framework moves them to a
-			// device only when a kernel first requires them
-			MemoryProvider<? extends RAM> provider =
-					Hardware.getLocalHardware().getNativeBufferMemoryProvider();
-			RAM mem = provider.allocate(total);
-
-			ByteBuffer staging = ((DirectMemory) mem).asByteBuffer();
-			int count = Math.toIntExact(w.getFramesRemaining());
-
-			if (provider.getNumberSize() == 4) {
-				w.readFrames(staging.asFloatBuffer(), frames, count);
-			} else {
-				w.readFrames(staging.asDoubleBuffer(), frames, count);
-			}
-
-			TraversalPolicy shape = new TraversalPolicy(channelCount, frames);
-			PackedCollection in = new PackedCollection(shape, shape.getTraversalAxis(),
-					Bytes.of(mem, total), 0);
-
-			return new WaveData(in, (int) w.getSampleRate());
-		}
+		return AudioFileType.decode(f);
 	}
 }

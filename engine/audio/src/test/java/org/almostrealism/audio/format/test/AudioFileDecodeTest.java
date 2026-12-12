@@ -1,0 +1,316 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.format.test;
+
+import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.audio.format.AudioFileHeader;
+import org.almostrealism.audio.format.AudioFileType;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.MONO_AIFF;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.MONO_FLAC;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.MONO_FRAMES;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.MONO_MP3;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.MONO_WAV;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_AIFF;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_FLAC;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_FRAMES;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_MP3;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_WAV;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.assertFails;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.channel;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.energyAt;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.file;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.peak;
+
+/**
+ * Decoding AIFF, FLAC and MP3 through {@link WaveData#load(File)} produces the
+ * same representation the WAV path produces: a {@code [channels, frames]}
+ * collection at the file's native sample rate and channel count, normalised to
+ * {@code [-1.0, 1.0]}, with left and right in order. Lossless formats decode to
+ * exactly the samples of a WAV of the same master.
+ */
+public class AudioFileDecodeTest extends TestSuiteBase {
+
+	/**
+	 * Every fixture decodes at its native rate and channel count (48 kHz mono
+	 * stays 48 kHz mono; 44.1 kHz stereo stays stereo), within the normalised
+	 * range, with audible content.
+	 *
+	 * @throws IOException if a fixture cannot be decoded
+	 */
+	@Test(timeout = 60000)
+	public void nativeRateAndChannelsArePreserved() throws IOException {
+		for (String name : List.of(STEREO_WAV, STEREO_FLAC, STEREO_AIFF, STEREO_MP3)) {
+			assertShape(name, 44100, 2);
+		}
+
+		for (String name : List.of(MONO_WAV, MONO_FLAC, MONO_AIFF, MONO_MP3)) {
+			assertShape(name, 48000, 1);
+		}
+	}
+
+	/**
+	 * A lossless FLAC and an AIFF of the same master decode to exactly the
+	 * samples the WAV path produces, for 16-bit stereo and 24-bit mono — the
+	 * normalisation parity that makes the formats analyse identically.
+	 *
+	 * @throws IOException if a fixture cannot be decoded
+	 */
+	@Test(timeout = 60000)
+	public void losslessFormatsMatchWav() throws IOException {
+		assertSameSamples(STEREO_WAV, STEREO_FLAC, STEREO_FRAMES);
+		assertSameSamples(STEREO_WAV, STEREO_AIFF, STEREO_FRAMES);
+		assertSameSamples(MONO_WAV, MONO_FLAC, MONO_FRAMES);
+		assertSameSamples(MONO_WAV, MONO_AIFF, MONO_FRAMES);
+	}
+
+	/**
+	 * Channel order is kept: the 660 Hz component lives only in the right
+	 * channel of the stereo master, and every stereo format decodes it into
+	 * channel 1, not channel 0. For the lossy MP3 this is also the check that the
+	 * decoded signal is the encoded tone rather than noise: the mono MP3 carries
+	 * its 1 kHz tone far above other frequencies.
+	 *
+	 * @throws IOException if a fixture cannot be decoded
+	 */
+	@Test(timeout = 60000)
+	public void channelOrderAndContentSurviveDecoding() throws IOException {
+		for (String name : List.of(STEREO_FLAC, STEREO_AIFF, STEREO_MP3)) {
+			WaveData data = WaveData.load(file(name));
+			double left = energyAt(channel(data, 0), 44100, 660);
+			double right = energyAt(channel(data, 1), 44100, 660);
+			Assert.assertTrue(name + ": 660 Hz should be in the right channel (left "
+					+ left + ", right " + right + ")", right > 100 * left);
+		}
+
+		WaveData mono = WaveData.load(file(MONO_MP3));
+		double[] samples = channel(mono, 0);
+		double tone = energyAt(samples, 48000, 1000);
+		double other = energyAt(samples, 48000, 440);
+		Assert.assertTrue("1 kHz should dominate the mono MP3 (" + tone + " vs " + other + ")",
+				tone > 100 * other);
+	}
+
+	/**
+	 * The header probe reports exactly the frame count a decode produces for
+	 * every format, so callers that size buffers from the header before loading
+	 * neither truncate nor over-allocate. For MP3 that count is a whole number of
+	 * MPEG frames (1152 samples each) and covers at least the encoded master.
+	 *
+	 * @throws IOException if a fixture cannot be read
+	 */
+	@Test(timeout = 60000)
+	public void headerFrameCountIsAuthoritative() throws IOException {
+		for (String name : List.of(STEREO_WAV, STEREO_FLAC, STEREO_AIFF, STEREO_MP3,
+				MONO_WAV, MONO_FLAC, MONO_AIFF, MONO_MP3)) {
+			AudioFileHeader header = AudioFileType.readHeader(file(name));
+			WaveData data = WaveData.load(file(name));
+
+			Assert.assertEquals(name, header.getFrameCount(), data.getFrameCount());
+			Assert.assertEquals(name, header.getSampleRate(), data.getSampleRate());
+			Assert.assertEquals(name, header.getChannelCount(), data.getChannelCount());
+		}
+
+		AudioFileHeader mp3 = AudioFileType.readHeader(file(STEREO_MP3));
+		Assert.assertEquals(0, mp3.getFrameCount() % 1152);
+		Assert.assertTrue(mp3.getFrameCount() >= STEREO_FRAMES);
+	}
+
+	/**
+	 * Every fixture listed in {@code manifest.csv} reports, through the header
+	 * probe, the rate, channel count and frame count the manifest records.
+	 *
+	 * @throws IOException if the manifest or a fixture cannot be read
+	 */
+	@Test(timeout = 60000)
+	public void manifestMatchesHeaders() throws IOException {
+		List<String> rows = Files.readAllLines(file("manifest.csv").toPath());
+		Assert.assertEquals("file,format,rate,channels,frames,license,provenance", rows.get(0));
+		Assert.assertEquals(8, rows.size() - 1);
+
+		for (String row : rows.subList(1, rows.size())) {
+			String[] columns = row.split(",", 7);
+			AudioFileHeader header = AudioFileType.readHeader(file(columns[0]));
+			Assert.assertEquals(columns[0], AudioFileType.valueOf(columns[1].toUpperCase(Locale.ROOT)),
+					AudioFileType.forFileName(columns[0]));
+			Assert.assertEquals(columns[0], Integer.parseInt(columns[2]), header.getSampleRate());
+			Assert.assertEquals(columns[0], Integer.parseInt(columns[3]), header.getChannelCount());
+			Assert.assertEquals(columns[0], Long.parseLong(columns[4]), header.getFrameCount());
+		}
+	}
+
+	/**
+	 * Uncompressed AIFF-C is read for each compression type that stores plain
+	 * samples — big-endian ({@code NONE}), little-endian ({@code sowt}) and
+	 * 32-bit float ({@code fl32}) — and decodes to the same values as the
+	 * equivalent WAV; a real codec ({@code ima4}) is reported as unreadable.
+	 *
+	 * @throws IOException if a fixture cannot be written or decoded
+	 */
+	@Test(timeout = 60000)
+	public void aiffCVariants() throws IOException {
+		Path dir = Files.createTempDirectory("aifc-variants");
+		short[] values = { 0, 16384, -16384, 32767, -32768, 1234 };
+
+		byte[] bigEndian = new byte[values.length * 2];
+		byte[] littleEndian = new byte[values.length * 2];
+		byte[] floats = new byte[values.length * 4];
+		for (int i = 0; i < values.length; i++) {
+			bigEndian[2 * i] = (byte) (values[i] >> 8);
+			bigEndian[2 * i + 1] = (byte) values[i];
+			littleEndian[2 * i] = (byte) values[i];
+			littleEndian[2 * i + 1] = (byte) (values[i] >> 8);
+			int bits = Float.floatToIntBits(values[i] / 32768f);
+			for (int b = 0; b < 4; b++) floats[4 * i + b] = (byte) (bits >> (24 - 8 * b));
+		}
+
+		for (String[] variant : new String[][] { { "NONE", "be" }, { "sowt", "le" }, { "fl32", "float" } }) {
+			byte[] data = "be".equals(variant[1]) ? bigEndian : "le".equals(variant[1]) ? littleEndian : floats;
+			int bits = "float".equals(variant[1]) ? 32 : 16;
+			File f = AudioFormatFixtures.write(dir, variant[0] + ".aifc",
+					aifc(variant[0], 1, values.length, bits, data));
+
+			double[] decoded = channel(WaveData.load(f), 0);
+			Assert.assertEquals(values.length, decoded.length);
+			for (int i = 0; i < values.length; i++) {
+				Assert.assertEquals(variant[0] + " sample " + i, values[i] / 32768.0, decoded[i], 1e-7);
+			}
+		}
+
+		File codec = AudioFormatFixtures.write(dir, "ima4.aifc", aifc("ima4", 1, 64, 16, new byte[34]));
+		assertFails("ima4", IOException.class, () -> AudioFileType.readHeader(codec));
+	}
+
+	/**
+	 * A file whose content does not match its extension is not rescued by
+	 * content sniffing: a FLAC stream named {@code .wav}, and WAV bytes named
+	 * {@code .flac}, {@code .aiff} or {@code .mp3}, each fail with an
+	 * {@link IOException} from the decoder the extension selects.
+	 *
+	 * @throws IOException if a fixture cannot be copied
+	 */
+	@Test(timeout = 60000)
+	public void extensionDecidesTheDecoder() throws IOException {
+		Path dir = Files.createTempDirectory("misnamed-audio");
+		File flacAsWav = AudioFormatFixtures.copy(STEREO_FLAC, dir, "flac.wav");
+		assertFails("flac.wav", IOException.class, () -> WaveData.load(flacAsWav));
+
+		for (String extension : List.of(".flac", ".aiff", ".mp3")) {
+			File misnamed = AudioFormatFixtures.copy(STEREO_WAV, dir, "wav" + extension);
+			assertFails(extension, IOException.class, () -> AudioFileType.readHeader(misnamed));
+			assertFails(extension, IOException.class, () -> WaveData.load(misnamed));
+		}
+
+		File unknown = AudioFormatFixtures.copy(STEREO_WAV, dir, "tone.ogg");
+		assertFails("tone.ogg", IOException.class, () -> WaveData.load(unknown));
+	}
+
+	/**
+	 * Decodes a fixture and checks its rate, channel count, normalised range and
+	 * that it is not silent.
+	 *
+	 * @param name     the fixture
+	 * @param rate     the expected native sample rate
+	 * @param channels the expected native channel count
+	 * @throws IOException if the fixture cannot be decoded
+	 */
+	private void assertShape(String name, int rate, int channels) throws IOException {
+		WaveData data = WaveData.load(file(name));
+		Assert.assertEquals(name, rate, data.getSampleRate());
+		Assert.assertEquals(name, channels, data.getChannelCount());
+
+		for (int c = 0; c < channels; c++) {
+			double peak = peak(channel(data, c));
+			Assert.assertTrue(name + " channel " + c + " peak " + peak, peak > 0.1 && peak <= 1.0);
+		}
+	}
+
+	/**
+	 * Asserts two fixtures decode to identical samples.
+	 *
+	 * @param reference the WAV fixture
+	 * @param other     the lossless fixture to compare
+	 * @param frames    the expected frame count
+	 * @throws IOException if a fixture cannot be decoded
+	 */
+	private void assertSameSamples(String reference, String other, int frames) throws IOException {
+		WaveData expected = WaveData.load(file(reference));
+		WaveData actual = WaveData.load(file(other));
+		Assert.assertEquals(other, frames, expected.getFrameCount());
+		Assert.assertEquals(other, frames, actual.getFrameCount());
+		Assert.assertEquals(other, expected.getChannelCount(), actual.getChannelCount());
+
+		for (int c = 0; c < expected.getChannelCount(); c++) {
+			Assert.assertArrayEquals(other + " channel " + c,
+					channel(expected, c), channel(actual, c), 1e-7);
+		}
+	}
+
+	/**
+	 * Builds an AIFF-C file at 44.1 kHz.
+	 *
+	 * @param compression the four-character compression type
+	 * @param channels    the channel count
+	 * @param frames      the frame count
+	 * @param bits        the sample size
+	 * @param samples     the sample bytes
+	 * @return the file's bytes
+	 * @throws IOException never
+	 */
+	private static byte[] aifc(String compression, int channels, int frames, int bits, byte[] samples)
+			throws IOException {
+		ByteArrayOutputStream body = new ByteArrayOutputStream();
+		DataOutputStream out = new DataOutputStream(body);
+		out.writeBytes("AIFC");
+
+		out.writeBytes("COMM");
+		out.writeInt(24);
+		out.writeShort(channels);
+		out.writeInt(frames);
+		out.writeShort(bits);
+		// 44100 as an 80-bit extended float
+		out.write(new byte[] { 0x40, 0x0E, (byte) 0xAC, 0x44, 0, 0, 0, 0, 0, 0 });
+		out.writeBytes(compression);
+		out.writeShort(0);
+
+		out.writeBytes("SSND");
+		out.writeInt(8 + samples.length);
+		out.writeInt(0);
+		out.writeInt(0);
+		out.write(samples);
+		if (samples.length % 2 == 1) out.write(0);
+
+		ByteArrayOutputStream file = new ByteArrayOutputStream();
+		DataOutputStream form = new DataOutputStream(file);
+		form.writeBytes("FORM");
+		form.writeInt(body.size());
+		form.write(body.toByteArray());
+		return file.toByteArray();
+	}
+}
