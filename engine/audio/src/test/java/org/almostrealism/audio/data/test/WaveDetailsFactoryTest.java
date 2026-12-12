@@ -396,6 +396,36 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A person saying a sample has no key and no tempo is a user value too: the analysis pass leaves
+	 * both unestimated, so the "none" stays and no estimator version is recorded.
+	 */
+	@Test(timeout = 120000)
+	public void userNoneSuppressesEstimation() {
+		WaveDetails details = triadDetails();
+		details.setKeyOverrideNone();
+		details.setTempoOverrideNone();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertNull("A user-none key was replaced by an estimate", details.getKey());
+		Assert.assertNull("A user-none tempo was replaced by an estimate", details.getTempo());
+		Assert.assertNull("A user-none key was estimated", details.getComputedKey());
+		Assert.assertTrue(details.isKeyOverrideNone());
+		Assert.assertTrue(details.isTempoOverrideNone());
+		Assert.assertEquals("A user-none field was estimated", "", details.getKeyEstimatorVersion());
+		Assert.assertEquals("A user-none field was estimated", "", details.getTempoEstimatorVersion());
+
+		details.setKeyOverride(null);
+		Assert.assertFalse("Removing the correction left the key user-set", details.isKeyUserSet());
+		factory.forExisting(details);
+		Assert.assertEquals("Removing a user-none key did not re-enable estimation",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+	}
+
+	/**
 	 * An attribute whose stored estimator version already matches the current one is not re-estimated:
 	 * a second analysis pass leaves its computed value as it is.
 	 */

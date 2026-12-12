@@ -177,6 +177,102 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertTrue(reanalysed.withComputed(null).withOverride(null).isEmpty());
 	}
 
+	/**
+	 * An explicit-none override is a user correction with no value: it hides the computed
+	 * value, survives re-analysis, and is cleared by removing the correction or by setting a value.
+	 */
+	@Test(timeout = 10000)
+	public void overrideNoneIsAUserCorrectionWithNoValue() {
+		OverridableValue<String> none = OverridableValue.<String>empty().withComputed("a").withOverrideNone();
+		Assert.assertTrue(none.isUserSet());
+		Assert.assertTrue(none.isOverrideNone());
+		Assert.assertNull(none.resolved());
+		Assert.assertEquals("the estimate is kept", "a", none.computed());
+		Assert.assertFalse(none.isEmpty());
+		Assert.assertFalse("a none with no estimate is still a correction",
+				OverridableValue.<String>empty().withOverrideNone().isEmpty());
+
+		OverridableValue<String> reanalysed = none.withComputed("c");
+		Assert.assertTrue(reanalysed.isOverrideNone());
+		Assert.assertNull(reanalysed.resolved());
+
+		Assert.assertFalse(none.withOverride(null).isUserSet());
+		Assert.assertEquals("a", none.withOverride(null).resolved());
+		Assert.assertEquals("b", none.withOverride("b").resolved());
+		Assert.assertFalse(none.withOverride("b").isOverrideNone());
+	}
+
+	/** Removing a user-none key or tempo clears its estimator version so it is estimated again. */
+	@Test(timeout = 10000)
+	public void removingANoneCorrectionClearsTheVersion() {
+		WaveDetails details = new WaveDetails("none");
+		details.setKeyEstimatorVersion("key1");
+		details.setTempoEstimatorVersion("tempo1");
+		details.setKeyOverrideNone();
+		details.setTempoOverrideNone();
+		Assert.assertTrue(details.isKeyUserSet());
+		Assert.assertTrue(details.isTempoOverrideNone());
+
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+		Assert.assertFalse(details.isKeyUserSet());
+		Assert.assertFalse(details.isTempoOverrideNone());
+		Assert.assertEquals("", details.getKeyEstimatorVersion());
+		Assert.assertEquals("", details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Carrying user fields keeps the job's computed values and takes the stored rank and
+	 * corrections, including explicit none; when the stored and job copies disagree on whether a
+	 * key or tempo is user-set, the stored estimator version wins, otherwise the job's is kept.
+	 */
+	@Test(timeout = 10000)
+	public void copyUserFieldsFromTakesTheStoredCorrections() {
+		WaveDetails stored = new WaveDetails("id");
+		stored.setRank(3.0);
+		stored.setKeyOverride(MusicalKey.userSet(WesternChromaticSystem.INSTANCE, A, WesternScales.minorShape()));
+		stored.setTempoOverrideNone();
+		stored.setInstrumentOverride(InstrumentClassification.userSet("pad"));
+		stored.setKeyEstimatorVersion("");
+		stored.setTempoEstimatorVersion("");
+
+		WaveDetails job = new WaveDetails("id");
+		job.setComputedKey(key(C, 0.8, false));
+		job.setKeyEstimatorVersion("key1");
+		job.setComputedTempo(new Tempo(120.0, 0.9));
+		job.setTempoEstimatorVersion("tempo1");
+		job.setComputedInstrument(new InstrumentClassification("lead", 0.5, "c"));
+
+		job.copyUserFieldsFrom(stored);
+
+		Assert.assertEquals(3.0, job.getRank(), 0.0);
+		Assert.assertEquals(stored.getKeyOverride(), job.getKey());
+		Assert.assertEquals(key(C, 0.8, false), job.getComputedKey());
+		Assert.assertTrue(job.isTempoOverrideNone());
+		Assert.assertEquals(120.0, job.getComputedTempo().bpm(), 0.0);
+		Assert.assertEquals("pad", job.getInstrument().label());
+		Assert.assertEquals("lead", job.getComputedInstrument().label());
+		Assert.assertEquals("user-set state differs, so the stored version wins", "", job.getKeyEstimatorVersion());
+		Assert.assertEquals("", job.getTempoEstimatorVersion());
+
+		WaveDetails plain = new WaveDetails("id");
+		WaveDetails estimated = new WaveDetails("id");
+		estimated.setKeyEstimatorVersion("key2");
+		estimated.copyUserFieldsFrom(plain);
+		Assert.assertEquals("same user-set state keeps the job's version", "key2", estimated.getKeyEstimatorVersion());
+		Assert.assertFalse(estimated.isKeyUserSet());
+
+		WaveDetails withOverride = new WaveDetails("id");
+		withOverride.setKeyOverride(key(D, null, true));
+		withOverride.setKeyEstimatorVersion("key1");
+		WaveDetails removed = new WaveDetails("id");
+		removed.copyUserFieldsFrom(withOverride);
+		withOverride.setKeyOverride(null);
+		removed.copyUserFieldsFrom(withOverride);
+		Assert.assertFalse("a removed correction is not resurrected", removed.isKeyUserSet());
+		Assert.assertEquals("", removed.getKeyEstimatorVersion());
+	}
+
 	/** The origin is held exactly as given. */
 	@Test(timeout = 10000)
 	public void originRecordedAsGiven() {

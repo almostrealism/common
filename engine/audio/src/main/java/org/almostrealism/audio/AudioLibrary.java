@@ -40,6 +40,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -211,6 +212,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	/** Listener notified when an analysis job throws an exception. */
 	private Consumer<Exception> errorListener;
 
+	/** Serialises per-record writes and tells record listeners about them. */
+	private final RecordWrites writes = new RecordWrites();
+
 	/**
 	 * The most recent {@link CompletableFuture} returned by {@link #refresh()}.
 	 * Used by {@link #awaitRefresh()} to allow callers to wait until all queued
@@ -381,6 +385,46 @@ public class AudioLibrary implements ConsoleFeatures {
 	 */
 	public void setErrorListener(Consumer<Exception> errorListener) {
 		this.errorListener = errorListener;
+	}
+
+	/**
+	 * Adds a listener told about every record an analysis job or {@link #update} writes, once
+	 * written, on the writing thread (the analysis thread for jobs); it must return quickly and
+	 * must not modify the record.
+	 *
+	 * @param listener the listener to add
+	 */
+	public void addRecordListener(Consumer<WaveDetails> listener) { writes.addListener(listener); }
+
+	/**
+	 * Removes a listener added with {@link #addRecordListener(Consumer)}.
+	 *
+	 * @param listener the listener to remove
+	 */
+	public void removeRecordListener(Consumer<WaveDetails> listener) { writes.removeListener(listener); }
+
+	/**
+	 * Atomically changes one stored record: reads it, applies {@code change} and writes it back
+	 * under the record's lock. Analysis jobs write under the same lock and first carry over the
+	 * stored record's person-owned fields ({@link WaveDetails#copyUserFieldsFrom(WaveDetails)}), so
+	 * a correction made here is never replaced by a job that read the record earlier. Use this
+	 * rather than {@link #get(String)} then {@link #include(WaveDetails)} for any change a person
+	 * makes to an existing record (a key, tempo or type correction, a rank).
+	 *
+	 * @param identifier the content identifier of the record to change
+	 * @param change     the change to apply to the current record
+	 * @return the written record, or {@code null} when no record exists for the identifier
+	 */
+	public WaveDetails update(String identifier, Consumer<WaveDetails> change) {
+		return writes.update(identifier, this::resolveDetails, change, this::persist);
+	}
+
+	/**
+	 * Writes a record an analysis job computed from a copy it read earlier, keeping any
+	 * correction made meanwhile (see {@link RecordWrites#writeAnalysed}).
+	 */
+	private void persistAnalysed(WaveDetails details) {
+		writes.writeAnalysed(details, id -> store == null ? null : store.get(id), this::persist);
 	}
 
 	/**
@@ -948,14 +992,14 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			if (details == null) {
 				details = computeDetails(provider, null, persistent);
-				persist(details);
+				persistAnalysed(details);
 			}
 
 			// Recompute whenever the factory's completeness decision is not satisfied, so a
 			// version-bumped estimator reaches records already on disk (see computeDetails javadoc).
 			if (!factory.isComplete(details)) {
 				details = computeDetails(provider, details, persistent);
-				persist(details);
+				persistAnalysed(details);
 			}
 
 			if (isComplete(details)) {
@@ -1019,16 +1063,25 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return {@code true} if the stored items are re-analysed for a configured analysis version
 	 */
 	public boolean isReanalysisNeeded() {
-		if (store == null || store.size() == 0) return false;
+		return !staleAnalysisKinds().isEmpty();
+	}
 
-		String[] validated = store.getValidatedAnalysisVersions();
-		String[] current = { currentModelId(), factory.currentTagVersionString(),
-				factory.currentKeyEstimatorVersion(), factory.currentTempoEstimatorVersion() };
-		for (int i = 0; i < current.length; i++) {
-			if (current[i] != null && !current[i].equals(validated[i])) return true;
-		}
-
-		return false;
+	/**
+	 * Returns each {@link AnalysisKind} whose configured version differs from the one the store was
+	 * last validated against (read from one marker snapshot). A kind that is not configured is never
+	 * stale; a library with no store, or an empty one, has none. This tells a pass that only adds key
+	 * and tempo from one that analyses every sample again.
+	 *
+	 * @return the stale analysis kinds; empty when nothing must be re-analysed
+	 */
+	public Set<AnalysisKind> staleAnalysisKinds() {
+		if (store == null || store.size() == 0) return EnumSet.noneOf(AnalysisKind.class);
+		return AnalysisKind.stale(store.getValidatedAnalysisVersions(), kind -> switch (kind) {
+			case FEATURES -> currentModelId();
+			case TAGS -> factory.currentTagVersionString();
+			case KEY -> factory.currentKeyEstimatorVersion();
+			case TEMPO -> factory.currentTempoEstimatorVersion();
+		});
 	}
 
 	/**

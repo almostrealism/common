@@ -921,16 +921,19 @@ public class AudioLibraryPersistence {
 			Audio.InstrumentEstimate instrument = data.getInstrument();
 			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
 			if (instrument.hasUser()) details.setInstrumentOverride(decodeInstrument(instrument.getUser()));
+			else if (instrument.getUserNone()) details.setInstrumentOverrideNone();
 		}
 		if (data.hasKey()) {
 			Audio.KeyEstimate key = data.getKey();
 			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
 			if (key.hasUser()) details.setKeyOverride(decodeKey(key.getUser()));
+			else if (key.getUserNone()) details.setKeyOverrideNone();
 		}
 		if (data.hasTempo()) {
 			Audio.TempoEstimate tempo = data.getTempo();
 			if (tempo.hasComputed()) details.setComputedTempo(decodeTempo(tempo.getComputed()));
 			if (tempo.hasUser()) details.setTempoOverride(decodeTempo(tempo.getUser()));
+			else if (tempo.getUserNone()) details.setTempoOverrideNone();
 		}
 		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
 		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
@@ -942,13 +945,16 @@ public class AudioLibraryPersistence {
 	/**
 	 * Encodes the populated slots of an instrument/type classification.
 	 *
-	 * @param value the computed and override slots; at least one is populated
-	 * @return the encoded estimate, carrying only the populated slots
+	 * @param value the computed and override slots; at least one is populated, or the
+	 *              value carries an explicit-none correction
+	 * @return the encoded estimate, carrying only the populated slots and the
+	 *         explicit-none flag
 	 */
 	private static Audio.InstrumentEstimate encodeInstrument(OverridableValue<InstrumentClassification> value) {
 		Audio.InstrumentEstimate.Builder out = Audio.InstrumentEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeInstrument(value.computed()));
 		if (value.override() != null) out.setUser(encodeInstrument(value.override()));
+		if (value.isOverrideNone()) out.setUserNone(true);
 		return out.build();
 	}
 
@@ -983,13 +989,16 @@ public class AudioLibraryPersistence {
 	/**
 	 * Encodes the populated slots of a musical key.
 	 *
-	 * @param value the computed and override slots; at least one is populated
-	 * @return the encoded estimate, carrying only the populated slots
+	 * @param value the computed and override slots; at least one is populated, or the
+	 *              value carries an explicit-none correction
+	 * @return the encoded estimate, carrying only the populated slots and the
+	 *         explicit-none flag
 	 */
 	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value) {
 		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
 		if (value.override() != null) out.setUser(encodeKey(value.override()));
+		if (value.isOverrideNone()) out.setUserNone(true);
 		return out.build();
 	}
 
@@ -1052,13 +1061,16 @@ public class AudioLibraryPersistence {
 	/**
 	 * Encodes the populated slots of a tempo.
 	 *
-	 * @param value the computed and override slots; at least one is populated
-	 * @return the encoded estimate, carrying only the populated slots
+	 * @param value the computed and override slots; at least one is populated, or the
+	 *              value carries an explicit-none correction
+	 * @return the encoded estimate, carrying only the populated slots and the
+	 *         explicit-none flag
 	 */
 	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value) {
 		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder();
 		if (value.computed() != null) out.setComputed(encodeTempo(value.computed()));
 		if (value.override() != null) out.setUser(encodeTempo(value.override()));
+		if (value.isOverrideNone()) out.setUserNone(true);
 		return out.build();
 	}
 

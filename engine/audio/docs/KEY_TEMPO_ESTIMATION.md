@@ -227,3 +227,31 @@ marker (`ProtobufWaveDetailsStore` writes them on their own lines), so a relaunc
 model, tag version and both estimator versions are unchanged still skips the per-record scan. Because
 estimation is skipped for a user-set attribute, clearing a user override clears that attribute's
 stored version, which re-opens its estimation on the next pass.
+
+## Corrections
+
+A person can correct the key, the tempo and the instrument type of a record. Each attribute is an
+`OverridableValue`: the computed value, the person's value, and an explicit "none" state for when the
+person says there is no value ("no key", "no tempo", "no type"). The explicit none resolves to
+`null`, counts as user-set (so estimation stays skipped, exactly as for a value), and is persisted as
+the `user_none` field of `InstrumentEstimate`, `KeyEstimate` and `TempoEstimate`. Records written
+before the field existed read it as `false`, so they load unchanged. Setting the override to `null` removes
+either kind of correction, which (as described under Versioning) clears the attribute's estimator
+version so the next pass estimates it again (`setKeyOverride(null)`, `setTempoOverride(null)`).
+
+Corrections are made through `AudioLibrary.update(identifier, change)`, which reads the stored
+record, applies the change and writes it back under a per-record lock (`RecordWrites`, striped by
+identifier). A background analysis job holds a copy of the record for the whole of its work, so it
+can be older than a correction made meanwhile. Before writing, the job takes the same lock, re-reads
+the stored record and carries its person-owned fields onto its copy with
+`WaveDetails.copyUserFieldsFrom`: the rank and the corrections (values and explicit nones) of the
+instrument, key and tempo. When a correction was added or removed while the job ran, the stored
+estimator version travels with it, so a removed correction is still re-estimated on the next pass.
+`AudioLibraryUpdateTest` covers the interleavings. `WaveFeatureCleanup.remove` writes through
+`update` for the same reason. Every write (by a job or through `update`) is reported to listeners
+added with `AudioLibrary.addRecordListener`, on the writing thread, so a caller can show values
+as they are found instead of waiting for the pass to end.
+
+`AudioLibrary.staleAnalysisKinds()` names the analyses (`AnalysisKind`: features, tags, key, tempo)
+whose configured version differs from the one the store was last validated under, so a caller can
+say what the next pass does, for example that it only finds key and tempo.
