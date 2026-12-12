@@ -538,6 +538,7 @@ class GitCommitHandler implements ConsoleFeatures {
         RepositoryCommitter committer = new RepositoryCommitter(job, depPath,
                 stagingConfig, flowtreeCommitWhitelist);
         committer.stageAndCommit();
+        // TODO(review): committer.getSkippedFiles() is discarded here, so rejected agent edits in a dependent merge never reach dependentRepoFailures
         if (committer.getCommitHash() != null) {
             dependentRepoCommits.add(depPath);
         }

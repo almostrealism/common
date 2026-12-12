@@ -266,6 +266,38 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A dependent-only conflict is described on its own, not as "ALSO" in
+	 * progress alongside a primary-repo merge that was never started, while a
+	 * conflict in both repositories still says the dependent merge is "ALSO" in
+	 * progress.
+	 */
+	@Test(timeout = 30000)
+	public void dependentOnlyConflictIsNotDescribedAsAdditional() {
+		DependentMergeConflict dependent = new DependentMergeConflict(
+			"/workspace/project/dep", Arrays.asList("src/Lib.java"), "abc123");
+		String dependentOnly = new InstructionPromptBuilder()
+			.setPrompt("test")
+			.setBaseBranch("master")
+			.setTargetBranch("feature/work")
+			.setMergeConflicts(new MergeConflictSummary(false, null, Arrays.asList(dependent)))
+			.build();
+		assertFalse("A dependent-only conflict must not claim another merge is in progress",
+			dependentOnly.contains("ALSO ALREADY IN PROGRESS"));
+		assertTrue("A dependent-only conflict must say its merge is in progress",
+			dependentOnly.contains("ALREADY IN PROGRESS in the following dependent repositories"));
+
+		String both = new InstructionPromptBuilder()
+			.setPrompt("test")
+			.setBaseBranch("master")
+			.setTargetBranch("feature/work")
+			.setMergeConflicts(new MergeConflictSummary(true,
+				Arrays.asList("src/Main.java"), Arrays.asList(dependent)))
+			.build();
+		assertTrue("A conflict in both repositories must describe the dependent merge as additional",
+			both.contains("ALSO ALREADY IN PROGRESS"));
+	}
+
+	/**
 	 * setMergeConflicts(MergeConflictSummary) fans a single summary value into the
 	 * primary flag, primary files and dependent conflicts, so both a primary and a
 	 * dependent conflict from one summary appear in the Merge Conflicts section.

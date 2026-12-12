@@ -949,10 +949,11 @@ public class InstructionPromptBuilder {
             }
             if (dependentConflicts) {
                 sb.append("A merge from origin/").append(baseBranch);
-                sb.append(" into the same-named branch is ALSO ALREADY IN PROGRESS in the ");
+                sb.append(" into the same-named branch is ").append(hasMergeConflicts ? "ALSO " : "");
+                sb.append("ALREADY IN PROGRESS in the ");
                 sb.append("following dependent repositories. Resolve each one in that ");
                 sb.append("repository's working directory; do NOT run `git merge` or ");
-                sb.append("`git merge --abort` there either:\n");
+                sb.append("`git merge --abort` there").append(hasMergeConflicts ? " either" : "").append(":\n");
                 for (DependentMergeConflict conflict : dependentMergeConflicts) {
                     sb.append("   - `").append(conflict.repoPath()).append("`:\n");
                     for (String file : conflict.conflictFiles()) {
