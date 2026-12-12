@@ -27,6 +27,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
+
 /**
  * Pins the behavior of the clamping expressions {@link Max}, {@link Min}, and the
  * rectified-linear specialisation {@link Rectify}.
@@ -97,6 +99,107 @@ public class MinMaxRectifyExpressionTests extends TestSuiteBase implements Expre
 		Assert.assertTrue(node.getExpression(lang).startsWith("min("));
 		Assert.assertEquals(Math.min(3.0, 5.0), node.evaluate(3.0, 5.0).doubleValue(), 0.0);
 		Assert.assertEquals(3, node.upperBound(null).orElseThrow());
+	}
+
+	/**
+	 * {@link Max#of} over an integer and a floating-point operand converts the integer
+	 * operand to floating point, in either operand order, so the rendered {@code max} call
+	 * never mixes argument types.
+	 */
+	@Test(timeout = 30000)
+	public void maxAlignsMixedOperandTypes() {
+		Expression index = kernel().imod(4);
+		Expression value = e(2.5);
+		assertOperandsFloatingPoint(Max.of(index, value));
+		assertOperandsFloatingPoint(Max.of(value, index));
+	}
+
+	/**
+	 * {@link Min#of} over an integer and a floating-point operand converts the integer
+	 * operand to floating point, in either operand order, exactly as {@link Max#of} does.
+	 * Before {@link Min} and {@link Max} shared one implementation, {@link Min} kept the
+	 * mixed types and rendered an ambiguous {@code min(int, double)} call.
+	 */
+	@Test(timeout = 30000)
+	public void minAlignsMixedOperandTypes() {
+		Expression index = kernel().imod(4);
+		Expression value = e(2.5);
+		assertOperandsFloatingPoint(Min.of(index, value));
+		assertOperandsFloatingPoint(Min.of(value, index));
+	}
+
+	/** Operands that already share a type are left unconverted by both {@link Max} and {@link Min}. */
+	@Test(timeout = 30000)
+	public void matchingOperandTypesAreUnchanged() {
+		Expression a = kernel().imod(4);
+		Expression b = kernel().imod(6);
+		Assert.assertSame(a, ((Max) Max.of(a, b)).getLeft());
+		Assert.assertSame(b, ((Max) Max.of(a, b)).getRight());
+		Assert.assertSame(a, ((Min) Min.of(a, b)).getLeft());
+		Assert.assertSame(b, ((Min) Min.of(a, b)).getRight());
+
+		Expression rectified = Rectify.of(kernel().imod(4));
+		Assert.assertFalse(((Max) rectified).getLeft().isFP());
+		Assert.assertFalse(((Max) rectified).getRight().isFP());
+	}
+
+	/** {@link Max#of} over three operands chains into nested {@link Max} nodes and folds three constants. */
+	@Test(timeout = 30000)
+	public void maxChainsMultipleOperands() {
+		Expression a = kernel().imod(4);
+		Expression b = kernel().imod(6);
+		Expression c = kernel().imod(8);
+		Expression<Double> node = Max.of(a, b, c);
+		Assert.assertTrue(node instanceof Max);
+		Assert.assertTrue(((Max) node).getLeft() instanceof Max);
+		Assert.assertEquals(9.0, Max.of(e(2.0), e(9.0), e(4.0)).doubleValue().getAsDouble(), 0.0);
+	}
+
+	/**
+	 * Regenerating a {@link Max} or {@link Min} with new children rebuilds through the factory, so
+	 * constant children fold and a zero child promotes {@link Max} to {@link Rectify};
+	 * any child count other than two is rejected.
+	 */
+	@Test(timeout = 30000)
+	public void recreateRebuildsThroughFactory() {
+		Expression a = kernel().imod(4);
+		Expression b = kernel().imod(6);
+		Expression<Double> max = Max.of(a, b);
+		Expression min = Min.of(a, b);
+
+		Assert.assertEquals(7.0, max.generate(List.of(e(7.0), e(1.0))).doubleValue().getAsDouble(), 0.0);
+		Assert.assertEquals(1.0, min.generate(List.of(e(7.0), e(1.0))).doubleValue().getAsDouble(), 0.0);
+		Assert.assertTrue(max.generate(List.of(kernel().toDouble(), e(0.0))) instanceof Rectify);
+		Assert.assertTrue(min.generate(List.of(kernel().imod(8), kernel().imod(6))) instanceof Min);
+
+		assertRecreateRejects(max, List.of(e(1.0)));
+		assertRecreateRejects(min, List.of(e(1.0), e(2.0), e(3.0)));
+	}
+
+	/**
+	 * Asserts that both operands of the given binary clamp are floating point.
+	 *
+	 * @param node a {@link Max} or {@link Min} node
+	 */
+	private static void assertOperandsFloatingPoint(Expression<?> node) {
+		Assert.assertEquals(2, node.getChildren().size());
+		Assert.assertTrue(node.getChildren().get(0).isFP());
+		Assert.assertTrue(node.getChildren().get(1).isFP());
+	}
+
+	/**
+	 * Asserts that recreating the given node from the given children is rejected.
+	 *
+	 * @param node     the node to recreate
+	 * @param children a child list of the wrong size
+	 */
+	private static void assertRecreateRejects(Expression<?> node, List<Expression<?>> children) {
+		try {
+			node.generate(children);
+			Assert.fail("expected UnsupportedOperationException");
+		} catch (UnsupportedOperationException expected) {
+			// only two operands are supported
+		}
 	}
 
 	/** {@link Rectify#of} folds a constant to {@code max(x, 0)} and clamps a negative constant to zero. */
