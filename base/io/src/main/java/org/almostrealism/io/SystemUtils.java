@@ -29,9 +29,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -441,6 +443,12 @@ public class SystemUtils {
 	 * therefore never handed to the caller or left at {@code dest} to be picked up
 	 * later, even by a caller that does no verification of its own.</p>
 	 *
+	 * <p>The temporary file is named after {@code dest} with a random suffix and is
+	 * created as an ordinary new file, so it (and therefore {@code dest}) receives the
+	 * process's default permissions, as a file written directly to {@code dest} would,
+	 * rather than the owner-only permissions {@link Files#createTempFile} applies. This
+	 * keeps a shared asset cache readable by the other accounts the umask allows.</p>
+	 *
 	 * @param url the URL to download from
 	 * @param dest the destination file path
 	 * @param algorithm the {@link MessageDigest} algorithm, such as {@link #SHA_256}
@@ -456,13 +464,14 @@ public class SystemUtils {
 			URLConnection conn = fileUrl.openConnection();
 
 			MessageDigest md = expectedDigest == null ? null : MessageDigest.getInstance(algorithm);
-			// TODO(review): createTempFile is owner-only (0600) on POSIX and the move keeps it; was umask default
-			partial =Files.createTempFile(destFile.getParentFile().toPath(), destFile.getName(), ".part");
+			partial = destFile.getParentFile().toPath()
+					.resolve(destFile.getName() + "." + UUID.randomUUID() + ".part");
 
 			long received = 0;
 
-			try (InputStream is = conn.getInputStream();
-					OutputStream os = Files.newOutputStream(partial)) {
+			try (OutputStream os = Files.newOutputStream(partial,
+						StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+					InputStream is = conn.getInputStream()) {
 				byte[] buffer = new byte[8192]; int length;
 
 				while ((length = is.read(buffer)) != -1) {

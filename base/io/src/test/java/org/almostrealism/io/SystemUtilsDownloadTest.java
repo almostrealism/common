@@ -30,8 +30,11 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -142,6 +145,39 @@ public class SystemUtilsDownloadTest {
 		Assert.assertNull(SystemUtils.download(url, dest.getPath(), SystemUtils.SHA_256, null));
 		Assert.assertEquals("previous", Files.readString(dest.toPath()));
 		Assert.assertEquals(List.of("dest.bin", "source.bin"), listDir());
+	}
+
+	/**
+	 * A destination with a one-character name is downloaded, and its temporary file
+	 * (named after the destination) is removed once it has been moved into place.
+	 */
+	@Test(timeout = 30000)
+	public void shortDestinationNameIsWritten() throws IOException {
+		File shortDest = dir.resolve("a").toFile();
+		File file = SystemUtils.download(sourceUrl(), shortDest.getPath(), SystemUtils.SHA_256,
+				SystemUtils.digest(SystemUtils.SHA_256, source.toFile()));
+
+		Assert.assertEquals(shortDest.getAbsoluteFile(), file);
+		Assert.assertEquals(CONTENT, Files.readString(shortDest.toPath()));
+		Assert.assertEquals(List.of("a", "source.bin"), listDir());
+	}
+
+	/**
+	 * The destination receives the same permissions as any new file created in its
+	 * directory, not the owner-only permissions of a {@link Files#createTempFile} file,
+	 * so a shared cache stays readable by the accounts the process's umask allows.
+	 */
+	@Test(timeout = 30000)
+	public void destinationHasDefaultPermissions() throws IOException {
+		File file = SystemUtils.download(sourceUrl(), dest.getPath(), SystemUtils.SHA_256, null);
+		Assert.assertEquals(dest.getAbsoluteFile(), file);
+		Assert.assertEquals(CONTENT, Files.readString(dest.toPath()));
+
+		if (Files.getFileStore(dir).supportsFileAttributeView(PosixFileAttributeView.class)) {
+			Path reference = Files.createFile(dir.resolve("reference.bin"));
+			Set<PosixFilePermission> expected = Files.getPosixFilePermissions(reference);
+			Assert.assertEquals(expected, Files.getPosixFilePermissions(dest.toPath()));
+		}
 	}
 
 	/**
