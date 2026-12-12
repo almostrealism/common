@@ -714,25 +714,17 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
     }
 
     /**
-     * Returns whether merge conflicts were detected when synchronizing
-     * with the base branch during repository preparation.
+     * Summarizes the base-branch merge conflicts the repository setup left in
+     * progress while synchronizing the primary and dependent repositories, or
+     * {@code null} before any repository has been prepared. Subclasses use it,
+     * for example to add conflict-resolution instructions to a coding agent's
+     * prompt (see {@link InstructionPromptBuilder#setMergeConflicts(MergeConflictSummary)});
+     * the summary is a public value readable from any package.
      *
-     * <p>Subclasses can use this to modify their behavior, for example
-     * by adding conflict resolution instructions to a coding agent's prompt.</p>
+     * @return the recorded conflicts, or {@code null} when no repository was prepared
      */
-    protected boolean hasMergeConflicts() {
-        return repoSetup != null && repoSetup.hasMergeConflicts();
-    }
-
-    /**
-     * Returns the list of files with merge conflicts, detected during
-     * base branch synchronization.
-     *
-     * @return list of conflicted file paths, empty if no conflicts
-     */
-    protected List<String> getMergeConflictFiles() {
-        if (repoSetup == null) return new ArrayList<>();
-        return repoSetup.getConflictFiles();
+    protected MergeConflictSummary getMergeConflicts() {
+        return repoSetup != null ? repoSetup.mergeConflictSummary() : null;
     }
 
     /**
@@ -1218,6 +1210,19 @@ public abstract class GitManagedJob extends EnvironmentManagedJob {
      */
     FileStager.GitOperations asGitOperations() {
         return new GitManagedJobOperations(this);
+    }
+
+    /**
+     * Returns a {@link FileStager.GitOperations} adapter bound to a specific
+     * repository directory under this job's identity — the primary working
+     * directory or a dependent checkout — so a dependent repository's base-branch
+     * merge is staged through the same guardrails as the primary repository's.
+     *
+     * @param workingDirectory the repository directory to bind to
+     * @return the adapter
+     */
+    FileStager.GitOperations asGitOperations(String workingDirectory) {
+        return new GitManagedJobOperations(this, workingDirectory);
     }
 
     /**
