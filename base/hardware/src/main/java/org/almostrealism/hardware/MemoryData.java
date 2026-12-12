@@ -696,7 +696,7 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	default TraversalOrdering getPhysicalOrdering() {
 		if (getMemOrdering() == null) {
 			return null;
-		} else if (getDelegate() == null || getDelegate().getMemOrdering() == null) {
+		} else if (!hasInheritedOrdering()) {
 			return getDelegateOrdering();
 		}
 
@@ -713,8 +713,20 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * @return the physical offset in double-sized elements from the start of memory
 	 */
 	default int getPhysicalOffset() {
-		return getDelegate() == null || getDelegate().getMemOrdering() == null ?
-				getOffset() : getDelegate().getPhysicalOffset();
+		return hasInheritedOrdering() ? getDelegate().getPhysicalOffset() : getOffset();
+	}
+
+	/**
+	 * Returns whether this data reads its memory through an ordering inherited from its
+	 * delegates, as a reshape or a range of an ordered collection does. Such data has no
+	 * contiguous region of memory of its own: its {@link #getOffset() offset} and
+	 * {@link #getDelegatedLength() delegated length} count logical elements of the delegate rather
+	 * than positions in memory.
+	 *
+	 * @return true if a delegate of this data reads its memory through an ordering
+	 */
+	default boolean hasInheritedOrdering() {
+		return getDelegate() != null && getDelegate().getMemOrdering() != null;
 	}
 
 	/**

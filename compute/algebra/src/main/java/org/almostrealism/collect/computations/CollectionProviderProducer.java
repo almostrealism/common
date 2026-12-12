@@ -253,7 +253,7 @@ public class CollectionProviderProducer<T extends Shape>
 		if (!(value instanceof PackedCollection)) return value;
 
 		PackedCollection collection = (PackedCollection) value;
-		if (collection.getDelegate() == null || collection.getDelegate().getMemOrdering() == null) return value;
+		if (!collection.hasInheritedOrdering()) return value;
 
 		MemoryData root = collection.getRootDelegate();
 		MemoryData base = root.getDelegateOrdering() == null ? root : new BytesMirror(root);
@@ -303,9 +303,12 @@ public class CollectionProviderProducer<T extends Shape>
 	 * {@link #physicalView() delivered view}), which is its own ordering unless its delegates
 	 * impose another.</p>
 	 *
+	 * <p>For a regular value over an ordered root, this shape therefore differs from the shape of
+	 * the view {@link #get()} delivers, which carries the physical ordering: this shape describes
+	 * the logical elements, and that view describes how a kernel addresses their memory.</p>
+	 *
 	 * @return The {@link TraversalPolicy} of the provided value
 	 */
-	// TODO(review): for a regular value over an ordered root, getShape() differs from the shape of the value get() delivers
 	@Override
 	public TraversalPolicy getShape() {
 		return value.getShape().getOrder() == null ? value.getShape() : provided.getShape();

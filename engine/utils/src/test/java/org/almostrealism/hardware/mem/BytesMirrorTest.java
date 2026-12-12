@@ -18,6 +18,9 @@ package org.almostrealism.hardware.mem;
 
 import io.almostrealism.code.Memory;
 import io.almostrealism.code.MemoryProvider;
+import io.almostrealism.collect.TraversalOrdering;
+import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.jvm.JVMMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
@@ -117,5 +120,37 @@ public class BytesMirrorTest extends TestSuiteBase {
 			mirror.destroy();
 			Assert.assertEquals(7.0, owner.toDouble(SIZE - 1), 0.0);
 		}
+	}
+
+	/** An ordered root stores its own elements, so it can be mirrored. */
+	@Test(timeout = 30000)
+	public void mirrorsOrderedRoot() {
+		try (PackedCollection root = orderedRoot()) {
+			Assert.assertFalse(root.hasInheritedOrdering());
+			Assert.assertSame(root, new BytesMirror(root).getSource());
+		}
+	}
+
+	/**
+	 * A regular view that reads its memory through the ordering of its delegate has no
+	 * contiguous region of its own, so it cannot be mirrored.
+	 */
+	@Test(timeout = 30000, expected = IllegalArgumentException.class)
+	public void refusesViewOfOrderedDelegate() {
+		try (PackedCollection root = orderedRoot()) {
+			PackedCollection view = new PackedCollection(shape(4), 0, root, 0);
+			Assert.assertTrue(view.hasInheritedOrdering());
+			new BytesMirror(view);
+		}
+	}
+
+	/**
+	 * Creates a four-element collection that reads its own memory through a permutation.
+	 *
+	 * @return the ordered root
+	 */
+	private PackedCollection orderedRoot() {
+		TraversalOrdering order = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
+		return new PackedCollection(new TraversalPolicy(order, 4));
 	}
 }

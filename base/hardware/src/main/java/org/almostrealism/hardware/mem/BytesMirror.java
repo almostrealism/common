@@ -44,10 +44,23 @@ public class BytesMirror extends Bytes {
 	/**
 	 * Creates a mirror of the backing memory of the given data.
 	 *
+	 * <p>The source must store its elements itself or address an unordered delegate: a view
+	 * that reads its memory through an ordering inherited from its delegates has no contiguous
+	 * region of its own, so its delegated length does not describe the memory it reads, and a
+	 * mirror of it could read or move memory outside the backing allocation. Mirror the
+	 * {@link MemoryData#getRootDelegate() root} of such a view instead.</p>
+	 *
 	 * @param source the data whose backing memory to present
+	 * @throws IllegalArgumentException if the source reads its memory through an ordering of its
+	 *                                  delegates
 	 */
 	public BytesMirror(MemoryData source) {
 		super(source.getMem(), source.getDelegatedLength(), false);
+		if (source.hasInheritedOrdering()) {
+			throw new IllegalArgumentException("Cannot mirror a view that reads its memory through " +
+					"an ordering of its delegates; mirror its root delegate instead");
+		}
+
 		this.source = source;
 	}
 
