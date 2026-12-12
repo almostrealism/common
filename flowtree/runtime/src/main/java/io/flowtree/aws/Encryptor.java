@@ -35,11 +35,9 @@ import java.io.File;
 import java.io.IOException;
 import java.security.KeyFactory;
 import java.security.KeyPair;
-import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
-import java.security.SecureRandom;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
@@ -55,8 +53,8 @@ import java.util.Map;
  * <ul>
  *   <li>{@link #enable509} — when {@code true}, RSA key material is loaded
  *       from {@code private.key} and {@code public.key} files on disk.  When
- *       {@code false} (the default), an ephemeral 1024-bit RSA key pair is
- *       generated at construction time.</li>
+ *       {@code false} (the default), an ephemeral RSA key pair of
+ *       {@link KMSEngine#MIN_RSA_KEY_SIZE} bits is generated at construction time.</li>
  *   <li>{@link #enableS3} — when {@code true}, the constructor uploads a test
  *       plaintext string to S3 using the encryption client.  When {@code false}
  *       (the default), S3 operations are skipped entirely.</li>
@@ -153,16 +151,12 @@ public class Encryptor implements EncryptionMaterialsProvider, AWSCredentialsPro
                 warn(e.getMessage(), e);
             }
         } else {
-            KeyPairGenerator keyGenerator = null;
             try {
-                keyGenerator = KeyPairGenerator.getInstance("RSA");
+                ency = new EncryptionMaterials(
+                        KMSEngine.genKeyPair(KMSEngine.RSA, KMSEngine.MIN_RSA_KEY_SIZE));
             } catch (NoSuchAlgorithmException e) {
-                warn(e.getMessage(), e);
+                throw new IllegalStateException("RSA key generation is unavailable", e);
             }
-
-            keyGenerator.initialize(1024, new SecureRandom());
-            KeyPair myKeyPair = keyGenerator.generateKeyPair();
-            ency = new EncryptionMaterials(myKeyPair);
         }
     }
 
