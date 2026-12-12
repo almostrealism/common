@@ -195,6 +195,37 @@ public class StagedCollectionEvaluableTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A direct {@link StagedCollectionEvaluable#evaluate} must not run the stages, which overwrite
+	 * the shared output buffer, until a prior copy of that buffer into a destination has finished
+	 * reading it. Submitting the first source's result into a destination, then mutating the source
+	 * and evaluating directly, must leave the first source's result in the destination (a value from
+	 * the second source there would mean the direct evaluation overwrote the output before the copy
+	 * read it) while the direct evaluation returns the second source's result in the output buffer.
+	 */
+	@Test(timeout = 60000)
+	public void directEvaluationAwaitsPendingCopy() {
+		StagedCollectionEvaluable evaluable = staged();
+		PackedCollection destination = new PackedCollection(SIZE);
+
+		try {
+			fillSource();
+			awaitSubmit(evaluable, destination);
+			assertCopied(destination);
+
+			integers(0, SIZE).add(2.0).into(source.traverseEach()).evaluate();
+			PackedCollection evaluated = evaluable.evaluate();
+			Assert.assertSame(output, evaluated);
+
+			for (int i = 0; i < SIZE; i++) {
+				assertEquals(2.0 * (i + 1) + 1.0, destination.toDouble(i));
+				assertEquals(2.0 * (i + 2) + 1.0, evaluated.toDouble(i));
+			}
+		} finally {
+			evaluable.destroy();
+		}
+	}
+
 	/** Submits a copy of the output into {@code target} and waits for it to finish. */
 	private void awaitSubmit(StagedCollectionEvaluable evaluable, PackedCollection target) {
 		Semaphore written = evaluable.submit(target, null);

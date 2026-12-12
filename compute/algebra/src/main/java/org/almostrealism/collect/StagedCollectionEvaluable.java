@@ -81,11 +81,17 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	/**
 	 * Runs the stages and returns the output buffer they write.
 	 *
+	 * <p>Like {@link #submit(PackedCollection, Semaphore)}, this is serialized by {@code synchronized}
+	 * and awaits the prior copy before running the stages: the stages overwrite the shared
+	 * {@link #output} buffer, so a direct evaluation must not run them while a previous asynchronous
+	 * copy is still reading that buffer.</p>
+	 *
 	 * @param args ignored; the stages read only the buffers they were compiled against
 	 * @return the output buffer
 	 */
 	@Override
-	public PackedCollection evaluate(Object... args) {
+	public synchronized PackedCollection evaluate(Object... args) {
+		awaitCopyPending();
 		stages.run();
 		return output;
 	}
@@ -166,10 +172,12 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	}
 
 	/**
-	 * Waits for the last {@link #copy} submission, if one may still be running, so that {@link #copy}
-	 * is never destroyed while an asynchronous submission of it is in flight. This is a true host
-	 * boundary: the copy's working memory is about to be released or recompiled, so the device must
-	 * be done reading the output buffer and writing the old target through it first.
+	 * Waits for the last {@link #copy} submission, if one may still be running, and clears it. This is
+	 * a true host boundary, awaited before the output buffer is overwritten by a direct
+	 * {@link #evaluate(Object...)} and before {@link #copy} is destroyed or recompiled: in both cases
+	 * the device must be done reading the output buffer (and, when destroying, writing the old target
+	 * through the copy) first, so that neither the output buffer is torn under an in-flight copy nor
+	 * the copy's working memory released while a submission of it is still in flight.
 	 */
 	private void awaitCopyPending() {
 		Semaphore pending = copyPending;
