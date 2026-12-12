@@ -262,6 +262,28 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The view delivered for a range part way into a permutation reads backing positions beyond
+	 * the range's own length (element 0 of a two-element range at offset 2 of {@code [2, 0, 3, 1]}
+	 * reads position 3), so its delegated length must be the whole extent the permutation
+	 * addresses, not the two elements of the range.
+	 */
+	@Test(timeout = 60000)
+	public void offsetPermutationViewKeepsPhysicalLength() {
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2);
+		assertEquals("the range itself covers two elements", 2, tail.getShape().getTotalSize());
+
+		PackedCollection delivered = Provider.valueOf(cp(tail), PackedCollection.class);
+		TraversalOrdering order = delivered.getShape().getOrder();
+		assertTrue("the delivered view should carry the physical ordering", order != null);
+		assertEquals("element 0 should read backing position 3", 3, order.indexOf(0));
+		assertEquals("element 1 should read backing position 1", 1, order.indexOf(1));
+		assertEquals("the ordering should report the permutation's extent", 4, order.getLength().getAsInt());
+		assertEquals("the delegated length should cover every addressed position", 4, delivered.getDelegatedLength());
+		assertEquals(40.0, delivered.toDouble(0));
+		assertEquals(20.0, delivered.toDouble(1));
+	}
+
+	/**
 	 * The provider of a view with a regular shape over an ordered collection reports the view's own
 	 * regular shape, and reads it through the ordering inherited from the collection. A traversal or
 	 * a reshape of the provider adds no ordering of its own, so it is read through the same inherited
