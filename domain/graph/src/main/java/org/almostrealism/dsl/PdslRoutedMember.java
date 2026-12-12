@@ -31,10 +31,11 @@ import java.util.Map;
  * the same dotted paths ({@code e.gate_proj.weight}), but each tensor it reaches is a
  * {@link CollectionProducer} that selects the chosen member's tensor from all of them.
  *
- * <p>Each tensor is selected from {@link WeightGroup#stacked stacked} copies of every member's
- * tensor of that name: a row of the stack, at the position the router recorded for this slot. The
- * stacks are shared by every slot of the mixture through the cache the view is given, so each
- * tensor name is stacked once however many slots read it.</p>
+ * <p>Each tensor is selected from the {@link WeightGroup#stacked stacked} tensors of every member of
+ * that name: a row of the stack, at the position the router recorded for this slot. The stack is a
+ * {@link CollectionProducer} that reads the members' weights in place, not a copy of them. The
+ * stacks are shared by every slot of the mixture through the cache the view is given, so each tensor
+ * name is stacked once however many slots read it.</p>
  */
 public final class PdslRoutedMember implements CollectionFeatures {
 
@@ -45,7 +46,7 @@ public final class PdslRoutedMember implements CollectionFeatures {
 	private final String prefix;
 
 	/** The stacked tensors of the group, by name, shared by every slot of the mixture. */
-	private final Map<String, PackedCollection> stacks;
+	private final Map<String, CollectionProducer> stacks;
 
 	/** The chosen member's position in the group, written by the routing stage. */
 	private final PackedCollection position;
@@ -57,7 +58,7 @@ public final class PdslRoutedMember implements CollectionFeatures {
 	 * @param stacks   the stacked tensors of the group, by name, shared by every slot
 	 * @param position the one-element collection the routing stage writes the slot's member to
 	 */
-	public PdslRoutedMember(WeightGroup group, Map<String, PackedCollection> stacks,
+	public PdslRoutedMember(WeightGroup group, Map<String, CollectionProducer> stacks,
 							PackedCollection position) {
 		this(group, "", stacks, position);
 	}
@@ -71,7 +72,7 @@ public final class PdslRoutedMember implements CollectionFeatures {
 	 * @param position the one-element collection the routing stage writes the slot's member to
 	 */
 	private PdslRoutedMember(WeightGroup group, String prefix,
-							 Map<String, PackedCollection> stacks, PackedCollection position) {
+							 Map<String, CollectionProducer> stacks, PackedCollection position) {
 		this.group = group;
 		this.prefix = prefix;
 		this.stacks = stacks;
@@ -112,11 +113,12 @@ public final class PdslRoutedMember implements CollectionFeatures {
 	 * @return the producer of the chosen member's tensor
 	 */
 	private CollectionProducer selected(String path) {
-		PackedCollection stack = stacks.computeIfAbsent(path, group::stacked);
-		TraversalPolicy memberShape = stack.getShape().subset(1);
-		int members = stack.getShape().length(0);
+		CollectionProducer stack = stacks.computeIfAbsent(path, group::stacked);
+		TraversalPolicy stackShape = shape(stack);
+		TraversalPolicy memberShape = stackShape.subset(1);
+		int members = stackShape.length(0);
 		int memberSize = memberShape.getTotalSize();
-		return rows(shape(1, memberSize), p(stack.reshape(shape(members, memberSize))), p(position))
+		return rows(shape(1, memberSize), reshape(shape(members, memberSize), stack), p(position))
 				.reshape(memberShape);
 	}
 }

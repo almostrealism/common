@@ -44,7 +44,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from safetensors_extractor import SafetensorsCheckpoint  # noqa: E402
+from safetensors_extractor import _upcast  # noqa: E402
 
 
 class Qwen3MoeReference:
@@ -62,12 +62,39 @@ class Qwen3MoeReference:
         self.renormalize = text["norm_topk_prob"]
         self.epsilon = text["rms_norm_eps"]
         self.theta = text["rope_theta"]
-        self.checkpoint = SafetensorsCheckpoint(directory)
         self.prefix = prefix
+        self._shard_of = self._index_shards(directory)
+
+    @staticmethod
+    def _index_shards(directory):
+        """Map every tensor name to the shard that holds it, reading with the safetensors package.
+
+        The checkpoint's format is parsed by ``safetensors.safe_open`` rather than by hand; this
+        only records which ``.safetensors`` shard each name belongs to so a weight can be read from
+        the right one. The shards are memory-mapped, so indexing them reads only their headers.
+        """
+        from safetensors import safe_open
+        shard_of = {}
+        for name in sorted(os.listdir(directory)):
+            if not name.endswith(".safetensors"):
+                continue
+            path = os.path.join(directory, name)
+            with safe_open(path, framework="numpy") as handle:
+                for key in handle.keys():
+                    if key in shard_of:
+                        raise ValueError(f"{key} is defined by more than one shard")
+                    shard_of[key] = path
+        return shard_of
 
     def weight(self, name):
-        """Read one weight of the decoder by its name under the prefix."""
-        return self.checkpoint.tensor(self.prefix + name)
+        """Read one weight of the decoder by its name under the prefix, upcast to ``float32``."""
+        from safetensors import safe_open
+        key = self.prefix + name
+        path = self._shard_of.get(key)
+        if path is None:
+            raise KeyError(key)
+        with safe_open(path, framework="numpy") as handle:
+            return _upcast(handle.get_tensor(key))
 
     def rmsnorm(self, x, weight):
         """Normalize the last axis of x by its root mean square and scale it by weight."""

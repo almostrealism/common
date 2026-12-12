@@ -18,10 +18,10 @@ package org.almostrealism.dsl;
 
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
+import org.almostrealism.layers.TopKRoutingBlock;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
-import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -88,9 +88,9 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * An input whose width differs from the router's is rejected when the layer is built, and the
-	 * routing primitive's own error reaches the caller unchanged through the mixture's cleanup of
-	 * the routing state it had already allocated.
+	 * An input whose width differs from the router's is rejected when the layer is built: the routing
+	 * stage's own error reaches the caller unchanged, the stage having allocated no state before it
+	 * validated the width.
 	 */
 	@Test(timeout = 60000)
 	public void routerWidthMustMatchInput() {
@@ -111,9 +111,9 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A mixture body that names a weight the members do not hold fails after an earlier field has
-	 * already been stacked. The failure reaches the caller as the parse error describing the missing
-	 * weight, and the caller's expert weights, which the released stack only copied, survive it.
+	 * A mixture body that names a weight the members do not hold fails when that field is read. The
+	 * failure reaches the caller as the parse error describing the missing weight, and the caller's
+	 * expert weights, which the stack only reads in place, survive it.
 	 */
 	@Test(timeout = 60000)
 	public void missingMemberWeightFailsAfterStacking() {
@@ -171,10 +171,8 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void routerMustBeTwoDimensional() {
 		PackedCollection oneDimensional = new PackedCollection(shape(EXPERTS)).randnFill(new Random(15));
-		PackedCollection chosen = new PackedCollection(shape(2));
-		PackedCollection gates = new PackedCollection(shape(2));
 		try {
-			topKRouting(shape(1, DIM), oneDimensional, 2, true, chosen, gates);
+			topKRouting(shape(1, DIM), oneDimensional, 2, true);
 			Assert.fail("a one-dimensional router was accepted");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("[members, width]"));
@@ -183,17 +181,16 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 
 	/**
 	 * The routing stage owns the state it records: destroying it releases the {@code chosen} and
-	 * {@code gates} collections, which is how the mixture's native allocations are freed when the
-	 * model that contains them is destroyed.
+	 * {@code gates} collections it allocated, which is how the mixture's native allocations are freed
+	 * when the model that contains them is destroyed.
 	 */
 	@Test(timeout = 60000)
 	public void routingStageReleasesOwnedState() {
 		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(new Random(16));
-		PackedCollection chosen = new PackedCollection(shape(2));
-		PackedCollection gates = new PackedCollection(shape(2));
 
-		DefaultBlock routing = topKRouting(shape(1, DIM), router, 2, true, chosen, gates);
-		routing.owning(chosen, gates);
+		TopKRoutingBlock routing = topKRouting(shape(1, DIM), router, 2, true);
+		PackedCollection chosen = routing.getChosen();
+		PackedCollection gates = routing.getGates();
 		Assert.assertFalse("chosen allocated", chosen.isDestroyed());
 		Assert.assertFalse("gates allocated", gates.isDestroyed());
 
@@ -211,11 +208,9 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	public void routingStageForwardsTheGradient() {
 		Random random = new Random(18);
 		PackedCollection router = new PackedCollection(shape(EXPERTS, DIM)).randnFill(random);
-		PackedCollection chosen = new PackedCollection(shape(2));
-		PackedCollection gates = new PackedCollection(shape(2));
 		PackedCollection gradient = new PackedCollection(shape(1, DIM)).randnFill(random);
 
-		DefaultBlock routing = topKRouting(shape(1, DIM), router, 2, true, chosen, gates);
+		TopKRoutingBlock routing = topKRouting(shape(1, DIM), router, 2, true);
 		Cell.CaptureReceptor<PackedCollection> upstream = new Cell.CaptureReceptor<>();
 		routing.getBackward().setReceptor(upstream);
 		routing.getBackward().push(p(gradient)).get().run();
@@ -230,9 +225,9 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Stacking a weight that a member holds in a different shape is rejected before any stacked
-	 * tensor is allocated, so a malformed checkpoint fails cleanly rather than leaking the partially
-	 * built stack.
+	 * Stacking a weight that a member holds in a different shape is rejected when the stack is built,
+	 * so a malformed checkpoint fails cleanly with a message naming the problem rather than producing
+	 * a stack whose rows disagree in shape.
 	 */
 	@Test(timeout = 60000)
 	public void stackingRejectsMismatchedMembers() {
@@ -250,9 +245,9 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Destroying a mixture model releases the stacked expert weights it allocated while leaving the
-	 * caller's expert weights intact, since the stack holds copies of them. Rebuilding or disposing
-	 * a large mixture therefore does not retain a full copy of every expert projection.
+	 * Destroying a mixture model leaves the caller's expert weights and router intact: the mixture
+	 * stacks the experts as a producer that reads them in place rather than copying them, so it
+	 * allocates no per-expert storage of its own to retain or to free.
 	 */
 	@Test(timeout = 180000)
 	public void destroyReleasesStackedExpertsNotTheOriginals() {

@@ -17,15 +17,12 @@
 package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Cell;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.hardware.OperationList;
 
-import java.util.ArrayList;
-import java.util.List;
 import java.util.function.Supplier;
 
 /**
@@ -37,6 +34,13 @@ import java.util.function.Supplier;
  *
  * <p>If the forward cell is {@code null}, the entry cell acts as a pass-through directly
  * to the downstream receptor.</p>
+ *
+ * <p>A subclass that computes its forward and backward passes itself, rather than wrapping cells,
+ * uses the {@linkplain #DefaultBlock(TraversalPolicy, TraversalPolicy) cell-free constructor} and
+ * overrides the template-method hooks {@link #forwardPush(Producer)} and
+ * {@link #backwardPush(Producer, Receptor)}, pushing to {@link #getDownstream()} as its forward
+ * output. This keeps the entry-cell and receptor-swap machinery in one place rather than
+ * reimplemented per subclass.</p>
  *
  * @see Block
  * @see SequentialBlock
@@ -67,8 +71,25 @@ public class DefaultBlock implements Block {
 	/** The downstream receptor attached via the entry cell's {@code setReceptor} method. */
 	private Receptor<PackedCollection> downstream;
 
-	/** Native resources this block owns and releases when it is destroyed; {@code null} until any are added. */
-	private List<Destroyable> owned;
+	/** The lazily constructed backward entry cell used when a subclass supplies the backward pass. */
+	private Cell<PackedCollection> backwardEntry;
+
+	/** Whether this block computes its passes through the template-method hooks rather than cells. */
+	private final boolean templated;
+
+	/**
+	 * Creates a block whose forward and backward passes are computed by the
+	 * {@link #forwardPush(Producer)} and {@link #backwardPush(Producer, Receptor)} template-method
+	 * hooks, which a subclass overrides, with a no-op setup operation. The forward pass defaults to
+	 * passing the input through to {@link #getDownstream()}, the backward pass to passing the
+	 * gradient through to its receptor.
+	 *
+	 * @param inputShape  the expected input shape
+	 * @param outputShape the shape produced by the forward pass
+	 */
+	protected DefaultBlock(TraversalPolicy inputShape, TraversalPolicy outputShape) {
+		this(inputShape, outputShape, null, null, new OperationList(), true);
+	}
 
 	/**
 	 * Creates a block with a no-op setup operation.
@@ -95,11 +116,28 @@ public class DefaultBlock implements Block {
 	public DefaultBlock(TraversalPolicy inputShape, TraversalPolicy outputShape,
 						Cell<PackedCollection> forward, Cell<PackedCollection> backward,
 						Supplier<Runnable> setup) {
+		this(inputShape, outputShape, forward, backward, setup, false);
+	}
+
+	/**
+	 * Core constructor shared by the cell-wrapping and template-method forms.
+	 *
+	 * @param inputShape  the expected input shape
+	 * @param outputShape the shape produced by the forward cell
+	 * @param forward     the forward transformation cell, or {@code null} for pass-through or templated
+	 * @param backward    the backward gradient cell, or {@code null} for templated
+	 * @param setup       the setup operation to run before the first forward pass
+	 * @param templated   whether the backward pass is supplied by {@link #backwardPush(Producer, Receptor)}
+	 */
+	private DefaultBlock(TraversalPolicy inputShape, TraversalPolicy outputShape,
+						 Cell<PackedCollection> forward, Cell<PackedCollection> backward,
+						 Supplier<Runnable> setup, boolean templated) {
 		this.inputShape = inputShape;
 		this.outputShape = outputShape;
 		this.setup = setup;
 		this.forward = forward;
 		this.backward = backward;
+		this.templated = templated;
 
 		this.push = in -> {
 			OperationList op = new OperationList();
@@ -142,12 +180,12 @@ public class DefaultBlock implements Block {
 			entry = new Cell<>() {
 				@Override
 				public Supplier<Runnable> setup() {
-					return forward == null ? new OperationList() : forward.setup();
+					return forwardSetup();
 				}
 
 				@Override
 				public Supplier<Runnable> push(Producer<PackedCollection> in) {
-					return forward == null ? push.push(in) : forward.push(in);
+					return forwardPush(in);
 				}
 
 				@Override
@@ -166,42 +204,68 @@ public class DefaultBlock implements Block {
 		return entry;
 	}
 
-	/** {@inheritDoc} */
-	@Override
-	public Cell<PackedCollection> getBackward() {
-		return backward;
-	}
-
-	/**
-	 * Registers native resources whose lifetime is bound to this block: they are released when
-	 * {@link #destroy()} is called, which is when the {@link Model} that contains this block is
-	 * destroyed. This is for allocations that exist only to serve the block and are captured by its
-	 * computation graph rather than held as layer weights, so nothing else would otherwise free
-	 * them. Resources may be registered after construction, before the model is destroyed.
-	 *
-	 * @param resources the resources to release with this block; {@code null} entries are ignored
-	 * @return this block, so ownership can be declared where the block is used
-	 */
-	public DefaultBlock owning(Destroyable... resources) {
-		if (owned == null) owned = new ArrayList<>();
-		for (Destroyable resource : resources) {
-			if (resource != null) owned.add(resource);
-		}
-		return this;
-	}
-
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Releases the resources registered with {@link #owning(Destroyable...)}. The forward and
-	 * backward cells are not destroyed here: a {@code DefaultBlock} wraps cells it does not own,
-	 * and the resources it does own are those declared through {@link #owning(Destroyable...)}.</p>
+	 * <p>Returns the supplied backward cell. When this block was constructed cell-free (a subclass
+	 * supplying its backward pass through {@link #backwardPush(Producer, Receptor)}), returns a
+	 * lazily constructed entry cell that drives that hook instead.</p>
 	 */
 	@Override
-	public void destroy() {
-		if (owned != null) {
-			owned.forEach(resource -> resource.destroy());
-			owned = null;
+	public Cell<PackedCollection> getBackward() {
+		if (backward != null || !templated) {
+			return backward;
 		}
+		if (backwardEntry == null) {
+			backwardEntry = Cell.of(this::backwardPush);
+		}
+		return backwardEntry;
+	}
+
+	/**
+	 * The setup operation of the forward pass. Defaults to the forward cell's setup, or a no-op when
+	 * there is none; a templated subclass overrides this if its forward pass needs setup.
+	 *
+	 * @return the forward setup operation
+	 */
+	protected Supplier<Runnable> forwardSetup() {
+		return forward == null ? new OperationList() : forward.setup();
+	}
+
+	/**
+	 * The forward pass. Defaults to the forward cell's push, or passing the input through to
+	 * {@link #getDownstream()} when there is no forward cell; a templated subclass overrides this to
+	 * compute its output and push it to {@link #getDownstream()}.
+	 *
+	 * @param in the input to this block
+	 * @return the forward operation
+	 */
+	protected Supplier<Runnable> forwardPush(Producer<PackedCollection> in) {
+		return forward == null ? push.push(in) : forward.push(in);
+	}
+
+	/**
+	 * The backward pass of a templated subclass. Defaults to passing the incoming gradient through
+	 * unchanged to {@code next}, which leaves the preceding stages trainable; a subclass overrides
+	 * this to compute a gradient of its own.
+	 *
+	 * @param in   the incoming gradient
+	 * @param next the receptor of the preceding stage, or {@code null} if there is none
+	 * @return the backward operation
+	 */
+	protected Supplier<Runnable> backwardPush(Producer<PackedCollection> in, Receptor<PackedCollection> next) {
+		OperationList ops = new OperationList();
+		if (next != null) ops.add(next.push(in));
+		return ops;
+	}
+
+	/**
+	 * The receptor that forwards this block's output to the downstream stage attached through the
+	 * entry cell. A templated subclass pushes its forward output here.
+	 *
+	 * @return the downstream receptor
+	 */
+	protected Receptor<PackedCollection> getDownstream() {
+		return push;
 	}
 }

@@ -25,8 +25,8 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.SystemUtils;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.layers.TopKRoutingBlock;
 import org.almostrealism.model.Block;
-import org.almostrealism.model.DefaultBlock;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.model.WeightGroup;
@@ -808,10 +808,10 @@ public class PdslInterpreter {
 	 * the same input and their outputs are summed. The members' tensors are stacked once, on first
 	 * use, and shared by every slot.</p>
 	 *
-	 * <p>The routing state and the stacked tensors exist only to serve this mixture and are captured
-	 * by its graph rather than held as layer weights. Once the mixture is built the routing stage
-	 * owns them and releases them when the model is destroyed; if building it fails, they are
-	 * released before the failure propagates, since no model will ever own them.</p>
+	 * <p>The routing stage owns the {@code chosen} and {@code gates} state it records and releases it
+	 * when the model is destroyed; the stacked tensors are producers that read the members' weights
+	 * in place and hold no allocation of their own. If building the mixture fails, the routing stage
+	 * is destroyed before the failure propagates, since no model will ever own it.</p>
 	 *
 	 * @param mixture the mixture statement
 	 * @param block   the block being built
@@ -842,31 +842,24 @@ public class PdslInterpreter {
 		}
 
 		TraversalPolicy inputShape = block.getOutputShape();
-		PackedCollection chosen = new PackedCollection(router.getK());
-		PackedCollection gates = new PackedCollection(router.getK());
-		Map<String, PackedCollection> stacks = new HashMap<>();
+		TopKRoutingBlock routing = router.routing(inputShape);
+		Map<String, CollectionProducer> stacks = new HashMap<>();
 		try {
-			DefaultBlock routing = router.routing(inputShape, chosen, gates);
-
 			List<Block> slots = new ArrayList<>();
 			for (int slot = 0; slot < router.getK(); slot++) {
 				PdslEnvironment slotEnv = new PdslEnvironment(env);
-				slotEnv.set(mixture.getName(),
-						new PdslRoutedMember(experts, stacks, chosen.range(new TraversalPolicy(1), slot)));
+				slotEnv.set(mixture.getName(), new PdslRoutedMember(experts, stacks,
+						routing.getChosen().range(new TraversalPolicy(1), slot)));
 				SequentialBlock member = new SequentialBlock(inputShape);
 				interpretBody(mixture.getBody(), member, slotEnv);
-				member.add(router.gate(member.getOutputShape(), gates, slot));
+				member.add(routing.gate(member.getOutputShape(), slot));
 				slots.add(member);
 			}
 
 			block.add(routing);
 			block.accum(slots);
-			routing.owning(chosen, gates);
-			stacks.values().forEach(routing::owning);
 		} catch (RuntimeException e) {
-			chosen.destroy();
-			gates.destroy();
-			stacks.values().forEach(PackedCollection::destroy);
+			routing.destroy();
 			throw e;
 		}
 	}

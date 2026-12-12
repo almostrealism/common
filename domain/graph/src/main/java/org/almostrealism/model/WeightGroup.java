@@ -17,6 +17,9 @@
 package org.almostrealism.model;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionFeatures;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 import java.util.ArrayList;
@@ -112,23 +115,27 @@ public interface WeightGroup {
 	 * tensor is row {@code i}. This is the layout a computation needs to choose among the members
 	 * at run time, by gathering a row with a computed index, which separate tensors cannot offer.
 	 *
-	 * <p>The result is a new allocation holding a copy of every member's tensor. Each copy is
-	 * one bulk move of a member's memory, made once when the layout is built.</p>
+	 * <p>The result is a {@link CollectionProducer} — a concatenation of the members' tensors along
+	 * a new leading axis — not a materialised collection. No member's memory is copied: the stack is
+	 * read in place by whatever computation gathers from it, so the members' weights remain the only
+	 * storage of their values.</p>
 	 *
 	 * @param key the name of the weight within each member, such as {@code gate_proj.weight}
-	 * @return a collection of shape {@code [members, ...]}, where {@code ...} is the shape every
+	 * @return a producer of shape {@code [members, ...]}, where {@code ...} is the shape every
 	 *         member's weight has
 	 * @throws IllegalArgumentException if this group has no members, a member has no weight named
 	 *                                  {@code key}, or the members' weights differ in shape
 	 */
-	default PackedCollection stacked(String key) {
+	default CollectionProducer stacked(String key) {
 		List<String> members = members();
 		if (members.isEmpty()) {
 			throw new IllegalArgumentException("Cannot stack " + key + " over a group with no members");
 		}
 
+		CollectionFeatures cf = CollectionFeatures.getInstance();
 		TraversalPolicy memberShape = group(members.get(0)).require(key).getShape();
-		List<PackedCollection> weights = new ArrayList<>(members.size());
+		TraversalPolicy rowShape = memberShape.prependDimension(1);
+		List<Producer<PackedCollection>> rows = new ArrayList<>(members.size());
 		for (int i = 0; i < members.size(); i++) {
 			PackedCollection weight = group(members.get(i)).require(key);
 			if (!weight.getShape().equalsIgnoreAxis(memberShape)) {
@@ -136,14 +143,9 @@ public interface WeightGroup {
 						+ members.get(i) + " has shape " + weight.getShape()
 						+ " where member " + members.get(0) + " has " + memberShape);
 			}
-			weights.add(weight);
+			rows.add(cf.reshape(rowShape, cf.cp(weight)));
 		}
 
-		PackedCollection stacked = new PackedCollection(memberShape.prependDimension(members.size()));
-		int memberSize = memberShape.getTotalSize();
-		for (int i = 0; i < weights.size(); i++) {
-			stacked.setFrom(i * memberSize, weights.get(i));
-		}
-		return stacked;
+		return cf.concat(0, rows.toArray(new Producer[0]));
 	}
 }

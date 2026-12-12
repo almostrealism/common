@@ -19,8 +19,7 @@ package org.almostrealism.dsl;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.LayerRoutingFeatures;
-import org.almostrealism.model.Block;
-import org.almostrealism.model.DefaultBlock;
+import org.almostrealism.layers.TopKRoutingBlock;
 
 /**
  * The router of a PDSL {@code mixture}: the value of {@code top_k_router(weights, k, renormalize)}.
@@ -71,29 +70,15 @@ public final class PdslRouter implements LayerRoutingFeatures {
 	public int getMembers() { return weights.getShape().length(0); }
 
 	/**
-	 * Returns the stage that makes the routing decision for an input of the given shape and records
-	 * it in the given state.
+	 * Returns the stage that makes the routing decision for an input of the given shape. The stage
+	 * owns the {@code chosen} and {@code gates} collections it records its decision in: its caller
+	 * reads the chosen members through {@link TopKRoutingBlock#getChosen()}, and weighs a slot's
+	 * output by its gate through {@link TopKRoutingBlock#gate(TraversalPolicy, int)}.
 	 *
 	 * @param inputShape the shape of the input being routed
-	 * @param chosen     receives the chosen members' positions, {@code [k]}
-	 * @param gates      receives the chosen members' gates, {@code [k]}
 	 * @return the routing stage, which passes its input through unchanged
 	 */
-	public DefaultBlock routing(TraversalPolicy inputShape, PackedCollection chosen, PackedCollection gates) {
-		return topKRouting(inputShape, weights, k, renormalize, chosen, gates);
-	}
-
-	/**
-	 * Returns the stage that weighs one slot's output by its gate: every element is multiplied by
-	 * entry {@code slot} of the gates the routing stage recorded.
-	 *
-	 * @param shape the shape of the slot's output
-	 * @param gates the gates the routing stage records, {@code [k]}
-	 * @param slot  the slot whose gate applies
-	 * @return the gate stage
-	 */
-	public Block gate(TraversalPolicy shape, PackedCollection gates, int slot) {
-		return layer("gate", shape, shape,
-				input -> multiply(c(input).each(), cp(gates.range(shape(1), slot))));
+	public TopKRoutingBlock routing(TraversalPolicy inputShape) {
+		return topKRouting(inputShape, weights, k, renormalize);
 	}
 }

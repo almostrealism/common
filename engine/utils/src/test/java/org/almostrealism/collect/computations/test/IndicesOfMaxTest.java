@@ -22,16 +22,17 @@ import org.junit.Assert;
 import org.junit.Test;
 
 /**
- * Tests {@code CollectionFeatures.indicesOfLargest}: the positions of the largest values of a
- * vector, largest first, with ties going to the earlier position.
+ * Tests {@code CollectionFeatures.indicesOfMax}: the positions of the largest values of a
+ * vector, largest first, with ties going to the earlier position, and its agreement with
+ * {@code indexOfMax} at {@code k = 1}.
  */
-public class IndicesOfLargestTest extends TestSuiteBase {
+public class IndicesOfMaxTest extends TestSuiteBase {
 
 	/** The chosen positions are those of the largest values, in descending order of value. */
 	@Test(timeout = 60000)
 	public void choosesTheLargestInDescendingOrder() {
 		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
-		PackedCollection chosen = indicesOfLargest(cp(values), 3).evaluate();
+		PackedCollection chosen = indicesOfMax(cp(values), 3).evaluate();
 		assertPositions(chosen, 4, 1, 3);
 	}
 
@@ -39,8 +40,30 @@ public class IndicesOfLargestTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void tiesGoToTheEarlierPosition() {
 		PackedCollection values = pack(0.5, 0.2, 0.5, 0.5, 0.1);
-		PackedCollection chosen = indicesOfLargest(cp(values), 4).evaluate();
+		PackedCollection chosen = indicesOfMax(cp(values), 4).evaluate();
 		assertPositions(chosen, 0, 2, 3, 1);
+	}
+
+	/**
+	 * {@code indicesOfMax(x, 1)} selects the same position as {@code indexOfMax(x)} — the first
+	 * occurrence of the maximum — for both a plain maximum and a tie, so the two never disagree on
+	 * the top position they name.
+	 */
+	@Test(timeout = 60000)
+	public void singlePositionMatchesIndexOfMax() {
+		assertSinglePositionMatchesIndexOfMax(pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05));
+		assertSinglePositionMatchesIndexOfMax(pack(0.5, 0.2, 0.5, 0.5, 0.1));
+	}
+
+	/**
+	 * Asserts that {@code indicesOfMax(values, 1)} names the same position as {@code indexOfMax}.
+	 *
+	 * @param values the vector to compare the two selections on
+	 */
+	private void assertSinglePositionMatchesIndexOfMax(PackedCollection values) {
+		double top = indicesOfMax(cp(values), 1).evaluate().toArray()[0];
+		double max = indexOfMax(cp(values)).evaluate().toArray()[0];
+		Assert.assertEquals("indicesOfMax(x, 1) and indexOfMax(x) disagree", max, top, 0.0);
 	}
 
 	/** Choosing every position orders the whole vector; a larger vector checks against a sort on the host. */
@@ -49,7 +72,7 @@ public class IndicesOfLargestTest extends TestSuiteBase {
 		int size = 128;
 		int k = 8;
 		PackedCollection values = new PackedCollection(shape(size)).randnFill();
-		PackedCollection chosen = indicesOfLargest(cp(values), k).evaluate();
+		PackedCollection chosen = indicesOfMax(cp(values), k).evaluate();
 
 		double[] host = values.toArray();
 		boolean[] taken = new boolean[size];
@@ -71,7 +94,7 @@ public class IndicesOfLargestTest extends TestSuiteBase {
 		PackedCollection values = pack(1.0, 2.0);
 		for (int k : new int[] { 0, 3 }) {
 			try {
-				indicesOfLargest(cp(values), k);
+				indicesOfMax(cp(values), k);
 				Assert.fail("choosing " + k + " of 2 values was accepted");
 			} catch (IllegalArgumentException expected) {
 				log("rejected k=" + k + ": " + expected.getMessage());

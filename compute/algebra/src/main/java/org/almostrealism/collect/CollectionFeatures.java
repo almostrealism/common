@@ -287,12 +287,18 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * a {@code [size, size]} grid, which is small for the routing decisions this serves (a few
 	 * hundred candidates).</p>
 	 *
+	 * <p>This is the general-{@code k} form of {@link AggregationFeatures#indexOfMax(Producer)}:
+	 * slot 0 is the position {@code indexOfMax} returns, so {@code indicesOfMax(x, 1)} selects the
+	 * same position as {@code indexOfMax(x)} (the first occurrence of the maximum). The two share
+	 * the term "max" and the tie-breaking rule; {@code indexOfMax} is the optimised single-position
+	 * case, this method the generalisation that ranks every position.</p>
+	 *
 	 * @param input the values to choose from, read as one vector of their total size
 	 * @param k     how many positions to choose, at least one and at most the vector's size
 	 * @return the producer of the {@code k} chosen positions
 	 * @throws IllegalArgumentException if {@code k} is out of range
 	 */
-	default CollectionProducer indicesOfLargest(Producer<PackedCollection> input, int k) {
+	default CollectionProducer indicesOfMax(Producer<PackedCollection> input, int k) {
 		int size = shape(input).getTotalSize();
 		if (k < 1 || k > size) {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
