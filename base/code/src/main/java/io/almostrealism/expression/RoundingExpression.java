@@ -22,6 +22,7 @@ import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 
+import java.util.List;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
 import java.util.function.DoubleUnaryOperator;
@@ -128,6 +129,33 @@ public abstract class RoundingExpression extends UnaryMathFunction {
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>An operand that is already integral is returned unchanged, as {@link #rounding} returns it,
+	 * without being {@link Expression#process() processed} again; the operand was counted by the
+	 * active expression cache when it was built, so a second lookup would count it twice.</p>
+	 */
+	@Override
+	public Expression<Double> recreate(List<Expression<?>> children) {
+		if (children.size() == 1 && isRoundingIdentity(children.get(0))) {
+			return (Expression<Double>) children.get(0);
+		}
+
+		return super.recreate(children);
+	}
+
+	/**
+	 * Returns whether rounding the operand is the identity: it is not floating-point and is not a
+	 * constant (a constant is folded instead, so the result is a {@link DoubleConstant}).
+	 *
+	 * @param input the operand to round
+	 * @return true when rounding {@code input} returns {@code input} unchanged
+	 */
+	private static boolean isRoundingIdentity(Expression<?> input) {
+		return !input.isFP() && !input.doubleValue().isPresent();
+	}
+
+	/**
 	 * Creates a rounding expression, reducing the operand where the result is already determined.
 	 *
 	 * <p>Applies the following reductions in order:</p>
@@ -155,7 +183,7 @@ public abstract class RoundingExpression extends UnaryMathFunction {
 	 */
 	protected static Expression<Double> rounding(DoubleUnaryOperator fold, Expression<?> input,
 												 Function<Expression<Double>, ? extends Expression<Double>> node) {
-		if (!input.isFP() && !input.doubleValue().isPresent()) {
+		if (isRoundingIdentity(input)) {
 			return (Expression<Double>) input;
 		}
 
