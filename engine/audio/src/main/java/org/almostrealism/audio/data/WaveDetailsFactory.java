@@ -564,11 +564,16 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 * <p>This is the single completeness decision the library delegates to, so adding an analysis kind
 	 * registers it here rather than in the library.</p>
 	 *
+	 * <p>Single-channel frequency data is judged by its layout, not by
+	 * {@link WaveDetails#isFrequencyDataCurrent()}: making an older analysis version incomplete
+	 * would re-queue every mono record of every library for a fresh transform on upgrade. Until
+	 * that trade-off is decided, a version bump makes a store's validation marker stale without
+	 * re-queuing such records, so they are repaired only when something else re-analyses them.</p>
+	 *
 	 * @param details the record to test, or {@code null}
 	 * @return true if the record is complete and current for this factory's configuration
 	 */
 	public boolean isComplete(WaveDetails details) {
-		// TODO(review): version bump invalidates the store marker, but old-version mono freq data still counts complete here.
 		if (details == null || details.getFreqData() == null || !details.isFrequencyLayoutCurrent()) {
 			return false;
 		}
