@@ -80,9 +80,9 @@ public class DefaultBlock implements Block {
 	/**
 	 * Creates a block whose forward and backward passes are computed by the
 	 * {@link #forwardPush(Producer)} and {@link #backwardPush(Producer, Receptor)} template-method
-	 * hooks, which a subclass overrides, with a no-op setup operation. The forward pass defaults to
-	 * passing the input through to {@link #getDownstream()}, the backward pass to passing the
-	 * gradient through to its receptor.
+	 * hooks, which a subclass overrides, and whose setup is the {@link #forwardSetup()} hook. The
+	 * forward pass defaults to passing the input through to {@link #getDownstream()}, the backward
+	 * pass to passing the gradient through to its receptor, and the setup to a no-op.
 	 *
 	 * @param inputShape  the expected input shape
 	 * @param outputShape the shape produced by the forward pass
@@ -150,10 +150,18 @@ public class DefaultBlock implements Block {
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>For a templated block (one built through the
+	 * {@linkplain #DefaultBlock(TraversalPolicy, TraversalPolicy) cell-free constructor}) this is the
+	 * {@link #forwardSetup()} hook, so a subclass that overrides that hook has its initialization run
+	 * through the block-level setup path {@link Model#setup()} drives. For a cell-wrapping block it is
+	 * the setup operation supplied at construction.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return setup;
+		return templated ? forwardSetup() : setup;
 	}
 
 	/** {@inheritDoc} */
