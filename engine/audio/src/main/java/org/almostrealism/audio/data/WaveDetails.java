@@ -59,13 +59,25 @@ public class WaveDetails implements CodeFeatures, Node {
 	public static boolean enableNormalizeSimilarity = false;
 
 	/**
-	 * The current layout of {@link #getFreqData() frequency data}: each channel analysed
-	 * into its own {@code [frames][bins]} block. Data written before this version may have
-	 * every channel after the first written over the first channel's block. A change to how
-	 * frequency data is laid out increments it, so stored data in an older layout is
-	 * recognised and recomputed.
+	 * The current version of {@link #getFreqData() frequency data}: how it is laid out and
+	 * how it is computed from the audio. A change to either increments it, so stored data
+	 * from an older version is recognised and recomputed.
+	 *
+	 * <ul>
+	 *   <li>Version 1 analyses each channel into its own {@code [frames][bins]} block;
+	 *       data written before it may have every channel after the first written over the
+	 *       first channel's block.</li>
+	 *   <li>Version 2 treats the unfilled part of a partial final analysis window, and of
+	 *       a partial final pooling batch, as silence; data written before it could carry
+	 *       the spectrum of the previously analysed sample, or of an earlier part of the
+	 *       same clip, into its final frame.</li>
+	 * </ul>
+	 *
+	 * <p>{@link #isFrequencyLayoutCurrent()} applies the version to multi-channel data only,
+	 * and is what makes a record incomplete; {@link #isFrequencyDataCurrent()} applies it to
+	 * every record, and is what makes the analysis recompute frequency data it is given.</p>
 	 */
-	public static final int FREQUENCY_LAYOUT_VERSION = 1;
+	public static final int FREQUENCY_LAYOUT_VERSION = 2;
 
 	/** Cache of compiled difference-magnitude evaluables, keyed by bin count. */
 	private static final Map<Integer, Evaluable<PackedCollection>> differenceCalc = new HashMap<>();
@@ -513,6 +525,19 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	public boolean isFrequencyLayoutCurrent() {
 		return freqChannelCount <= 1 || freqLayoutVersion == FREQUENCY_LAYOUT_VERSION;
+	}
+
+	/**
+	 * Returns whether the frequency data was computed by the current analysis, so it can be
+	 * trusted whatever its channel count: its recorded version equals the
+	 * {@link #FREQUENCY_LAYOUT_VERSION} this build writes. Unlike
+	 * {@link #isFrequencyLayoutCurrent()}, single-channel data from an older version is not
+	 * current, because a change to how frequency data is computed affects every record.
+	 *
+	 * @return {@code true} when the frequency data matches the current analysis
+	 */
+	public boolean isFrequencyDataCurrent() {
+		return freqLayoutVersion == FREQUENCY_LAYOUT_VERSION;
 	}
 
 	/**

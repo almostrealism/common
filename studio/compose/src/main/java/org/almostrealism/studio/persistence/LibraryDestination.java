@@ -65,7 +65,11 @@ public class LibraryDestination implements ConsoleFeatures {
 	private final List<String> temporaryFiles;
 
 	/**
-	 * Creates a destination that writes to files named {@code prefix_N.bin}.
+	 * Creates a destination that writes to files named {@code prefix_N.bin}, not in append
+	 * mode: each {@link Writer} stages its files and, when it closes, replaces the batch
+	 * files from {@code prefix_0.bin} onward. Use it to save a complete snapshot; an
+	 * incremental writer that flushes more than once must use
+	 * {@link #LibraryDestination(String, boolean) append mode} so earlier flushes are kept.
 	 *
 	 * @param prefix the path prefix for batch files; may be a bare name or a full path
 	 */
@@ -442,6 +446,11 @@ public class LibraryDestination implements ConsoleFeatures {
 					while (append && f.exists()) {
 						f = new File(nextFile());
 					}
+
+					if (f.getParentFile() != null) {
+						f.getParentFile().mkdirs();
+					}
+
 					return new FileOutputStream(f);
 				} else {
 					// In non-append mode, write to temporary files first
