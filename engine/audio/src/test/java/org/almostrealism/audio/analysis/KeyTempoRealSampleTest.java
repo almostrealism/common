@@ -19,6 +19,8 @@ package org.almostrealism.audio.analysis;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.WesternKeyNaming;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -118,7 +120,8 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 	 * no key is expected.
 	 *
 	 * @param key           the estimated key, or {@code null}
-	 * @param expectedTonic the expected tonic name, or {@code none}
+	 * @param expectedTonic the expected tonic name with sharp spelling ({@code C}, {@code C#} or
+	 *                      {@code C_SHARP}), or {@code none}
 	 * @param expectedMode  the expected mode name, or {@code none}
 	 * @return true if the estimate matches
 	 */
@@ -128,9 +131,10 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 		}
 
 		return key != null
-				&& key.tonicClass() == TONIC_NAMES.indexOf(expectedTonic)
+				&& new WesternKeyNaming().noteName(key.system(), key.tonicClass())
+						.equals(expectedTonic.toUpperCase().replace("_SHARP", "#"))
 				&& key.scaleShape() != null
-				&& expectedMode.equalsIgnoreCase(key.scaleShape().name());
+				&& key.scaleShape().equals(WesternScales.shapeForName(expectedMode.toLowerCase()));
 	}
 
 	/**

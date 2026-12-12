@@ -282,8 +282,7 @@ public class KeyEstimator implements TemporalFeatures {
 		}
 
 		int pitchClass = best % KeyProfile.PITCH_CLASSES;
-		ScaleShape shape = best < KeyProfile.PITCH_CLASSES
-				? WesternScales.majorShape() : WesternScales.minorShape();
+		ScaleShape shape = best < KeyProfile.PITCH_CLASSES ? WesternScales.majorShape() : WesternScales.minorShape();
 		return new MusicalKey(WesternChromaticSystem.INSTANCE, pitchClass, shape, confidence);
 	}
 

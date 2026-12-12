@@ -47,6 +47,9 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 			assertTrue("pitch class " + pc + " should resolve to a key", key != null);
 			assertTrue("tonic for pitch class " + pc, key.tonicClass() == pc);
 			assertTrue("mode for pitch class " + pc, isMajor(key));
+			assertTrue("tonic for pitch class " + pc,
+					key.tonicClass() == pc);
+			assertTrue("mode for pitch class " + pc, WesternScales.majorShape().equals(key.scaleShape()));
 		}
 	}
 
@@ -61,8 +64,9 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 		for (int pc : new int[] { 0, 3, 7, 9 }) {
 			MusicalKey key = estimator.estimate(keySignal(pc, false, SAMPLE_RATE, LENGTH), LENGTH);
 			assertTrue("pitch class " + pc + " should resolve to a key", key != null);
-			assertTrue("tonic for pitch class " + pc, key.tonicClass() == pc);
-			assertTrue("mode for pitch class " + pc, isMinor(key));
+			assertTrue("tonic for pitch class " + pc,
+					key.tonicClass() == pc);
+			assertTrue("mode for pitch class " + pc, WesternScales.minorShape().equals(key.scaleShape()));
 		}
 	}
 
@@ -114,7 +118,7 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 		assertTrue(loud != null);
 		assertTrue("a -57 dBFS tonal signal should still resolve to a key", quiet != null);
 		assertTrue(quiet.tonicClass() == 7);
-		assertTrue(isMajor(quiet));
+		assertTrue(WesternScales.majorShape().equals(quiet.scaleShape()));
 		assertEquals(loud.confidence(), quiet.confidence(), 0.01);
 	}
 
@@ -159,7 +163,7 @@ public class KeyEstimatorTest extends TestSuiteBase implements MusicalSignalFeat
 		assertTrue(clean != null);
 		assertTrue(degraded != null);
 		assertTrue(clean.tonicClass() == 0);
-		assertTrue(isMinor(clean));
+		assertTrue(WesternScales.minorShape().equals(clean.scaleShape()));
 		assertTrue("out-of-key content should lower confidence, clean=" + clean.confidence()
 						+ " degraded=" + degraded.confidence(),
 				degraded.confidence() < clean.confidence());

@@ -31,6 +31,9 @@ import org.almostrealism.audio.data.WaveDetailsFactory;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.data.WaveTagProvider;
 import org.almostrealism.audio.data.WaveTags;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
 
 import java.util.Map;
 import org.almostrealism.collect.PackedCollection;
