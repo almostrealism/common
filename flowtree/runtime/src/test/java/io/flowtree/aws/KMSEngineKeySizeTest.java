@@ -20,6 +20,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
 import java.security.KeyPair;
+import java.security.NoSuchAlgorithmException;
+import java.security.interfaces.ECPublicKey;
 import java.security.interfaces.RSAPublicKey;
 
 import static org.junit.Assert.assertEquals;
@@ -58,6 +60,46 @@ public class KMSEngineKeySizeTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void refusesRsa2048() throws Exception {
 		assertRefused("rsa", 2048);
+	}
+
+	/** The standard RSA OID alias resolves to the RSA generator and is held to the same floor. */
+	@Test(timeout = 60000)
+	public void refusesRsaOidAlias() throws Exception {
+		assertRefused("1.2.840.113549.1.1.1", 1024);
+	}
+
+	/** RSASSA-PSS keys are RSA keys, so the floor applies to that algorithm and its OID too. */
+	@Test(timeout = 60000)
+	public void refusesRsaPss() throws Exception {
+		assertRefused("RSASSA-PSS", 1024);
+		assertRefused("1.2.840.113549.1.1.10", 2048);
+	}
+
+	/** An RSASSA-PSS key at the floor is generated with the requested modulus length. */
+	@Test(timeout = 120000)
+	public void generatesRsaPssAtFloor() throws Exception {
+		KeyPair pair = KMSEngine.genKeyPair("RSASSA-PSS", KMSEngine.MIN_RSA_KEY_SIZE);
+		RSAPublicKey key = (RSAPublicKey) pair.getPublic();
+		assertEquals(KMSEngine.MIN_RSA_KEY_SIZE, key.getModulus().bitLength());
+	}
+
+	/** A non-RSA algorithm is not subject to the RSA floor: a 256-bit EC key is generated. */
+	@Test(timeout = 60000)
+	public void nonRsaAlgorithmIsUnaffected() throws Exception {
+		KeyPair pair = KMSEngine.genKeyPair("EC", 256);
+		ECPublicKey key = (ECPublicKey) pair.getPublic();
+		assertEquals(256, key.getParams().getCurve().getField().getFieldSize());
+	}
+
+	/** An unknown algorithm name is reported as unavailable rather than producing a key. */
+	@Test(timeout = 60000)
+	public void unknownAlgorithmIsUnavailable() {
+		try {
+			KMSEngine.genKeyPair("NOT-AN-ALGORITHM", KMSEngine.MIN_RSA_KEY_SIZE);
+			fail("An unknown algorithm should have been reported as unavailable");
+		} catch (NoSuchAlgorithmException expected) {
+			assertTrue(expected.getMessage().contains("NOT-AN-ALGORITHM"));
+		}
 	}
 
 	/**
