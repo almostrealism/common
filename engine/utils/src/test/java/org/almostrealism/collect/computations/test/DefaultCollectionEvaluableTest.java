@@ -318,13 +318,10 @@ public class DefaultCollectionEvaluableTest extends TestSuiteBase {
 				new DefaultCollectionEvaluable<>(context, shape, computation,
 						null, null);
 
-		try {
-			evaluable.createDestination(-1);
-			Assert.fail("A negative destination length must be rejected");
-		} catch (IllegalArgumentException expected) {
-			assertTrue("The rejection must name the invalid length",
-					expected.getMessage() != null && expected.getMessage().contains("-1"));
-		}
+		IllegalArgumentException rejection =
+				expectIllegalArgument(() -> evaluable.createDestination(-1));
+		assertTrue("The rejection must name the invalid length",
+				rejection.getMessage() != null && rejection.getMessage().contains("-1"));
 
 		Multiple<PackedCollection> dest0 = evaluable.createDestination(0);
 		assertNotNull("Zero-length destination should be created", dest0);
@@ -335,5 +332,23 @@ public class DefaultCollectionEvaluableTest extends TestSuiteBase {
 		assertNotNull("Single-element destination should be created", dest1);
 		assertEquals("Single-element destination should have the evaluable's shape",
 				shape.getTotalSize(), dest1.get(0).getMemLength());
+	}
+
+	// TODO(review): replace with org.junit.Assert.assertThrows if this module's JUnit is 4.13 or newer
+	/**
+	 * Runs the given action and returns the {@link IllegalArgumentException} it throws,
+	 * failing the test when the action completes without throwing one.
+	 *
+	 * @param action the action expected to reject its input
+	 * @return the exception the action threw
+	 */
+	private static IllegalArgumentException expectIllegalArgument(Runnable action) {
+		try {
+			action.run();
+		} catch (IllegalArgumentException e) {
+			return e;
+		}
+
+		throw new AssertionError("Expected an IllegalArgumentException");
 	}
 }
