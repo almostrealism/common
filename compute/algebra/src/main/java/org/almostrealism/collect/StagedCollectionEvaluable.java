@@ -25,6 +25,7 @@ import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.streams.StreamingEvaluableBase;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.Executor;
 
 /**
@@ -153,6 +154,11 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	 * therefore ordered after every prior submission, which is also what lets {@link #destroy()}
 	 * await only the latest one.</p>
 	 *
+	 * <p>The stages and the copy are submitted as one {@link Submittable#chain(List, Semaphore)
+	 * chain}, so if the copy fails to submit after the stages have been, the stages are waited for
+	 * before the failure propagates and are never left running untracked against buffers the
+	 * caller may release on seeing the failure.</p>
+	 *
 	 * @param target    the destination of the copy
 	 * @param dependsOn completion of the work the stages must follow, or {@code null}
 	 * @return the completion of the copy, or {@code null} if it has already finished
@@ -166,8 +172,7 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 		}
 
 		Semaphore ready = Semaphore.all(Arrays.asList(dependsOn, copyPending));
-		Semaphore written = Submittable.of(stages).submit(ready);
-		copyPending = Submittable.of(copy).submit(written);
+		copyPending = Submittable.chain(List.of(Submittable.of(stages), Submittable.of(copy)), ready);
 		return copyPending;
 	}
 
