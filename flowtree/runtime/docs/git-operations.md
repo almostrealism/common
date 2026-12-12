@@ -641,12 +641,18 @@ primary repository's is.
    replaces it with a different merge whose `MERGE_HEAD` no longer resolves to the
    recorded merge parent (rejected before any commit, since such a merge is not the
    synchronization the harness started even when its other parent happens to carry
-   the base commit); or runs `git commit` on the recorded
+   the base commit); aborts the recorded merge, commits on the branch and restarts
+   a merge of the same base commit, so `HEAD` is no longer the target commit the
+   setup recorded when it started the merge (`getDependentMergeTarget`); or runs
+   `git commit` on the recorded
    merge itself (`isDependentMergeCommittedByAgent`), producing a merge commit
    that never passed the staging guardrails. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
    histories) fails the setup rather than leaving the agent a branch behind its
    base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
    (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
+   An owner's `accepted_merge_resolutions` grant names repository-relative paths
+   without naming a repository, so `RepositoryCommitter` honours it only in the
+   job's primary repository; it never accepts a resolution in a dependent one.
 
 Steps 4 and 5 are skipped when there is no base branch, when it equals the target
 branch, or when `origin/<baseBranch>` does not exist.
