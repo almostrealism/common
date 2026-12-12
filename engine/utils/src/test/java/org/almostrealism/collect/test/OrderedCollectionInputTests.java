@@ -23,6 +23,7 @@ import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
 import io.almostrealism.collect.IndexSet;
+import io.almostrealism.collect.OffsetTraversalOrdering;
 import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
@@ -281,6 +282,93 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertEquals("the delegated length should cover every addressed position", 4, delivered.getDelegatedLength());
 		assertEquals(40.0, delivered.toDouble(0));
 		assertEquals(20.0, delivered.toDouble(1));
+	}
+
+	/**
+	 * An {@link OffsetTraversalOrdering} shifts every index by its offset, and is identified by that
+	 * offset: composed before a closed-form ordering, the composition has a signature that differs
+	 * from one offset to another, while composed before an index table it has none.
+	 */
+	@Test(timeout = 10000)
+	public void offsetOrderingShiftsAndIsIdentifiedByItsOffset() {
+		OffsetTraversalOrdering two = new OffsetTraversalOrdering(2);
+		assertEquals(2, two.getOffset());
+		assertEquals(2, two.indexOf(0));
+		assertEquals(7, two.indexOf(5));
+		assertEquals("offset:2", two.signature());
+		assertEquals("offset:0", new OffsetTraversalOrdering(0).signature());
+		assertTrue("an offset alone does not bound the memory it addresses", two.getLength().isEmpty());
+
+		TraversalOrdering repeatTwo = two.compose(new RepeatTraversalOrdering(3));
+		TraversalOrdering repeatOne = new OffsetTraversalOrdering(1).compose(new RepeatTraversalOrdering(3));
+		assertEquals("element 2 shifted by 2 repeats to position 1", 1, repeatTwo.indexOf(2));
+		assertEquals(3, repeatTwo.getLength().getAsInt());
+		assertNotNull(repeatTwo.signature());
+		assertFalse("different offsets must not share a signature",
+				repeatTwo.signature().equals(repeatOne.signature()));
+
+		TraversalOrdering table = two.compose(new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		assertTrue("an index table has no signature, so neither does the composition", table.signature() == null);
+	}
+
+	/**
+	 * Two ranges at different offsets of a collection read through a closed-form ordering have
+	 * the same shape, memory and length, and differ only in the offset of their physical ordering.
+	 * Their providers must have different signatures, and each must evaluate to its own values,
+	 * so that a kernel compiled for one is never reused for the other.
+	 */
+	@Test(timeout = 60000)
+	public void rangesOfRepeatedCollectionAtDifferentOffsets() {
+		PackedCollection root = pack(2.0, 3.0, 1.0);
+		PackedCollection repeated = new PackedCollection(shape(6), 0, root, 0, new RepeatTraversalOrdering(3));
+		PackedCollection fromOne = new PackedCollection(shape(3), 0, repeated, 1);
+		PackedCollection fromTwo = new PackedCollection(shape(3), 0, repeated, 2);
+		assertEquals("the host should read the range through its ordering", 3.0, fromOne.toDouble(0));
+		assertEquals(1.0, fromTwo.toDouble(0));
+
+		String one = Signature.of(cp(fromOne));
+		String two = Signature.of(cp(fromTwo));
+		assertNotNull(one);
+		assertNotNull(two);
+		assertFalse("ranges at different offsets must not share a signature", one.equals(two));
+
+		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
+		assertEvaluatesTo(new double[] { 2.0, 4.0, 6.0 }, () -> c(2).multiply(cp(fromTwo)));
+		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
+	}
+
+	/**
+	 * A view whose own shape carries an ordering over a collection that is itself read through an
+	 * ordering is read through both: its physical ordering applies the view's ordering and then the
+	 * delegate's, and its provider describes it with that physical ordering, so a kernel reads the
+	 * values the host reads, including when the view starts part way into the delegate.
+	 */
+	@Test(timeout = 60000)
+	public void orderedViewOfOrderedCollection() {
+		TraversalOrdering reverse = new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0));
+		PackedCollection view = new PackedCollection(shape(4), 0, permutation(), 0, reverse);
+		assertTrue("the view should carry its own ordering", view.getShape().getOrder() == reverse);
+		assertTrue(view.hasInheritedOrdering());
+		assertEquals("the host should read the view through both orderings", 20.0, view.toDouble(0));
+		assertEquals(30.0, view.toDouble(3));
+
+		TraversalOrdering physical = view.getPhysicalOrdering();
+		assertEquals("element 0 reads logical element 3 of the permutation, stored at 1", 1, physical.indexOf(0));
+		assertEquals(2, physical.indexOf(3));
+		assertEquals(0, view.getPhysicalOffset());
+
+		CollectionProducer input = cp(view);
+		assertEquals("the provider should describe the view with its physical ordering",
+				1, input.getShape().getOrder().indexOf(0));
+		assertEvaluatesTo(new double[] { 40.0, 80.0, 20.0, 60.0 }, () -> c(2).multiply(cp(view)));
+
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2, swap);
+		assertEquals(20.0, tail.toDouble(0));
+		assertEquals(40.0, tail.toDouble(1));
+		assertEquals("element 0 reads logical element 3 of the permutation, stored at 1",
+				1, tail.getPhysicalOrdering().indexOf(0));
+		assertEvaluatesTo(new double[] { 40.0, 80.0 }, () -> c(2).multiply(cp(tail)));
 	}
 
 	/**
