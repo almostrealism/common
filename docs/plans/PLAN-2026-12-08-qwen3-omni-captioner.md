@@ -76,6 +76,8 @@ tags the platform already computes.
 
 - Prefill: the PDSL decoders process one token per step, which is what the `mixture` lowering
   assumes (one routing decision per step). A batched prefill would gather per token.
-- Stacking copies the expert weights out of the memory-mapped shards into one allocation per
-  projection per layer (about 116 GB in fp32). That is the intended load on this host; loading
-  the shards straight into stacked tensors would avoid the transient copy.
+- Stacking is lazy: `WeightGroup.stacked` returns a `concat` producer over the experts' own
+  memory-mapped tensors, and the routed member gathers the chosen row from it in place, so no
+  second allocation of the expert weights is made. Whether every expert tensor of a layer being
+  an argument of its kernel stays within the backend's argument limits at full model size is
+  still to be measured on the large host.

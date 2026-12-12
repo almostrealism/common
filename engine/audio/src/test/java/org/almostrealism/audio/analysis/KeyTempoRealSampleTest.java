@@ -16,9 +16,11 @@
 
 package org.almostrealism.audio.analysis;
 
-import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.WesternKeyNaming;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.util.TestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -119,8 +121,9 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 		}
 
 		return key != null
-				&& key.tonic() == MusicalKey.Tonic.valueOf(expectedTonic)
-				&& key.mode() == MusicalKey.Mode.valueOf(expectedMode.toUpperCase());
+				&& new WesternKeyNaming().noteName(key.system(), key.tonicClass())
+						.equals(expectedTonic.replace("_SHARP", "#"))
+				&& WesternScales.shapeForName(expectedMode.toLowerCase()).equals(key.scaleShape());
 	}
 
 	/**

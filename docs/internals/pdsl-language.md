@@ -770,9 +770,11 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - **A `mixture` routes one row per run.** The routing stage makes one decision for its whole input,
   which is right for a model that processes one position at a time (as the decoders in this module
   do) and wrong for a batch of positions, each of which should be routed on its own.
-- **A `mixture` copies its members' weights.** Each weight the body reads is
-  [stacked](#statements-and-their-block-semantics) into one new collection on first use, so the
-  experts' weights are held twice while the source group is alive.
+- **A `mixture` reads every member through one concatenation.** Each weight the body reads is
+  [stacked](#statements-and-their-block-semantics) as a `concat` producer over the members' own
+  tensors, not copied into a new collection; the chosen member's row is gathered from that producer
+  in place. The compiled kernel therefore takes every member's tensor as an argument, even though
+  only the chosen rows are read.
 - **A checkpoint path cannot name a numeric segment.** After a `.` the parser accepts an
   identifier or a keyword, and `0` lexes as a number, so `weights.ff.0.proj.weight` (the index of a
   module in a PyTorch `nn.Sequential`) is a parse error. Only `stack` reaches numbered members, and

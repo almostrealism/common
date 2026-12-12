@@ -48,6 +48,7 @@ import java.nio.file.Paths;
  * about 116 GB of 32-bit weights, so the test needs a machine with that much memory.</p>
  */
 public class Qwen3OmniDecoderTest extends TestSuiteBase {
+	// TODO(review): class javadoc's 116 GB stacking estimate predates lazy concat stacking; re-measure and update.
 
 	/** Directory the published checkpoint was downloaded to. */
 	private static final String CHECKPOINT = "/Users/Shared/models/Qwen3-Omni-30B-A3B-Captioner";
