@@ -167,6 +167,34 @@ public class StagedCollectionEvaluableTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Submitting twice into the same destination, with the source mutated between the two
+	 * submissions, must leave the second source's result in the destination. The stages write the
+	 * shared output buffer and the copy reads it, so the second run of the stages must not overwrite
+	 * the output before the first copy has read it; the destination holding the first source's
+	 * result would mean the reused buffer was read stale, and a mix of the two would mean the second
+	 * run raced the first copy.
+	 */
+	@Test(timeout = 60000)
+	public void consecutiveSubmissionsReuseOutputInOrder() {
+		StagedCollectionEvaluable evaluable = staged();
+		PackedCollection destination = new PackedCollection(SIZE);
+
+		try {
+			fillSource();
+			awaitSubmit(evaluable, destination);
+			assertCopied(destination);
+
+			integers(0, SIZE).add(2.0).into(source.traverseEach()).evaluate();
+			awaitSubmit(evaluable, destination);
+			for (int i = 0; i < SIZE; i++) {
+				assertEquals(2.0 * (i + 2) + 1.0, destination.toDouble(i));
+			}
+		} finally {
+			evaluable.destroy();
+		}
+	}
+
 	/** Submits a copy of the output into {@code target} and waits for it to finish. */
 	private void awaitSubmit(StagedCollectionEvaluable evaluable, PackedCollection target) {
 		Semaphore written = evaluable.submit(target, null);

@@ -24,6 +24,7 @@ import io.almostrealism.streams.Semaphore;
 import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.streams.StreamingEvaluableBase;
 
+import java.util.Arrays;
 import java.util.concurrent.Executor;
 
 /**
@@ -58,9 +59,11 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	private PackedCollection copyTarget;
 
 	/**
-	 * Completion of the last {@link #copy} submission, awaited before {@link #copy} is destroyed so
-	 * that its working memory is not released while an asynchronous submission of it is still in
-	 * flight; {@code null} once that submission has been awaited or none is outstanding.
+	 * Completion of the last {@link #copy} submission. It serves two purposes: it is awaited before
+	 * {@link #copy} is destroyed so that its working memory is not released while an asynchronous
+	 * submission of it is still in flight, and it is folded into the next submission's dependency so
+	 * that the next run of the stages does not overwrite {@link #output} until the prior copy has
+	 * finished reading it. {@code null} once that submission has been awaited or none is outstanding.
 	 */
 	private Semaphore copyPending;
 
@@ -126,6 +129,15 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	 * Submits the stages and then the copy of the output buffer into {@code target}, ordered
 	 * after {@code dependsOn}, without waiting for either.
 	 *
+	 * <p>The stages write the shared {@link #output} buffer and the copy reads it, so consecutive
+	 * submissions (the renderer reuses a single evaluable tick after tick) must not let one run of
+	 * the stages overwrite {@code output} while the prior copy is still reading it. The host
+	 * issuance is serialized by {@code synchronized}; the device ordering is enforced by folding
+	 * the prior submission's completion into this one's dependency, so the stages run only after
+	 * both {@code dependsOn} and the previous copy have completed. The returned completion is
+	 * therefore ordered after every prior submission, which is also what lets {@link #destroy()}
+	 * await only the latest one.</p>
+	 *
 	 * @param target    the destination of the copy
 	 * @param dependsOn completion of the work the stages must follow, or {@code null}
 	 * @return the completion of the copy, or {@code null} if it has already finished
@@ -138,7 +150,8 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 			copy = a(traverseEach(cp(target)), cp(output)).get();
 		}
 
-		Semaphore written = Submittable.of(stages).submit(dependsOn);
+		Semaphore ready = Semaphore.all(Arrays.asList(dependsOn, copyPending));
+		Semaphore written = Submittable.of(stages).submit(ready);
 		copyPending = Submittable.of(copy).submit(written);
 		return copyPending;
 	}
