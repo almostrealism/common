@@ -798,6 +798,11 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 		timeListeners.add(listener);
 	}
 
+	/**
+	 * Stops the monitor thread and releases the collections this player allocates for
+	 * itself: the shared PCM buffer and every channel's loop duration. Each owned
+	 * collection is destroyed before its reference is cleared.
+	 */
 	@Override
 	public void destroy() {
 		this.stopped = true;
@@ -805,7 +810,6 @@ public class BufferedAudioPlayer implements AudioPlayer, CellFeatures {
 
 		if (this.raw != null) {
 			this.raw.destroy();
-			this.loopDuration = null;
 		}
 
 		if (this.loopDuration != null) {
