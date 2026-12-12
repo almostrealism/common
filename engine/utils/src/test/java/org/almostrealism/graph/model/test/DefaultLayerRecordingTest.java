@@ -186,29 +186,31 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	 * @return for each pass, the forward output followed by the weights and bias read after it
 	 */
 	private double[][] runDense(boolean train) {
-		PackedCollection weights = pack(0.5, -0.25).reshape(shape(1, 2));
-		PackedCollection bias = pack(0.1);
+		try (PackedCollection weightValues = pack(0.5, -0.25);
+			 PackedCollection bias = pack(0.1)) {
+			PackedCollection weights = weightValues.reshape(shape(1, 2));
 
-		Model model = new Model(shape(2), LEARNING_RATE);
-		model.add(dense(weights, bias));
+			Model model = new Model(shape(2), LEARNING_RATE);
+			model.add(dense(weights, bias));
 
-		CompiledModel compiled = model.compile(true);
+			CompiledModel compiled = model.compile(true);
 
-		try (PackedCollection input = new PackedCollection(shape(2));
-			 PackedCollection gradient = pack(1.0)) {
-			double[][] results = new double[INPUTS.length][];
+			try (PackedCollection input = new PackedCollection(shape(2));
+				 PackedCollection gradient = pack(1.0)) {
+				double[][] results = new double[INPUTS.length][];
 
-			for (int i = 0; i < INPUTS.length; i++) {
-				input.set(0, INPUTS[i]);
-				double output = compiled.forward(input).toDouble(0);
-				if (train) compiled.backward(gradient);
+				for (int i = 0; i < INPUTS.length; i++) {
+					input.set(0, INPUTS[i]);
+					double output = compiled.forward(input).toDouble(0);
+					if (train) compiled.backward(gradient);
 
-				results[i] = new double[] { output, weights.toDouble(0), weights.toDouble(1), bias.toDouble(0) };
+					results[i] = new double[] { output, weights.toDouble(0), weights.toDouble(1), bias.toDouble(0) };
+				}
+
+				return results;
+			} finally {
+				compiled.destroy();
 			}
-
-			return results;
-		} finally {
-			compiled.destroy();
 		}
 	}
 }
