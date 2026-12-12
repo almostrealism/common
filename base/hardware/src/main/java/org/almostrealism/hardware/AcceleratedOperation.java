@@ -116,6 +116,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * // Asynchronous execution
  * AcceleratedProcessDetails process = operation.apply(output, args);
+ * process.awaitReady();              // Dispatch has been issued
  * process.getSemaphore().waitFor();  // Wait when needed
  *
  * // Chained async execution
@@ -159,6 +160,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * // Execute asynchronously
  * AcceleratedProcessDetails process = op.apply(output, args);
+ * process.awaitReady();  // Dispatch has been issued
  * // ... do other work ...
  * process.getSemaphore().waitFor();  // Wait when needed
  * }</pre>

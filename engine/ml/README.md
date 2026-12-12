@@ -985,7 +985,7 @@ Top-level entry point that wires together:
 
 ## Protobuf Disk Store
 
-`org.almostrealism.persist` provides a general-purpose key-value store for datasets up to ~10 GB with bounded memory usage via `FrequencyCache`.
+`org.almostrealism.persist.index` provides a general-purpose key-value store for datasets up to ~10 GB with bounded memory usage via `FrequencyCache`.
 
 ### ProtobufDiskStore
 
@@ -1033,8 +1033,8 @@ The store is safe to use from several threads (for example, one adding records w
 Integrated into `ProtobufDiskStore` via the `put(id, record, vector)` overload:
 
 ```java
-// Store with embedding vector
-PackedCollection<?> vector = new PackedCollection<>(shape(768));
+// Store with embedding vector (fragment — PackedCollection is not generic)
+PackedCollection vector = new PackedCollection(shape(768));
 vector.set(0, embedding);  // load a 768-dim embedding
 store.put("id-1", myRecord, vector);
 
@@ -1042,6 +1042,8 @@ store.put("id-1", myRecord, vector);
 List<SearchResult<MyRecord>> results = store.search(queryVector, 10);  // top-10
 // SearchResult<T> has: id, record, similarity (cosine by default)
 ```
+
+`searchIdentifiers(query, topK)` returns the nearest ids and scores (`HnswIndex.IdScore`) without loading any record; `search` is built on it and loads each result's record.
 
 Use `insertEmbedding(id, vector)` to add a vector for a record that is already persisted, without rewriting the record itself — useful for backfilling an index onto an existing store.
 

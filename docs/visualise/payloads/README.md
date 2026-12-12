@@ -7,7 +7,7 @@ references the envelope through `allOf`:
 | Kind | Schema | Produced by |
 |---|---|---|
 | `concept-graph` | `../schema/concept-graph.schema.json` | `scripts/export-concept-graph.py` |
-| `pdsl-trace` | `../schema/pdsl-trace.schema.json` (added by the PDSL trace work) | the PDSL trace hook |
+| `pdsl-trace` | `../schema/pdsl-trace.schema.json` | `org.almostrealism.ui.PdslTraceCommand` |
 
 A new kind adds its own `<kind>.schema.json` and reuses the envelope unchanged; the shared part of
 the envelope (everything except `payload`) does not change for it. The `groups[].kind` and

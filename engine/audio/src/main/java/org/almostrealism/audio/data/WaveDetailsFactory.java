@@ -21,6 +21,9 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.TagValidationKeys;
+import org.almostrealism.audio.analysis.KeyEstimator;
+import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.line.OutputLine;
 import org.almostrealism.collect.PackedCollection;
 
@@ -102,6 +105,12 @@ public class WaveDetailsFactory implements CodeFeatures {
 	/** Optional provider for computing descriptive tags on the same pass as features. */
 	private WaveTagProvider tagProvider;
 
+	/** Optional estimator for the musical key, run on the same pass; null disables key estimation. */
+	private KeyEstimator keyEstimator;
+
+	/** Optional estimator for the tempo, run on the same pass; null disables tempo estimation. */
+	private TempoEstimator tempoEstimator;
+
 	/**
 	 * Creates a WaveDetailsFactory at the default bin count and window size.
 	 *
@@ -172,6 +181,75 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 */
 	public void setTagProvider(WaveTagProvider tagProvider) {
 		this.tagProvider = tagProvider;
+	}
+
+	/** Returns the key estimator used to estimate the musical key, or null if none is set. */
+	public KeyEstimator getKeyEstimator() {
+		return keyEstimator;
+	}
+
+	/**
+	 * Sets the estimator used to estimate the musical key of each sample on the analysis pass. When
+	 * set, {@link #forExisting(WaveDetails)} estimates the computed key of a sample whose stored key
+	 * estimator version differs from the estimator's current {@link KeyEstimator#VERSION} and whose
+	 * key is not user-set.
+	 *
+	 * <p>The estimator must be built for this factory's {@link #getSampleRate() analysis rate}: the
+	 * factory loads every sample at that rate, while the estimator derives its chroma bin frequencies
+	 * from the rate it was constructed with, so a mismatch maps the spectrum to the wrong pitch classes
+	 * and persists a wrong key as current. A mismatched estimator is therefore rejected here rather
+	 * than silently producing wrong results.</p>
+	 *
+	 * @param keyEstimator the key estimator, or null to disable key estimation
+	 * @throws IllegalArgumentException if the estimator's sample rate differs from {@link #getSampleRate()}
+	 */
+	public void setKeyEstimator(KeyEstimator keyEstimator) {
+		if (keyEstimator != null) {
+			requireAnalysisRate("Key estimator", keyEstimator.getSampleRate());
+		}
+		this.keyEstimator = keyEstimator;
+	}
+
+	/** Returns the tempo estimator used to estimate the tempo, or null if none is set. */
+	public TempoEstimator getTempoEstimator() {
+		return tempoEstimator;
+	}
+
+	/**
+	 * Sets the estimator used to estimate the tempo of each sample on the analysis pass. When set,
+	 * {@link #forExisting(WaveDetails)} estimates the computed tempo of a sample whose stored tempo
+	 * estimator version differs from the estimator's current {@link TempoEstimator#VERSION} and whose
+	 * tempo is not user-set.
+	 *
+	 * <p>The estimator must be built for this factory's {@link #getSampleRate() analysis rate}: the
+	 * factory loads every sample at that rate, while the estimator derives its onset frame rate (and so
+	 * the lag-to-BPM mapping) from the rate it was constructed with, so a mismatch yields a
+	 * systematically wrong tempo and persists it as current. A mismatched estimator is therefore
+	 * rejected here rather than silently producing wrong results.</p>
+	 *
+	 * @param tempoEstimator the tempo estimator, or null to disable tempo estimation
+	 * @throws IllegalArgumentException if the estimator's sample rate differs from {@link #getSampleRate()}
+	 */
+	public void setTempoEstimator(TempoEstimator tempoEstimator) {
+		if (tempoEstimator != null) {
+			requireAnalysisRate("Tempo estimator", tempoEstimator.getSampleRate());
+		}
+		this.tempoEstimator = tempoEstimator;
+	}
+
+	/**
+	 * Requires that an estimator's sample rate match this factory's analysis rate, so that the samples
+	 * the factory loads are interpreted at the rate the estimator was calibrated for.
+	 *
+	 * @param estimator     the estimator's role, for the error message
+	 * @param estimatorRate the estimator's sample rate, in Hz
+	 * @throws IllegalArgumentException if {@code estimatorRate} differs from {@link #getSampleRate()}
+	 */
+	private void requireAnalysisRate(String estimator, int estimatorRate) {
+		if (estimatorRate != sampleRate) {
+			throw new IllegalArgumentException(estimator + " sample rate " + estimatorRate
+					+ " Hz does not match the factory analysis rate " + sampleRate + " Hz");
+		}
 	}
 
 	/**
@@ -332,6 +410,8 @@ public class WaveDetailsFactory implements CodeFeatures {
 		// accepted as it is; anything computed above is in the current layout.
 		existing.setFreqLayoutVersion(WaveDetails.FREQUENCY_LAYOUT_VERSION);
 
+		estimateKeyAndTempo(existing, data);
+
 		if (featureProvider != null) {
 			String modelId = featureProvider.getModelIdentifier();
 
@@ -359,6 +439,163 @@ public class WaveDetailsFactory implements CodeFeatures {
 		}
 
 		return existing;
+	}
+
+	/**
+	 * Estimates the musical key and tempo of a sample on the analysis pass, when an estimator is set.
+	 * Each attribute is estimated only when its stored estimator version differs from the estimator's
+	 * current version and no user value is present; the computed slot and the stored version advance
+	 * together. A {@code null} estimate&mdash;no key or no tempo found&mdash;is recorded as the absence
+	 * of the value together with the current version, so "analysed, none found" is not re-estimated at
+	 * every launch. The two versions are tracked per attribute so that a key override with a computed
+	 * tempo, or the reverse, cannot mark the un-estimated attribute as current.
+	 *
+	 * @param existing the record to populate
+	 * @param data     the audio the estimators analyse
+	 */
+	private void estimateKeyAndTempo(WaveDetails existing, WaveData data) {
+		if (!isKeyCurrent(existing)) {
+			existing.setComputedKey(keyEstimator.estimate(data));
+			existing.setKeyEstimatorVersion(keyEstimator.getVersion());
+		}
+
+		if (!isTempoCurrent(existing)) {
+			existing.setComputedTempo(tempoEstimator.estimate(data));
+			existing.setTempoEstimatorVersion(tempoEstimator.getVersion());
+		}
+	}
+
+	/**
+	 * Returns whether a record's computed key is current for this factory: there is no key estimator,
+	 * the key is a user correction (never estimated), or the record's stored
+	 * {@link WaveDetails#getKeyEstimatorVersion() key estimator version} matches the configured
+	 * estimator's {@link KeyEstimator#getVersion() version}. A record that is not current is
+	 * (re-)estimated by {@link #estimateKeyAndTempo} and is not {@link #isComplete complete}, so a
+	 * version change re-queues it for the cheap key estimation alone.
+	 *
+	 * @param details the record to test
+	 * @return true if no key estimation is owed
+	 */
+	private boolean isKeyCurrent(WaveDetails details) {
+		return keyEstimator == null || details.isKeyUserSet()
+				|| keyEstimator.getVersion().equals(details.getKeyEstimatorVersion());
+	}
+
+	/**
+	 * Returns whether a record's computed tempo is current for this factory: the tempo counterpart of
+	 * {@link #isKeyCurrent(WaveDetails)}.
+	 *
+	 * @param details the record to test
+	 * @return true if no tempo estimation is owed
+	 */
+	private boolean isTempoCurrent(WaveDetails details) {
+		return tempoEstimator == null || details.isTempoUserSet()
+				|| tempoEstimator.getVersion().equals(details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Returns the identifier of the model this factory's feature provider produces, or {@code null}
+	 * if no feature provider is configured. This is the feature-model field of both the completeness
+	 * decision and the validation key.
+	 *
+	 * @return the current feature model identifier, or {@code null}
+	 */
+	public String currentModelIdentifier() {
+		return featureProvider == null ? null : featureProvider.getModelIdentifier();
+	}
+
+	/**
+	 * Returns the {@code (tagging model, vocabulary version)} key this factory's tag provider writes,
+	 * or {@code null} if no tag provider is configured. This is the tag field of the completeness
+	 * decision and the validation key.
+	 *
+	 * @return the current tag version, or {@code null}
+	 */
+	public TagModelVersion currentTagVersion() {
+		return tagProvider == null ? null : tagProvider.getTagVersion();
+	}
+
+	/**
+	 * Returns {@link #currentTagVersion()} in its {@link TagValidationKeys#tagVersionString serialized}
+	 * form, the value a library persists in its validated marker.
+	 *
+	 * @return the serialized current tag version, or {@code null} if no tag provider is configured
+	 */
+	public String currentTagVersionString() {
+		return TagValidationKeys.tagVersionString(currentTagVersion());
+	}
+
+	/**
+	 * Returns the version of the configured key estimator, or {@code null} when key estimation is off.
+	 * This is the key-estimator field of the completeness decision and the validation key, and the
+	 * value a library persists in its validated marker so a relaunch recognises an unchanged estimator.
+	 *
+	 * @return the current key-estimator version, or {@code null}
+	 */
+	public String currentKeyEstimatorVersion() {
+		return keyEstimator == null ? null : keyEstimator.getVersion();
+	}
+
+	/**
+	 * Returns the version of the configured tempo estimator, or {@code null} when tempo estimation is
+	 * off; the tempo counterpart of {@link #currentKeyEstimatorVersion()}.
+	 *
+	 * @return the current tempo-estimator version, or {@code null}
+	 */
+	public String currentTempoEstimatorVersion() {
+		return tempoEstimator == null ? null : tempoEstimator.getVersion();
+	}
+
+	/**
+	 * Returns whether a record holds every analysis this factory would compute, all current: frequency
+	 * data in the current {@link WaveDetails#isFrequencyLayoutCurrent() layout}; feature data for the
+	 * current feature model (or, with no feature provider, current-version tags or a configured
+	 * estimator, falling back to any feature data only when no feature provider, tag provider or
+	 * estimator is configured); current-version tags
+	 * when a tag provider is configured; and a computed key and tempo at the configured estimators'
+	 * versions (an un-estimated or older-version attribute that is not a user correction is not
+	 * current). A record that is not complete is recomputed by {@link #forExisting(WaveDetails)} and is
+	 * dropped from a library's complete set, so each analysis kind&mdash;including a newly configured or
+	 * version-bumped estimator&mdash;re-queues the records that lack it without redoing the analysis
+	 * they already hold.
+	 *
+	 * <p>This is the single completeness decision the library delegates to, so adding an analysis kind
+	 * registers it here rather than in the library.</p>
+	 *
+	 * @param details the record to test, or {@code null}
+	 * @return true if the record is complete and current for this factory's configuration
+	 */
+	public boolean isComplete(WaveDetails details) {
+		if (details == null || details.getFreqData() == null || !details.isFrequencyLayoutCurrent()) {
+			return false;
+		}
+
+		String modelId = currentModelIdentifier();
+		TagModelVersion tagVersion = currentTagVersion();
+
+		boolean analysisConfigured = tagVersion != null || keyEstimator != null || tempoEstimator != null;
+		boolean featuresComplete = modelId != null ? details.getFeatures(modelId) != null
+				: analysisConfigured || details.getFeatureData() != null;
+		if (!featuresComplete) return false;
+
+		if (tagVersion != null && details.getTags(tagVersion) == null) return false;
+
+		return isKeyCurrent(details) && isTempoCurrent(details);
+	}
+
+	/**
+	 * Composes the validation key for this factory's current configuration: the feature model, the
+	 * serialized tag version and the key- and tempo-estimator versions. A library marks its complete
+	 * set valid under this key; a relaunch whose key matches skips the completeness scan, and a change
+	 * to any field (a new feature model, tag version, or estimator) re-opens it. Returns {@code null}
+	 * only when the factory has no feature provider, tag provider or estimator, exactly as a
+	 * {@code null} model left the set unchecked before tags and estimators participated.
+	 *
+	 * @return the validation key, or {@code null} when no analysis kind is configured
+	 */
+	public String validationKey() {
+		return TagValidationKeys.validationKey(currentModelIdentifier(), currentTagVersionString(),
+				currentKeyEstimatorVersion(), currentTempoEstimatorVersion());
 	}
 
 	/**
