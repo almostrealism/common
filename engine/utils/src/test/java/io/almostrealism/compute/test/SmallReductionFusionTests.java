@@ -16,7 +16,9 @@
 
 package io.almostrealism.compute.test;
 
+import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Isolated;
+import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ParallelProcessContext;
 import io.almostrealism.compute.ParallelismSettings;
 import io.almostrealism.compute.ParallelismTargetOptimization;
@@ -24,6 +26,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.profile.OperationProfileNode;
 import io.almostrealism.relation.Producer;
+import org.almostrealism.algebra.computations.LoopedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.AggregatedProducerComputation;
@@ -379,6 +382,72 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 				.filter(p -> p instanceof AggregatedProducerComputation)
 				.map(p -> (AggregatedProducerComputation) p)
 				.findFirst().orElseThrow();
+	}
+
+	/**
+	 * Exposes {@link ParallelismTargetOptimization#isFusionFavored(ParallelProcessContext,
+	 * Process, long, long)} so that the small-work rule can be checked against the context a
+	 * real aggregation creates.
+	 */
+	private static class FusionRule extends ParallelismTargetOptimization {
+		/**
+		 * Applies the small-work rule to the context {@code parent} creates for its children,
+		 * with a largest child of exactly the parent's parallelism times its aggregation count.
+		 *
+		 * @param parent the aggregation whose children would be fused with it
+		 * @return {@code true} if keeping the children fused with {@code parent} is favored
+		 */
+		boolean isFused(ParallelProcess<?, ?> parent) {
+			ParallelProcessContext context = parent.createContext(ProcessContext.base());
+			long parallelism = parent.getParallelism();
+			return isFusionFavored(context, parent, parallelism,
+					parallelism * context.getAggregationCount());
+		}
+	}
+
+	/**
+	 * The serial work the small-work rule attributes to an aggregation is its own expansion width
+	 * when that exceeds its aggregation count. A looped weighted sum of 32 outer iterations, each
+	 * unrolling 16 inner products, aggregates 32 elements but emits 512 terms per output, which
+	 * exceeds {@link ParallelismSettings#fusionSerialWorkLimit}, so it is not fused; a plain sum of
+	 * 32 elements with the same parallelism is.
+	 */
+	@Test(timeout = 60000)
+	public void loopedWeightedSumFusionCountsInnerTerms() {
+		int outerCount = 32;
+		int innerCount = 16;
+		int outputSize = 4;
+		int inputLength = outputSize + innerCount - 1;
+
+		TraversalPolicy inputShape = shape(outerCount, inputLength);
+		TraversalPolicy weightShape = shape(outerCount, innerCount);
+		PackedCollection input = new PackedCollection(inputShape);
+		PackedCollection weights = new PackedCollection(weightShape);
+
+		LoopedWeightedSumComputation looped = new LoopedWeightedSumComputation(
+				"loopedFusion", shape(outputSize).traverseEach(),
+				outerCount, innerCount, inputShape, weightShape,
+				(outputIndex, outerIndex, innerIndex) ->
+						outerIndex.multiply(inputLength).add(outputIndex).add(innerIndex),
+				(outputIndex, outerIndex, innerIndex) ->
+						outerIndex.multiply(innerCount).add(innerIndex),
+				cp(input), cp(weights));
+
+		ParallelProcessContext context = looped.createContext(ProcessContext.base());
+		Assert.assertEquals("Aggregation count of the looped sum", outerCount,
+				context.getAggregationCount());
+		Assert.assertTrue("Inner terms exceed the serial work limit",
+				(long) outerCount * innerCount > ParallelismSettings.fusionSerialWorkLimit);
+		Assert.assertTrue("Outer count alone is within the serial work limit",
+				outerCount <= ParallelismSettings.fusionSerialWorkLimit);
+
+		FusionRule rule = new FusionRule();
+		Assert.assertFalse("A looped sum whose unrolled terms are too many is not fused",
+				rule.isFused(looped));
+
+		PackedCollection values = new PackedCollection(shape(outputSize, outerCount, 1)).randFill();
+		Assert.assertTrue("A plain sum of the same aggregation count is fused",
+				rule.isFused(similaritySum(values, values)));
 	}
 
 	/**
