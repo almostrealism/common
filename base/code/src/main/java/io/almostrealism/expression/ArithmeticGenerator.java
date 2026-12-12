@@ -119,6 +119,15 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * This constructor is protected; use the factory method {@link #create(Expression, long, long, long)}
 	 * which performs validation and optimization.
 	 * </p>
+	 * <p>
+	 * The inner quotient {@code (index % mod) / granularity} is this generator's own internal
+	 * representation and is built with the raw {@link Quotient} constructor on purpose. The
+	 * {@link Quotient#of(Expression...) factory} recognises a modulus of an index divided by a
+	 * constant and rewrites it back into an {@code ArithmeticGenerator} (see
+	 * {@link Quotient#create(Expression...)}), so routing this construction through the factory
+	 * would re-enter this constructor without bound. The modulus itself is already simplified,
+	 * since {@link Expression#imod(long)} routes through {@link Mod#of(Expression...)}.
+	 * </p>
 	 *
 	 * @param index       the index expression that drives this generator
 	 * @param scale       the multiplicative scale factor for the output
@@ -126,6 +135,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * @param mod         the modulus defining the sequence period (must be positive)
 	 */
 	protected ArithmeticGenerator(Expression<?> index, long scale, long granularity, long mod) {
+		// Built raw to avoid re-entering this constructor via Quotient.of (see the javadoc)
 		super(List.of(new Quotient(List.of(index.imod(mod),
 						ExpressionFeatures.getInstance().e(granularity))),
 				ExpressionFeatures.getInstance().e(scale)));
@@ -198,7 +208,12 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 *   <li>Special cases are handled for compatible generator combinations</li>
 	 * </ul>
 	 * <p>
-	 * When optimization is not possible, falls back to creating a {@link Sum} expression.
+	 * When optimization is not possible, falls back to the raw {@link Sum} constructor rather
+	 * than the {@link Sum#of(Expression...) factory}: this method is the fallback
+	 * {@link Sum#create(Expression...) Sum.create} itself delegates to when one term of a
+	 * two-term sum is an {@code ArithmeticGenerator}, so calling the factory here would re-enter
+	 * this method without bound. The raw constructor is the terminal base case of that
+	 * delegation.
 	 * </p>
 	 *
 	 * @param operand the expression to add to this generator
@@ -222,6 +237,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 			}
 		}
 
+		// Raw constructor: the terminal base case of Sum.create's generator delegation
 		return new Sum(List.of(this, operand));
 	}
 
@@ -233,7 +249,11 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * This preserves the arithmetic generator form for further optimizations.
 	 * </p>
 	 * <p>
-	 * When the operand is not a constant, falls back to creating a {@link Product} expression.
+	 * When the operand is not a constant, falls back to the {@link Product#of(Expression...)
+	 * factory} so the product picks up zero-detection, {@code Mask} promotion and nested-product
+	 * merging. This is safe here, unlike {@link #add(Expression)}: {@link Product#create(Expression...)
+	 * Product.create} only delegates back to this method when the other operand is a constant, which
+	 * the branch above has already absorbed, so the factory does not re-enter this method.
 	 * </p>
 	 *
 	 * @param operand the expression to multiply with this generator
@@ -248,7 +268,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 			return ArithmeticGenerator.create(getIndex(), getScale() * d.getAsLong(), getGranularity(), getMod());
 		}
 
-		return new Product(List.of(this, operand));
+		return (Expression<? extends Number>) Product.of(this, operand);
 	}
 
 	/**

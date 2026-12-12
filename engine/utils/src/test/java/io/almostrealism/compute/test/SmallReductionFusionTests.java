@@ -309,6 +309,30 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 	}
 
 	/**
+	 * The context a sum creates for its children folds the sum's own expansion width, its
+	 * group size, into {@link ParallelProcessContext#getExpansionWidth()}, but the width it
+	 * inherited from the sum's ancestors leaves it out. The small-work rule multiplies the
+	 * aggregation count by the inherited width only, so that the 40 terms of the similarity
+	 * sum are not counted twice and the graph is still kept in one kernel.
+	 */
+	@Test(timeout = 60000)
+	public void sumContextExcludesOwnExpansionWidth() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+
+		AggregatedProducerComputation sum =
+				Process.asProcess(multiply(cp(a), cp(b)).sum(1)).all()
+					.filter(p -> p instanceof AggregatedProducerComputation)
+					.map(p -> (AggregatedProducerComputation) p)
+					.findFirst().orElseThrow();
+
+		ParallelProcessContext context = sum.createContext(ProcessContext.base());
+		Assert.assertEquals("Expansion width including the sum", 40, context.getExpansionWidth());
+		Assert.assertEquals("Expansion width inherited from the sum's ancestors",
+				1, context.getInheritedExpansionWidth(sum));
+	}
+
+	/**
 	 * {@link ParallelismSettings#isFusionFavored(long, long)} accepts a fused kernel only while
 	 * both its serial work per thread and its total work are within their limits.
 	 */

@@ -54,7 +54,7 @@ import java.util.stream.Stream;
  *       parallelism exceeds target and context has sufficient parallelism.</li>
  *   <li><b>Small fused work</b> - Skips isolation if the parent aggregates its children and,
  *       kept in one kernel, they do too little work to pay for a separate kernel
- *       (see {@link #isFusionFavored(ParallelProcessContext, long, long)}).</li>
+ *       (see {@link #isFusionFavored(ParallelProcessContext, Process, long, long)}).</li>
  *   <li><b>Score comparison</b> - Skips isolation if it would result in a worse
  *       score than the current configuration.</li>
  *   <li><b>Score ratio check</b> - Skips isolation if current score is more than
@@ -179,7 +179,7 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 			isolate = false;
 		} else if (enableNarrowMax && max > targetCount && context.getCountLong() >= minCount) {
 			isolate = false;
-		} else if (isFusionFavored(context, cn, max)) {
+		} else if (isFusionFavored(context, parent, cn, max)) {
 			isolate = false;
 		} else {
 			isolate = isIsolationScoreFavored(parent, cn, processed, counts);
@@ -223,19 +223,27 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 	 * explicit isolation targets} are configured, since those state exactly which processes
 	 * are to be isolated.</p>
 	 *
+	 * <p>The aggregation count already stands for the terms the parent itself emits, so the
+	 * expansion width it is multiplied by is the one {@link
+	 * ParallelProcessContext#getInheritedExpansionWidth(Process) inherited from the parent's
+	 * ancestors}; including the parent's own width, which for an aggregation equals its
+	 * aggregation count, would count those terms twice.</p>
+	 *
 	 * @param context     the context of the parent, which carries its aggregation count and
 	 *                    expansion width
+	 * @param parent      the parent process, the aggregation the context records
 	 * @param parallelism the parallelism of the parent
 	 * @param max         the largest parallelism among the children
 	 * @return {@code true} if keeping the children fused with the parent is favored
 	 */
-	protected boolean isFusionFavored(ParallelProcessContext context, long parallelism, long max) {
+	protected boolean isFusionFavored(ParallelProcessContext context, Process<?, ?> parent,
+									  long parallelism, long max) {
 		if (Process.isExplicitIsolation() || parallelism <= 0) return false;
 		if (context.getAggregationCount() <= ParallelismSettings.fusionMinAggregationCount) return false;
 		if (max != parallelism * context.getAggregationCount()) return false;
 
 		long distributed = (max + parallelism - 1) / parallelism;
-		long aggregated = context.getAggregationCount() * context.getExpansionWidth();
+		long aggregated = context.getAggregationCount() * context.getInheritedExpansionWidth(parent);
 		return ParallelismSettings.isFusionFavored(parallelism, Math.max(distributed, aggregated));
 	}
 

@@ -240,6 +240,21 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>This product emits nothing verbatim into a consumer: its iteration count is read from
+	 * device memory, so it is not a {@link TraversableExpression} and its consumers read its
+	 * output from memory rather than inlining its expression (see the class documentation). Its
+	 * width is therefore the default {@code 1}, whatever the size of the matrix. A matmul over a
+	 * matrix whose ordering enumerates its rows (a sparse matrix) routes through this computation
+	 * and so inherits this width.</p>
+	 */
+	@Override
+	public long getExpansionWidth() {
+		return 1;
+	}
+
+	/**
 	 * Continues while the loop index is within the row of the current kernel thread, whose
 	 * length is read from device memory.
 	 *
