@@ -175,30 +175,38 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 * {@inheritDoc}
 	 *
 	 * <p>Also binds the ordering of the matrix to the arguments of the kernel, and obtains the
-	 * enumeration of its rows from the bound ordering. When the operand is the matrix itself, that
-	 * is the {@link Shape#getOrdering() ordering through which the matrix is read}, so that the
-	 * position of each member is where it is stored in memory even when the matrix's entries are
-	 * themselves stored through an ordering. The tangent of the entries is indexed by the members
-	 * of the matrix's own ordering.</p>
+	 * enumeration of its rows from the bound {@link #getMatrixOrdering() ordering of the
+	 * matrix}.</p>
 	 */
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
+		segments = getMatrixOrdering().bind(manager).segments(matrixShape.length(1)).orElseThrow();
+	}
 
-		TraversalOrdering order = shape(getInputs().get(MATRIX)).getOrder() == null ?
-				matrixShape.getOrder() : ((Shape<?>) getInputs().get(MATRIX)).getOrdering();
-		segments = order.bind(manager).segments(matrixShape.length(1)).orElseThrow();
+	/**
+	 * Returns the ordering whose segments enumerate the rows of the matrix. When the operand is
+	 * the matrix itself, that is the {@link Shape#getOrdering() ordering through which the matrix
+	 * is read}, so that the position of each member is where it is stored in memory even when the
+	 * matrix's entries are themselves stored through an ordering. The tangent of the entries is
+	 * indexed by the members of the matrix's own ordering.
+	 *
+	 * @return the ordering of the matrix, which both binding and argument counting use
+	 */
+	protected TraversalOrdering getMatrixOrdering() {
+		Producer<?> matrix = getInputs().get(MATRIX);
+		return shape(matrix).getOrder() == null ? matrixShape.getOrder() : ((Shape<?>) matrix).getOrdering();
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Also counts the {@link TraversalOrdering#getArgumentCount() arguments} binding the
-	 * ordering of the matrix obtains.</p>
+	 * {@link #getMatrixOrdering() ordering of the matrix} obtains.</p>
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
-		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap) + matrixShape.getOrder().getArgumentCount());
+		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap) + getMatrixOrdering().getArgumentCount());
 	}
 
 	/**

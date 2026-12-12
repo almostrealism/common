@@ -707,6 +707,31 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
+	 * The product of the transpose of a sparse matrix whose entries are read back through a
+	 * permutation binds the permutation's table as well as the arguments of the transposed
+	 * ordering, so it reports exactly one more argument than the same product over entries stored
+	 * in order, whose structure is otherwise identical.
+	 */
+	@Test(timeout = 60000)
+	public void nestedOrderedTransposeProductCountsEveryOrderingArgument() {
+		CompressedRowTraversalOrdering order = CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS);
+		PackedCollection plain = new PackedCollection(shape(4, 6), 0,
+				pack(2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0), 0, order);
+		PackedCollection entries = new PackedCollection(shape(8), 0,
+				pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0), 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		PackedCollection nested = new PackedCollection(shape(4, 6), 0, entries, 0, order);
+
+		PackedCollection vector = pack(1.0, 2.0, 3.0, 4.0);
+		ScopeLifecycle plainProduct = (ScopeLifecycle) matmul(cp(plain).transpose(), cp(vector));
+		ScopeLifecycle nestedProduct = (ScopeLifecycle) matmul(cp(nested).transpose(), cp(vector));
+		assertTrue(nestedProduct instanceof SegmentedWeightedSumComputation);
+
+		int expected = plainProduct.getScopeArgumentCount(Integer.MAX_VALUE) + 1;
+		assertEquals(expected, nestedProduct.getScopeArgumentCount(Integer.MAX_VALUE));
+	}
+
+	/**
 	 * Preparing the transpose binds the ordering of the transpose, so the transpose reports the
 	 * arguments that ordering reads, and nothing for the producer of the matrix, which is a
 	 * position of the process tree in its own right.

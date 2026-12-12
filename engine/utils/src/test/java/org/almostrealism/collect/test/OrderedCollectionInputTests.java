@@ -43,6 +43,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -321,6 +322,28 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		TraversalOrdering repeated = two.compose(new RepeatTraversalOrdering(3));
 		assertEquals("element 2 shifted by 2 repeats to position 1", 1, repeated.indexOf(2));
 		assertEquals(3, repeated.getLength().getAsInt());
+	}
+
+	/**
+	 * A shifted ordering of a fixed number of indices reports the extent of the positions it maps
+	 * to, which includes its offset, so every position it gives is below its length.
+	 */
+	@Test(timeout = 10000)
+	public void shiftedDefaultOrderingLengthCoversEveryPosition() {
+		DefaultTraversalOrdering shifted = new DefaultTraversalOrdering(2, OptionalInt.of(3));
+		assertEquals(4, shifted.indexOf(2));
+		assertEquals(5, shifted.getLength().getAsInt());
+		assertTrue("the last position should be below the length", shifted.indexOf(2) < shifted.getLength().getAsInt());
+
+		assertEquals(3, new DefaultTraversalOrdering(3).getLength().getAsInt());
+		assertEquals(3, new DefaultTraversalOrdering(0, OptionalInt.of(3)).getLength().getAsInt());
+
+		try {
+			new DefaultTraversalOrdering(-1, OptionalInt.of(3));
+			Assert.fail("a negative offset should be rejected");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("-1"));
+		}
 	}
 
 	/**

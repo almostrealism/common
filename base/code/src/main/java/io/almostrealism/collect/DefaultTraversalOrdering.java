@@ -60,7 +60,8 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	 * Creates an ordering that shifts every index by the given offset.
 	 *
 	 * @param offset the number of positions every index is shifted by
-	 * @param length the number of elements in this ordering, or empty if unbounded
+	 * @param length the number of logical indices this ordering maps, or empty if unbounded;
+	 *               the positions they map to extend to {@code offset + length}
 	 * @throws IllegalArgumentException if the offset is negative
 	 */
 	public DefaultTraversalOrdering(int offset, OptionalInt length) {
@@ -97,10 +98,15 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 		return index.greaterThanOrEqual(0);
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The last of the {@code length} indices is mapped to {@code offset + length - 1}, so the
+	 * extent of the positions this ordering addresses is {@code offset + length}.</p>
+	 */
 	@Override
 	public OptionalInt getLength() {
-		return length;
+		return length.isPresent() ? OptionalInt.of(Math.addExact(offset, length.getAsInt())) : length;
 	}
 
 	/**
