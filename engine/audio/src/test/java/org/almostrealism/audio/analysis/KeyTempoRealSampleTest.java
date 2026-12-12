@@ -31,7 +31,6 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -48,14 +47,6 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 
 	/** The accuracy-1 tempo tolerance: an estimate within this fraction of the truth is correct. */
 	private static final double TEMPO_TOLERANCE = 0.02;
-
-	/**
-	 * The manifest's tonic vocabulary, indexed by Western chromatic pitch class (0 = C). A manifest
-	 * row's {@code tonic} column names one of these; its index is the expected
-	 * {@link MusicalKey#tonicClass()}.
-	 */
-	private static final List<String> TONIC_NAMES = Arrays.asList(
-			"C", "C_SHARP", "D", "D_SHARP", "E", "F", "F_SHARP", "G", "G_SHARP", "A", "A_SHARP", "B");
 
 	/**
 	 * Asserts every clip in the committed manifest against its expected key and tempo, or logs the
