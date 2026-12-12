@@ -474,39 +474,42 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		);
 		log("  Model created in " + (System.currentTimeMillis() - start) + " ms");
 
-		// Step 2: Compile for training (forward + backward)
-		log("");
-		log("Step 2: Compiling for training (forward + backward)...");
-		start = System.currentTimeMillis();
-		CompiledModel compiled = model.compileForTraining();
-		long compileMs = System.currentTimeMillis() - start;
-		log("  Compiled in " + compileMs + " ms");
-		log("  LoRA layers: " + model.getLoraLayers().size());
+		long compileMs;
+		long trainMs;
+		try {
+			// Step 2: Compile for training (forward + backward)
+			log("");
+			log("Step 2: Compiling for training (forward + backward)...");
+			start = System.currentTimeMillis();
+			CompiledModel compiled = model.compileForTraining();
+			compileMs = System.currentTimeMillis() - start;
+			log("  Compiled in " + compileMs + " ms");
+			log("  LoRA layers: " + model.getLoraLayers().size());
 
-		// Step 3: Create training data
-		log("");
-		log("Step 3: Creating training data...");
-		TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
-		DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 3);
-		log("  Created " + dataset.uniqueSize() + " training samples");
+			// Step 3: Create training data
+			log("");
+			log("Step 3: Creating training data...");
+			TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
+			DiffusionTrainingDataset dataset = syntheticDataset(ioChannels, latentLen, globalCondDim, 3);
+			log("  Created " + dataset.uniqueSize() + " training samples");
 
-		// Step 4: Train for 3 epochs
-		log("");
-		log("Step 4: Training (3 epochs)...");
-		ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
-		optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
-		optimizer.setLogFrequency(1);
-		optimizer.setLogConsumer(this::log);
+			// Step 4: Train for 3 epochs
+			log("");
+			log("Step 4: Training (3 epochs)...");
+			ModelOptimizer optimizer = new ModelOptimizer(compiled, () -> dataset);
+			optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
+			optimizer.setLogFrequency(1);
+			optimizer.setLogConsumer(this::log);
 
-		start = System.currentTimeMillis();
-		TrainingResult result = optimizer.optimize(3);
-		long trainMs = System.currentTimeMillis() - start;
-		log("  Training completed in " + trainMs + " ms");
-		log("  Final loss: " + result.getFinalTrainLoss());
-		Assert.assertTrue("Training did not produce finite losses: " + result, result.isFinite());
-
-		// Clean up
-		model.releaseCompiledModel();
+			start = System.currentTimeMillis();
+			TrainingResult result = optimizer.optimize(3);
+			trainMs = System.currentTimeMillis() - start;
+			log("  Training completed in " + trainMs + " ms");
+			log("  Final loss: " + result.getFinalTrainLoss());
+			Assert.assertTrue("Training did not produce finite losses: " + result, result.isFinite());
+		} finally {
+			model.releaseCompiledModel();
+		}
 
 		log("");
 		log("=== Profiled Run Summary ===");
@@ -725,79 +728,84 @@ public class AggressiveFineTuningTest extends TestSuiteBase {
 		);
 		log("  Model object created");
 
-		// Step 3: Compile for training
-		log("");
-		log("Step 3: Compiling model for training...");
-		long compileStart = System.nanoTime();
-		CompiledModel compiledModel = loraModel.compileForTraining();
-		long compileMs = (System.nanoTime() - compileStart) / 1_000_000;
-		log("  Model compiled in " + compileMs + " ms");
-		log("  LoRA layers created: " + loraModel.getLoraLayers().size());
-
-		long trainableParams = 0;
-		for (LoRALinear layer : loraModel.getLoraLayers()) {
-			for (PackedCollection weight : layer.getWeights()) {
-				trainableParams += weight.getMemLength();
-			}
-		}
-		log("  Trainable parameters: " + trainableParams);
-
-		// Step 4: Train
-		log("");
-		log("Step 4: Starting training...");
-		log("  Epochs: " + epochs + ", repeat factor: " + repeatFactor);
-
-		DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(diffusionSteps);
 		TraversalPolicy latentShape = new TraversalPolicy(1, ioChannels, latentLen);
+		long compileMs;
+		long trainMs;
+		try {
+			// Step 3: Compile for training
+			log("");
+			log("Step 3: Compiling model for training...");
+			long compileStart = System.nanoTime();
+			CompiledModel compiledModel = loraModel.compileForTraining();
+			compileMs = (System.nanoTime() - compileStart) / 1_000_000;
+			log("  Model compiled in " + compileMs + " ms");
+			log("  LoRA layers created: " + loraModel.getLoraLayers().size());
 
-		DiffusionTrainingDataset diffusionDataset = new DiffusionTrainingDataset(
-				syntheticLatents, scheduler, repeatFactor
-		);
-		if (globalCondDim > 0) {
-			diffusionDataset.setExtraArguments(new PackedCollection(1, globalCondDim));
+			long trainableParams = 0;
+			for (LoRALinear layer : loraModel.getLoraLayers()) {
+				for (PackedCollection weight : layer.getWeights()) {
+					trainableParams += weight.getMemLength();
+				}
+			}
+			log("  Trainable parameters: " + trainableParams);
+
+			// Step 4: Train
+			log("");
+			log("Step 4: Starting training...");
+			log("  Epochs: " + epochs + ", repeat factor: " + repeatFactor);
+
+			DiffusionNoiseScheduler scheduler = new DiffusionNoiseScheduler(diffusionSteps);
+
+			DiffusionTrainingDataset diffusionDataset = new DiffusionTrainingDataset(
+					syntheticLatents, scheduler, repeatFactor
+			);
+			if (globalCondDim > 0) {
+				diffusionDataset.setExtraArguments(new PackedCollection(1, globalCondDim));
+			}
+
+			ModelOptimizer optimizer = new ModelOptimizer(compiledModel, () -> {
+				diffusionDataset.shuffle();
+				return diffusionDataset;
+			});
+			optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
+			optimizer.setLogFrequency(1);
+			optimizer.setLogConsumer(this::log);
+
+			long trainStart = System.nanoTime();
+			TrainingResult result = optimizer.optimize(epochs);
+			trainMs = (System.nanoTime() - trainStart) / 1_000_000;
+
+			log("");
+			log("Training completed in " + trainMs + " ms:");
+			log("  Total steps: " + result.getTotalSteps());
+			for (int i = 0; i < result.getTrainLossHistory().size(); i++) {
+				log(String.format("  Epoch %d: %.6f", i + 1,
+						result.getTrainLossHistory().get(i)));
+			}
+			Assert.assertTrue("Training did not produce finite losses: " + result, result.isFinite());
+
+			// Step 5: Save LoRA adapters
+			log("");
+			log("Step 5: Saving LoRA adapters...");
+			loraModel.saveAdaptersBundle(
+					adaptersPath, "test-model",
+					Map.of(
+							"final_loss", result.getFinalTrainLoss(),
+							"epochs", (double) epochs,
+							"repeat_factor", (double) repeatFactor
+					),
+					"Pipeline validation test with synthetic data"
+			);
+			log("  Saved to: " + adaptersPath);
+			Assert.assertTrue("Adapter bundle was not written: " + adaptersPath,
+					Files.size(adaptersPath) > 0);
+		} finally {
+			loraModel.releaseCompiledModel();
 		}
-
-		ModelOptimizer optimizer = new ModelOptimizer(compiledModel, () -> {
-			diffusionDataset.shuffle();
-			return diffusionDataset;
-		});
-		optimizer.setLossFunction(new MeanSquaredError(latentShape.traverseEach()));
-		optimizer.setLogFrequency(1);
-		optimizer.setLogConsumer(this::log);
-
-		long trainStart = System.nanoTime();
-		TrainingResult result = optimizer.optimize(epochs);
-		long trainMs = (System.nanoTime() - trainStart) / 1_000_000;
-
-		log("");
-		log("Training completed in " + trainMs + " ms:");
-		log("  Total steps: " + result.getTotalSteps());
-		for (int i = 0; i < result.getTrainLossHistory().size(); i++) {
-			log(String.format("  Epoch %d: %.6f", i + 1,
-					result.getTrainLossHistory().get(i)));
-		}
-		Assert.assertTrue("Training did not produce finite losses: " + result, result.isFinite());
-
-		// Step 5: Save LoRA adapters
-		log("");
-		log("Step 5: Saving LoRA adapters...");
-		loraModel.saveAdaptersBundle(
-				adaptersPath, "test-model",
-				Map.of(
-						"final_loss", result.getFinalTrainLoss(),
-						"epochs", (double) epochs,
-						"repeat_factor", (double) repeatFactor
-				),
-				"Pipeline validation test with synthetic data"
-		);
-		log("  Saved to: " + adaptersPath);
-		Assert.assertTrue("Adapter bundle was not written: " + adaptersPath,
-				Files.size(adaptersPath) > 0);
 
 		// Step 6: Run inference
 		log("");
 		log("Step 6: Running inference...");
-		loraModel.releaseCompiledModel();
 
 		DiffusionSampler sampler = new DiffusionSampler(
 				loraModel, new PingPongSamplingStrategy(),
