@@ -18,6 +18,7 @@ package org.almostrealism.audio;
 
 import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
+import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.archive.Archive;
 import org.almostrealism.io.archive.ArchiveEntry;
@@ -59,9 +60,14 @@ import java.util.concurrent.CompletableFuture;
  * archive, is skipped as {@link ArchiveReport.Reason#ALREADY_PRESENT} and no file is
  * written, so re-importing the same archive places nothing new.</p>
  *
- * <p>Origin recording (attaching the pack name and source to each analysed record)
- * is added in a later phase, once the sample-origin metadata model is available;
- * this type imports without it.</p>
+ * <h2>Origin</h2>
+ * <p>{@link #importInto(AudioLibrary, Path, SampleOrigin, ArchiveLimits)} records where
+ * every imported and already-present sample came from through
+ * {@link AudioLibrary#recordOrigin(String, SampleOrigin)}: the given source, with the
+ * pack name filled in from the archive when the source leaves it {@code null}. Because
+ * the library keys records by content, a sample already present from another pack keeps
+ * its earlier origin first and gains this one; importing the same archive again adds
+ * nothing. The overloads without a source record no origin.</p>
  *
  * @see AudioLibrary
  * @see PackImportReport
@@ -123,13 +129,51 @@ public class SamplePackArchive extends Archive {
 	 */
 	public PackImportReport importInto(AudioLibrary library, Path destination,
 									   ArchiveLimits limits) throws IOException {
+		return importInto(library, destination, null, limits);
+	}
+
+	/**
+	 * Imports the archive into the library under caller-set limits, recording on every
+	 * imported and already-present sample where it came from. The origin recorded is
+	 * {@code source} with its pack name replaced by {@link #getPackName()} when
+	 * {@code source} leaves the pack name {@code null}; a {@code null} source records no
+	 * origin at all. Origins are recorded before analysis is queued, so a sample whose
+	 * record does not exist yet receives its origin when analysis creates it (see
+	 * {@link AudioLibrary#recordOrigin(String, SampleOrigin)}).
+	 *
+	 * @param library     the library to import into
+	 * @param destination the destination directory; a relative path is resolved
+	 *                    against the library root, an absolute path is used as given
+	 * @param source      where the archive came from, or {@code null} to record no origin
+	 * @param limits      the safety bounds to enforce
+	 * @return the import report
+	 * @throws IOException              if the archive cannot be opened or the
+	 *                                  destination cannot be created
+	 * @throws IllegalArgumentException if the destination resolves outside the
+	 *                                  library root
+	 */
+	public PackImportReport importInto(AudioLibrary library, Path destination,
+									   SampleOrigin source, ArchiveLimits limits) throws IOException {
 		Path libraryRoot = Paths.get(library.getRoot().getResourcePath());
 		Path resolved = (destination.isAbsolute() ? destination : libraryRoot.resolve(destination)).normalize();
 		Path confined = confineToRoot(resolved, libraryRoot);
 
-		PackImport extraction = new PackImport(this, library, confined, libraryRoot, limits);
+		PackImport extraction = new PackImport(this, library, confined, libraryRoot, originFor(source), limits);
 		ArchiveReport report = extraction.run();
 		return new PackImportReport(getPackName(), report, extraction.commit(report));
+	}
+
+	/**
+	 * Returns the origin recorded on this archive's samples for the given source: the
+	 * source as given, with the pack name taken from the archive when the source has none.
+	 *
+	 * @param source where the archive came from, or {@code null}
+	 * @return the origin to record, or {@code null} when no source was given
+	 */
+	public SampleOrigin originFor(SampleOrigin source) {
+		if (source == null) return null;
+		if (source.packName() != null) return source;
+		return new SampleOrigin(source.sourceName(), getPackName(), source.sourceUrl());
 	}
 
 	@Override
@@ -183,6 +227,9 @@ public class SamplePackArchive extends Archive {
 		/** The library root, used to confine dedup hits to files inside it. */
 		private final Path libraryRoot;
 
+		/** The origin recorded on every imported and already-present sample, or {@code null}. */
+		private final SampleOrigin origin;
+
 		/**
 		 * Creates a sample-pack import operation.
 		 *
@@ -190,13 +237,16 @@ public class SamplePackArchive extends Archive {
 		 * @param library     the library to import into
 		 * @param destination the resolved destination directory
 		 * @param libraryRoot the library root
+		 * @param origin      the origin to record on each sample, or {@code null}
 		 * @param limits      the safety bounds
 		 */
 		private PackImport(SamplePackArchive archive, AudioLibrary library,
-						   Path destination, Path libraryRoot, ArchiveLimits limits) {
+						   Path destination, Path libraryRoot, SampleOrigin origin,
+						   ArchiveLimits limits) {
 			super(archive, destination, limits);
 			this.library = library;
 			this.libraryRoot = libraryRoot;
+			this.origin = origin;
 		}
 
 		@Override
@@ -295,6 +345,8 @@ public class SamplePackArchive extends Archive {
 				}
 			}
 
+			recordOrigins(report);
+
 			Set<Path> analysisTargets = new LinkedHashSet<>();
 			for (ArchiveReport.Entry entry : report.extracted()) analysisTargets.add(entry.file());
 			for (ArchiveReport.Entry entry : report.skipped()) {
@@ -317,6 +369,32 @@ public class SamplePackArchive extends Archive {
 			}
 
 			return CompletableFuture.allOf(chains.toArray(new CompletableFuture[0]));
+		}
+
+		/**
+		 * Records this import's origin on every extracted and already-present sample, by
+		 * the content identifier streamed for it. Best-effort like the rest of the commit:
+		 * a failure for one sample is logged and the others are still recorded.
+		 *
+		 * @param report the extraction report
+		 */
+		private void recordOrigins(ArchiveReport report) {
+			if (origin == null) return;
+
+			Set<String> identifiers = new LinkedHashSet<>();
+			for (ArchiveReport.Entry entry : report.extracted()) identifiers.add(entry.identifier());
+			for (ArchiveReport.Entry entry : report.skipped()) {
+				if (entry.reason() == ArchiveReport.Reason.ALREADY_PRESENT) identifiers.add(entry.identifier());
+			}
+
+			for (String identifier : identifiers) {
+				if (identifier == null) continue;
+				try {
+					library.recordOrigin(identifier, origin);
+				} catch (RuntimeException e) {
+					archive.warn("Could not record the origin of " + identifier, e);
+				}
+			}
 		}
 	}
 }

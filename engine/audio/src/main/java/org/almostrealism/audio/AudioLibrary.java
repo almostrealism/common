@@ -23,6 +23,7 @@ import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.ContentGroups;
 import org.almostrealism.audio.data.ContentIndex;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
+import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsFactory;
@@ -223,6 +224,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	/** Prototype index when there is no backing store; the store holds it otherwise. */
 	private volatile PrototypeIndexData prototypeIndex;
 
+	/** Serializes changes to records and holds origins recorded before their record exists. */
+	private final LibraryRecordChanges changes;
+
 	/**
 	 * Creates an AudioLibrary rooted at the given directory.
 	 *
@@ -266,11 +270,13 @@ public class AudioLibrary implements ConsoleFeatures {
 		this.persistentIdentifiers = new HashSet<>();
 		this.factory = new WaveDetailsFactory(sampleRate);
 		this.jobs = new WaveDetailsJobQueue(HIGH_PRIORITY);
+		this.changes = new LibraryRecordChanges(store, this::currentRecord, this::persist);
 
 		if (store != null) {
 			String[] validated = store.getValidatedAnalysisVersions();
 			completeIdentifiers.restore(store.allIdentifiers(),
 					TagValidationKeys.validationKey(validated[0], validated[1], validated[2], validated[3]));
+			changes.restorePendingOrigins();
 		}
 
 		start();
@@ -948,14 +954,14 @@ public class AudioLibrary implements ConsoleFeatures {
 
 			if (details == null) {
 				details = computeDetails(provider, null, persistent);
-				persist(details);
+				changes.persistAnalysed(id, details);
 			}
 
 			// Recompute whenever the factory's completeness decision is not satisfied, so a
 			// version-bumped estimator reaches records already on disk (see computeDetails javadoc).
 			if (!factory.isComplete(details)) {
 				details = computeDetails(provider, details, persistent);
-				persist(details);
+				changes.persistAnalysed(id, details);
 			}
 
 			if (isComplete(details)) {
@@ -1059,6 +1065,46 @@ public class AudioLibrary implements ConsoleFeatures {
 		} else {
 			store.put(id, details);
 		}
+	}
+
+	/**
+	 * Atomically changes the stored record of the given content under the record's lock; see
+	 * {@link LibraryRecordChanges#update(String, Predicate)}.
+	 *
+	 * @param identifier the content identifier of the record
+	 * @param change     applied to the current record; returns whether it changed anything
+	 * @return {@code true} if a record exists and was changed and written back
+	 */
+	public boolean update(String identifier, Predicate<WaveDetails> change) {
+		return changes.update(identifier, change);
+	}
+
+	/**
+	 * Records where the content of the given file (typically the copy in the library) came
+	 * from; see {@link LibraryRecordChanges#recordOrigin(String, SampleOrigin)}.
+	 *
+	 * @param file   the file whose content the origin belongs to
+	 * @param origin where the content came from; {@code null} records nothing
+	 * @return {@code true} if an origin was added or became pending
+	 */
+	public boolean recordOrigin(File file, SampleOrigin origin) {
+		if (file == null || origin == null) return false;
+		return recordOrigin(new FileWaveDataProvider(file).getIdentifier(), origin);
+	}
+
+	/** Records where the given content came from; see {@link #recordOrigin(File, SampleOrigin)}. */
+	public boolean recordOrigin(String identifier, SampleOrigin origin) {
+		return changes.recordOrigin(identifier, origin);
+	}
+
+	/** Returns the origins recorded for content that has no record yet, in the order recorded. */
+	public List<SampleOrigin> getPendingOrigins(String identifier) {
+		return changes.pendingOrigins(identifier);
+	}
+
+	/** Returns the stored (or cached) record of the given content, or {@code null}. */
+	private WaveDetails currentRecord(String identifier) {
+		return store != null ? store.get(identifier) : detailsCache.get(identifier);
 	}
 
 	/**
@@ -1314,7 +1360,10 @@ public class AudioLibrary implements ConsoleFeatures {
 		try {
 			return jobs.stop(timeout);
 		} finally {
-			if (store != null) store.flush();
+			if (store != null) {
+				store.flush();
+				changes.releaseAppliedPendingOrigins();
+			}
 		}
 	}
 

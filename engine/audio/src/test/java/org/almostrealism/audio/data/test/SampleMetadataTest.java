@@ -32,6 +32,8 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.List;
+
 /**
  * Verifies the in-memory contract of the instrument/type, key, tempo and origin
  * metadata on {@link WaveDetails} — a user override takes precedence over the
@@ -187,6 +189,60 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertEquals("", details.getOrigin().sourceName());
 		Assert.assertEquals("Pack é", details.getOrigin().packName());
 		Assert.assertNull(details.getOrigin().sourceUrl());
+	}
+
+	/**
+	 * Several origins are held first-recorded first; adding an equal origin changes
+	 * nothing; the first stays {@link WaveDetails#getOrigin()}; clearing clears all.
+	 */
+	@Test(timeout = 10000)
+	public void severalOriginsFirstRecordedFirst() {
+		SampleOrigin first = new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1");
+		SampleOrigin second = new SampleOrigin("store-a.com", "Pack 2", null);
+		SampleOrigin third = new SampleOrigin(null, "Loose", null);
+
+		WaveDetails details = new WaveDetails("id");
+		Assert.assertTrue(details.getOrigins().isEmpty());
+		Assert.assertTrue(details.addOrigin(first));
+		Assert.assertTrue(details.addOrigin(second));
+		Assert.assertFalse("an equal origin adds nothing",
+				details.addOrigin(new SampleOrigin("store-a.com", "Pack 1", "https://store-a.com/p1")));
+		Assert.assertFalse(details.addOrigin(second));
+		Assert.assertFalse(details.addOrigin(null));
+		Assert.assertTrue(details.addOrigin(third));
+
+		Assert.assertEquals(List.of(first, second, third), details.getOrigins());
+		Assert.assertEquals(first, details.getOrigin());
+		try {
+			details.getOrigins().add(third);
+			Assert.fail("the origins list must be unmodifiable");
+		} catch (UnsupportedOperationException expected) {
+			// the list is read-only
+		}
+
+		details.setOrigin(null);
+		Assert.assertFalse(details.hasOrigin());
+		Assert.assertTrue(details.getOrigins().isEmpty());
+	}
+
+	/** Carrying origins over adds only those missing, in the other record's order. */
+	@Test(timeout = 10000)
+	public void copyOriginsFromAddsOnlyMissing() {
+		SampleOrigin a = new SampleOrigin("a", null, null);
+		SampleOrigin b = new SampleOrigin("b", null, null);
+		SampleOrigin c = new SampleOrigin("c", null, null);
+
+		WaveDetails stale = new WaveDetails("id");
+		stale.addOrigin(a);
+		WaveDetails current = new WaveDetails("id");
+		current.addOrigin(a);
+		current.addOrigin(b);
+		current.addOrigin(c);
+
+		Assert.assertTrue(stale.copyOriginsFrom(current));
+		Assert.assertEquals(current.getOrigins(), stale.getOrigins());
+		Assert.assertFalse(stale.copyOriginsFrom(current));
+		Assert.assertFalse(stale.copyOriginsFrom(null));
 	}
 
 	/**

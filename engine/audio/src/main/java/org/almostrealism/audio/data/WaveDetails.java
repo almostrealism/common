@@ -25,8 +25,11 @@ import org.almostrealism.audio.tone.MusicalKey;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -173,6 +176,9 @@ public class WaveDetails implements CodeFeatures, Node {
 
 	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
 	private SampleOrigin origin;
+
+	/** Further origins of the same content after {@link #origin}, in the order they were recorded. */
+	private final List<SampleOrigin> additionalOrigins = new ArrayList<>();
 
 	/** Creates a WaveDetails with no identifier and unknown sample rate. */
 	public WaveDetails() {
@@ -1278,7 +1284,64 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param origin the origin, or {@code null} to clear it
 	 */
-	public void setOrigin(SampleOrigin origin) { this.origin = origin; }
+	public void setOrigin(SampleOrigin origin) {
+		this.origin = origin;
+		if (origin == null) additionalOrigins.clear();
+	}
+
+	/**
+	 * Returns every place this sample's content was obtained from, the first recorded first.
+	 * The first element is {@link #getOrigin()}; the list is empty when no origin was recorded.
+	 * Because records are keyed by content, the same sound obtained from two packs is one
+	 * record with two origins.
+	 *
+	 * @return an unmodifiable list of the recorded origins
+	 */
+	public List<SampleOrigin> getOrigins() {
+		if (origin == null) return List.of();
+		List<SampleOrigin> all = new ArrayList<>(1 + additionalOrigins.size());
+		all.add(origin);
+		all.addAll(additionalOrigins);
+		return Collections.unmodifiableList(all);
+	}
+
+	/**
+	 * Records one more place this sample's content was obtained from. The first origin
+	 * recorded becomes {@link #getOrigin()}; later ones are appended, unless an equal origin
+	 * (all three components equal) is already present, in which case nothing changes.
+	 *
+	 * @param added the origin to record; {@code null} records nothing
+	 * @return {@code true} if the recorded origins changed
+	 */
+	public boolean addOrigin(SampleOrigin added) {
+		if (added == null) return false;
+		if (origin == null) {
+			origin = added;
+			return true;
+		}
+
+		if (origin.equals(added) || additionalOrigins.contains(added)) return false;
+		additionalOrigins.add(added);
+		return true;
+	}
+
+	/**
+	 * Records every origin of another record that this one lacks, in that record's order,
+	 * so a copy read before an origin was recorded can be brought up to date before it is
+	 * written back. Origins are owned by the person (they record where they got the sound),
+	 * so a background re-analysis must never drop one.
+	 *
+	 * @param other the record whose origins are carried over; {@code null} carries nothing
+	 * @return {@code true} if this record's origins changed
+	 */
+	public boolean copyOriginsFrom(WaveDetails other) {
+		if (other == null || other == this) return false;
+		boolean changed = false;
+		for (SampleOrigin o : other.getOrigins()) {
+			changed |= addOrigin(o);
+		}
+		return changed;
+	}
 
 	/**
 	 * Returns the number of frames in the given PackedCollection (first dimension).

@@ -17,6 +17,7 @@
 package org.almostrealism.studio.persistence;
 
 import org.almostrealism.audio.api.Audio;
+import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveDetailsStore;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
@@ -33,7 +34,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -95,6 +99,9 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 	/** Name of the sidecar file holding the persisted {@link Audio.PrototypeIndex}. */
 	private static final String PROTOTYPE_INDEX_FILE_NAME = "prototype.index";
 
+	/** Name of the sidecar file holding the {@link Audio.PendingOrigins}. */
+	private static final String PENDING_ORIGINS_FILE_NAME = "pending.origins";
+
 	/** The underlying disk store that handles batched serialization and index management. */
 	private final ProtobufDiskStore<Audio.WaveDetailData> diskStore;
 
@@ -127,6 +134,13 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 
 	/** Whether {@link #prototypeIndex} has changed since it was last written. */
 	private boolean prototypeIndexDirty;
+
+	/**
+	 * Origins recorded for content with no record yet, by content identifier, loaded
+	 * lazily from their sidecar file and written back on every change. Guarded by
+	 * {@link #writeLock}; {@code null} until first loaded.
+	 */
+	private Map<String, List<SampleOrigin>> pendingOrigins;
 
 	/**
 	 * Creates a store at the given directory with default settings.
@@ -618,6 +632,118 @@ public class ProtobufWaveDetailsStore implements WaveDetailsStore, ConsoleFeatur
 			prototypeIndexLoaded = true;
 			prototypeIndexDirty = true;
 		}
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Pending origins live in the {@value #PENDING_ORIGINS_FILE_NAME} sidecar file,
+	 * rewritten atomically on every change.</p>
+	 */
+	@Override
+	public boolean persistsPendingOrigins() {
+		return true;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The sidecar file is rewritten before this returns.</p>
+	 */
+	@Override
+	public void putPendingOrigin(String identifier, SampleOrigin origin) {
+		if (identifier == null || origin == null) return;
+
+		synchronized (writeLock) {
+			List<SampleOrigin> origins = loadedPendingOrigins()
+					.computeIfAbsent(identifier, id -> new ArrayList<>());
+			if (origins.contains(origin)) return;
+			origins.add(origin);
+			writePendingOrigins();
+		}
+	}
+
+	@Override
+	public void removePendingOrigins(String identifier) {
+		synchronized (writeLock) {
+			if (loadedPendingOrigins().remove(identifier) != null) {
+				writePendingOrigins();
+			}
+		}
+	}
+
+	@Override
+	public Map<String, List<SampleOrigin>> pendingOrigins() {
+		synchronized (writeLock) {
+			Map<String, List<SampleOrigin>> copy = new LinkedHashMap<>();
+			loadedPendingOrigins().forEach((id, origins) -> copy.put(id, List.copyOf(origins)));
+			return Collections.unmodifiableMap(copy);
+		}
+	}
+
+	/**
+	 * Returns the pending origins, reading them from their sidecar file the first time.
+	 * An unreadable file is reported and treated as holding none, so the store still
+	 * opens. Must be called holding {@link #writeLock}.
+	 *
+	 * @return the mutable pending-origin map
+	 */
+	private Map<String, List<SampleOrigin>> loadedPendingOrigins() {
+		if (pendingOrigins != null) return pendingOrigins;
+
+		pendingOrigins = new LinkedHashMap<>();
+		Path path = pendingOriginsPath();
+		if (!Files.exists(path)) return pendingOrigins;
+
+		try {
+			Audio.PendingOrigins data = Audio.PendingOrigins.parseFrom(Files.readAllBytes(path));
+			for (Audio.PendingOrigin entry : data.getEntriesList()) {
+				List<SampleOrigin> origins = pendingOrigins
+						.computeIfAbsent(entry.getIdentifier(), id -> new ArrayList<>());
+				SampleOrigin origin = AudioLibraryPersistence.decodeOrigin(entry.getOrigin());
+				if (!origins.contains(origin)) origins.add(origin);
+			}
+		} catch (IOException e) {
+			warn("Unable to read pending origins at " + path, e);
+		}
+
+		return pendingOrigins;
+	}
+
+	/**
+	 * Replaces the pending-origins sidecar file with the current map, deleting it when
+	 * nothing is pending. The file is replaced atomically, so a crash leaves either the
+	 * previous or the new contents. Must be called holding {@link #writeLock}.
+	 *
+	 * @throws UncheckedIOException if the file cannot be written, since a caller relies
+	 *                              on the origin being durable once this returns
+	 */
+	private void writePendingOrigins() {
+		Path path = pendingOriginsPath();
+		try {
+			if (pendingOrigins.isEmpty()) {
+				Files.deleteIfExists(path);
+				return;
+			}
+
+			Audio.PendingOrigins.Builder data = Audio.PendingOrigins.newBuilder();
+			pendingOrigins.forEach((id, origins) -> origins.forEach(origin ->
+					data.addEntries(Audio.PendingOrigin.newBuilder()
+							.setIdentifier(id)
+							.setOrigin(AudioLibraryPersistence.encodeOrigin(origin)))));
+
+			Files.createDirectories(path.getParent());
+			Path temp = path.resolveSibling(PENDING_ORIGINS_FILE_NAME + ".tmp");
+			Files.write(temp, data.build().toByteArray());
+			Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} catch (IOException e) {
+			throw new UncheckedIOException("Unable to persist pending origins at " + path, e);
+		}
+	}
+
+	/** Returns the path of the pending-origins sidecar file. */
+	private Path pendingOriginsPath() {
+		return new File(rootDir, PENDING_ORIGINS_FILE_NAME).toPath();
 	}
 
 	@Override

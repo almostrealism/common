@@ -394,4 +394,77 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(ORIGIN,
 				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null)).getOrigin());
 	}
+
+	/**
+	 * One, two and three origins round-trip in order. The first is always field 27, so a
+	 * reader that knows only that field (an earlier release) still sees the first origin,
+	 * and the rest go to field 30.
+	 */
+	@Test(timeout = 10000)
+	public void severalOriginsRoundTrip() {
+		List<SampleOrigin> all = List.of(ORIGIN,
+				new SampleOrigin("other.example", "Pack 2", null),
+				new SampleOrigin(null, "Loose pack", "https://other.example/loose"));
+
+		for (int count = 1; count <= all.size(); count++) {
+			WaveDetails details = completeDetails("id" + count);
+			all.subList(0, count).forEach(details::addOrigin);
+
+			Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+			Assert.assertEquals(ORIGIN.packName(), encoded.getOrigin().getPackName());
+			Assert.assertEquals(count - 1, encoded.getAdditionalOriginsCount());
+
+			WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+			Assert.assertEquals(all.subList(0, count), decoded.getOrigins());
+		}
+	}
+
+	/** A record written with only field 27 (before several origins existed) reads as one origin. */
+	@Test(timeout = 10000)
+	public void singleOriginRecordReadsAsOneOrigin() {
+		Audio.WaveDetailData legacy = AudioLibraryPersistence.encode(completeDetails("legacy"), null)
+				.toBuilder()
+				.setOrigin(Audio.SampleOrigin.newBuilder().setSourceName("s").setPackName("p"))
+				.build();
+		Assert.assertEquals(List.of(new SampleOrigin("s", "p", null)),
+				AudioLibraryPersistence.decode(legacy).getOrigins());
+	}
+
+	/**
+	 * An origin recorded for content with no record yet is pending in the store, survives
+	 * closing and reopening it, and is forgotten when removed.
+	 */
+	@Test(timeout = 60000)
+	public void pendingOriginsSurviveReopen() throws IOException {
+		File dir = Files.createTempDirectory("pending-origins-store").toFile();
+		SampleOrigin other = new SampleOrigin("other.example", null, null);
+
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertTrue(store.persistsPendingOrigins());
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("a", ORIGIN);
+			store.putPendingOrigin("a", other);
+			store.putPendingOrigin("b", other);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertEquals(List.of(ORIGIN, other), reopened.pendingOrigins().get("a"));
+			Assert.assertEquals(List.of(other), reopened.pendingOrigins().get("b"));
+			reopened.removePendingOrigins("a");
+		} finally {
+			reopened.close();
+		}
+
+		ProtobufWaveDetailsStore again = new ProtobufWaveDetailsStore(dir);
+		try {
+			Assert.assertNull(again.pendingOrigins().get("a"));
+			Assert.assertEquals(List.of(other), again.pendingOrigins().get("b"));
+		} finally {
+			again.close();
+		}
+	}
 }
