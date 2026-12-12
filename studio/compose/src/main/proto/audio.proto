@@ -91,6 +91,13 @@ message WaveDetailData {
   // The tempo estimator version the computed tempo was produced under. Additive.
   string tempo_estimator_version = 29;
 
+  // Further places the same content was obtained from, after the first (which
+  // stays in `origin` so a reader that knows only field 27 still sees one).
+  // A new repeated field rather than a repeated `origin`, because a reader
+  // that sees a singular message field more than once merges the occurrences.
+  // Additive, ignored by earlier releases.
+  repeated SampleOrigin additional_origins = 30;
+
   reserved 1;
 }
 
@@ -193,6 +200,18 @@ message FeatureSet {
   int32 feature_frame_count = 5;
   CollectionData feature_data = 6;
   map<string, double> similarities = 7;
+}
+
+// Origins recorded for content that had no record yet, kept beside the records
+// so they can be applied when the record is first created, even after a relaunch.
+message PendingOrigins {
+  repeated PendingOrigin entries = 1;
+}
+
+// One pending origin and the content identifier it belongs to.
+message PendingOrigin {
+  string identifier = 1;
+  SampleOrigin origin = 2;
 }
 
 message PrototypeIndex {
