@@ -18,7 +18,9 @@ package org.almostrealism.audio;
 
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
-import org.almostrealism.audio.data.MusicalKey;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
@@ -57,7 +59,7 @@ public class KeyTempoReanalysisTest extends TestSuiteBase {
 
 	/** A fixed computed key the key stub returns. */
 	private static final MusicalKey COMPUTED_KEY =
-			new MusicalKey(MusicalKey.Tonic.C, MusicalKey.Mode.MAJOR, 0.9);
+			new MusicalKey(WesternChromaticSystem.INSTANCE, 0, WesternScales.majorShape(), 0.9);
 
 	/** A fixed computed tempo the tempo stub returns. */
 	private static final Tempo COMPUTED_TEMPO = new Tempo(120.0, 0.9);
@@ -130,7 +132,7 @@ public class KeyTempoReanalysisTest extends TestSuiteBase {
 
 			// A user override is never overwritten and suppresses re-estimation of its attribute,
 			// even across a further version bump.
-			MusicalKey userKey = MusicalKey.userSet(MusicalKey.Tonic.A, MusicalKey.Mode.MINOR);
+			MusicalKey userKey = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, 9, WesternScales.minorShape());
 			details.setKeyOverride(userKey);
 
 			StubKeyEstimator thirdKey = new StubKeyEstimator("key-c", COMPUTED_KEY);

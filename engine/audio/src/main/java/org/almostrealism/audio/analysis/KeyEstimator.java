@@ -17,8 +17,11 @@
 package org.almostrealism.audio.analysis;
 
 import io.almostrealism.relation.Producer;
-import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.ScaleShape;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.TemporalFeatures;
@@ -279,8 +282,8 @@ public class KeyEstimator implements TemporalFeatures {
 		}
 
 		int pitchClass = best % KeyProfile.PITCH_CLASSES;
-		MusicalKey.Mode mode = best < KeyProfile.PITCH_CLASSES ? MusicalKey.Mode.MAJOR : MusicalKey.Mode.MINOR;
-		return new MusicalKey(MusicalKey.Tonic.forNumber(pitchClass + 1), mode, confidence);
+		ScaleShape mode = best < KeyProfile.PITCH_CLASSES ? WesternScales.majorShape() : WesternScales.minorShape();
+		return new MusicalKey(WesternChromaticSystem.INSTANCE, pitchClass, mode, confidence);
 	}
 
 	/**
