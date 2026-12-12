@@ -90,7 +90,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	private final int padHalf;
 
 	/** Generates the batched ADSR envelope curves this renderer's chains apply. */
-	private final BatchedEnvelopeCurves envelopeCurves;
+	private final BatchedEnvelopeCurveFactory envelopeCurves;
 
 	/**
 	 * Constructs a renderer for batches of {@code n} notes.
@@ -109,7 +109,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		this.sampleRate = sampleRate;
 		this.filterOrder = filterOrder;
 		this.padHalf = filterOrder / 2;
-		this.envelopeCurves = new BatchedEnvelopeCurves(n, targetLength, sampleRate);
+		this.envelopeCurves = new BatchedEnvelopeCurveFactory(n, targetLength, sampleRate);
 	}
 
 	/**

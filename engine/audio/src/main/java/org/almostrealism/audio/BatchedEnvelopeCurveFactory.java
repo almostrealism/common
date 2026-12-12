@@ -22,7 +22,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
 /**
- * Batched ADSR envelope-curve generation for the batched pattern rendering path.
+ * Factory of batched ADSR envelope curves for the batched pattern rendering path.
  * Given per-note scalar parameters, each method composes a single
  * {@link CollectionProducer} that generates every note's {@code [targetLength]}
  * gain curve <em>inside</em> the kernel — so no envelope curve is materialized per
@@ -41,7 +41,7 @@ import org.almostrealism.collect.PackedCollection;
  *
  * @see BatchedPatternRenderer
  */
-public class BatchedEnvelopeCurves implements CollectionFeatures {
+public class BatchedEnvelopeCurveFactory implements CollectionFeatures {
 
 	/** Number of notes processed per batch. */
 	private final int n;
@@ -59,7 +59,7 @@ public class BatchedEnvelopeCurves implements CollectionFeatures {
 	 * @param targetLength target samples per note
 	 * @param sampleRate   audio sample rate in Hz
 	 */
-	public BatchedEnvelopeCurves(int n, int targetLength, int sampleRate) {
+	public BatchedEnvelopeCurveFactory(int n, int targetLength, int sampleRate) {
 		this.n = n;
 		this.targetLength = targetLength;
 		this.sampleRate = sampleRate;

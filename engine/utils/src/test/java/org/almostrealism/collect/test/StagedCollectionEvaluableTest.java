@@ -226,6 +226,36 @@ public class StagedCollectionEvaluableTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A streaming request whose executor defers every task must still have submitted its work by the
+	 * time {@code request} returns, so that a {@link StagedCollectionEvaluable#destroy()} issued right
+	 * after it awaits that work rather than racing a submission the executor has not yet run. Once
+	 * {@code destroy} returns, the destination must already hold {@code 2 * source + 1}, before any
+	 * deferred task has run; running the deferred delivery afterwards must hand over that destination.
+	 */
+	@Test(timeout = 60000)
+	public void destroyAfterDeferredRequestAwaitsSubmission() {
+		StagedCollectionEvaluable evaluable = staged();
+		PackedCollection destination = new PackedCollection(SIZE);
+		List<Runnable> deferred = new ArrayList<>();
+		List<PackedCollection> received = new ArrayList<>();
+
+		try {
+			fillSource();
+			evaluable.into(destination).async(deferred::add)
+					.request(new Object[0], null, received::add);
+		} finally {
+			evaluable.destroy();
+		}
+
+		assertCopied(destination);
+		Assert.assertTrue(received.isEmpty());
+
+		deferred.forEach(Runnable::run);
+		Assert.assertEquals(1, received.size());
+		Assert.assertSame(destination, received.get(0));
+	}
+
 	/** Submits a copy of the output into {@code target} and waits for it to finish. */
 	private void awaitSubmit(StagedCollectionEvaluable evaluable, PackedCollection target) {
 		Semaphore written = evaluable.submit(target, null);

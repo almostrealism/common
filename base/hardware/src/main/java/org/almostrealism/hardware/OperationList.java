@@ -970,6 +970,13 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	}
 
 	/**
+	 * Returns whether this list was marked {@link #preserveStructure() structure-preserving}.
+	 *
+	 * @return true if this list's member grouping is intentional and final
+	 */
+	public boolean isStructurePreserved() { return preserveStructure; }
+
+	/**
 	 * Returns the {@link ExecutionStep}s of this list, in the order {@link #get()} runs them.
 	 * A list that {@link #isUniformComputation() compiles into one kernel} is one step; any other
 	 * list contributes the steps of each member in turn, with a nested list treated by the same
@@ -1187,13 +1194,11 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 
 		OperationList flat = stream()
 				.flatMap(o -> {
-					if (o instanceof OperationList && ((OperationList) o).preserveStructure) {
-						return Stream.of(o);
-					} else if (o instanceof OperationList) {
+					if (o instanceof OperationList) {
 						OperationList original = (OperationList) o;
 						OperationList op = original.flatten();
 
-						if (op.getComputeRequirements() == null) {
+						if (!op.isStructurePreserved() && op.getComputeRequirements() == null) {
 							if (enableProvenance && original.getDescription() != null) {
 								return op.stream().map(original::attribute);
 							}

@@ -39,7 +39,9 @@ import java.util.concurrent.Executor;
  * its {@link Evaluable#async(Executor) streaming form} {@link Submittable#submit(Semaphore)
  * submits} the stages and the copy, ordered after the request's dependency, and delivers the
  * destination together with the completion of that work to a {@link CompletionConsumer}, rather
- * than running the stages on the requesting thread before delivering.</p>
+ * than running the stages on the requesting thread before delivering. The submission itself is
+ * issued on the requesting thread, before the request returns, so that {@link #destroy()} called
+ * after a request always awaits that request's work; only the delivery is left to the executor.</p>
  *
  * <p>The stages and the output buffer belong to the caller, which releases them; this evaluable
  * releases only the copy it compiles, in {@link #destroy()}. The copy is compiled once per
@@ -118,10 +120,17 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 			@Override
 			public StreamingEvaluable<PackedCollection> async(Executor executor) {
 				return new StreamingEvaluableBase<>() {
+					/**
+					 * Submits the stages and the copy on the requesting thread, so the submission is
+					 * recorded before this returns and a later
+					 * {@link StagedCollectionEvaluable#destroy()} awaits it, and hands
+					 * only the delivery of the destination and its completion to the executor.
+					 */
 					@Override
 					public void request(Object[] args, Semaphore dependsOn) {
 						CompletionConsumer<PackedCollection> downstream = CompletionConsumer.of(getDownstream());
-						executor.execute(() -> downstream.accept(target, submit(target, dependsOn)));
+						Semaphore written = submit(target, dependsOn);
+						executor.execute(() -> downstream.accept(target, written));
 					}
 
 					@Override
