@@ -104,6 +104,16 @@ class GitRepositorySetup implements ConsoleFeatures {
     private final List<DependentMergeConflict> dependentMergeConflicts = new ArrayList<>();
 
     /**
+     * Dependent repositories whose base-branch synchronization conflicted, each
+     * mapped to the full hash of the target branch's {@code HEAD} when the setup
+     * started that merge — the merge's first parent. An in-progress merge whose
+     * {@code HEAD} has moved is not the one the setup started, even when its
+     * {@code MERGE_HEAD} still names the recorded base commit; see
+     * {@link #getDependentMergeTarget(String)}.
+     */
+    private final Map<String, String> dependentMergeTargets = new LinkedHashMap<>();
+
+    /**
      * Dependent repositories this setup brought up to date with their base by
      * creating a clean base-synchronization merge commit (the no-conflict path
      * of {@link #synchronizeDependent}), each mapped to the full hash of that
@@ -372,6 +382,22 @@ class GitRepositorySetup implements ConsoleFeatures {
             }
         }
         return null;
+    }
+
+    /**
+     * Returns the full hash of {@code depPath}'s target-branch {@code HEAD} at
+     * the moment this setup started the conflicting base-branch merge it left in
+     * progress — the first parent that merge must still have when it is
+     * committed — or {@code null} when that repo's synchronization did not
+     * conflict. A merge cannot change {@code HEAD} while it is in progress, so a
+     * different {@code HEAD} means the agent aborted the setup's merge, committed
+     * on the branch, and started a new merge of the same base commit.
+     *
+     * @param depPath a dependent repo's working directory
+     * @return the recorded pre-merge target head for {@code depPath}, or {@code null}
+     */
+    String getDependentMergeTarget(String depPath) {
+        return dependentMergeTargets.get(depPath);
     }
 
     /**
@@ -1088,6 +1114,7 @@ class GitRepositorySetup implements ConsoleFeatures {
 
         log("Synchronizing dependent repo " + depPath + " branch " + targetBranch
                 + " with " + remoteBase + "...");
+        String targetHead = gitOps.executeWithOutput("rev-parse", "HEAD").trim();
         int mergeResult = gitOps.execute("merge", remoteBase, "--no-edit", "-m",
                 "Merge " + remoteBase + " into " + targetBranch);
         if (mergeResult == 0) {
@@ -1110,6 +1137,7 @@ class GitRepositorySetup implements ConsoleFeatures {
             }
         }
         dependentMergeConflicts.add(new DependentMergeConflict(depPath, conflicted, baseHead));
+        dependentMergeTargets.put(depPath, targetHead);
         log("Merge conflict synchronizing dependent repo " + depPath + " branch " + targetBranch
                 + " with " + remoteBase + " (" + conflicted.size() + " file(s): "
                 + (conflicted.size() <= 10

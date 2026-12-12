@@ -26,6 +26,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -302,9 +303,10 @@ class RepositoryCommitter implements ConsoleFeatures {
                 FileStager.trustedMergeParent(config, stagerOps) != null);
         boolean trusted = sides.isTrusted();
         OperatorGrants grants = job.operatorGrants();
+        boolean grantsApply = isPrimaryRepository();
         List<String> refusals = new ArrayList<>();
         for (String file : rejected) {
-            if (grants.acceptsMergeResolution(file)) {
+            if (grantsApply && grants.acceptsMergeResolution(file)) {
                 if (config.isCiLocked(file)) {
                     refusals.add(file + ": the owner accepted its resolution, but it is a CI/workflow"
                             + " file under the CI-file lock, which the merge-resolution grant does not"
@@ -363,9 +365,28 @@ class RepositoryCommitter implements ConsoleFeatures {
                         : " Because this merge is not the one the harness started, no resolution is"
                                 + " accepted automatically, not even one equal to the base branch's"
                                 + " version; restart the merge from the harness to recover that.")
-                + " Once the owner has reviewed them, re-submitting the job with the"
-                + " operator-only acceptedMergeResolutions option naming these paths commits the"
-                + " agent's resolution of them.");
+                + (grantsApply
+                        ? " Once the owner has reviewed them, re-submitting the job with the"
+                                + " operator-only acceptedMergeResolutions option naming these paths"
+                                + " commits the agent's resolution of them."
+                        : " The operator-only acceptedMergeResolutions option names paths in the job's"
+                                + " primary repository only, so it cannot accept a resolution in "
+                                + repoPath + "."));
+    }
+
+    /**
+     * Returns whether this committer is committing the job's own working
+     * directory rather than one of its dependent repositories. An owner's
+     * {@code accepted_merge_resolutions} grant names repository-relative paths
+     * without naming a repository, and its {@code Merge-Resolution-Accepted}
+     * trailer cannot say which repository was reviewed, so the grant is honoured
+     * only in the primary repository: a grant for {@code src/Config.java} must
+     * not also accept the same relative path in every dependent checkout.
+     *
+     * @return {@code true} when {@link #repoPath} is the job's working directory
+     */
+    private boolean isPrimaryRepository() {
+        return Objects.equals(repoPath, job.getWorkingDirectory());
     }
 
     /**

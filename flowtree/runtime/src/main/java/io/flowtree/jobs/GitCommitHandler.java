@@ -475,7 +475,8 @@ class GitCommitHandler implements ConsoleFeatures {
             GitOperations gitOps = job.gitOperations(depPath);
             boolean publish;
             if (GitOperations.isMergeInProgress(depPath)) {
-                publish = commitDependentMerge(depPath, repoSetup.getDependentMergeParent(depPath));
+                publish = commitDependentMerge(depPath, repoSetup.getDependentMergeParent(depPath),
+                        repoSetup.getDependentMergeTarget(depPath));
             } else {
                 if (repoSetup.isDependentSyncAbandoned(depPath)) {
                     throw new RuntimeException("The base-branch synchronization of dependent repo "
@@ -509,8 +510,9 @@ class GitCommitHandler implements ConsoleFeatures {
      * Resolves and commits an in-progress base-branch merge in a dependent
      * repository, exactly as the primary repository's is resolved: through a
      * {@link RepositoryCommitter} carrying this repository's recorded merge
-     * parent, so the same staging guardrails, {@code accepted_merge_resolutions}
-     * grants and clean-merge restoration apply. The committer fails the job when
+     * parent, so the same staging guardrails and clean-merge restoration apply
+     * (an {@code accepted_merge_resolutions} grant names primary-repository paths
+     * only and is not honoured here). The committer fails the job when
      * the agent left the merge unresolved or produced a resolution the harness
      * cannot settle. The resolved merge is always to be published, so it reaches
      * {@code origin} even when the agent changed nothing else in the repository.
@@ -532,12 +534,19 @@ class GitCommitHandler implements ConsoleFeatures {
      * HEAD's ancestry, is what keeps a dependent branch from being pushed behind
      * its base: an agent-started merge whose other parent happens to contain the
      * recorded base commit would leave it in {@code HEAD}, so a post-commit
-     * ancestry check alone would let it through.</p>
+     * ancestry check alone would let it through. {@code HEAD} must likewise
+     * still be the target commit the setup merged into: an agent that aborted the
+     * recorded merge, committed on the branch and restarted a merge of the same
+     * base commit leaves {@code MERGE_HEAD} matching, but its own commit would
+     * become the merge's first parent and be pushed without passing the
+     * staging guardrails.</p>
      *
      * @param depPath     the dependent repository's working directory
      * @param mergeParent the base commit the setup recorded for this repository's
      *                    conflicting synchronization, or {@code null} when none was
      *                    recorded
+     * @param mergeTarget the target-branch {@code HEAD} the setup recorded when it
+     *                    started that merge, or {@code null} when none was recorded
      * @return {@code true}: a committed merge is always to be published
      * @throws RuntimeException if no base-branch conflict was recorded for
      *                          {@code depPath}, or the in-progress merge is not
@@ -545,7 +554,7 @@ class GitCommitHandler implements ConsoleFeatures {
      * @throws IOException if a git operation fails
      * @throws InterruptedException if a command is interrupted
      */
-    private boolean commitDependentMerge(String depPath, String mergeParent)
+    private boolean commitDependentMerge(String depPath, String mergeParent, String mergeTarget)
             throws IOException, InterruptedException {
         log("Resolving in-progress base-branch merge in dependent repo: " + depPath);
         if (mergeParent == null) {
@@ -560,6 +569,14 @@ class GitCommitHandler implements ConsoleFeatures {
                     + " resolve to the recorded merge parent " + mergeParent + "); the agent aborted the"
                     + " recorded merge and started a different one, refusing to commit and push a merge"
                     + " the harness did not initiate");
+        }
+        String head = job.gitOperations(depPath).executeWithOutput("rev-parse", "HEAD").trim();
+        if (!head.equals(mergeTarget)) {
+            throw new RuntimeException("The merge in progress in dependent repo " + depPath
+                    + " is not the base-branch synchronization the harness started (HEAD is " + head
+                    + ", not the target commit " + mergeTarget + " the harness merged into); the agent"
+                    + " committed on the branch and restarted the merge, refusing to push a commit that"
+                    + " bypassed the staging guardrails");
         }
         RepositoryCommitter committer = new RepositoryCommitter(job, depPath,
                 stagingConfig, flowtreeCommitWhitelist);

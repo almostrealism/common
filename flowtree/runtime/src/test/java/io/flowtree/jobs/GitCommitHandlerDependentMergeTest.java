@@ -718,6 +718,121 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     /**
+     * A dependent repo whose recorded base-branch merge the agent aborts, then
+     * commits on the target branch and restarts a merge of the <em>same</em> base
+     * commit, fails the job and pushes nothing. {@code MERGE_HEAD} still names
+     * the recorded merge parent, so only checking that {@code HEAD} is still the
+     * target commit the setup merged into catches the agent's own commit, which
+     * would otherwise become the merge's first parent and be pushed without
+     * passing the staging guardrails.
+     */
+    @Test(timeout = 120000)
+    public void restartedMergeOnAgentCommitFailsAndPushesNothing()
+            throws IOException, InterruptedException {
+        GitRepositorySetup setup = prepareConflictingDependent();
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+        String targetBefore = git(depClone, "rev-parse", "HEAD").trim();
+
+        git(depClone, "merge", "--abort");
+        Files.writeString(depClone.resolve("unvetted.txt"), "never staged by the harness\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "unvetted.txt");
+        git(depClone, "commit", "-q", "-m", "agent commit outside the guardrails");
+        git(depClone, "merge", "--no-commit", "--no-ff", "-X", "theirs", "origin/master");
+        Assert.assertTrue("the restarted merge must be left in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        Assert.assertEquals("the restarted merge must name the recorded base commit",
+                git(depClone, "rev-parse", "origin/master").trim(),
+                git(depClone, "rev-parse", "MERGE_HEAD").trim());
+        Assert.assertNotEquals("the agent's commit must have moved HEAD",
+                targetBefore, git(depClone, "rev-parse", "HEAD").trim());
+
+        GitCommitHandler handler = new GitCommitHandler(job());
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("a merge restarted on top of an agent commit must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the moved HEAD, the recorded target and the repo: "
+                            + e.getMessage(),
+                    e.getMessage().contains("is not the base-branch synchronization the harness started")
+                            && e.getMessage().contains("not the target commit " + targetBefore)
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed for a merge restarted on an agent commit",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance to the agent's unvetted commit",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+        Assert.assertTrue("the restarted merge must be left uncommitted",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+    }
+
+    /**
+     * An owner's {@code accepted_merge_resolutions} grant names repository-relative
+     * paths without naming a repository, so it is honoured only in the job's
+     * primary repository. A dependent repo whose conflicting file has the same
+     * relative path as a granted one is not committed on the strength of that
+     * grant: the guardrail-rejected resolution is refused, the refusal says why,
+     * and nothing is pushed.
+     */
+    @Test(timeout = 120000)
+    public void primaryResolutionGrantDoesNotAcceptDependentPath()
+            throws IOException, InterruptedException {
+        // notes.log matches an excluded pattern, so the guardrails reject the
+        // agent's resolution and only an owner grant could commit it.
+        git(depPublisher, "pull", "-q", "origin", "master");
+        Files.writeString(depPublisher.resolve("notes.log"), "seed\n", StandardCharsets.UTF_8);
+        git(depPublisher, "add", "notes.log");
+        git(depPublisher, "commit", "-q", "-m", "track notes");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        git(depClone, "fetch", "-q", "origin");
+        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(depClone.resolve("notes.log"), "branch side\n", StandardCharsets.UTF_8);
+        git(depClone, "commit", "-q", "-am", "branch edits notes");
+        git(depClone, "push", "-q", "origin", TARGET);
+
+        Files.writeString(depPublisher.resolve("notes.log"), "base side\n", StandardCharsets.UTF_8);
+        git(depPublisher, "commit", "-q", "-am", "base edits notes");
+        git(depPublisher, "push", "-q", "origin", "master");
+
+        GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentReposBranches();
+        Assert.assertTrue("the setup must leave the merge in progress",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+        String remoteBefore = git(depBare, "rev-parse", TARGET).trim();
+
+        Files.writeString(depClone.resolve("notes.log"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "notes.log");
+
+        CodingAgentJob job = job();
+        job.operatorGrants().setAcceptedMergeResolutions(List.of("notes.log"), "signature");
+        Assert.assertTrue("the grant must accept the path in the primary repository",
+                job.operatorGrants().acceptsMergeResolution("notes.log"));
+
+        GitCommitHandler handler = new GitCommitHandler(job);
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("a primary-repository grant must not accept a dependent resolution");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the refusal must name the rejected path: " + e.getMessage(),
+                    e.getMessage().contains("notes.log"));
+            Assert.assertTrue("the refusal must say the grant covers the primary repository only: "
+                            + e.getMessage(),
+                    e.getMessage().contains("primary repository only")
+                            && e.getMessage().contains(depClone.toString()));
+        }
+
+        Assert.assertTrue("nothing may be pushed on the strength of another repository's grant",
+                handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("origin must not advance",
+                remoteBefore, git(depBare, "rev-parse", TARGET).trim());
+        Assert.assertTrue("the merge must be left uncommitted",
+                Files.exists(depClone.resolve(".git/MERGE_HEAD")));
+    }
+
+    /**
      * A dependent branch the setup reset fresh from the base (its pull request had
      * merged) and the agent then left unchanged publishes nothing: there is no
      * base-synchronization merge to carry, and pushing the bare reset would
