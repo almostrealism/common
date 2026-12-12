@@ -391,6 +391,13 @@ wrong job or the same job twice:
 - a pull request **targeting a base other than** the configured base-branch is
   skipped — resolving it against the wrong base would add unrelated changes
   without fixing the reported conflict;
+- with the reusable workflow's `registered-workstreams-only` input set, a
+  branch with **no live workstream registered** for the repository is skipped
+  (`unregistered`, or `lookup-failed` when the controller cannot be asked)
+  instead of having a workstream registered for it on demand. A consuming
+  repository that wants only branches the controller already tracks handled
+  automatically sets it; this repository leaves it off, so every dirty branch
+  is registered as before;
 - a branch whose workstream **another repository owns** is skipped: this
   repository is only a dependent there and the owning repository's job resolves
   both sides, the same stand-down `matchedAsDependentRepo` gives auto-review;

@@ -2474,7 +2474,11 @@ whose workstream **another repository owns** (the controller's
 repository is only a dependent there and the owning repository's job resolves
 both sides), a workstream with a **job pending or running**
 (`workstream-idle.sh`), a head at the **per-PR remediation cap**
-(`remediation-cap`), and a head SHA it has **already dispatched for**. The
+(`remediation-cap`), and a head SHA it has **already dispatched for**. A
+consuming repository can also set the reusable workflow's
+`registered-workstreams-only` input, which skips a branch with **no live
+workstream registered** instead of registering one on demand; this repository
+leaves it off. The
 submission is `automated`, so the controller's accept-automated-jobs switch
 (checked up front) governs it. On a successful submission it sets a
 `conflict-resolution` pending commit status on the head SHA; that status dedupes
