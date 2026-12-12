@@ -324,8 +324,14 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 	/** Locates the start of each {@code for (} loop header. */
 	private static final Pattern FOR_HEADER = Pattern.compile("\\bfor\\s*\\(");
 
-	/** Extracts the name assigned in each {@code <var> =} clause of a traditional {@code for} init. */
-	private static final Pattern FOR_INIT_VARIABLE = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*=");
+	/**
+	 * Extracts the name a single declarator of a traditional {@code for} init assigns — the identifier
+	 * before the declarator's first {@code =}, optionally preceded by a type. Anchored at the start of
+	 * the declarator and rejecting {@code ==}, so an identifier compared inside the initializer
+	 * expression ({@code int i = (limit == 0 ? 1 : 2)}) is never taken for a loop variable.
+	 */
+	private static final Pattern FOR_INIT_VARIABLE = Pattern.compile(
+			"^\\s*(?:[\\w$<>\\[\\].?\\s]+\\s)?([A-Za-z_$][\\w$]*)\\s*=(?!=)");
 
 	/** Extracts the loop variable of an enhanced {@code for (Type x : iterable)} header. */
 	private static final Pattern FOR_EACH_VARIABLE = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*:");
@@ -773,20 +779,25 @@ public class SetMemLiteralsDetector extends PolicyViolationDetector {
 			return;
 		}
 
-		Matcher init = FOR_INIT_VARIABLE.matcher(header.substring(0, semicolon));
-		while (init.find()) variables.add(init.group(1));
+		for (String declarator : splitTopLevel(header.substring(0, semicolon))) {
+			Matcher init = FOR_INIT_VARIABLE.matcher(declarator);
+			if (init.find()) variables.add(init.group(1));
+		}
 	}
 
 	/**
-	 * Returns {@code true} if {@code identifier} appears as a whole word in {@code expression} —
-	 * used to decide whether an index expression references a given loop variable.
+	 * Returns {@code true} if {@code identifier} appears as a whole Java identifier in
+	 * {@code expression} — used to decide whether an index expression references a given loop
+	 * variable. The boundaries treat {@code $} as an identifier character, matching the identifier
+	 * grammar the loop-header patterns accept, so {@code i$} is found and {@code i} is not found in it.
 	 *
 	 * @param expression  the index expression text
 	 * @param identifier  the loop-variable name
 	 * @return            whether the expression references the identifier
 	 */
 	private boolean referencesIdentifier(String expression, String identifier) {
-		return Pattern.compile("\\b" + Pattern.quote(identifier) + "\\b").matcher(expression).find();
+		return Pattern.compile("(?<![\\w$])" + Pattern.quote(identifier) + "(?![\\w$])")
+				.matcher(expression).find();
 	}
 
 	/**

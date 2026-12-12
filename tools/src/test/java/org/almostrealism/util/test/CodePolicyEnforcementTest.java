@@ -422,6 +422,75 @@ public class CodePolicyEnforcementTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that a loop variable whose name contains {@code $} — a legal Java identifier the
+	 * loop-header patterns accept — is still recognized in the index, so the literal write is
+	 * flagged as {@code SETMEM_LOOP_INDEX}.
+	 */
+	@Test(timeout = 60000)
+	public void testDetectorCatchesLiteralSetMemAtDollarLoopIndex() throws IOException {
+		String code = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class DollarLoop {
+				    public void fill(PackedCollection dest, int n) {
+				        for (int i$ = 0; i$ < n; i$++) dest.setMem(i$, 1.0);
+				    }
+				}
+				""";
+
+		Assert.assertTrue("Should flag a literal setMem at a $-named loop index",
+				hasLoopIndexViolation("DollarLoop", code));
+	}
+
+	/**
+	 * Verifies that an identifier compared with {@code ==} inside a {@code for} initializer is not
+	 * taken for a loop variable: {@code limit} is not loop-controlled, so a literal write at
+	 * {@code limit} is a single fixed-offset write and not a {@code SETMEM_LOOP_INDEX} violation.
+	 */
+	@Test(timeout = 60000)
+	public void testDetectorIgnoresEqualityOperandInLoopInit() throws IOException {
+		String code = """
+				package test;
+				import org.almostrealism.collect.PackedCollection;
+				public class EqualityInit {
+				    public void write(PackedCollection dest, int limit, int n) {
+				        for (int i = (limit == 0 ? 1 : 2); i < n; i++) {
+				            dest.setMem(limit, 0.5);
+				        }
+				    }
+				}
+				""";
+
+		Assert.assertFalse("Should not treat an equality operand in the init as a loop variable",
+				hasLoopIndexViolation("EqualityInit", code));
+	}
+
+	/**
+	 * Scans a single-file source tree holding {@code code} and reports whether the detector raised
+	 * a {@code SETMEM_LOOP_INDEX} violation for it.
+	 *
+	 * @param className  the simple name of the class declared by {@code code}
+	 * @param code       the Java source to scan
+	 * @return           whether a {@code SETMEM_LOOP_INDEX} violation was reported
+	 * @throws IOException if the temporary source tree cannot be written
+	 */
+	private boolean hasLoopIndexViolation(String className, String code) throws IOException {
+		Path tempDir = Files.createTempDirectory("policy-test-setmem-loop-index");
+		Path testFile = tempDir.resolve(className + ".java");
+		Files.writeString(testFile, code);
+
+		try {
+			CodePolicyViolationDetector detector = new CodePolicyViolationDetector(tempDir);
+			detector.scan();
+			return detector.getViolations().stream()
+					.anyMatch(v -> "SETMEM_LOOP_INDEX".equals(v.getRule()));
+		} finally {
+			Files.deleteIfExists(testFile);
+			Files.deleteIfExists(tempDir);
+		}
+	}
+
+	/**
 	 * Verifies that the detector flags a {@code read(ByteBuffer)} ingest call from a file that is
 	 * not on the ingest allowlist — the host-to-device write policy's ingest surface may be used
 	 * only by the enumerated genuine deserializers.
