@@ -133,7 +133,11 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * renderer, having looked it up before it was released, builds its buffers and compiled
 	 * dispatches again, as on first use.</p>
 	 *
-	 * <p>The releases are independent, so they are run through {@link Destroyable#releaseAll} to
+	 * <p>The SSS dispatch is destroyed before any buffer is released: destroying it awaits the
+	 * last submission it was requested for, including one requested into a destination other than
+	 * the window, so its stages have finished reading the bound inputs before those are released.</p>
+	 *
+	 * <p>The remaining releases are independent, so they are run through {@link Destroyable#releaseAll} to
 	 * attempt every one even when a native release fails: one buffer failing to release does not
 	 * strand the rest. The dispatch references are cleared whether or not a release failed.</p>
 	 */
@@ -141,6 +145,7 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	public synchronized void destroy() {
 		List<Runnable> releases = new ArrayList<>();
 		releases.add(this::awaitWindowWritten);
+		releases.add(() -> Destroyable.destroy(sssDispatch));
 		if (sssSources != null)
 			for (PackedCollection source : sssSources) releases.add(() -> Destroyable.destroy(source));
 		if (percSources != null)
@@ -148,7 +153,6 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 		releases.add(() -> Destroyable.destroy(sssScalars));
 		releases.add(() -> Destroyable.destroy(percScalars));
 		releases.add(() -> Destroyable.destroy(window));
-		releases.add(() -> Destroyable.destroy(sssDispatch));
 		releases.add(() -> Destroyable.destroy(sssStages));
 		releases.add(() -> Destroyable.destroy(sssPaddedAudio));
 		releases.add(() -> Destroyable.destroy(sssPaddedCutoff));
