@@ -111,7 +111,8 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 	 * no key is expected.
 	 *
 	 * @param key           the estimated key, or {@code null}
-	 * @param expectedTonic the expected tonic name, or {@code none}
+	 * @param expectedTonic the expected tonic name with sharp spelling ({@code C}, {@code C#} or
+	 *                      {@code C_SHARP}), or {@code none}
 	 * @param expectedMode  the expected mode name, or {@code none}
 	 * @return true if the estimate matches
 	 */
@@ -122,8 +123,9 @@ public class KeyTempoRealSampleTest extends TestSuiteBase implements TestFeature
 
 		return key != null
 				&& new WesternKeyNaming().noteName(key.system(), key.tonicClass())
-						.equals(expectedTonic.replace("_SHARP", "#"))
-				&& WesternScales.shapeForName(expectedMode.toLowerCase()).equals(key.scaleShape());
+						.equals(expectedTonic.toUpperCase().replace("_SHARP", "#"))
+				&& key.scaleShape() != null
+				&& key.scaleShape().equals(WesternScales.shapeForName(expectedMode.toLowerCase()));
 	}
 
 	/**
