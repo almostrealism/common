@@ -651,6 +651,11 @@ primary repository's is.
 Steps 4 and 5 are skipped when there is no base branch, when it equals the target
 branch, or when `origin/<baseBranch>` does not exist.
 
+At commit time `GitCommitHandler.handleDependentRepos` commits every dependent
+repository, and evaluates every refusal above, before it pushes any of them. A
+later repository that fails the job therefore never follows an earlier one that
+was already published; the earlier repository's merge stays a local commit.
+
 ---
 
 ## Branch Management

@@ -274,6 +274,60 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
     }
 
     /**
+     * With two dependent repos, a first whose conflict the agent resolves and a
+     * second whose conflict it leaves unresolved, the job fails and neither is
+     * pushed: every dependent is committed before any is published, so the
+     * failure of a later repo never follows a partial publication of an earlier one.
+     */
+    @Test(timeout = 120000)
+    public void laterUnresolvedDependentPreventsEarlierPush()
+            throws IOException, InterruptedException {
+        Path[] second = seededOrigin("dep2");
+        Path secondPublisher = root.resolve("dep2-publisher");
+        git(root, "clone", "-q", second[0].toString(), secondPublisher.toString());
+        configureIdentity(secondPublisher);
+        conflictOnReadme(depClone, depPublisher);
+        conflictOnReadme(second[1], secondPublisher);
+        String firstRemoteBefore = git(depBare, "rev-parse", TARGET).trim();
+        String secondRemoteBefore = git(second[0], "rev-parse", TARGET).trim();
+
+        CodingAgentJob job = job();
+        job.setDependentRepos(List.of(DEP_URL, "https://example.com/dep2.git"));
+        GitRepositorySetup setup = new GitRepositorySetup(job);
+        setup.setBranchStateResolver((url, branch) -> PullRequestDetector.BranchPullRequestState.OPEN);
+        setup.prepareDependentRepos();
+        Assert.assertEquals(List.of(depClone.toString(), second[1].toString()),
+                setup.getDependentRepoPaths());
+        setup.prepareDependentReposBranches();
+        Assert.assertTrue("the second dependent's merge must be left in progress",
+                Files.exists(second[1].resolve(".git/MERGE_HEAD")));
+
+        // The agent resolves only the first dependent's conflict.
+        Files.writeString(depClone.resolve("README.md"), "resolved by the agent\n",
+                StandardCharsets.UTF_8);
+        git(depClone, "add", "README.md");
+
+        GitCommitHandler handler = new GitCommitHandler(job);
+        try {
+            handler.handleDependentRepos(setup);
+            Assert.fail("an unresolved conflict in a later dependent must fail the job");
+        } catch (RuntimeException e) {
+            Assert.assertTrue("the failure must name the unresolved second repo: " + e.getMessage(),
+                    e.getMessage().contains("Unresolved merge conflicts")
+                            && e.getMessage().contains(second[1].toString()));
+        }
+
+        Assert.assertTrue("no dependent may be pushed when a later one fails: "
+                + handler.getDependentRepoPushes(), handler.getDependentRepoPushes().isEmpty());
+        Assert.assertEquals("the resolved first dependent must not be published",
+                firstRemoteBefore, git(depBare, "rev-parse", TARGET).trim());
+        Assert.assertEquals("the unresolved second dependent must not be published",
+                secondRemoteBefore, git(second[0], "rev-parse", TARGET).trim());
+        Assert.assertEquals("the first dependent's merge is still committed locally",
+                2, git(depClone, "rev-list", "--parents", "-n", "1", "HEAD").trim().split("\\s+").length - 1);
+    }
+
+    /**
      * A dependent repo whose recorded conflict the agent aborts (removing
      * {@code MERGE_HEAD}) while leaving other work fails the job and pushes
      * nothing: the branch would otherwise be published without its base commit.
@@ -874,19 +928,29 @@ public class GitCommitHandlerDependentMergeTest extends TestSuiteBase {
      */
     private GitRepositorySetup prepareConflictingDependent()
             throws IOException, InterruptedException {
-        git(depClone, "checkout", "-q", "-b", TARGET, "origin/master");
-        Files.writeString(depClone.resolve("README.md"), "branch side\n", StandardCharsets.UTF_8);
-        git(depClone, "commit", "-q", "-am", "branch edits README");
-        git(depClone, "push", "-q", "origin", TARGET);
-
-        git(depPublisher, "pull", "-q", "origin", "master");
-        Files.writeString(depPublisher.resolve("README.md"), "base side\n", StandardCharsets.UTF_8);
-        git(depPublisher, "commit", "-q", "-am", "base edits README");
-        git(depPublisher, "push", "-q", "origin", "master");
+        conflictOnReadme(depClone, depPublisher);
 
         GitRepositorySetup setup = preparedSetup(PullRequestDetector.BranchPullRequestState.OPEN);
         setup.prepareDependentReposBranches();
         return setup;
+    }
+
+    /**
+     * Pushes {@link #TARGET} from {@code clone} with a {@code README.md} change,
+     * then advances the base through {@code publisher} with an incompatible one,
+     * so synchronizing the branch with its base conflicts.
+     */
+    private static void conflictOnReadme(Path clone, Path publisher)
+            throws IOException, InterruptedException {
+        git(clone, "checkout", "-q", "-b", TARGET, "origin/master");
+        Files.writeString(clone.resolve("README.md"), "branch side\n", StandardCharsets.UTF_8);
+        git(clone, "commit", "-q", "-am", "branch edits README");
+        git(clone, "push", "-q", "origin", TARGET);
+
+        git(publisher, "pull", "-q", "origin", "master");
+        Files.writeString(publisher.resolve("README.md"), "base side\n", StandardCharsets.UTF_8);
+        git(publisher, "commit", "-q", "-am", "base edits README");
+        git(publisher, "push", "-q", "origin", "master");
     }
 
     /** A setup whose dependent-repo map is populated, with the branch state forced to {@code state}. */
