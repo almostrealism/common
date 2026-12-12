@@ -232,6 +232,33 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A FLAC whose {@code STREAMINFO} declares far more frames than the file
+	 * holds fails with an {@link IOException} rather than allocating the declared
+	 * length up front: a count just under the Java array bound is reported as a
+	 * truncated stream, and a count beyond it is rejected before decoding.
+	 *
+	 * @throws IOException if a fixture cannot be copied or patched
+	 */
+	@Test(timeout = 60000)
+	public void declaredFlacLengthIsNotTrusted() throws IOException {
+		Path dir = Files.createTempDirectory("flac-declared-length");
+
+		for (long declared : new long[] { 0x7FFFFF00L, 0xFFFFFFFFFL }) {
+			File patched = AudioFormatFixtures.copy(STEREO_FLAC, dir, Long.toHexString(declared) + ".flac");
+			byte[] bytes = Files.readAllBytes(patched.toPath());
+
+			// STREAMINFO is the first metadata block; its 36-bit total-samples field
+			// starts in the low nibble of byte 13 of the block body, which follows the
+			// 4-byte "fLaC" marker and the 4-byte block header
+			bytes[21] = (byte) ((bytes[21] & 0xF0) | (int) ((declared >>> 32) & 0x0F));
+			for (int i = 0; i < 4; i++) bytes[22 + i] = (byte) (declared >>> (24 - 8 * i));
+			Files.write(patched.toPath(), bytes);
+
+			assertFails(Long.toHexString(declared), IOException.class, () -> WaveData.load(patched));
+		}
+	}
+
+	/**
 	 * Decodes a fixture and checks its rate, channel count, normalised range and
 	 * that it is not silent.
 	 *

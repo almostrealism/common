@@ -56,6 +56,12 @@ final class FlacFileDecoder implements AudioFileDecoder {
 	private static final int[][] FIXED_COEFFICIENTS = {
 			{}, { 1 }, { 2, -1 }, { 3, -3, 1 }, { 4, -6, 4, -1 } };
 
+	/** Frames per channel the output buffer starts with before it grows with decoded audio. */
+	private static final int INITIAL_CAPACITY = 1 << 16;
+
+	/** The largest number of frames per channel a decode can hold (a Java array bound). */
+	private static final int MAX_FRAMES = Integer.MAX_VALUE - 8;
+
 	@Override
 	public AudioFileHeader readHeader(File file) throws IOException {
 		try (InputStream in = open(file)) {
@@ -175,8 +181,14 @@ final class FlacFileDecoder implements AudioFileDecoder {
 		if (info.sampleRate <= 0) throw new IOException("Invalid sample rate in " + file.getName());
 
 		long expected = info.totalFrames;
-		int capacity = expected > 0 ? Math.toIntExact(expected) : 1 << 16;
-		float[][] out = new float[info.channels][capacity];
+		if (expected > MAX_FRAMES) {
+			throw new IOException("FLAC stream declares too many frames (" + expected + ") in " + file.getName());
+		}
+
+		// The declared total is untrusted until frames are decoded, so the buffer
+		// starts small and grows with decoded audio rather than being sized up front
+		float[][] out = new float[info.channels][(int) Math.min(expected > 0 ? expected : Long.MAX_VALUE,
+				INITIAL_CAPACITY)];
 		double scale = Math.scalb(1.0, info.bitsPerSample - 1);
 		int written = 0;
 
@@ -184,9 +196,9 @@ final class FlacFileDecoder implements AudioFileDecoder {
 			long[][] block = decodeFrame(reader, info, file);
 			int size = block[0].length;
 
+			if (expected > 0) size = (int) Math.min(size, expected - written);
 			if (written + size > out[0].length) {
-				if (expected > 0) size = Math.toIntExact(expected - written);
-				else out = grow(out, written + size);
+				out = grow(out, written + size, expected > 0 ? (int) expected : MAX_FRAMES);
 			}
 
 			for (int c = 0; c < info.channels; c++) {
@@ -217,10 +229,13 @@ final class FlacFileDecoder implements AudioFileDecoder {
 	 *
 	 * @param out     the buffer
 	 * @param minimum the minimum new length
+	 * @param maximum the largest length the buffer may need
 	 * @return the enlarged buffer
+	 * @throws IOException if the minimum exceeds the largest supported length
 	 */
-	private static float[][] grow(float[][] out, int minimum) {
-		int length = Math.max(minimum, out[0].length * 2);
+	private static float[][] grow(float[][] out, int minimum, int maximum) throws IOException {
+		if (minimum < 0 || minimum > maximum) throw new IOException("FLAC stream is too long to decode");
+		int length = (int) Math.min(maximum, Math.max(minimum, out[0].length * 2L));
 		float[][] grown = new float[out.length][];
 		for (int c = 0; c < out.length; c++) grown[c] = Arrays.copyOf(out[c], length);
 		return grown;
@@ -387,6 +402,8 @@ final class FlacFileDecoder implements AudioFileDecoder {
 			int precision = reader.readUnsigned(4) + 1;
 			if (precision == 16) throw new IOException("Invalid LPC precision in " + file.getName());
 			int shift = (int) reader.readSigned(5);
+			// The field is signed, but the format forbids negative shifts and the
+			// reference decoder rejects them, so no valid encoder writes one
 			if (shift < 0) throw new IOException("Negative LPC shift in " + file.getName());
 
 			int[] coefficients = new int[order];
