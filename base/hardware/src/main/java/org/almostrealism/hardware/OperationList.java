@@ -121,6 +121,9 @@ import java.util.stream.Stream;
  *       {@link Computation} or be an {@link OperationList} that is itself compilable</li>
  *   <li><strong>Compilation is enabled:</strong> Constructor parameter {@code enableCompilation} is true</li>
  *   <li><strong>Depth is within limits:</strong> Nested {@link OperationList} depth &lt;= {@code maxDepth} (default: 500)</li>
+ *   <li><strong>Structure is not preserved:</strong> The list is neither {@code sequential} nor
+ *       {@link #preserveStructure() structure-preserving}; either marking keeps the members as
+ *       separate, ordered dispatches through an {@link OperationListRunner}</li>
  * </ol>
  *
  * <p><strong>Example - Non-Compilable List:</strong></p>
@@ -325,7 +328,8 @@ import java.util.stream.Stream;
  *
  * <h3>Flag Precedence in {@code get()}</h3>
  * <ol>
- *   <li>If {@code enableAutomaticOptimization && !isUniform()} → call {@code optimize().get()}</li>
+ *   <li>If {@code enableAutomaticOptimization && !isUniform()} and the list is not
+ *       {@link #preserveStructure() structure-preserving} → call {@code optimize().get()}</li>
  *   <li>If {@link #isUniformComputation()} → compile to single kernel</li>
  *   <li>Otherwise → sequential {@link OperationListRunner} execution</li>
  * </ol>
@@ -695,6 +699,15 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	private boolean autoOptimized;
 
 	/**
+	 * Marks a list whose member grouping is intentional and final, so
+	 * {@link #get(OperationProfile)} dispatches its members one by one, in order, and neither
+	 * fuses them into one kernel ({@link #isComputation()} returns {@code false}) nor routes the
+	 * list through {@link #optimize()}, regardless of the process-wide
+	 * {@link #enableAutomaticOptimization} flag. Set by {@link #preserveStructure()}.
+	 */
+	private boolean preserveStructure;
+
+	/**
 	 * Marks an instance whose members must execute as separately-dispatched units, in
 	 * order, rather than fusing into a single compiled kernel. Set by
 	 * {@link #subdivide()} when a member's {@link Isolated} subtree reads memory that an
@@ -886,7 +899,7 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 				profile.include(getMetadata());
 			}
 
-			if (!autoOptimized && enableAutomaticOptimization && !isUniform()) {
+			if (!autoOptimized && !preserveStructure && enableAutomaticOptimization && !isUniform()) {
 				Supplier<Runnable> opt = optimize();
 				if (opt instanceof OperationList && opt != this) {
 					((OperationList) opt).autoOptimized = true;
@@ -934,6 +947,36 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	}
 
 	/**
+	 * Declares that this list's member grouping is intentional and final, so {@link #get()}
+	 * compiles it as structured — each member dispatched in order by an
+	 * {@link OperationListRunner} — and never routes it through {@link #optimize()}, even when the
+	 * process-wide {@link #enableAutomaticOptimization} flag is enabled. Use this when the kernel
+	 * boundaries are a deliberate part of the design, such as stages that materialize into shared
+	 * buffers a later stage reads, rather than a decision to leave to the optimizer.
+	 *
+	 * <p>The boundaries hold whatever the members' counts: a uniform list is not fused into one
+	 * kernel either, since {@link #isComputation()} reports {@code false} for a preserved list.
+	 * Fusing would run every member per kernel index, so a member reading an element another
+	 * index of an earlier member writes could observe it before it is written. For the same
+	 * reason, a list that contains a preserved list is not compiled as a single kernel. The
+	 * boundaries also survive a containing list's restructuring: {@link #optimize(ProcessContext)}
+	 * returns a preserved list unchanged, and {@link #flatten()} keeps it nested.</p>
+	 *
+	 * @return this list
+	 */
+	public OperationList preserveStructure() {
+		this.preserveStructure = true;
+		return this;
+	}
+
+	/**
+	 * Returns whether this list was marked {@link #preserveStructure() structure-preserving}.
+	 *
+	 * @return true if this list's member grouping is intentional and final
+	 */
+	public boolean isStructurePreserved() { return preserveStructure; }
+
+	/**
 	 * Returns the {@link ExecutionStep}s of this list, in the order {@link #get()} runs them.
 	 * A list that {@link #isUniformComputation() compiles into one kernel} is one step; any other
 	 * list contributes the steps of each member in turn, with a nested list treated by the same
@@ -961,15 +1004,15 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	/**
 	 * Returns whether this list can be compiled as a single computation.
 	 *
-	 * <p>Returns true if compilation is enabled, depth is within limits,
-	 * and all operations (including nested OperationLists) implement
-	 * {@link Computation}. Compiled operation lists execute as a single
-	 * hardware kernel dispatch.</p>
+	 * <p>Returns true if compilation is enabled, depth is within limits, the list is neither
+	 * sequential nor {@link #preserveStructure() structure-preserving}, and all operations
+	 * (including nested OperationLists) implement {@link Computation}. Compiled operation
+	 * lists execute as a single hardware kernel dispatch.</p>
 	 *
 	 * @return true if this list can be compiled to a hardware kernel
 	 */
 	public boolean isComputation() {
-		if (sequential) return false;
+		if (sequential || preserveStructure) return false;
 		if (!enableCompilation) return false;
 		if (getDepth() > maxDepth) return false;
 
@@ -1136,18 +1179,26 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * Flattens nested operation lists into a single level where possible.
 	 *
 	 * <p>Nested lists that have no specific compute requirements are inlined into the parent.
-	 * Lists with explicit requirements are kept as nested entries.</p>
+	 * Lists with explicit requirements are kept as nested entries, and a
+	 * {@link #preserveStructure() structure-preserving} list is kept as it is, since inlining
+	 * its members would let them fuse with the parent's. A preserved list flattened directly
+	 * is returned unchanged for the same reason, mirroring {@link #optimize(ProcessContext)};
+	 * the mark is a public contract about intentional member grouping that flattening must
+	 * not discard.</p>
 	 *
-	 * @return A new flattened {@link OperationList}
+	 * @return A new flattened {@link OperationList}, or this list unchanged when it is
+	 *         {@link #preserveStructure() structure-preserving}
 	 */
 	public OperationList flatten() {
+		if (preserveStructure) return this;
+
 		OperationList flat = stream()
 				.flatMap(o -> {
 					if (o instanceof OperationList) {
 						OperationList original = (OperationList) o;
 						OperationList op = original.flatten();
 
-						if (op.getComputeRequirements() == null) {
+						if (!op.isStructurePreserved() && op.getComputeRequirements() == null) {
 							if (enableProvenance && original.getDescription() != null) {
 								return op.stream().map(original::attribute);
 							}
@@ -1228,6 +1279,11 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * <p><strong>Note:</strong> This method only groups consecutive same-count operations.
 	 * It does <em>not</em> reorder operations. Execution order is always preserved.</p>
 	 *
+	 * <p>A {@link #preserveStructure() structure-preserving} list is returned unchanged. A
+	 * parent list's optimization optimizes each of its children, so without this a preserved
+	 * list nested in an optimized parent would be segmented or regenerated into new lists that
+	 * no longer preserve its member boundaries.</p>
+	 *
 	 * @param context The process context for optimization decisions
 	 * @return The optimized process, potentially restructured with sub-lists
 	 * @see #enableSegmenting
@@ -1235,6 +1291,7 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 */
 	@Override
 	public ParallelProcess<Process<?, ?>, Runnable> optimize(ProcessContext context) {
+		if (preserveStructure) return this;
 		if (!enableSegmenting || size() <= 1 || isUniform()) return optimizeAndSubdivide(context);
 
 		boolean match = IntStream.range(1, size()).anyMatch(i -> Countable.countLong(get(i - 1)) == Countable.countLong(get(i)));
@@ -1309,11 +1366,16 @@ public class OperationList extends ArrayList<Supplier<Runnable>>
 	 * resolved without running anything. A member whose destination is supplied by an
 	 * opaque function is not treated as a writer.</p>
 	 *
-	 * @return this list when no hazard boundary exists, otherwise a new sequential
+	 * <p>A {@link #preserveStructure() structure-preserving} list is returned unchanged: it
+	 * never fuses, so every member already runs as its own dispatch and no hazard can arise,
+	 * while new segment lists would not carry the mark and could fuse its members again.</p>
+	 *
+	 * @return this list when no hazard boundary exists or the list is
+	 *         {@link #preserveStructure() structure-preserving}, otherwise a new sequential
 	 *         list of segments
 	 */
 	public ParallelProcess<Process<?, ?>, Runnable> subdivide() {
-		if (size() <= 1 || sequential) return this;
+		if (size() <= 1 || sequential || preserveStructure) return this;
 
 		List<OperationList> segments = new ArrayList<>();
 		OperationList current = new OperationList(null, enableCompilation);

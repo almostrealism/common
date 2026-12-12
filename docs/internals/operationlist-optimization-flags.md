@@ -38,11 +38,12 @@ every member is a computation and the list is uniform.
 ### What It Does
 
 When `true`, `OperationList.get()` automatically calls `optimize()` on any
-non-uniform list before compiling/running it.
+non-uniform list before compiling/running it — unless that list has opted out
+with `preserveStructure()` (see below).
 
 **Code path** (`OperationList.get()`):
 ```java
-if (enableAutomaticOptimization && !isUniform()) {
+if (!preserveStructure && enableAutomaticOptimization && !isUniform()) {
     return optimize().get();
 } else if (isUniformComputation()) {
     // Compile to single kernel
@@ -54,6 +55,41 @@ if (enableAutomaticOptimization && !isUniform()) {
 When **disabled** (the default), non-uniform lists skip `optimize()` entirely
 during `get()`. The caller is responsible for calling `optimize()` explicitly
 if needed.
+
+### Per-List Opt-Out: `preserveStructure()`
+
+The two flags above are global, but a single list can declare that its member
+grouping is intentional and must not be routed through `optimize()`, regardless
+of the global `enableAutomaticOptimization` flag. Calling `preserveStructure()`
+on a list sets a per-instance field that `get()` also checks:
+
+```java
+if (!autoOptimized && !preserveStructure && enableAutomaticOptimization && !isUniform()) {
+    return optimize().get();
+}
+```
+
+A list marked this way is always compiled as structured — each member dispatched
+in order by an `OperationListRunner` — and is never auto-optimized even when
+`enableAutomaticOptimization` is `true`. The field defaults to `false`, so lists
+that do not call it are unaffected. Use it when the kernel boundaries are a
+deliberate part of the design — for example, stages that materialize into shared
+buffers a later stage reads — rather than a decision to leave to the optimizer.
+
+The boundaries hold whatever the members' counts. `isComputation()` returns
+`false` for a preserved list, so a uniform preserved list is not fused into one
+kernel either (fusing would run every member per kernel index, letting a member
+read an element another index of an earlier member has not yet written), and a
+list that contains a preserved list is not compiled as a single kernel.
+
+The boundaries also survive restructuring of a containing list. Optimizing a
+parent list optimizes each of its children, and `optimize()` returns a preserved
+list unchanged rather than segmenting or regenerating it into new lists that
+would drop the mark. `flatten()` likewise keeps a preserved list nested instead
+of inlining its members into the parent, and returns a preserved list itself
+unchanged. `subdivide()` also returns a preserved list unchanged: its members
+already run as separate dispatches, so a read-after-write cut is unnecessary, and
+the new segment lists it would build would not carry the mark.
 
 ### What `optimize()` Does
 
@@ -245,7 +281,7 @@ OperationList.get()
 ├── Is list functionally empty?
 │   └── YES → return no-op
 │
-├── enableAutomaticOptimization && !isUniform()?
+├── !preserveStructure && enableAutomaticOptimization && !isUniform()?
 │   └── YES → optimize().get()
 │               │
 │               ├── enableSegmenting && size > 1 && !isUniform()?
@@ -254,7 +290,7 @@ OperationList.get()
 │               └── NO → ParallelProcess.super.optimize()
 │                         (handles isolation, strategy delegation)
 │
-├── isUniformComputation()?
+├── isUniformComputation()?   (always false when preserveStructure)
 │   └── YES → compile to single AcceleratedOperation kernel
 │
 └── Otherwise
