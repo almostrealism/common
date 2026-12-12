@@ -26,8 +26,10 @@ import org.almostrealism.collect.computations.SingleConstantComputation;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.IntFunction;
 
@@ -150,23 +152,26 @@ public class DefaultCollectionEvaluableTest extends TestSuiteBase {
 
 	/**
 	 * Tests post-processing output with a custom post-processor function.
-	 * Demonstrates how the post-processor transforms raw memory data into
-	 * properly structured collection instances.
+	 * Evaluates the computation and verifies that the result is exactly the
+	 * collection the post-processor built over the output memory: the same
+	 * instance, carrying the shape the post-processor chose rather than the
+	 * evaluable's own shape, and holding the computed values.
 	 */
 	@Test(timeout = 10000)
 	public void postProcessingWithCustomProcessor() {
 		TraversalPolicy shape = new TraversalPolicy(3);
+		TraversalPolicy processedShape = new TraversalPolicy(1, 3);
 		SingleConstantComputation computation =
 				new SingleConstantComputation(shape, 3.0);
 
 		ComputeContext<MemoryData> context = Hardware.getLocalHardware()
 				.getComputer().getContext(computation);
 
-		// Create a custom post-processor that adds metadata or special handling
+		AtomicReference<PackedCollection> processed = new AtomicReference<>();
 		BiFunction<MemoryData, Integer, PackedCollection> postprocessor =
 				(data, offset) -> {
-					// Create collection with custom configuration
-					PackedCollection result = new PackedCollection(shape, 0, data, offset);
+					PackedCollection result = new PackedCollection(processedShape, 0, data, offset);
+					processed.set(result);
 					return result;
 				};
 
@@ -174,15 +179,16 @@ public class DefaultCollectionEvaluableTest extends TestSuiteBase {
 				new DefaultCollectionEvaluable<>(context, shape, computation,
 						null, postprocessor);
 
-		// Test compilation - this verifies the evaluable can be properly set up
-		try {
-			evaluable.compile();
-			// If we reach here, compilation succeeded
-			assertTrue("Compilation should succeed", true);
-		} catch (Exception e) {
-			// Some compilation failures might be expected in test environment
-			// due to hardware/context limitations, so we just verify the setup worked
-			assertNotNull("Evaluable should be properly configured", evaluable);
+		PackedCollection result = evaluable.evaluate();
+
+		assertNotNull("The post-processor must be applied to the output", processed.get());
+		Assert.assertSame("The evaluation result must be the post-processor's output",
+				processed.get(), result);
+		Assert.assertEquals("The result must carry the post-processor's shape",
+				processedShape, result.getShape());
+		for (int i = 0; i < shape.getTotalSize(); i++) {
+			assertEquals("Element " + i + " should hold the computed constant",
+					3.0, result.toDouble(i), 0.0);
 		}
 	}
 
@@ -293,9 +299,11 @@ public class DefaultCollectionEvaluableTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Tests error handling and edge cases.
-	 * Demonstrates how DefaultCollectionEvaluable handles various error conditions
-	 * and boundary cases gracefully.
+	 * Tests error handling and edge cases of destination creation.
+	 * A negative length is rejected with an {@link IllegalArgumentException}, and an
+	 * evaluable built without a destination factory falls back to creating a
+	 * collection of its own shape for zero and single-element lengths, rather than
+	 * failing on the missing factory.
 	 */
 	@Test(timeout = 10000)
 	public void errorHandling() {
@@ -310,25 +318,22 @@ public class DefaultCollectionEvaluableTest extends TestSuiteBase {
 				new DefaultCollectionEvaluable<>(context, shape, computation,
 						null, null);
 
-		// Test destination creation with edge cases
 		try {
-			Multiple<PackedCollection> dest1 = evaluable.createDestination(0);
-			// Zero-length destinations should be handled gracefully
-			assertNotNull("Zero-length destination should be handled", dest1);
-		} catch (Exception e) {
-			// Some implementations might throw exceptions for zero-length
-			// This is acceptable behavior
-			assertTrue("Exception for zero-length should be reasonable",
-					e instanceof IllegalArgumentException || e instanceof RuntimeException);
+			evaluable.createDestination(-1);
+			Assert.fail("A negative destination length must be rejected");
+		} catch (IllegalArgumentException expected) {
+			assertTrue("The rejection must name the invalid length",
+					expected.getMessage() != null && expected.getMessage().contains("-1"));
 		}
 
-		try {
-			Multiple<PackedCollection> dest2 = evaluable.createDestination(1);
-			assertNotNull("Single-element destination should be created", dest2);
-		} catch (Exception e) {
-			// Hardware context issues might cause failures in test environment
-			// The important thing is that the evaluable was created successfully
-			assertNotNull("Evaluable should still be properly configured", evaluable);
-		}
+		Multiple<PackedCollection> dest0 = evaluable.createDestination(0);
+		assertNotNull("Zero-length destination should be created", dest0);
+		assertEquals("Zero-length destination should have the evaluable's shape",
+				shape.getTotalSize(), dest0.get(0).getMemLength());
+
+		Multiple<PackedCollection> dest1 = evaluable.createDestination(1);
+		assertNotNull("Single-element destination should be created", dest1);
+		assertEquals("Single-element destination should have the evaluable's shape",
+				shape.getTotalSize(), dest1.get(0).getMemLength());
 	}
 }

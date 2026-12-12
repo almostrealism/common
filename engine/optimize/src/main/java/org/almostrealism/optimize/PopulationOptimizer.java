@@ -324,7 +324,7 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 	 *
 	 * @return the health computation used for fitness evaluation
 	 */
-	public HealthComputation<?, ?> getHealthComputation() {
+	public HealthComputation<O, S> getHealthComputation() {
 		if (health == null) health = healthSupplier.get();
 		return health;
 	}
@@ -538,12 +538,13 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 			this.population.getGenomes().addAll(genomes);
 
 			int add = popSize - this.population.getGenomes().size();
+			Supplier<Genome<G>> fresh = add > 0 ? getGenerator() : null;
 
-			if (generator != null && add > 0) {
+			if (fresh != null) {
 				log("Adding an additional " + add + " members");
 
 				IntStream.range(0, add)
-						.mapToObj(i -> generator.get())
+						.mapToObj(i -> fresh.get())
 						.forEach(this.population.getGenomes()::add);
 			}
 
@@ -634,6 +635,7 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 
 		try {
 			final HashMap<Genome, Double> healthTable = new HashMap<>();
+			HealthComputation<O, S> computation = getHealthComputation();
 
 			scoring = new HealthScoring(pop.size());
 
@@ -654,7 +656,7 @@ public class PopulationOptimizer<G, T, O extends Temporal, S extends HealthScore
 						evaluationListener.accept(pop.getGenomes().get(targetGenome.orElse(fi)).signature());
 
 					return pop.enableGenome(targetGenome.orElse(fi));
-				}, health, scoring, h -> {
+				}, computation, scoring, h -> {
 					healthTable.put(pop.getGenomes().get(targetGenome.orElse(fi)), h.getScore());
 
 					if (healthListener != null)

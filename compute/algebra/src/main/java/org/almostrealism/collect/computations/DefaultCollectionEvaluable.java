@@ -188,7 +188,11 @@ public class DefaultCollectionEvaluable<T extends PackedCollection>
 	 */
 	@Override
 	public Multiple<T> createDestination(int len) {
-		if (enableDestinationFactory) {
+		if (len < 0) {
+			throw new IllegalArgumentException("Destination length must not be negative (was " + len + ")");
+		}
+
+		if (enableDestinationFactory && destinationFactory != null) {
 			return (Multiple<T>) destinationFactory.apply(len);
 		}
 
