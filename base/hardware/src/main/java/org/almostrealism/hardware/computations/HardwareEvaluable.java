@@ -26,6 +26,7 @@ import io.almostrealism.streams.StreamingEvaluable;
 import io.almostrealism.uml.Multiple;
 import org.almostrealism.hardware.DestinationEvaluable;
 import org.almostrealism.hardware.MemoryBank;
+import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ctx.ContextSpecific;
 import org.almostrealism.hardware.ctx.DefaultContextSpecific;
 
@@ -388,6 +389,45 @@ public class HardwareEvaluable<T> implements
 	@Override
 	public Multiple<T> createDestination(int size) {
 		return destination == null ? getKernel().getValue().createDestination(size) : destination.createDestination(size);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The kernel is what {@link #withDestination(MemoryBank)} evaluates into the destination,
+	 * so the kernel provides it. A {@link #setShortCircuit(Evaluable) short-circuit} replaces the
+	 * kernel with a host evaluation that does not evaluate into it, so there is none then. When a
+	 * destination processor is set, {@link #withDestination(MemoryBank)} hands the kernel a
+	 * re-viewed form of the destination rather than the one the kernel provided, so the
+	 * destination is returned only when the kernel {@link #acceptsDestination accepts} that view;
+	 * otherwise it is destroyed here and none is returned.</p>
+	 */
+	@Override
+	public Multiple<T> createDestinationFor(Object... args) {
+		if (shortCircuit != null) return null;
+
+		Multiple<T> destination = getKernel().getValue().createDestinationFor(args);
+		if (destination == null || acceptsDestination(destination, args)) return destination;
+
+		((MemoryData) destination).destroy();
+		return null;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The kernel decides, for the form of the destination that
+	 * {@link #withDestination(MemoryBank)} hands it: the destination as given, or its view under
+	 * the destination processor. A {@link #setShortCircuit(Evaluable) short-circuit} does not
+	 * evaluate into a destination, so none is accepted then.</p>
+	 */
+	@Override
+	public boolean acceptsDestination(Object destination, Object... args) {
+		if (shortCircuit != null || !(destination instanceof MemoryBank)) return false;
+
+		MemoryBank view = (MemoryBank) destination;
+		if (destinationProcessor != null) view = destinationProcessor.apply(view);
+		return getKernel().getValue().acceptsDestination(view, args);
 	}
 
 	@Override

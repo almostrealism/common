@@ -681,6 +681,9 @@ public abstract class Expression<T> implements
 	 */
 	public boolean isVariableReference() { return false; }
 
+	/** Returns {@code true} if this expression references {@code variable} as a whole, at no position. */
+	public boolean isReferenceTo(Variable<?, ?> variable) { return false; }
+
 	/**
 	 * Returns {@code true} if any subset of the children of this expression may be combined,
 	 * through {@link #generate(List)} of that subset, into one child that takes their place

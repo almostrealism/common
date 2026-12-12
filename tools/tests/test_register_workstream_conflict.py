@@ -6,7 +6,7 @@ its base (there is no trial-merge commit to build), so analysis.yaml's own
 state — a harness rescue branch, for one — sat without a workstream until
 someone registered it by hand.
 
-``.github/workflows/register-workstream.yaml`` closes that gap on
+``.github/workflows/pr-target-register-workstream.yaml`` closes that gap on
 ``pull_request_target``, which runs the base branch's copy of the workflow and
 needs no mergeable commit. That trigger grants a writable token and the
 repository's secrets in the base-repository context, so it is safe only while
@@ -33,7 +33,7 @@ import unittest
 import yaml
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "register-workstream.yaml")
+_WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "pr-target-register-workstream.yaml")
 _SCRIPT = "tools/ci/register-workstream.sh"
 
 # YAML 1.1 reads the unquoted key `on` as the boolean True; PyYAML follows it.
@@ -112,7 +112,7 @@ class RegisterWorkstreamConflictWorkflowTests(unittest.TestCase):
 
     def test_it_carries_the_controller_credential(self):
         """It holds the secret but runs no PR code — the same trust position as
-        cancel-merged-pr-runs.yaml's cancel-branch-jobs."""
+        pr-target-cancel-merged-pr-runs.yaml's cancel-branch-jobs."""
         self.assertIn("CF_ACCESS_CLIENT_SECRET", self.register_step["env"])
 
     def test_it_sets_the_settled_ci_trigger_so_the_merge_gate_can_start(self):

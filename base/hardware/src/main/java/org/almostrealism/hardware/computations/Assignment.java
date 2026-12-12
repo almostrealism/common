@@ -26,6 +26,7 @@ import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.expression.Expression;
@@ -50,7 +51,9 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationComputationAdapter;
 import org.almostrealism.hardware.jvm.JVMMemory;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
+import org.almostrealism.hardware.mem.MemoryRegionList;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -451,17 +454,56 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	/**
 	 * Isolates the given process within this assignment's context.
 	 *
-	 * <p>Skips isolation for the destination process to preserve its structure.</p>
+	 * <p>Skips isolation for the destination process to preserve its structure, and for a value
+	 * that is {@link Algebraic#isZero(Object) zero}: materialising a buffer of zeros only to copy
+	 * it into the destination gains nothing over writing the constant inline, and a zeros
+	 * computation refuses to be isolated.</p>
 	 *
 	 * @param process the process to isolate
-	 * @return the isolated process, or unchanged if it's the destination
+	 * @return the isolated process, or unchanged if it's the destination or a zero value
 	 */
 	@Override
 	public Process<Process<?, ?>, Runnable> isolate(Process<Process<?, ?>, Runnable> process) {
-		if (process == (Producer) getInputs().get(0))
+		if (process == (Producer) getInputs().get(0) || Algebraic.isZero(process))
 			return process;
 
 		return super.isolate(process);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>An assignment writes its destination, its first child, which is reported when the
+	 * assignment {@link #overwrites(Process) overwrites all of it}.</p>
+	 */
+	@Override
+	public ProcessCollection getDestinations() {
+		Collection<Process<?, ?>> children = getChildren();
+		if (children == null || children.isEmpty()) return ProcessCollection.empty(true);
+
+		Process<?, ?> destination = children.iterator().next();
+		return overwrites(destination) ?
+				ProcessCollection.complete(List.of(destination)) : ProcessCollection.empty(true);
+	}
+
+	/**
+	 * Returns whether this assignment writes every element of the memory beneath the given
+	 * destination: the destination is the provider of that memory, or a reshape of it, read
+	 * with no {@link Shape#getOrdering() ordering}, so that element {@code i} of the destination
+	 * is element {@code i} of the memory; this assignment writes as many elements as the
+	 * destination has; and those are at least as many as the provider's memory holds. Equal
+	 * extent alone proves nothing for a destination whose elements are chosen by an index, such
+	 * as a gather, a repeat or a permutation, which can write one element twice and another
+	 * never, so such a destination does not qualify.
+	 *
+	 * @param destination the destination of this assignment
+	 * @return true when every value the memory held before the assignment is replaced
+	 */
+	private boolean overwrites(Process<?, ?> destination) {
+		if (!(destination instanceof Shape) || !isFixedCount()) return false;
+
+		long extent = ((Shape<?>) destination).getShape().getTotalSizeLong();
+		return extent == getCountLong() * memLength && !MemoryRegionList.overwritten(destination, extent).isEmpty();
 	}
 
 	/**

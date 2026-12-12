@@ -685,6 +685,135 @@ public class Clap2TaggingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Two different clips scored in sequence through {@link Clap2#scores} against one vocabulary
+	 * each get the scores {@link Clap2#score} gives them, written to the same model-owned buffer,
+	 * so the second clip is not compared with the first clip's embedding.
+	 *
+	 * @throws IOException if the tokenizer resource cannot be read
+	 */
+	@Test(timeout = 900000)
+	public void compiledScoresMatchScoreForSuccessiveClips() throws IOException {
+		StateDictionary weights = new Clap2WeightFixture().weights(43);
+		Clap2 model = new Clap2(weights, probeTokenizer(), TEXT_LENGTH, WINDOW);
+		try {
+			List<String> tags = List.of("A deep kick drum hits.", "A piano plays notes.", "A bell rings.");
+			TagVocabulary vocabulary = TagVocabulary.of(tags);
+			try (PackedCollection low = clip(WINDOW + WINDOW / 3, 110, 220);
+				 PackedCollection high = clip(WINDOW / 2, 3100, 6700)) {
+				PackedCollection lowScores = model.scores(low, vocabulary);
+				double[] lowActual = lowScores.toArray(0, tags.size());
+				double[] lowExpected;
+				try (PackedCollection reference = model.score(low, vocabulary).evaluate()) {
+					lowExpected = reference.toArray(0, tags.size());
+				}
+
+				PackedCollection highScores = model.scores(high, vocabulary);
+				double[] highActual = highScores.toArray(0, tags.size());
+				double[] highExpected;
+				try (PackedCollection reference = model.score(high, vocabulary).evaluate()) {
+					highExpected = reference.toArray(0, tags.size());
+				}
+
+				assertTrue("both clips are written to the same model-owned buffer", lowScores == highScores);
+				assertEquals(tags.size(), lowScores.getShape().getTotalSize());
+				for (int t = 0; t < tags.size(); t++) {
+					assertEquals("first clip score " + t, lowExpected[t], lowActual[t], 1e-5);
+					assertEquals("second clip score " + t, highExpected[t], highActual[t], 1e-5);
+				}
+
+				double difference = 0;
+				for (int t = 0; t < tags.size(); t++) {
+					difference = Math.max(difference, Math.abs(lowActual[t] - highActual[t]));
+				}
+				assertTrue("the second clip must not be scored with the first clip's embedding", difference > 1e-3);
+			}
+		} finally {
+			model.destroy();
+			weights.destroy();
+		}
+	}
+
+	/**
+	 * The comparison of a vocabulary is compiled by the first {@link Clap2#scores} call and reused
+	 * by every later call for that vocabulary, which writes into the same buffer.
+	 *
+	 * @throws IOException if the tokenizer resource cannot be read
+	 */
+	@Test(timeout = 900000)
+	public void compiledScoresCompileOncePerVocabulary() throws IOException {
+		StateDictionary weights = new Clap2WeightFixture().weights(47);
+		Clap2 model = new Clap2(weights, probeTokenizer(), TEXT_LENGTH, WINDOW);
+		try {
+			TagVocabulary vocabulary = TagVocabulary.of(List.of("A piano plays notes.", "A bell rings."));
+			model.embed(vocabulary);
+			assertTrue("embedding alone compiles no comparison", model.compiledComparison(vocabulary) == null);
+
+			PackedCollection first;
+			try (PackedCollection waveform = clip(WINDOW, 220, 440)) {
+				first = model.scores(waveform, vocabulary);
+			}
+			Runnable comparison = model.compiledComparison(vocabulary);
+			assertTrue("the first score compiles the comparison", comparison != null);
+
+			for (int i = 0; i < 3; i++) {
+				try (PackedCollection waveform = clip(WINDOW + i * WINDOW / 4, 300 + 200 * i, 5000)) {
+					PackedCollection next = model.scores(waveform, vocabulary);
+					assertTrue("score " + i + " reuses the compiled comparison",
+							comparison == model.compiledComparison(vocabulary));
+					assertTrue("score " + i + " reuses the scores buffer", first == next);
+				}
+			}
+		} finally {
+			model.destroy();
+			weights.destroy();
+		}
+	}
+
+	/**
+	 * Evicting a vocabulary's tag embeddings releases its compiled comparison and scores buffer
+	 * with them, after which the vocabulary scores again, to the same values, through a new
+	 * comparison; destroying the model releases the scores buffer of every vocabulary it keeps.
+	 *
+	 * @throws IOException if the tokenizer resource cannot be read
+	 */
+	@Test(timeout = 900000)
+	public void compiledScoresAreReleasedWithTheirVocabulary() throws IOException {
+		JsonArray captions = referenceCaptions();
+		StateDictionary weights = new Clap2WeightFixture().weights(53);
+		Clap2 model = new Clap2(weights, probeTokenizer(), TEXT_LENGTH, WINDOW);
+		boolean destroyed = false;
+		try (PackedCollection waveform = clip(WINDOW, 220, 1760)) {
+			TagVocabulary vocabulary = TagVocabulary.of(List.of("A deep kick drum hits.", "A bell rings."));
+			PackedCollection scores = model.scores(waveform, vocabulary);
+			PackedCollection embeddings = model.embed(vocabulary);
+			double[] expected = scores.toArray(0, 2);
+
+			TagVocabulary newest = null;
+			for (int v = 0; v < Clap2.TAG_EMBEDDING_CACHE_SIZE; v++) {
+				newest = TagVocabulary.of(List.of(captions.get(v).getAsJsonObject().get("text").getAsString()));
+				model.embed(newest);
+			}
+
+			assertTrue("eviction releases the tag embeddings", embeddings.isDestroyed());
+			assertTrue("eviction releases the scores buffer", scores.isDestroyed());
+			assertTrue("eviction releases the comparison", model.compiledComparison(vocabulary) == null);
+
+			PackedCollection rescored = model.scores(waveform, vocabulary);
+			assertTrue("a vocabulary scored again gets a new buffer", rescored != scores);
+			assertVector("rescored", expected, rescored, 0);
+
+			PackedCollection kept = model.scores(waveform, newest);
+			model.destroy();
+			destroyed = true;
+			assertTrue("destroy releases the scores buffer", rescored.isDestroyed());
+			assertTrue("destroy releases every kept vocabulary's scores buffer", kept.isDestroyed());
+		} finally {
+			if (!destroyed) model.destroy();
+			weights.destroy();
+		}
+	}
+
+	/**
 	 * Text tags cannot be scored by a model loaded without a tokenizer.
 	 */
 	@Test(timeout = 60000)

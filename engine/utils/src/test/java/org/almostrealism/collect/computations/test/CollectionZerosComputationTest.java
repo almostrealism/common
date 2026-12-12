@@ -16,8 +16,10 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -25,7 +27,9 @@ import org.almostrealism.collect.CollectionProducerComputation;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionConstantComputation;
 import org.almostrealism.collect.computations.CollectionZerosComputation;
+import org.almostrealism.collect.computations.PackedCollectionRepeat;
 import org.almostrealism.collect.computations.SingleConstantComputation;
+import org.almostrealism.collect.computations.TraversableExpressionComputation;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -185,17 +189,13 @@ public class CollectionZerosComputationTest extends TestSuiteBase implements Col
 	}
 
 	/**
-	 * A zeros computation is a constant leaf, so {@code isolate()} must return a process
-	 * (itself) rather than throw — it is already maximally independent and needs no isolation,
-	 * matching {@link SingleConstantComputation#isolate()}.
-	 *
-	 * <p><strong>Regression:</strong> this method previously threw
-	 * {@link UnsupportedOperationException}, and this test previously asserted that throw. That
-	 * was a real defect: the optimization cascade ({@code ParallelProcess.optimize} /
-	 * {@code ReshapeProducer.optimize}) calls {@code isolate()} on every reachable process, so
-	 * the throw broke compilation of <em>any</em> graph containing a zeros computation — most
-	 * commonly a producer multiplied by a literal {@code 0.0}, which folds to one. See
-	 * {@link #multiplyByZeroConstantOptimizesAndEvaluatesToZero()}.</p>
+	 * Calling {@code isolate()} directly on a zeros computation always throws
+	 * {@link UnsupportedOperationException}: no parent benefits from materialising a buffer of
+	 * zeros instead of an inline constant, so reaching this method means some operation failed
+	 * to collapse a zero. The optimizer never reaches it, because a zeros is a
+	 * {@link Process#isConstantLeaf() constant leaf} that
+	 * {@link Process#isolationPermitted(java.util.function.Supplier)} refuses; that path is
+	 * covered by {@code ConstantLeafIsolationTest}.
 	 */
 	@Test(timeout = 5000)
 	public void isolateAlwaysThrows() {
@@ -342,6 +342,66 @@ public class CollectionZerosComputationTest extends TestSuiteBase implements Col
 		CollectionProducer deltaZeros = zeros.delta(target);
 		assertTrue("Delta of zeros should be zero",
 				((CollectionZerosComputation) deltaZeros).isZero());
+	}
+
+	/**
+	 * A constant fill larger than the constant-isolation threshold is not an isolation target:
+	 * a zeros must never be isolated, and a single repeated value is no cheaper to read from a
+	 * buffer than to inline. Optimizing a large zeros therefore does not reach {@code isolate()}.
+	 */
+	@Test(timeout = 30000)
+	public void largeConstantFillsAreNotIsolationTargets() {
+		long size = TraversableExpressionComputation.isolationConstantSizeThreshold * 2;
+		TraversalPolicy shape = shape((int) size);
+		CollectionZerosComputation zeros = new CollectionZerosComputation(shape);
+		SingleConstantComputation ones = new SingleConstantComputation(shape, 1.0);
+
+		Assert.assertFalse(zeros.isIsolationTarget(ProcessContext.base()));
+		Assert.assertFalse(ones.isIsolationTarget(ProcessContext.base()));
+
+		try (PackedCollection result = zeros.evaluate()) {
+			Assert.assertEquals(size, result.getMemLength());
+			Assert.assertEquals(0.0, result.toDouble((int) size - 1), 0.0);
+		}
+	}
+
+	/**
+	 * A repeat of a zeros, nested through a reshape and a second repeat, collapses to a zeros,
+	 * and a repeat built directly over a zeros is zero and never isolated for its size, so
+	 * optimizing either never asks the zeros to isolate.
+	 */
+	@Test(timeout = 30000)
+	public void largeRepeatOfZerosIsNotIsolated() {
+		int rows = Math.toIntExact(TraversableExpressionComputation.isolationConstantSizeThreshold / 4);
+		CollectionProducer repeated = repeat(2, repeat(4, zeros(shape(rows))).reshape(shape(4 * rows)));
+		Assert.assertTrue(Algebraic.isZero(repeated));
+
+		PackedCollectionRepeat direct = new PackedCollectionRepeat(8, zeros(shape(rows)));
+		Assert.assertTrue(direct.isZero());
+		Assert.assertFalse(direct.isIsolationTarget(ProcessContext.base()));
+
+		try (PackedCollection result = repeated.evaluate()) {
+			Assert.assertEquals(8L * rows, result.getMemLength());
+			Assert.assertEquals(0.0, result.toDouble(8 * rows - 1), 0.0);
+		}
+	}
+
+	/**
+	 * A repeat of a single zero-valued constant such as {@code c(0.0)} keeps the constant's
+	 * reshape path rather than collapsing to a zeros, so it remains a floating-point constant
+	 * when it is an operand of a typed function such as {@code min}.
+	 */
+	@Test(timeout = 30000)
+	public void repeatOfZeroConstantStaysConstant() {
+		CollectionProducer zero = c(0.0);
+		CollectionProducer repeated = repeat(4, zero);
+		Assert.assertTrue(repeated instanceof SingleConstantComputation);
+		Assert.assertFalse(repeated instanceof CollectionZerosComputation);
+		Assert.assertEquals(4, shape(repeated).getTotalSize());
+
+		try (PackedCollection result = repeated.evaluate()) {
+			Assert.assertEquals(0.0, result.toDouble(3), 0.0);
+		}
 	}
 
 	/**

@@ -209,10 +209,10 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 	 * function it calls may change other values as well, which
 	 * {@link #containsAssignment(ArrayVariable, long, long)} accounts for.</p>
 	 *
-	 * <p>This override, like the one of {@link #appendReadPositions(ReadPositions)}, is required
-	 * even though it only defers to {@link Expression}: a method inherits conflicting defaults of
-	 * it from {@link io.almostrealism.expression.ExpressionReferences} and {@link Statement}, and
-	 * must choose one.</p>
+	 * <p>This override is required even though it only defers to {@link Expression}: a method
+	 * inherits conflicting defaults of it from
+	 * {@link io.almostrealism.expression.ExpressionReferences} and {@link Statement}, and must
+	 * choose one.</p>
 	 */
 	@Override
 	public void appendAssignedNames(Set<String> names) {
@@ -222,12 +222,14 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>What evaluating the call reads, as for any other {@link Expression}: the reads of its
-	 * arguments.</p>
+	 * <p>Every position: like what it writes ({@link #containsAssignment(ArrayVariable, long, long)}),
+	 * what the called function reads cannot be read off the call, whose arguments are only part of
+	 * it. A scope that calls only its required scopes accounts for their reads through
+	 * {@link Scope#isCallingOnlyRequiredScopes()} on its methods, not through the call itself.</p>
 	 */
 	@Override
 	public void appendReadPositions(ReadPositions reads) {
-		super.appendReadPositions(reads);
+		reads.addEverything();
 	}
 
 	/** {@inheritDoc} */
@@ -263,6 +265,32 @@ public class Method<T> extends Expression<T> implements Statement<Expression<?>>
 	 * @return the unmodifiable argument list
 	 */
 	public List<Expression<?>> getArguments() { return getChildren(); }
+
+	/**
+	 * Returns whether this method is a plain call of {@code scope}, as {@link Scope#call(Expression[])}
+	 * makes it when given no further parameters: a call, by name and with no member, of the function
+	 * generated for {@code scope}, whose arguments are exactly references to the argument variables of
+	 * {@code scope}, in order, none of them renamed. The function such a call runs reads and writes
+	 * nothing but what {@code scope} itself reads and writes, so the call can be analyzed through it.
+	 *
+	 * @param scope a scope that may be generated as a separate function
+	 * @return true if this method is a plain call of {@code scope}
+	 */
+	public boolean isCallOf(Scope<?> scope) {
+		if (getMember() != null || arrayVariableReplacements != null || !Objects.equals(getName(), scope.getName())) {
+			return false;
+		}
+
+		List<? extends ArrayVariable<?>> parameters = scope.getArgumentVariables();
+		List<Expression<?>> arguments = getArguments();
+		if (arguments.size() != parameters.size()) return false;
+
+		for (int i = 0; i < arguments.size(); i++) {
+			if (!arguments.get(i).isReferenceTo(parameters.get(i))) return false;
+		}
+
+		return true;
+	}
 
 	/**
 	 * {@inheritDoc}

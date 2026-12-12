@@ -1,0 +1,297 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.data.test;
+
+import org.almostrealism.audio.data.InstrumentClassification;
+import org.almostrealism.audio.data.OverridableValue;
+import org.almostrealism.audio.data.SampleOrigin;
+import org.almostrealism.audio.data.Tempo;
+import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.tone.KeyPosition;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.Scale;
+import org.almostrealism.audio.tone.ScaleShape;
+import org.almostrealism.audio.tone.WesternChromatic;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+/**
+ * Verifies the in-memory contract of the instrument/type, key, tempo and origin
+ * metadata on {@link WaveDetails} — a user override takes precedence over the
+ * computed value, and writing the computed slot (as re-analysis does) never
+ * disturbs the override — and the identity of the general {@link MusicalKey}:
+ * octave-free, spelling-free, with mode carried as a {@link org.almostrealism.audio.tone.ScaleShape}.
+ */
+public class SampleMetadataTest extends TestSuiteBase {
+
+	/** C-origin pitch class of C. */
+	private static final int C = 0;
+	/** C-origin pitch class of D. */
+	private static final int D = 2;
+	/** C-origin pitch class of F. */
+	private static final int F = 5;
+	/** C-origin pitch class of F#. */
+	private static final int F_SHARP = 6;
+	/** C-origin pitch class of A. */
+	private static final int A = 9;
+
+	/**
+	 * Builds a key under the Western chromatic system.
+	 *
+	 * @param tonicClass the C-origin tonic pitch class
+	 * @param confidence the confidence, or {@code null}
+	 * @param minor      {@code true} for a minor scale, {@code false} for major
+	 * @return the key
+	 */
+	private static MusicalKey key(int tonicClass, Double confidence, boolean minor) {
+		return new MusicalKey(WesternChromaticSystem.INSTANCE, tonicClass,
+				minor ? WesternScales.minorShape() : WesternScales.majorShape(), confidence);
+	}
+
+	/** A new record carries none of the metadata. */
+	@Test(timeout = 10000)
+	public void absentByDefault() {
+		WaveDetails details = new WaveDetails("id");
+		Assert.assertNull(details.getInstrument());
+		Assert.assertNull(details.getKey());
+		Assert.assertNull(details.getTempo());
+		Assert.assertFalse(details.hasOrigin());
+		Assert.assertNull(details.getOrigin());
+		Assert.assertFalse(details.isInstrumentUserSet());
+		Assert.assertFalse(details.isKeyUserSet());
+		Assert.assertFalse(details.isTempoUserSet());
+		Assert.assertTrue(details.getKeyValue().isEmpty());
+	}
+
+	/** With only a computed value, the resolved accessors return it and report it as not user-set. */
+	@Test(timeout = 10000)
+	public void computedOnlyResolvesToComputed() {
+		WaveDetails details = new WaveDetails("id");
+		MusicalKey key = key(A, 0.8, true);
+		Tempo tempo = new Tempo(120.5, 0.6);
+		InstrumentClassification instrument = new InstrumentClassification("kick", 0.9, "classifier-a");
+		details.setComputedKey(key);
+		details.setComputedTempo(tempo);
+		details.setComputedInstrument(instrument);
+
+		Assert.assertEquals(key, details.getKey());
+		Assert.assertEquals(tempo, details.getTempo());
+		Assert.assertEquals(instrument, details.getInstrument());
+		Assert.assertFalse(details.isKeyUserSet());
+		Assert.assertFalse(details.isTempoUserSet());
+		Assert.assertFalse(details.isInstrumentUserSet());
+	}
+
+	/** With both slots set, the override wins and is reported as user-set. */
+	@Test(timeout = 10000)
+	public void overrideTakesPrecedence() {
+		WaveDetails details = new WaveDetails("id");
+		details.setComputedKey(key(A, 0.8, true));
+		details.setComputedTempo(new Tempo(120.0, 0.6));
+		details.setComputedInstrument(new InstrumentClassification("kick", 0.9, "classifier-a"));
+
+		MusicalKey userKey = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, C, WesternScales.majorShape());
+		Tempo userTempo = Tempo.userSet(60.0);
+		InstrumentClassification userInstrument = InstrumentClassification.userSet("snare");
+		details.setKeyOverride(userKey);
+		details.setTempoOverride(userTempo);
+		details.setInstrumentOverride(userInstrument);
+
+		Assert.assertEquals(userKey, details.getKey());
+		Assert.assertEquals(userTempo, details.getTempo());
+		Assert.assertEquals(userInstrument, details.getInstrument());
+		Assert.assertTrue(details.isKeyUserSet());
+		Assert.assertTrue(details.isTempoUserSet());
+		Assert.assertTrue(details.isInstrumentUserSet());
+		Assert.assertNull("a user correction carries no confidence", details.getKey().confidence());
+		Assert.assertNull(details.getInstrument().classifierIdentifier());
+
+		details.setKeyOverride(null);
+		Assert.assertEquals("clearing the override falls back to the computed key",
+				A, details.getKey().tonicClass());
+		Assert.assertFalse(details.isKeyUserSet());
+	}
+
+	/**
+	 * Re-analysis writes only the computed slot: the user override survives
+	 * unchanged and still resolves, while the new estimate is retained beside it.
+	 */
+	@Test(timeout = 10000)
+	public void reanalysisNeverOverwritesOverride() {
+		WaveDetails details = new WaveDetails("id");
+		MusicalKey userKey = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, D, WesternScales.minorShape());
+		Tempo userTempo = Tempo.userSet(90.0);
+		InstrumentClassification userInstrument = InstrumentClassification.userSet("pad");
+		details.setKeyOverride(userKey);
+		details.setTempoOverride(userTempo);
+		details.setInstrumentOverride(userInstrument);
+
+		MusicalKey estimate = key(F, 0.4, false);
+		details.setComputedKey(estimate);
+		details.setComputedTempo(new Tempo(180.0, 0.3));
+		details.setComputedInstrument(new InstrumentClassification("lead", 0.2, "classifier-b"));
+
+		Assert.assertEquals(userKey, details.getKeyOverride());
+		Assert.assertEquals(userKey, details.getKey());
+		Assert.assertEquals(userTempo, details.getTempo());
+		Assert.assertEquals(userInstrument, details.getInstrument());
+		Assert.assertEquals("the machine estimate is retained", estimate, details.getComputedKey());
+		Assert.assertEquals(180.0, details.getComputedTempo().bpm(), 0.0);
+		Assert.assertEquals("lead", details.getComputedInstrument().label());
+	}
+
+	/** The holder applies the precedence rule and its updates leave the other slot alone. */
+	@Test(timeout = 10000)
+	public void overridableValueSlotsAreIndependent() {
+		OverridableValue<String> value = OverridableValue.<String>empty().withComputed("a");
+		Assert.assertEquals("a", value.resolved());
+		Assert.assertFalse(value.isUserSet());
+
+		OverridableValue<String> corrected = value.withOverride("b");
+		Assert.assertEquals("b", corrected.resolved());
+		Assert.assertTrue(corrected.isUserSet());
+		Assert.assertEquals("a", corrected.computed());
+		Assert.assertEquals("the original is immutable", null, value.override());
+
+		OverridableValue<String> reanalysed = corrected.withComputed("c");
+		Assert.assertEquals("b", reanalysed.override());
+		Assert.assertEquals("b", reanalysed.resolved());
+		Assert.assertFalse(reanalysed.isEmpty());
+		Assert.assertTrue(reanalysed.withComputed(null).withOverride(null).isEmpty());
+	}
+
+	/** The origin is held exactly as given. */
+	@Test(timeout = 10000)
+	public void originRecordedAsGiven() {
+		WaveDetails details = new WaveDetails("id");
+		SampleOrigin origin = new SampleOrigin("", "Pack é", null);
+		details.setOrigin(origin);
+		Assert.assertTrue(details.hasOrigin());
+		Assert.assertEquals("", details.getOrigin().sourceName());
+		Assert.assertEquals("Pack é", details.getOrigin().packName());
+		Assert.assertNull(details.getOrigin().sourceUrl());
+	}
+
+	/**
+	 * Key identity is {@code (system, tonicClass, scaleShape)}: it ignores the
+	 * octave a tonic is rendered at and the spelling the scale is named with, but
+	 * distinguishes tonic, mode and confidence.
+	 */
+	@Test(timeout = 10000)
+	public void keyIdentityIsOctaveAndSpellingFree() {
+		MusicalKey cMajor = key(C, 0.5, false);
+		MusicalKey cMajorAgain = key(C, 0.5, false);
+		Assert.assertEquals("identity is value-based", cMajor, cMajorAgain);
+		Assert.assertEquals(cMajor.hashCode(), cMajorAgain.hashCode());
+
+		// A different tonic, mode or confidence is a different key.
+		Assert.assertNotEquals(cMajor, key(C, 0.5, true));
+		Assert.assertNotEquals(cMajor, key(A, 0.5, false));
+		Assert.assertNotEquals(cMajor, key(C, 0.6, false));
+
+		// The scale shape's advisory name is not part of identity: the same
+		// interval pattern under a different name is the same key.
+		MusicalKey renamed = new MusicalKey(WesternChromaticSystem.INSTANCE, C,
+				new ScaleShape(new int[] {2, 2, 1, 2, 2, 2, 1}, "ionian"), 0.5);
+		Assert.assertEquals("an advisory name is not identity", cMajor, renamed);
+
+		// Rendering at different octaves yields different positions for the same key.
+		KeyPosition<?> low = cMajor.tonicKeyPosition(2);
+		KeyPosition<?> high = cMajor.tonicKeyPosition(4);
+		Assert.assertNotEquals(low.position(), high.position());
+	}
+
+	/**
+	 * The tonic resolves through the system's C-origin to the expected
+	 * {@link WesternChromatic} note, three semitones above A0 for pitch class 0.
+	 */
+	@Test(timeout = 10000)
+	public void tonicResolvesWithCOrigin() {
+		// C at scientific octave 4 is middle C (C4, position 39), proving 0 = C, not A.
+		Assert.assertEquals(WesternChromatic.C4, key(C, null, false).tonicKeyPosition(4));
+		// A at scientific octave 4 is concert A (A4, position 48).
+		Assert.assertEquals(WesternChromatic.A4, key(A, null, true).tonicKeyPosition(4));
+		Assert.assertEquals(39, key(C, null, false).tonicKeyPosition(4).position());
+	}
+
+	/** The scale reconstructs the mode's notes by walking its intervals from the tonic. */
+	@Test(timeout = 10000)
+	public void scaleReconstructsFromShape() {
+		Scale<?> cMajor = key(C, null, false).scale(4);
+		Assert.assertEquals(7, cMajor.length());
+		Assert.assertEquals(WesternChromatic.C4, cMajor.valueAt(0));
+		Assert.assertEquals(WesternChromatic.D4, cMajor.valueAt(1));
+		Assert.assertEquals(WesternChromatic.E4, cMajor.valueAt(2));
+		Assert.assertEquals(WesternChromatic.F4, cMajor.valueAt(3));
+		Assert.assertEquals(WesternChromatic.G4, cMajor.valueAt(4));
+		Assert.assertEquals(WesternChromatic.A4, cMajor.valueAt(5));
+		Assert.assertEquals(WesternChromatic.B4, cMajor.valueAt(6));
+
+		// Minor flattens the third, sixth and seventh relative to major.
+		Scale<?> aMinor = key(A, null, true).scale(4);
+		Assert.assertEquals(WesternChromatic.A4, aMinor.valueAt(0));
+		Assert.assertEquals(WesternChromatic.C5, aMinor.valueAt(2));
+
+		// A key with no scale shape has no scale.
+		Assert.assertNull(MusicalKey.userSet(WesternChromaticSystem.INSTANCE, F_SHARP, null).scale(4));
+	}
+
+	/** A user-set key carries no confidence. */
+	@Test(timeout = 10000)
+	public void userSetCarriesNoConfidence() {
+		MusicalKey userKey = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, F_SHARP, WesternScales.minorShape());
+		Assert.assertNull(userKey.confidence());
+		Assert.assertEquals(F_SHARP, userKey.tonicClass());
+		Assert.assertEquals(WesternScales.minorShape(), userKey.scaleShape());
+	}
+
+	/**
+	 * A key requires a pitch system and a tonic within that system's period, and an
+	 * instrument classification requires a label.
+	 */
+	@Test(timeout = 10000)
+	public void valueTypesRejectMissingComponents() {
+		assertRejected(() -> new MusicalKey(null, C, WesternScales.majorShape(), null), NullPointerException.class);
+		// Tonic must be a pitch class in [0, 12) for the Western system.
+		assertRejected(() -> new MusicalKey(WesternChromaticSystem.INSTANCE, 12, WesternScales.majorShape(), null),
+				IllegalArgumentException.class);
+		assertRejected(() -> new MusicalKey(WesternChromaticSystem.INSTANCE, -1, WesternScales.majorShape(), null),
+				IllegalArgumentException.class);
+		assertRejected(() -> new InstrumentClassification(null, null, null), NullPointerException.class);
+	}
+
+	/**
+	 * Asserts that running the given construction throws the expected exception.
+	 *
+	 * @param construction the construction expected to be rejected
+	 * @param expected     the exception type expected
+	 */
+	private void assertRejected(Runnable construction, Class<? extends RuntimeException> expected) {
+		try {
+			construction.run();
+		} catch (RuntimeException e) {
+			if (!expected.isInstance(e)) {
+				Assert.fail("expected " + expected.getSimpleName() + " but got " + e.getClass().getSimpleName());
+			}
+			return;
+		}
+		Assert.fail("expected the construction to be rejected");
+	}
+}

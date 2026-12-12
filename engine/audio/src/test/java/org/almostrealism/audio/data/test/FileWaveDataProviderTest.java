@@ -23,8 +23,14 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import org.apache.commons.codec.digest.DigestUtils;
+
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 
 /**
  * Behavioral tests for {@link FileWaveDataProvider}'s lazily loaded header
@@ -210,6 +216,85 @@ public class FileWaveDataProviderTest extends TestSuiteBase {
 			Assert.assertTrue("the exception message must name the provider key",
 					e.getMessage().contains(missing.getPath()));
 		}
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#getIdentifier()} reports an absent identifier
+	 * (rather than throwing) for a file that cannot be read yet, caches nothing for
+	 * it, and reports the file's MD5 hash once it can be read: the identifier
+	 * cache must tolerate a mapping function that yields no value, and a later
+	 * call must recompute it instead of remembering the earlier absence.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void identifierIsAbsentUntilTheFileCanBeRead() throws IOException {
+		File pending = new File(System.getProperty("java.io.tmpdir"),
+				"ar-filewaveprovider-identifier-" + System.nanoTime() + ".wav");
+		pending.deleteOnExit();
+		FileWaveDataProvider provider = new FileWaveDataProvider(pending);
+
+		Assert.assertNull("an unreadable file has no identifier", provider.getIdentifier());
+		Assert.assertNull("an absent identifier is not cached as a value", provider.getIdentifier());
+
+		File source = writeWav(1, 50);
+		Files.copy(source.toPath(), pending.toPath());
+
+		String expected;
+		try (InputStream in = Files.newInputStream(pending.toPath())) {
+			expected = DigestUtils.md5Hex(in);
+		}
+
+		Assert.assertEquals("the identifier is the MD5 hash once the file is readable",
+				expected, provider.getIdentifier());
+		Assert.assertEquals("a second provider for the same path shares the identifier",
+				expected, new FileWaveDataProvider(pending).getIdentifier());
+	}
+
+	/**
+	 * {@link FileWaveDataProvider#forget(String)} clears both path-keyed caches. A
+	 * path that failed to read stays unreadable after a valid WAV is written there,
+	 * and its old identifier persists, until the path is forgotten; after that a new
+	 * provider reads the new file and hashes its current bytes. Forgetting a null
+	 * path, or a path with nothing cached, is a no-op.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void forgetClearsCorruptRecordAndIdentifier() throws IOException {
+		File file = File.createTempFile("ar-filewaveprovider-forget", ".wav");
+		file.deleteOnExit();
+		Files.write(file.toPath(), "this is not a wav".getBytes(StandardCharsets.UTF_8));
+		String path = file.getPath();
+
+		String malformedId = new FileWaveDataProvider(file).getIdentifier();
+		try {
+			new FileWaveDataProvider(file).getSampleRate();
+			Assert.fail("Expected a RuntimeException for a malformed WAV");
+		} catch (RuntimeException expected) {
+			Assert.assertTrue(expected.getCause() instanceof IOException);
+		}
+
+		Files.copy(writeWav(1, 50).toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+		Assert.assertFalse("the corrupt record outlives the rewrite until forgotten",
+				new FileWaveDataProvider(file).isReadable());
+		Assert.assertEquals("the old identifier outlives the rewrite until forgotten",
+				malformedId, new FileWaveDataProvider(file).getIdentifier());
+
+		FileWaveDataProvider.forget(null);
+		FileWaveDataProvider.forget(path + ".never-read");
+		FileWaveDataProvider.forget(path);
+
+		String expected;
+		try (InputStream in = Files.newInputStream(file.toPath())) {
+			expected = DigestUtils.md5Hex(in);
+		}
+
+		FileWaveDataProvider fresh = new FileWaveDataProvider(file);
+		Assert.assertTrue("a forgotten path is read again", fresh.isReadable());
+		Assert.assertEquals(44100, fresh.getSampleRate());
+		Assert.assertNotEquals(malformedId, expected);
+		Assert.assertEquals("a forgotten path is hashed again", expected, fresh.getIdentifier());
 	}
 
 	/**

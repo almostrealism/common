@@ -226,3 +226,31 @@ jobs:
           STARTED_AFTER="$(date -u -d "$ATTEMPT_STARTED_AT" +%s)000"
           export STARTED_AFTER
           bash ./tools/ci/submit-staged-request.sh auto-resolve-request
+
+      # A request was staged but the submit job failed — the controller refused
+      # it (submit-staged-request.sh has already marked the commit in that case),
+      # or an earlier step did (the jobs query for the Node decision, the
+      # download). Either way no agent is working, yet the staged
+      # `auto-resolve-request` artifact would otherwise read as `ci: auto-fix`
+      # forever. Mark the head commit `remediation-rejected` so the rejection is
+      # visible on the pull request and the labeller does not report it as a fix
+      # in progress. Best-effort and idempotent: the same context overwrites a
+      # mark submit-staged-request.sh already set.
+      - name: Record a staged request that was not submitted
+        if: failure() && hashFiles('auto-resolve-request/submit.env') != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # shellcheck source=tools/ci/github-api.sh
+          . ./tools/ci/github-api.sh
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if ci_gh_api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${HEAD_SHA}" \
+              -f state=failure -f context=remediation-rejected \
+              -f "description=auto-resolve was staged but not submitted; no agent is working" \
+              -f "target_url=${run_url}" > /dev/null; then
+            echo "::notice::Marked ${HEAD_SHA} remediation-rejected after a failed submit job"
+          else
+            echo "::warning::Could not mark ${HEAD_SHA} remediation-rejected"
+          fi

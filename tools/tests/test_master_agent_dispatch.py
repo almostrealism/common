@@ -28,6 +28,8 @@ import yaml
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _WORKFLOW = os.path.join(_REPO_ROOT, ".github", "workflows", "master-agent-dispatch.yaml")
+_MASTER_FAILURE = os.path.join(
+    _REPO_ROOT, ".github", "workflows", "master-failure-dispatch.yaml")
 
 # YAML 1.1 reads the unquoted key `on` as the boolean True; PyYAML follows it.
 _ON = True
@@ -43,7 +45,7 @@ _QA_SCRIPTS = [
 # The QA rounds running as pilots. A pilot participates in the shared backlog
 # gate like every QA round; promoting one to a full-cadence round means
 # removing it here.
-_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa")
+_PILOTS = ("flaky-qa", "concept-qa", "generalization-qa", "backlog-triage", "security-qa")
 
 # The jobs that start planning rounds, which share the MAX_PROJECT_BRANCHES
 # limit and so must share one concurrency group.
@@ -214,6 +216,8 @@ class MasterAgentDispatchTests(unittest.TestCase):
             "performance-qa": 2,
             "pdsl-qa": 5,
             "qa-retrospective": 7,
+            "backlog-triage": 1,
+            "security-qa": 7,
         }
         actual = {name: int(job["env"]["MIN_INTERVAL_DAYS"])
                   for name, job in self.qa_jobs.items()}
@@ -1212,6 +1216,200 @@ class MasterAgentDispatchTests(unittest.TestCase):
         self.assertEqual(
             json.loads(self.jobs["qa-retrospective"]["with"]["phase-configs"])["primary"],
             primary)
+        self.assertEqual(
+            {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"},
+            primary)
+
+    def test_the_planner_role_is_granted_only_to_the_rounds_that_escalate(self):
+        """The planner role lets a round edit a task it does not own — which is
+        how the master-blocking escalation raises a `backlog` task (priority, the
+        `ready` stage and the active release). It is a privilege, so it is
+        granted to exactly the rounds whose prompt performs that raise: the
+        master-fix round (in master-failure-dispatch.yaml) and the backlog-triage
+        round, and no other QA round. A grant spreading to every round is what
+        this pins against."""
+        granted = {name for name, caller in self.jobs.items()
+                   if caller.get("uses", "").endswith("qa-round.yaml")
+                   and str(caller.get("with", {}).get("tracker-capabilities", "")).strip()}
+        self.assertEqual({"backlog-triage"}, granted,
+                         "only backlog-triage should grant a tracker role among the "
+                         "master-agent-dispatch QA rounds")
+        self.assertEqual(
+            "planner", self.jobs["backlog-triage"]["with"]["tracker-capabilities"])
+
+        with open(_MASTER_FAILURE) as f:
+            master_fix = yaml.safe_load(f)["jobs"]["master-fix"]
+        self.assertTrue(master_fix.get("uses", "").endswith("qa-round.yaml"))
+        self.assertEqual("planner", master_fix["with"]["tracker-capabilities"])
+
+    def test_the_backlog_triage_pilot_does_not_raise_the_open_pr_limit(self):
+        """The backlog-triage round is a pilot like the flaky hunt, the concept
+        round and the generalization round: it is gated by the shared backlog
+        limit like every QA round and passes the shared value, and adding it did
+        not raise MAX_OPEN_PRS, which is the reviewer's capacity and not a count
+        of rounds."""
+        self.assertIn("backlog-triage", self.qa_jobs,
+                      "the backlog-triage pilot must be a QA round")
+        self.assertEqual("14", self.workflow["env"]["MAX_OPEN_PRS"])
+        self.assertEqual(self.workflow["env"]["MAX_OPEN_PRS"],
+                         str(self.jobs["backlog-triage"]["with"]["max-open-prs"]))
+        gate = next(s for s in self.qa_jobs["backlog-triage"]["steps"]
+                    if "qa-cadence.sh" in s.get("run", ""))
+        self.assertEqual("true", gate["env"].get("CHECK_BACKLOG"))
+        full_cadence = [name for name in self.qa_jobs if name not in _PILOTS]
+        self.assertNotIn("backlog-triage", full_cadence)
+
+    def test_the_backlog_triage_round_is_wired_like_every_qa_round(self):
+        """The shared per-round checks above iterate over the discovered QA
+        jobs; this names the backlog-triage round so a discovery change cannot
+        drop it from them unnoticed. Its intake check precedes its gate, its
+        gate sets a PR grace window and reads its own interval override, its
+        archive step skips a forced run, and its workstream is registered
+        directly before the submission."""
+        job = self.qa_jobs["backlog-triage"]
+        steps = job["steps"]
+
+        def index(script):
+            return next(i for i, s in enumerate(steps) if script in s.get("run", ""))
+
+        self.assertLess(index("automated-intake.sh"), index("qa-cadence.sh"),
+                        "intake must be asked before the cadence gate")
+        gate = steps[index("qa-cadence.sh")]
+        self.assertEqual("qa/backlog-triage-", job["env"]["BRANCH_PREFIX"])
+        self.assertGreater(int(gate["env"]["PR_GRACE_HOURS"]), 0)
+        self.assertEqual("${{ github.event.inputs.ignore_interval_backlog_triage || 'false' }}",
+                         gate["env"]["IGNORE_INTERVAL"])
+        archive = steps[index("archive-stale-workstreams.sh")]
+        self.assertIn("steps.decide.outputs.reason != 'forced'", archive.get("if", ""))
+        self.assertEqual(index("register-workstream.sh") + 1, index("submit-agent-job.sh"))
+        self.assertEqual("backlog-triage",
+                         self.jobs["backlog-triage"]["concurrency"]["group"])
+        self.assertIn("backlog-triage",
+                      self.workflow[_ON]["workflow_dispatch"]["inputs"]["agent"]["options"])
+
+    def test_the_backlog_triage_round_is_tracker_only_with_the_planner_role(self):
+        """The round edits tasks it does not own, so its workstream holds the
+        planner role. It changes no files, so it opens no draft and carries no
+        enforce-changes (a run that commits nothing settles like a defect hunt
+        with no finding, rather than looping or reporting DEGRADED) and no
+        REQUIRED_LABELS (it reads tools and writes tracker, needing no Metal).
+        Its template is this repository's own, passed by path, and must name the
+        round's reversibility rules so the round never closes or promotes beyond
+        what a person approves."""
+        caller = self.jobs["backlog-triage"]
+        self.assertEqual("planner", caller["with"]["tracker-capabilities"])
+        prompt = caller["with"]["prompt"]
+        self.assertEqual("tools/ci/prompts/backlog-triage.txt", prompt)
+        self.assertTrue(os.path.isfile(os.path.join(_REPO_ROOT, prompt)))
+
+        job = self.qa_jobs["backlog-triage"]
+        register = next(s for s in job["steps"]
+                        if "register-workstream.sh" in s.get("run", ""))
+        self.assertEqual("planner", register["env"]["TRACKER_CAPABILITIES"])
+        submit = next(s for s in job["steps"]
+                      if "submit-agent-job.sh" in s.get("run", ""))
+        env = submit["env"]
+        self.assertNotEqual("true", env.get("PR_DRAFT", "false"))
+        self.assertEqual("false", env.get("ENFORCE_CHANGES", "false"))
+        self.assertEqual("", env.get("REQUIRED_LABELS", ""))
+
+        with open(os.path.join(_REPO_ROOT, prompt)) as f:
+            text = f.read()
+        # The reversibility contract the round must state: fold with an artifact
+        # and never close, list already-fixed candidates against master, raise
+        # master blockers through the shared fragment, and leave closing and
+        # non-blocking promotion to a person.
+        for phrase in ("tracker_add_artifact", "reversible", "origin/master",
+                       "@include raise-master-blocking.txt", "send_message",
+                       "What stays with a person", "changes no files"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_the_security_pilot_does_not_raise_the_open_pr_limit(self):
+        """The security round is a pilot like the flaky hunt, the concept and
+        generalization rounds and backlog-triage: it is gated by the shared
+        backlog limit like every QA round and passes the shared value, and adding
+        it did not raise MAX_OPEN_PRS, which is the reviewer's capacity and not a
+        count of rounds. A security finding is slower to review and handle than a
+        defect fix, so findings must not out-run the owner, which is why it stays
+        a pilot on the shared budget rather than claiming its own slice."""
+        self.assertIn("security-qa", self.qa_jobs,
+                      "the security pilot must be a QA round")
+        self.assertEqual("14", self.workflow["env"]["MAX_OPEN_PRS"])
+        self.assertEqual(self.workflow["env"]["MAX_OPEN_PRS"],
+                         str(self.jobs["security-qa"]["with"]["max-open-prs"]))
+        gate = next(s for s in self.qa_jobs["security-qa"]["steps"]
+                    if "qa-cadence.sh" in s.get("run", ""))
+        self.assertEqual("true", gate["env"].get("CHECK_BACKLOG"))
+        full_cadence = [name for name in self.qa_jobs if name not in _PILOTS]
+        self.assertNotIn("security-qa", full_cadence)
+
+    def test_the_security_round_is_wired_like_every_qa_round(self):
+        """The shared per-round checks above iterate over the discovered QA jobs;
+        this names the security round so a discovery change cannot drop it from
+        them unnoticed. Its intake check precedes its gate, its gate sets a PR
+        grace window and reads its own interval override, its archive step skips a
+        forced run, and its workstream is registered directly before the
+        submission."""
+        job = self.qa_jobs["security-qa"]
+        steps = job["steps"]
+
+        def index(script):
+            return next(i for i, s in enumerate(steps) if script in s.get("run", ""))
+
+        self.assertLess(index("automated-intake.sh"), index("qa-cadence.sh"),
+                        "intake must be asked before the cadence gate")
+        gate = steps[index("qa-cadence.sh")]
+        self.assertEqual("qa/security-", job["env"]["BRANCH_PREFIX"])
+        self.assertGreater(int(gate["env"]["PR_GRACE_HOURS"]), 0)
+        self.assertEqual("${{ github.event.inputs.ignore_interval_security || 'false' }}",
+                         gate["env"]["IGNORE_INTERVAL"])
+        archive = steps[index("archive-stale-workstreams.sh")]
+        self.assertIn("steps.decide.outputs.reason != 'forced'", archive.get("if", ""))
+        self.assertEqual(index("register-workstream.sh") + 1, index("submit-agent-job.sh"))
+        self.assertEqual("security-qa", self.jobs["security-qa"]["concurrency"]["group"])
+        self.assertIn("security",
+                      self.workflow[_ON]["workflow_dispatch"]["inputs"]["agent"]["options"])
+
+    def test_the_security_round_is_a_test_locked_max_effort_round_with_its_own_template(self):
+        """Security reasoning — is this reachable, what is the real impact, is this
+        input trusted — is the synthesis a model under-thinks, so the round pins
+        claude/opus at effort max as generalization-qa and the retrospective do. A
+        fix adds a regression test and must not weaken what existing tests assert,
+        so it carries the per-job test lock. An honest "this area is sound" or a
+        graceful decline is a valid result, so it sets no ENFORCE_CHANGES, and it
+        reads and fixes code needing no Metal, so it carries no REQUIRED_LABELS.
+
+        It files findings as ordinary backlog tracker tasks, which needs no
+        tracker role (tracker_tools.py: anyone may create a task; the planner role
+        is only for editing tasks one does not own or setting a task's
+        stage/priority/release). So — unlike backlog-triage, which raises existing
+        tasks — it grants no tracker-capabilities, which is also why the
+        planner-grant guard above stays pinned to backlog-triage alone. Its
+        template is this repository's own, passed by path, and the findings
+        fragment it embeds is selected as a template variable so the
+        visibility policy is data rather than a prompt rewrite."""
+        caller = self.jobs["security-qa"]
+        prompt = caller["with"]["prompt"]
+        self.assertEqual("tools/ci/prompts/security-review.txt", prompt)
+        self.assertTrue(os.path.isfile(os.path.join(_REPO_ROOT, prompt)))
+        self.assertNotIn("tracker-capabilities", caller["with"],
+                         "filing backlog tasks needs no tracker role; granting one "
+                         "over-privileges the round and breaks the planner-grant guard")
+        template_vars = json.loads(caller["with"]["template-vars"])
+        self.assertEqual("security-findings-public.txt",
+                         template_vars["SECURITY_FINDINGS_FRAGMENT"])
+        for fragment in ("security-findings-public.txt", "security-findings-private.txt"):
+            with self.subTest(fragment=fragment):
+                self.assertTrue(os.path.isfile(
+                    os.path.join(_REPO_ROOT, "tools", "ci", "prompts", fragment)))
+        submit = next(s for s in self.qa_jobs["security-qa"]["steps"]
+                      if "submit-agent-job.sh" in s.get("run", ""))
+        env = submit["env"]
+        self.assertEqual("true", env["PROTECT_TEST_FILES"])
+        self.assertEqual("false", env.get("ENFORCE_CHANGES", "false"))
+        self.assertEqual("", env.get("REQUIRED_LABELS", ""))
+        primary = json.loads(env["PHASE_CONFIGS"])["primary"]
         self.assertEqual(
             {"runner": "claude", "model": "opus", "effort": "max", "provider": "anthropic"},
             primary)

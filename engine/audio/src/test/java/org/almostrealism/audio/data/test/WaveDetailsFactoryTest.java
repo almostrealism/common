@@ -16,8 +16,12 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.analysis.KeyEstimator;
+import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.TagModelVersion;
+import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDataFeatureProvider;
 import org.almostrealism.audio.data.WaveDetails;
@@ -264,6 +268,294 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A clip at or above the feature provider's minimum analysis length is passed to the
+	 * provider as it is — the details' own samples, with the same frame count — so ordinary
+	 * clips are never padded with silence. Only a clip below the minimum is padded, to exactly
+	 * the minimum, and that padded copy is released once its features are computed while the
+	 * details keep their own unpadded samples.
+	 */
+	@Test(timeout = 120000)
+	public void onlyClipsBelowTheFeatureMinimumArePadded() {
+		int minimum = 1000;
+
+		for (int frames : new int[] { minimum, 1500 }) {
+			WaveDetails details = monoDetails(frames);
+			RecordingFeatureProvider provider = new RecordingFeatureProvider(minimum);
+			WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+			factory.setFeatureProvider(provider);
+			factory.forExisting(details);
+
+			Assert.assertSame("A clip of " + frames + " frames was copied", details.getData(), provider.received);
+			Assert.assertEquals("A clip of " + frames + " frames was padded", frames, provider.receivedFrames);
+			Assert.assertFalse(details.getData().isDestroyed());
+		}
+
+		WaveDetails details = monoDetails(364);
+		PackedCollection own = details.getData();
+		RecordingFeatureProvider provider = new RecordingFeatureProvider(minimum);
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setFeatureProvider(provider);
+		factory.forExisting(details);
+
+		Assert.assertEquals("A short clip was not padded to the minimum", minimum, provider.receivedFrames);
+		Assert.assertNotSame(own, provider.received);
+		Assert.assertTrue("The padded copy was not released", provider.received.isDestroyed());
+		Assert.assertSame("The details lost their own samples", own, details.getData());
+		Assert.assertFalse(own.isDestroyed());
+		Assert.assertEquals(364, details.getFrameCount());
+		Assert.assertNotNull(details.getFeatures(MODEL));
+	}
+
+	/**
+	 * A clip shorter than the tag provider's minimum analysis length is tagged on a copy
+	 * padded to that minimum, so it carries tags after one analysis pass. The details hold
+	 * the padded audio only while the provider scores them: afterwards they hold their own
+	 * samples and frame count again, and the padded copy has been released.
+	 */
+	@Test(timeout = 120000)
+	public void shortClipIsTaggedOnPaddedAudio() {
+		WaveDetails details = monoDetails(364);
+		PackedCollection own = details.getData();
+		MinimumLengthTagProvider tagger = new MinimumLengthTagProvider(1412);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setTagProvider(tagger);
+		factory.forExisting(details);
+
+		Assert.assertNotNull("A short clip was not tagged", details.getTags(TAG_VERSION));
+		Assert.assertEquals(1412, tagger.receivedFrames);
+		Assert.assertTrue("The padded copy was not released", tagger.received.isDestroyed());
+		Assert.assertSame("The details lost their own samples", own, details.getData());
+		Assert.assertEquals(364, details.getFrameCount());
+		Assert.assertFalse(own.isDestroyed());
+	}
+
+	/**
+	 * With both estimators set, the analysis pass estimates the key and tempo of a sample and records
+	 * the estimator versions it used, marking each attribute as analysed under the current estimator.
+	 * (Estimator accuracy itself is covered by the estimator tests.)
+	 */
+	@Test(timeout = 120000)
+	public void keyAndTempoRideTheAnalysisPass() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertEquals(KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals(TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * A library configured with only the estimators (no feature or tag provider) becomes complete once
+	 * the estimators have run: the completeness decision treats a configured estimator as the analysis
+	 * kind in that case rather than requiring feature data that nothing produces, so such a record is
+	 * not re-queued at every refresh.
+	 */
+	@Test(timeout = 120000)
+	public void estimatorOnlyRecordBecomesComplete() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+
+		Assert.assertFalse("An unanalysed record was reported complete", factory.isComplete(details));
+
+		factory.forExisting(details);
+
+		Assert.assertTrue("An estimator-only record stayed incomplete after estimation",
+				factory.isComplete(details));
+	}
+
+	/**
+	 * A field with a user value is never estimated: the override survives the analysis pass untouched
+	 * and no estimator version is recorded for it, so no work was spent on it.
+	 */
+	@Test(timeout = 120000)
+	public void estimationIsSkippedForUserSetFields() {
+		WaveDetails details = triadDetails();
+		MusicalKey userKey = MusicalKey.userSet(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR);
+		Tempo userTempo = Tempo.userSet(123.0);
+		details.setKeyOverride(userKey);
+		details.setTempoOverride(userTempo);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertEquals("A user key was overwritten", userKey, details.getKey());
+		Assert.assertEquals("A user tempo was overwritten", userTempo, details.getTempo());
+		Assert.assertEquals("A user-set field was estimated", "", details.getKeyEstimatorVersion());
+		Assert.assertEquals("A user-set field was estimated", "", details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * An attribute whose stored estimator version already matches the current one is not re-estimated:
+	 * a second analysis pass leaves its computed value as it is.
+	 */
+	@Test(timeout = 120000)
+	public void currentVersionIsNotReEstimated() {
+		WaveDetails details = triadDetails();
+		MusicalKey sentinel = new MusicalKey(MusicalKey.Tonic.A, MusicalKey.Mode.MAJOR, 0.75);
+		details.setComputedKey(sentinel);
+		details.setKeyEstimatorVersion(KeyEstimator.VERSION);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertSame("A current computed key was re-estimated", sentinel, details.getComputedKey());
+	}
+
+	/**
+	 * "Analysed, none found" is recorded, not left absent: a single-pitch clip resolves to no key, and
+	 * the estimator version is still stored so it is not re-estimated at the next launch.
+	 */
+	@Test(timeout = 120000)
+	public void noKeyFoundIsRecordedAndNotReQueued() {
+		WaveDetails details = monoDetails(SAMPLE_RATE * 2);
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertNull("A single pitch should resolve to no key", details.getComputedKey());
+		Assert.assertEquals("The analysed-none result was not marked current",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+	}
+
+	/**
+	 * Clearing a user override re-enables estimation of that attribute: removing the override drops
+	 * the stored estimator version, so the next analysis pass re-estimates the computed value rather
+	 * than treating the override-era version as current and skipping it forever.
+	 */
+	@Test(timeout = 120000)
+	public void clearingAnOverrideReEstimates() {
+		WaveDetails details = triadDetails();
+
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		factory.forExisting(details);
+
+		Assert.assertEquals(KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals(TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+
+		details.setKeyOverride(MusicalKey.userSet(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR));
+		details.setTempoOverride(Tempo.userSet(123.0));
+		details.setKeyOverride(null);
+		details.setTempoOverride(null);
+
+		Assert.assertEquals("Clearing a key override left the estimator version current",
+				"", details.getKeyEstimatorVersion());
+		Assert.assertEquals("Clearing a tempo override left the estimator version current",
+				"", details.getTempoEstimatorVersion());
+
+		factory.forExisting(details);
+
+		Assert.assertEquals("A cleared key override was not re-estimated",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+		Assert.assertEquals("A cleared tempo override was not re-estimated",
+				TempoEstimator.VERSION, details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * Clearing an override when no override was present leaves the stored estimator version alone, so
+	 * a current computed value is not needlessly re-estimated.
+	 */
+	@Test(timeout = 120000)
+	public void clearingAnAbsentOverrideKeepsTheVersion() {
+		WaveDetails details = triadDetails();
+		details.setComputedKey(new MusicalKey(MusicalKey.Tonic.A, MusicalKey.Mode.MAJOR, 0.75));
+		details.setKeyEstimatorVersion(KeyEstimator.VERSION);
+
+		details.setKeyOverride(null);
+
+		Assert.assertEquals("Clearing an absent override dropped the estimator version",
+				KeyEstimator.VERSION, details.getKeyEstimatorVersion());
+	}
+
+	/**
+	 * An estimator built for a different sample rate than the factory's analysis rate is rejected at
+	 * configuration time: the factory loads audio at its own rate while the estimator maps frequencies
+	 * using the rate it was constructed with, so a mismatch would persist wrong analysis as current.
+	 * An estimator at the factory's rate is accepted, and null (disabling estimation) is always allowed.
+	 */
+	@Test(timeout = 30000)
+	public void estimatorsMustMatchTheFactorySampleRate() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+
+		try {
+			factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE / 2));
+			Assert.fail("A key estimator at a mismatched sample rate was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNull("A rejected key estimator was still stored", factory.getKeyEstimator());
+		}
+
+		try {
+			factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE / 2));
+			Assert.fail("A tempo estimator at a mismatched sample rate was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNull("A rejected tempo estimator was still stored", factory.getTempoEstimator());
+		}
+
+		KeyEstimator key = new KeyEstimator(SAMPLE_RATE);
+		TempoEstimator tempo = new TempoEstimator(SAMPLE_RATE);
+		factory.setKeyEstimator(key);
+		factory.setTempoEstimator(tempo);
+		Assert.assertSame(key, factory.getKeyEstimator());
+		Assert.assertSame(tempo, factory.getTempoEstimator());
+
+		factory.setKeyEstimator(null);
+		factory.setTempoEstimator(null);
+		Assert.assertNull(factory.getKeyEstimator());
+		Assert.assertNull(factory.getTempoEstimator());
+	}
+
+	/**
+	 * Creates details for a two-second mono clip carrying a C-major triad, which resolves to a key.
+	 *
+	 * @return the details
+	 */
+	private WaveDetails triadDetails() {
+		int frames = SAMPLE_RATE * 2;
+		int[] midi = { 48, 52, 55, 60 };
+		PackedCollection audio = null;
+		for (int note : midi) {
+			double frequency = 440.0 * Math.pow(2.0, (note - 69) / 12.0);
+			PackedCollection tone = sin(integers(0, frames)
+					.multiply(2 * Math.PI * frequency / SAMPLE_RATE)).evaluate();
+			audio = audio == null ? tone : cp(audio).add(cp(tone)).evaluate();
+		}
+
+		WaveDetails details = new WaveDetails("triad", SAMPLE_RATE);
+		details.setChannelCount(1);
+		details.setFrameCount(frames);
+		details.setData(audio);
+		return details;
+	}
+
+	/**
+	 * Creates details for a mono clip of the given length carrying a 440 Hz tone.
+	 *
+	 * @param frames the clip length in frames
+	 * @return the details
+	 */
+	private WaveDetails monoDetails(int frames) {
+		PackedCollection audio = sin(integers(0, frames).multiply(2 * Math.PI * 440.0 / SAMPLE_RATE)).evaluate();
+
+		WaveDetails details = new WaveDetails("mono-" + frames, SAMPLE_RATE);
+		details.setChannelCount(1);
+		details.setFrameCount(frames);
+		details.setData(audio);
+		return details;
+	}
+
+	/**
 	 * Creates details for two seconds of stereo audio carrying a 440 Hz tone in
 	 * the left channel and silence in the right, with no frequency analysis.
 	 *
@@ -355,6 +647,87 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 
 		@Override
 		public String getModelIdentifier() { return MODEL; }
+	}
+
+	/**
+	 * A feature provider with a declared minimum analysis length that records the audio it
+	 * was given, so tests can check whether the factory padded a clip.
+	 */
+	private static class RecordingFeatureProvider extends FixedFeatureProvider {
+		/** The minimum analysis length this provider declares. */
+		private final int minimum;
+
+		/** The samples of the last audio passed to {@link #computeFeatures(WaveData)}. */
+		private PackedCollection received;
+
+		/** The frame count of the last audio passed to {@link #computeFeatures(WaveData)}. */
+		private int receivedFrames;
+
+		/**
+		 * Creates a provider declaring the given minimum.
+		 *
+		 * @param minimum the minimum analysis length in frames
+		 */
+		RecordingFeatureProvider(int minimum) {
+			this.minimum = minimum;
+		}
+
+		@Override
+		public int getMinimumAnalysisFrames() { return minimum; }
+
+		@Override
+		public PackedCollection computeFeatures(WaveData waveData) {
+			received = waveData.getData();
+			receivedFrames = waveData.getFrameCount();
+			return super.computeFeatures(waveData);
+		}
+	}
+
+	/**
+	 * A tag provider that, like a tagging model with an STFT front end, cannot score a clip
+	 * shorter than its minimum and writes no tags for one; it records the audio it was given.
+	 */
+	private static class MinimumLengthTagProvider implements WaveTagProvider {
+		/** The minimum analysis length, in frames at {@link #SAMPLE_RATE}. */
+		private final int minimum;
+
+		/** The samples of the audio the provider was handed when it was last scored. */
+		private PackedCollection received;
+
+		/** The frame count of the audio the provider was handed when it was last scored. */
+		private int receivedFrames;
+
+		/**
+		 * Creates a tagger with the given minimum.
+		 *
+		 * @param minimum the minimum analysis length in frames at {@link #SAMPLE_RATE}
+		 */
+		MinimumLengthTagProvider(int minimum) {
+			this.minimum = minimum;
+		}
+
+		@Override
+		public TagModelVersion getTagVersion() { return TAG_VERSION; }
+
+		@Override
+		public int getMinimumAnalysisFrames(int sampleRate) {
+			return (int) ((long) minimum * sampleRate / SAMPLE_RATE);
+		}
+
+		@Override
+		public boolean tag(WaveDetails details) {
+			return tag(details, details.getWaveData());
+		}
+
+		@Override
+		public boolean tag(WaveDetails details, WaveData audio) {
+			received = audio.getData();
+			receivedFrames = audio.getFrameCount();
+			if (receivedFrames < minimum) return false;
+
+			details.putTags(new WaveTags(TAG_VERSION, Map.of("tone", 1.0)));
+			return true;
+		}
 	}
 
 	/**

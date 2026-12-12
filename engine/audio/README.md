@@ -68,6 +68,12 @@ ar-audio
 |   +-- WesternChromatic  - 88-key chromatic scale enum
 |   +-- Scale             - Musical scale abstraction
 |   +-- WesternScales     - Major/minor scale factory
+|   +-- PitchSystem       - Pitch system abstraction + registry
+|   +-- WesternChromaticSystem - The 12-TET pitch system
+|   +-- MusicalKey        - A key: system + tonic pitch class + scale shape
+|   +-- ScaleShape        - A scale/mode as an interval pattern
+|   +-- KeyNaming         - Pluggable display-name convention
+|   +-- WesternKeyNaming  - Letter naming (sharps or flats)
 |
 +-- sequence/             - Timed Value Updates
     +-- ValueSequenceCell - Sequenced value playback
@@ -219,6 +225,41 @@ cMajor.forEach(note -> {
     // Process note...
 });
 ```
+
+A musical key is represented generally as a `MusicalKey`: a `PitchSystem`, a
+tonic **pitch class** within one period of that system (octave-free), and a
+`ScaleShape` (its mode, an interval pattern). Frequency is never stored on the
+key — the tonic resolves to a `KeyPosition` through the system and the system's
+`KeyboardTuning` turns that into a frequency:
+
+```java
+// C major under the Western chromatic system (pitch class 0 = C)
+MusicalKey key = new MusicalKey(WesternChromaticSystem.INSTANCE, 0,
+        WesternScales.majorShape(), 0.9);
+KeyPosition<?> tonic = key.tonicKeyPosition(4);        // C4
+Scale<?> scale = key.scale(4);                         // C major, one octave
+
+// Display name is a separate, pluggable layer — never stored on the key
+String name = WesternChromaticSystem.INSTANCE.defaultNaming().name(key);  // "C major"
+```
+
+### Adding a pitch system or a naming convention
+
+The key model is deliberately not Western-only. Identity (which pitch class,
+which scale shape) is kept separate from realisation (what frequency) and from
+display (what name), so each extends independently:
+
+- **A new pitch system** — a microtonal, just-intonation, or non-12-tone scale
+  MIDI cannot express — is a new `KeyPosition` implementation, a new
+  `KeyboardTuning`, and a `PitchSystem` that ties them together, registered with
+  `PitchSystem.register(...)` under a new `Audio.PitchSystem` proto number. The
+  `MusicalKey` record, the proto, the persistence, and the display layer are all
+  unchanged. Persistence stores only the system's proto number; it never bakes in
+  a 12-tone assumption.
+- **A new naming convention** — flats instead of sharps, or a non-letter system
+  such as solfège — is a new `KeyNaming`, chosen at the display boundary and
+  never stored. Enharmonic spelling (C♯ versus D♭) is a naming choice, not part
+  of a key's identity.
 
 ### CellList Fluent API
 
@@ -509,15 +550,99 @@ library.allDetails().forEach(details -> {
 });
 ```
 
+### Finding Duplicate Files
+
+The content index records every path the library found for each identifier, so the
+library can report which files hold the same content:
+
+```java
+library.indexFiles();   // or refresh(); the groups are complete only after one of them
+
+for (ContentGroup group : library.getContentGroups().duplicateGroups()) {
+    System.out.println(group.identifier() + ": " + group.files());
+}
+
+// Every existing file recorded for one identifier
+List<File> copies = library.getContentGroups().filesFor(identifier);
+```
+
+The query only reads: it never hashes a file and never deletes, moves or renames
+anything. Before the first `indexFiles()`/`refresh()` it reports no groups. Members
+are checked to exist when the groups are read, so a deleted copy disappears from its
+group (and a group with one copy left is no longer reported) without a rebuild.
+
+Groups contain byte-identical files only. Re-encoded, trimmed, normalised or
+metadata-edited copies hash differently and are not reported; near-duplicate detection
+is out of scope. More precisely, a group is the files that held the same bytes *when
+they were hashed*: the identifier of a path is cached for the life of the process, so a
+file overwritten in place stays in its old group until the process restarts. Paths are
+recorded in canonical form, so a symbolic link and its target count as one path; two
+hard links to one file are two paths and do form a group.
+
 ### Internal Data Structures
 
 - `identifiers` map: key (file path) -> identifier (MD5 hash)
 - `detailsCache`: a bounded `FrequencyCache<String, WaveDetails>` keyed by identifier
 - `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it
-- `fileIndex` (`ContentIndex`): identifier → file lookup populated by `indexFiles()` and the tree-refresh path, with a generation counter so derivations can notice when the library has moved on
+- `fileIndex` (`ContentIndex`): identifier → every recorded path for that content, populated by `indexFiles()`, the tree-refresh path and `indexFile(File)`. The first existing path is what a lookup resolves to; the rest back the duplicate-group query. A generation counter, advanced only when what an identifier resolves to changes, lets derivations notice when the library has moved on
+- `jobs` (`WaveDetailsJobQueue`): the single background worker that runs analysis jobs highest priority first, with the job counts behind `getProgress()`
 
 For detailed documentation, see [Audio Library Documentation](docs/AUDIO_LIBRARY.md).
 
+
+## Time-Stretch and Pitch-Shift
+
+`TimeStretchFeatures` provides two general audio primitives that run in both the preview and
+render paths, operating on `WaveData` and returning new `WaveData` at the same sample rate:
+
+- **`timeStretch(source, ratio)`** changes duration (and so tempo) by `ratio` without changing
+  pitch. `ratio = 2.0` doubles the length (half tempo); `0.5` halves it.
+- **`pitchShift(source, semitones)`** changes pitch by a number of semitones (fractional allowed)
+  without changing duration. Pitch-shift is implemented as a time-stretch by `2^(semitones/12)`
+  followed by a resample back to the original length, so it reuses the stretch core and
+  `WaveData.resample`.
+
+Both are built on the domain-agnostic phase-vocoder core in the time module
+([`ResynthesisFeatures`](../../compute/time/README.md)): each channel is analysed with an STFT,
+re-phased by `phaseVocoder` for the target hop ratio (propagating the instantaneous-frequency
+phase so pitch is preserved), and resynthesised by a COLA-normalised inverse STFT (`istft`). The
+STFT frame size and overlap default to 2048 and 4x and are overridable. The synthesis hop
+(`ratio × fftSize / overlap`) must be at most half the frame size, so every output sample is covered
+by at least two synthesis windows; explicit settings that break this are rejected, and the default
+overload doubles the overlap as needed for large ratios (8x at a ratio of 4). Pitch-shift returns
+exactly the source's frame count: the frame-quantised intermediate stretch is resampled and then
+cropped or zero-extended to the source length.
+
+### Quality on tonal vs percussive material
+
+The method is a phase vocoder with a transient-aware hop reset. On **tonal** material it preserves
+frequency closely: a stretched sine holds its pitch to within a few cents across ratios from 0.25x
+to 4x, and a pitch-shifted sine lands within ~30 cents of `440 · 2^(s/12)` over ±24 semitones (see
+`TimeStretchFeaturesTest`). On **percussive** material a spectral-flux onset detector resets the
+synthesis phase at each onset, so transients stay temporally resolvable and their energy stays
+concentrated near each onset: a stretched click train keeps its impulse count, scales their spacing
+by the ratio, and keeps most of its energy within one window of each onset rather than smeared
+across the gap. The onset detector is conservative, so steady tonal material is not disturbed by
+spurious resets. Further reducing tonal "phasiness" (identity phase locking of peak side-bins) is a
+tracked refinement that does not change the API.
+
+### Performance
+
+Stretching is comfortably batched: each heavy step (STFT, the phase-propagation scan, the inverse
+STFT) is a single compiled kernel, not a per-frame loop. `TimeStretchPerformanceTest` measures a
+warm run of a one-second mono 1.5x stretch and saves an operation profile for `ar-profile-analyzer`.
+It asserts only a generous floor (well within a few times real time) that catches a gross regression
+such as per-frame recompilation, rather than promising a specific speed, since the wall-clock figure
+depends on the hardware lane.
+
+The phase-propagation scan is a lower-triangular matrix multiply, so it is quadratic in the frame
+count and per-second cost grows for very long inputs; the transient-onset segment lookup does the
+same running-maximum over frames with a second frame-by-frame matrix, so it is quadratic in both
+time and memory as well. Whole-song offline processing at a flat per-second cost needs a
+non-quadratic scan or block-wise processing for both (tracked follow-up). The
+resample used by pitch-shift is linear with no anti-aliasing, so an upward shift (which downsamples)
+can fold content above the target Nyquist frequency; a higher-quality resampler is a tracked
+follow-up.
 
 ## See Also
 

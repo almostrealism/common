@@ -1,0 +1,369 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.almostrealism.audio.data.test;
+
+import org.almostrealism.audio.data.ContentGroup;
+import org.almostrealism.audio.data.ContentIndex;
+import org.almostrealism.audio.data.FileWaveDataProvider;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+/**
+ * Verifies that {@link ContentIndex#put(String, File)} indexes a single file as
+ * it is added, so a content lookup finds it before the whole index is rebuilt,
+ * while keeping the generation counter meaningful — it advances only when an
+ * entry is actually added.
+ */
+public class ContentIndexTest extends TestSuiteBase {
+
+	/**
+	 * Indexing one file makes it resolvable immediately, even when nothing was
+	 * indexed before, and advances the generation so a derivation can tell the
+	 * index moved on.
+	 */
+	@Test(timeout = 60000)
+	public void putIndexesASingleFileAndAdvancesGeneration() throws IOException {
+		ContentIndex index = new ContentIndex();
+		Assert.assertFalse(index.isPresent());
+
+		File file = newFile();
+		long before = index.getGeneration();
+		index.put("id-a", file);
+
+		Assert.assertTrue(index.isPresent());
+		Assert.assertEquals(file, index.fileFor("id-a"));
+		Assert.assertEquals(before + 1, index.getGeneration());
+		Assert.assertEquals(1, index.size());
+	}
+
+	/**
+	 * Indexing an identifier that is already present keeps the file it already
+	 * names and does not advance the generation, so a derivation is not told the
+	 * index moved on when it did not.
+	 */
+	@Test(timeout = 60000)
+	public void putDoesNotReplaceOrAdvanceForAnIndexedIdentifier() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+
+		index.put("id-a", first);
+		long after = index.getGeneration();
+
+		index.put("id-a", second);
+
+		Assert.assertEquals(first, index.fileFor("id-a"));
+		Assert.assertEquals(after, index.getGeneration());
+	}
+
+	/**
+	 * A blank identifier, an absent file, or a null argument indexes nothing and
+	 * leaves the generation untouched.
+	 */
+	@Test(timeout = 60000)
+	public void putIgnoresUnindexableInput() throws IOException {
+		ContentIndex index = new ContentIndex();
+		long before = index.getGeneration();
+
+		index.put("   ", newFile());
+		index.put("id-missing", new File("/does/not/exist.wav"));
+		index.put(null, newFile());
+		index.put("id-null-file", null);
+
+		Assert.assertFalse(index.isPresent());
+		Assert.assertEquals(before, index.getGeneration());
+	}
+
+	/**
+	 * When the file an identifier already names has gone — deleted, or the same
+	 * content moved to a new path — a later {@link ContentIndex#put} replaces the
+	 * stale mapping with the current file and advances the generation, so the
+	 * promised immediate lookup keeps working instead of resolving to nothing.
+	 */
+	@Test(timeout = 60000)
+	public void putReplacesAStaleEntryWhoseFileIsGone() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		index.put("id-a", first);
+		long after = index.getGeneration();
+
+		Assert.assertTrue(first.delete());
+		Assert.assertNull(index.fileFor("id-a"));
+
+		File second = newFile();
+		index.put("id-a", second);
+
+		Assert.assertEquals(second, index.fileFor("id-a"));
+		Assert.assertEquals(after + 1, index.getGeneration());
+		Assert.assertEquals(1, index.size());
+	}
+
+	/**
+	 * When a file is re-indexed under a new identifier — its content changed, so it
+	 * now names different content — the prior identifier that still pointed at that
+	 * same path is dropped, so a content lookup never resolves to a file whose
+	 * content no longer matches. The generation advances and only the current
+	 * mapping survives.
+	 */
+	@Test(timeout = 60000)
+	public void putDropsAPriorIdentifierForTheSameFile() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File file = newFile();
+
+		index.put("id-old", file);
+		long after = index.getGeneration();
+
+		index.put("id-new", file);
+
+		Assert.assertNull(index.fileFor("id-old"));
+		Assert.assertEquals(file, index.fileFor("id-new"));
+		Assert.assertEquals(1, index.size());
+		Assert.assertEquals(after + 1, index.getGeneration());
+	}
+
+	/**
+	 * A file added after a wholesale {@link ContentIndex#replace} joins the
+	 * existing entries rather than discarding them.
+	 */
+	@Test(timeout = 60000)
+	public void putAddsToAnExistingIndex() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File existing = newFile();
+		index.replace(Map.of("id-a", existing));
+
+		File added = newFile();
+		index.put("id-b", added);
+
+		Assert.assertEquals(existing, index.fileFor("id-a"));
+		Assert.assertEquals(added, index.fileFor("id-b"));
+		Assert.assertEquals(2, index.size());
+	}
+
+	/**
+	 * Two byte-identical files recorded through a builder form one group holding both
+	 * paths, and the identifier still resolves to the first of them.
+	 */
+	@Test(timeout = 60000)
+	public void identicalFilesUnderDifferentNamesFormOneGroup() throws IOException {
+		File first = newFile("same");
+		File second = newFile("same");
+		File other = newFile("other");
+
+		ContentIndex index = new ContentIndex();
+		ContentIndex.Builder builder = index.builder();
+		String identifier = builder.record(new FileWaveDataProvider(first));
+		Assert.assertEquals(identifier, builder.record(new FileWaveDataProvider(second)));
+		builder.record(new FileWaveDataProvider(other));
+		Assert.assertEquals(2, builder.install());
+
+		List<ContentGroup> groups = index.duplicateGroups();
+		Assert.assertEquals(1, groups.size());
+		Assert.assertEquals(identifier, groups.get(0).identifier());
+		Assert.assertEquals(sortedByPath(first, second), groups.get(0).files());
+		Assert.assertEquals(first, index.fileFor(identifier));
+		Assert.assertEquals(List.of(first, second), index.filesFor(identifier));
+	}
+
+	/**
+	 * An identifier recorded for one file only is in no group, while
+	 * {@link ContentIndex#filesFor} still returns that file.
+	 */
+	@Test(timeout = 60000)
+	public void uniqueFileAppearsInNoGroup() throws IOException {
+		File unique = newFile("unique");
+
+		ContentIndex index = new ContentIndex();
+		ContentIndex.Builder builder = index.builder();
+		String identifier = builder.record(new FileWaveDataProvider(unique));
+		builder.install();
+
+		Assert.assertTrue(index.duplicateGroups().isEmpty());
+		Assert.assertEquals(List.of(unique), index.filesFor(identifier));
+		Assert.assertTrue(index.filesFor("unknown").isEmpty());
+	}
+
+	/** Before anything is indexed there are no groups and no files. */
+	@Test(timeout = 60000)
+	public void emptyIndexReportsNoGroups() {
+		ContentIndex index = new ContentIndex();
+		Assert.assertTrue(index.duplicateGroups().isEmpty());
+		Assert.assertTrue(index.filesFor("id-a").isEmpty());
+	}
+
+	/**
+	 * Putting a second file for an indexed identifier creates a group, without changing
+	 * what the identifier resolves to and without advancing the generation.
+	 */
+	@Test(timeout = 60000)
+	public void putAddsACopyToAnExistingGroup() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File copy = newFile();
+
+		index.put("id-a", first);
+		long after = index.getGeneration();
+		index.put("id-a", copy);
+
+		Assert.assertEquals(first, index.fileFor("id-a"));
+		Assert.assertEquals(after, index.getGeneration());
+		Assert.assertEquals(List.of(new ContentGroup("id-a", sortedByPath(first, copy))),
+				index.duplicateGroups());
+
+		index.put("id-a", copy);
+		Assert.assertEquals(List.of(first, copy), index.filesFor("id-a"));
+	}
+
+	/**
+	 * Deleting one of two members on disk removes the group with no call to the
+	 * index; deleting one of three leaves a group of the other two.
+	 */
+	@Test(timeout = 60000)
+	public void deletedMemberLeavesTheGroup() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File pairA = newFile();
+		File pairB = newFile();
+		index.put("id-pair", pairA);
+		index.put("id-pair", pairB);
+
+		File tripleA = newFile();
+		File tripleB = newFile();
+		File tripleC = newFile();
+		index.put("id-triple", tripleA);
+		index.put("id-triple", tripleB);
+		index.put("id-triple", tripleC);
+		Assert.assertEquals(2, index.duplicateGroups().size());
+
+		Assert.assertTrue(pairB.delete());
+		Assert.assertTrue(tripleA.delete());
+
+		List<ContentGroup> groups = index.duplicateGroups();
+		Assert.assertEquals(1, groups.size());
+		Assert.assertEquals(new ContentGroup("id-triple", sortedByPath(tripleB, tripleC)), groups.get(0));
+		Assert.assertEquals(List.of(pairA), index.filesFor("id-pair"));
+	}
+
+	/**
+	 * Forgetting the file an identifier resolves to makes it resolve to the next copy
+	 * and advances the generation; forgetting another copy does not advance it, and
+	 * forgetting the last copy drops the identifier.
+	 */
+	@Test(timeout = 60000)
+	public void forgetPromotesTheNextPrimary() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+		File third = newFile();
+		index.put("id-a", first);
+		index.put("id-a", second);
+		index.put("id-a", third);
+
+		long before = index.getGeneration();
+		index.forget(first);
+		Assert.assertEquals(second, index.fileFor("id-a"));
+		Assert.assertEquals(before + 1, index.getGeneration());
+		Assert.assertEquals(List.of(second, third), index.filesFor("id-a"));
+
+		index.forget(third);
+		Assert.assertEquals(second, index.fileFor("id-a"));
+		Assert.assertEquals(before + 1, index.getGeneration());
+		Assert.assertTrue(index.duplicateGroups().isEmpty());
+
+		index.forget(second);
+		Assert.assertNull(index.fileFor("id-a"));
+		Assert.assertEquals(0, index.size());
+		Assert.assertEquals(before + 2, index.getGeneration());
+	}
+
+	/**
+	 * A file re-put under a new identifier — its content changed — leaves the group of
+	 * its old identifier, and the old identifier resolves to the copy that remains.
+	 */
+	@Test(timeout = 60000)
+	public void movedContentLeavesItsOldGroup() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+		index.put("id-old", first);
+		index.put("id-old", second);
+
+		long before = index.getGeneration();
+		index.put("id-new", first);
+
+		Assert.assertTrue(index.duplicateGroups().isEmpty());
+		Assert.assertEquals(List.of(second), index.filesFor("id-old"));
+		Assert.assertEquals(second, index.fileFor("id-old"));
+		Assert.assertEquals(first, index.fileFor("id-new"));
+		Assert.assertEquals(before + 1, index.getGeneration());
+	}
+
+	/**
+	 * When the file an identifier resolves to is deleted on disk without the index
+	 * being told, a lookup returns the next recorded copy that still exists, in
+	 * recording order, and returns {@code null} only once no copy is left. Reading
+	 * never changes the index, so the generation does not advance.
+	 */
+	@Test(timeout = 60000)
+	public void deletedPrimaryResolvesToTheNextExistingCopy() throws IOException {
+		ContentIndex index = new ContentIndex();
+		File first = newFile();
+		File second = newFile();
+		File third = newFile();
+		index.put("id-a", first);
+		index.put("id-a", second);
+		index.put("id-a", third);
+		long before = index.getGeneration();
+
+		Assert.assertTrue(first.delete());
+		Assert.assertEquals(second, index.fileFor("id-a"));
+
+		Assert.assertTrue(second.delete());
+		Assert.assertEquals(third, index.fileFor("id-a"));
+
+		Assert.assertTrue(third.delete());
+		Assert.assertNull(index.fileFor("id-a"));
+		Assert.assertNull(index.fileFor("id-unknown"));
+		Assert.assertEquals(before, index.getGeneration());
+	}
+
+	/** Returns the given files ordered by path, the order groups list their members in. */
+	private static List<File> sortedByPath(File... files) {
+		return Stream.of(files).sorted(Comparator.comparing(File::getPath)).toList();
+	}
+
+	/** Creates a temporary file that exists, so it can be indexed. */
+	private static File newFile() throws IOException {
+		File file = File.createTempFile("content-index-test", ".wav");
+		file.deleteOnExit();
+		return file;
+	}
+
+	/** Creates a temporary file holding the given content. */
+	private static File newFile(String content) throws IOException {
+		File file = newFile();
+		Files.writeString(file.toPath(), content);
+		return file;
+	}
+}

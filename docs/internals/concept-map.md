@@ -672,6 +672,132 @@ Notes on the declarations:
 
 ---
 
+## 12. Asynchronous evaluation
+
+How a result is produced on demand. The synchronous contract is `Evaluable<T>` — call `evaluate(args)`
+and block for the value. The asynchronous counterpart is `StreamingEvaluable<T>` — `request(args)`
+returns immediately and the value is pushed to a downstream `Consumer<T>` when it is ready, so a
+dispatch can be ordered after a prior one (`request(args, dependsOn)`) without blocking the requester.
+Both root in `base/relation`'s `Computable`. `Evaluable` already names the bridge between them:
+`Evaluable.async()` wraps any evaluable as a `StreamingEvaluable` (via `EvaluableStreamingAdapter`),
+so *every* evaluable is convertible to the streaming form — the type question below is whether a given
+evaluable is *intrinsically* a `StreamingEvaluable`, dispatching its own asynchronous work, rather than
+merely convertible to one.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Evaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.relation`) | `evaluate(Object...) : T`, `into(Object) : Evaluable<T>`, `createDestination(int)`, default `async() : StreamingEvaluable<T>` |
+| `StreamingEvaluable<T>` | `extends Computable` | `base/relation` (`io.almostrealism.streams`) | `request(Object[], Semaphore)`, `setDownstream(Consumer<T>)`; defaulted `request()`, `request(Object[])`, `request(Object[], Semaphore, Consumer<T>)`, `isDispatchBacked() : boolean` |
+| `HardwareEvaluable<T>` | `implements Evaluable<T>, StreamingEvaluable<T>, Destroyable, Runnable, ArgumentList<T>` | `base/hardware` (`org.almostrealism.hardware.computations`) | wraps a kernel evaluable; routes results to a destination and streams them |
+| `DestinationEvaluable<T extends MemoryBank>` | `implements Evaluable<T>, StreamingEvaluable<T>, Runnable, Submittable, Destroyable, ConsoleFeatures` | `base/hardware` (`org.almostrealism.hardware`) | evaluates into a destination `MemoryBank` and streams the result |
+| `AcceleratedComputationEvaluable<T extends MemoryData>` | `extends AcceleratedComputationOperation<T> implements StreamingEvaluable<T>, Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware`) | the compiled-computation evaluable |
+| `MemoryDataDestination<T extends MemoryData>` | `implements Evaluable<T>` | `base/hardware` (`org.almostrealism.hardware.mem`) | `evaluate(Object...)`, `into(Object)`, `createDestination(int)` — a synchronous factory whose `createDestination` hands back provider-supplied destination memory (the `IntFunction<Multiple<T>>` the constructor is given may allocate, reuse or redirect), while `into(...)` returns a `FixedEvaluable` that redirects every evaluation to an existing destination |
+
+Notes on the declarations:
+
+- The three hardware evaluables (`HardwareEvaluable`, `DestinationEvaluable`,
+  `AcceleratedComputationEvaluable`) are all both an `Evaluable` and a `StreamingEvaluable`: they
+  participate in the push-based asynchronous contract, delivering results to a downstream
+  `Consumer<T>`. Not every request dispatches device work — `HardwareEvaluable` can take a
+  short-circuit or non-streaming host-kernel path, and `DestinationEvaluable` can fall back to a
+  host (`Provider`/element-wise) strategy, in which cases the result is ordered after `dependsOn`
+  on the host rather than chained into a dispatch. Each reports, per request, whether its work was
+  actually ordered after a `dependsOn` completion through `isDispatchBacked()`. `base/hardware` reaches `base/relation`
+  transitively (`ar-hardware` → `ar-collect` → `ar-code` → `ar-relation`) and already compiles against
+  `StreamingEvaluable`/`Evaluable`, so no new dependency is involved in this family.
+- `ProcessDetailsFactory` (base/hardware) is the consumer that motivates the asynchronous contract: it
+  threads a `dependsOn` completion through a kernel's `StreamingEvaluable` arguments and uses
+  `isDispatchBacked()` to decide which arguments can honour that ordering.
+
+### Gaps
+
+- **`MemoryDataDestination` is the one member of this family that is an `Evaluable` only, and its
+  source carries a standing note that it should implement `StreamingEvaluable`.** It is a
+  synchronous handle producer — `evaluate()` returns a provider-supplied destination (or, through
+  `into(...)`, an existing one) with no dispatch. Its three siblings are `StreamingEvaluable`s, and
+  `StreamingEvaluable`'s own javadoc describes exactly this case ("a handle-producing host
+  evaluable… may disregard `dependsOn`, and reports so through `isDispatchBacked()`"), so a reader
+  expects it to be one too. It is **not** aligned in this round because doing so is feature work,
+  not a behavior-preserving rename: `MemoryDataDestination` has no member to *move* onto
+  `StreamingEvaluable`'s `request(Object[], Semaphore)` / `setDownstream` — it would have to *add*
+  push-delivery behaviour. And it is already *convertible* to the streaming form through
+  `Evaluable.async()`, so the relationship as it stands is "can be converted to", not an intrinsic
+  "is-a". Making it a direct implementor (a non-dispatch-backed host `request` that delivers
+  `evaluate(args)` to the downstream without blocking the requester, `isDispatchBacked()` = false,
+  preserving the non-blocking semantics the `request` contract requires) is an architecture
+  refinement. Adding the interface alone would not change how the destination is handled:
+  `ProcessDetailsFactory` already has a concrete `MemoryDataDestination` branch in its argument
+  preparation (it forces `evaluateAhead` false to leverage `createDestination`), so for the factory
+  to treat the destination through the streaming contract rather than that special case, the
+  branch's selection logic would also have to be updated. It belongs to a human-approved change,
+  not the alignment round. Filed as a tracker task (Common project). No new dependency is needed —
+  only the capability-add distinction keeps it out of scope.
+
+---
+
+## 13. Delegating producer wrappers
+
+A `Producer` that stands in front of another producer, forwarding evaluation to it while
+enriching the operation metadata (so a profile reads, for example, `delegate(MatMul_f64_3_2)`
+rather than the bare child). `DelegatedProducer` names this concept once — a wrapped producer
+`op`, a `direct` flag deciding whether `get()` returns the child evaluable unchanged or a thin
+wrapper, and the metadata machinery (`extendDescription`, `prepareMetadata`, `getMetadata`) that
+threads the child's description into the wrapper's. `DelegatedCollectionProducer` specializes it
+for the collection case, adding the shape members a `CollectionProducer` must answer.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `DelegatedProducer<T>` | `implements Process<Process<?, ?>, Evaluable<? extends T>>, Producer<T>, Countable, Signature, OperationInfo` | `base/hardware` (`org.almostrealism.hardware.computations`) | wrapped `op`, `direct` flag, `metadata`; `extendDescription`, `prepareMetadata`, `getMetadata`, `getChildren`, `get`, `getCountLong`, `isFixedCount`, `signature`, `describe`, `destroy`; `getOutputSize` and `generate` throw `UnsupportedOperationException`; `isolate` returns `this` |
+| `DelegatedCollectionProducer` | `extends DelegatedProducer<PackedCollection> implements CollectionProducerBase<PackedCollection, CollectionProducer>` | `compute/algebra` (`org.almostrealism.collect`) | adds `fixedCount`; `getShape` (delegates to the wrapped producer), `traverse`/`reshape` (throw — a delegate is not reshaped), `getOutputSize`, `signature` (appends the shape) |
+
+Notes on the declarations:
+
+- `DelegatedProducer` is not itself a collection producer; `DelegatedCollectionProducer` is the
+  member of this family that answers the collection shape contract. It implements
+  `CollectionProducerBase` — the base interface `CollectionProducer` extends, not the full
+  `CollectionProducer` — forwarding `getShape` to the wrapped producer unchanged and refusing
+  `traverse`/`reshape`. A `DelegatedCollectionProducer` is therefore not substitutable where a
+  `CollectionProducer` is required.
+- `compute/algebra` (`ar-algebra`) depends on `base/hardware` (`ar-hardware`), so a type in
+  `compute/algebra` extending `DelegatedProducer` follows an edge that already exists;
+  `DelegatedCollectionProducer` lives in `compute/algebra` itself, so extending *it* crosses no
+  module boundary at all.
+
+### Gaps
+
+- **`InputStub` is a delegating producer wrapper that does not extend the family, and its source
+  carries a standing note that it "should probably extend `DelegatedProducer`".** `InputStub`
+  (`compute/algebra`, `org.almostrealism.calculus`) wraps a `producer` and reimplements the same
+  metadata machinery under its own field name — `extendDescription` (prefixing `stub(...)` rather
+  than `delegate(...)`), `prepareMetadata`, `getMetadata`, `getChildren`, `get` — so a reader of
+  one is not pointed at the other even though both express "a producer that fronts another and
+  relabels it". It is **not** aligned in this round because the relationship is not a
+  behavior-preserving member rename. `InputStub` is an autodiff leaf: it implements the full
+  `CollectionProducer` interface and `ParallelProcess`, where the family stops short of both —
+  `DelegatedProducer` implements neither, and `DelegatedCollectionProducer` implements only
+  `CollectionProducerBase` (the base that `CollectionProducer` extends), not `CollectionProducer`
+  or `ParallelProcess`. It also deliberately diverges from the family on
+  the very members a specialization would inherit — its `getShape()` resets the wrapped shape to
+  traversal axis 0 so a local-partial identity indexes by absolute position (the fix for a
+  composite-operand Jacobian defect), where `DelegatedCollectionProducer.getShape()` returns the
+  wrapped shape unchanged; its `reshape`/`traverse` rewrap the stub where the family throws; and
+  its gradient identity lives in `isMatchRoot`/`matches` (which compares `metadata` ids) and
+  `generate`, which rebuilds the stub around the same metadata where
+  `DelegatedProducer.generate` throws. Even the metadata-enrichment members are only shared in
+  shape, not in behavior: `DelegatedProducer.prepareMetadata` replaces `metadata` with a new
+  `OperationMetadata` (and so a new id), while `InputStub.prepareMetadata` updates the display
+  name, description and children of a metadata object whose id it keeps — the id that `matches`
+  relies on, and that `generate` carries over by passing the same metadata to the protected
+  constructor (whose `OperationMetadata` copy keeps the id). Inheriting the family's
+  `prepareMetadata` unchanged would give each stub a fresh id and break matching across
+  `generate`. Aligning would therefore leave `InputStub` overriding almost everything while
+  reconciling the family's `direct`/`fixedCount` semantics against its own — feature work on
+  heavily-used differentiation infrastructure, not a rename. No dependency blocks it (`compute/algebra` already depends on
+  `ar-hardware`, and `DelegatedCollectionProducer` is in the same module). Filed as a tracker task
+  (Common project).
+
+---
+
 ## How to use this map
 
 To find where a concept lives and what it builds on, start from Part I and follow the link to the

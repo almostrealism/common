@@ -30,7 +30,7 @@ name: "Implement Plan"
 #
 # Implementation starts when the plan is approved, not from a push or the
 # pipeline. In this repository approval is marking the plan's draft pull
-# request ready for review, which the Plan Ready workflow (ready-plan.yaml)
+# request ready for review, which the Plan Ready workflow (pr-target-ready-plan.yaml)
 # turns into a dispatch of this workflow's caller. A consumer gets the same
 # automatic dispatch by calling the reusable Plan Ready workflow
 # (plan-ready.yaml) from its own pull_request_target caller; without that

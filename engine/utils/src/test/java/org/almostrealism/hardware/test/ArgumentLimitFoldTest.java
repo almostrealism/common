@@ -623,8 +623,10 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	/**
 	 * A reshape prepares the producer it reshapes. A reshaped computation is a child of the
 	 * reshape, so its arguments are counted at its own position of the tree and the reshape adds
-	 * nothing for it; a reshaped lifecycle that is not a {@link Process} is prepared outside of
-	 * the tree, so the reshape reports what preparing it obtains, and stops once it passes the cap.
+	 * nothing for it. The same holds for a reshaped producer with a rank, which is a leaf process
+	 * of the tree that reports what preparing its producer and rank obtains at its own position.
+	 * A reshaped lifecycle that is not a {@link Process} is prepared outside of the tree, so the
+	 * reshape reports what preparing it obtains, and stops once it passes the cap.
 	 */
 	@Test(timeout = 30000)
 	public void reshapeReportsTheArgumentsOfAProducerOutsideTheTree() {
@@ -640,7 +642,12 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 		Assert.assertEquals(0, reshapedComputation.getScopeArgumentCount(Integer.MAX_VALUE));
 
 		ProducerWithRankAdapter<?> ranked = new ProducerWithRankAdapter<>((Producer) product, (Producer) sum);
-		ReshapeProducer reshapedLifecycle = new ReshapeProducer(new TraversalPolicy(2, SIZE / 2), (Producer) ranked);
+		ReshapeProducer reshapedRanked = new ReshapeProducer(new TraversalPolicy(2, SIZE / 2), (Producer) ranked);
+		Assert.assertEquals(0, reshapedRanked.getScopeArgumentCount(Integer.MAX_VALUE));
+		Assert.assertEquals(productBound + sumBound, ranked.getScopeArgumentCount(Integer.MAX_VALUE));
+
+		AdaptProducer<?> adapted = new AdaptProducer<>((Producer) product, (Producer) sum);
+		ReshapeProducer reshapedLifecycle = new ReshapeProducer(new TraversalPolicy(1), (Producer) adapted);
 		Assert.assertEquals(productBound + sumBound, reshapedLifecycle.getScopeArgumentCount(Integer.MAX_VALUE));
 
 		int capped = reshapedLifecycle.getScopeArgumentCount(1);

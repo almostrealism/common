@@ -31,8 +31,12 @@ java --enable-native-access=ALL-UNNAMED -cp ... org.almostrealism.studio.discove
 List<PrototypeDiscovery.PrototypeResult> results =
         PrototypeDiscovery.discoverPrototypes(library, 12, statusCallback);
 
-// Each result has: identifier, centrality, communitySize, memberIdentifiers
-PrototypeIndexData index = PrototypeDiscovery.buildIndex(results);
+// Each result has: identifier, centrality, communitySize, memberIdentifiers.
+// buildIndex requires the feature model and the number of samples discovery saw
+// (the library's identifier count); recording the sampled count is what keeps the
+// freshly built index from being judged stale and recomputed on the next open.
+PrototypeIndexData index = PrototypeDiscovery.buildIndex(
+        results, library.currentModelId(), library.getAllIdentifiers().size());
 library.setPrototypeIndex(index);
 ```
 

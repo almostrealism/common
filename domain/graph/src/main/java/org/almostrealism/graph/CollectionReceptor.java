@@ -16,8 +16,10 @@
 
 package org.almostrealism.graph;
 
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionProviderProducer;
 
 import java.util.function.Supplier;
 
@@ -88,12 +90,19 @@ public class CollectionReceptor implements Receptor<PackedCollection> {
 	 * position producer (or uses zero), copies the data into the destination,
 	 * and invokes the callback if configured.</p>
 	 *
+	 * <p>Without a callback, the returned operation exposes {@code protein}, the position
+	 * producer and the destination as its children, so that an analysis of the memory a pass
+	 * touches sees all the memory the copy reads and writes. The destination is not declared
+	 * overwritten, since the copy may write one row of it, so the analysis treats its value as
+	 * one that crosses from one pass to the next. A callback may touch any memory, so with one
+	 * the operation exposes nothing.</p>
+	 *
 	 * @param protein the data producer to write
 	 * @return a supplier that performs the write when executed
 	 */
 	@Override
 	public Supplier<Runnable> push(Producer<PackedCollection> protein) {
-		return () -> () -> {
+		Supplier<Runnable> copy = () -> () -> {
 			PackedCollection in = protein.get().evaluate();
 			int p = pos == null ? 0 : (int) pos.get().evaluate().toDouble(0);
 
@@ -103,5 +112,9 @@ public class CollectionReceptor implements Receptor<PackedCollection> {
 			dest.setFrom(offset, in, 0, length);
 			if (r != null) r.run();
 		};
+
+		// A callback may touch any memory, so only a copy without one exposes what it touches
+		if (r != null) return copy;
+		return Process.of(copy, protein, pos, new CollectionProviderProducer<>(dest));
 	}
 }

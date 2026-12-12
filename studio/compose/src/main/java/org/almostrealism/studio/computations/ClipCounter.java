@@ -24,7 +24,6 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Producer;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.OperationComputationAdapter;
@@ -60,7 +59,7 @@ public class ClipCounter extends OperationComputationAdapter<PackedCollection> i
 
 	@Override
 	public Scope<Void> getScope(KernelStructureContext context) {
-		HybridScope<Void> scope = new HybridScope<>(this);
+		Scope<Void> scope = createScope(Scope::new);
 		scope.setMetadata(new OperationMetadata(getFunctionName(), "ClipCounter"));
 
 		Expression<Double> value = getArgument(2).valueAt(0);

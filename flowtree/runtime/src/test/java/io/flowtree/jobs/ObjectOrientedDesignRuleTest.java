@@ -775,6 +775,7 @@ public class ObjectOrientedDesignRuleTest extends TestSuiteBase {
 		assertTrue(prompt.contains("OWN YOUR COLLABORATORS"));
 		assertTrue(prompt.contains("NO REACHING INTO OBJECTS"));
 		assertTrue(prompt.contains("SUBCLASS, DON'T WIRE LAMBDAS"));
+		assertTrue(prompt.contains("MEMORY IS OWNED BY AN OBJECT"));
 		assertTrue(prompt.contains("Do not defer"));
 		assertTrue(prompt.contains(ObjectOrientedDesignRule.VERDICT_PATH));
 		assertTrue(prompt.contains("Do NOT write or edit commit.txt"));
