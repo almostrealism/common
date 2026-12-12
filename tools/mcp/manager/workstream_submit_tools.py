@@ -15,6 +15,38 @@ import server
 from server import mcp
 
 
+# PR CI labels that mean a coding agent is already working the branch, so a
+# new job would collide with it. The labels themselves are written by
+# tools/ci/pr-status-labels.py (its AUTO_REVIEW / AUTO_FIX / IMPLEMENTING
+# constants); they are duplicated here because that script is under the
+# CI-file lock and in a different package, and ar-manager already hard-codes
+# the label strings in the github_pr_labels docstrings. A constant-intent
+# test pins this set to the three agent-working labels, so a future rename on
+# either side is a conscious edit rather than a silent drift.
+AGENT_DISPATCHED_PR_LABELS = ("ci: auto-review", "ci: auto-fix", "ci: implementing")
+
+
+def _agent_dispatched_labels(raw_pr: dict) -> tuple:
+    """Extract a PR's label names and the agent-dispatched subset.
+
+    ``raw_pr["labels"]`` is a list of label *objects* (each with a ``name``),
+    as the GitHub PR payload returns them. The agent-dispatched subset is the
+    intersection with :data:`AGENT_DISPATCHED_PR_LABELS`, which each mean a
+    coding agent has already been dispatched to the branch. Shared by the
+    submit-time collision guard and the read tools that surface the labels.
+
+    Args:
+        raw_pr: The raw GitHub pull-request object.
+
+    Returns:
+        ``(label_names, agent_dispatched_label_names)``.
+    """
+    labels = [label.get("name") for label in (raw_pr.get("labels") or [])
+              if isinstance(label, dict)]
+    agent = [name for name in labels if name in AGENT_DISPATCHED_PR_LABELS]
+    return labels, agent
+
+
 @mcp.tool()
 def workstream_submit_task(
     prompt: str = "",
@@ -70,6 +102,7 @@ def workstream_submit_task(
     runners="",
     inactivity_timeout_seconds: Optional[int] = None,
     allow_pr_instruction: bool = False,
+    queue_behind_inflight: bool = False,
 ) -> dict:
     """Submit a coding task to a FlowTree agent.
 
@@ -493,6 +526,22 @@ def workstream_submit_task(
             ``auto_create_pr`` instead and remove the instruction from the
             prompt. Has no effect when ``auto_create_pr`` is set, since the
             phrase is harmless then and the check is skipped.
+        queue_behind_inflight: Submit even when the workstream already has an
+            in-flight or just-dispatched job — an active job
+            (``RUNNING``/``UNRESPONSIVE``), a pending ``SUBMITTED`` job, or a
+            branch whose open pull request carries an agent-dispatched CI
+            label (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``,
+            which each mean CI already sent an agent to edit the branch). By
+            default such a submission is refused, because a second job on the
+            same branch collides with the first — overlapping commits and
+            wasted runs. Set this to ``True`` only when you have decided the
+            new work must follow the in-flight job: it does not reorder or
+            wait, it simply submits now, so the two will contend for the branch
+            unless the earlier one finishes first. A ``LOST`` pending job
+            (accepted but never started on any worker) never blocks. Leave it
+            ``False`` (the default) to be protected from accidental collisions.
+            This is a normal caller decision, not a capability escalation, so
+            an in-flight agent may set it.
 
     Returns:
         Dictionary with job_id and workstream_id on success.
@@ -842,6 +891,19 @@ def workstream_submit_task(
         if archived_err:
             return archived_err
     server._require_workstream_in_scope(workstream_id)
+    # Submit-time collision guard. Before the job is irreversibly submitted,
+    # refuse (by default) when the target workstream already has work in
+    # flight that this job would collide with: an active or pending job, or an
+    # open pull request labelled to say CI already dispatched an agent to the
+    # branch. ``queue_behind_inflight`` is the caller's explicit decision to
+    # submit anyway; when set, the guard makes none of its controller or
+    # GitHub reads. CI's own automated dispatch POSTs to /api/submit directly
+    # and never reaches this tool, so it is unaffected.
+    if not queue_behind_inflight:
+        collision = _detect_submit_collision(
+            archived_target, archived_ws, repo_url, target_branch)
+        if collision:
+            return _collision_rejection(collision)
     server._audit("workstream_submit_task", workstream_id=workstream_id,
            target_branch=target_branch, repo_url=repo_url,
            create_workstream_if_missing=create_workstream_if_missing,
@@ -1046,5 +1108,245 @@ def _pr_instruction_rejection(pr_hits: list) -> dict:
             "instruction from the prompt",
             "Or, if the job must open a pull request itself, resubmit with "
             "allow_pr_instruction=true",
+        ],
+    }
+
+
+def _format_job_age(age_seconds) -> str:
+    """Render a job's age as a short human string (e.g. ``"6m ago"``).
+
+    Both the active and pending job endpoints return ``ageSeconds`` — for an
+    active job the time since it started, for a pending job the time since it
+    was submitted. When the field is absent or not a number the age is simply
+    omitted rather than invented.
+
+    Args:
+        age_seconds: The entry's ``ageSeconds`` value, possibly ``None``.
+
+    Returns:
+        A string like ``"42s ago"`` / ``"6m ago"`` / ``"3h ago"``, or ``""``
+        when no usable age was supplied.
+    """
+    if age_seconds is None:
+        return ""
+    try:
+        secs = int(age_seconds)
+    except (TypeError, ValueError):
+        return ""
+    if secs < 0:
+        return ""
+    if secs < 60:
+        return f"{secs}s ago"
+    minutes = secs // 60
+    if minutes < 60:
+        return f"{minutes}m ago"
+    return f"{minutes // 60}h ago"
+
+
+def _collision_job_entry(job: dict) -> dict:
+    """Reduce a controller job entry to the fields the refusal names."""
+    return {
+        "jobId": job.get("jobId"),
+        "description": job.get("description"),
+        "state": job.get("state"),
+        "ageText": _format_job_age(job.get("ageSeconds")),
+    }
+
+
+def _collision_jobs(workstream_id: str) -> list:
+    """Read the workstream's blocking active and pending jobs.
+
+    Blocks every active job (its derived ``state`` is ``RUNNING`` or
+    ``UNRESPONSIVE`` — either way a worker holds the branch) and every pending
+    job whose ``state`` is ``SUBMITTED``. A ``LOST`` pending job (accepted but
+    never started on any worker) is deliberately not blocking. Both reads
+    degrade the way ``workstream_get_status`` does: a non-list response (a
+    transient controller error) contributes nothing rather than raising.
+
+    Args:
+        workstream_id: The resolved workstream id to read jobs for.
+
+    Returns:
+        A list of blocking job descriptors (possibly empty).
+    """
+    jobs = []
+    active = server._controller_get(
+        f"/api/workstreams/{workstream_id}/jobs/active")
+    if isinstance(active, list):
+        for job in active:
+            if isinstance(job, dict):
+                jobs.append(_collision_job_entry(job))
+    pending = server._controller_get(
+        f"/api/workstreams/{workstream_id}/jobs/pending")
+    if isinstance(pending, list):
+        for job in pending:
+            if isinstance(job, dict) and job.get("state") == "SUBMITTED":
+                jobs.append(_collision_job_entry(job))
+    return jobs
+
+
+def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
+    """Read the branch's open PR and return its agent-dispatched labels.
+
+    The PR-label read needs only an owner/repo/branch, so it runs for an
+    unregistered branch (no resolved workstream) just as it does for a
+    registered one — an agent CI dispatched to a branch is a collision whether
+    or not a workstream exists for it yet. The repository is taken from the
+    resolved workstream when it supplies one, otherwise from the submission's
+    ``repo_url``; the branch is the submission's ``target_branch``, falling
+    back to the resolved workstream's ``defaultBranch``.
+
+    A failed or missing PR lookup contributes no labels and is not an error —
+    the job list alone can still block, and the override still exists. When the
+    repository comes from the caller's ``repo_url`` (no workstream, or a
+    repo-less one), the parsed org must pass ``_require_org_in_scope``, as for
+    the direct GitHub tools; an out-of-scope org is not looked up and
+    contributes no labels.
+
+    Args:
+        resolved_ws: The resolved workstream dict (for its ``repoUrl`` and
+            ``defaultBranch`` and for GitHub org routing), or ``None``.
+        repo_url: The submission's ``repo_url`` (used when no workstream is
+            resolved).
+        branch: The submission's ``target_branch``.
+
+    Returns:
+        ``(blocking_labels, pr)`` — the intersection of the PR's labels with
+        ``AGENT_DISPATCHED_PR_LABELS`` and a ``{"number", "url"}`` descriptor,
+        or ``([], None)`` when nothing blocks or no PR was found.
+    """
+    ws_repo_url = (resolved_ws.get("repoUrl") if resolved_ws else "") or ""
+    effective_repo_url = ws_repo_url or repo_url
+    effective_branch = (
+        branch or (resolved_ws.get("defaultBranch") if resolved_ws else ""))
+    if not effective_branch:
+        return [], None
+    owner_repo = server._extract_owner_repo(effective_repo_url)
+    if not owner_repo:
+        return [], None
+    owner, repo = owner_repo
+    # Route the proxy at the right org by where the repository came from, not
+    # merely by whether a workstream resolved: a repo-less workstream still
+    # falls back to the caller's repo_url above, and routing by its (empty)
+    # context would both skip the caller-org scope gate and clear the org.
+    if ws_repo_url:
+        server._set_github_org(resolved_ws)
+    else:
+        # A caller-supplied repo_url must pass the same org gate as the direct
+        # GitHub tools; an out-of-scope org is simply not looked up.
+        try:
+            server._require_org_in_scope(owner)
+        except PermissionError:
+            return [], None
+        server._current_github_org.set(owner)
+    try:
+        lookup = server._find_open_pr_by_branch(owner, repo, effective_branch)
+    except Exception:
+        return [], None
+    if (not isinstance(lookup, dict) or not lookup.get("ok")
+            or not lookup.get("found")):
+        return [], None
+    raw_pr = lookup.get("pr") or {}
+    _, blocking = _agent_dispatched_labels(raw_pr)
+    if not blocking:
+        return [], None
+    return blocking, {"number": raw_pr.get("number"),
+                      "url": raw_pr.get("html_url")}
+
+
+def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
+                             branch: str):
+    """Detect whether a submission would collide with in-flight work.
+
+    Returns a descriptor when the target workstream already has a blocking
+    active or pending job, or when the branch's open pull request carries an
+    agent-dispatched CI label; returns ``None`` when nothing blocks. The job
+    reads need a resolved workstream id and are skipped when none is available
+    (a brand-new branch); the PR-label read runs regardless, from the
+    submission's ``repo_url`` and ``target_branch`` — so a caller cannot
+    bypass the label guard merely by submitting to an unregistered branch.
+
+    A workstream resolved from ``target_branch`` alone has not passed the
+    caller's scope check, so one outside the caller's workspace scope is
+    neither read nor described; the controller decides that submission.
+
+    Both reads are best-effort: a controller or GitHub error contributes
+    nothing rather than raising, so a transient outage cannot make submission
+    impossible (the caller can still proceed, as with ``started_after``).
+
+    Args:
+        resolved_ws_id: The resolved workstream id, or ``""`` when the branch
+            resolves to no existing workstream.
+        resolved_ws: The resolved workstream dict, or ``None``.
+        repo_url: The submission's ``repo_url``.
+        branch: The submission's ``target_branch``.
+
+    Returns:
+        ``{"jobs": [...], "labels": [...], "pr": {...} | None}`` when the
+        submission would collide, else ``None``.
+    """
+    blocking_jobs = []
+    if resolved_ws_id:
+        try:
+            server._require_workstream_in_scope(resolved_ws_id)
+        except PermissionError:
+            return None
+        blocking_jobs = _collision_jobs(resolved_ws_id)
+    labels, pr = _collision_pr_labels(resolved_ws, repo_url, branch)
+    if not blocking_jobs and not labels:
+        return None
+    return {"jobs": blocking_jobs, "labels": labels, "pr": pr}
+
+
+def _collision_rejection(descriptor: dict) -> dict:
+    """Build the refusal returned when a submission would collide.
+
+    Named in the style of ``_operator_only_rejection`` /
+    ``_pr_instruction_rejection``: it explains the collision, lists the
+    in-flight jobs and any agent-dispatched PR labels, and points at
+    ``queue_behind_inflight`` as the deliberate override.
+
+    Args:
+        descriptor: The descriptor from :func:`_detect_submit_collision`.
+
+    Returns:
+        dict with ok=False, an error naming the collision, and next_steps.
+    """
+    jobs = descriptor.get("jobs") or []
+    labels = descriptor.get("labels") or []
+    pr = descriptor.get("pr")
+    lines = [
+        "Submission refused: the target branch already has work in flight "
+        "that the new job would collide with. Two jobs on the same branch produce "
+        "overlapping commits and wasted runs.",
+    ]
+    if jobs:
+        lines.append("")
+        lines.append("In-flight jobs:")
+        for job in jobs:
+            age = job.get("ageText")
+            age_part = f", {age}" if age else ""
+            lines.append(
+                f"  - {job.get('jobId')} ({job.get('state')}{age_part}): "
+                f"{job.get('description')}")
+    if labels and pr:
+        lines.append("")
+        lines.append(
+            f"Pull request #{pr.get('number')} ({pr.get('url')}) carries "
+            f"agent-dispatched label(s): {', '.join(labels)}. This means CI "
+            "already sent an agent to work this branch.")
+    lines.append("")
+    lines.append(
+        "If the new work must run after the in-flight work, resubmit with "
+        "queue_behind_inflight=true. A LOST pending job does not block and is "
+        "not listed here.")
+    return {
+        "ok": False,
+        "error": "\n".join(lines),
+        "next_steps": [
+            "Wait for the in-flight job to finish, then resubmit (poll with "
+            "workstream_get_status).",
+            "If the new work must follow the in-flight work, resubmit with "
+            "queue_behind_inflight=true.",
         ],
     }

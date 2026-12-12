@@ -47,6 +47,7 @@ def _load_server():
 
 
 server = _load_server()
+from manager_test_support import neutralize_submit_collision_guard  # noqa: E402
 
 
 # A justification long enough to clear workstream_register's
@@ -195,6 +196,7 @@ class DispatchCapableEnforcementMatrixTest(unittest.TestCase):
     and self-elevation attempts."""
 
     def setUp(self):
+        neutralize_submit_collision_guard(self)
         _grant_all_scopes()
         _clear_token_context()
         _reset_dispatch_cache()

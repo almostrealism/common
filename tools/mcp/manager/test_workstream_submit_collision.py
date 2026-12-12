@@ -1,0 +1,467 @@
+"""Tests for the submit-time collision guard in ``workstream_submit_task``.
+
+Kept separate from ``test_workstream_submit.py`` — which is already near the
+1600-line Python file cap enforced by ``scripts/check-python-file-lengths.sh``
+— following the precedent of ``test_workstream_context_loops.py`` beside
+``test_workstream_tools.py``. The shared fixtures come from
+``manager_test_support``.
+
+Unlike the other submit tests, these leave the guard in place; they are what
+exercise it. The guard reads the target workstream's active/pending jobs
+(``_controller_get``) and the branch's open-PR labels
+(``_find_open_pr_by_branch``), so each test patches exactly those reads.
+"""
+
+import os
+import sys
+import unittest
+from unittest import mock
+from unittest.mock import patch
+
+_MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MANAGER_DIR not in sys.path:
+    sys.path.insert(0, _MANAGER_DIR)
+
+from manager_test_support import (  # noqa: E402
+    server, _grant_all_scopes,
+)
+import workstream_submit_tools  # noqa: E402
+
+
+_WS = {
+    "workstreamId": "ws-x",
+    "repoUrl": "git@github.com:org/repo.git",
+    "defaultBranch": "feature/x",
+}
+
+
+def _jobs_getter(active=None, pending=None):
+    """Build a ``_controller_get`` side effect answering the two job reads.
+
+    Any other path returns a controller-style error so an unexpected read is
+    visible rather than silently answered.
+    """
+    def _get(path, *args, **kwargs):
+        if path.endswith("/jobs/active"):
+            return [] if active is None else active
+        if path.endswith("/jobs/pending"):
+            return [] if pending is None else pending
+        return {"ok": False, "error": f"unexpected path {path}"}
+    return _get
+
+
+def _pr(labels, number=1215):
+    """A ``_find_open_pr_by_branch`` wrapper carrying ``labels``."""
+    return {
+        "ok": True,
+        "found": True,
+        "branch": "feature/x",
+        "pr": {
+            "number": number,
+            "html_url": f"https://github.com/org/repo/pull/{number}",
+            "draft": False,
+            "labels": [{"name": name} for name in labels],
+        },
+    }
+
+
+_NO_PR = {"ok": True, "found": False, "branch": "feature/x"}
+
+
+class TestSubmitCollisionGuard(unittest.TestCase):
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_refuses_on_pending_submitted_job(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter(
+            pending=[{"jobId": "job-pending", "state": "SUBMITTED",
+                      "description": "housekeeping", "ageSeconds": 360}])
+        mock_pr.return_value = _NO_PR
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertIn("job-pending", result["error"])
+        self.assertIn("housekeeping", result["error"])
+        self.assertIn("SUBMITTED", result["error"])
+        self.assertIn("queue_behind_inflight", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_refuses_on_running_job(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter(
+            active=[{"jobId": "job-run", "state": "RUNNING",
+                     "description": "the other work", "ageSeconds": 720}])
+        mock_pr.return_value = _NO_PR
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertIn("job-run", result["error"])
+        self.assertIn("RUNNING", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_unresponsive_active_job_blocks(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter(
+            active=[{"jobId": "job-silent", "state": "UNRESPONSIVE",
+                     "description": "stuck", "ageSeconds": 5400}])
+        mock_pr.return_value = _NO_PR
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertIn("job-silent", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_refuses_on_label_only(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-review"])
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertIn("ci: auto-review", result["error"])
+        self.assertIn("1215", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_each_agent_label_blocks(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        for label in ("ci: auto-review", "ci: auto-fix", "ci: implementing"):
+            with self.subTest(label=label):
+                mock_post.reset_mock()
+                mock_find.return_value = dict(_WS)
+                mock_get.side_effect = _jobs_getter()
+                mock_pr.return_value = _pr([label])
+                result = server.workstream_submit_task(
+                    prompt="Fix the bug", workstream_id="ws-x")
+                self.assertFalse(result["ok"])
+                self.assertIn(label, result["error"])
+                mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_lost_pending_job_does_not_block(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter(
+            pending=[{"jobId": "job-lost", "state": "LOST",
+                      "description": "never started", "ageSeconds": 99999}])
+        mock_pr.return_value = _NO_PR
+        mock_post.return_value = {"ok": True, "jobId": "job-new",
+                                  "workstreamId": "ws-x"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertTrue(result["ok"])
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_non_blocking_label_does_not_block(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: validating", "ci: ready for review"])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertTrue(result["ok"])
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_override_submits_anyway(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        # A blocking job is present, but the override must bypass the guard
+        # entirely and make none of its reads.
+        mock_get.side_effect = _jobs_getter(
+            active=[{"jobId": "job-run", "state": "RUNNING",
+                     "description": "the other work", "ageSeconds": 10}])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            queue_behind_inflight=True)
+        self.assertTrue(result["ok"])
+        mock_post.assert_called_once()
+        mock_get.assert_not_called()
+        mock_pr.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_new_workstream_path_still_checks_labels(
+            self, mock_post, mock_by_branch, mock_get, mock_pr):
+        """An unregistered branch skips the job reads but is still refused when
+        its open PR carries an agent-dispatched label — the label guard cannot
+        be bypassed by submitting to a branch no workstream was registered for
+        yet."""
+        mock_by_branch.return_value = None
+        mock_pr.return_value = _pr(["ci: implementing"])
+        result = server.workstream_submit_task(
+            prompt="Implement it",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+            create_workstream_if_missing=True,
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("ci: implementing", result["error"])
+        # No workstream exists yet, so the refusal names the target branch,
+        # never "this workstream".
+        self.assertIn("the target branch already has work in flight",
+                      result["error"])
+        self.assertNotIn("this workstream", result["error"])
+        mock_post.assert_not_called()
+        # No resolved workstream id, so the job reads must not be attempted.
+        mock_get.assert_not_called()
+
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_new_workstream_path_checks_org_scope_before_lookup(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org):
+        """The org parsed from a caller-supplied repo_url passes the same org
+        gate as the direct GitHub tools before any PR lookup is routed to it."""
+        mock_by_branch.return_value = None
+        mock_pr.return_value = _pr(["ci: auto-fix"])
+        result = server.workstream_submit_task(
+            prompt="Implement it",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+            create_workstream_if_missing=True,
+        )
+        self.assertFalse(result["ok"])
+        mock_org.assert_called_once_with("org")
+        mock_pr.assert_called_once_with("org", "repo", "feature/x")
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_require_org_in_scope",
+                  side_effect=PermissionError("org not in scope"))
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_new_workstream_path_out_of_scope_org_is_not_looked_up(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org):
+        """An out-of-scope org is never read through the GitHub proxy; the
+        guard contributes nothing and the controller decides the submission."""
+        mock_by_branch.return_value = None
+        mock_pr.return_value = _pr(["ci: auto-fix"])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Implement it",
+            repo_url="git@github.com:other-org/repo.git",
+            target_branch="feature/x",
+            create_workstream_if_missing=True,
+        )
+        self.assertTrue(result["ok"])
+        mock_org.assert_called_once_with("other-org")
+        mock_pr.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_require_workstream_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_branch_resolved_out_of_scope_workstream_is_not_described(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_scope):
+        """A workstream resolved from target_branch alone that lies outside
+        the caller's scope has its jobs neither read nor listed in a refusal."""
+        def _scope(workstream_id):
+            if workstream_id == "ws-x":
+                raise PermissionError("workstream not in scope")
+        mock_scope.side_effect = _scope
+        mock_by_branch.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter(
+            active=[{"jobId": "job-foreign", "state": "RUNNING",
+                     "description": "another workspace", "ageSeconds": 30}])
+        mock_pr.return_value = _pr(["ci: auto-review"])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+        )
+        self.assertTrue(result["ok"])
+        self.assertNotIn("job-foreign", str(result))
+        mock_get.assert_not_called()
+        mock_pr.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_require_workstream_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_branch_resolved_in_scope_workstream_is_checked(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_scope):
+        """A branch-resolved workstream inside the caller's scope is guarded
+        like one addressed by id: its running job refuses the submission."""
+        mock_by_branch.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter(
+            active=[{"jobId": "job-run", "state": "RUNNING",
+                     "description": "the other work", "ageSeconds": 30}])
+        mock_pr.return_value = _NO_PR
+        result = server.workstream_submit_task(
+            prompt="Fix the bug",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("job-run", result["error"])
+        mock_scope.assert_any_call("ws-x")
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_require_workstream_in_scope")
+    @patch.object(server, "_require_org_in_scope",
+                  side_effect=PermissionError("org not in scope"))
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_repo_less_workstream_applies_caller_org_scope_gate(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org,
+            mock_scope):
+        """A resolved but repo-less workstream falls back to the caller's
+        repo_url for the PR lookup, so the parsed org must still pass the
+        org-scope gate; an out-of-scope caller org is never looked up."""
+        mock_by_branch.return_value = {"workstreamId": "ws-x",
+                                       "defaultBranch": "feature/x"}
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-review"])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+        )
+        self.assertTrue(result["ok"])
+        mock_org.assert_called_once_with("org")
+        mock_pr.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_require_workstream_in_scope")
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_repo_less_workstream_routes_lookup_at_caller_org(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org,
+            mock_scope):
+        """When the repo-less workstream's caller org is in scope, the PR
+        lookup is routed at the parsed caller owner/repo and a blocking label
+        there still refuses the submission."""
+        mock_by_branch.return_value = {"workstreamId": "ws-x",
+                                       "defaultBranch": "feature/x"}
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-review"])
+        result = server.workstream_submit_task(
+            prompt="Fix the bug",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+        )
+        self.assertFalse(result["ok"])
+        self.assertIn("ci: auto-review", result["error"])
+        mock_org.assert_called_once_with("org")
+        mock_pr.assert_called_once_with("org", "repo", "feature/x")
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_new_workstream_path_proceeds_without_pr(
+            self, mock_post, mock_by_branch, mock_get, mock_pr):
+        mock_by_branch.return_value = None
+        mock_pr.return_value = _NO_PR
+        mock_post.return_value = {"ok": True, "jobId": "job-new",
+                                  "workstreamCreated": True,
+                                  "workstreamId": "ws-new"}
+        result = server.workstream_submit_task(
+            prompt="Implement it",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+            create_workstream_if_missing=True,
+        )
+        self.assertTrue(result["ok"])
+        mock_post.assert_called_once()
+        # No resolved workstream id, so the job reads must not be attempted.
+        mock_get.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_controller_read_error_does_not_block(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        """A non-list (controller error) from the job endpoints degrades to no
+        collision rather than raising or blocking."""
+        mock_find.return_value = dict(_WS)
+        mock_get.return_value = {"ok": False, "error": "controller down"}
+        mock_pr.return_value = _NO_PR
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertTrue(result["ok"])
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_pr_lookup_failure_does_not_block(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = {"ok": False, "error": "GitHub unavailable"}
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertTrue(result["ok"])
+        mock_post.assert_called_once()
+
+    def test_agent_dispatched_label_constant_intent(self):
+        """Pin the blocking-label set to the three agent-working labels so a
+        future rename is a conscious edit, not silent drift."""
+        self.assertEqual(
+            ("ci: auto-review", "ci: auto-fix", "ci: implementing"),
+            workstream_submit_tools.AGENT_DISPATCHED_PR_LABELS,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

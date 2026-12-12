@@ -450,6 +450,54 @@ PR") is excluded by the matcher. For the rare job that must open a pull request 
 `allow_commit_language`. The matcher lives in
 [`prompt_linting.py`](prompt_linting.py) beside the commit-language linter.
 
+## Collision guard
+
+Before it submits, `workstream_submit_task` looks at whether the target branch already
+has work in flight, and **refuses by default** when it does. Two jobs on the same
+branch produce overlapping commits and wasted runs; the guard puts the two signals a
+human reads off the pull request and the workstream in front of the caller at the
+moment of submitting. It blocks when either is true:
+
+- the workstream has an **active** job (`RUNNING` or `UNRESPONSIVE` — a worker holds
+  the branch) or a **pending** `SUBMITTED` job (a `LOST` pending job, accepted but
+  never started on any worker, does not block);
+- the branch's open pull request carries an **agent-dispatched** CI label —
+  `ci: auto-review`, `ci: auto-fix` or `ci: implementing`, each meaning CI already sent
+  a coding agent to edit the branch. The other in-progress labels (`ci: validating`,
+  `ci: full tests`) mean CI machinery, not an agent, and do not block.
+
+The job reads need a resolved workstream and are skipped for a brand-new branch, but
+the PR-label read still runs from the submission's `repo_url` and `target_branch`, so
+the label guard cannot be bypassed by submitting to a branch no workstream was
+registered for yet. Both reads are best-effort: a transient controller or GitHub error
+contributes nothing rather than making submission impossible.
+
+The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
+from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
+tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`
+alone is read only when it is in the caller's scope. Anything outside that scope is
+neither read nor described in a refusal, and the controller decides the submission.
+
+`queue_behind_inflight=true` submits anyway, for a caller who has decided the new work
+must follow the in-flight job — it does not reorder or wait, it simply submits now.
+Unlike `sensitive_file_protection_enabled` / `skip_agent_permission_prompts`, this is a
+normal caller decision, not a capability escalation, so an in-flight agent may set it.
+
+The same labels are surfaced in the read tools so the signal is visible before a
+submission is even attempted: `workstream_get_status` and `workstream_context` add a
+`pull_request` block with `labels`, `draft` and `agent_dispatched_labels`, and
+`workstream_list` attaches `pullRequestLabels` / `pullRequestDraft` /
+`agentDispatchedLabels` per entry when called with `include_pull_request_labels=true`
+(a client-side GitHub call per entry with an open PR — narrow the listing first).
+
+CI's own automated dispatch is unaffected: `submit-agent-job.sh` and the staged-request
+scripts POST directly to the controller's `/api/submit` endpoint and never call this
+MCP tool, so there is nothing for CI to opt out of. The agent-dispatched label set is
+pinned in `AGENT_DISPATCHED_PR_LABELS` (in
+[`workstream_submit_tools.py`](workstream_submit_tools.py)), duplicated from the
+`ci:`-label writer `tools/ci/pr-status-labels.py` and held to it by a constant-intent
+test.
+
 ## Letting a Job Edit Agent Tooling (`.claude/hooks/`)
 
 Two operator-only `workstream_submit_task` flags govern two separate gates, and a
