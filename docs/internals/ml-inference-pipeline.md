@@ -690,14 +690,16 @@ head by head before RoPE:
 ```
 branch keys {
     dense(wk, bk)
-    rmsnorm(qk_norm_k, 1e-6)
+    rmsnorm(qk_norm_k, epsilon)
     ...
 }
 dense(wq, bq)
-rmsnorm(qk_norm_q, 1e-6)
+rmsnorm(qk_norm_q, epsilon)
 ```
 
-QK-Norm stabilizes attention logits by normalizing Q and K independently. The weights
+QK-Norm stabilizes attention logits by normalizing Q and K independently. Both norms
+use the layer's `epsilon` parameter, the same value as its residual RMSNorm, so a
+checkpoint's configured `rms_norm_eps` applies to every RMS normalization in the layer. The weights
 have shape `(heads, headSize)` or `(kvHeads, headSize)`; `rmsnorm` takes its
 statistic over the last axis of its weights, so every head is normalized by its own
 root mean square and scaled by its own row of weights — the `RMSNorm(head_dim)` of the

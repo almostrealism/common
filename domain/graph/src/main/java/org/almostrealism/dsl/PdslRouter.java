@@ -27,7 +27,7 @@ import org.almostrealism.layers.TopKRoutingBlock;
  * member's output counts, as described by {@link LayerRoutingFeatures#topKRouting}.
  *
  * <p>A router is a build-time value. The {@code mixture} statement asks it for the stage that makes
- * the decision, and passes it the state the decision is recorded in.</p>
+ * the decision; that stage owns the state the decision is recorded in.</p>
  */
 public final class PdslRouter implements LayerRoutingFeatures {
 
