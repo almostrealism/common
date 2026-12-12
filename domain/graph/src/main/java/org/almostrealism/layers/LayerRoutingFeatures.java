@@ -456,6 +456,13 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	 * into the branch's backward cell. The record exists only while
 	 * {@link Layer#ioTracking IO tracking} is enabled; without it, an unreached branch is an error.</p>
 	 *
+	 * <p>With assignment-based recording ({@link DefaultCellularLayer#enableMemoryDataCopy} false) the
+	 * auxiliary record is a computation that may be compiled into the same kernel as the operator,
+	 * so a reached branch hands the operator the branch's output itself rather than the record, which
+	 * the operator could otherwise read while another thread is still writing it. The record is still
+	 * written for the backward pass and for a branch that this pass does not reach. A memory-copy
+	 * record completes before the operator runs, so in that mode the operator reads the record.</p>
+	 *
 	 * @param name         a human-readable label for the composed layer
 	 * @param inputShape   the main input shape
 	 * @param auxShape     the shape of data from the auxiliary branch
@@ -481,7 +488,7 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 				OperationList op = new OperationList(name + " composed layer (Entry)");
 				op.add(into(name + " composed layer (Input Record)", in,
 						p(auxInput), DefaultCellularLayer.enableMemoryDataCopy));
-				op.add(next.push(p(auxInput)));
+				op.add(next.push(DefaultCellularLayer.enableMemoryDataCopy ? p(auxInput) : in));
 				return op;
 			}
 		});

@@ -20,6 +20,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.DefaultCellularLayer;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.model.SequentialBlock;
 import org.almostrealism.util.ModelTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -59,6 +60,13 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 	 */
 	private static final double[][] EXPECTED_TRAINING_PARAMETERS = {
 			{ 0.3, -0.55, 0.0 }, { -0.1, -1.15, -0.1 }, { -0.9, -2.35, -0.2 }, { -0.8, -2.35, -0.3 } };
+
+	/** Main input of the composed-layer tests. */
+	private static final double[] COMPOSED_INPUT = { 1.0, -2.0, 3.0, 0.5 };
+
+	/** Auxiliary inputs of the composed-layer tests, one row per pass. */
+	private static final double[][] AUX_INPUTS = {
+			{ 1.0, 2.0, 3.0, 4.0 }, { -1.0, 0.5, 0.0, 2.0 }, { 10.0, -3.0, 1.0, 1.0 } };
 
 	/**
 	 * Copy-based recording is opt-in: the default is assignment-based recording.
@@ -143,6 +151,89 @@ public class DefaultLayerRecordingTest extends TestSuiteBase implements ModelTes
 
 		for (int i = 0; i < INPUTS.length; i++) {
 			Assert.assertArrayEquals("step " + (i + 1), assignment[i], copy[i], 1e-5);
+		}
+	}
+
+	/**
+	 * A composed layer whose operator reads every element of its auxiliary branch's output
+	 * (the sum of the doubled auxiliary input, added to each main element) produces the exact
+	 * output on every pass under the default recording mode, with a different auxiliary input
+	 * on each pass, so the operator never reads a stale or partially written auxiliary record.
+	 */
+	@Test(timeout = 120000)
+	public void composedAuxiliaryWithDefaultRecording() {
+		double[][] results = composedForward();
+
+		for (int i = 0; i < AUX_INPUTS.length; i++) {
+			double auxSum = 0.0;
+			for (double v : AUX_INPUTS[i]) auxSum += 2.0 * v;
+
+			double[] expected = new double[COMPOSED_INPUT.length];
+			for (int j = 0; j < expected.length; j++) expected[j] = COMPOSED_INPUT[j] + auxSum;
+
+			Assert.assertArrayEquals("pass " + (i + 1), expected, results[i], 1e-5);
+		}
+	}
+
+	/**
+	 * Copy-based recording, still available through the flag, produces the same composed
+	 * outputs as the default assignment-based recording.
+	 */
+	@Test(timeout = 120000)
+	public void copyRecordingComposedMatchesDefault() {
+		double[][] assignment = composedForward();
+
+		boolean original = DefaultCellularLayer.enableMemoryDataCopy;
+		DefaultCellularLayer.enableMemoryDataCopy = true;
+
+		double[][] copy;
+
+		try {
+			copy = composedForward();
+		} finally {
+			DefaultCellularLayer.enableMemoryDataCopy = original;
+		}
+
+		for (int i = 0; i < AUX_INPUTS.length; i++) {
+			Assert.assertArrayEquals("pass " + (i + 1), assignment[i], copy[i], 1e-5);
+		}
+	}
+
+	/**
+	 * Compiles, with backpropagation, a model whose main chain is a composed layer reading an
+	 * auxiliary input through a branch that doubles it, with the operator
+	 * {@code x + sum(branch output)}, and runs one forward pass per row of {@link #AUX_INPUTS}
+	 * with the main input {@link #COMPOSED_INPUT}, reusing the same input buffers for every pass.
+	 *
+	 * @return the forward output of each pass, in order
+	 */
+	private double[][] composedForward() {
+		int size = COMPOSED_INPUT.length;
+
+		Model model = new Model(shape(size));
+		SequentialBlock context = new SequentialBlock(shape(size));
+		model.addInput(context);
+
+		SequentialBlock branch = context.branch();
+		branch.add(layer("double", shape(size), shape(size), in -> multiply(in, c(2.0))));
+		model.add(compose("aux sum", branch,
+				(in, other) -> add(in, repeat(size, sum(other)).reshape(size))));
+
+		CompiledModel compiled = model.compile(true);
+
+		try (PackedCollection input = new PackedCollection(shape(size));
+			 PackedCollection aux = new PackedCollection(shape(size))) {
+			input.set(0, COMPOSED_INPUT);
+			double[][] results = new double[AUX_INPUTS.length][];
+
+			for (int i = 0; i < AUX_INPUTS.length; i++) {
+				aux.set(0, AUX_INPUTS[i]);
+				results[i] = compiled.forward(input, aux).toArray();
+			}
+
+			return results;
+		} finally {
+			compiled.destroy();
 		}
 	}
 
