@@ -18,10 +18,12 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputationBase;
+import io.almostrealism.code.Memory;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.collect.CollectionVariable;
 import io.almostrealism.collect.DelegatedTraversalOrdering;
 import io.almostrealism.collect.IndexSet;
+import io.almostrealism.collect.OffsetTraversalOrdering;
 import io.almostrealism.collect.RepeatTraversalOrdering;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
@@ -31,17 +33,22 @@ import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Computable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
 import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.jvm.JVMMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 import java.io.IOException;
@@ -219,6 +226,224 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(reshape(shape(4, 1), cp(mask))));
 	}
 
+	/**
+	 * A {@link PackedCollection#reshape(TraversalPolicy) reshape} of an ordered collection is a view
+	 * whose own shape is regular but whose memory is read through the ordering it inherits from its
+	 * delegate. A kernel reading that view must give the values the host reads, not the raw
+	 * backing memory.
+	 */
+	@Test(timeout = 60000)
+	public void reshapedOrderedViewInput() {
+		PackedCollection compact = compact().reshape(shape(4));
+		PackedCollection mask = mask().reshape(shape(4));
+		PackedCollection permutation = permutation().reshape(shape(2, 2));
+		assertEquals("the host should read the view through its ordering", 3.0, compact.toDouble(3));
+		assertEquals(30.0, permutation.toDouble(0));
+
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(compact)));
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(mask)));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation)));
+	}
+
+	/**
+	 * A view created directly over an ordered collection, with a regular shape and no ordering of
+	 * its own, inherits the ordering of its delegate. A kernel reading it must give the values the
+	 * host reads, including when the view starts part way into the ordered collection.
+	 */
+	@Test(timeout = 60000)
+	public void rawOrderedViewInput() {
+		PackedCollection compact = compact();
+		PackedCollection permutation = permutation();
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact, 0);
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation, 2);
+		assertTrue("the view's own shape should be regular", whole.getShape().getOrder() == null);
+		assertEquals("the host should read the view through its ordering", 3.0, whole.toDouble(3));
+		assertEquals(40.0, tail.toDouble(0));
+
+		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(whole)));
+		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
+	 * The view delivered for a range part way into a permutation reads backing positions beyond
+	 * the range's own length (element 0 of a two-element range at offset 2 of {@code [2, 0, 3, 1]}
+	 * reads position 3), so its delegated length must be the whole extent the permutation
+	 * addresses, not the two elements of the range.
+	 */
+	@Test(timeout = 60000)
+	public void offsetPermutationViewKeepsPhysicalLength() {
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2);
+		assertEquals("the range itself covers two elements", 2, tail.getShape().getTotalSize());
+
+		PackedCollection delivered = Provider.valueOf(cp(tail), PackedCollection.class);
+		TraversalOrdering order = delivered.getShape().getOrder();
+		assertTrue("the delivered view should carry the physical ordering", order != null);
+		assertEquals("element 0 should read backing position 3", 3, order.indexOf(0));
+		assertEquals("element 1 should read backing position 1", 1, order.indexOf(1));
+		assertEquals("the ordering should report the permutation's extent", 4, order.getLength().getAsInt());
+		assertEquals("the delegated length should cover every addressed position", 4, delivered.getDelegatedLength());
+		assertEquals(40.0, delivered.toDouble(0));
+		assertEquals(20.0, delivered.toDouble(1));
+	}
+
+	/**
+	 * An {@link OffsetTraversalOrdering} shifts every index by its offset, and is identified by that
+	 * offset: composed before a closed-form ordering, the composition has a signature that differs
+	 * from one offset to another, while composed before an index table it has none.
+	 */
+	@Test(timeout = 10000)
+	public void offsetOrderingShiftsAndIsIdentifiedByItsOffset() {
+		OffsetTraversalOrdering two = new OffsetTraversalOrdering(2);
+		assertEquals(2, two.getOffset());
+		assertEquals(2, two.indexOf(0));
+		assertEquals(7, two.indexOf(5));
+		assertEquals("offset:2", two.signature());
+		assertEquals("offset:0", new OffsetTraversalOrdering(0).signature());
+		assertTrue("an offset alone does not bound the memory it addresses", two.getLength().isEmpty());
+
+		TraversalOrdering repeatTwo = two.compose(new RepeatTraversalOrdering(3));
+		TraversalOrdering repeatOne = new OffsetTraversalOrdering(1).compose(new RepeatTraversalOrdering(3));
+		assertEquals("element 2 shifted by 2 repeats to position 1", 1, repeatTwo.indexOf(2));
+		assertEquals(3, repeatTwo.getLength().getAsInt());
+		assertNotNull(repeatTwo.signature());
+		assertFalse("different offsets must not share a signature",
+				repeatTwo.signature().equals(repeatOne.signature()));
+
+		TraversalOrdering table = two.compose(new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1)));
+		assertTrue("an index table has no signature, so neither does the composition", table.signature() == null);
+	}
+
+	/**
+	 * Two ranges at different offsets of a collection read through a closed-form ordering have
+	 * the same shape, memory and length, and differ only in the offset of their physical ordering.
+	 * Their providers must have different signatures, and each must evaluate to its own values,
+	 * so that a kernel compiled for one is never reused for the other.
+	 */
+	@Test(timeout = 60000)
+	public void rangesOfRepeatedCollectionAtDifferentOffsets() {
+		PackedCollection root = pack(2.0, 3.0, 1.0);
+		PackedCollection repeated = new PackedCollection(shape(6), 0, root, 0, new RepeatTraversalOrdering(3));
+		PackedCollection fromOne = new PackedCollection(shape(3), 0, repeated, 1);
+		PackedCollection fromTwo = new PackedCollection(shape(3), 0, repeated, 2);
+		assertEquals("the host should read the range through its ordering", 3.0, fromOne.toDouble(0));
+		assertEquals(1.0, fromTwo.toDouble(0));
+
+		String one = Signature.of(cp(fromOne));
+		String two = Signature.of(cp(fromTwo));
+		assertNotNull(one);
+		assertNotNull(two);
+		assertFalse("ranges at different offsets must not share a signature", one.equals(two));
+
+		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
+		assertEvaluatesTo(new double[] { 2.0, 4.0, 6.0 }, () -> c(2).multiply(cp(fromTwo)));
+		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
+	}
+
+	/**
+	 * A view whose own shape carries an ordering over a collection that is itself read through an
+	 * ordering is read through both: its physical ordering applies the view's ordering and then the
+	 * delegate's, and its provider describes it with that physical ordering, so a kernel reads the
+	 * values the host reads, including when the view starts part way into the delegate.
+	 */
+	@Test(timeout = 60000)
+	public void orderedViewOfOrderedCollection() {
+		TraversalOrdering reverse = new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0));
+		PackedCollection view = new PackedCollection(shape(4), 0, permutation(), 0, reverse);
+		assertTrue("the view should carry its own ordering", view.getShape().getOrder() == reverse);
+		assertTrue(view.hasInheritedOrdering());
+		assertEquals("the host should read the view through both orderings", 20.0, view.toDouble(0));
+		assertEquals(30.0, view.toDouble(3));
+
+		TraversalOrdering physical = view.getPhysicalOrdering();
+		assertEquals("element 0 reads logical element 3 of the permutation, stored at 1", 1, physical.indexOf(0));
+		assertEquals(2, physical.indexOf(3));
+		assertEquals(0, view.getPhysicalOffset());
+
+		CollectionProducer input = cp(view);
+		assertEquals("the provider should describe the view with its physical ordering",
+				1, input.getShape().getOrder().indexOf(0));
+		assertEvaluatesTo(new double[] { 40.0, 80.0, 20.0, 60.0 }, () -> c(2).multiply(cp(view)));
+
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0));
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2, swap);
+		assertEquals(20.0, tail.toDouble(0));
+		assertEquals(40.0, tail.toDouble(1));
+		assertEquals("element 0 reads logical element 3 of the permutation, stored at 1",
+				1, tail.getPhysicalOrdering().indexOf(0));
+		assertEvaluatesTo(new double[] { 40.0, 80.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
+	 * The provider of a view with a regular shape over an ordered collection reports the view's own
+	 * regular shape, and reads it through the ordering inherited from the collection. A traversal or
+	 * a reshape of the provider adds no ordering of its own, so it is read through the same inherited
+	 * ordering and gives the values the host reads.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfProvidedOrderedView() {
+		PackedCollection permutation = permutation().reshape(shape(2, 2));
+		assertTrue("the view's own shape should be regular", permutation.getShape().getOrder() == null);
+
+		CollectionProducer input = cp(permutation);
+		assertTrue("the provider should keep the view's regular shape", input.getShape().getOrder() == null);
+		assertTrue("the provider should read through the inherited ordering",
+				((Shape<?>) input).getOrdering() != null);
+
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(cp(permutation).traverse(1)));
+		assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(reshape(shape(4), cp(permutation))));
+	}
+
+	/**
+	 * A view over a root that owns its memory and reads it through an ordering stays correct
+	 * when the root is moved to other memory after the view is provided to a computation: the
+	 * same provider reads the values written to the root's new memory, and moving the value the
+	 * provider delivers moves the root itself.
+	 */
+	@Test(timeout = 60000)
+	public void reallocatedOrderedRootInput() {
+		JVMMemoryProvider jvm = new JVMMemoryProvider();
+		TraversalOrdering order = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
+
+		try (PackedCollection root = new PackedCollection(new TraversalPolicy(order, 4))) {
+			root.fill(10.0, 20.0, 30.0, 40.0);
+			PackedCollection view = new PackedCollection(shape(4), 0, root, 0);
+			assertEquals("the host should read the view through its ordering", 30.0, view.toDouble(0));
+
+			Producer<PackedCollection> input = cp(view);
+			assertEvaluatesTo(new double[] { 60.0, 20.0, 80.0, 40.0 }, () -> c(2).multiply(input));
+
+			Memory before = root.getMem();
+			root.reallocate(jvm);
+			root.setMem(0, 50.0);
+			Assert.assertNotSame(before, root.getMem());
+			assertEvaluatesTo(new double[] { 60.0, 100.0, 80.0, 40.0 }, () -> c(2).multiply(input));
+
+			PackedCollection delivered = Provider.valueOf(input, PackedCollection.class);
+			delivered.getRootDelegate().reallocate(jvm);
+			Assert.assertSame(jvm, root.getMem().getProvider());
+			Assert.assertSame(root.getMem(), delivered.getMem());
+			assertEquals(50.0, delivered.toDouble(1));
+		}
+	}
+
+	/**
+	 * A view over an ordered collection whose own shape also permutes its dimensions cannot carry
+	 * both mappings as a single ordering, so providing it to a computation is refused with a clear
+	 * error rather than read as raw backing memory.
+	 */
+	@Test(timeout = 10000)
+	public void permutedOrderedViewIsRefused() {
+		PackedCollection permuted = new PackedCollection(shape(2, 2).permute(1, 0), 0, compact(), 0);
+		assertFalse("the view's own shape should map its dimensions", permuted.getShape().isRegular());
+
+		try {
+			cp(permuted);
+			Assert.fail("a permuted view of an ordered collection should be refused");
+		} catch (IllegalArgumentException e) {
+			assertTrue(e.getMessage(), e.getMessage().contains("ordering"));
+		}
+	}
+
 	/** A subset of an ordered input selects the logical elements, not the stored ones. */
 	@Test(timeout = 60000)
 	public void subsetOrderedInput() {
@@ -382,6 +607,53 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		plain.prepareScope(first, null);
 		assertTrue("an unordered value should have no ordering", plain.getOrdering() == null);
 		assertEquals(3, requested.size());
+	}
+
+	/**
+	 * A direct delegate of a provider delivers the provided value, so it reports the provider's
+	 * ordering and preparing it binds that ordering in the provider itself. Any other delegate
+	 * delivers a value computed by a kernel of its own, so it binds the ordering of its shape
+	 * itself and leaves the wrapped producer unprepared. Resetting the arguments discards either
+	 * binding, and a delegate of an unordered value binds nothing.
+	 */
+	@Test(timeout = 10000)
+	public void delegatedProducerBindsOrderingOfDeliveredValue() {
+		List<Supplier<?>> requested = new ArrayList<>();
+		ArgumentProvider first = recordingProvider(pack(1, -1, -1, 0), requested);
+		ArgumentProvider second = recordingProvider(pack(-1, 1, 0, -1), requested);
+
+		PackedCollection compact = compact();
+		TraversalOrdering original = compact.getShape().getOrder();
+
+		CollectionProducer provider = cp(compact);
+		assertTrue("the wrapped producer should be a provider", Computable.provider(provider));
+		DelegatedCollectionProducer direct = new DelegatedCollectionProducer(provider);
+		assertTrue(direct.getOrdering() == original);
+		direct.prepareScope(first, null);
+		assertEquals(1, requested.size());
+		assertEquals("the direct delegate should read through the provider's binding", 1, direct.getOrdering().indexOf(0));
+		assertTrue(direct.getOrdering() == ((Shape<?>) provider).getOrdering());
+		direct.resetArguments();
+		assertTrue("resetting should reset the prepared provider", ((Shape<?>) provider).getOrdering() == original);
+		assertTrue(direct.getOrdering() == original);
+
+		CollectionProducer wrapped = cp(compact);
+		DelegatedCollectionProducer indirect = new DelegatedCollectionProducer(wrapped, false);
+		assertTrue(indirect.getOrdering() == original);
+		assertEquals(original.getArgumentCount(), indirect.getScopeArgumentCount(Integer.MAX_VALUE));
+		indirect.prepareScope(second, null);
+		assertEquals(2, requested.size());
+		assertEquals(-1, indirect.getOrdering().indexOf(0));
+		assertEquals(1, indirect.getOrdering().indexOf(1));
+		assertTrue("the wrapped producer should not be prepared", ((Shape<?>) wrapped).getOrdering() == original);
+		indirect.resetArguments();
+		assertTrue(indirect.getOrdering() == original);
+
+		DelegatedCollectionProducer plain = new DelegatedCollectionProducer(cp(pack(1.0, 2.0)), false);
+		plain.prepareScope(first, null);
+		assertTrue("an unordered value should have no ordering", plain.getOrdering() == null);
+		assertEquals(0, plain.getScopeArgumentCount(Integer.MAX_VALUE));
+		assertEquals(2, requested.size());
 	}
 
 	/**

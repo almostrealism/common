@@ -664,6 +664,43 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 	}
 
 	/**
+	 * A view without an ordering of its own over a sparse matrix is transposed densely, but every
+	 * element of it is still read through the ordering it inherits from the matrix, so its product
+	 * and its transpose equal those of the dense transpose of the matrix on every available backend.
+	 */
+	@Test(timeout = 60000)
+	public void matmulTransposeOfUnorderedView() {
+		PackedCollection view = sparse().range(shape(24)).reshape(shape(4, 6));
+		assertTrue("the view should not carry an ordering of its own", view.getShape().getOrder() == null);
+		assertMatchesDenseTranspose(view, m -> matmul(m, cp(pack(1.0, 2.0, 3.0, 4.0))));
+		assertMatchesDenseTranspose(view, m -> m.multiply(c(2.0)));
+	}
+
+	/**
+	 * The transpose of a matrix read through a permutation, which cannot describe its transpose
+	 * structurally, is an enumeration of the matrix. When that enumeration is an input of a product,
+	 * it is evaluated as a kernel of its own in which the permutation must still be bound to that
+	 * kernel's arguments, so the product equals the product of the dense transpose.
+	 */
+	@Test(timeout = 60000)
+	public void matmulTransposeOfPermutedMatrix() {
+		int[] reversed = IntStream.range(0, 24).map(i -> 23 - i).toArray();
+		PackedCollection values = pack(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0,
+				12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0);
+		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, values, 0,
+				SplitIndexTraversalOrdering.of(reversed));
+		assertTrue("the permutation should not describe a transpose",
+				shape(cp(matrix).transpose()).getOrder() == null);
+		assertMatchesDenseTranspose(matrix, m -> matmul(m, cp(pack(1.0, 2.0, 3.0, 4.0))));
+
+		PackedCollection product = matmul(cp(matrix).transpose(), cp(pack(1.0, 2.0, 3.0, 4.0))).evaluate();
+		double[] expected = { 110.0, 100.0, 90.0, 80.0, 70.0, 60.0 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("element " + i, expected[i], product.toDouble(i));
+		}
+	}
+
+	/**
 	 * Preparing the transpose binds the ordering of the transpose, so the transpose reports the
 	 * arguments that ordering reads, and nothing for the producer of the matrix, which is a
 	 * position of the process tree in its own right.

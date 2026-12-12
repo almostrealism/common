@@ -463,6 +463,23 @@ public class PackedCollection extends MemoryDataAdapter
 		return getShape().getOrder();
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * @throws IllegalArgumentException if this collection reads its memory through an ordering and
+	 *                                  its shape also maps its dimensions (permuted or rated), which
+	 *                                  the physical ordering does not express
+	 */
+	@Override
+	public TraversalOrdering getPhysicalOrdering() {
+		if (getMemOrdering() != null && !getShape().withOrder(null).isRegular()) {
+			throw new IllegalArgumentException("A view of " + getShape() + " maps its dimensions " +
+					"as well as reading through an ordering, so it has no physical ordering");
+		}
+
+		return super.getPhysicalOrdering();
+	}
+
 	@Override
 	public void setDelegate(MemoryData m, int offset, TraversalOrdering order) {
 		if (m instanceof PackedCollection && ((PackedCollection) m).getShape().equals(getShape())) {

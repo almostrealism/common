@@ -16,9 +16,19 @@
 
 package org.almostrealism.collect;
 
+import io.almostrealism.code.ArgumentProvider;
+import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.CollectionProducerBase;
+import io.almostrealism.collect.Shape;
+import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.Process;
+import io.almostrealism.kernel.KernelStructureContext;
+import io.almostrealism.relation.Computable;
 import org.almostrealism.hardware.computations.DelegatedProducer;
+
+import java.util.Set;
+import java.util.stream.Stream;
 
 /**
  * A wrapper that delegates collection producer operations to an underlying {@link CollectionProducer}.
@@ -50,15 +60,36 @@ import org.almostrealism.hardware.computations.DelegatedProducer;
  * </ul>
  * </p>
  *
+ * <h2>Ordered Values</h2>
+ * <p>
+ * A kernel that reads this producer receives the value its {@link #get() evaluable} delivers and
+ * reads it through {@link #getOrdering() an ordering}, which must be
+ * {@link TraversalOrdering#bind(ArgumentProvider) bound} to that kernel's arguments when it reads
+ * a collection in order to map an index. A direct delegate of a
+ * {@link Computable#isProvider() provider} has no kernel of its own: it delivers the provided
+ * value, which the consuming kernel reads exactly as it reads the provider, so the wrapped producer
+ * is prepared with that kernel and its ordering is the one returned. Any other delegate delivers
+ * a value computed elsewhere, read through the ordering of this producer's {@link #getShape() shape},
+ * which this producer binds itself; the wrapped computation is compiled as a kernel of its own and is
+ * not prepared with the consumer.
+ * </p>
+ *
  * @author  Michael Murray
  * @see CollectionProducer
  * @see org.almostrealism.hardware.computations.DelegatedProducer
  */
 public class DelegatedCollectionProducer
 						extends DelegatedProducer<PackedCollection>
-						implements CollectionProducerBase<PackedCollection, CollectionProducer> {
+						implements CollectionProducerBase<PackedCollection, CollectionProducer>, ScopeLifecycle {
 	/** When true, the traversal count reported by this producer is fixed and does not change. */
 	private final boolean fixedCount;
+
+	/**
+	 * The ordering of the {@link #getShape() shape}, bound to the arguments of the kernel being
+	 * compiled, or {@code null} if it has not been bound since the arguments were last reset or this
+	 * producer {@link #deliversProvidedValue() delivers a provided value}.
+	 */
+	private TraversalOrdering boundOrder;
 
 	/**
 	 * Creates a delegated collection producer with direct delegation and fixed count.
@@ -99,6 +130,89 @@ public class DelegatedCollectionProducer
 	@Override
 	public TraversalPolicy getShape() {
 		return ((CollectionProducer) op).getShape();
+	}
+
+	/**
+	 * Returns whether this producer delivers the value of a {@link Computable#isProvider() provider}
+	 * unchanged, so that a kernel reading it reads the provided value as it would read the provider.
+	 *
+	 * @return true for a direct delegate of a provider
+	 */
+	protected boolean deliversProvidedValue() {
+		return direct && Computable.provider(op);
+	}
+
+	/**
+	 * Returns the ordering through which a kernel reads the value this producer delivers: the
+	 * {@link Shape#getOrdering() ordering} of the wrapped producer if this producer
+	 * {@link #deliversProvidedValue() delivers a provided value}, otherwise the ordering of the
+	 * {@link #getShape() shape}, as bound by
+	 * {@link #prepareScope(ArgumentProvider, KernelStructureContext)}.
+	 *
+	 * @return the ordering applied to reads of the delivered value, or {@code null} if it has none
+	 */
+	@Override
+	public TraversalOrdering getOrdering() {
+		if (deliversProvidedValue() && op instanceof Shape) {
+			return ((Shape<?>) op).getOrdering();
+		}
+
+		return boundOrder == null ? getShape().getOrder() : boundOrder;
+	}
+
+	/**
+	 * Prepares the wrapped producer with the given manager if this producer
+	 * {@link #deliversProvidedValue() delivers a provided value}, and otherwise binds the ordering of
+	 * the {@link #getShape() shape} to the arguments the manager supplies.
+	 *
+	 * @param manager the provider of the kernel's arguments
+	 * @param context the kernel structure context for the compilation
+	 */
+	@Override
+	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
+		if (deliversProvidedValue()) {
+			ScopeLifecycle.prepareScope(Stream.of(op), manager, context);
+			return;
+		}
+
+		TraversalOrdering order = getShape().getOrder();
+		boundOrder = order == null ? null : order.bind(manager);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Binding the ordering of the shape obtains the
+	 * {@link TraversalOrdering#getArgumentCount() arguments that ordering reads}. A wrapped producer
+	 * prepared along with this one is counted at its own position of the process tree when it is a
+	 * {@link Process}, which is a {@link #getChildren() child} of this producer, and is reported here
+	 * otherwise.</p>
+	 */
+	@Override
+	public int getScopeArgumentCount(int cap) {
+		if (deliversProvidedValue()) {
+			return op instanceof Process ? 0 : ScopeLifecycle.getPreparedArgumentBound(Stream.of(op), cap);
+		}
+
+		TraversalOrdering order = getShape().getOrder();
+		return order == null ? 0 : order.getArgumentCount();
+	}
+
+	@Override
+	public void resetArguments() {
+		ScopeLifecycle.resetArguments(this);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Discards the ordering bound by {@link #prepareScope(ArgumentProvider, KernelStructureContext)}
+	 * and resets the wrapped producer if it was prepared along with this one.</p>
+	 */
+	@Override
+	public void resetArguments(Set<ScopeLifecycle> visited) {
+		boundOrder = null;
+		if (deliversProvidedValue()) ScopeLifecycle.resetArguments(Stream.of(op), visited);
 	}
 
 	/**
