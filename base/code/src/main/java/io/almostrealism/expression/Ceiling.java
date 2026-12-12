@@ -54,7 +54,7 @@ public class Ceiling extends RoundingExpression {
 
 	@Override
 	protected Expression<Double> createNode(Expression<?> input) {
-		return of(input);
+		return foldOrCreate(Math::ceil, input, Ceiling::new);
 	}
 
 	/**

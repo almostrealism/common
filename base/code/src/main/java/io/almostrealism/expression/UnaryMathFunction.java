@@ -107,7 +107,6 @@ public abstract class UnaryMathFunction extends Expression<Double> {
 			throw new UnsupportedOperationException();
 		}
 
-		// TODO(review): Floor/Ceiling.createNode call of() (already processed), so recreate counts them twice.
 		return processUnlessConstant(createNode(children.get(0)));
 	}
 

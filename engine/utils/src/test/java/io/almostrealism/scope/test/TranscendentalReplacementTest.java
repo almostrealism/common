@@ -18,9 +18,11 @@ package io.almostrealism.scope.test;
 
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.code.Statement;
+import io.almostrealism.expression.Ceiling;
 import io.almostrealism.expression.Cosine;
 import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.Floor;
 import io.almostrealism.expression.Sine;
 import io.almostrealism.expression.StaticReference;
 import io.almostrealism.lang.LanguageOperations;
@@ -144,6 +146,41 @@ public class TranscendentalReplacementTest extends TestSuiteBase {
 
 			Assert.assertTrue("recreated exp(x) should be a frequent expression",
 					cache.getFrequentExpressions().contains(exp));
+		});
+	}
+
+	/**
+	 * Verifies that recreating {@code floor(cos(x))} or {@code ceil(cos(x))} counts the rounding
+	 * node once in the active {@link ExpressionCache}, as {@link #recreatedFunctionsAreCountedOnce()}
+	 * does for {@code exp(x)}. The {@code cos(x)} operand makes each rounding node costly enough
+	 * to be a cache target, and a new operand is built for each round so that every round really
+	 * recreates the nodes. Each must become frequent after exactly as many recreations as
+	 * {@code exp(cos(x))}, whose recreation is counted once.
+	 */
+	@Test(timeout = 60000)
+	public void recreatedRoundingIsCountedOnce() {
+		Expression<Double> operand = Cosine.of(new StaticReference<>(Double.class, "x"));
+		Expression<Double> floor = Floor.of(operand);
+		Expression<Double> ceil = Ceiling.of(operand);
+		Expression<Double> exp = Exp.of(operand);
+		int rounds = 2 * ScopeSettings.getExpressionCacheFrequencyThreshold() + 2;
+		ExpressionCache cache = new ExpressionCache();
+
+		cache.use(() -> {
+			for (int k = 0; k < rounds; k++) {
+				floor.generate(List.of(Cosine.of(new StaticReference<>(Double.class, "x"))));
+				ceil.generate(List.of(Cosine.of(new StaticReference<>(Double.class, "x"))));
+				exp.generate(List.of(Cosine.of(new StaticReference<>(Double.class, "x"))));
+
+				List<Expression<?>> frequent = cache.getFrequentExpressions();
+				Assert.assertEquals("floor(cos(x)) and exp(cos(x)) after " + (k + 1) + " recreations",
+						frequent.contains(exp), frequent.contains(floor));
+				Assert.assertEquals("ceil(cos(x)) and exp(cos(x)) after " + (k + 1) + " recreations",
+						frequent.contains(exp), frequent.contains(ceil));
+			}
+
+			Assert.assertTrue("recreated floor(cos(x)) should be a frequent expression",
+					cache.getFrequentExpressions().contains(floor));
 		});
 	}
 
