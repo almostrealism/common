@@ -49,8 +49,8 @@ public class StagedCollectionEvaluableTest extends TestSuiteBase {
 	private PackedCollection output;
 
 	/**
-	 * Builds the two-stage evaluable {@code output = 2 * source + 1}, with the stages kept as
-	 * separate dispatches by {@link OperationList#preserveStructure()}.
+	 * Builds the two-stage evaluable {@code output = 2 * source + 1} from an {@link OperationList}
+	 * whose second stage reads what the first writes.
 	 *
 	 * @return the staged evaluable
 	 */
@@ -60,7 +60,6 @@ public class StagedCollectionEvaluableTest extends TestSuiteBase {
 		output = new PackedCollection(SIZE);
 
 		OperationList stages = new OperationList("staged");
-		stages.preserveStructure();
 		stages.add(a(traverseEach(cp(intermediate)), cp(source).multiply(2.0)));
 		stages.add(a(traverseEach(cp(output)), cp(intermediate).add(1.0)));
 		return new StagedCollectionEvaluable(stages.get(), output);

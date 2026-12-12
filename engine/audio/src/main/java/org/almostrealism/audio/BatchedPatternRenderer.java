@@ -35,8 +35,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Batched pattern renderer implementing the four-kernel chain used by
- * the batched pattern rendering path:
+ * Batched pattern renderer for the batched pattern rendering path. Each chain applies
+ * these steps to its notes:
  * <ol>
  *   <li><b>Resample</b> — per-row linear interpolation gather from
  *       {@code [N, sourceLength]} source using {@code [N]} pitch ratios →
@@ -49,8 +49,11 @@ import java.util.List;
  *       {@code [targetLength]}</li>
  * </ol>
  *
- * <p>The percussion chain is one composed {@link CollectionProducer} compiled to one native
- * kernel; the SSS chain is an {@link OperationList} of ordered kernels (see {@link #sssDispatch(int)}).
+ * <p>The steps are grouped into kernels differently per chain. The percussion chain composes all
+ * of them into one {@link CollectionProducer} compiled to one native kernel. The SSS chain is an
+ * {@link OperationList} of three ordered assignments (see {@link #sssDispatch(int)}): the
+ * resampled, layer-enveloped audio and the cutoff curve are each materialized into a
+ * renderer-owned buffer, then the filter, volume envelope and placement run over those buffers.
  * No {@code evaluate()} calls occur inside any of the builder methods. A compiled
  * dispatch runs when its caller, at the pipeline boundary, requests it into the
  * window this renderer owns ({@link #requestSssWindow(int)},
@@ -439,18 +442,10 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 	 * released by {@link #destroy()}, so the extra memory is bounded at
 	 * {@code 2 * n * (targetLength + filterOrder)} values.</p>
 	 *
-	 * <p>These kernel boundaries are a deliberate part of the design, so the list declares
-	 * {@link OperationList#preserveStructure()}: {@code get()} compiles its stages as structured
-	 * and never routes them through {@link Process#optimize}, even when the process-wide
-	 * {@link OperationList#enableAutomaticOptimization} flag is enabled. Left to the optimizer, the fused graph
-	 * (see {@link org.almostrealism.time.computations.MultiOrderFilter#optimize(io.almostrealism.compute.ProcessContext, Process)})
-	 * isolates the large constant index tables the envelope and placement stages derive from
-	 * {@code integers()} once for each consumer (on the order of a hundred constant buffers per
-	 * renderer) and splits the deep envelope expressions into further kernels. Those isolated buffers
-	 * belong to the optimizer, not to this renderer, so they are allocated afresh per evaluation
-	 * rather than reused across ticks like the buffers here, and per-genome device memory peaked at
-	 * several times that of the fused form (about 216 MB of constants on the first dispatch, measured
-	 * on Metal, where a 64-note, 4096-frame dispatch also ran about five times as long as fused).</p>
+	 * <p>The list is an ordinary {@link OperationList}: its members have different counts, so
+	 * {@code get()} dispatches them in order, and whether it is routed through
+	 * {@link Process#optimize} is decided by the same {@link OperationList} policy as every other
+	 * list, never by this renderer.</p>
 	 *
 	 * @param layers the number of source layers (the SSS aggregation arity)
 	 * @return the compiled, reusable dispatch evaluable producing a {@code [targetLength]} window
@@ -496,7 +491,6 @@ public class BatchedPatternRenderer implements CollectionFeatures, TemporalFeatu
 					sssDestOffsets, n, targetLength, targetLength);
 
 			OperationList stages = new OperationList("sssDispatch");
-			stages.preserveStructure();
 			stages.add(a(traverseEach(cp(sssPaddedAudio)), padFlat(merged2D)));
 			stages.add(a(traverseEach(cp(sssPaddedCutoff)),
 					padFlat(envelopeCurves.filterCutoffCurve(sssFilterAdsr, sssSamplingOffsets))));
