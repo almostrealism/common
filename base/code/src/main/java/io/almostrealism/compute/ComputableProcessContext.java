@@ -120,13 +120,19 @@ public class ComputableProcessContext extends ParallelProcessContext {
 	 * <p>The compute requirements are automatically extracted from the process
 	 * if it implements {@link OperationInfo}.</p>
 	 *
+	 * <p>The context is built through the provenance-aware
+	 * {@link ParallelProcessContext#of(int, ParallelProcess)} so that {@code c} is
+	 * recorded as the context's {@link ParallelProcessContext#getInheritedExpansionWidth(Process)
+	 * source}; wrapping it then carries that provenance over. Constructing the context
+	 * directly would leave {@code source} null and report the full accumulated width as the
+	 * inherited width.</p>
+	 *
 	 * @param depth the nesting depth for the new context
 	 * @param c     the parallel process to extract settings and requirements from
 	 * @return a new {@code ComputableProcessContext} initialized from the process
 	 */
 	public static ComputableProcessContext of(int depth, ParallelProcess c) {
-		return new ComputableProcessContext(depth, c.getParallelism(), 1,
-				Process.expansionWidth(c), c.isFixedCount(), extractRequirements(c));
+		return of(ParallelProcessContext.of(depth, c), extractRequirements(c));
 	}
 
 	/**
