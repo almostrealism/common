@@ -935,6 +935,15 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 		return index.greaterThanOrEqual(0).and(index.lessThan(getMemLength()));
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The value agrees with {@link #toDouble(int)}: the position is read through the
+	 * {@link #getMemOrdering() memory ordering}, so an absent element is a zero constant.</p>
+	 *
+	 * @throws UnsupportedOperationException if the position is not a constant or there is no memory
+	 * @throws IllegalArgumentException if the position is beyond the length of this data
+	 */
 	@Override
 	default Expression<Double> getValueAt(Expression pos) {
 		int i = pos.intValue().orElseThrow(UnsupportedOperationException::new);
@@ -945,15 +954,9 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 
 		if (getMem() == null) {
 			throw new UnsupportedOperationException();
-		} else if (getMem().getProvider().getNumberSize() == 8) {
-			double out[] = new double[1];
-			getMem(i, out, 0, 1);
-			return new DoubleConstant(out[0]);
-		} else {
-			float out[] = new float[1];
-			getMem(i, out, 0, 1);
-			return new DoubleConstant((double) out[0]);
 		}
+
+		return new DoubleConstant(toDouble(i));
 	}
 
 	@Override

@@ -239,6 +239,8 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 			double stored = position < 0 ? 0.0 : data.getMem().toDouble(data.getOffset() + position);
 			assertEquals("element " + i + " in memory", expected[i], stored);
 			assertEquals("element " + i + " on the host", expected[i], data.toDouble(i));
+			assertEquals("element " + i + " as an expression", expected[i],
+					data.getValueAt(new IntegerConstant(i)).doubleValue().orElseThrow());
 		}
 	}
 
@@ -303,6 +305,29 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2, swap);
 		assertReadsThroughMemOrdering(new double[] { 20.0, 40.0 }, tail);
 		assertEvaluatesTo(new double[] { 40.0, 80.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
+	 * An expression read of a view over an ordered collection, by {@link PackedCollection#getValueAt},
+	 * gives the value the view's memory ordering maps the position to, as {@link PackedCollection#toDouble}
+	 * and kernels do, rather than the backing element at that position. Absent elements read as zero.
+	 */
+	@Test(timeout = 10000)
+	public void valueAtReadsThroughMemOrdering() {
+		PackedCollection whole = new PackedCollection(shape(4), 0, permutation(), 0);
+		PackedCollection tail = new PackedCollection(shape(2), 0, permutation(), 2);
+		PackedCollection reversed = new PackedCollection(shape(4), 0, permutation(), 0,
+				new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0)));
+		PackedCollection sparse = new PackedCollection(shape(4), 0, compact(), 0);
+
+		assertReadsThroughMemOrdering(new double[] { 30.0, 10.0, 40.0, 20.0 }, whole);
+		assertReadsThroughMemOrdering(new double[] { 40.0, 20.0 }, tail);
+		assertReadsThroughMemOrdering(new double[] { 20.0, 40.0, 10.0, 30.0 }, reversed);
+		assertReadsThroughMemOrdering(new double[] { 2.0, 0.0, 0.0, 3.0 }, sparse);
+
+		PackedCollection plain = new PackedCollection(shape(2), 0, pack(10.0, 20.0, 30.0, 40.0), 2);
+		assertEquals(30.0, plain.getValueAt(new IntegerConstant(0)).doubleValue().orElseThrow());
+		assertEquals(40.0, plain.getValueAt(new IntegerConstant(1)).doubleValue().orElseThrow());
 	}
 
 	/**
