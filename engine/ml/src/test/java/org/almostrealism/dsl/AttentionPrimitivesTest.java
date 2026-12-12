@@ -33,7 +33,9 @@ import org.junit.Test;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -262,19 +264,43 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		int seqLen = 4;
 		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, headSize, seqLen).evaluate();
 		PackedCollection invFreq = computeInvFreq(headSize, 10000.0).evaluate();
-		double[] table = freqCis.toArray();
-		double[] inverse = invFreq.toArray();
 
-		for (int heads : new int[] { 2, 4 }) {
-			TraversalPolicy inputShape = shape(1, heads * headSize);
-			PackedCollection position = new PackedCollection(shape(1));
+		try {
+			double[] table = freqCis.toArray();
+			double[] inverse = invFreq.toArray();
+
+			for (int heads : new int[] { 2, 4 }) {
+				assertFusedRotation(heads, headSize, seqLen, freqCis, invFreq, table, inverse);
+			}
+		} finally {
+			freqCis.destroy();
+			invFreq.destroy();
+		}
+	}
+
+	/**
+	 * Compiles the fused rotation from the table and from the inverse frequencies, and the
+	 * three-stage rotation, for {@code heads} heads, checks them against a host rotation at
+	 * positions inside and past the end of the table, and releases the models and buffers.
+	 */
+	private void assertFusedRotation(int heads, int headSize, int seqLen,
+									 PackedCollection freqCis, PackedCollection invFreq,
+									 double[] table, double[] inverse) {
+		TraversalPolicy inputShape = shape(1, heads * headSize);
+		PackedCollection position = new PackedCollection(shape(1));
+		PackedCollection input = wave(inputShape, 0.7);
+		List<CompiledModel> models = new ArrayList<>();
+
+		try {
 			CompiledModel fromTable = compile("rotate_fused", inputShape,
 					args("heads", heads, "head_size", headSize, "freq_cis", freqCis, "position", p(position)));
+			models.add(fromTable);
 			CompiledModel fromInverse = compile("rotate_fused", inputShape,
 					args("heads", heads, "head_size", headSize, "freq_cis", invFreq, "position", p(position)));
+			models.add(fromInverse);
 			CompiledModel threeStage = compile("rotate", inputShape,
 					args("heads", heads, "head_size", headSize, "freq_cis", freqCis, "position", p(position)));
-			PackedCollection input = wave(inputShape, 0.7);
+			models.add(threeStage);
 			double[] x = input.toArray();
 
 			for (int pos : new int[] { 0, 2, seqLen - 1, 300 }) {
@@ -302,6 +328,10 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 							threeStage.forward(input).toArray(), actual);
 				}
 			}
+		} finally {
+			models.forEach(CompiledModel::destroy);
+			input.destroy();
+			position.destroy();
 		}
 	}
 
@@ -312,9 +342,21 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 	@Test(timeout = 60000)
 	public void fusedRotationRejectsInvalidInput() {
 		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, 4, 4).evaluate();
-		Producer<PackedCollection> position = p(new PackedCollection(shape(1)));
+		PackedCollection positionData = new PackedCollection(shape(1));
+		Producer<PackedCollection> position = p(positionData);
 		PdslLoader loader = new PdslLoader();
 
+		try {
+			assertFusedRotationRejects(loader, freqCis, position);
+		} finally {
+			freqCis.destroy();
+			positionData.destroy();
+		}
+	}
+
+	/** Asserts the two rejections {@link #fusedRotationRejectsInvalidInput} describes. */
+	private void assertFusedRotationRejects(PdslLoader loader, PackedCollection freqCis,
+											Producer<PackedCollection> position) {
 		try {
 			loader.buildLayer(loader.parse(fixture()), "rotate_fused", shape(1, 10),
 					args("heads", 2, "head_size", 4, "freq_cis", freqCis, "position", position));
