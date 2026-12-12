@@ -49,8 +49,8 @@ import java.util.List;
  *       {@code [targetLength]}</li>
  * </ol>
  *
- * <p>All four kernels are expressed as a single composed
- * {@link CollectionProducer} that the framework compiles to one native kernel.
+ * <p>The percussion chain is one composed {@link CollectionProducer} compiled to one native
+ * kernel; the SSS chain is an {@link OperationList} of ordered kernels (see {@link #sssDispatch(int)}).
  * No {@code evaluate()} calls occur inside any of the builder methods. A compiled
  * dispatch runs when its caller, at the pipeline boundary, requests it into the
  * window this renderer owns ({@link #requestSssWindow(int)},
