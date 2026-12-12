@@ -5,6 +5,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.hardware.mem.FileMapping;
 import org.almostrealism.io.Bits;
 import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.persist.assets.CollectionDataMemoryProvider;
 import org.almostrealism.persist.assets.CollectionEncoder;
 import org.almostrealism.persist.assets.SafetensorsReference;
 import org.almostrealism.protobuf.Collections;
@@ -724,6 +725,30 @@ public class SafetensorsReferenceTest extends TestSuiteBase {
 		StateDictionary weights = new StateDictionary(directory.toString());
 		Assert.assertEquals(mapped + 2, FileMapping.getMappedFileCount());
 		weights.destroy();
+		Assert.assertEquals(mapped, FileMapping.getMappedFileCount());
+	}
+
+	/**
+	 * Memory over values that lie outside the file they are read from is not created, and the
+	 * reader of the file's mapping obtained for it is released rather than left holding the
+	 * mapping with nothing able to release it. The reference is located in a file holding two
+	 * values and then read against a file holding one, as when a shard is truncated or replaced.
+	 */
+	@Test(timeout = 60000)
+	public void valuesOutsideTheFileReleaseTheMapping() throws IOException {
+		File located = writeFile("{\"t\":{\"dtype\":\"F32\",\"shape\":[2],\"data_offsets\":[0,8]}}", 8);
+		File shorter = writeFile("{\"t\":{\"dtype\":\"F32\",\"shape\":[1],\"data_offsets\":[0,4]}}", 4);
+		SafetensorsReference reference = SafetensorsReference.locate(located).get("t");
+		Assert.assertTrue(reference.getValueOffset() + reference.getValueLength() > shorter.length());
+
+		int mapped = FileMapping.getMappedFileCount();
+		try {
+			CollectionDataMemoryProvider.getInstance().allocate(reference, shorter);
+			Assert.fail("Values beyond the end of the file should be rejected");
+		} catch (IndexOutOfBoundsException e) {
+			Assert.assertTrue(e.getMessage(), e.getMessage().contains("is outside"));
+		}
+
 		Assert.assertEquals(mapped, FileMapping.getMappedFileCount());
 	}
 

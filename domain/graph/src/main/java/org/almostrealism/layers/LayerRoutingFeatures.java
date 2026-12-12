@@ -250,6 +250,24 @@ public interface LayerRoutingFeatures extends LayerFeatures {
 	}
 
 	/**
+	 * Creates the routing stage of a sparse mixture of experts, a {@link TopKRoutingBlock} that owns
+	 * the {@code chosen} and {@code gates} collections the later stages read its decision from. See
+	 * {@link TopKRoutingBlock} for the scoring, selection and gate computation.
+	 *
+	 * @param inputShape   the input shape, whose total size is the router's input width
+	 * @param router       the router weights, {@code [members, width]}
+	 * @param k            how many members each input is routed to
+	 * @param renormalize  whether the gates are normalized over the chosen members only
+	 * @return the routing stage
+	 * @throws IllegalArgumentException if the shapes do not agree, or {@code k} is not between one
+	 *                                  and the number of members
+	 */
+	default TopKRoutingBlock topKRouting(TraversalPolicy inputShape, PackedCollection router, int k,
+										 boolean renormalize) {
+		return new TopKRoutingBlock(inputShape, router, k, renormalize);
+	}
+
+	/**
 	 * Apply each of the given blocks to the same input and concatenate their outputs.
 	 * The output shape is automatically computed as the sum of each block's output size.
 	 *

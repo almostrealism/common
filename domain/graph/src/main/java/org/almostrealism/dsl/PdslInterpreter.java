@@ -25,6 +25,7 @@ import org.almostrealism.io.Console;
 import org.almostrealism.io.SystemUtils;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.layers.CellularLayer;
+import org.almostrealism.layers.TopKRoutingBlock;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.Model;
 import org.almostrealism.model.SequentialBlock;
@@ -36,9 +37,7 @@ import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
 import java.util.Objects;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -321,9 +320,9 @@ public class PdslInterpreter {
 	}
 
 	/**
-	 * Creates the program scope of one build: the outermost {@link Environment}, holding the
+	 * Creates the program scope of one build: the outermost {@link PdslEnvironment}, holding the
 	 * entries of every {@code data} and {@code state} block of the program, bound from
-	 * {@code args}, and the state shared by every scope of the build (see {@link ProgramScope}).
+	 * {@code args}, and the state shared by every scope of the build (see {@link PdslProgramScope}).
 	 * Every layer interpreted during the build, including a layer called from another layer's
 	 * body, reads these entries through its enclosing scopes, so a block declared once at program
 	 * level means the same thing to every layer that names it.
@@ -332,8 +331,8 @@ public class PdslInterpreter {
 	 * @param requirements compute requirements applied to every layer the build constructs
 	 * @return the program scope
 	 */
-	private ProgramScope programScope(Map<String, Object> args, ComputeRequirement... requirements) {
-		ProgramScope scope = new ProgramScope(requirements);
+	private PdslProgramScope programScope(Map<String, Object> args, ComputeRequirement... requirements) {
+		PdslProgramScope scope = new PdslProgramScope(requirements);
 		populateDataDefs(args, scope);
 		return scope;
 	}
@@ -352,8 +351,8 @@ public class PdslInterpreter {
 	 * @return the constructed block
 	 */
 	private SequentialBlock buildLayer(PdslNode.LayerDef def, TraversalPolicy inputShape,
-									   Map<String, Object> args, ProgramScope programScope) {
-		Environment env = new Environment(programScope);
+									   Map<String, Object> args, PdslProgramScope programScope) {
+		PdslEnvironment env = new PdslEnvironment(programScope);
 		for (PdslNode.Parameter param : def.getParameters()) {
 			Object value = args.get(param.getName());
 			if (value == null && !args.containsKey(param.getName())) {
@@ -388,7 +387,7 @@ public class PdslInterpreter {
 	 * @param env   current environment, used to evaluate the declared shape expression
 	 * @return a {@link Producer} of {@link PackedCollection}
 	 */
-	private Object bindProducerParameter(PdslNode.Parameter param, Object value, Environment env) {
+	private Object bindProducerParameter(PdslNode.Parameter param, Object value, PdslEnvironment env) {
 		if (param.getShape() == null) {
 			throw new PdslParseException(
 					"Parameter '" + param.getName()
@@ -429,7 +428,7 @@ public class PdslInterpreter {
 		if (def == null) {
 			throw new PdslParseException("Model '" + name + "' not found");
 		}
-		Environment env = new Environment(programScope(args, requirements));
+		PdslEnvironment env = new PdslEnvironment(programScope(args, requirements));
 		for (PdslNode.Parameter param : def.getParameters()) {
 			if (!args.containsKey(param.getName())) {
 				throw new PdslParseException(
@@ -491,7 +490,7 @@ public class PdslInterpreter {
 		if (def == null) {
 			throw new PdslParseException("Config '" + name + "' not found");
 		}
-		Environment env = new ProgramScope();
+		PdslEnvironment env = new PdslProgramScope();
 		Map<String, Object> result = new HashMap<>();
 		for (Map.Entry<String, PdslNode.Expression> entry : def.getEntries().entrySet()) {
 			Object value = evaluateExpression(entry.getValue(), env);
@@ -543,7 +542,7 @@ public class PdslInterpreter {
 	 */
 	private Map<String, Object> evaluateDefEntries(PdslNode.DataDef def,
 													Map<String, Object> args) {
-		Environment env = new ProgramScope();
+		PdslEnvironment env = new PdslProgramScope();
 		Map<String, Object> result = new LinkedHashMap<>();
 		for (PdslNode.Parameter param : def.getParameters()) {
 			if (!args.containsKey(param.getName())) {
@@ -571,7 +570,7 @@ public class PdslInterpreter {
 	 * @param args external input values
 	 * @param env  target environment (mutated in-place)
 	 */
-	private void populateDataDefs(Map<String, Object> args, Environment env) {
+	private void populateDataDefs(Map<String, Object> args, PdslEnvironment env) {
 		for (PdslNode.DataDef def : dataDefs.values()) {
 			for (PdslNode.Parameter param : def.getParameters()) {
 				if (!args.containsKey(param.getName())) {
@@ -619,7 +618,7 @@ public class PdslInterpreter {
 	 * @param env   Current variable environment
 	 */
 	private void interpretBody(List<PdslNode.Statement> stmts,
-							   SequentialBlock block, Environment env) {
+							   SequentialBlock block, PdslEnvironment env) {
 		for (PdslNode.Statement stmt : stmts) {
 			if (trace == null) {
 				interpretStatement(stmt, block, env);
@@ -657,7 +656,7 @@ public class PdslInterpreter {
 	 * @param env   Current variable environment
 	 */
 	private void interpretModelBody(List<PdslNode.Statement> stmts,
-									Model model, Environment env) {
+									Model model, PdslEnvironment env) {
 		for (PdslNode.Statement stmt : stmts) {
 			if (trace == null) {
 				interpretModelStatement(stmt, model, env);
@@ -682,7 +681,7 @@ public class PdslInterpreter {
 	 * @param model the model under construction
 	 * @param env   the current variable environment
 	 */
-	private void interpretModelStatement(PdslNode.Statement stmt, Model model, Environment env) {
+	private void interpretModelStatement(PdslNode.Statement stmt, Model model, PdslEnvironment env) {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
@@ -696,13 +695,13 @@ public class PdslInterpreter {
 			int start = toInt(evaluateExpression(forStmt.getStart(), env));
 			int end = toInt(evaluateExpression(forStmt.getEnd(), env));
 			for (int i = start; i < end; i++) {
-				Environment loopEnv = new Environment(env);
+				PdslEnvironment loopEnv = new PdslEnvironment(env);
 				loopEnv.set(forStmt.getVariable(), i);
 				interpretModelBody(forStmt.getBody(), model, loopEnv);
 			}
 		} else if (stmt instanceof PdslNode.StackStatement) {
 			PdslNode.StackStatement stack = (PdslNode.StackStatement) stmt;
-			for (Environment memberEnv : stackMembers(stack, env)) {
+			for (PdslEnvironment memberEnv : stackMembers(stack, env)) {
 				interpretModelBody(stack.getBody(), model, memberEnv);
 			}
 		} else {
@@ -719,7 +718,7 @@ public class PdslInterpreter {
 	 * @param env   Current variable environment
 	 */
 	private void interpretStatement(PdslNode.Statement stmt,
-									SequentialBlock block, Environment env) {
+									SequentialBlock block, PdslEnvironment env) {
 		if (stmt instanceof PdslNode.ExpressionStatement) {
 			Object result = evaluateExpression(
 					((PdslNode.ExpressionStatement) stmt).getExpression(), env);
@@ -738,18 +737,20 @@ public class PdslInterpreter {
 			interpretConcatBlocks((PdslNode.ConcatBlocksStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.ForEachChannelStatement) {
 			interpretForEachChannel((PdslNode.ForEachChannelStatement) stmt, block, env);
+		} else if (stmt instanceof PdslNode.MixtureStatement) {
+			interpretMixture((PdslNode.MixtureStatement) stmt, block, env);
 		} else if (stmt instanceof PdslNode.ForStatement) {
 			PdslNode.ForStatement forStmt = (PdslNode.ForStatement) stmt;
 			int start = toInt(evaluateExpression(forStmt.getStart(), env));
 			int end = toInt(evaluateExpression(forStmt.getEnd(), env));
 			for (int i = start; i < end; i++) {
-				Environment loopEnv = new Environment(env);
+				PdslEnvironment loopEnv = new PdslEnvironment(env);
 				loopEnv.set(forStmt.getVariable(), i);
 				interpretBody(forStmt.getBody(), block, loopEnv);
 			}
 		} else if (stmt instanceof PdslNode.StackStatement) {
 			PdslNode.StackStatement stack = (PdslNode.StackStatement) stmt;
-			for (Environment memberEnv : stackMembers(stack, env)) {
+			for (PdslEnvironment memberEnv : stackMembers(stack, env)) {
 				interpretBody(stack.getBody(), block, memberEnv);
 			}
 		} else if (stmt instanceof PdslNode.ReturnStatement) {
@@ -773,7 +774,7 @@ public class PdslInterpreter {
 	 * @return one scope per member of the group
 	 * @throws PdslParseException if the group is not a weight group, or has no members
 	 */
-	private List<Environment> stackMembers(PdslNode.StackStatement stack, Environment env) {
+	private List<PdslEnvironment> stackMembers(PdslNode.StackStatement stack, PdslEnvironment env) {
 		Object group = evaluateExpression(stack.getGroup(), env);
 		if (!(group instanceof WeightGroup)) {
 			throw new PdslParseException("stack repeats over a group of weights, such as "
@@ -788,13 +789,79 @@ public class PdslInterpreter {
 			throw new PdslParseException("stack was given a group with no weights at line " + stack.getLine());
 		}
 
-		List<Environment> scopes = new ArrayList<>();
+		List<PdslEnvironment> scopes = new ArrayList<>();
 		for (String member : members) {
-			Environment memberEnv = new Environment(env);
+			PdslEnvironment memberEnv = new PdslEnvironment(env);
 			memberEnv.set(stack.getName(), weights.group(member));
 			scopes.add(memberEnv);
 		}
 		return scopes;
+	}
+
+	/**
+	 * Interprets a {@code mixture group as name by router { body }} statement.
+	 *
+	 * <p>The router's stage is appended first: it passes the input on unchanged and records which
+	 * members the input goes to and with what gates. The body is then built once per slot of the
+	 * router (its {@code k}), each time with {@code name} bound to a {@link PdslRoutedMember} that
+	 * reads the member recorded for that slot, and followed by that slot's gate. The slots receive
+	 * the same input and their outputs are summed. The members' tensors are stacked once, on first
+	 * use, and shared by every slot.</p>
+	 *
+	 * <p>The routing stage owns the {@code chosen} and {@code gates} state it records and releases it
+	 * when the model is destroyed; the stacked tensors are producers that read the members' weights
+	 * in place and hold no allocation of their own. If building the mixture fails, the routing stage
+	 * is destroyed before the failure propagates, since no model will ever own it.</p>
+	 *
+	 * @param mixture the mixture statement
+	 * @param block   the block being built
+	 * @param env     the scope the statement appears in
+	 * @throws PdslParseException if the group is not a non-empty weight group, the router is not a
+	 *                            router, or the two disagree on the number of members
+	 */
+	private void interpretMixture(PdslNode.MixtureStatement mixture,
+								  SequentialBlock block, PdslEnvironment env) {
+		Object group = evaluateExpression(mixture.getGroup(), env);
+		if (!(group instanceof WeightGroup) || ((WeightGroup) group).members().isEmpty()) {
+			throw new PdslParseException("mixture chooses among the members of a group of weights, "
+					+ "such as block.mlp.experts, at line " + mixture.getLine());
+		}
+
+		Object value = evaluateExpression(mixture.getRouter(), env);
+		if (!(value instanceof PdslRouter)) {
+			throw new PdslParseException("mixture needs a router, such as top_k_router(...), after "
+					+ "'by' at line " + mixture.getLine());
+		}
+
+		WeightGroup experts = (WeightGroup) group;
+		PdslRouter router = (PdslRouter) value;
+		if (experts.members().size() != router.getMembers()) {
+			throw new PdslParseException("The router chooses among " + router.getMembers()
+					+ " members but the mixture has " + experts.members().size()
+					+ " at line " + mixture.getLine());
+		}
+
+		TraversalPolicy inputShape = block.getOutputShape();
+		TopKRoutingBlock routing = router.routing(inputShape);
+		Map<String, CollectionProducer> stacks = new HashMap<>();
+		try {
+			List<Block> slots = new ArrayList<>();
+			for (int slot = 0; slot < router.getK(); slot++) {
+				PdslEnvironment slotEnv = new PdslEnvironment(env);
+				slotEnv.set(mixture.getName(), new PdslRoutedMember(experts, stacks,
+						routing.getChosen().range(new TraversalPolicy(1), slot)));
+				SequentialBlock member = new SequentialBlock(inputShape);
+				interpretBody(mixture.getBody(), member, slotEnv);
+				member.add(routing.gate(member.getOutputShape(), slot));
+				slots.add(member);
+			}
+
+			block.add(routing);
+			block.accum(slots);
+		} catch (RuntimeException e) {
+			routing.destroy();
+			throw e;
+		}
 	}
 
 	/**
@@ -806,11 +873,11 @@ public class PdslInterpreter {
 	 * @param env   Current variable environment (updated with the new binding)
 	 */
 	private void interpretLet(PdslNode.LetStatement let,
-							  SequentialBlock block, Environment env) {
+							  SequentialBlock block, PdslEnvironment env) {
 		if (let.getValue() instanceof PdslNode.InlineBlock) {
 			PdslNode.InlineBlock inlineBlock = (PdslNode.InlineBlock) let.getValue();
 			SequentialBlock branch = block.branch();
-			interpretBody(inlineBlock.getBody(), branch, new Environment(env));
+			interpretBody(inlineBlock.getBody(), branch, new PdslEnvironment(env));
 			env.set(let.getName(), branch);
 		} else {
 			Object value = evaluateExpression(let.getValue(), env);
@@ -827,9 +894,9 @@ public class PdslInterpreter {
 	 * @param env        Current variable environment (updated with the branch block)
 	 */
 	private void interpretBranch(PdslNode.BranchStatement branchStmt,
-								 SequentialBlock block, Environment env) {
+								 SequentialBlock block, PdslEnvironment env) {
 		SequentialBlock branch = block.branch();
-		interpretBody(branchStmt.getBody(), branch, new Environment(env));
+		interpretBody(branchStmt.getBody(), branch, new PdslEnvironment(env));
 		if (branchStmt.getName() != null) {
 			env.set(branchStmt.getName(), branch);
 		}
@@ -844,7 +911,7 @@ public class PdslInterpreter {
 	 * @param env       Current variable environment
 	 */
 	private void interpretAccum(PdslNode.AccumStatement accumStmt,
-								SequentialBlock block, Environment env) {
+								SequentialBlock block, PdslEnvironment env) {
 		// Optimize: single expression → use directly as Block
 		if (accumStmt.getBody().size() == 1
 				&& accumStmt.getBody().get(0) instanceof PdslNode.ExpressionStatement) {
@@ -855,7 +922,7 @@ public class PdslInterpreter {
 			block.accum(accumBlock);
 		} else {
 			SequentialBlock subBlock = new SequentialBlock(block.getOutputShape());
-			interpretBody(accumStmt.getBody(), subBlock, new Environment(env));
+			interpretBody(accumStmt.getBody(), subBlock, new PdslEnvironment(env));
 			block.accum(subBlock);
 		}
 	}
@@ -869,7 +936,7 @@ public class PdslInterpreter {
 	 * @param env      Current variable environment
 	 */
 	private void interpretProduct(PdslNode.ProductStatement prodStmt,
-								  SequentialBlock block, Environment env) {
+								  SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy shape = block.getOutputShape();
 		Block left = expressionToBlock(prodStmt.getLeft(), shape, env);
 		Block right = expressionToBlock(prodStmt.getRight(), shape, env);
@@ -881,7 +948,7 @@ public class PdslInterpreter {
 	 * same input and accumulating their outputs element-wise.
 	 */
 	private void interpretAccumBlocks(PdslNode.AccumBlocksStatement accumStmt,
-									  SequentialBlock block, Environment env) {
+									  SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy inputShape = block.getOutputShape();
 		List<Block> subBlocks = new ArrayList<>();
 		for (PdslNode.Expression expr : accumStmt.getBlocks()) {
@@ -898,7 +965,7 @@ public class PdslInterpreter {
 	 * and concatenating their outputs.
 	 */
 	private void interpretConcatBlocks(PdslNode.ConcatBlocksStatement concatStmt,
-										SequentialBlock block, Environment env) {
+										SequentialBlock block, PdslEnvironment env) {
 		TraversalPolicy inputShape = block.getOutputShape();
 		List<Block> subBlocks = new ArrayList<>();
 		for (PdslNode.Expression expr : concatStmt.getBlocks()) {
@@ -916,7 +983,7 @@ public class PdslInterpreter {
 	 * @param env  Current variable environment
 	 * @return The evaluated value (may be a Number, String, Boolean, Block, PackedCollection, etc.)
 	 */
-	private Object evaluateExpression(PdslNode.Expression expr, Environment env) {
+	private Object evaluateExpression(PdslNode.Expression expr, PdslEnvironment env) {
 		if (expr instanceof PdslNode.NumberLiteral) {
 			return ((PdslNode.NumberLiteral) expr).getValue();
 		} else if (expr instanceof PdslNode.StringLiteral) {
@@ -996,7 +1063,7 @@ public class PdslInterpreter {
 	 * @return The resolved value, possibly {@code null}
 	 * @throws PdslParseException If the identifier is not defined
 	 */
-	private Object resolveIdentifier(String name, Environment env) {
+	private Object resolveIdentifier(String name, PdslEnvironment env) {
 		if (env.has(name)) return env.get(name);
 
 		// Check if it's a config name
@@ -1015,7 +1082,7 @@ public class PdslInterpreter {
 	 * @return The evaluated traversal policy
 	 */
 	private TraversalPolicy evaluateShape(PdslNode.ShapeLiteral shape,
-										  Environment env) {
+										  PdslEnvironment env) {
 		int[] dims = new int[shape.getDimensions().size()];
 		for (int i = 0; i < dims.length; i++) {
 			dims[i] = toInt(evaluateExpression(shape.getDimensions().get(i), env));
@@ -1044,7 +1111,7 @@ public class PdslInterpreter {
 	 * @return The result of the function call (a Block, PackedCollection, Number, etc.)
 	 */
 	private Object evaluateFunctionCall(PdslNode.FunctionCall call,
-										Environment env) {
+										PdslEnvironment env) {
 		String name = call.getName();
 		List<Object> args = new ArrayList<>();
 		for (PdslNode.Expression argExpr : call.getArguments()) {
@@ -1059,7 +1126,7 @@ public class PdslInterpreter {
 			}
 		}
 
-		ProgramScope programScope = env.programScope();
+		PdslProgramScope programScope = env.programScope();
 		boolean constructing = programScope.isConstructing(name);
 		if (layerDefs.containsKey(name) && !constructing) {
 			return callUserLayer(name, args, env);
@@ -1067,7 +1134,7 @@ public class PdslInterpreter {
 
 		PdslPrimitive<?> registered = registeredPrimitives.get(name);
 		if (registered != null) {
-			return registered.dispatch(args, new EnvContext(env));
+			return registered.dispatch(args, new PdslEnvContext(env, builtins));
 		}
 
 		Object builtinResult = tryCallBuiltin(name, args, programScope);
@@ -1090,7 +1157,7 @@ public class PdslInterpreter {
 	 * @param env Current variable environment
 	 * @return The numeric result as a {@code Double}
 	 */
-	private Object evaluateBinaryOp(PdslNode.BinaryOp op, Environment env) {
+	private Object evaluateBinaryOp(PdslNode.BinaryOp op, PdslEnvironment env) {
 		Object left = evaluateExpression(op.getLeft(), env);
 		Object right = evaluateExpression(op.getRight(), env);
 		double l = toDouble(left);
@@ -1112,7 +1179,7 @@ public class PdslInterpreter {
 	 * @param env Current variable environment
 	 * @return The numeric result as a {@code Double}
 	 */
-	private Object evaluateUnaryOp(PdslNode.UnaryOp op, Environment env) {
+	private Object evaluateUnaryOp(PdslNode.UnaryOp op, PdslEnvironment env) {
 		Object operand = evaluateExpression(op.getOperand(), env);
 		if ("-".equals(op.getOperator())) {
 			return -toDouble(operand);
@@ -1129,8 +1196,11 @@ public class PdslInterpreter {
 	 * @return The field value from the config map
 	 */
 	private Object evaluateFieldAccess(PdslNode.FieldAccess access,
-									   Environment env) {
+									   PdslEnvironment env) {
 		Object obj = evaluateExpression(access.getObject(), env);
+		if (obj instanceof PdslRoutedMember) {
+			return ((PdslRoutedMember) obj).field(access.getField());
+		}
 		if (obj instanceof WeightGroup) {
 			// A path into a checkpoint: weights.model.norm.weight is the tensor of that name,
 			// and weights.model.layers is the group of everything under it.
@@ -1164,7 +1234,7 @@ public class PdslInterpreter {
 	 * @param env Current variable environment
 	 * @return A {@code "weight:<key>"} string identifying the weight
 	 */
-	private Object evaluateWeightRef(PdslNode.WeightRef ref, Environment env) {
+	private Object evaluateWeightRef(PdslNode.WeightRef ref, PdslEnvironment env) {
 		Object key = evaluateExpression(ref.getKeyExpression(), env);
 		// WeightRef returns the key string; the loader resolves it via a WeightGroup
 		return "weight:" + key.toString();
@@ -1184,7 +1254,7 @@ public class PdslInterpreter {
 	 *                     built-in reject reuse of a branch
 	 * @return The result of the built-in, or {@code null} if the name is not a built-in
 	 */
-	private Object tryCallBuiltin(String name, List<Object> args, ProgramScope programScope) {
+	private Object tryCallBuiltin(String name, List<Object> args, PdslProgramScope programScope) {
 		return builtins.call(name, args, programScope.consumedBranchOperands());
 	}
 
@@ -1199,7 +1269,7 @@ public class PdslInterpreter {
 
 	/** Interprets {@code for each channel}, vectorizing the body when its primitives allow. */
 	private void interpretForEachChannel(PdslNode.ForEachChannelStatement stmt,
-										  SequentialBlock block, Environment env) {
+										  SequentialBlock block, PdslEnvironment env) {
 		if (multiChannelDispatcher == null) {
 			throw new PdslParseException(
 					"`for each channel` requires a PdslMultiChannelDispatcher to be registered "
@@ -1223,7 +1293,7 @@ public class PdslInterpreter {
 			// apply them in a single computation. Any construct that cannot take the
 			// bank form rejects it, and the per-channel dispatch below applies instead.
 			try {
-				Environment bankEnv = new Environment(env);
+				PdslEnvironment bankEnv = new PdslEnvironment(env);
 				bankEnv.set("channel", ALL_CHANNELS);
 				SequentialBlock bankBlock =
 						new SequentialBlock(new TraversalPolicy(channels, signalSize));
@@ -1245,7 +1315,7 @@ public class PdslInterpreter {
 		TraversalPolicy singleChannelShape = new TraversalPolicy(1, signalSize);
 		List<Block> channelBlocks = new ArrayList<>();
 		for (int i = 0; i < channels; i++) {
-			Environment channelEnv = new Environment(env);
+			PdslEnvironment channelEnv = new PdslEnvironment(env);
 			channelEnv.set("channel", i);
 			SequentialBlock channelBlock = new SequentialBlock(singleChannelShape);
 			interpretBody(stmt.getBody(), channelBlock, channelEnv);
@@ -1277,7 +1347,7 @@ public class PdslInterpreter {
 	 * @return the layer ({@link Block}) when it declares its input shape, otherwise a factory
 	 *         ({@code Function<TraversalPolicy, Block>}) that builds it for the shape where it is placed
 	 */
-	private Object callUserLayer(String name, List<Object> evaluatedArgs, Environment callerEnv) {
+	private Object callUserLayer(String name, List<Object> evaluatedArgs, PdslEnvironment callerEnv) {
 		PdslNode.LayerDef def = layerDefs.get(name);
 		List<PdslNode.Parameter> params = def.getParameters();
 
@@ -1292,7 +1362,7 @@ public class PdslInterpreter {
 			args.put(params.get(i).getName(), evaluatedArgs.get(i));
 		}
 
-		ProgramScope programScope = callerEnv.programScope();
+		PdslProgramScope programScope = callerEnv.programScope();
 		if (def.getReturnShape() == null) {
 			return (Function<TraversalPolicy, Block>) inputShape -> buildLayer(def, inputShape, args, programScope);
 		}
@@ -1310,8 +1380,8 @@ public class PdslInterpreter {
 	 */
 	private TraversalPolicy declaredInputShape(PdslNode.LayerDef def,
 											   Map<String, Object> args,
-											   ProgramScope programScope) {
-		Environment tempEnv = new Environment(programScope);
+											   PdslProgramScope programScope) {
+		PdslEnvironment tempEnv = new PdslEnvironment(programScope);
 		for (Map.Entry<String, Object> entry : args.entrySet()) {
 			tempEnv.set(entry.getKey(), entry.getValue());
 		}
@@ -1365,11 +1435,11 @@ public class PdslInterpreter {
 	 * @return The resulting block
 	 */
 	private Block expressionToBlock(PdslNode.Expression expr,
-									TraversalPolicy inputShape, Environment env) {
+									TraversalPolicy inputShape, PdslEnvironment env) {
 		if (expr instanceof PdslNode.InlineBlock) {
 			PdslNode.InlineBlock inline = (PdslNode.InlineBlock) expr;
 			SequentialBlock subBlock = new SequentialBlock(inputShape);
-			interpretBody(inline.getBody(), subBlock, new Environment(env));
+			interpretBody(inline.getBody(), subBlock, new PdslEnvironment(env));
 			return subBlock;
 		}
 		Object result = evaluateExpression(expr, env);
@@ -1395,140 +1465,4 @@ public class PdslInterpreter {
 						+ (result == null ? "null" : result.getClass().getSimpleName()));
 	}
 
-	// ---- Environment ----
-
-	/**
-	 * Scoped variable environment with parent chain for PDSL layer interpretation. The outermost
-	 * scope of every chain is the {@link ProgramScope} of the build the scope belongs to.
-	 */
-	private static class Environment {
-		/** Variable bindings in the current scope. */
-		private final Map<String, Object> bindings = new HashMap<>();
-		/** Enclosing scope, or {@code null} for a {@link ProgramScope}, which has none. */
-		private final Environment parent;
-		/** Creates a new scope with the given enclosing scope, belonging to the same build. */
-		Environment(Environment parent) {
-			this.parent = Objects.requireNonNull(parent);
-		}
-		/** Creates a scope with no enclosing scope, which only a {@link ProgramScope} is. */
-		private Environment() {
-			this.parent = null;
-		}
-		/** Returns the value bound to {@code name}, walking the parent chain. */
-		Object get(String name) {
-			if (bindings.containsKey(name)) return bindings.get(name);
-			return parent != null ? parent.get(name) : null;
-		}
-		/** Returns whether {@code name} is bound in this scope or an enclosing one, even to {@code null}. */
-		boolean has(String name) {
-			if (bindings.containsKey(name)) return true;
-			return parent != null && parent.has(name);
-		}
-		/** Returns the outermost enclosing scope: the program scope of the build this scope belongs to. */
-		ProgramScope programScope() { return parent.programScope(); }
-		/** Binds a name to a value in the current scope. */
-		void set(String name, Object value) { bindings.put(name, value); }
-	}
-
-	/**
-	 * The outermost scope of one build (one {@link #buildLayer} or {@link #buildModel} call, or the
-	 * evaluation of one {@code config}, {@code data} or {@code state} block), which also holds the
-	 * state that every layer interpreted during the build shares: the compute requirements the
-	 * caller asked for, the layers currently under construction, outermost first, and the branches
-	 * already consumed as a {@code scaled_dot_product} operand. Every other scope of the build
-	 * reaches it through {@link Environment#programScope()}.
-	 */
-	private static final class ProgramScope extends Environment {
-		/** Compute requirements applied to every layer the build constructs; empty for none. */
-		private final ComputeRequirement[] requirements;
-		/** Names of the layers whose bodies are being interpreted, outermost first. */
-		private final List<String> constructing = new ArrayList<>();
-		/**
-		 * Branch {@link Block}s already consumed as a {@code scaled_dot_product} operand in this
-		 * build, identified by reference. {@code compose} wires a branch in by replacing its forward
-		 * receptor, so a branch read by a second product would silently displace the first product's
-		 * consumer; {@code scaled_dot_product} adds each branch operand here and rejects a second use.
-		 */
-		private final Set<Block> consumedBranchOperands =
-				Collections.newSetFromMap(new IdentityHashMap<>());
-		/** Creates the program scope of a build with the given compute requirements. */
-		ProgramScope(ComputeRequirement... requirements) { this.requirements = requirements; }
-		/** Returns this scope, the outermost scope of its own build. */
-		@Override
-		ProgramScope programScope() { return this; }
-		/** Returns whether the layer {@code name} is under construction. */
-		boolean isConstructing(String name) { return constructing.contains(name); }
-		/** Records that the body of layer {@code name} is being interpreted. */
-		void enter(String name) { constructing.add(name); }
-		/** Records that the innermost layer under construction is complete. */
-		void exit() { constructing.remove(constructing.size() - 1); }
-		/** Describes the chain of layers under construction that leads back to {@code name}. */
-		String cycle(String name) {
-			List<String> chain = new ArrayList<>(constructing.subList(constructing.indexOf(name), constructing.size()));
-			chain.add(name);
-			return String.join(" -> ", chain);
-		}
-		/**
-		 * Returns the branches already consumed as a {@code scaled_dot_product} operand in this build,
-		 * the record that built-in adds each branch operand to so that a second use is rejected.
-		 */
-		Set<Block> consumedBranchOperands() { return consumedBranchOperands; }
-		/** Applies the build's compute requirements, if any, to {@code block}. */
-		void applyRequirements(Block block) {
-			if (requirements.length > 0) {
-				block.setComputeRequirements(requirements);
-			}
-		}
-	}
-
-	/**
-	 * Adapter from a PDSL {@link Environment} to {@link PdslPrimitiveContext}, created
-	 * once per primitive call. Reads {@code channels} and {@code signal_size} from the
-	 * environment on demand and routes argument normalisation through
-	 * {@link PdslBuiltins#normalizeToProducer(Object, TraversalPolicy, String)} and
-	 * {@link PdslBuiltins#axisValues(String, Object, int)}.
-	 */
-	private class EnvContext implements PdslPrimitiveContext {
-		/** The interpreter's environment from the layer being built. */
-		private final Environment env;
-
-		EnvContext(Environment env) { this.env = env; }
-
-		@Override
-		public int channels() {
-			Object value = env.get("channels");
-			if (value == null) {
-				throw new PdslParseException(
-						"Primitive requires `channels` to be defined in the PDSL environment");
-			}
-			return toInt(value);
-		}
-
-		@Override
-		public int signalSize() {
-			Object value = env.get("signal_size");
-			if (value == null) {
-				throw new PdslParseException(
-						"Primitive requires `signal_size` to be defined in the PDSL environment");
-			}
-			return toInt(value);
-		}
-
-		@Override
-		public void setChannels(int channels) {
-			env.set("channels", channels);
-		}
-
-		@Override
-		public CollectionProducer toProducer(Object value,
-															  TraversalPolicy expectedShape,
-															  String contextName) {
-			return builtins.normalizeToProducer(value, expectedShape, contextName);
-		}
-
-		@Override
-		public PdslAxisValues toAxisValues(String contextName, Object value, int axis) {
-			return builtins.axisValues(contextName, value, axis);
-		}
-	}
 }

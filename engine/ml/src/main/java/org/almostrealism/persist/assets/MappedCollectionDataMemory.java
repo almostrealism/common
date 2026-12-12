@@ -18,6 +18,8 @@ package org.almostrealism.persist.assets;
 
 import org.almostrealism.hardware.mem.FileMapping;
 
+import java.nio.ByteBuffer;
+
 /**
  * Read-only memory backed by collection data still in the file it was written
  * to.
@@ -43,17 +45,39 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 	private FileMapping mapping;
 
 	/**
+	 * The values' bytes within the mapping, position 0 being the first value's;
+	 * {@code null} once destroyed.
+	 */
+	private ByteBuffer values;
+
+	/**
 	 * Creates memory over the values the given reference locates.
+	 *
+	 * <p>The memory takes ownership of the reader of {@code mapping} the caller
+	 * obtained, and releases it when destroyed. If the reference locates values
+	 * the mapping cannot provide (a malformed checkpoint whose range lies outside
+	 * the file, or one too long for a window of a large file), no memory is
+	 * created, so the reader is released here before the failure propagates.</p>
 	 *
 	 * @param provider  the managing provider
 	 * @param reference where the values are
-	 * @param mapping   the mapping to read them through
+	 * @param mapping   the mapping to read them through, whose reader this memory owns
+	 * @throws IndexOutOfBoundsException if the values are not within the mapped file
+	 * @throws IllegalArgumentException  if the values lie in no single window of the mapping
 	 */
 	protected MappedCollectionDataMemory(CollectionDataMemoryProvider provider,
 										 CollectionDataReference reference,
 										 FileMapping mapping) {
 		super(provider);
 		this.reference = reference;
+
+		try {
+			this.values = mapping.range(reference.getValueOffset(), reference.getValueLength());
+		} catch (RuntimeException e) {
+			mapping.release();
+			throw e;
+		}
+
 		this.mapping = mapping;
 	}
 
@@ -65,7 +89,7 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 
 	@Override
 	protected double valueAt(int index) {
-		FileMapping current = mapping;
+		ByteBuffer current = values;
 
 		if (current == null) {
 			throw new IllegalStateException("Memory has been destroyed");
@@ -76,7 +100,7 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 					" outside 0.." + (reference.getCount() - 1));
 		}
 
-		return reference.valueAt(current.buffer(), index);
+		return reference.valueAt(current, index);
 	}
 
 	/**
@@ -87,6 +111,7 @@ public class MappedCollectionDataMemory extends CollectionDataMemory {
 	protected void destroy() {
 		FileMapping released = mapping;
 		mapping = null;
+		values = null;
 		if (released != null) released.release();
 	}
 }

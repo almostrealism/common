@@ -130,6 +130,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "repeat_each": return callRepeatEach(args);
 			case "sum_channels": return callSumChannels(args);
 			case "capture": return callCapture(producerArg(args, 0, 1, "capture"));
+			case "top_k_router": return callTopKRouter(args);
 			case "cache_write": return callCacheRow("cache_write", args, this::cacheWrite);
 			case "cache_read": return callCacheRow("cache_read", args, this::cacheRead);
 			case "scaled_dot_product": return callScaledDotProduct(args, consumedBranchOperands);
@@ -570,13 +571,33 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	}
 
 	/**
+	 * Builds the router of a {@code mixture}: {@code top_k_router(weights, k, renormalize)}, where
+	 * {@code weights} is {@code [members, width]}, {@code k} is how many members each input goes to,
+	 * and {@code renormalize} says whether the gates are normalized over the chosen members alone.
+	 *
+	 * @param args the evaluated arguments
+	 * @return the router, a build-time value
+	 * @throws PdslParseException if the arguments are not a weight tensor, a count and a boolean
+	 */
+	private PdslRouter callTopKRouter(List<Object> args) {
+		if (args.size() != 3 || !(args.get(0) instanceof PackedCollection)
+				|| !(args.get(2) instanceof Boolean)) {
+			throw new PdslParseException("top_k_router() expects (weights, k, renormalize), got " + args);
+		}
+		return new PdslRouter((PackedCollection) args.get(0), PdslPrimitiveContext.toInt(args.get(1)),
+				(Boolean) args.get(2));
+	}
+
+	/**
 	 * Builds a dense (fully-connected) layer block from weight and optional bias arguments.
 	 *
 	 * @param args Evaluated arguments: weight tensor, and optionally bias tensor
 	 * @return A dense {@link Block}
 	 */
 	private Function<TraversalPolicy, CellularLayer> callDense(List<Object> args) {
-		if (args.size() == 1) {
+		if (args.size() == 1 && args.get(0) instanceof Producer) {
+			return dense((Producer<PackedCollection>) args.get(0));
+		} else if (args.size() == 1) {
 			return dense((PackedCollection) args.get(0));
 		} else if (args.size() == 2) {
 			return dense(

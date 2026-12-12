@@ -35,6 +35,13 @@ import java.util.function.Supplier;
  * <p>If the forward cell is {@code null}, the entry cell acts as a pass-through directly
  * to the downstream receptor.</p>
  *
+ * <p>A subclass that computes its forward and backward passes itself, rather than wrapping cells,
+ * uses the {@linkplain #DefaultBlock(TraversalPolicy, TraversalPolicy) cell-free constructor} and
+ * overrides the template-method hooks {@link #forwardPush(Producer)} and
+ * {@link #backwardPush(Producer, Receptor)}, pushing to {@link #getDownstream()} as its forward
+ * output. This keeps the entry-cell and receptor-swap machinery in one place rather than
+ * reimplemented per subclass.</p>
+ *
  * @see Block
  * @see SequentialBlock
  * @author Michael Murray
@@ -64,6 +71,26 @@ public class DefaultBlock implements Block {
 	/** The downstream receptor attached via the entry cell's {@code setReceptor} method. */
 	private Receptor<PackedCollection> downstream;
 
+	/** The lazily constructed backward entry cell used when a subclass supplies the backward pass. */
+	private Cell<PackedCollection> backwardEntry;
+
+	/** Whether this block computes its passes through the template-method hooks rather than cells. */
+	private final boolean templated;
+
+	/**
+	 * Creates a block whose forward and backward passes are computed by the
+	 * {@link #forwardPush(Producer)} and {@link #backwardPush(Producer, Receptor)} template-method
+	 * hooks, which a subclass overrides, and whose setup is the {@link #forwardSetup()} hook. The
+	 * forward pass defaults to passing the input through to {@link #getDownstream()}, the backward
+	 * pass to passing the gradient through to its receptor, and the setup to a no-op.
+	 *
+	 * @param inputShape  the expected input shape
+	 * @param outputShape the shape produced by the forward pass
+	 */
+	protected DefaultBlock(TraversalPolicy inputShape, TraversalPolicy outputShape) {
+		this(inputShape, outputShape, null, null, new OperationList(), true);
+	}
+
 	/**
 	 * Creates a block with a no-op setup operation.
 	 *
@@ -89,11 +116,28 @@ public class DefaultBlock implements Block {
 	public DefaultBlock(TraversalPolicy inputShape, TraversalPolicy outputShape,
 						Cell<PackedCollection> forward, Cell<PackedCollection> backward,
 						Supplier<Runnable> setup) {
+		this(inputShape, outputShape, forward, backward, setup, false);
+	}
+
+	/**
+	 * Core constructor shared by the cell-wrapping and template-method forms.
+	 *
+	 * @param inputShape  the expected input shape
+	 * @param outputShape the shape produced by the forward cell
+	 * @param forward     the forward transformation cell, or {@code null} for pass-through or templated
+	 * @param backward    the backward gradient cell, or {@code null} for templated
+	 * @param setup       the setup operation to run before the first forward pass
+	 * @param templated   whether the backward pass is supplied by {@link #backwardPush(Producer, Receptor)}
+	 */
+	private DefaultBlock(TraversalPolicy inputShape, TraversalPolicy outputShape,
+						 Cell<PackedCollection> forward, Cell<PackedCollection> backward,
+						 Supplier<Runnable> setup, boolean templated) {
 		this.inputShape = inputShape;
 		this.outputShape = outputShape;
 		this.setup = setup;
 		this.forward = forward;
 		this.backward = backward;
+		this.templated = templated;
 
 		this.push = in -> {
 			OperationList op = new OperationList();
@@ -106,10 +150,18 @@ public class DefaultBlock implements Block {
 		}
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>For a templated block (one built through the
+	 * {@linkplain #DefaultBlock(TraversalPolicy, TraversalPolicy) cell-free constructor}) this is the
+	 * {@link #forwardSetup()} hook, so a subclass that overrides that hook has its initialization run
+	 * through the block-level setup path {@link Model#setup()} drives. For a cell-wrapping block it is
+	 * the setup operation supplied at construction.</p>
+	 */
 	@Override
 	public Supplier<Runnable> setup() {
-		return setup;
+		return templated ? forwardSetup() : setup;
 	}
 
 	/** {@inheritDoc} */
@@ -136,12 +188,12 @@ public class DefaultBlock implements Block {
 			entry = new Cell<>() {
 				@Override
 				public Supplier<Runnable> setup() {
-					return forward == null ? new OperationList() : forward.setup();
+					return forwardSetup();
 				}
 
 				@Override
 				public Supplier<Runnable> push(Producer<PackedCollection> in) {
-					return forward == null ? push.push(in) : forward.push(in);
+					return forwardPush(in);
 				}
 
 				@Override
@@ -160,9 +212,68 @@ public class DefaultBlock implements Block {
 		return entry;
 	}
 
-	/** {@inheritDoc} */
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Returns the supplied backward cell. When this block was constructed cell-free (a subclass
+	 * supplying its backward pass through {@link #backwardPush(Producer, Receptor)}), returns a
+	 * lazily constructed entry cell that drives that hook instead.</p>
+	 */
 	@Override
 	public Cell<PackedCollection> getBackward() {
-		return backward;
+		if (backward != null || !templated) {
+			return backward;
+		}
+		if (backwardEntry == null) {
+			backwardEntry = Cell.of(this::backwardPush);
+		}
+		return backwardEntry;
+	}
+
+	/**
+	 * The setup operation of the forward pass. Defaults to the forward cell's setup, or a no-op when
+	 * there is none; a templated subclass overrides this if its forward pass needs setup.
+	 *
+	 * @return the forward setup operation
+	 */
+	protected Supplier<Runnable> forwardSetup() {
+		return forward == null ? new OperationList() : forward.setup();
+	}
+
+	/**
+	 * The forward pass. Defaults to the forward cell's push, or passing the input through to
+	 * {@link #getDownstream()} when there is no forward cell; a templated subclass overrides this to
+	 * compute its output and push it to {@link #getDownstream()}.
+	 *
+	 * @param in the input to this block
+	 * @return the forward operation
+	 */
+	protected Supplier<Runnable> forwardPush(Producer<PackedCollection> in) {
+		return forward == null ? push.push(in) : forward.push(in);
+	}
+
+	/**
+	 * The backward pass of a templated subclass. Defaults to passing the incoming gradient through
+	 * unchanged to {@code next}, which leaves the preceding stages trainable; a subclass overrides
+	 * this to compute a gradient of its own.
+	 *
+	 * @param in   the incoming gradient
+	 * @param next the receptor of the preceding stage, or {@code null} if there is none
+	 * @return the backward operation
+	 */
+	protected Supplier<Runnable> backwardPush(Producer<PackedCollection> in, Receptor<PackedCollection> next) {
+		OperationList ops = new OperationList();
+		if (next != null) ops.add(next.push(in));
+		return ops;
+	}
+
+	/**
+	 * The receptor that forwards this block's output to the downstream stage attached through the
+	 * entry cell. A templated subclass pushes its forward output here.
+	 *
+	 * @return the downstream receptor
+	 */
+	protected Receptor<PackedCollection> getDownstream() {
+		return push;
 	}
 }

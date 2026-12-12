@@ -62,7 +62,13 @@ public class PdslToken {
 		 * each member of a weight group, in order, with no index the body can compute with.
 		 */
 		STACK("stack"),
-		/** {@code as} keyword naming the member of a {@code stack} each repetition reads. */
+		/**
+		 * {@code mixture} keyword: {@code mixture group as name by router { body }} sends the
+		 * input to the members of a weight group the router chooses, and sums their outputs
+		 * weighted by the router.
+		 */
+		MIXTURE("mixture"),
+		/** {@code as} keyword naming the member of a {@code stack} or {@code mixture} the body reads. */
 		AS("as"),
 		/** {@code branch} keyword: forks the current signal into a sub-block that runs alongside the main path. */
 		BRANCH("branch"),
