@@ -1,21 +1,30 @@
 ---
-status: proposed
+status: in-progress
 created: 2026-12-05
 closed:
-tracker: []
+tracker: [4f308086-c136-4722-b4c7-6a89df34e7ca, d82a4ee6-c313-42ce-9dfe-f3f306488748, 596cecb0-00c9-40f9-afba-f38ed8600556, d193f97b-47a6-4ea8-af0b-19f8fee49d07, 70e92687-ca8d-4b8a-b24f-e3b56c0c8450, 5d813db0-c3f7-4957-a4ce-b60d51e480ed, 1a47668b-4571-441a-9bf6-4dd10c70bb00]
 ---
 
 # Plan: Investigate and Inventory Cryptography for a Post-Quantum Migration
 
 ## Summary
 
-This is the first deliverable of the post-quantum workstream, and it is a
-**document, not a change**. Nothing here edits a cipher, a key type, or a TLS
-setting; the job that produced it was told not to. Its purpose is to say,
-concretely and with evidence, where this system's cryptography would be broken
-by a cryptographically relevant quantum computer, how urgent each case is, and
-what a standardized replacement would be. Every later phase — the ones that
-actually change behaviour — becomes its own follow-up job on this workstream.
+This is the first deliverable of the post-quantum workstream: an inventory. Its
+purpose is to say, concretely and with evidence, where this system's
+cryptography would be broken by a cryptographically relevant quantum computer,
+how urgent each case is, and what a standardized replacement would be. Every
+later phase — the ones that change platform behaviour — becomes its own
+follow-up job on this workstream.
+
+**What the implementation pass on this branch changed.** Once the plan was
+approved, the in-repository fixes that need neither an owner decision nor a
+platform upgrade were made here, with tests: the `Encryptor` RSA-1024 keypair
+is now RSA-3072 and `KMSEngine.genKeyPair` refuses RSA keys below 3072 bits
+(`KMSEngineKeySizeTest`, item 1/5), and asset downloads now fail closed on a
+digest mismatch and verify a SHA-256 checksum in preference to MD5
+(`AssetIntegrityTest`, item 8 / Phase 4). The remaining phases depend on owner
+decisions, on a JDK and base-image upgrade, or on external parties, and are
+tracked as follow-up tasks rather than done here.
 
 Two facts frame everything below.
 
@@ -27,10 +36,19 @@ Two facts frame everything below.
    exists — you cannot forge a signature retroactively. So signature and MAC
    migrations are real but second in line.
 2. **Symmetric primitives and hashes at adequate sizes are not the core
-   quantum risk.** AES-256, SHA-256 and larger, and HMAC-SHA-256 are weakened
-   only by Grover's algorithm, which halves their effective strength — AES-256
-   stands at a 128-bit quantum security level, SHA-256 at 128-bit collision
-   resistance post-Grover, both still adequate. This document lists them so the
+   quantum risk.** Their quantum weakening depends on the property in use.
+   Grover's algorithm halves the strength of a key search or a preimage
+   search: AES-256 and HMAC-SHA-256 (a keyed MAC whose forgery needs the
+   secret key) stand at roughly 128-bit quantum security, and SHA-256
+   preimage resistance at roughly 128 bits. **Collision** resistance falls
+   further in theory: the Brassard–Høyer–Tapp algorithm takes SHA-256 from
+   128-bit to roughly 85-bit collision resistance, although its memory cost
+   makes it no better than classical parallel collision search in practice.
+   No use inventoried here depends on SHA-256 collision resistance as a
+   security boundary — the HMACs are keyed, and the SHA-256 identity hashes
+   (§4) are not security boundaries — so the floor below stands; a future
+   use that does (e.g. hash-then-sign of attacker-supplied content) should
+   take SHA-384 or larger. This document lists them so the
    inventory is complete, and says plainly that they are **not** broken. Where
    a symmetric or hash choice *is* a problem it is because the primitive is
    obsolete (MD5, single DES), not because of quantum computing. The same is
@@ -154,21 +172,26 @@ flips the whole system's TLS posture — and it means the PQ question for TLS
 reduces almost entirely to *"what do the JDK and OpenSSL defaults negotiate, and
 do the peers support `X25519MLKEM768`?"*
 
-### Servers (all plaintext at the app layer; TLS is terminated upstream)
+### Servers (all plaintext at the app layer; any TLS is deployment-dependent)
 
 | Server | Library | TLS here? |
 |---|---|---|
-| FlowTree controller API, `io.flowtree.api.FlowTreeApiEndpoint` | NanoHTTPD, port 7780 | No — plaintext behind a reverse proxy / Tailscale Funnel |
-| `tools/tracker/server.py` | Starlette/Uvicorn | No — plaintext behind the proxy |
+| FlowTree controller API, `io.flowtree.api.FlowTreeApiEndpoint` | NanoHTTPD, port 7780 | No. `flowtree/runtime/controller/docker-compose.yml` publishes `7780:7780` directly and its header warns that the services are plain HTTP. Whether a TLS ingress sits in front is a property of the deployment, not of this repository |
+| FlowTree node transport, `io.flowtree.msg.NodeProxy` | Raw Java sockets, port 7766 (also published by the controller compose file) | No. This is the live controller ↔ agent connection. It is plaintext unless `group.proxy.password` is set, which enables the optional legacy PBE mode (§5); `NodeGroup` passes `null` when the property is absent |
+| `ar-manager` (MCP over HTTP), `ar-memory` | Python HTTP servers (Uvicorn), ports 8010 / 8020 | No — plaintext; `ar-manager` is published to agents through a TLS tunnel (`AR_MANAGER_URL` defaults to an `https://` host in the controller compose file), while `ar-memory` is reached in plain HTTP |
+| `tools/tracker/server.py` (`ar-tracker`) | Starlette/Uvicorn, port 8030 | No — plaintext; callers default to `http://ar-tracker:8030` |
 | `org.almostrealism.event.SimpleEventServer`, `studio/.../AudioServer` | JDK `com.sun.net.httpserver` | No — dev/LAN only |
-| MCP servers (`ar-secrets`, `ar-jmx`, …) | MCP **stdio** transport | N/A — local pipes, not a network socket |
+| MCP tools run as subprocesses (`ar-secrets`, `ar-jmx`, `ar-test-runner`, …) | MCP **stdio** transport | N/A — local pipes, not a network socket |
 
-Because TLS termination is upstream (a reverse proxy / Tailscale Funnel), the
-*server-side* PQ KEX for inbound public traffic is a property of that proxy, not
-of this code — another external dependency (§6). The controller speaking
-plaintext on the loopback/tailnet behind it is acceptable **only** as long as
-that hop is genuinely local or tailnet-confined; the tailnet encryption is
-itself WireGuard (§6).
+Only `ar-manager` has a documented TLS ingress (a tunnel); for every other
+server above, whether its traffic crosses a TLS-terminating proxy, the tailnet's
+WireGuard (§6), only a Docker bridge or loopback, or an untrusted network in
+plain HTTP is decided by how the host is deployed. **Until an operator verifies
+the ingress boundary for each one, treat 7780, 7766, 8020 and 8030 as directly
+exposed plain HTTP/TCP.** Where a proxy does terminate TLS, the *server-side*
+PQ KEX for that inbound traffic is a property of the proxy, not of this code —
+another external dependency (§6). Plaintext on a hop is acceptable **only** as
+long as that hop is genuinely local or tailnet-confined.
 
 ### Clients (these make outbound TLS connections whose KEX is the HNDL surface)
 
@@ -178,12 +201,20 @@ itself WireGuard (§6).
 | Tracker client (`io.flowtree.tracker.TrackerService`) | `HttpURLConnection` | None — JDK default |
 | Event delivery (`org.almostrealism.event.DefaultHttpEventDelivery`) | `java.net.http.HttpClient` | None — JDK default |
 | Slack (`io.flowtree.slack.SlackNotifier`) | Slack SDK → OkHttp | None — SDK/JDK default |
-| `ar-secrets` → controller, MCP manager/tracker clients | Python `urllib` | None — OpenSSL default, cert verification on |
+| `ar-secrets` → controller, MCP manager → controller/tracker/memory | Python `urllib` | **Plain HTTP by default.** `tools/mcp/manager/config.py` defaults `AR_CONTROLLER_URL` to `http://localhost:7780` and `AR_TRACKER_URL` to `http://ar-tracker:8030`, and the controller compose file points at `http://ar-memory:8020`. TLS (OpenSSL default, cert verification on) applies only where an operator configures an `https://` URL |
 
-No `verify=False`, no trust-all `TrustManager`, no `setDefaultSSLSocketFactory`
-override was found — certificate verification is on everywhere. No Bouncy Castle
-or Conscrypt is on the classpath; the JDK's SunJSSE provider is the only TLS
-stack.
+On these default plain-HTTP hops there is no TLS and no certificate
+verification, so the bearer tokens (`armt_tmp_*`, the tracker token) and the
+workspace secrets fetched from the controller (§3) cross them in the clear.
+That is a present-day confidentiality issue on any hop that is not loopback or
+a private Docker network, and it is *worse* than HNDL: no future computer is
+needed. It is recorded as its own ranked item (item 3a) and fixed by deployment
+(TLS or tailnet-only binding), not by a PQ algorithm.
+
+Where TLS *is* used, no `verify=False`, no trust-all `TrustManager`, no
+`setDefaultSSLSocketFactory` override was found — certificate verification is on
+for every HTTPS connection. No Bouncy Castle or Conscrypt is on the classpath;
+the JDK's SunJSSE provider is the only TLS stack.
 
 **Standardized replacement available today:** the JDK gained ML-KEM as a
 `KEM`/`KeyPairGenerator` algorithm in JDK 24 (JEP 496), so Java 25 has the
@@ -216,7 +247,7 @@ exposure is:
 
 | Secret | At rest | In transit | Quantum exposure |
 |---|---|---|---|
-| Workspace secrets (`SecretsRequestHandler`, controller `/api/secrets/*`) | **Plaintext JSON**, `0600`, one file per `{workspace}__{name}.json` | HTTP (plaintext app-layer) behind the proxy, auth by `armt_tmp_*` bearer token | Confidentiality rests entirely on filesystem perms + the transport TLS/WireGuard of §2/§6 — HNDL applies to the transport |
+| Workspace secrets (`SecretsRequestHandler`, controller `/api/secrets/*`) | **Plaintext JSON**, `0600`, one file per `{workspace}__{name}.json` | HTTP (plaintext app-layer) to the controller — `ar-secrets` uses whatever `AR_CONTROLLER_URL` names, plain `http://` in the default deployment (§2) — auth by `armt_tmp_*` bearer token | Confidentiality rests entirely on filesystem perms + whatever the hop offers: TLS/WireGuard of §2/§6 where present (HNDL), **nothing** on a plain-HTTP hop outside loopback/private networks (item 3a) |
 | Bearer tokens (`~/.config/ar/manager-tokens.json`, `AR_MANAGER_TOKENS`) | Plaintext file / env var | — | Same: protected by transport, not by its own crypto |
 | Shared HMAC secret (`AR_MANAGER_SHARED_SECRET[_FILE]`) | Plaintext file / env var | — | It is an HMAC key (§4); symmetric, not a quantum break |
 | GitHub / Slack / OpenRouter & LLM API keys | Plaintext mounted files / env (see `tools/mcp/SECRETS.md`, `docker-compose`) | TLS to the provider (§2, §6) | HNDL on the TLS hop to each provider |
@@ -272,33 +303,47 @@ or identity uses, not authentication, which is why they do not appear here.
 
 ## 5. Direct crypto-API use (Java and Python) and third-party libraries
 
-No third-party crypto library is in use: no Bouncy Castle, no Conscrypt, no
-Python `cryptography`, `PyJWT`, `paramiko`, `bcrypt`, or `passlib`. Everything is
-the JDK's `java.security`/`javax.crypto`, JSch (§1), and Python stdlib
-(`hashlib`, `hmac`, `secrets`, `ssl`, `base64`).
+Exactly one third-party library performs cryptography: **JSch**, the SSH
+implementation in `flowtree/graphpersist` that negotiates the key exchange,
+host-key and cipher suite for `ScpDownloader` (§1, risk item 6). It is
+unmaintained and is a migration target in its own right, not an incidental
+dependency. Beyond it there is no general-purpose third-party crypto library: no
+Bouncy Castle, no Conscrypt, no Python `cryptography`, `PyJWT`, `paramiko`,
+`bcrypt`, or `passlib`. Everything else is the JDK's
+`java.security`/`javax.crypto` and the Python stdlib (`hashlib`, `hmac`,
+`secrets`, `ssl`, `base64`).
 
 The asymmetric uses — the ones quantum computing actually breaks — are all in
-the legacy `io.flowtree` distributed layer:
+the legacy `io.flowtree.aws` path; the table also lists `NodeProxy`'s optional
+password mode, which is symmetric:
 
 | Location | Primitive & parameters | What it protects | Risk class |
 |---|---|---|---|
-| `io.flowtree.aws.Encryptor` | **RSA-1024** `KeyPairGenerator` (hard-coded `initialize(1024)`), for an S3 encryption-materials keypair | Client-side S3 object encryption on the legacy AWS path | **HNDL — and already weak classically.** RSA-1024 is below today's classical floor regardless of quantum |
-| `io.flowtree.aws.KMSEngine.genKeyPair` | **RSA-2048** (always 2048; the `bitLength` arg is ignored), persisted as X.509/PKCS#8 `public.key`/`private.key` | Key material for the KMS/S3 path | HNDL — quantum-breakable like all RSA |
-| `io.flowtree.msg.NodeProxy` | Password-based encryption (`PBEKeySpec`/`PBEParameterSpec`, salt + iteration count) over the node socket; the default cipher is **`PBEWithMD5AndDES`** | Confidentiality of the legacy inter-node message transport | Symmetric/PBE — not a public-key quantum break, but `PBEWithMD5AndDES` is **classically weak independent of quantum**: single DES is a 56-bit cipher and the MD5-based KDF is obsolete. Like RSA-1024 (item 1), a present-day problem; but see reachability |
+| `io.flowtree.aws.Encryptor` | Was **RSA-1024** (hard-coded `initialize(1024)`); **now RSA-3072**, generated through `KMSEngine.genKeyPair` at `KMSEngine.MIN_RSA_KEY_SIZE`, for an ephemeral S3 encryption-materials keypair | Client-side S3 object encryption on the legacy AWS path | HNDL — quantum-breakable like all RSA. The classical weakness (RSA-1024) is fixed on this branch; removal is still Phase 0's question |
+| `io.flowtree.aws.KMSEngine.genKeyPair` | Was RSA-2048 with the `bitLength` argument ignored; **now honours `bitLength` and refuses any RSA size below 3072**, persisted as X.509/PKCS#8 `public.key`/`private.key` by `doKeys` | Key material for the KMS/S3 path | HNDL — quantum-breakable like all RSA |
+| `io.flowtree.msg.NodeProxy` **optional** password mode | Password-based encryption (`PBEKeySpec`/`PBEParameterSpec`, fixed salt + iteration count) over the node socket, enabled only when `group.proxy.password` is set; the default cipher (overridable with `group.proxy.crypt`) is **`PBEWithMD5AndDES`** | Confidentiality of node traffic in deployments that set a password | Symmetric/PBE — not a public-key quantum break, but `PBEWithMD5AndDES` is **classically weak independent of quantum**: single DES is a 56-bit cipher and the MD5-based KDF is obsolete |
+| `io.flowtree.msg.NodeProxy` **default** mode | **None** — plaintext TCP on port 7766 | The live controller ↔ agent job transport (job definitions, prompts, status) | Not a cryptographic weakness but an absence: confidentiality rests entirely on the network the socket crosses (Docker bridge, tailnet WireGuard §6, or an untrusted network). HNDL applies only through that outer layer |
 
-These are reachable from `io.flowtree.Server` (the `Encryptor` is constructed
-when `AWS_ACCESS_KEY_ID` is set), i.e. the legacy distributed-compute path.
-**Owner question:** is any of `io.flowtree.aws` / `io.flowtree.msg.NodeProxy`
-operated today? If not, the correct fix is likely *removal*, not migration — a
-dormant RSA-1024 keygen is a latent liability and an attractive nuisance for
-copy-paste. If it is live, RSA-1024 must be replaced immediately on classical
-grounds alone, independent of quantum.
+`NodeProxy` itself is **not** legacy: it is the socket layer the controller and
+the agents use today on port 7766 (`Server.defaultPort`, `AgentEntry`). Only its
+password (PBE) mode is legacy, and the decision for it is about
+`group.proxy.password`/`group.proxy.crypt`, never about deleting the class.
+
+The `io.flowtree.aws` classes are reachable from `io.flowtree.Server` (the
+`Encryptor` is constructed when `AWS_ACCESS_KEY_ID` is set), i.e. the legacy
+distributed-compute path. **Owner question:** is `io.flowtree.aws` operated
+today, and does any deployment set `group.proxy.password`? If not, the correct
+fix is *removal* of the AWS path and of the PBE mode — a dormant keygen is a
+latent liability and an attractive nuisance for copy-paste. The RSA-1024 keygen
+was replaced with RSA-3072 on this branch regardless, because that change is
+safe whether the path is live or not (the keypair is ephemeral, generated per
+`Encryptor`).
 
 Hashes / symmetric, for completeness (not quantum breaks):
 
 | Location | Primitive | Purpose | Note |
 |---|---|---|---|
-| `org.almostrealism.io.SystemUtils.download(url, dest, expectedMd5)` | **MD5** `MessageDigest` | Checksum of files downloaded by `org.almostrealism.persist.assets.Asset.getFile()` (`engine/ml`: model weights, tokenizers, datasets), checked against the `md5` in the asset's `AssetInfo` | MD5 is collision-broken, but the larger defect is that the check **fails open**: on a mismatch `download` only logs a warning and still returns the file. Moving to SHA-256 protects nothing unless a mismatch also rejects the file. Not a quantum issue — a present-day issue. Owner call on scope |
+| `org.almostrealism.io.SystemUtils.download(...)` | Was **MD5** only; now SHA-256 when the asset carries one, MD5 otherwise | Checksum of files downloaded by `org.almostrealism.persist.assets.Asset.getFile()` (`engine/ml`: model weights, tokenizers, datasets), checked against the asset's `AssetInfo` | The check used to **fail open** (warn and still return the file). **Fixed on this branch:** a mismatch deletes the file and returns `null`, and `AssetInfo.sha256` is preferred over `md5`. Not a quantum issue — a present-day one. Remaining: SHA-256 values in the published asset metadata (Phase 4) |
 | `io.almostrealism.uml.Signature.md5`, `SystemUtils.md5(File)` (e.g. `ProducerComputationBase` cache keys, `Asset`/audio-library content identifiers) | **MD5** | Content-addressing — cache keys and content identity | Not a security boundary and not a quantum issue: a collision here forges an *identity*, not a signature or a trusted download. Leave as-is unless the owner wants a uniform SHA-256 identity hash |
 | `io.almostrealism.uml.Signature`, `GitOperations`, test digests | SHA-256 | Fingerprints, content IDs | Fine |
 | All HMAC sites (§4) | HMAC-SHA-256 | Authentication | Fine |
@@ -361,14 +406,15 @@ Ranked by urgency = (HNDL confidentiality > forgery) × (live path > dormant) ×
 
 | # | Item | Primitive | Risk class | Urgency | Standard fix exists? |
 |---|---|---|---|---|---|
-| 1 | `Encryptor` RSA-1024 keypair (if live) | RSA-1024 | HNDL **and** classically weak | **Highest** | Remove if dormant; else ML-KEM/hybrid or at minimum RSA-3072 now |
+| 1 | `Encryptor` keypair (if live) | Was RSA-1024, **now RSA-3072** | HNDL (classical weakness fixed on this branch) | Medium (dormant-likely) | Classical fix done (`KMSEngine.MIN_RSA_KEY_SIZE`); remove if dormant, else ML-KEM/hybrid |
 | 2 | WireGuard/Tailscale tailnet + Funnel (carries secrets) | Curve25519 ECDH | HNDL | High | External — track upstream PQ, upgrade clients |
-| 3 | Outbound TLS clients (GitHub, Slack, LLM, tracker, secrets) | JDK/OpenSSL default KEX | HNDL | High | Gated on a JDK with the `X25519MLKEM768` TLS group (JEP 527; possibly later than 25), an OpenSSL ≥ 3.5 for Python, and peer support |
+| 3a | Plain-HTTP default hops (controller 7780, `ar-memory` 8020, tracker 8030, `NodeProxy` 7766) carrying bearer tokens, secrets and job traffic | **None** | Present-day confidentiality, worse than HNDL wherever the hop is not loopback/private | **Highest, if any such hop crosses an untrusted network** | Deployment: verify each ingress boundary; bind to loopback/tailnet or front with TLS. Not a PQ algorithm change |
+| 3 | Outbound TLS clients (GitHub, Slack, LLM, any `https://` tracker/controller URL) | JDK/OpenSSL default KEX | HNDL | High | Gated on a JDK with the `X25519MLKEM768` TLS group (JEP 527; possibly later than 25), an OpenSSL ≥ 3.5 for Python, and peer support |
 | 4 | SSH key exchange (agents ↔ GitHub & hosts) | OpenSSH default KEX, unpinned; agent image is OpenSSH 8.9 (classical `curve25519-sha256` preferred) | HNDL | High | Newer base image for `mlkem768x25519-sha256` (OpenSSH ≥ 9.9); interim `sntrup761x25519-sha512`; needs GitHub to accept |
-| 5 | `KMSEngine` RSA-2048 (if live) | RSA-2048 | HNDL | Medium (dormant-likely) | ML-KEM/hybrid; confirm reachability first |
+| 5 | `KMSEngine` keypair (if live) | Was RSA-2048 (size ignored), **now ≥ RSA-3072 enforced** | HNDL | Medium (dormant-likely) | ML-KEM/hybrid; confirm reachability first |
 | 6 | JSch in `graphpersist` (`ScpDownloader`, legacy `ImageResource` only) | Unmaintained SSH lib; any host key accepted; transfer stubbed out | HNDL + stale | Medium (dormant-likely) | Remove with the legacy path if dormant; else maintained fork; coordinate with Java-25 plan |
-| 7 | `NodeProxy` PBE transport (if live) | `PBEWithMD5AndDES` (56-bit DES + MD5 KDF) | Symmetric — not a PQ break, but classically weak | Low–Medium (classical, if live) | Confirm reachability; if kept, replace DES/MD5 with a modern KDF + AES |
-| 8 | `SystemUtils` MD5 asset-download checksum (fails open) | MD5 | Integrity, not quantum | Low (but fix anyway) | SHA-256, and reject the file on mismatch |
+| 7 | `NodeProxy` optional PBE mode (only if `group.proxy.password` is set) | `PBEWithMD5AndDES` (56-bit DES + MD5 KDF) | Symmetric — not a PQ break, but classically weak | Low–Medium (classical, if configured) | Confirm whether any deployment sets a password; remove the mode if not, else replace DES/MD5 with a modern KDF + AES. The `NodeProxy` class itself stays — it is the live transport |
+| 8 | `SystemUtils` MD5 asset-download checksum | MD5 | Integrity, not quantum | Low | **Code fixed on this branch:** a mismatching download is deleted and refused, and `AssetInfo`/`Asset` carry a preferred `sha256`. Remaining: publish SHA-256 values in asset metadata |
 | 9 | SSH host keys / host-key auth | OpenSSH host keys | Forgery (not HNDL) | Low | No SSH host-key PQ standard yet — wait |
 | 10 | All HMAC-SHA-256 / SHA-256 signing & integrity (§4) | Symmetric/hash | **Not a quantum risk** | None | N/A — listed for completeness |
 | 11 | AES/symmetric at rest, CSPRNGs | Symmetric | **Not a quantum risk** | None | N/A |
@@ -386,9 +432,11 @@ A single, legible target the follow-up jobs can all aim at:
 - **Signatures, when any are introduced: ML-DSA (FIPS 204)**, or SLH-DSA
   (FIPS 205) where a stateless hash-based signature's conservatism is worth its
   size. Today the system has none to migrate; this is the rule for new ones.
-- **Symmetric & hash floor: AES-256, SHA-256 or larger, HMAC-SHA-256.** Already
-  met except MD5 (item 8) and RSA (items 1/5, which are asymmetric). No change
-  needed beyond retiring the small/legacy parameters.
+- **Symmetric & hash floor: AES-256, SHA-256 or larger, HMAC-SHA-256** — with
+  SHA-384 or larger for any future use that relies on collision resistance as a
+  security boundary (Summary, fact 2). Met except the MD5 asset checksums still
+  published without a SHA-256 value (item 8) and `NodeProxy`'s optional
+  `PBEWithMD5AndDES` mode (item 7).
 - **Crypto provider: the platform's.** Keep using the JDK and OpenSSL defaults
   rather than bundling a library, so the PQ upgrade is a *platform version
   bump*, not a code migration — which is why the JDK version (Java 25 and
@@ -403,12 +451,14 @@ A single, legible target the follow-up jobs can all aim at:
 Each phase is scoped to become one follow-up job on this workstream.
 
 - **Phase 0 — Decide the fate of the legacy crypto (owner + one investigation
-  job).** Determine whether `io.flowtree.aws`, `io.flowtree.msg.NodeProxy` and
-  the `ImageResource` `scp://` loader (`ScpDownloader`, item 6) run in
-  production. If dormant, remove them (closes items 1, 5, 7 outright, and item 6
-  once nothing else uses JSch). If
-  live, RSA-1024 (item 1) is an immediate classical fix, not a quantum one. This
-  is first because it is the highest-ranked item and may be *deletable*.
+  job).** Determine whether `io.flowtree.aws`, `NodeProxy`'s optional password
+  (PBE) mode (`group.proxy.password`/`group.proxy.crypt` — **not** the
+  `NodeProxy` class, which is the live 7766 transport), and the `ImageResource`
+  `scp://` loader (`ScpDownloader`, item 6) are used in production. If dormant,
+  remove them (closes items 1, 5, 7 outright, and item 6 once nothing else uses
+  JSch). The immediate classical fix for item 1 (RSA-1024 → RSA-3072) has
+  already landed on this branch, because it was safe either way. In the same
+  job, verify the ingress boundary of every plain-HTTP default hop (item 3a).
 - **Phase 1 — Platform upgrade as the TLS and SSH enabler.** Sequence with
   [PLAN-20261121-java-25-upgrade.md](PLAN-20261121-java-25-upgrade.md). Java 25
   brings ML-KEM but, unless JEP 527 lands in it, not the `X25519MLKEM768` TLS
@@ -436,14 +486,16 @@ Each phase is scoped to become one follow-up job on this workstream.
   maintained fork/replacement with modern KEX, add host-key verification, and
   restore the missing transfer, coordinated with the Java upgrade. If Phase 0
   removes the loader, this phase reduces to dropping the JSch dependency.
-- **Phase 4 — Hash hygiene (item 8).** Make `SystemUtils.download` reject a
-  file whose digest does not match (today it warns and returns it), and replace
-  the MD5 asset-download check with SHA-256. The expected digests live in asset
-  metadata (`AssetInfo.md5`), so every published asset's metadata needs a
-  SHA-256 value, which is a data change as well as a code change. Leave the
-  content-addressing `Signature.md5`/`SystemUtils.md5(File)` identity uses alone
-  (§5). Done when a corrupted download is refused and no asset metadata carries
-  only an MD5. Small, independent, can land any time.
+- **Phase 4 — Hash hygiene (item 8). Code half done on this branch.**
+  `SystemUtils.download(url, dest, algorithm, expectedDigest)` now deletes a
+  file whose digest does not match and returns `null` (the legacy MD5 overload
+  delegates to it and fails closed too), and `AssetInfo`/`Asset` carry an
+  optional `sha256` that is verified in preference to `md5`, both on download and
+  when checking a local copy (`AssetIntegrityTest`). The content-addressing
+  `Signature.md5`/`SystemUtils.md5(File)` identity uses are left alone (§5).
+  **Remaining (data):** the published asset metadata lives outside this
+  repository and must gain SHA-256 values; done when no asset metadata carries
+  only an MD5.
 - **Phase 5 — Per-repository re-sweep.** Re-run §1–§5 against each downstream
   product repository, because the cross-repo assumption breaks exactly where a
   product owns its own keys, TLS pins, or crypto library. One job per repository.
@@ -454,10 +506,12 @@ Each phase is scoped to become one follow-up job on this workstream.
 
 ## Decisions the owner must make
 
-1. **Is the legacy `io.flowtree.aws` / `NodeProxy` / `ImageResource` `scp://`
-   crypto live?** Removal vs. migration for items 1, 5, 6, 7 hinges on this.
-2. **RSA-1024 in `Encryptor` (item 1)** — if live, this is an urgent classical
-   fix regardless of the quantum timeline. Authorize it as a standalone change?
+1. **Is the legacy `io.flowtree.aws` path, `NodeProxy`'s password (PBE) mode,
+   or the `ImageResource` `scp://` loader live?** Removal vs. migration for
+   items 1, 5, 6, 7 hinges on this. (`NodeProxy` itself is live and stays.)
+2. **RSA-1024 in `Encryptor` (item 1)** — resolved on this branch: the keypair
+   is now RSA-3072 and `KMSEngine.genKeyPair` refuses smaller RSA keys. What
+   remains is decision 1 (remove the path or migrate it to ML-KEM).
 3. **Envelope encryption of secrets at rest** — in scope for this workstream, or
    a separate security hardening track? (It is only incidentally a PQ topic.)
 4. **How aggressively to pursue hybrid before peers are ready** — enable-and-
@@ -465,8 +519,8 @@ Each phase is scoped to become one follow-up job on this workstream.
    peer supports it? Affects Phase 2 ordering.
 5. **Scope of the per-repository re-sweep (Phase 5)** — which downstream
    repositories, and in what order.
-6. **MD5 (item 8) scope** — fold into this workstream or file as independent
-   hygiene?
+6. **MD5 (item 8) asset metadata** — the code fix landed here; who publishes
+   SHA-256 values in the asset metadata, and when?
 7. **Interim non-NIST SSH hybrid** — should the fleet prefer
    `sntrup761x25519-sha512` now (an explicit `KexAlgorithms` ordering, or a
    base image with OpenSSH 9.x) as an HNDL mitigation while waiting for
@@ -482,9 +536,13 @@ Each phase is scoped to become one follow-up job on this workstream.
 
 ## Not verified
 
-- **Whether `io.flowtree.aws` / `NodeProxy` / the `scp://` loader execute in
-  production.** Reachability from `io.flowtree.Server` (and of `ScpDownloader`
-  from `ImageResource`) is confirmed from source; live use is not.
+- **Whether `io.flowtree.aws`, `NodeProxy`'s password mode, or the `scp://`
+  loader execute in production.** Reachability from `io.flowtree.Server` (and
+  of `ScpDownloader` from `ImageResource`) is confirmed from source; live use is
+  not. Whether any deployment sets `group.proxy.password` was not checked.
+- **The ingress boundary of each plain-HTTP server** (7780, 7766, 8020, 8030) —
+  whether a deployment exposes it beyond loopback, a private Docker network or
+  the tailnet.
 - **The exact OpenSSH version on each host.** The agent image's version follows
   from its Ubuntu 22.04 base (8.9 series, no ML-KEM KEX) and was read from the
   Dockerfile, not from a built image; the macOS and Linux hosts were not

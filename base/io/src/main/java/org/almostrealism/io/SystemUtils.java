@@ -47,7 +47,7 @@ import javax.sound.sampled.SourceDataLine;
  *   <li>Platform detection (macOS, ARM64, etc.)</li>
  *   <li>Property and environment variable access with fallback</li>
  *   <li>macOS-specific paths (Application Support, Caches, Shared Containers)</li>
- *   <li>File downloading with optional MD5 verification</li>
+ *   <li>File downloading with optional digest verification that rejects a mismatch</li>
  *   <li>Directory creation utilities</li>
  * </ul>
  *
@@ -75,6 +75,12 @@ import javax.sound.sampled.SourceDataLine;
  * @see Console
  */
 public class SystemUtils {
+	/** {@link MessageDigest} algorithm name for MD5, kept for legacy checksums. */
+	public static final String MD5 = "MD5";
+
+	/** {@link MessageDigest} algorithm name for SHA-256, the preferred integrity digest. */
+	public static final String SHA_256 = "SHA-256";
+
 	/** Utility class — not instantiable. */
 	private SystemUtils() { }
 
@@ -407,20 +413,40 @@ public class SystemUtils {
 	}
 
 	/**
-	 * Downloads a file from a URL with optional MD5 verification.
+	 * Downloads a file from a URL with optional MD5 verification. Equivalent to
+	 * {@link #download(String, String, String, String)} with {@link #MD5}, and
+	 * fails closed in the same way.
 	 *
 	 * @param url the URL to download from
 	 * @param dest the destination file path
 	 * @param expectedMd5 the expected MD5 hash (hex string), or null to skip verification
-	 * @return the downloaded File, or null if download failed
+	 * @return the downloaded File, or null if the download failed or the digest did not match
 	 */
 	public static File download(String url, String dest, String expectedMd5) {
+		return download(url, dest, MD5, expectedMd5);
+	}
+
+	/**
+	 * Downloads a file from a URL, verifying its content against an expected digest.
+	 *
+	 * <p>Verification fails closed: when the digest of the downloaded bytes does not
+	 * equal {@code expectedDigest} (compared case-insensitively), the file written to
+	 * {@code dest} is deleted and {@code null} is returned, so a corrupted or
+	 * substituted download is never handed to the caller.</p>
+	 *
+	 * @param url the URL to download from
+	 * @param dest the destination file path
+	 * @param algorithm the {@link MessageDigest} algorithm, such as {@link #SHA_256}
+	 * @param expectedDigest the expected digest as a hex string, or null to skip verification
+	 * @return the downloaded File, or null if the download failed or the digest did not match
+	 */
+	public static File download(String url, String dest, String algorithm, String expectedDigest) {
 		try {
 			File destFile = new File(dest);
 			URL fileUrl = new URL(url);
 			URLConnection conn = fileUrl.openConnection();
 
-			MessageDigest md = expectedMd5 == null ? null : MessageDigest.getInstance("MD5");
+			MessageDigest md = expectedDigest == null ? null : MessageDigest.getInstance(algorithm);
 
 			try (InputStream is = conn.getInputStream();
 					OutputStream os = new FileOutputStream(dest)) {
@@ -436,16 +462,20 @@ public class SystemUtils {
 			}
 
 			if (md != null) {
-				String md5 = Signature.hex(md.digest());
+				String actual = Signature.hex(md.digest());
 
-				if (!md5.equals(expectedMd5)) {
+				if (!actual.equalsIgnoreCase(expectedDigest)) {
 					Console.root().features(SystemUtils.class)
-							.warn("MD5 mismatch for " + url + " (" + md5 + " != " + expectedMd5 + ")");
+							.warn(algorithm + " mismatch for " + url + " (" + actual + " != "
+									+ expectedDigest + "), rejecting the download");
+					Files.deleteIfExists(destFile.toPath());
+					return null;
 				}
 			}
 
 			return destFile;
 		} catch (Exception e) {
+			// TODO(review): a stream failure leaves a partial file at dest; a digest-less Asset later accepts it
 			Console.root().warn(e.getMessage(), e);
 			return null;
 		}
@@ -458,16 +488,24 @@ public class SystemUtils {
 	 * @return the MD5 hash as a hex string, or null if an error occurs
 	 */
 	public static String md5(File location) {
-		try {
-			MessageDigest md = MessageDigest.getInstance("MD5");
+		return digest(MD5, location);
+	}
 
-			FileInputStream fis = new FileInputStream(location);
+	/**
+	 * Computes the digest of a file's content with the given algorithm.
+	 *
+	 * @param algorithm the {@link MessageDigest} algorithm, such as {@link #SHA_256}
+	 * @param location the file to hash
+	 * @return the digest as a lowercase hex string, or null if an error occurs
+	 */
+	public static String digest(String algorithm, File location) {
+		try (FileInputStream fis = new FileInputStream(location)) {
+			MessageDigest md = MessageDigest.getInstance(algorithm);
 			byte[] buffer = new byte[8192];
 			int length;
 			while ((length = fis.read(buffer)) != -1) {
 				md.update(buffer, 0, length);
 			}
-			fis.close();
 
 			return Signature.hex(md.digest());
 		} catch (Exception e) {

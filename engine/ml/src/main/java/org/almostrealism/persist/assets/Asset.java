@@ -26,14 +26,15 @@ import java.nio.file.Path;
  * with metadata for verification and automatic downloading.
  *
  * <p>An {@code Asset} encapsulates information about a file that may be stored locally or
- * available for download from a remote URL. It supports automatic downloading with MD5
+ * available for download from a remote URL. It supports automatic downloading with digest
  * verification to ensure file integrity. Assets are organized into groups (e.g., by model
  * name) and stored in a standard directory structure.</p>
  *
  * <h2>Key Features</h2>
  * <ul>
  *   <li><strong>Automatic Downloads:</strong> Downloads files from URLs if not present locally</li>
- *   <li><strong>MD5 Verification:</strong> Validates file integrity using MD5 checksums</li>
+ *   <li><strong>Digest Verification:</strong> Validates file integrity using a SHA-256 checksum
+ *       (or a legacy MD5 one), and rejects a download that does not match</li>
  *   <li><strong>Group Organization:</strong> Organizes assets by group (e.g., model name)</li>
  *   <li><strong>Lazy Loading:</strong> Files are only downloaded when accessed via {@link #getFile()}</li>
  * </ul>
@@ -60,7 +61,7 @@ import java.nio.file.Path;
  * <p><strong>Checking if asset is available:</strong></p>
  * <pre>{@code
  * if (asset.isLoaded()) {
- *     // File exists locally and passes MD5 verification
+ *     // File exists locally and passes digest verification
  *     processFile(asset.getFile());
  * } else {
  *     // File will be downloaded on next getFile() call
@@ -87,6 +88,9 @@ public class Asset {
 
 	/** MD5 checksum for file verification, or null if verification is not required. */
 	private String md5;
+
+	/** SHA-256 checksum for file verification; preferred over {@link #md5} when present. */
+	private String sha256;
 
 	/** File size in bytes. */
 	private long size;
@@ -125,6 +129,7 @@ public class Asset {
 		this.name = info.getName();
 		this.url = info.getUrl();
 		this.md5 = info.getMd5();
+		this.sha256 = info.getSha256();
 		this.size = info.getSize();
 	}
 
@@ -193,6 +198,44 @@ public class Asset {
 	}
 
 	/**
+	 * Returns the SHA-256 checksum for verification, or null if none is configured.
+	 * When present it is used instead of {@link #getMd5()}.
+	 *
+	 * @return The SHA-256 hex digest, or null if none is configured
+	 */
+	public String getSha256() { return sha256; }
+
+	/**
+	 * Sets the SHA-256 checksum for file verification.
+	 *
+	 * @param sha256 The SHA-256 hex digest
+	 */
+	public void setSha256(String sha256) {
+		this.sha256 = sha256;
+	}
+
+	/**
+	 * Returns the {@link java.security.MessageDigest} algorithm this asset is verified
+	 * with: {@link SystemUtils#SHA_256} when a SHA-256 checksum is configured,
+	 * otherwise {@link SystemUtils#MD5}.
+	 *
+	 * @return The verification digest algorithm name
+	 */
+	public String getDigestAlgorithm() {
+		return sha256 != null ? SystemUtils.SHA_256 : SystemUtils.MD5;
+	}
+
+	/**
+	 * Returns the expected digest for {@link #getDigestAlgorithm()}, or null when the
+	 * asset carries no checksum and verification is skipped.
+	 *
+	 * @return The expected hex digest, or null
+	 */
+	public String getExpectedDigest() {
+		return sha256 != null ? sha256 : md5;
+	}
+
+	/**
 	 * Returns the file size in bytes.
 	 *
 	 * @return The file size in bytes
@@ -209,7 +252,7 @@ public class Asset {
 	}
 
 	/**
-	 * Checks if the asset file is available locally and passes MD5 verification.
+	 * Checks if the asset file is available locally and passes digest verification.
 	 *
 	 * @return true if the file exists locally and is valid, false otherwise
 	 */
@@ -220,17 +263,19 @@ public class Asset {
 	/**
 	 * Gets the asset file, downloading it if necessary.
 	 *
-	 * <p>This method returns the local file if it exists and passes MD5 verification.
+	 * <p>This method returns the local file if it exists and passes digest verification.
 	 * If the file doesn't exist locally and a URL is configured, it will be downloaded
-	 * automatically with MD5 verification.</p>
+	 * automatically and verified against {@link #getExpectedDigest()}; a download whose
+	 * digest does not match is deleted and this method returns null.</p>
 	 *
-	 * @return The local file, or null if the file cannot be obtained
+	 * @return The local file, or null if the file cannot be obtained or fails verification
 	 */
 	public File getFile() {
 		if (confirmFile()) {
 			return file;
 		} else if (getUrl() != null) {
-			return SystemUtils.download(getUrl(), ensureFile().getAbsolutePath(), getMd5());
+			return SystemUtils.download(getUrl(), ensureFile().getAbsolutePath(),
+					getDigestAlgorithm(), getExpectedDigest());
 		}
 
 		return null;
@@ -248,14 +293,15 @@ public class Asset {
 	}
 
 	/**
-	 * Verifies that the asset file exists locally and passes MD5 verification.
+	 * Verifies that the asset file exists locally and passes digest verification.
 	 *
 	 * @return true if the file exists and is valid, false otherwise
 	 */
 	private boolean confirmFile() {
 		file = ensureFile();
+		String expected = getExpectedDigest();
 		return file != null && file.exists() &&
-				(getMd5() == null || getMd5().equals(SystemUtils.md5(file)));
+				(expected == null || expected.equalsIgnoreCase(SystemUtils.digest(getDigestAlgorithm(), file)));
 	}
 
 	/**
