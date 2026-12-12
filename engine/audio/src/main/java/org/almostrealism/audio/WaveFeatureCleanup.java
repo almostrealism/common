@@ -182,10 +182,10 @@ public final class WaveFeatureCleanup implements LibraryCleanup {
 	}
 
 	/**
-	 * Deletes the stale data this report covers from every affected item, asking
-	 * the library to {@linkplain AudioLibrary#persist(WaveDetails) re-persist}
-	 * each one's kept data (with a refreshed embedding when the library is
-	 * store-backed) so the removal survives a reload.
+	 * Deletes the stale data this report covers from every affected item through
+	 * the library's {@linkplain AudioLibrary#update atomic update}, which
+	 * re-persists each one's kept data (with a refreshed embedding when the library
+	 * is store-backed) so the removal survives a reload.
 	 *
 	 * @return the number of items from which stale data was removed
 	 */
@@ -196,8 +196,9 @@ public final class WaveFeatureCleanup implements LibraryCleanup {
 		for (WaveDetails details : library.allDetails().toList()) {
 			if (!stale.test(details)) continue;
 
-			remover.accept(details);
-			library.persist(details);
+			// The atomic update removes the data from the stored record, so a correction made
+			// since this copy was read (a key, a tempo, a rank) is not overwritten by it
+			library.update(details.getIdentifier(), remover);
 			removed++;
 		}
 

@@ -1118,6 +1118,20 @@ public class WaveDetails implements CodeFeatures, Node {
 	public boolean isInstrumentUserSet() { return instrument.isUserSet(); }
 
 	/**
+	 * Records that a person stated this sample has no instrument/type. This is a
+	 * user correction: {@link #isInstrumentUserSet()} is true and
+	 * {@link #getInstrument()} is {@code null}. The computed slot is kept.
+	 */
+	public void setInstrumentOverrideNone() { instrument = instrument.withOverrideNone(); }
+
+	/**
+	 * Returns whether a person stated this sample has no instrument/type.
+	 *
+	 * @return true if the instrument carries an explicit-none correction
+	 */
+	public boolean isInstrumentOverrideNone() { return instrument.isOverrideNone(); }
+
+	/**
 	 * Returns both slots of the musical key; see {@link #getInstrumentValue()}
 	 * for the computed/override contract.
 	 *
@@ -1175,6 +1189,22 @@ public class WaveDetails implements CodeFeatures, Node {
 	public boolean isKeyUserSet() { return key.isUserSet(); }
 
 	/**
+	 * Records that a person stated this sample has no key. This is a user correction:
+	 * {@link #isKeyUserSet()} is true, {@link #getKey()} is {@code null}, and analysis
+	 * does not estimate the key while it is present. Removing it with
+	 * {@link #setKeyOverride(MusicalKey) setKeyOverride(null)} clears the stored key
+	 * estimator version, as for any other correction.
+	 */
+	public void setKeyOverrideNone() { key = key.withOverrideNone(); }
+
+	/**
+	 * Returns whether a person stated this sample has no key.
+	 *
+	 * @return true if the key carries an explicit-none correction
+	 */
+	public boolean isKeyOverrideNone() { return key.isOverrideNone(); }
+
+	/**
 	 * Returns both slots of the tempo; see {@link #getInstrumentValue()} for the
 	 * computed/override contract.
 	 *
@@ -1230,6 +1260,53 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * @return true if the override slot is populated
 	 */
 	public boolean isTempoUserSet() { return tempo.isUserSet(); }
+
+	/**
+	 * Records that a person stated this sample has no tempo. This is a user correction:
+	 * {@link #isTempoUserSet()} is true, {@link #getTempo()} is {@code null}, and analysis
+	 * does not estimate the tempo while it is present. Removing it with
+	 * {@link #setTempoOverride(Tempo) setTempoOverride(null)} clears the stored tempo
+	 * estimator version, as for any other correction.
+	 */
+	public void setTempoOverrideNone() { tempo = tempo.withOverrideNone(); }
+
+	/**
+	 * Returns whether a person stated this sample has no tempo.
+	 *
+	 * @return true if the tempo carries an explicit-none correction
+	 */
+	public boolean isTempoOverrideNone() { return tempo.isOverrideNone(); }
+
+	/**
+	 * Carries the person-owned fields of {@code stored} onto this record, so a record
+	 * that was read earlier and has since been changed by analysis can be written back
+	 * without discarding a correction made in the meantime. This is the one place the
+	 * set of person-owned fields is declared: the {@link #getRank() rank} and the
+	 * user corrections (values and explicit-none states) of the instrument, key and
+	 * tempo. Computed slots stay as they are on this record.
+	 *
+	 * <p>The key and tempo estimator versions travel with their corrections. Removing
+	 * a correction clears its attribute's version so the next pass re-estimates it; an
+	 * analysis that started while the correction was present skipped that attribute and
+	 * still holds the old version. So when the user-set state of the key (or tempo)
+	 * differs between the two records, the stored record's correction <em>and</em>
+	 * estimator version are kept.</p>
+	 *
+	 * @param stored the record currently held by the store; ignored when {@code null}
+	 *               or this same instance
+	 */
+	public void copyUserFieldsFrom(WaveDetails stored) {
+		if (stored == null || stored == this) return;
+
+		rank = stored.rank;
+		instrument = instrument.withUserCorrectionOf(stored.instrument);
+
+		if (key.isUserSet() != stored.key.isUserSet()) keyEstimatorVersion = stored.keyEstimatorVersion;
+		key = key.withUserCorrectionOf(stored.key);
+
+		if (tempo.isUserSet() != stored.tempo.isUserSet()) tempoEstimatorVersion = stored.tempoEstimatorVersion;
+		tempo = tempo.withUserCorrectionOf(stored.tempo);
+	}
 
 	/**
 	 * Returns the key estimator version the computed key was produced under.

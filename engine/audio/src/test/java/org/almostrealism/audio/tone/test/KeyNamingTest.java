@@ -19,12 +19,15 @@ package org.almostrealism.audio.tone.test;
 import org.almostrealism.audio.tone.KeyNaming;
 import org.almostrealism.audio.tone.MusicalKey;
 import org.almostrealism.audio.tone.PitchSystem;
+import org.almostrealism.audio.tone.ScaleShape;
 import org.almostrealism.audio.tone.WesternChromaticSystem;
 import org.almostrealism.audio.tone.WesternKeyNaming;
 import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
+
+import java.util.List;
 
 /**
  * Proves that naming is a pluggable layer over pitch-class identity, not part of
@@ -104,5 +107,53 @@ public class KeyNamingTest extends TestSuiteBase {
 		MusicalKey sameKey = new MusicalKey(WesternChromaticSystem.INSTANCE, C, WesternScales.majorShape(), 0.5);
 		Assert.assertEquals(cMajor, sameKey);
 		Assert.assertEquals("naming did not alter identity", cMajor.tonicClass(), sameKey.tonicClass());
+	}
+
+	/**
+	 * Every Western tonic abbreviates in both spellings: the tonic alone for major,
+	 * the tonic plus {@code m} for minor, and the tonic alone when the mode is unknown.
+	 */
+	@Test(timeout = 10000)
+	public void shortNamesForEveryWesternTonic() {
+		String[] sharps = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+		String[] flats = {"C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"};
+		KeyNaming sharpNaming = new WesternKeyNaming(WesternKeyNaming.Spelling.SHARPS);
+		KeyNaming flatNaming = new WesternKeyNaming(WesternKeyNaming.Spelling.FLATS);
+
+		for (int pc = 0; pc < 12; pc++) {
+			MusicalKey major = new MusicalKey(WesternChromaticSystem.INSTANCE, pc, WesternScales.majorShape(), 0.7);
+			MusicalKey minor = new MusicalKey(WesternChromaticSystem.INSTANCE, pc, WesternScales.minorShape(), 0.7);
+			MusicalKey unknown = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, pc, null);
+
+			Assert.assertEquals(sharps[pc], sharpNaming.shortName(major));
+			Assert.assertEquals(sharps[pc] + "m", sharpNaming.shortName(minor));
+			Assert.assertEquals(sharps[pc], sharpNaming.shortName(unknown));
+			Assert.assertEquals(flats[pc], flatNaming.shortName(major));
+			Assert.assertEquals(flats[pc] + "m", flatNaming.shortName(minor));
+			Assert.assertEquals(flats[pc], flatNaming.shortName(unknown));
+		}
+	}
+
+	/** A Western mode other than major or minor keeps its full name in the short form. */
+	@Test(timeout = 10000)
+	public void otherNamedModesKeepTheirFullName() {
+		ScaleShape dorian = new ScaleShape(new int[] {2, 1, 2, 2, 2, 1, 2}, "dorian");
+		MusicalKey key = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, 2, dorian);
+		Assert.assertEquals("D dorian", new WesternKeyNaming().shortName(key));
+	}
+
+	/** A naming that does not override the short name uses the full name. */
+	@Test(timeout = 10000)
+	public void shortNameDefaultsToFullName() {
+		MusicalKey key = new MusicalKey(WesternChromaticSystem.INSTANCE, F_SHARP, WesternScales.minorShape(), 0.9);
+		KeyNaming solfege = new SolfegeNaming();
+		Assert.assertEquals("Fi minor", solfege.shortName(key));
+	}
+
+	/** The Western system offers major and minor, in that order, to a key chooser. */
+	@Test(timeout = 10000)
+	public void westernSystemOffersMajorAndMinor() {
+		Assert.assertEquals(List.of(WesternScales.majorShape(), WesternScales.minorShape()),
+				WesternChromaticSystem.INSTANCE.scaleShapes());
 	}
 }

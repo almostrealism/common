@@ -394,4 +394,70 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 		Assert.assertEquals(ORIGIN,
 				AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null)).getOrigin());
 	}
+
+	/**
+	 * A person saying "none" for each attribute survives an encode/decode round-trip as a
+	 * user correction with no value, beside the computed estimate it replaces.
+	 */
+	@Test(timeout = 10000)
+	public void userNoneRoundTripsThroughProto() {
+		WaveDetails details = completeDetails("none");
+		details.setComputedKey(COMPUTED_KEY);
+		details.setKeyOverrideNone();
+		details.setComputedTempo(COMPUTED_TEMPO);
+		details.setTempoOverrideNone();
+		details.setInstrumentOverrideNone();
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(AudioLibraryPersistence.encode(details, null));
+
+		Assert.assertTrue(decoded.isKeyOverrideNone());
+		Assert.assertTrue(decoded.isKeyUserSet());
+		Assert.assertNull(decoded.getKey());
+		Assert.assertEquals(COMPUTED_KEY, decoded.getComputedKey());
+		Assert.assertTrue(decoded.isTempoOverrideNone());
+		Assert.assertNull(decoded.getTempo());
+		Assert.assertEquals(COMPUTED_TEMPO, decoded.getComputedTempo());
+		Assert.assertTrue(decoded.isInstrumentOverrideNone());
+		Assert.assertTrue(decoded.isInstrumentUserSet());
+		Assert.assertNull(decoded.getInstrument());
+	}
+
+	/** A user-none correction persists through the protobuf store across a close and reopen. */
+	@Test(timeout = 60000)
+	public void userNonePersistsThroughProtobufStore() throws IOException {
+		File dir = Files.createTempDirectory("sample-metadata-none").toFile();
+		ProtobufWaveDetailsStore store = new ProtobufWaveDetailsStore(dir);
+		try {
+			WaveDetails details = completeDetails("n");
+			details.setKeyOverrideNone();
+			store.put("n", details);
+		} finally {
+			store.close();
+		}
+
+		ProtobufWaveDetailsStore reopened = new ProtobufWaveDetailsStore(dir);
+		try {
+			WaveDetails loaded = reopened.get("n");
+			Assert.assertTrue(loaded.isKeyOverrideNone());
+			Assert.assertFalse(loaded.isTempoUserSet());
+		} finally {
+			reopened.close();
+		}
+	}
+
+	/** A record written before user-none existed loads with no correction on any attribute. */
+	@Test(timeout = 10000)
+	public void olderEstimateLoadsWithoutUserNone() {
+		Audio.WaveDetailData older = Audio.WaveDetailData.newBuilder()
+				.setIdentifier("old")
+				.setSampleRate(44100)
+				.setTempo(Audio.TempoEstimate.newBuilder()
+						.setComputed(Audio.TempoValue.newBuilder().setBpm(120.0).setConfidence(0.8)))
+				.build();
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(older);
+		Assert.assertFalse(decoded.isTempoUserSet());
+		Assert.assertFalse(decoded.isTempoOverrideNone());
+		Assert.assertEquals(120.0, decoded.getTempo().bpm(), 0.0);
+	}
 }

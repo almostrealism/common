@@ -50,4 +50,16 @@ public interface KeyNaming {
 	 * @return the display name of the key
 	 */
 	String name(MusicalKey key);
+
+	/**
+	 * Returns a compact display name for a key, for places with little room (a
+	 * narrow column). Defaults to {@link #name(MusicalKey)}; a naming with a
+	 * conventional abbreviation overrides it.
+	 *
+	 * @param key the key to name
+	 * @return the compact display name of the key
+	 */
+	default String shortName(MusicalKey key) {
+		return name(key);
+	}
 }

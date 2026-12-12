@@ -99,6 +99,10 @@ message WaveDetailData {
 message InstrumentEstimate {
   optional InstrumentClassification computed = 1;
   optional InstrumentClassification user = 2;
+  // True when a person stated there is no value (for example, no key), which
+  // is a correction distinct from leaving `user` unset. Additive; ignored by
+  // earlier releases, which read it as no correction.
+  bool user_none = 3;
 }
 
 // One instrument/type label. For the computed slot, `confidence` and
@@ -117,6 +121,10 @@ message InstrumentClassification {
 message KeyEstimate {
   optional MusicalKey computed = 1;
   optional MusicalKey user = 2;
+  // True when a person stated there is no value (for example, no key), which
+  // is a correction distinct from leaving `user` unset. Additive; ignored by
+  // earlier releases, which read it as no correction.
+  bool user_none = 3;
 }
 
 // A musical key: a tonic pitch class within a pitch system, and a scale/mode.
@@ -157,6 +165,10 @@ message ScaleReference {
 message TempoEstimate {
   optional TempoValue computed = 1;
   optional TempoValue user = 2;
+  // True when a person stated there is no value (for example, no key), which
+  // is a correction distinct from leaving `user` unset. Additive; ignored by
+  // earlier releases, which read it as no correction.
+  bool user_none = 3;
 }
 
 // Tempo in beats per minute. BPM is a double because estimates are fractional.
