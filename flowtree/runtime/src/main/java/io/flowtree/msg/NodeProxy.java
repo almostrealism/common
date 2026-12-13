@@ -37,6 +37,7 @@ import java.io.Externalizable;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InvalidClassException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.OptionalDataException;
@@ -65,7 +66,9 @@ import java.util.List;
  *   <li><strong>Framed object I/O</strong> — messages and queries are written to an
  *       {@link ObjectOutputStream} preceded by a UTF header string
  *       ({@link #msgHeader} or {@link #queryHeader}) that allows the reader thread
- *       to construct the correct {@link Externalizable} type.</li>
+ *       to construct the correct {@link Externalizable} type. The peer is read
+ *       through a {@link PeerObjectInputStream}, which refuses any serialized
+ *       class, and a peer that sends one is disconnected.</li>
  *   <li><strong>Optional PBE encryption</strong> — when a password is supplied at
  *       construction time, each payload is encrypted/decrypted with a
  *       {@code PBEWithMD5AndDES} cipher via {@link NodeProxyByteWrapper}
@@ -438,7 +441,7 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 		this.println("Done", true, false);
 		
 		this.print("Getting input stream... ", true);
-		this.in = new ObjectInputStream(s.getInputStream());
+		this.in = new PeerObjectInputStream(s.getInputStream());
 		this.println("Done", true, false);
 		
 		if (Message.verbose) {
@@ -1213,7 +1216,7 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 		
 		this.soc = new Socket(this.soc.getInetAddress().getHostAddress(), this.soc.getPort());
 		
-		this.in = new ObjectInputStream(this.soc.getInputStream());
+		this.in = new PeerObjectInputStream(this.soc.getInputStream());
 		this.out = new ObjectOutputStream(this.soc.getOutputStream());
 		
 		resets = 0;
@@ -1360,6 +1363,10 @@ public class NodeProxy implements Proxy, Runnable, ConsoleFeatures {
 					this.println("Error reading message header.");
 				else
 					this.println("Error parsing UTF data.");
+			} catch (InvalidClassException ice) {
+				warn("Disconnecting " + this + ": the peer sent a serialized class, which the protocol does not carry", ice);
+				this.fireDisconnect();
+				break;
 			} catch (IOException ioe) {
 				this.println(ioe.toString());
 			} catch (ClassCastException cce) {

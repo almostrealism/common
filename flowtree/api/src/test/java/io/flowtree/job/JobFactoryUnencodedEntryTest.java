@@ -1,0 +1,156 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.job;
+
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Verifies {@link JobFactory#requireUnencodedEntry(String, String)} and the
+ * required-label check built on it: every entry the check accepts decodes back
+ * exactly as written, without disturbing the entries around it, and every key
+ * or value that would move an entry boundary is refused before it is stored.
+ *
+ * @author Michael Murray
+ */
+public class JobFactoryUnencodedEntryTest extends TestSuiteBase {
+
+	/** Label values that contain separator characters but leave every entry boundary in place. */
+	private static final String[] ACCEPTED_VALUES = {
+			"macos", "", "1:2", "a:=b", ":lead", "a/b", "/lead", "a\\b", "=", "a=:b"
+	};
+
+	/** Label values that would move an entry boundary if written unencoded. */
+	private static final String[] REFUSED_VALUES = {
+			"a::b", "::", "a::/b", "a\\::b", "trailing:", ":", "trailing\\", "\\"
+	};
+
+	/** Label keys that would move an entry boundary, or split the key from its value elsewhere. */
+	private static final String[] REFUSED_LABEL_KEYS = {
+			"a::b", "a:=b", "trailing:"
+	};
+
+	/**
+	 * Every accepted label value survives an encode and decode of its factory
+	 * unchanged, and the entries written before and after it are unchanged too.
+	 */
+	@Test(timeout = 10000)
+	public void acceptedLabelsDecodeAsWritten() {
+		LabelledFactory factory = new LabelledFactory();
+		factory.set("before", "first");
+		Map<String, String> labels = new LinkedHashMap<>();
+		for (int i = 0; i < ACCEPTED_VALUES.length; i++) {
+			labels.put("label" + i, ACCEPTED_VALUES[i]);
+			factory.setRequiredLabel("label" + i, ACCEPTED_VALUES[i]);
+		}
+		factory.set("after", "last");
+
+		LabelledFactory decoded = (LabelledFactory) JobFactory.decode(factory.encode());
+
+		Assert.assertNotNull("the factory must decode", decoded);
+		Assert.assertEquals(labels, decoded.getRequiredLabels());
+		Assert.assertEquals("first", decoded.get("before"));
+		Assert.assertEquals("last", decoded.get("after"));
+		Assert.assertEquals(factory.encode(), decoded.encode());
+	}
+
+	/**
+	 * A label value that would move an entry boundary is refused, and the
+	 * factory's encoded form is left exactly as it was.
+	 */
+	@Test(timeout = 10000)
+	public void unencodableLabelValuesAreRefused() {
+		LabelledFactory factory = new LabelledFactory();
+		factory.setRequiredLabel("platform", "macos");
+		String encoded = factory.encode();
+
+		for (String value : REFUSED_VALUES) {
+			assertRefused(() -> factory.setRequiredLabel("platform", value), value);
+			assertRefused(() -> factory.setRequiredLabel("other", value), value);
+		}
+
+		Assert.assertEquals(encoded, factory.encode());
+		Assert.assertEquals(Map.of("platform", "macos"), factory.getRequiredLabels());
+	}
+
+	/** A label key that would move an entry boundary or the key/value split is refused. */
+	@Test(timeout = 10000)
+	public void unencodableLabelKeysAreRefused() {
+		LabelledFactory factory = new LabelledFactory();
+
+		for (String key : REFUSED_LABEL_KEYS) {
+			assertRefused(() -> factory.setRequiredLabel(key, "macos"), key);
+			assertRefused(() -> AbstractJobFactory.requireEncodableLabel(key, "macos"), key);
+		}
+
+		Assert.assertTrue(factory.getRequiredLabels().isEmpty());
+		Assert.assertEquals(LabelledFactory.class.getName(), factory.encode());
+	}
+
+	/**
+	 * The general check refuses keys that are empty, start with {@code /} (which
+	 * would join the entry to the one before it) or carry a separator, and
+	 * accepts a {@code null} value, which is never written.
+	 */
+	@Test(timeout = 10000)
+	public void generalEntryCheckCoversKeysAndNullValues() {
+		for (String key : new String[] { null, "", "/path", "a::b", "a:=b", "trailing:" }) {
+			assertRefused(() -> JobFactory.requireUnencodedEntry(key, "value"), String.valueOf(key));
+		}
+
+		JobFactory.requireUnencodedEntry("dedupMode", null);
+		JobFactory.requireUnencodedEntry("dedupMode", "local");
+		JobFactory.requireUnencodedEntry(":lead", "value");
+	}
+
+	/**
+	 * Asserts that {@code action} throws {@link IllegalArgumentException}.
+	 *
+	 * @param action the call expected to refuse its input
+	 * @param input  the refused input, named in the failure message
+	 */
+	private static void assertRefused(Runnable action, String input) {
+		try {
+			action.run();
+			Assert.fail("expected '" + input + "' to be refused");
+		} catch (IllegalArgumentException expected) {
+			// refused before anything was stored
+		}
+	}
+
+	/**
+	 * A minimal {@link AbstractJobFactory} for round trips. It must be public
+	 * with a public no-argument constructor so {@link JobFactory#decode(String)}
+	 * can instantiate it by name.
+	 */
+	public static class LabelledFactory extends AbstractJobFactory {
+		/** Public no-argument constructor required for decoding. */
+		public LabelledFactory() { }
+
+		/** {@inheritDoc} This factory produces no jobs. */
+		@Override
+		public Job nextJob() { return null; }
+
+		/** {@inheritDoc} This factory is never complete. */
+		@Override
+		public double getCompleteness() { return 0.0; }
+	}
+}

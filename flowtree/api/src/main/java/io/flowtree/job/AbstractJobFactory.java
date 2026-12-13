@@ -160,10 +160,29 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 *
 	 * @param key   the label key (e.g. "platform")
 	 * @param value the required value (e.g. "macos")
+	 * @throws IllegalArgumentException if the label cannot be encoded as written;
+	 *                                  see {@link #requireEncodableLabel(String, String)}
 	 */
 	public void setRequiredLabel(String key, String value) {
+		requireEncodableLabel(key, value);
 		requiredLabels.put(key, value);
 		set("req." + key, value);
+	}
+
+	/**
+	 * Throws when a required label cannot be encoded as written. A label travels
+	 * as the unencoded entry {@code ::req.<key>:=<value>}, so its key and value
+	 * must satisfy {@link JobFactory#requireUnencodedEntry(String, String)} for
+	 * the receiving node to decode exactly the label that was set. This is checked
+	 * by {@link #setRequiredLabel(String, String)}, and is available to a caller
+	 * that needs to refuse a label before it has a factory to set it on.
+	 *
+	 * @param key   the label key
+	 * @param value the required value
+	 * @throws IllegalArgumentException if the label would not decode as written
+	 */
+	public static void requireEncodableLabel(String key, String value) {
+		JobFactory.requireUnencodedEntry("req." + key, value);
 	}
 
 	/**

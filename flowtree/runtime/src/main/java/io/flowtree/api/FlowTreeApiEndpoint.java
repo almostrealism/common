@@ -19,6 +19,8 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.Server;
+import io.flowtree.job.AbstractJobFactory;
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
@@ -937,6 +939,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         String limitsError = limits.validationError();
         if (limitsError != null) return errorResponse(limitsError);
 
+        // Labels and the deduplication mode travel unencoded in the job wire
+        // format, so a value that would not decode as written is refused here.
+        String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
+        try {
+            JsonFieldExtractor.extractStringObject(body, "requiredLabels").forEach(AbstractJobFactory::requireEncodableLabel);
+            JobFactory.requireUnencodedEntry("deduplicationMode", deduplicationMode);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
+
         // Reject automated jobs when the gate is closed
         boolean automated = JsonFieldExtractor.extractBoolean(body, "automated");
         if (automated && !automatedJobs.isAccepting()) {
@@ -1037,7 +1049,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         String jobDescription = JsonFieldExtractor.extractString(body, "description");
         boolean protectTestFiles = JsonFieldExtractor.extractBoolean(body, "protectTestFiles");
         boolean enforceChanges = JsonFieldExtractor.extractBoolean(body, "enforceChanges");
-        String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
         int maxDeduplicationPasses = JsonFieldExtractor.extractInt(body, "maxDeduplicationPasses");
         boolean autoCreatePr = JsonFieldExtractor.extractBoolean(body, "autoCreatePr");
         boolean createPrAsDraft = JsonFieldExtractor.extractBoolean(body, "createPrAsDraft");

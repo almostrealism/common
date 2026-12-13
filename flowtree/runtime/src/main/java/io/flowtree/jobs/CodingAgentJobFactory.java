@@ -19,6 +19,7 @@ package io.flowtree.jobs;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.job.Job;
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.agent.AgentRunnerRegistry;
 import io.flowtree.jobs.agent.Phase;
 import io.flowtree.jobs.agent.PhaseConfig;
@@ -753,8 +754,11 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
      * @param deduplicationMode {@link CodingAgentJob#DEDUP_LOCAL},
      *                          {@link CodingAgentJob#DEDUP_SPAWN},
      *                          or {@link CodingAgentJob#DEDUP_NONE}
+     * @throws IllegalArgumentException if the mode cannot travel unencoded; see
+     *                                  {@link JobFactory#requireUnencodedEntry(String, String)}
      */
     public void setDeduplicationMode(String deduplicationMode) {
+        JobFactory.requireUnencodedEntry("dedupMode", deduplicationMode);
         this.deduplicationMode = deduplicationMode;
         set("dedupMode", deduplicationMode);
     }
