@@ -231,6 +231,18 @@ System property and environment variable utilities:
 Optional<Boolean> enabled = SystemUtils.isEnabled("AR_FEATURE_FLAG");
 ```
 
+It also downloads files with digest verification. `download(url, dest, algorithm, expectedDigest)`
+streams to a temporary file beside `dest` and moves it onto `dest` only after the whole stream
+has been read and its digest matches. A mismatched, failed or truncated download is deleted,
+`dest` is left as it was, and `null` is returned. `SystemUtils.SHA_256` is the preferred
+algorithm; `SystemUtils.MD5` (and the older `download(url, dest, md5)` overload) remains only
+for legacy checksums. `digest(algorithm, file)` computes a file's digest as lowercase hex.
+
+```java
+File model = SystemUtils.download(url, "/path/to/model.bin", SystemUtils.SHA_256, expectedSha256);
+if (model == null) throw new IOException("Download failed or did not match its digest");
+```
+
 #### CallOrigin
 
 Identifies the call that led into a reporting class, so a warning can name its call site.
@@ -260,6 +272,30 @@ reads or writes resources does not need `ar-graphpersist`:
   `org.almostrealism.space.format` are built on it)
 
 `ar-graphpersist` adds `ResourceVariable` to the same package.
+
+### Archives
+
+The `org.almostrealism.io.archive` package reads and safely extracts ZIP archives without
+knowing anything about what they contain:
+
+- `Archive` — a ZIP file on disk. `entries()` reads its central directory; `extractInto(destination, limits)`
+  streams accepted entries into a directory, keeping the archive's folder structure and identifying
+  each extracted file by the content hash computed while streaming
+- `ArchiveEntry` — one central-directory entry, with `resolveWithin(destination)` rejecting
+  zip-slip and absolute names
+- `ArchiveLimits` — bounds on entry count, expanded size, per-entry size and compression ratio
+  (`ArchiveLimits.DEFAULT`, adjusted with the `with...` methods)
+- `ArchiveReport` — what was extracted, skipped and rejected, with a reason for each rejection
+
+Symbolic-link, encrypted and duplicate-name entries are rejected. An entry-level problem rejects
+that entry and extraction continues; an archive-level problem (such as exceeding a limit) rolls
+the whole extraction back. A particular kind of archive is supported by subclassing
+`Archive.Extraction` — overriding `accepts`, `isValidContent` and `locateExisting` — and returning
+it from `Archive.extraction(...)`; `SamplePackArchive` in `ar-audio` is built this way.
+
+```java
+ArchiveReport report = new Archive(Path.of("pack.zip")).extractInto(destination, ArchiveLimits.DEFAULT);
+```
 
 ## Environment Variables
 
