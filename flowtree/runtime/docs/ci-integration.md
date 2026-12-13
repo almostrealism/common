@@ -877,7 +877,7 @@ A path absent from the working tree is staged as a deletion with `git rm --cache
 
 #### Merge resolutions the guardrails reject
 
-While a merge of the base branch is in progress, `GitCommitHandler.restoreRejected` settles every path that was not staged:
+While a merge of the base branch is in progress, `RepositoryCommitter.restoreRejected` settles every path that was not staged — in the primary repository and in each dependent repository alike, since both are committed through `RepositoryCommitter`:
 
 1. If the owner accepted the agent's resolution of the path (see below), the agent's version is staged as it is.
 2. If a clean merge has a version for it (`MergeSides.cleanSource`: `HEAD` for a path the base branch did not change, the base commit for one only it changed while the merge is the harness's own), the path returns to that version.
