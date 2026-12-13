@@ -241,7 +241,12 @@ enforce this, sharing one implementation of the candidate search,
   every changed file that refers to any type the refused file declares, transitively — and
   refuses every changed Java file when the search could not run, which also makes the job
   `DEGRADED` with the reason. The review prompt asks of every new type whether it should
-  exist before asking whether it is correct.
+  exist before asking whether it is correct. A repository that builds on the framework
+  carries no copy of the search. Its jobs are audited with the copy that the framework
+  checkout beside it (the job's dependent checkout) carries at its merge-base, run against
+  the consumer's own tree, so such a repository gets this audit without copying the
+  library or registering the hook. See `flowtree/runtime/docs/coding-agent.md` ("The
+  New-Type Audit").
 
 `python3 .claude/hooks/lib/type_equivalence.py calibrate --root . [PREFIX...]` treats every
 existing type under the prefixes as if it were new and reports how many would block. The

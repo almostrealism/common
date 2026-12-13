@@ -68,6 +68,12 @@ public class NewTypeAuditTest extends TestSuiteBase {
     /** The existing type the renamed equivalent duplicates. */
     private static final String CANDIDATE = "org.example.seq.ArithmeticIndexSequence";
 
+    /** A scanner that reports nothing: the search an audited session would substitute. */
+    private static final String SILENT_SCANNER = "import json\nprint(json.dumps({\"types\": [], \"added\": []}))\n";
+
+    /** A scanner that always fails. */
+    private static final String FAILING_SCANNER = "import sys\nsys.exit(3)\n";
+
     /** The temporary repository. */
     private Path repo;
 
@@ -507,6 +513,108 @@ public class NewTypeAuditTest extends TestSuiteBase {
     }
 
     /**
+     * A consumer repository that builds on the framework carries no scanner of
+     * its own. Its new types are audited with the copy the framework checkout
+     * beside it carries at its merge-base — not the copy on the checkout's own
+     * branch, which here would find nothing — so the type audit has the
+     * duplicate to examine and staging refuses it, exactly as in the
+     * framework's own repository.
+     */
+    @Test(timeout = 300000)
+    public void consumerRepositoryIsAuditedWithFrameworkCheckoutScanner() throws Exception {
+        dropScanner();
+        addBranchTypes();
+        try (GitTestRepository framework = frameworkCheckout(SILENT_SCANNER)) {
+            CodingAgentJob job = job(List.of(framework.dir().toString()));
+            List<NewTypeAssessment> found = job.getNewTypeAudit().scan();
+            assertEquals(describeAll(found), 1, found.size());
+            Assert.assertEquals("org.example.seq.IndexProgression", found.get(0).getFqn());
+            assertTrue(describeAll(found), candidateNames(found.get(0)).contains(CANDIDATE));
+            assertNull(job.getNewTypeAudit().getFailure());
+            assertTrue("the type audit has the duplicate to examine",
+                    new DeduplicationRule(2, false).isViolated(job));
+
+            StagingResult result = new FileStager().evaluateFiles(List.of(PROGRESSION, ROUTER),
+                    FileStagingConfig.forJob(job), repo.toFile(), job.asGitOperations());
+            Assert.assertEquals(List.of(ROUTER), result.getStagedFiles());
+            assertEquals(1, result.getSkippedFiles().size());
+            String skipped = result.getSkippedFiles().get(0);
+            assertTrue(skipped, skipped.startsWith(PROGRESSION + " ("));
+            assertTrue(skipped, skipped.contains(CANDIDATE));
+        }
+    }
+
+    /**
+     * With no checkout beside it, a consumer repository that carries no
+     * scanner has no type audit, as before: nothing is assessed, refused or
+     * reported as a failure.
+     */
+    @Test(timeout = 300000)
+    public void consumerRepositoryWithoutCheckoutHasNoTypeAudit() throws Exception {
+        dropScanner();
+        addBranchTypes();
+        CodingAgentJob job = job(List.of());
+        assertTrue(job.getNewTypeAudit().scan().isEmpty());
+        assertTrue(job.getNewTypeRefusals().isEmpty());
+        assertNull(job.getNewTypeAudit().getFailure());
+    }
+
+    /**
+     * A repository that carries its own scanner — the framework's own — is
+     * audited with its base-branch copy even when a checkout beside it carries
+     * another, here one that would fail: a checkout never changes how such a
+     * repository is judged.
+     */
+    @Test(timeout = 300000)
+    public void ownBaseScannerTakesPrecedenceOverCheckout() throws Exception {
+        addBranchTypes();
+        try (GitTestRepository framework = GitTestRepository.frameworkCheckout(
+                NewTypeAudit.SCANNER_PATH, FAILING_SCANNER, FAILING_SCANNER)) {
+            CodingAgentJob job = job(List.of(framework.dir().toString()));
+            List<NewTypeAssessment> found = job.getNewTypeAudit().scan();
+            assertEquals(describeAll(found), 1, found.size());
+            Assert.assertEquals("org.example.seq.IndexProgression", found.get(0).getFqn());
+            assertNull(job.getNewTypeAudit().getFailure());
+        }
+    }
+
+    /**
+     * A consumer's working-tree scanner — a copy the audited session could
+     * have written to choose its own search — is not run while a checkout
+     * beside the repository supplies a merge-base copy.
+     */
+    @Test(timeout = 300000)
+    public void checkoutScannerIsPreferredOverConsumerWorkingTreeCopy() throws Exception {
+        dropScanner();
+        write(NewTypeAudit.SCANNER_PATH, SILENT_SCANNER);
+        addBranchTypes();
+        try (GitTestRepository framework = frameworkCheckout(SILENT_SCANNER)) {
+            List<NewTypeAssessment> found = job(List.of(framework.dir().toString())).getNewTypeAudit().scan();
+            assertEquals(describeAll(found), 1, found.size());
+            Assert.assertEquals("org.example.seq.IndexProgression", found.get(0).getFqn());
+        }
+    }
+
+    /**
+     * A consumer repository whose base branch cannot be resolved, and which
+     * has no scanner in its working tree either, is still audited with the
+     * merge-base copy of the checkout beside it.
+     */
+    @Test(timeout = 300000)
+    public void consumerWithUnresolvableBaseUsesCheckoutScanner() throws Exception {
+        dropScanner();
+        git("update-ref", "-d", "refs/remotes/origin/master");
+        addBranchTypes();
+        try (GitTestRepository framework = frameworkCheckout(SILENT_SCANNER)) {
+            CodingAgentJob job = job(List.of(framework.dir().toString()));
+            List<NewTypeAssessment> found = job.getNewTypeAudit().scan();
+            assertEquals(describeAll(found), 1, found.size());
+            Assert.assertEquals("org.example.seq.IndexProgression", found.get(0).getFqn());
+            assertNull(job.getNewTypeAudit().getFailure());
+        }
+    }
+
+    /**
      * A type added to a file that already existed is reported as added even
      * when it resembles nothing, so the review still asks whether it should exist.
      */
@@ -598,6 +706,50 @@ public class NewTypeAuditTest extends TestSuiteBase {
         CodingAgentJob job = new CodingAgentJob("audit-test", "p");
         job.setWorkingDirectory(repo.toString());
         return job;
+    }
+
+    /**
+     * Returns a job working in the temporary repository with {@code checkouts}
+     * as its dependent checkouts, as a job's repository setup would have
+     * cloned them beside it.
+     *
+     * @param checkouts the dependent checkouts' directories
+     * @return the job
+     */
+    private CodingAgentJob job(List<String> checkouts) {
+        CodingAgentJob job = new CodingAgentJob("audit-test", "p") {
+            @Override
+            public List<String> getDependentRepoPaths() {
+                return checkouts;
+            }
+        };
+        job.setWorkingDirectory(repo.toString());
+        return job;
+    }
+
+    /**
+     * Makes the temporary repository a consumer repository that builds on the
+     * framework: neither its base branch nor its working tree carries the
+     * scanner.
+     */
+    private void dropScanner() throws IOException, InterruptedException {
+        git("rm", "--quiet", NewTypeAudit.SCANNER_PATH);
+        git("commit", "--quiet", "-m", "consumer repository without the scanner");
+        git("update-ref", "refs/remotes/origin/master", "HEAD");
+    }
+
+    /**
+     * Creates the framework checked out beside the consumer repository: the
+     * real scanner at its merge-base, and {@code branchScanner} on the
+     * checkout's own branch and in its working tree.
+     *
+     * @param branchScanner the scanner committed on the checkout's own branch
+     * @return the checkout
+     */
+    private static GitTestRepository frameworkCheckout(String branchScanner)
+            throws IOException, InterruptedException {
+        return GitTestRepository.frameworkCheckout(NewTypeAudit.SCANNER_PATH,
+                Files.readString(scannerSource(), StandardCharsets.UTF_8), branchScanner);
     }
 
     /** Returns the candidate names of an assessment. */
