@@ -21,6 +21,7 @@ import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.github.CiTrigger;
+import io.flowtree.job.AbstractJobFactory;
 import io.flowtree.jobs.agent.PhaseConfigBundle;
 
 import java.util.List;
@@ -142,7 +143,8 @@ final class WorkstreamRegistrationHandler {
      * <p>Runner / model / effort defaults are configured through
      * {@code defaultPhaseConfig} / {@code phaseConfigs}; the legacy
      * {@code model} / {@code effort} / {@code runners} / {@code defaultRunner}
-     * fields are rejected with a 400.</p>
+     * fields are rejected with a 400, as is a required label that
+     * {@link AbstractJobFactory#requireEncodableLabel} refuses.</p>
      *
      * @param session the HTTP session
      * @return JSON with {@code workstreamId}, {@code channelId}, {@code channelName}
@@ -629,6 +631,7 @@ final class WorkstreamRegistrationHandler {
         try {
             trackerCapabilities = readTrackerCapabilities(body);
             settledCiTrigger = CiTrigger.parse(JsonFieldExtractor.extractString(body, "settledCiTrigger"));
+            requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
         } catch (IllegalArgumentException e) {
             return Registration.failed(errorResponse.apply(e.getMessage()));
         }
@@ -927,7 +930,9 @@ final class WorkstreamRegistrationHandler {
      * {@code defaultBranch}, {@code baseBranch}, {@code repoUrl},
      * {@code planningDocument}, {@code planInstructions}, {@code requiredLabels},
      * {@code dependentRepos}, {@code settledCiTrigger} (an empty string clears it),
-     * {@code defaultPhaseConfig}, {@code phaseConfigs}.</p>
+     * {@code defaultPhaseConfig}, {@code phaseConfigs}. A required label that
+     * {@link AbstractJobFactory#requireEncodableLabel} refuses is a 400, and
+     * nothing is changed.</p>
      *
      * <p>Runner / model / effort defaults are configured through
      * {@code defaultPhaseConfig} / {@code phaseConfigs}; the legacy
@@ -976,6 +981,7 @@ final class WorkstreamRegistrationHandler {
         try {
             trackerCapabilities = readTrackerCapabilities(body);
             settledCiTrigger = CiTrigger.parse(JsonFieldExtractor.extractString(body, "settledCiTrigger"));
+            requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
         } catch (IllegalArgumentException e) {
             return errorResponse.apply(e.getMessage());
         }
