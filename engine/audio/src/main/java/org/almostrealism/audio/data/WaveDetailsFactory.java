@@ -21,6 +21,7 @@ import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Evaluable;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.AnalysisKind;
 import org.almostrealism.audio.TagValidationKeys;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
@@ -544,6 +545,22 @@ public class WaveDetailsFactory implements CodeFeatures {
 	 */
 	public String currentTempoEstimatorVersion() {
 		return tempoEstimator == null ? null : tempoEstimator.getVersion();
+	}
+
+	/**
+	 * Returns the configured version of one {@link AnalysisKind}: the feature model identifier, the
+	 * serialized tag version, or the key or tempo estimator version.
+	 *
+	 * @param kind the analysis kind
+	 * @return the current version of that kind, or {@code null} when it is not configured
+	 */
+	public String currentVersion(AnalysisKind kind) {
+		return switch (kind) {
+			case FEATURES -> currentModelIdentifier();
+			case TAGS -> currentTagVersionString();
+			case KEY -> currentKeyEstimatorVersion();
+			case TEMPO -> currentTempoEstimatorVersion();
+		};
 	}
 
 	/**

@@ -16,6 +16,7 @@
 
 package org.almostrealism.audio.data.test;
 
+import org.almostrealism.audio.AnalysisKind;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProvider;
@@ -396,6 +397,27 @@ public class WaveDetailsFactoryTest extends TestSuiteBase {
 		Assert.assertEquals("A user tempo was overwritten", userTempo, details.getTempo());
 		Assert.assertEquals("A user-set field was estimated", "", details.getKeyEstimatorVersion());
 		Assert.assertEquals("A user-set field was estimated", "", details.getTempoEstimatorVersion());
+	}
+
+	/**
+	 * {@link WaveDetailsFactory#currentVersion} reports each analysis kind's configured version, and
+	 * {@code null} for every kind that is not configured.
+	 */
+	@Test(timeout = 120000)
+	public void currentVersionPerAnalysisKind() {
+		WaveDetailsFactory factory = new WaveDetailsFactory(SAMPLE_RATE);
+		for (AnalysisKind kind : AnalysisKind.values()) {
+			Assert.assertNull(kind + " reported a version while unconfigured", factory.currentVersion(kind));
+		}
+
+		factory.setKeyEstimator(new KeyEstimator(SAMPLE_RATE));
+		Assert.assertEquals(KeyEstimator.VERSION, factory.currentVersion(AnalysisKind.KEY));
+		Assert.assertNull(factory.currentVersion(AnalysisKind.TEMPO));
+
+		factory.setTempoEstimator(new TempoEstimator(SAMPLE_RATE));
+		Assert.assertEquals(TempoEstimator.VERSION, factory.currentVersion(AnalysisKind.TEMPO));
+		Assert.assertEquals(factory.currentModelIdentifier(), factory.currentVersion(AnalysisKind.FEATURES));
+		Assert.assertEquals(factory.currentTagVersionString(), factory.currentVersion(AnalysisKind.TAGS));
 	}
 
 	/**

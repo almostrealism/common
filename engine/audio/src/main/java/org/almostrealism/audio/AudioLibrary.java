@@ -419,10 +419,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		return writes.update(identifier, this::resolveDetails, change, this::persist);
 	}
 
-	/**
-	 * Writes a record an analysis job computed from a copy it read earlier, keeping any
-	 * correction made meanwhile (see {@link RecordWrites#writeAnalysed}).
-	 */
+	/** Writes a job-computed record, keeping corrections made meanwhile ({@link RecordWrites#writeAnalysed}). */
 	private void persistAnalysed(WaveDetails details) {
 		writes.writeAnalysed(details, id -> store == null ? null : store.get(id), this::persist);
 	}
@@ -1061,15 +1058,8 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns whether this library's stored items must be re-analysed: whether any analysis kind this
-	 * library's factory has configured (the feature model, the tag version, the key estimator version or
-	 * the tempo estimator version) differs from the value the store was last validated against. A
-	 * library with no backing store, or an empty one, never re-analyses. A tagging-model/vocabulary
-	 * change, descriptive tagging first enabled over a library that predates it, and a key or tempo
-	 * estimator first configured or upgraded all re-analyse just as a feature-model change does; an
-	 * analysis kind that is not configured never requires re-analysis. The four values are read from
-	 * one marker snapshot ({@link WaveDetailsStore#getValidatedAnalysisVersions()}) so a concurrent
-	 * atomic marker replacement is never straddled into a combination that was never validated together.
+	 * Returns whether this library's stored items must be re-analysed: whether any
+	 * {@link #staleAnalysisKinds() analysis kind is stale}.
 	 *
 	 * @return {@code true} if the stored items are re-analysed for a configured analysis version
 	 */
@@ -1078,21 +1068,19 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns each {@link AnalysisKind} whose configured version differs from the one the store was
-	 * last validated against (read from one marker snapshot). A kind that is not configured is never
-	 * stale; a library with no store, or an empty one, has none. This tells a pass that only adds key
-	 * and tempo from one that analyses every sample again.
+	 * Returns each {@link AnalysisKind} whose version this library's factory has configured
+	 * ({@link WaveDetailsFactory#currentVersion(AnalysisKind)}) and that differs from the one the store
+	 * was last validated against. A kind that is not configured is never stale; a library with no store,
+	 * or an empty one, has none. The validated versions are read from one marker snapshot
+	 * ({@link WaveDetailsStore#getValidatedAnalysisVersions()}) so a concurrent atomic marker replacement
+	 * is never straddled. This tells a pass that only adds key and tempo from one that analyses every
+	 * sample again.
 	 *
 	 * @return the stale analysis kinds; empty when nothing must be re-analysed
 	 */
 	public Set<AnalysisKind> staleAnalysisKinds() {
 		if (store == null || store.size() == 0) return EnumSet.noneOf(AnalysisKind.class);
-		return AnalysisKind.stale(store.getValidatedAnalysisVersions(), kind -> switch (kind) {
-			case FEATURES -> currentModelId();
-			case TAGS -> factory.currentTagVersionString();
-			case KEY -> factory.currentKeyEstimatorVersion();
-			case TEMPO -> factory.currentTempoEstimatorVersion();
-		});
+		return AnalysisKind.stale(store.getValidatedAnalysisVersions(), factory::currentVersion);
 	}
 
 	/**
