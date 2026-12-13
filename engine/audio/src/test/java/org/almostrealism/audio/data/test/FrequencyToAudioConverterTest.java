@@ -405,6 +405,44 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * At a hop of twice the transform size, the samples between windows are covered by
+	 * no synthesis window. The weighted overlap-add divides a zero numerator by the
+	 * floored zero window sum there, so those samples must come out exactly silent (and
+	 * finite, never not-a-number), while the samples each window does cover still carry
+	 * the held tone.
+	 */
+	@Test(timeout = 120000)
+	public void hopBeyondTransformSilencesUncoveredSamples() {
+		int hop = 2 * STEADY_FFT;
+		int frames = 20;
+		WaveDetails details = steadyDetails(frames, 32);
+		details.setFreqSampleRate((double) STEADY_SAMPLE_RATE / hop);
+		new FrequencyToAudioConverter(new Random(1234)).convert(details);
+
+		double[] audio = details.getData().toArray(0, details.getData().getMemLength());
+		assertAllFinite("Audio contains a non-finite sample", details.getData());
+		Assert.assertEquals(frames * hop, audio.length);
+
+		for (int t = 0; t < frames; t++) {
+			int start = t * hop;
+			Assert.assertEquals("First sample of frame " + t + " is under a zero window",
+					0.0, audio[start], 0.0);
+
+			for (int n = start + STEADY_FFT; n < start + hop; n++) {
+				Assert.assertEquals("Uncovered sample " + n + " must be silent", 0.0, audio[n], 0.0);
+			}
+
+			double sum = 0.0;
+			for (int n = start + STEADY_FFT / 4; n < start + 3 * STEADY_FFT / 4; n++) {
+				sum += audio[n] * audio[n];
+			}
+
+			Assert.assertTrue("Frame " + t + " lost its tone where the window covers it",
+					Math.sqrt(sum / (STEADY_FFT / 2)) > 0.1);
+		}
+	}
+
+	/**
 	 * A band drawn only in the middle frames must keep its energy in the drawn bins and
 	 * the drawn span, and the audio before the span must be silent: the weighted
 	 * overlap-add must not spread a band's energy backwards in time.
