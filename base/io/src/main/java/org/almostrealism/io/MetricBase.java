@@ -289,26 +289,26 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 *
 	 * <p>The contents of {@code entries} are copied into this metric's own map, so later changes
 	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
-	 * supplied map is copied before the lock {@link #addEntry} updates under is taken, so a large
-	 * restore does not hold back concurrent entries; the replacement and the recomputed total are
-	 * then installed under that lock, ordered entirely before or entirely after any concurrent
-	 * entry. Passing the view {@link #getEntries()} returns restores the metric's current state,
-	 * which leaves it unchanged, so nothing is copied. The map itself is kept, so views returned
-	 * earlier by {@link #getEntries()} show the new contents.</p>
+	 * copy, the recomputed total and the replacement are all made under the lock {@link #addEntry}
+	 * updates under, so the restore is ordered entirely before or entirely after any concurrent
+	 * entry. That holds even when the supplied map is itself a view of this metric's live state
+	 * (for example a wrapper around {@link #getEntries()}): no writer can change it while it is
+	 * copied, and no entry recorded during the restore is lost. Like {@link #snapshot()}, a restore
+	 * therefore holds the lock for time proportional to the size of the supplied map. Passing the
+	 * exact view {@link #getEntries()} returns restores the metric's current state, which leaves it
+	 * unchanged, so that call returns without taking the lock. The map itself is kept, so views
+	 * returned earlier by {@link #getEntries()} show the new contents.</p>
 	 *
 	 * @param entries the new entries map
 	 */
 	public void setEntries(Map<String, Double> entries) {
 		if (entries == entriesView) return;
 
-		// TODO(review): copying outside aggregateLock lets a re-wrapped view of this metric's live map race addEntry
-		Map<String, Double> replacement = new HashMap<>(entries);
-		double replacementTotal = replacement.values().stream().mapToDouble(Double::doubleValue).sum();
-
 		synchronized (aggregateLock) {
+			Map<String, Double> replacement = new HashMap<>(entries);
 			this.entries.clear();
 			this.entries.putAll(replacement);
-			this.total = replacementTotal;
+			this.total = replacement.values().stream().mapToDouble(Double::doubleValue).sum();
 		}
 	}
 
@@ -327,26 +327,24 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * The total count is recalculated from the new counts.
 	 *
 	 * <p>The contents of {@code counts} are copied into this metric's own map, so later changes
-	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
-	 * supplied map is copied before the lock {@link #addEntry} updates under is taken, so a large
-	 * restore does not hold back concurrent entries; the replacement and the recomputed count are
-	 * then installed under that lock, ordered entirely before or entirely after any concurrent
-	 * entry. Passing the view {@link #getCounts()} returns restores the metric's current state,
-	 * which leaves it unchanged, so nothing is copied. The map itself is kept, so views returned
-	 * earlier by {@link #getCounts()} show the new contents.</p>
+	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. As in
+	 * {@link #setEntries}, the copy, the recomputed count and the replacement are all made under
+	 * the lock {@link #addEntry} updates under, so a view of this metric's live counts can be
+	 * restored safely while other threads record entries. Passing the exact view
+	 * {@link #getCounts()} returns leaves the metric unchanged, so that call returns without taking
+	 * the lock. The map itself is kept, so views returned earlier by {@link #getCounts()} show the
+	 * new contents.</p>
 	 *
 	 * @param counts the new counts map
 	 */
 	public void setCounts(Map<String, Integer> counts) {
 		if (counts == countsView) return;
 
-		Map<String, Integer> replacement = new HashMap<>(counts);
-		long replacementCount = replacement.values().stream().mapToInt(Integer::intValue).sum();
-
 		synchronized (aggregateLock) {
+			Map<String, Integer> replacement = new HashMap<>(counts);
 			this.counts.clear();
 			this.counts.putAll(replacement);
-			this.count = replacementCount;
+			this.count = replacement.values().stream().mapToInt(Integer::intValue).sum();
 		}
 	}
 

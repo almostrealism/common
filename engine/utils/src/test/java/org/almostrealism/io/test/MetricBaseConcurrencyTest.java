@@ -25,6 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -34,6 +35,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * Tests for {@link org.almostrealism.io.MetricBase} thread safety, verifying
@@ -453,6 +455,69 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 		Assert.assertEquals(expected, metric.getCounts().size());
 		Assert.assertEquals(expected, metric.getCount());
 		Assert.assertEquals(2.0 * expected, metric.getTotal(), 1e-6);
+	}
+
+	/**
+	 * Verifies that {@link MetricBase#setEntries} and {@link MetricBase#setCounts} can restore a
+	 * metric from a wrapper around its own live views while other threads record new keys. The
+	 * wrapper is a synchronized map, because {@link Collections#unmodifiableMap} returns a map that
+	 * is already unmodifiable as it is. A wrapper is not the identical view, so each setter copies
+	 * it: the copy must neither throw
+	 * {@link java.util.ConcurrentModificationException} nor drop an entry recorded between the copy
+	 * and its installation. The restorer pauses briefly between restores because each one, like a
+	 * snapshot, holds the metric's lock for a copy of the whole map, and an unpaused loop would
+	 * starve the writers of that lock.
+	 */
+	@Test(timeout = 30000)
+	public void restoreFromWrappedOwnViewsDuringAdd() throws Exception {
+		int threadCount = 4;
+		int entriesPerThread = 5000;
+		DistributionMetric metric = new DistributionMetric("wrapped-restore-test", 1.0);
+
+		ExecutorService executor = Executors.newFixedThreadPool(threadCount + 1);
+		CyclicBarrier barrier = new CyclicBarrier(threadCount + 1);
+		AtomicBoolean writing = new AtomicBoolean(true);
+
+		List<Future<?>> writers = new ArrayList<>();
+		for (int t = 0; t < threadCount; t++) {
+			int threadId = t;
+			writers.add(executor.submit(() -> {
+				awaitQuietly(barrier);
+				for (int i = 0; i < entriesPerThread; i++) {
+					metric.addEntry("key-" + threadId + "-" + i, 2.0);
+				}
+			}));
+		}
+
+		Future<Integer> restorer = executor.submit(() -> {
+			awaitQuietly(barrier);
+			int restores = 0;
+			do {
+				metric.setEntries(Collections.synchronizedMap(metric.getEntries()));
+				metric.setCounts(Collections.synchronizedMap(metric.getCounts()));
+				restores++;
+				LockSupport.parkNanos(50_000);
+			} while (writing.get());
+			return restores;
+		});
+
+		try {
+			for (Future<?> f : writers) {
+				f.get(20, TimeUnit.SECONDS);
+			}
+		} finally {
+			writing.set(false);
+		}
+
+		Assert.assertTrue(restorer.get(20, TimeUnit.SECONDS) > 0);
+		executor.shutdown();
+
+		int expected = threadCount * entriesPerThread;
+		Assert.assertEquals(expected, metric.getEntries().size());
+		Assert.assertEquals(expected, metric.getCounts().size());
+		Assert.assertEquals(expected, metric.getCount());
+		Assert.assertEquals(2.0 * expected, metric.getTotal(), 1e-6);
+		metric.snapshot().getCounts().values().forEach(c -> Assert.assertEquals(1, c.intValue()));
 	}
 
 	/**
