@@ -133,6 +133,22 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertTrue(detector.isPrivateRepository("someone/Example-Private-App.git"));
     }
 
+    /**
+     * A target on another host that embeds a GitHub URL of a private repository
+     * in its path is not that repository, so writes to it are still checked.
+     */
+    @Test(timeout = 10000)
+    public void embeddedGitHubUrlDoesNotMakeATargetPrivate() {
+        String embedded = "https://evil.example/https://github.com/acme/internal-tools";
+        assertFalse(detector.isPrivateRepository(embedded));
+        assertFalse(detector.isPrivateRepository("see https://github.com/acme/internal-tools"));
+        assertFalse(detector.isPrivateRepository("https://evil.example/git@github.com:someone/example-private-app"));
+        assertFalse(detector.scanFor(embedded, "Needed by Lantern").isEmpty());
+        assertEquals(detector.redact("Needed by Lantern"), detector.redactFor(embedded, "Needed by Lantern"));
+        assertTrue(detector.isPrivateRepository("  https://github.com/acme/internal-tools/pull/3"));
+        assertTrue(detector.isPrivateRepository("git@github.com:someone/example-private-app.git"));
+    }
+
     /** A write to a private repository itself may reference it. */
     @Test(timeout = 10000)
     public void writesToAPrivateRepositoryAreNotChecked() {

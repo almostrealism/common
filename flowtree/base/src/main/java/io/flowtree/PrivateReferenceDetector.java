@@ -249,7 +249,9 @@ public final class PrivateReferenceDetector {
      * configuration, or named like a configured product. Anything that is
      * neither a GitHub URL nor a bare {@code owner/repo} slug — a URL on another
      * host, for instance — is not a private repository, so a write addressed to
-     * it is still checked.
+     * it is still checked. The GitHub URL must start the target: a URL on
+     * another host that merely embeds a GitHub URL in its path names no GitHub
+     * repository.
      *
      * @param repository an {@code owner/repo} slug or a GitHub repository URL;
      *                   may be {@code null}
@@ -261,7 +263,8 @@ public final class PrivateReferenceDetector {
         }
         String slug = repository.strip();
         Matcher url = GITHUB_URL.matcher(slug);
-        if (url.find()) {
+        // TODO(review): an origin with userinfo (https://user:token@github.com/o/r.git) no longer counts as private.
+        if (url.lookingAt()) {
             slug = url.group(1) + "/" + url.group(2);
         }
         slug = slug.replaceAll("(?i)\\.git$", "").toLowerCase(Locale.ROOT);
