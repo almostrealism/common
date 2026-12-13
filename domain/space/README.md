@@ -249,16 +249,34 @@ public class Mesh extends AbstractSurface {
 ### Triangle
 
 ```java
-public class Triangle extends AbstractSurface {
-    public Triangle(Vector v1, Vector v2, Vector v3);
+public class Triangle extends AbstractSurface implements ParticleGroup, TriangleFeatures {
+    public Triangle(Vector p1, Vector p2, Vector p3);
+    public Triangle(Vector p1, Vector p2, Vector p3, RGB color);
 
-    public void setColor(int vertex, RGB color);     // Per-vertex color
-    public void setNormal(int vertex, Vector normal); // Per-vertex normal
+    public void setInterpolateVertexColor(boolean vcolor); // Blend per-vertex colors
+    public void setSmooth(boolean s);                      // Blend per-vertex normals
 
-    public Vector getNormal();                        // Face normal
-    public ContinuousField intersectAt(Producer<Ray> ray);
+    // Barycentric weights of a local-space point (TriangleFeatures.barycentricWeights)
+    public CollectionProducer barycentricWeights(Producer<PackedCollection> point);
+    public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point);
+    public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> p);
+    public ContinuousField intersectAt(Producer ray);
 }
 ```
+
+Interpolation is opt-in. Without `setInterpolateVertexColor(true)`, `getValueAt` returns the base
+color; without `setSmooth(true)`, `getNormalAt` returns the face normal. When enabled, each is a
+single producer graph that blends per-vertex values with `TriangleFeatures.barycentricBlend`,
+reading them from their storage rather than from a copy, so a value changed after the producer is
+built is seen when it is evaluated. Where that storage is depends on how the triangle was built:
+
+- A standalone triangle (built from `Vector` positions) reads colors and normals from its
+  `Vertex` objects (`Vertex.getColor()` and `getNormal()` return the vertex's own storage).
+- A mesh triangle (built from indices into a `Mesh.VertexData`) reads colors from
+  `Mesh.VertexData.getColor(int)`. Smooth normals are not interpolated for a mesh triangle;
+  `getNormalAt` returns the face normal even when `setSmooth(true)` is set.
+
+Producers must be rebuilt after `setVertices(...)`, which replaces the vertex objects.
 
 ## Spatial Acceleration
 

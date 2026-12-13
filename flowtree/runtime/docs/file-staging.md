@@ -1092,15 +1092,18 @@ boolean binary = FileStager.isBinaryFile(new File("/path/to/image.dat"));
 
 ### Integration with GitManagedJob
 
-Within `GitManagedJob`, file staging is performed by `GitCommitHandler.stageFiles()`
-which applies the same guardrails via `FileStager`. `GitManagedJob.asGitOperations()`
-is the production bridge: it returns a `FileStager.GitOperations` adapter bound
-to the job's own `executeGit`/`executeGitWithOutput`, implementing both interface
+Within `GitManagedJob`, file staging is performed by `RepositoryCommitter.stageFiles()`
+(one `RepositoryCommitter` per repository — the primary working directory and each
+dependent checkout — created by `GitCommitHandler`), which applies the same guardrails via
+`FileStager`. `GitManagedJob.asGitOperations(repoPath)` is the production bridge: it
+returns a `FileStager.GitOperations` adapter bound to the job's own
+`executeGit`/`executeGitWithOutput` for that repository (`asGitOperations()` binds the
+job's working directory), implementing both interface
 methods so content-based checks (merge-base resolution, `git show`) work, not
 just exit-code ones:
 
 ```java
-// Production usage (GitCommitHandler.stageFiles / GitManagedJob.previewStaging)
+// Production usage (RepositoryCommitter.stageFiles / GitManagedJob.previewStaging)
 StagingResult result = stager.evaluateFiles(
     changedFiles, config,
     workDir,
