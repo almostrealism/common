@@ -25,6 +25,7 @@ import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.util.GradientTestFeatures;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
@@ -579,6 +580,30 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 
 			values.setFrom(0, changed);
 			assertValues("after on " + backend, sparse.transposedProduct(host(changed), host(g), 1),
+					evaluate(gradient, backend).toArray(0, sparse.cols));
+		}
+	}
+
+	/**
+	 * The input gradient of a product over a sparse matrix whose entries are stored in reverse and
+	 * read back through a permutation reads each entry through the ordering of the transpose and
+	 * then the permutation, so it equals the transposed product of the logical entries.
+	 */
+	@Test(timeout = 120000)
+	public void inputGradientOfPermutedEntries() {
+		Sparse sparse = fixed();
+		double[] logical = { 2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0 };
+		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
+		PackedCollection entries = new PackedCollection(shape(OFFSETS[4]), 0, reversed, 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		PackedCollection g = pattern(sparse.rows, 2, 9);
+		CollectionProducer input = cp(pattern(sparse.cols, 1, 5));
+		CollectionProducer gradient = matmul(cp(sparse.matrix(entries)), input)
+				.delta(input, ReduceAxis.OUT, cp(g));
+
+		double[] expected = sparse.transposedProduct(logical, host(g), 1);
+		for (ComputeRequirement backend : backends()) {
+			assertValues("permuted input gradient on " + backend, expected,
 					evaluate(gradient, backend).toArray(0, sparse.cols));
 		}
 	}

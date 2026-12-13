@@ -30,6 +30,7 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
+import io.almostrealism.relation.Provider;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -191,11 +192,25 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 * matrix's entries are themselves stored through an ordering. The tangent of the entries is
 	 * indexed by the members of the matrix's own ordering.
 	 *
+	 * <p>The {@link #inputGradient transpose} reads the same operand through the ordering of the
+	 * transpose rather than the operand's own ordering. Its members address the entries of the
+	 * operand where the operand's shape stores them, so for a provided collection the ordering of
+	 * the transpose is composed with the {@link PackedCollection#getDelegateMemOrdering() memory
+	 * ordering of the collection's delegate}, as a reshape with an ordering of its own is.</p>
+	 *
 	 * @return the ordering of the matrix, which both binding and argument counting use
 	 */
 	protected TraversalOrdering getMatrixOrdering() {
 		Producer<?> matrix = getInputs().get(MATRIX);
-		return shape(matrix).getOrder() == null ? matrixShape.getOrder() : ((Shape<?>) matrix).getOrdering();
+		TraversalOrdering order = matrixShape.getOrder();
+		TraversalOrdering operandOrder = shape(matrix).getOrder();
+		if (operandOrder == null) return order;
+		if (operandOrder == order) return ((Shape<?>) matrix).getOrdering();
+
+		// TODO(review): same provider/getDelegateMemOrdering composition as ReshapeProducer.getMemoryOrder; share it (compose(null) already returns this)
+		PackedCollection value = Provider.valueOf(matrix, PackedCollection.class);
+		TraversalOrdering storage = value == null ? null : value.getDelegateMemOrdering();
+		return storage == null ? order : order.compose(storage);
 	}
 
 	/**
