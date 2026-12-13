@@ -35,9 +35,10 @@ import static org.junit.Assert.assertTrue;
  * deduplication mode, that could not be written unencoded in the job wire
  * format: in {@link FlowTreeApiEndpoint#handleSubmit}, and when a workstream's
  * default labels are registered or updated through
- * {@link WorkstreamRegistrationHandler}. The submission check runs before
- * workstream resolution, so the submission tests need no registered workstream
- * and no connected node.
+ * {@link WorkstreamRegistrationHandler}. The request's own labels are checked
+ * before workstream resolution, so those tests need no registered workstream;
+ * the labels a submission will apply, which may be workstream defaults, are
+ * checked again once the workstream is resolved. No test needs a connected node.
  */
 public class UnencodedFieldValidationTest extends FlowTreeApiSubmitTestBase {
 
@@ -134,6 +135,43 @@ public class UnencodedFieldValidationTest extends FlowTreeApiSubmitTestBase {
 
         assertEquals(200, openPost(path, "{\"requiredLabels\":{\"platform\":\"macos\"}}").getResponseCode());
         assertEquals(Map.of("platform", "macos"), workstream.getRequiredLabels());
+    }
+
+    /**
+     * A workstream default label that never passed the registration check, such
+     * as one loaded from configuration, is refused with a 400 when a submission
+     * without its own labels would apply it, for coding and shell-command jobs
+     * alike, instead of failing when the label reaches the job factory.
+     */
+    @Test(timeout = 10000)
+    public void unencodableWorkstreamDefaultLabelIsRejected() throws IOException {
+        Workstream workstream = new Workstream(null, "labels");
+        workstream.setDefaultBranch("feature/labels");
+        workstream.setRequiredLabels(Map.of("platform", "macos::x"));
+        notifier.registerWorkstream(workstream);
+        String id = workstream.getWorkstreamId();
+
+        assertRejected("{\"workstreamId\":\"" + id + "\",\"prompt\":\"Fix the bug.\"}", "req.platform");
+        assertRejected("{\"workstreamId\":\"" + id + "\",\"command\":\"ls\"}", "req.platform");
+    }
+
+    /**
+     * A submission's own ordinary labels take precedence over an unencodable
+     * workstream default, so that default is never applied and does not cause
+     * a refusal; the submission fails later for an unrelated reason.
+     */
+    @Test(timeout = 10000)
+    public void submissionLabelsOverrideUnencodableWorkstreamDefault() throws IOException {
+        Workstream workstream = new Workstream(null, "labels");
+        workstream.setDefaultBranch("feature/labels");
+        workstream.setRequiredLabels(Map.of("platform", "macos::x"));
+        notifier.registerWorkstream(workstream);
+
+        HttpURLConnection conn = openPost("/api/submit", "{\"workstreamId\":\"" + workstream.getWorkstreamId()
+                + "\",\"prompt\":\"Fix the bug.\",\"requiredLabels\":{\"platform\":\"macos\"}}");
+        assertEquals(400, conn.getResponseCode());
+        String error = MAPPER.readTree(readErrorBody(conn)).get("error").asText();
+        assertFalse(error, error.contains("unencoded"));
     }
 
     /**

@@ -974,6 +974,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         boolean workstreamCreated = !resolution.existing();
         String workstreamId = workstream.getWorkstreamId();
 
+        // The effective labels may be workstream defaults loaded from configuration,
+        // which nothing above has checked, so they are checked before any are applied.
+        Map<String, String> requiredLabels = workstream.requiredLabelsWith(
+                JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
+        try {
+            requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
+
         // Resolved only as a dependent-repo match: decline rather than review
         // the wrong checkout (see method javadoc). Before the git-identity
         // check — a job that is never queued needs no identity.
@@ -1074,7 +1084,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
 
         if (shellJob) {
             return shellCommandSubmissionHandler().handle(workstream, command, targetBranch, repoUrl,
-                    JsonFieldExtractor.extractStringObject(body, "requiredLabels"), delaySeconds, selfNotify);
+                    requiredLabels, delaySeconds, selfNotify);
         }
 
         // Start from the workstream's job defaults, then apply request overrides
@@ -1180,10 +1190,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             }
         }
 
-        // Required labels for Node routing (e.g., {"platform": "macos"}).
-        // Job-level labels take precedence; fall back to workstream-level defaults when absent.
-        Map<String, String> requiredLabels = workstream.requiredLabelsWith(
-                JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
+        // Required labels for Node routing (e.g., {"platform": "macos"}), resolved and checked above.
         for (Map.Entry<String, String> entry : requiredLabels.entrySet()) {
             factory.setRequiredLabel(entry.getKey(), entry.getValue());
         }

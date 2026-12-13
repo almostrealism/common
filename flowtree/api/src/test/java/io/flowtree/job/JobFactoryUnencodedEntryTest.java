@@ -121,6 +121,28 @@ public class JobFactoryUnencodedEntryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A required label without a value is refused through every setter, since
+	 * {@link AbstractJobFactory#encode()} omits a valueless property and the
+	 * receiving node would silently lose the routing requirement. A label with a
+	 * value is still accepted afterwards.
+	 */
+	@Test(timeout = 10000)
+	public void nullLabelValueIsRefused() {
+		LabelledFactory factory = new LabelledFactory();
+
+		assertRefused(() -> factory.setRequiredLabel("platform", null), "null");
+		assertRefused(() -> factory.set("req.platform", null), "null");
+		assertRefused(() -> AbstractJobFactory.requireEncodableLabel("platform", null), "null");
+
+		Assert.assertTrue(factory.getRequiredLabels().isEmpty());
+		Assert.assertEquals(LabelledFactory.class.getName(), factory.encode());
+
+		factory.setRequiredLabel("platform", "macos");
+		Assert.assertEquals(Map.of("platform", "macos"), factory.getRequiredLabels());
+		Assert.assertEquals(LabelledFactory.class.getName() + "::req.platform:=macos", factory.encode());
+	}
+
+	/**
 	 * A required label set through the generic {@link AbstractJobFactory#set(String, String)},
 	 * the path decoding uses, is checked like one set through
 	 * {@link AbstractJobFactory#setRequiredLabel(String, String)}: a refused label

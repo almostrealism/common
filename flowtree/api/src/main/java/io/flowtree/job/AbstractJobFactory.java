@@ -164,7 +164,9 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 */
 	@Override
 	public void set(String key, String value) {
-		if (key.startsWith("req.") || unencodedKeys.contains(key)) {
+		if (key.startsWith("req.")) {
+			requireEncodableLabel(key.substring(4), value);
+		} else if (unencodedKeys.contains(key)) {
 			JobFactory.requireUnencodedEntry(key, value);
 		}
 
@@ -211,13 +213,19 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 *
 	 * @param key   the label key; {@code null} is refused, since it would be
 	 *              written as the literal key {@code "null"}
-	 * @param value the required value
-	 * @throws IllegalArgumentException if the key is {@code null} or the label
-	 *                                  would not decode as written
+	 * @param value the required value; {@code null} is refused, since
+	 *              {@link #encode()} omits a property without a value and the
+	 *              receiving node would never see the label
+	 * @throws IllegalArgumentException if the key or value is {@code null} or the
+	 *                                  label would not decode as written
 	 */
 	public static void requireEncodableLabel(String key, String value) {
 		if (key == null) {
 			throw new IllegalArgumentException("A required label must have a key");
+		}
+
+		if (value == null) {
+			throw new IllegalArgumentException("The required label '" + key + "' must have a value");
 		}
 
 		JobFactory.requireUnencodedEntry("req." + key, value);
