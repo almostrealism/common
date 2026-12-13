@@ -61,6 +61,8 @@ File file = library.fileFor(identifier);
 - `identifiers` map: key (file path) → identifier (MD5 hash)
 - `detailsCache`: a `FrequencyCache<String, WaveDetails>` keyed by identifier (bounded, LFU/LRU eviction)
 - `completeIdentifiers`: a `CompleteIdentifierSet` (an `AbstractSet<String>`) that is the authoritative record of which identifiers have complete data (freqData + featureData) for the current embedding model; it is thread-safe so the analysis worker can add entries while callers scan it. Multi-channel frequency data stored in an older layout (`WaveDetails.isFrequencyLayoutCurrent()` is false, see `WaveDetails.FREQUENCY_LAYOUT_VERSION`) is treated as incomplete and recomputed from the file.
+- `fileIndex`: a `ContentIndex` mapping each identifier to every recorded path for that content (see [Resolving Identifiers to Files](#resolving-identifiers-to-files))
+- `jobs`: a `WaveDetailsJobQueue`, the single background worker that runs analysis jobs highest priority first and backs `getProgress()` and `stop(timeout)`
 
 **Stopping:** `library.stop(timeout)` clears the queue, resumes a paused worker, shuts the
 analysis executor down and waits up to `timeout` seconds; if the job in flight has not
@@ -167,9 +169,10 @@ every launch.
 With a tag provider configured, `AudioLibrary.isComplete` also requires current-version
 tags, and a library with no feature provider is satisfied by those tags in place of
 feature vectors (a tag-only library). The store's validated marker records the feature
-model and the tag version together (`WaveDetailsStore.setValidatedModel(model, tagVersion, ...)`,
-read back as one snapshot by `getValidatedModelAndTagVersion()`), so
-`AudioLibrary.isReanalysisNeeded()` reports a re-analysis when either has changed,
+model, the tag version and the key/tempo estimator versions together
+(`WaveDetailsStore.setValidatedModel(model, tagVersion, keyVersion, tempoVersion, ...)`,
+read back as one snapshot by `getValidatedAnalysisVersions()`), so
+`AudioLibrary.isReanalysisNeeded()` reports a re-analysis when any configured one has changed,
 including when tagging is first enabled over a library that predates it.
 
 #### Instrument/type, key, tempo and origin
@@ -202,7 +205,9 @@ spelling-free — not a key signature, and its mode is a `ScaleShape` (an interv
 rather than a fixed major/minor enum. Display names (and the C♯-versus-D♭ enharmonic
 choice) are a separate, display-time `KeyNaming` layer, never stored. "No key" is the
 absence of a key, never a sentinel; a key whose pitch system is unspecified or unknown to
-this build decodes to no key. Instrument/type is a single, correctable label and is a separate
+this build decodes to no key. The computed key and tempo come from the estimators set with
+`WaveDetailsFactory.setKeyEstimator`/`setTempoEstimator`; their method, abstention rules and
+versioning are described in [Key and Tempo Estimation](KEY_TEMPO_ESTIMATION.md). Instrument/type is a single, correctable label and is a separate
 concept from the multi-label, scored tag sets above. An origin is recorded exactly as the
 importer supplied it, with no licence assertion, validation or normalisation.
 
@@ -281,7 +286,8 @@ int count = library.getIndexedFileCount();
 // Generation counter; compare against the value held when a derivation was
 // made to see whether the library has moved on. Increments every time the
 // index is replaced — by indexFiles(), by clearFileIndex(), and by the
-// tree-refresh path.
+// tree-refresh path — and when indexFile(File) changes what an identifier
+// resolves to (recording a further copy of indexed content does not count).
 long generation = library.getIndexGeneration();
 
 // Drop the index, returning fileFor() to walking the tree for every call
@@ -363,6 +369,8 @@ message WaveDetailData {
   optional KeyEstimate key = 25;         // computed + user MusicalKey
   optional TempoEstimate tempo = 26;     // computed + user TempoValue
   optional SampleOrigin origin = 27;     // source_name, pack_name, source_url
+  string key_estimator_version = 28;     // KeyEstimator version the computed key came from
+  string tempo_estimator_version = 29;   // TempoEstimator version the computed tempo came from
 }
 
 message KeyEstimate {                    // InstrumentEstimate and TempoEstimate have the same shape
@@ -506,11 +514,18 @@ audio/
 │   ├── AudioLibrary.java              # Main library class
 │   ├── SamplePackArchive.java         # ZIP sample-pack import (extends ar-io Archive)
 │   ├── PackImportReport.java          # Import result (wraps ar-io ArchiveReport)
+│   ├── analysis/
+│   │   ├── KeyEstimator.java          # Key estimation from chroma
+│   │   ├── KeyProfile.java            # Probe-tone key profiles
+│   │   └── TempoEstimator.java        # Tempo estimation from onset periodicity
 │   ├── data/
 │   │   ├── WaveDataProvider.java      # Provider interface
 │   │   ├── FileWaveDataProvider.java  # File-based provider
 │   │   ├── WaveDetails.java           # Analyzed metadata
-│   │   └── WaveDetailsFactory.java    # Creates WaveDetails
+│   │   ├── WaveDetailsFactory.java    # Creates WaveDetails
+│   │   ├── WaveDetailsJobQueue.java   # Background analysis worker
+│   │   ├── WaveDetailsStore.java      # Details store interface
+│   │   └── ContentIndex.java          # Identifier → recorded paths (ContentGroups)
 │   └── similarity/
 │       ├── AudioSimilarityGraph.java  # Graph adapter (IndexedGraph<SimilarityNode>)
 │       ├── SimilarityNode.java        # Lightweight node: identifier + similarities only
