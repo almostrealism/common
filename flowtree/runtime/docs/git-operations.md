@@ -687,25 +687,30 @@ branch. Its title and body are a `CompanionDescription`:
 - **Human edits.** A refresh never changes the title of a pull request that
   carries a pass record, and keeps everything in its body outside the record. A
   companion opened before the record existed is rebuilt from its branch only
-  when both its title and body are still what the harness derived. Otherwise its
-  text is kept and the record is appended.
+  when its title and body are still, together, what the harness derived from one
+  commit. Otherwise its text is kept and the record is appended.
+- **Whole history.** The branch's commits are read page by page. When the history
+  cannot be read in full (a page fails, or a pull request's listing stops before
+  the head, as GitHub's does past 250 commits), the companion is left as it is.
 - **Links point one way.** The primary pull request receives a comment naming
-  the companion. The companion never links to, or names, the primary repository
-  or its pull request, whether or not the primary repository is private. Each
-  refresh removes such a reference, including the "Companion to the primary pull
-  request" line older companions carried.
+  the companion. The companion never links to the primary repository or its pull
+  request, nor names its `owner/repo` slug, whether or not the primary repository
+  is private. Each refresh removes such a reference, including the "Companion to
+  the primary pull request" line older companions carried. The bare repository
+  name is left alone, since it is often an ordinary word in a human's text.
 
 #### Private repositories and products
 
 Every GitHub write the controller makes passes `GitHubWriteGuard` (proxied
-requests, pull requests, updates and comments). Every commit message the harness
+requests, pull requests, updates and comments), which scans the request URL
+together with its body. Every commit message the harness
 builds passes `CommitMessageBuilder`. Both check for private Claude session links,
 and, through `PrivateReferenceDetector`, for references to private repositories
 and products. These are configured on each machine, never in this repository:
 
 | Variable | Meaning |
 | --- | --- |
-| `AR_PRIVATE_PRODUCT_NAMES` | Comma-separated private product names. A name in lower case matches in any case; a name with capitals matches only as written. A repository with such a name is private. |
+| `AR_PRIVATE_PRODUCT_NAMES` | Comma-separated private product names. A name in lower case matches in any case; a name with capitals matches only as written. A repository with such a name is private, and its `owner/name` slug is found in any case under any owner. |
 | `AR_PRIVATE_REPOSITORIES` | Comma-separated private repositories, as `owner/repo`. |
 
 A write to a public repository that names a private product or links a private

@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import io.flowtree.api.FlowTreeApiEndpoint;
 
@@ -717,27 +718,54 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @param base      the base branch
      * @param head      the head branch
      * @param token     the GitHub API bearer token
-     * @return the branch history, or {@code null} when it cannot be read
+     * @return the branch history, or {@code null} when it cannot be read in full
      */
     public BranchHistory listBranchCommits(String ownerRepo, String base, String head, String token) {
-        JsonNode root = apiGet(compareApiUrl(ownerRepo, base, head), token);
-        return root == null ? null : BranchHistory.fromJson(root.path("commits"));
+        return readHistory(compareApiUrl(ownerRepo, base, head) + "?", root -> root.path("commits"), token);
     }
 
     /**
      * Returns the commits of an open pull request, oldest first — the history a
-     * reused companion pull request is refreshed from.
+     * reused companion pull request is refreshed from. GitHub lists at most 250
+     * commits for a pull request; past that the head is absent from the history,
+     * which {@link CompanionDescription#refresh} treats as incomplete.
      *
      * @param ownerRepo the {@code owner/repo} path component
      * @param number    the pull request number
      * @param token     the GitHub API bearer token
-     * @return the pull request's history, or {@code null} when it cannot be read
+     * @return the pull request's history, or {@code null} when it cannot be read in full
      */
     public BranchHistory listPullRequestCommits(String ownerRepo, int number, String token) {
-        // TODO(review): only the first 100 (oldest) commits are read; past that the head is missing and the pass record stops at commit 100.
-        JsonNode root = apiGet(apiRoot + "/repos/" + ownerRepo + "/pulls/" + number
-                + "/commits?per_page=100", token);
-        return root == null || !root.isArray() ? null : BranchHistory.fromJson(root);
+        return readHistory(apiRoot + "/repos/" + ownerRepo + "/pulls/" + number + "/commits?",
+                root -> root, token);
+    }
+
+    /**
+     * Reads a paginated commit listing page by page until a page comes back
+     * short, so a branch longer than one page is read whole.
+     *
+     * @param url       the listing URL, ending in {@code ?} or {@code &} so the
+     *                  page parameters can be appended
+     * @param commitsOf extracts the commit array from one page's response
+     * @param token     the GitHub API bearer token
+     * @return the history, or {@code null} when a page cannot be read or the
+     *         listing runs past {@link #MAX_HISTORY_PAGES}
+     */
+    private BranchHistory readHistory(String url, Function<JsonNode, JsonNode> commitsOf, String token) {
+        List<BranchCommit> commits = new ArrayList<>();
+        for (int page = 1; page <= MAX_HISTORY_PAGES; page++) {
+            JsonNode root = apiGet(url + "per_page=" + HISTORY_PAGE_SIZE + "&page=" + page, token);
+            JsonNode array = root == null ? null : commitsOf.apply(root);
+            if (array == null || !array.isArray()) {
+                return null;
+            }
+            commits.addAll(BranchHistory.fromJson(array).commits());
+            if (array.size() < HISTORY_PAGE_SIZE) {
+                return new BranchHistory(commits);
+            }
+        }
+        log("Commit listing " + url + " exceeds " + MAX_HISTORY_PAGES + " pages; treating it as unreadable");
+        return null;
     }
 
     /**
@@ -1149,16 +1177,17 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * Refuses a typed-client write whose JSON body carries private content (see
      * {@link GitHubWriteGuard}). This guards the auto-create-PR egress (PR
      * title, body, and cross-link comments), which build their own requests
-     * rather than passing through {@link #handle}.
+     * rather than passing through {@link #handle}. As in {@link #handle}, the
+     * URL is scanned with the body: its path and query reach GitHub and the logs.
      *
      * @param verb    the HTTP verb being sent, for the log and incident route
      * @param url     the request URL; it names the target repository
-     * @param payload the JSON request body to scan
-     * @return {@code true} when the body must not be sent
+     * @param payload the JSON request body, possibly {@code null}
+     * @return {@code true} when the request must not be sent
      */
     private boolean carriesPrivateContent(String verb, String url, String payload) {
-        return payload != null && !payload.isEmpty() && !writeGuard.refusal(
-                "controller_github_" + verb.toLowerCase(Locale.ROOT), verb, url, payload).isEmpty();
+        return !writeGuard.refusal("controller_github_" + verb.toLowerCase(Locale.ROOT), verb, url,
+                url + (payload == null ? "" : "\n" + payload)).isEmpty();
     }
 
     /**
@@ -1390,6 +1419,12 @@ public class GitHubProxyHandler implements ConsoleFeatures {
 
     /** Hard cap on runner listing pages, a safety net against an endless paginator. */
     private static final int MAX_RUNNER_PAGES = 50;
+
+    /** The number of commits requested per page of a commit listing. */
+    private static final int HISTORY_PAGE_SIZE = 100;
+
+    /** Hard cap on commit listing pages, a safety net against an endless paginator. */
+    private static final int MAX_HISTORY_PAGES = 20;
 
     /**
      * Resolves the GitHub API token for the given organisation.

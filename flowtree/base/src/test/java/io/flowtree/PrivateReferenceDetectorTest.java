@@ -64,6 +64,24 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
                 detector.scan("https://github.com/widgets/lib/pull/7").isEmpty());
     }
 
+    /**
+     * A bare slug of a repository named like a product is found and redacted
+     * under any owner and in any case, while a longer path ending in the
+     * product's name, or an ordinary word, is not taken for one.
+     */
+    @Test(timeout = 10000)
+    public void productNamedRepositorySlugsAreFound() {
+        for (String text : List.of("see acme/lantern#4", "See Someone/Lantern.", "acme/example-private-app")) {
+            assertTrue(text, detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
+            String redacted = detector.redact(text);
+            assertTrue(redacted, detector.scan(redacted).isEmpty());
+            assertTrue(redacted, redacted.contains(PrivateReferenceDetector.REDACTION));
+        }
+        assertTrue(detector.scan("docs/guides/lantern/setup.md").isEmpty());
+        assertTrue(detector.scan("acme/lanterns and a lantern").isEmpty());
+        Assert.assertEquals("a public slug is left alone", "see widgets/lib#7", detector.redact("see widgets/lib#7"));
+    }
+
     /** A write to a private repository itself may reference it. */
     @Test(timeout = 10000)
     public void writesToAPrivateRepositoryAreNotChecked() {

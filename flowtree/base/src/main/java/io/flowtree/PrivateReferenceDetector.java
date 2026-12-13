@@ -47,7 +47,9 @@ import java.util.regex.Pattern;
  *   <li>{@value #REPOSITORY_LINK}: a GitHub URL, or an {@code owner/repo}
  *       slug, naming a private repository — one listed in
  *       {@value #REPOSITORIES_VARIABLE}, or one whose repository name is a
- *       configured product name.</li>
+ *       configured product name. A slug of the second kind matches in any case
+ *       and under any owner, but only as a whole two-segment slug, so a longer
+ *       path that happens to end in the product's name is not taken for one.</li>
  * </ul>
  *
  * <p>A private repository naturally names itself, so a write whose target is a
@@ -93,6 +95,12 @@ public final class PrivateReferenceDetector {
     private final Pattern namePattern;
 
     /**
+     * The {@code owner/repo} slug patterns of every private repository: each
+     * listed repository, and each repository named like a product under any owner.
+     */
+    private final List<Pattern> slugPatterns;
+
+    /**
      * Creates a detector over explicit configuration.
      *
      * @param names        private product names; blank entries are ignored
@@ -112,6 +120,7 @@ public final class PrivateReferenceDetector {
             }
         }
         this.namePattern = compileNames(this.names);
+        this.slugPatterns = compileSlugs(this.names, this.repositories);
     }
 
     /**
@@ -159,6 +168,27 @@ public final class PrivateReferenceDetector {
                     ? "(?i:" + Pattern.quote(name) + ")" : Pattern.quote(name));
         }
         return Pattern.compile("(?<![A-Za-z0-9_])(?:" + String.join("|", parts) + ")(?![A-Za-z0-9_])");
+    }
+
+    /**
+     * Compiles the slug patterns of every private repository.
+     *
+     * @param names        the product names; a repository named like one is private
+     * @param repositories the listed private repositories, lower-cased
+     * @return one case-insensitive pattern per repository and per product
+     */
+    private static List<Pattern> compileSlugs(List<String> names, List<String> repositories) {
+        List<Pattern> patterns = new ArrayList<>();
+        for (String repository : repositories) {
+            patterns.add(Pattern.compile("(?i)(?<![A-Za-z0-9_.-])" + Pattern.quote(repository)
+                    + "(?![A-Za-z0-9_-])"));
+        }
+        for (String name : names) {
+            // TODO(review): any two-segment path such as "assets/lantern" matches too, so a write naming that path is refused.
+            patterns.add(Pattern.compile("(?i)(?<![A-Za-z0-9_./-])[A-Za-z0-9_.-]+/" + Pattern.quote(name)
+                    + "(?![A-Za-z0-9_/-])"));
+        }
+        return patterns;
     }
 
     /**
@@ -271,9 +301,8 @@ public final class PrivateReferenceDetector {
         }
         url.appendTail(sb);
         result = sb.toString();
-        for (String repository : repositories) {
-            result = Pattern.compile("(?i)(?<![A-Za-z0-9_.-])" + Pattern.quote(repository)
-                    + "(?![A-Za-z0-9_-])").matcher(result).replaceAll(Matcher.quoteReplacement(REDACTION));
+        for (Pattern slug : slugPatterns) {
+            result = slug.matcher(result).replaceAll(Matcher.quoteReplacement(REDACTION));
         }
         if (namePattern != null) {
             result = namePattern.matcher(result).replaceAll(Matcher.quoteReplacement(REDACTION));
@@ -313,13 +342,6 @@ public final class PrivateReferenceDetector {
                 return true;
             }
         }
-        String lowered = normalised.toLowerCase(Locale.ROOT);
-        for (String repository : repositories) {
-            if (Pattern.compile("(?<![a-z0-9_.-])" + Pattern.quote(repository) + "(?![a-z0-9_-])")
-                    .matcher(lowered).find()) {
-                return true;
-            }
-        }
-        return false;
+        return slugPatterns.stream().anyMatch(slug -> slug.matcher(normalised).find());
     }
 }

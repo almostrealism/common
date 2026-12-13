@@ -487,6 +487,76 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
     }
 
     /**
+     * A typed write is refused when its URL, not only its body, carries a
+     * private reference: here an owner named like the private product.
+     */
+    @Test(timeout = 30000)
+    public void controllerWriteWhoseUrlNamesPrivateProductIsRefused() {
+        GitHubProxyHandler guarded = new GitHubProxyHandler(Map.of("acme", "tok", "widgets", "tok"),
+                github.root(), new PrivateReferenceDetector(List.of("example-private-app"), List.of()));
+
+        assertFalse(guarded.commentOnPullRequest("example-private-app/lib", 1, "Plain comment", "tok"));
+        assertTrue("a refused write never reaches GitHub",
+                github.requests.stream().noneMatch(r -> r.contains("example-private-app")));
+        assertTrue(guarded.commentOnPullRequest("widgets/lib", 1, "Plain comment", "tok"));
+    }
+
+    /**
+     * A branch longer than one page of GitHub's commit listing is read whole: a
+     * new companion is titled from the oldest commit and records every pass up
+     * to the head.
+     */
+    @Test(timeout = 30000)
+    public void companionOnLongBranchIsDescribedFromEveryPage() {
+        github.branchShas.clear();
+        github.addCommit(longSha(0), "Original change\n\nWhat the branch does.");
+        for (int i = 1; i < 150; i++) {
+            github.addCommit(longSha(i), "Pass " + i);
+        }
+
+        publisher.publish(passEvent(longSha(149)));
+
+        FakePr companion = github.prsFor("widgets/lib").get(0);
+        assertEquals("Original change", companion.title);
+        assertTrue(companion.body.contains("What the branch does."));
+        assertTrue(companion.body.contains("Pass 149"));
+        assertEquals("every pass is recorded", 150,
+                companion.body.lines().filter(line -> line.startsWith("- `")).count());
+    }
+
+    /**
+     * When a reused companion's commit listing stops short of the head (GitHub
+     * lists at most 250 commits for a pull request), the history is incomplete
+     * and the existing record is kept rather than rewritten from part of it.
+     */
+    @Test(timeout = 30000)
+    public void truncatedPullRequestHistoryKeepsTheRecord() {
+        github.branchShas.clear();
+        github.addCommit("c1aaaaaaaa", "Add the tag-provider API\n\nLets clients supply wave tags.");
+        publisher.publish(passEvent("c1aaaaaaaa"));
+        FakePr companion = github.prsFor("widgets/lib").get(0);
+        String recorded = companion.body;
+
+        github.pullCommitLimit = 1;
+        github.addCommit("c2bbbbbbbb", "Address review: validate tag names");
+        publisher.publish(passEvent("c2bbbbbbbb"));
+
+        assertEquals("Add the tag-provider API", companion.title);
+        Assert.assertEquals("the record is not rewritten from a partial history", recorded, companion.body);
+        assertFalse(companion.body.contains("c2bbbbb"));
+    }
+
+    /**
+     * Builds a distinct commit SHA for a long branch.
+     *
+     * @param index the commit's position on the branch
+     * @return the SHA
+     */
+    private static String longSha(int index) {
+        return String.format("%07dabc", index);
+    }
+
+    /**
      * Asserts that a companion PR neither links nor names the primary
      * repository {@code acme/app}.
      *
@@ -613,6 +683,8 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
         private final List<String> branchShas = new ArrayList<>(List.of("dep123"));
         /** Explicit parents by SHA; a commit without an entry follows the previous one. */
         private final Map<String, List<String>> parentsBySha = new HashMap<>();
+        /** The most commits a pull request's commit listing returns, as GitHub caps it. */
+        private int pullCommitLimit = Integer.MAX_VALUE;
         /** The {@code ahead_by} every compare reports. */
         private int aheadBy = 3;
         /** The {@code default_branch} every repo reports. */
@@ -681,20 +753,27 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
         }
 
         /**
-         * Serves the dependent branch's commits as GitHub lists them.
+         * Serves one page of the dependent branch's commits as GitHub lists
+         * them, honouring the {@code per_page} and {@code page} parameters.
          *
+         * @param query the request query string, or {@code null}
+         * @param limit the most commits the listing reaches, however many pages are read
          * @return the JSON array, or {@code null} when a commit is unfetchable
          */
-        private String commitsJson() {
+        private String commitsJson(String query, int limit) {
+            int perPage = queryInt(query, "per_page", 30);
+            int listed = Math.min(limit, branchShas.size());
+            int from = Math.min((queryInt(query, "page", 1) - 1) * perPage, listed);
+            int to = Math.min(from + perPage, listed);
             StringBuilder sb = new StringBuilder("[");
-            for (int i = 0; i < branchShas.size(); i++) {
+            for (int i = from; i < to; i++) {
                 String sha = branchShas.get(i);
                 if (unfetchableRefs.contains(sha)) {
                     return null;
                 }
                 List<String> parents = parentsBySha.getOrDefault(sha,
                         List.of(i == 0 ? "base0" : branchShas.get(i - 1)));
-                if (i > 0) sb.append(",");
+                if (i > from) sb.append(",");
                 sb.append("{\"sha\":").append(quote(sha)).append(",\"commit\":{\"message\":")
                         .append(quote(messageByRef.getOrDefault(sha, "Default subject\n\nDefault body.")))
                         .append("},\"parents\":[");
@@ -705,6 +784,25 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
                 sb.append("]}");
             }
             return sb.append("]").toString();
+        }
+
+        /**
+         * Reads an integer query parameter.
+         *
+         * @param query        the request query string, or {@code null}
+         * @param name         the parameter name
+         * @param defaultValue the value when the parameter is absent
+         * @return the parameter's value
+         */
+        private static int queryInt(String query, String name, int defaultValue) {
+            if (query != null) {
+                for (String p : query.split("&")) {
+                    if (p.startsWith(name + "=")) {
+                        return Integer.parseInt(p.substring(name.length() + 1));
+                    }
+                }
+            }
+            return defaultValue;
         }
 
         /**
@@ -782,11 +880,11 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
                 return "{\"default_branch\":\"" + defaultBranch + "\"}";
             }
             if (seg.length >= 3 && seg[2].equals("compare")) {
-                String commits = commitsJson();
+                String commits = commitsJson(exchange.getRequestURI().getQuery(), Integer.MAX_VALUE);
                 return "{\"ahead_by\":" + aheadBy + ",\"commits\":" + (commits == null ? "[]" : commits) + "}";
             }
             if (seg.length >= 5 && seg[2].equals("pulls") && seg[4].equals("commits")) {
-                return commitsJson();
+                return commitsJson(exchange.getRequestURI().getQuery(), pullCommitLimit);
             }
             if (seg.length >= 3 && seg[2].equals("commits")) {
                 String ref = seg[3];

@@ -42,17 +42,19 @@ import java.util.regex.Pattern;
  * <p>A {@link #refresh} never changes the title of a pull request that
  * already carries a pass record, and changes nothing in its body outside the
  * record. A pull request opened before the record existed is recognised as
- * harness-written only when both its title and its body are what the harness
- * would have derived (a commit subject or the fallback, and a commit
- * explanation or the fallback, with the old primary-link line removed); only
- * then is it rebuilt from the branch. Anything else is a human's text and is
+ * harness-written only when its title and its body are, together, what the
+ * harness would have derived from one commit (that commit's subject and
+ * explanation, either possibly the fallback, with the old primary-link line
+ * removed); only then is it rebuilt from the branch. Anything else is a human's text and is
  * kept, with the record appended.</p>
  *
  * <h2>Links point one way</h2>
  * <p>A primary pull request may mention the companions it needs; a companion
- * never links to, or names, the primary repository or its pull request,
- * whether or not the primary repository is private. {@link #withoutReferencesTo}
- * removes any such reference — including the line older companions carried —
+ * never links to the primary repository or its pull request, nor names its
+ * {@code owner/repo} slug, whether or not the primary repository is private.
+ * The repository name alone is left in place: it is often an ordinary word,
+ * and rewriting every occurrence would alter a human's prose.
+ * {@link #withoutReferencesTo} removes any such reference — including the line older companions carried —
  * so an open companion is cleaned on its next refresh.</p>
  *
  * @param title the pull request title
@@ -111,12 +113,13 @@ public record CompanionDescription(String title, String body) {
      *
      * @param history  the branch's commits, or {@code null} when they could not
      *                 be read (the description is then returned unchanged)
-     * @param headSha  the branch head
+     * @param headSha  the branch head; when the history does not hold it, the
+     *                 history is incomplete and the description is returned unchanged
      * @param fallback the fallback title and body
      * @return the refreshed description
      */
     public CompanionDescription refresh(BranchHistory history, String headSha, String fallback) {
-        if (history == null || history.isEmpty()) {
+        if (history == null || history.isEmpty() || (headSha != null && !history.contains(headSha))) {
             return this;
         }
         if (!hasPassRecord() && isLegacyGenerated(history, fallback)) {
@@ -130,7 +133,8 @@ public record CompanionDescription(String title, String body) {
      * Returns this description with every reference to the primary repository
      * removed: the old primary-link line, any line linking the primary
      * repository or one of its pull requests, and every remaining mention of
-     * its {@code owner/repo} slug or repository name.
+     * its {@code owner/repo} slug. The bare repository name is kept (see the
+     * class documentation).
      *
      * @param primaryOwnerRepo the primary repository's {@code owner/repo}, or
      *                         {@code null} when unknown (only the old line is removed)
@@ -142,13 +146,10 @@ public record CompanionDescription(String title, String body) {
         List<Pattern> mentions = new ArrayList<>();
         if (primaryOwnerRepo != null && primaryOwnerRepo.contains("/")) {
             String slug = Pattern.quote(primaryOwnerRepo);
-            String name = Pattern.quote(primaryOwnerRepo.substring(primaryOwnerRepo.indexOf('/') + 1));
             links.add(Pattern.compile("(?i)(?:https?://)?(?:www\\.)?github\\.com/" + slug
                     + "(?![A-Za-z0-9_.-])\\S*"));
             links.add(Pattern.compile("(?i)(?<![A-Za-z0-9_.-])" + slug + "#\\d+"));
             mentions.add(Pattern.compile("(?i)(?<![A-Za-z0-9_.-])" + slug + "(?![A-Za-z0-9_-])"));
-            // TODO(review): bare repo-name match rewrites ordinary words (primary "org/common" turns "common helper" into "another repository helper").
-            mentions.add(Pattern.compile("(?i)(?<![A-Za-z0-9_])" + name + "(?![A-Za-z0-9_])"));
         }
 
         StringBuilder cleaned = new StringBuilder();
@@ -194,9 +195,9 @@ public record CompanionDescription(String title, String body) {
 
     /**
      * Returns whether this description is what the harness derived for an
-     * older companion, before the pass record existed: a title that is a commit
-     * subject, the fallback, or the body itself, and a body (old primary-link
-     * line removed) that is a commit explanation, the fallback, or the title.
+     * older companion, before the pass record existed: a title and body (old
+     * primary-link line removed) that are the subject and explanation of one
+     * commit, or both the fallback, or equal to each other.
      *
      * @param history  the branch's commits
      * @param fallback the fallback title and body
@@ -210,10 +211,8 @@ public record CompanionDescription(String title, String body) {
             }
         }
         String stripped = kept.toString().strip();
-        boolean generatedTitle = title.equals(fallback) || title.equals(stripped) || history.hasSubject(title);
-        boolean generatedBody = stripped.equals(fallback) || stripped.equals(title)
-                || history.hasExplanation(stripped, fallback);
-        return generatedTitle && generatedBody;
+        return title.equals(stripped) || (title.equals(fallback) && stripped.equals(fallback))
+                || history.hasDescription(title, stripped, fallback);
     }
 
     /**

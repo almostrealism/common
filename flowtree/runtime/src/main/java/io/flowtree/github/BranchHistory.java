@@ -120,24 +120,28 @@ public record BranchHistory(List<BranchCommit> commits) {
     }
 
     /**
-     * Returns whether {@code text} is the subject of any commit in the history.
+     * Returns whether the history holds the commit {@code sha}.
      *
-     * @param text the text to look for
-     * @return {@code true} when some commit's subject equals {@code text}
+     * @param sha the commit SHA
+     * @return {@code true} when some commit has that SHA
      */
-    public boolean hasSubject(String text) {
-        return commits.stream().anyMatch(commit -> commit.subject().equals(text));
+    public boolean contains(String sha) {
+        return commits.stream().anyMatch(commit -> commit.sha().equals(sha));
     }
 
     /**
-     * Returns whether {@code text} is the explanation of any commit in the
-     * history, as a pull request body derived from it would read.
+     * Returns whether {@code title} and {@code body} are, together, the pull
+     * request description the harness derives from one commit in the history:
+     * its {@linkplain BranchCommit#title title} and its
+     * {@linkplain BranchCommit#explanation explanation}.
      *
-     * @param text     the text to look for
-     * @param fallback the explanation of a commit that carries none
-     * @return {@code true} when some commit's explanation equals {@code text}
+     * @param title    the pull request title
+     * @param body     the pull request body
+     * @param fallback the title or explanation of a commit that yields none
+     * @return {@code true} when one commit yields both
      */
-    public boolean hasExplanation(String text, String fallback) {
-        return commits.stream().anyMatch(commit -> commit.explanation(fallback).equals(text));
+    public boolean hasDescription(String title, String body, String fallback) {
+        return commits.stream().anyMatch(commit -> commit.title(fallback).equals(title)
+                && commit.explanation(fallback).equals(body));
     }
 }
