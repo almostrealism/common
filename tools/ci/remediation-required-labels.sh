@@ -38,6 +38,14 @@ set -euo pipefail
 : "${RUN_ID:?RUN_ID is required}"
 : "${RUN_ATTEMPT:?RUN_ATTEMPT is required}"
 
+# A transient 5xx/429 while listing the jobs is retried rather than failing the
+# step: a single `gh: Server Error (HTTP 502)` here failed a submit whose
+# request was already staged and left the pull request waiting on an agent that
+# was never sent. A wrong request (a 4xx) still fails at once.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tools/ci/github-api.sh
+. "$SCRIPT_DIR/github-api.sh"
+
 MACOS_LABELS='{"platform":"macos"}'
 
 emit() {
@@ -47,7 +55,7 @@ emit() {
     fi
 }
 
-FAILED_JOBS=$(gh api --paginate \
+FAILED_JOBS=$(ci_gh_api --paginate \
     "/repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
     --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name') || {
     echo "::error::Could not list the jobs of run $RUN_ID attempt $RUN_ATTEMPT — cannot tell whether a Metal lane failed"

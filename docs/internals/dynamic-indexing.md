@@ -187,6 +187,29 @@ element (any dense consumer) remains correct through `indexOf`, which searches a
 and returns the position of the entry. Transposing twice gives an ordering of `A` again (see
 `CompressedRowTransposeTests`).
 
+The reduced deltas of the sparse product use the same transpose and copy nothing, so a gradient
+reads the entries as they are when it is evaluated (a trained sparse weight changes between
+steps). `SegmentedWeightedSumComputation.deltaDependent` forms the input gradient
+`matmul(A, x).delta(x, ReduceAxis.OUT, g)` as the product of `cp(A).transpose()` with `g`, which
+is itself a `SegmentedWeightedSumComputation` that reads the memory of `A` in place. The gradient
+with respect to the stored entries, `delta(A, ReduceAxis.OUT, g)`, is a
+`SegmentedOuterProductComputation`: one element per stored entry `k`,
+`Σ_w g[row(k), w] · x[column(k), w]`, where `row(k)` is read through
+`TraversalOrdering.memberSegments(segmentLength)` (a split-layout index of the row of each entry,
+index metadata derived once on the host). Neither delta forms a Jacobian, so both apply to
+matrices whose logical size exceeds `int` (see `CompressedRowDeltaTests`). The `ReduceAxis.IN`
+(forward-mode) deltas are the product of `A` with the input's tangent and the product with the
+input of a matrix whose entries are the tangent; the full Jacobian (`ReduceAxis.NONE`) has no
+reduced form, and the general implementation refuses it with an `UnsupportedOperationException`
+because the segmented product is not a `TraversableExpression`.
+
+```java
+CollectionProducer input = cp(x);
+CollectionProducer weights = cp(sparseMatrix);
+CollectionProducer inputGradient = matmul(cp(sparseMatrix), input).delta(input, ReduceAxis.OUT, cp(g));
+CollectionProducer entryGradient = matmul(weights, cp(x)).delta(weights, ReduceAxis.OUT, cp(g));
+```
+
 ### Scatter (Writing with Dynamic Indices)
 
 Write to positions specified by an index array:

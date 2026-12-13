@@ -295,6 +295,43 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 		assertRejected(null);
 	}
 
+	/** A well-formed string value is returned, escapes decoded. */
+	@Test(timeout = 10000)
+	public void strictStringReturnsValue() {
+		Assert.assertEquals("feature/x",
+				JsonFieldExtractor.extractStrictString("{\"branch\":\"feature\\/x\"}", "branch"));
+	}
+
+	/** An absent field and an explicit {@code null} both read as {@code null}. */
+	@Test(timeout = 10000)
+	public void strictStringAbsentOrNullIsNull() {
+		Assert.assertNull(JsonFieldExtractor.extractStrictString("{\"a\":1}", "branch"));
+		Assert.assertNull(JsonFieldExtractor.extractStrictString("{\"branch\":null}", "branch"));
+	}
+
+	/**
+	 * A non-string value is refused. The lenient extractor would instead read
+	 * the next quoted run in the document — here {@code other}'s key — as the
+	 * field's value.
+	 */
+	@Test(timeout = 10000)
+	public void strictStringRejectsNonStringValue() {
+		String json = "{\"branch\":123,\"other\":\"feature/x\"}";
+
+		Assert.assertEquals("other", JsonFieldExtractor.extractString(json, "branch"));
+		assertStringRejected(json);
+		assertStringRejected("{\"branch\":[\"feature/x\"]}");
+		assertStringRejected("{\"branch\":{\"name\":\"feature/x\"}}");
+	}
+
+	/** A body that is not a JSON object is refused. */
+	@Test(timeout = 10000)
+	public void strictStringRejectsMalformedBody() {
+		assertStringRejected("{\"branch\":\"feature/x\"");
+		assertStringRejected("\"feature/x\"");
+		assertStringRejected(null);
+	}
+
 	/**
 	 * The core of the opencode brace-in-string fix: a {@code '}'} inside a
 	 * string value is a literal, not the object's close, so a single balanced
@@ -538,6 +575,21 @@ public class JsonFieldExtractorTest extends TestSuiteBase {
 	private static void assertRejected(String json) {
 		try {
 			JsonFieldExtractor.extractStrictStringArray(json, "roles");
+			Assert.fail("Expected IllegalArgumentException for " + json);
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNotNull(expected.getMessage());
+		}
+	}
+
+	/**
+	 * Asserts that {@link JsonFieldExtractor#extractStrictString} refuses
+	 * {@code json} for the {@code branch} field with a non-null message.
+	 *
+	 * @param json the JSON body expected to be rejected
+	 */
+	private static void assertStringRejected(String json) {
+		try {
+			JsonFieldExtractor.extractStrictString(json, "branch");
 			Assert.fail("Expected IllegalArgumentException for " + json);
 		} catch (IllegalArgumentException expected) {
 			Assert.assertNotNull(expected.getMessage());

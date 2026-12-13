@@ -16,6 +16,9 @@
 
 package org.almostrealism.time.computations.test;
 
+import io.almostrealism.collect.TraversableExpression;
+import io.almostrealism.compute.ParallelProcess;
+import io.almostrealism.compute.Process;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -24,6 +27,9 @@ import org.almostrealism.util.FirFilterTestFeatures;
 import org.almostrealism.util.TestSuiteBase;
 import org.almostrealism.util.TestDepth;
 import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Tests that {@link MultiOrderFilter} produces correct convolution results
@@ -176,6 +182,108 @@ public class MultiOrderFilterConvolutionTest extends TestSuiteBase implements Fi
 				.reshape(shape(channels, taps));
 
 		MultiOrderFilter.create(cp(series), cp(bank));
+	}
+
+	/**
+	 * Verifies that a per-sample time-varying filter whose input series is an uncompiled
+	 * <em>composite</em> producer (not a materialized buffer) has that input materialized once
+	 * at a kernel boundary by the optimizer, so the convolution reads it once per output sample
+	 * rather than re-evaluating the whole composite once per tap.
+	 *
+	 * <p>The single-channel time-varying convolution reads its input {@code filterOrder + 1} times
+	 * per output sample by a runtime window index. Left inline, a composite input is re-evaluated
+	 * on every one of those reads. {@link MultiOrderFilter#optimize(io.almostrealism.compute.ProcessContext, io.almostrealism.compute.Process)}
+	 * requests isolation of that input so {@code Process.optimize} evaluates it once into a buffer.
+	 * After optimization the input's underlying producer is therefore an isolated (non-traversable)
+	 * process rather than the embedded composite.</p>
+	 *
+	 * <p>A filter with flat {@code [taps]} coefficients over the <em>same</em> composite input is
+	 * the control: it is not per-sample time-varying, so the per-sample materialization does not
+	 * apply and the generic optimizer leaves the input inline. This is what fails if the
+	 * materialization request is removed — the per-sample input would then stay inline like the
+	 * flat one.</p>
+	 */
+	@Test(timeout = 60000)
+	public void perSampleInputMaterializedByOptimizer() {
+		int signalSize = 256;
+		int filterOrder = 20;
+		int sampleRate = 44100;
+
+		PackedCollection signal = twoToneSignal(signalSize);
+		PackedCollection gain = integers(0, signalSize).multiply(1.0 / signalSize).add(0.25).evaluate();
+		PackedCollection cutoffs = rampCutoffs(signalSize);
+
+		MultiOrderFilter perSample = lowPass(
+				compositeInput(signal, gain), cp(cutoffs), sampleRate, filterOrder);
+		assertTrue("Per-sample composite input should be materialized after optimization",
+				seriesInputMaterialized((Process<?, ?>) perSample.optimize()));
+
+		MultiOrderFilter flat = lowPass(
+				compositeInput(signal, gain), c(5000.0), sampleRate, filterOrder);
+		assertFalse("Flat (non-time-varying) composite input should stay inline after optimization",
+				seriesInputMaterialized((Process<?, ?>) flat.optimize()));
+
+		PackedCollection effective = cp(signal).multiply(cp(gain)).evaluate();
+		PackedCollection result = lowPass(
+				compositeInput(signal, gain), cp(cutoffs), sampleRate, filterOrder).evaluate();
+		assertPerSampleLowPass(effective, cutoffs, result, sampleRate, filterOrder);
+	}
+
+	/**
+	 * Verifies that a single-row {@code [1, taps]} coefficient bank is <em>not</em> treated as
+	 * per-sample time-varying: {@link MultiOrderFilter#create} classifies such a bank as a
+	 * one-channel, non-time-varying filter (its leading dimension is not one row per output
+	 * sample), so the per-sample input materialization must not apply and the composite input
+	 * must stay inline after optimization, exactly like the flat {@code [taps]} control.
+	 *
+	 * <p>This pins the boundary of the {@code perSampleTimeVarying} detection: a multi-dimensional
+	 * bank is only per-sample time-varying when its leading dimension equals the output size, as
+	 * {@code create} requires — not merely because the bank has more than one dimension.</p>
+	 */
+	@Test(timeout = 60000)
+	public void singleRowBankStaysInline() {
+		int signalSize = 256;
+		int filterOrder = 20;
+		int sampleRate = 44100;
+
+		PackedCollection signal = twoToneSignal(signalSize);
+		PackedCollection gain = integers(0, signalSize).multiply(1.0 / signalSize).add(0.25).evaluate();
+
+		CollectionProducer singleRowBank =
+				lowPassCoefficients(c(5000.0), sampleRate, filterOrder).reshape(1, filterOrder + 1);
+
+		MultiOrderFilter singleRow = MultiOrderFilter.create(
+				compositeInput(signal, gain), singleRowBank);
+		assertFalse("Single-row [1, taps] bank is not per-sample time-varying; input should stay inline",
+				seriesInputMaterialized((Process<?, ?>) singleRow.optimize()));
+	}
+
+	/**
+	 * A per-sample input series that is a genuine composite producer (signal times gain), not a
+	 * materialized buffer, so the per-tap-inlining of an un-materialized input is observable.
+	 *
+	 * @param signal the base signal, shape {@code [signalSize]}
+	 * @param gain   a per-sample gain, shape {@code [signalSize]}
+	 * @return the composite input producer, traversed per element
+	 */
+	private CollectionProducer compositeInput(PackedCollection signal, PackedCollection gain) {
+		return c(traverseEach(cp(signal))).multiply(cp(gain));
+	}
+
+	/**
+	 * Reports whether the input series of an optimized filter has been materialized into a kernel
+	 * boundary (its underlying producer is isolated, so not a {@link TraversableExpression} the
+	 * convolution would inline) rather than left as an embedded composite.
+	 *
+	 * @param optimizedFilter the filter after {@code optimize()}
+	 * @return {@code true} if the input series is materialized, {@code false} if still inline
+	 */
+	private boolean seriesInputMaterialized(Process<?, ?> optimizedFilter) {
+		List<Process<?, ?>> filterChildren = new ArrayList<>(((ParallelProcess<?, ?>) optimizedFilter).getChildren());
+		Process<?, ?> series = filterChildren.get(1);
+		List<Process<?, ?>> seriesChildren = new ArrayList<>(((ParallelProcess<?, ?>) series).getChildren());
+		Process<?, ?> inner = seriesChildren.isEmpty() ? series : seriesChildren.get(0);
+		return !(inner instanceof TraversableExpression);
 	}
 
 	/**

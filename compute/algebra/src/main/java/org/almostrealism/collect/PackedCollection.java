@@ -54,7 +54,6 @@ import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
-import java.util.OptionalInt;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
@@ -247,7 +246,7 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * The number of elements of backing memory, fixed when the collection is created so that
 	 * bounds checks on every write do not ask the ordering again (which may read its index
-	 * collections back to the host); see {@link #computePhysicalLength()}.
+	 * collections back to the host); see {@link TraversalPolicy#getPhysicalLength()}.
 	 */
 	private final long physicalLength;
 
@@ -345,7 +344,7 @@ public class PackedCollection extends MemoryDataAdapter
 		}
 
 		this.shape = shape.traverse(order).traverse(traversalAxis);
-		this.physicalLength = computePhysicalLength();
+		this.physicalLength = this.shape.getPhysicalLength();
 		setDelegate(delegate, delegateOffset);
 		init();
 	}
@@ -366,24 +365,10 @@ public class PackedCollection extends MemoryDataAdapter
 	}
 
 	/**
-	 * Computes the number of elements of backing memory for this collection's shape: the
-	 * {@link TraversalOrdering#getLength() physical length} of the shape's ordering when it
-	 * reports one (at least one element, since memory cannot be empty), so that a compact or
-	 * sparse collection stores only its entries, and otherwise the
-	 * {@link TraversalPolicy#getTotalInputSizeLong() total input size}.
-	 *
-	 * @return the length of the backing memory
-	 */
-	private long computePhysicalLength() {
-		OptionalInt physical = shape.getOrder() == null ? OptionalInt.empty() : shape.getOrder().getLength();
-		return physical.isPresent() ? Math.max(1, physical.getAsInt()) : shape.getTotalInputSizeLong();
-	}
-
-	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>This is the {@link #computePhysicalLength() length of the backing memory},
-	 * which is what is allocated for a collection that has no delegate.</p>
+	 * <p>This is the {@link TraversalPolicy#getPhysicalLength() length of the backing memory}
+	 * of its shape, which is what is allocated for a collection that has no delegate.</p>
 	 */
 	@Override
 	public int getDelegatedLength() {
@@ -1050,12 +1035,12 @@ public class PackedCollection extends MemoryDataAdapter
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>If both this collection and the new shape carry an ordering, the ordering of the new
-	 * shape addresses what this collection's own ordering addresses (the same ordering, or another
-	 * view of the same entries, such as the transpose of a sparse matrix): the delegate of this
-	 * collection, read as the delegate reads itself, or the memory of a collection that owns its
-	 * memory. The result views that through the new ordering; nesting it in this collection would
-	 * apply both orderings.</p>
+	 * <p>If the ordering of the new shape {@link TraversalPolicy#readsSameMembers reads the
+	 * members} this collection's own ordering reads (the same ordering, or another view of the
+	 * same entries, such as the transpose of a sparse matrix), the result views the delegate of
+	 * this collection, or the memory of a collection that owns its memory, directly through it;
+	 * nesting it in this collection would apply both orderings. Any other ordering of the new
+	 * shape is composed with this collection's ordering.</p>
 	 */
 	@Override
 	public PackedCollection reshape(TraversalPolicy shape) {
@@ -1066,7 +1051,7 @@ public class PackedCollection extends MemoryDataAdapter
 			return this;
 		}
 
-		boolean physical = shape.getOrder() != null && getDelegateOrdering() != null;
+		boolean physical = getShape().readsSameMembers(shape);
 		boolean owned = getDelegate() == null;
 		MemoryData target = !physical ? this : owned ? new BytesView(getMem(), getOffset() + getDelegatedLength()) : getDelegate();
 		int offset = !physical ? 0 : owned ? getOffset() : getDelegateOffset();

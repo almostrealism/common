@@ -19,6 +19,8 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.Server;
+import io.flowtree.job.AbstractJobFactory;
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
@@ -41,7 +43,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -89,6 +90,7 @@ import io.flowtree.submission.PhaseConfigResolver;
  *   <tr><td>POST</td><td>/api/submit</td><td>{@code {"prompt":"...","targetBranch":"...","repoUrl":"...","createWorkstreamIfMissing":true}}</td><td>Submit a job, resolving the workstream from the request body and optionally creating it</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams</td><td>{@code {"defaultBranch":"...","baseBranch":"...","planningDocument":"..."}}</td><td>Register a new workstream (auto-creates Slack channel)</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/update</td><td>{@code {"channelId":"...","channelName":"..."}}</td><td>Update an existing workstream</td></tr>
+ *   <tr><td>POST</td><td>/api/workstreams/{id}/settled-ci</td><td>{@code {"branch":"..."}}</td><td>Start the workstream's settled CI for a branch without a job ending — see {@link SettledCiHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/archive|/unarchive|/delete</td><td>{@code {"archiveSlackChannel":true}} or {@code {"force":false}}</td><td>Archive, unarchive, or delete a workstream — see {@link WorkstreamLifecycleHandler}</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a status event for the workstream</td></tr>
  *   <tr><td>POST</td><td>/api/workstreams/{id}/jobs/{jobId}</td><td>{@code {"jobId":"...","status":"..."}}</td><td>Receive a job status event</td></tr>
@@ -154,10 +156,10 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
      * Matches {@code /api/workstreams/{wsId}} with optional {@code /jobs/{jobId}}
      * and optional action suffix ({@code /messages}, {@code /submit},
      * {@code /update}, {@code /archive}, {@code /unarchive}, {@code /delete},
-     * {@code /blocked}).
+     * {@code /blocked}, {@code /settled-ci}).
      */
     private static final Pattern WORKSTREAM_PATTERN = Pattern.compile(
-        "/api/workstreams/([^/]+)(?:/jobs/([^/]+))?(/messages|/submit|/update|/archive|/unarchive|/delete|/blocked)?"
+        "/api/workstreams/([^/]+)(?:/jobs/([^/]+))?(/messages|/submit|/update|/archive|/unarchive|/delete|/blocked|/settled-ci)?"
     );
 
     /**
@@ -195,6 +197,9 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
 
     /** Handles all {@code /api/github/proxy} requests and GitHub PR creation. */
     private final GitHubProxyHandler githubProxyHandler;
+
+    /** Starts a workstream's settled CI on job completion and on demand. */
+    private final SettledCiHandler settledCiHandler;
 
     /** Answers {@code GET /api/runners/select} and {@code GET /api/runners} for CI. */
     private final RunnerQueryHandler runnerQueryHandler;
@@ -337,6 +342,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         super(port);
         this.notifiers = new NotifierRegistry(primaryNotifier, notifiersByWorkspace);
         this.githubProxyHandler = new GitHubProxyHandler(githubOrgTokens);
+        this.settledCiHandler = new SettledCiHandler(notifiers::workstreamFor, githubProxyHandler, bodyReader);
         this.runnerQueryHandler = new RunnerQueryHandler(new RunnerMonitor(githubProxyHandler));
         this.autoPrPublisher = new AutoPullRequestPublisher(githubProxyHandler);
         this.secretsHandler = new SecretsRequestHandler(notifiers);
@@ -828,6 +834,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                     return handleSubmit(session, workstreamId);
                 } else if ("/update".equals(suffix)) {
                     return workstreamRegistrationHandler().handleUpdate(session, workstreamId);
+                } else if ("/settled-ci".equals(suffix)) {
+                    return settledCiHandler.handleStart(session, workstreamId);
                 } else if ("/archive".equals(suffix)) {
                     return lifecycleHandler().handleArchive(session, workstreamId);
                 } else if ("/unarchive".equals(suffix)) {
@@ -931,6 +939,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         String limitsError = limits.validationError();
         if (limitsError != null) return errorResponse(limitsError);
 
+        // Labels and the deduplication mode travel unencoded in the job wire
+        // format, so a value that would not decode as written is refused here.
+        String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
+        try {
+            JsonFieldExtractor.extractStringObject(body, "requiredLabels").forEach(AbstractJobFactory::requireEncodableLabel);
+            JobFactory.requireUnencodedEntry("deduplicationMode", deduplicationMode);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
+
         // Reject automated jobs when the gate is closed
         boolean automated = JsonFieldExtractor.extractBoolean(body, "automated");
         if (automated && !automatedJobs.isAccepting()) {
@@ -955,6 +973,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         Workstream workstream = resolution.workstream();
         boolean workstreamCreated = !resolution.existing();
         String workstreamId = workstream.getWorkstreamId();
+
+        // The effective labels may be workstream defaults loaded from configuration,
+        // which nothing above has checked, so they are checked before any are applied.
+        Map<String, String> requiredLabels = workstream.requiredLabelsWith(
+                JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
+        try {
+            requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
 
         // Resolved only as a dependent-repo match: decline rather than review
         // the wrong checkout (see method javadoc). Before the git-identity
@@ -1031,7 +1059,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         String jobDescription = JsonFieldExtractor.extractString(body, "description");
         boolean protectTestFiles = JsonFieldExtractor.extractBoolean(body, "protectTestFiles");
         boolean enforceChanges = JsonFieldExtractor.extractBoolean(body, "enforceChanges");
-        String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
         int maxDeduplicationPasses = JsonFieldExtractor.extractInt(body, "maxDeduplicationPasses");
         boolean autoCreatePr = JsonFieldExtractor.extractBoolean(body, "autoCreatePr");
         boolean createPrAsDraft = JsonFieldExtractor.extractBoolean(body, "createPrAsDraft");
@@ -1057,7 +1084,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
 
         if (shellJob) {
             return shellCommandSubmissionHandler().handle(workstream, command, targetBranch, repoUrl,
-                    JsonFieldExtractor.extractStringObject(body, "requiredLabels"), delaySeconds, selfNotify);
+                    requiredLabels, delaySeconds, selfNotify);
         }
 
         // Start from the workstream's job defaults, then apply request overrides
@@ -1163,10 +1190,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             }
         }
 
-        // Required labels for Node routing (e.g., {"platform": "macos"}).
-        // Job-level labels take precedence; fall back to workstream-level defaults when absent.
-        Map<String, String> requiredLabels = workstream.requiredLabelsWith(
-                JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
+        // Required labels for Node routing (e.g., {"platform": "macos"}), resolved and checked above.
         for (Map.Entry<String, String> entry : requiredLabels.entrySet()) {
             factory.setRequiredLabel(entry.getKey(), entry.getValue());
         }
@@ -1335,10 +1359,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             autoPrPublisher.discard(jobId);
         }
 
-        // A job that changed nothing — or only .ftignore-marked paths — ends the
-        // review loop: start the workstream's settled CI.
-        Workstream settled = event.isSettledWithoutReview() ? notifiers.workstreamFor(workstreamId) : null;
-        if (settled != null) settled.startSettledCi(githubProxyHandler, event.getTargetBranch());
+        settledCiHandler.onJobCompleted(workstreamId, event);
 
         // Every status event is also a liveness signal, so the stuck-job
         // scanner sees progress without the agent posting anything extra.
@@ -1416,41 +1437,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
      */
     private String readBody(IHTTPSession session) {
         return bodyReader.read(session);
-    }
-
-    /**
-     * Applies {@code value} to {@code setter} and converts any
-     * {@link IllegalArgumentException} thrown by the setter into a 400
-     * response built by {@code errorBuilder} so request handlers can
-     * short-circuit with a single {@code return}.  Returns {@code null}
-     * (no error) when the value is empty or successfully applied.
-     *
-     * @param value        the candidate value, or {@code null}/empty for a no-op
-     * @param setter       the setter to invoke on the candidate value
-     * @param errorBuilder factory that wraps a message into a 400 response
-     * @return an error response, or {@code null} on success
-     */
-    static Response applyValidated(String value, Consumer<String> setter,
-                                   Function<String, Response> errorBuilder) {
-        if (value == null || value.isEmpty()) return null;
-        try {
-            setter.accept(value);
-            return null;
-        } catch (IllegalArgumentException e) {
-            return errorBuilder.apply(e.getMessage());
-        }
-    }
-
-    /**
-     * Convenience overload of {@link #applyValidated(String, Consumer, Function)}
-     * that uses this endpoint's own 400-response factory.
-     *
-     * @param value  the candidate value
-     * @param setter the setter to invoke on the candidate value
-     * @return an error response, or {@code null} on success
-     */
-    private Response applyValidated(String value, Consumer<String> setter) {
-        return applyValidated(value, setter, this::errorResponse);
     }
 
     /**

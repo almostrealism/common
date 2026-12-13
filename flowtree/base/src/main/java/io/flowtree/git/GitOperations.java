@@ -991,10 +991,13 @@ public class GitOperations implements ConsoleFeatures {
      * @param targetPath the local directory to clone into
      * @throws IOException          if the process cannot be started
      * @throws InterruptedException if the current thread is interrupted
+     * @throws IllegalArgumentException if {@code repoUrl} fails
+     *         {@link RepositoryUrl#requireSafeRemote()}; no git process is started
      * @throws RuntimeException     if the clone exits with a non-zero code
      */
     public void cloneRepository(String repoUrl, String targetPath)
             throws IOException, InterruptedException {
+        new RepositoryUrl(repoUrl).requireSafeRemote();
         File targetDir = new File(targetPath);
         File parentDir = targetDir.getParentFile();
         if (parentDir != null && !parentDir.exists()) {

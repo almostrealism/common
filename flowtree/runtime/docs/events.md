@@ -66,6 +66,7 @@ These fields are set via the `withGitInfo()` builder method after git operations
 | `stagedFiles` | `List<String>` | `emptyList()` | List of file paths that were staged and committed. |
 | `skippedFiles` | `List<String>` | `emptyList()` | List of file paths that were skipped during staging, with reasons (e.g., "(excluded pattern)", "(exceeds 1.0 MB)", "(binary file)", "(protected - exists on base branch)"). |
 | `pushed` | `boolean` | `false` | Whether the commit was pushed to origin. |
+| `onlyIgnoredChanges` | `boolean` | `false` | Whether every file the job committed falls under a directory marked `.ftignore` (see "The `.ftignore` marker" in `tools/ci/README.md`). Set by `GitCommitHandler#describe` through `withOnlyIgnoredChanges()`, separately from `withGitInfo()`: `true` only when the commit was pushed, nothing was skipped, no dependent repository was pushed, and `FtignoreMatcher.allIgnored` holds for the staged files against the markers of the commit's trusted parent tree. `isSettledWithoutReview()` is `true` for a successful job with a target branch that either changed nothing (`isSuccessWithoutChanges()`) or changed only ignored paths; `FlowTreeApiEndpoint#handleStatusEvent` reads it to settle the review loop instead of starting another review round. |
 
 ### Error Fields
 
@@ -121,6 +122,7 @@ The base class declares getter methods for all Claude Code-specific fields, retu
 | `withGitInfo(branch, commitHash, staged, skipped, pushed)` | `this` | Sets all git-related fields. |
 | `withPullRequestUrl(url)` | `this` | Sets the pull request URL. |
 | `withSelfNotify(selfNotify)` | `this` | Sets whether this event should wake the job's own workstream. |
+| `withOnlyIgnoredChanges(onlyIgnoredChanges)` | `this` | Sets whether every committed change falls under an `.ftignore`-marked directory. |
 
 ### Protected Setters
 
@@ -334,6 +336,7 @@ Events are serialized to JSON in `GitManagedJob.buildEventJson()` using Jackson 
   "targetBranch": "string | null",
   "commitHash": "string | null",
   "pushed": true | false,
+  "onlyIgnoredChanges": true | false,
   "stagedFiles": ["string", ...],
   "skippedFiles": ["string (reason)", ...],
   "pullRequestUrl": "string | null",
@@ -365,6 +368,7 @@ Events are serialized to JSON in `GitManagedJob.buildEventJson()` using Jackson 
 | `targetBranch` | `getTargetBranch()` | string/null | `null` when no git management is active. |
 | `commitHash` | `getCommitHash()` | string/null | Full SHA hash of the commit, or `null`. |
 | `pushed` | `isPushed()` | boolean | `true` only when files were committed and pushed to origin. |
+| `onlyIgnoredChanges` | `isOnlyIgnoredChanges()` | boolean | `true` when every committed file is under an `.ftignore`-marked directory; see [Git Fields](#git-fields). |
 | `stagedFiles` | `getStagedFiles()` | array | Empty array when no files were staged. |
 | `skippedFiles` | `getSkippedFiles()` | array | Each entry includes a reason suffix in parentheses. |
 | `pullRequestUrl` | `getPullRequestUrl()` | string/null | GitHub PR URL or `null`. |

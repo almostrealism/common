@@ -16,15 +16,23 @@
 
 package org.almostrealism.studio.persistence;
 
+import com.google.protobuf.MessageLite;
 import io.almostrealism.code.Precision;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
+import org.almostrealism.audio.data.InstrumentClassification;
+import org.almostrealism.audio.data.OverridableValue;
+import org.almostrealism.audio.data.SampleOrigin;
+import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.WaveFeatures;
 import org.almostrealism.audio.data.WaveTags;
 import org.almostrealism.audio.similarity.PrototypeIndexData;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.PitchSystem;
+import org.almostrealism.audio.tone.ScaleShape;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 import org.almostrealism.persist.assets.CollectionEncoder;
@@ -41,11 +49,13 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -257,32 +267,21 @@ public class AudioLibraryPersistence {
 	 * @throws IOException if writing fails
 	 */
 	public static void saveLibrary(AudioLibrary library, boolean includeAudio, Supplier<OutputStream> out) throws IOException {
-		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
 		List<WaveDetails> details = library.allDetails().toList();
+		PrototypeIndexData prototypeIndex = library.getPrototypeIndex();
+		Consumer<Audio.AudioLibraryData.Builder> lastBatch = data -> {
+			if (prototypeIndex != null) data.setPrototypeIndex(encodePrototypeIndex(prototypeIndex));
+		};
 
-		int byteCount = 0;
-
-		if (details.isEmpty() && library.getPrototypeIndex() != null) {
-			data.setPrototypeIndex(encodePrototypeIndex(library.getPrototypeIndex()));
+		if (details.isEmpty() && prototypeIndex != null) {
+			Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
+			lastBatch.accept(data);
 			writeBatch(data, out);
 			return;
 		}
 
-		for (int i = 0; i < details.size(); i++) {
-			Audio.WaveDetailData d = encode(details.get(i), includeAudio);
-			byteCount += d.getSerializedSize();
-			data.putInfo(d.getIdentifier(), d);
-
-			if (byteCount > batchSize || i == details.size() - 1) {
-				if (i == details.size() - 1 && library.getPrototypeIndex() != null) {
-					data.setPrototypeIndex(encodePrototypeIndex(library.getPrototypeIndex()));
-				}
-
-				writeBatch(data, out);
-				data = Audio.AudioLibraryData.newBuilder();
-				byteCount = 0;
-			}
-		}
+		writeBatches("entries", details.stream().map(d -> encode(d, includeAudio)).iterator(),
+				(data, d) -> data.putInfo(d.getIdentifier(), d), lastBatch, out);
 	}
 
 	/**
@@ -294,30 +293,55 @@ public class AudioLibraryPersistence {
 	 * @throws IOException if writing fails
 	 */
 	public static void saveRecordings(List<Audio.WaveRecording> recordings, Supplier<OutputStream> out) throws IOException {
-		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
+		writeBatches("recordings", recordings.iterator(),
+				Audio.AudioLibraryData.Builder::addRecordings, data -> { }, out);
+	}
 
+	/**
+	 * Writes the given items into successive {@link Audio.AudioLibraryData} batches, each to the
+	 * next stream the supplier provides.
+	 *
+	 * <p>Items are added to the current batch in order. Once the serialized size of the items in
+	 * a batch exceeds {@link #batchSize}, or the last item has been added, the batch is written,
+	 * logged with the number of items it holds, and a new batch is started. Nothing is written for
+	 * an empty iterator. This is the batch layout every writer of library batch files shares, so
+	 * that {@link LibraryDestination#load()} reads them back the same way whatever they hold.</p>
+	 *
+	 * @param label     what the items are, as reported in the log line for each batch
+	 * @param items     the items to write; consumed lazily, so only one batch is held at a time
+	 * @param add       adds one item to a batch
+	 * @param lastBatch completes the final batch before it is written, for content that belongs
+	 *                  once at the end of the sequence
+	 * @param out       supplier of an output stream for each batch
+	 * @param <T>       the protobuf message type of the items
+	 * @throws IOException if writing fails
+	 */
+	static <T extends MessageLite> void writeBatches(String label, Iterator<T> items,
+													 BiConsumer<Audio.AudioLibraryData.Builder, T> add,
+													 Consumer<Audio.AudioLibraryData.Builder> lastBatch,
+													 Supplier<OutputStream> out) throws IOException {
+		Audio.AudioLibraryData.Builder data = Audio.AudioLibraryData.newBuilder();
+		int count = 0;
 		int byteCount = 0;
 
-		for (int i = 0; i < recordings.size(); i++) {
-			Audio.WaveRecording d = recordings.get(i);
-			byteCount += d.getSerializedSize();
-			data.addRecordings(d);
+		while (items.hasNext()) {
+			T item = items.next();
+			byteCount += item.getSerializedSize();
+			add.accept(data, item);
+			count++;
 
-			if (byteCount > batchSize || i == recordings.size() - 1) {
-				OutputStream o = out.get();
+			boolean last = !items.hasNext();
 
-				try {
-					data.build().writeTo(o);
-					Console.root.features(AudioLibraryPersistence.class)
-							.log("Wrote " + data.getRecordingsCount() +
-									" recordings (" + byteCount + " bytes)");
+			if (byteCount > batchSize || last) {
+				if (last) lastBatch.accept(data);
 
-					data = Audio.AudioLibraryData.newBuilder();
-					byteCount = 0;
-					o.flush();
-				} finally {
-					o.close();
-				}
+				writeBatch(data, out);
+				Console.root.features(AudioLibraryPersistence.class)
+						.log("Wrote " + count + " " + label + " (" + byteCount + " bytes)");
+
+				data = Audio.AudioLibraryData.newBuilder();
+				count = 0;
+				byteCount = 0;
 			}
 		}
 	}
@@ -792,6 +816,12 @@ public class AudioLibraryPersistence {
 		}
 		if (details.getIdentifier() != null) data.setIdentifier(details.getIdentifier());
 		if (details.getRank() != null) data.setRank(details.getRank());
+		if (!details.getInstrumentValue().isEmpty()) data.setInstrument(encodeInstrument(details.getInstrumentValue()));
+		if (!details.getKeyValue().isEmpty()) data.setKey(encodeKey(details.getKeyValue()));
+		if (!details.getTempoValue().isEmpty()) data.setTempo(encodeTempo(details.getTempoValue()));
+		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
+		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
+		if (details.hasOrigin()) data.setOrigin(encodeOrigin(details.getOrigin()));
 		if (audioPrecision != null) {
 			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
 		}
@@ -887,8 +917,198 @@ public class AudioLibraryPersistence {
 			details.putTags(decodeTagSet(tagSet));
 		}
 		if (data.hasRank()) details.setRank(data.getRank());
+		if (data.hasInstrument()) {
+			Audio.InstrumentEstimate instrument = data.getInstrument();
+			if (instrument.hasComputed()) details.setComputedInstrument(decodeInstrument(instrument.getComputed()));
+			if (instrument.hasUser()) details.setInstrumentOverride(decodeInstrument(instrument.getUser()));
+		}
+		if (data.hasKey()) {
+			Audio.KeyEstimate key = data.getKey();
+			if (key.hasComputed()) details.setComputedKey(decodeKey(key.getComputed()));
+			if (key.hasUser()) details.setKeyOverride(decodeKey(key.getUser()));
+		}
+		if (data.hasTempo()) {
+			Audio.TempoEstimate tempo = data.getTempo();
+			if (tempo.hasComputed()) details.setComputedTempo(decodeTempo(tempo.getComputed()));
+			if (tempo.hasUser()) details.setTempoOverride(decodeTempo(tempo.getUser()));
+		}
+		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
+		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
+		if (data.hasOrigin()) details.setOrigin(decodeOrigin(data.getOrigin()));
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
 		return details;
+	}
+
+	/**
+	 * Encodes the populated slots of an instrument/type classification.
+	 *
+	 * @param value the computed and override slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots
+	 */
+	private static Audio.InstrumentEstimate encodeInstrument(OverridableValue<InstrumentClassification> value) {
+		Audio.InstrumentEstimate.Builder out = Audio.InstrumentEstimate.newBuilder();
+		if (value.computed() != null) out.setComputed(encodeInstrument(value.computed()));
+		if (value.override() != null) out.setUser(encodeInstrument(value.override()));
+		return out.build();
+	}
+
+	/**
+	 * Encodes one instrument/type label, omitting the unset confidence and classifier.
+	 *
+	 * @param classification the classification to encode
+	 * @return the encoded classification
+	 */
+	private static Audio.InstrumentClassification encodeInstrument(InstrumentClassification classification) {
+		Audio.InstrumentClassification.Builder out = Audio.InstrumentClassification.newBuilder()
+				.setLabel(classification.label());
+		if (classification.confidence() != null) out.setConfidence(classification.confidence());
+		if (classification.classifierIdentifier() != null) {
+			out.setClassifierIdentifier(classification.classifierIdentifier());
+		}
+		return out.build();
+	}
+
+	/**
+	 * Decodes one instrument/type label; absent optional fields decode to {@code null}.
+	 *
+	 * @param data the protobuf classification
+	 * @return the decoded classification
+	 */
+	private static InstrumentClassification decodeInstrument(Audio.InstrumentClassification data) {
+		return new InstrumentClassification(data.getLabel(),
+				data.hasConfidence() ? data.getConfidence() : null,
+				data.hasClassifierIdentifier() ? data.getClassifierIdentifier() : null);
+	}
+
+	/**
+	 * Encodes the populated slots of a musical key.
+	 *
+	 * @param value the computed and override slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots
+	 */
+	private static Audio.KeyEstimate encodeKey(OverridableValue<MusicalKey> value) {
+		Audio.KeyEstimate.Builder out = Audio.KeyEstimate.newBuilder();
+		if (value.computed() != null) out.setComputed(encodeKey(value.computed()));
+		if (value.override() != null) out.setUser(encodeKey(value.override()));
+		return out.build();
+	}
+
+	/**
+	 * Encodes one musical key: its pitch system (as the stable proto number), its
+	 * tonic pitch class, its scale shape (interval pattern plus advisory name) and
+	 * confidence. The pitch-class-to-frequency mapping is not written — it is
+	 * reconstructed on demand from the system's {@code KeyboardTuning}.
+	 *
+	 * @param key the key to encode
+	 * @return the encoded key
+	 */
+	private static Audio.MusicalKey encodeKey(MusicalKey key) {
+		Audio.MusicalKey.Builder out = Audio.MusicalKey.newBuilder()
+				.setSystemValue(key.system().protoNumber())
+				.setTonic(key.tonicClass());
+
+		ScaleShape shape = key.scaleShape();
+		if (shape != null) {
+			Audio.ScaleReference.Builder scale = Audio.ScaleReference.newBuilder();
+			for (int interval : shape.intervals()) scale.addIntervals(interval);
+			if (shape.name() != null) scale.setName(shape.name());
+			out.setScale(scale);
+		}
+
+		if (key.confidence() != null) out.setConfidence(key.confidence());
+		return out.build();
+	}
+
+	/**
+	 * Decodes one musical key, resolving the pitch system through the
+	 * {@link PitchSystem} registry. A key whose system is unspecified or unknown
+	 * to this build, or whose tonic falls outside that system's period, decodes to
+	 * {@code null} ("no key") rather than to a guessed value. This is a deliberate
+	 * semantic change from the narrow representation, which decoded such data to a
+	 * non-null key carrying {@code UNKNOWN} sentinels; the general model has no
+	 * sentinel, so an unreadable key is modelled as the absence of a key.
+	 *
+	 * @param data the protobuf key
+	 * @return the decoded key, or {@code null} when no key can be read
+	 */
+	private static MusicalKey decodeKey(Audio.MusicalKey data) {
+		PitchSystem<?> system = PitchSystem.forNumber(data.getSystemValue());
+		if (system == null) return null;
+
+		int tonic = data.getTonic();
+		if (tonic < 0 || tonic >= system.period()) return null;
+
+		ScaleShape shape = null;
+		if (data.hasScale()) {
+			Audio.ScaleReference scale = data.getScale();
+			int[] intervals = new int[scale.getIntervalsCount()];
+			for (int i = 0; i < intervals.length; i++) intervals[i] = scale.getIntervals(i);
+			shape = new ScaleShape(intervals, scale.hasName() ? scale.getName() : null);
+		}
+
+		return new MusicalKey(system, tonic, shape, data.hasConfidence() ? data.getConfidence() : null);
+	}
+
+	/**
+	 * Encodes the populated slots of a tempo.
+	 *
+	 * @param value the computed and override slots; at least one is populated
+	 * @return the encoded estimate, carrying only the populated slots
+	 */
+	private static Audio.TempoEstimate encodeTempo(OverridableValue<Tempo> value) {
+		Audio.TempoEstimate.Builder out = Audio.TempoEstimate.newBuilder();
+		if (value.computed() != null) out.setComputed(encodeTempo(value.computed()));
+		if (value.override() != null) out.setUser(encodeTempo(value.override()));
+		return out.build();
+	}
+
+	/**
+	 * Encodes one tempo, omitting an unset confidence.
+	 *
+	 * @param tempo the tempo to encode
+	 * @return the encoded tempo
+	 */
+	private static Audio.TempoValue encodeTempo(Tempo tempo) {
+		Audio.TempoValue.Builder out = Audio.TempoValue.newBuilder().setBpm(tempo.bpm());
+		if (tempo.confidence() != null) out.setConfidence(tempo.confidence());
+		return out.build();
+	}
+
+	/**
+	 * Decodes one tempo; an absent confidence decodes to {@code null}.
+	 *
+	 * @param data the protobuf tempo
+	 * @return the decoded tempo
+	 */
+	private static Tempo decodeTempo(Audio.TempoValue data) {
+		return new Tempo(data.getBpm(), data.hasConfidence() ? data.getConfidence() : null);
+	}
+
+	/**
+	 * Encodes an origin verbatim, omitting only the components that are {@code null}.
+	 *
+	 * @param origin the origin to encode
+	 * @return the encoded origin
+	 */
+	private static Audio.SampleOrigin encodeOrigin(SampleOrigin origin) {
+		Audio.SampleOrigin.Builder out = Audio.SampleOrigin.newBuilder();
+		if (origin.sourceName() != null) out.setSourceName(origin.sourceName());
+		if (origin.packName() != null) out.setPackName(origin.packName());
+		if (origin.sourceUrl() != null) out.setSourceUrl(origin.sourceUrl());
+		return out.build();
+	}
+
+	/**
+	 * Decodes an origin verbatim; absent components decode to {@code null}.
+	 *
+	 * @param data the protobuf origin
+	 * @return the decoded origin
+	 */
+	private static SampleOrigin decodeOrigin(Audio.SampleOrigin data) {
+		return new SampleOrigin(
+				data.hasSourceName() ? data.getSourceName() : null,
+				data.hasPackName() ? data.getPackName() : null,
+				data.hasSourceUrl() ? data.getSourceUrl() : null);
 	}
 
 	/**
@@ -935,6 +1155,7 @@ public class AudioLibraryPersistence {
 				.setComputedAt(index.computedAt());
 
 		if (index.modelIdentifier() != null) builder.setModelIdentifier(index.modelIdentifier());
+		if (index.sampledIdentifierCount() > 0) builder.setSampledIdentifierCount(index.sampledIdentifierCount());
 
 		for (PrototypeIndexData.Community community : index.communities()) {
 			builder.addCommunities(Audio.PrototypeCommunity.newBuilder()
@@ -959,7 +1180,10 @@ public class AudioLibraryPersistence {
 				.toList();
 
 		String modelIdentifier = proto.getModelIdentifier().isBlank() ? null : proto.getModelIdentifier();
-		return new PrototypeIndexData(proto.getComputedAt(), modelIdentifier, communities);
+		int sampledIdentifierCount = proto.hasSampledIdentifierCount()
+				? (int) proto.getSampledIdentifierCount() : 0;
+		return new PrototypeIndexData(proto.getComputedAt(), modelIdentifier,
+				sampledIdentifierCount, communities);
 	}
 
 	/**

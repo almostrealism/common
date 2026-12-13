@@ -84,6 +84,20 @@ public interface ProcessContext {
 	int getDepth();
 
 	/**
+	 * Returns the {@link ProcessReaders reader counts} of the graph being optimized, which
+	 * tell how many readers would embed each process if it were not isolated.
+	 *
+	 * <p>Every context of one optimization pass shares the counts computed for the root of
+	 * that pass. A context created without a root, including any implementation that does
+	 * not track reader counts, reports a single reader for every process, but covers none of
+	 * them, so a decision that requires {@link ProcessReaders#hasSingleReader(Process) a
+	 * known single reader} is never made for it.</p>
+	 *
+	 * @return the reader counts of the graph being optimized, never {@code null}
+	 */
+	default ProcessReaders getReaders() { return ProcessReaders.unknown(); }
+
+	/**
 	 * Creates a base {@link ProcessContext} with default settings.
 	 *
 	 * <p>The returned context has depth 0 and uses the default optimization
@@ -95,5 +109,18 @@ public interface ProcessContext {
 	 */
 	static ProcessContext base() {
 		return new ProcessContextBase(0);
+	}
+
+	/**
+	 * Creates a base {@link ProcessContext} for an optimization pass that starts at the
+	 * given root, carrying the {@link ProcessReaders reader counts} of the graph below it.
+	 *
+	 * @param root the root of the process graph being optimized
+	 * @return a new base context with depth 0, the default optimization strategy, and the
+	 *         reader counts of the graph
+	 * @see #getReaders()
+	 */
+	static ProcessContext base(Process<?, ?> root) {
+		return new ProcessContextBase(0, ProcessReaders.of(root));
 	}
 }

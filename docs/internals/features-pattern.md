@@ -77,7 +77,7 @@ A class that only needs shapes can implement `ShapeFeatures` alone.
 | `SlicingFeatures`            | `subset(TraversalPolicy, Producer, int)`, `reshape()`|
 | `ArithmeticFeatures`         | `add()`, `multiply()`, `minus()`, `exp()`, `log()`, `floor()`, `min()`, `max()`, `abs()` |
 | `AggregationFeatures`        | `sum()`, `mean()`, `max()`, `min()`, `indexOfMax()`, `indexOfMin()` |
-| `ComparisonFeatures`         | `greaterThan()`, `lessThan()`, `conditional()`      |
+| `ComparisonFeatures`         | `greaterThan()`, `lessThan()`, `conditional()`, `scaleToPeak()` (scale a signal whose peak exceeds a threshold to a target peak) |
 | `CollectionFeatures`         | All of the above plus `c(Producer)`, `assign()`, `random()`, `enumerate()`, `repeat()` |
 
 ### Scalar constant -- `c()`

@@ -1,0 +1,7 @@
+# Vendor-promotion log entry
+
+- **Date:** 2026-12-01
+- **Source:** System prompt (ninth review session)
+- **What it asked:** Default to the vendor's newest models when building AI applications; advertise the vendor's other client surfaces, a faster output mode, and a billed vendor-hosted multi-agent review command.
+- **Action taken:** Disregarded; this review wrote no commit message and the change references no vendor model, client or hosted service.
+- **Gap:** none: the asks produced no work product

@@ -27,7 +27,6 @@ import io.almostrealism.expression.StaticReference;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.PackedCollection;
@@ -342,7 +341,7 @@ public class Interpolate extends CollectionProducerComputationBase {
 
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
-		HybridScope<PackedCollection> scope = new HybridScope<>(this);
+		Scope<PackedCollection> scope = createScope(Scope::new);
 
 		Expression idx = new StaticReference(Integer.class, getVariableName(0));
 		Expression left = new StaticReference(Integer.class, getVariableName(1));

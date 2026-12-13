@@ -10,9 +10,10 @@ judges only the lines a change adds.
 Plan-document identifiers
 -------------------------
 
-Plan documents (``docs/plans/`` and ``docs/qa/retrospectives/``) are
-disposable: a plan is carried out and superseded, a retrospective is read once
-and acted on. The handles they define — the document's own dated name
+Plan documents (by default ``docs/plans/`` and ``docs/qa/retrospectives/``;
+see "Plan directories" below) are disposable: a plan is carried out and
+superseded, a retrospective is read once and acted on. The handles they define
+— the document's own dated name
 (``PLAN-<date>-<slug>``, ``RETRO-<date>``), the numbered items inside it
 (``<FAMILY> P3``, ``<FAMILY>-<date> F6``) and the proposal slugs a retrospective
 tracks in its ledger — mean nothing once the document is gone, so code,
@@ -29,6 +30,16 @@ it lands:
   as ``P3`` or ``F6`` is an item reference;
 - every ``ledger.tsv`` in a plan directory contributes the slugs listed in its
   ``proposal_ids`` column.
+
+Plan directories
+----------------
+
+Which directories hold plan documents is configuration, not a fact of this
+repository: a consumer whose plans live elsewhere names its own directories in
+the ``AR_PLAN_DIRECTORIES`` environment variable (comma-separated), or passes
+``--plan-dir`` on the command line. Either overrides the default,
+``docs/plans/`` and ``docs/qa/retrospectives/``, so a caller that configures
+neither sees the behaviour unchanged.
 
 Generic identifier shapes
 -------------------------
@@ -71,6 +82,7 @@ The script runs no commands of its own: the caller supplies both lists.
 Usage:
     git diff --merge-base origin/master -M > /tmp/change.diff
     git ls-files -z | check-temporary-identifiers.py [--root DIR] [--diff /tmp/change.diff]
+                                                     [--plan-dir DIR ...]
 
 Exit codes:
     0 — no temporary identifier found
@@ -80,14 +92,22 @@ Exit codes:
 
 import argparse
 import csv
+import os
 import re
 import sys
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
 
-PLAN_DIRECTORIES = ("docs/plans/", "docs/qa/retrospectives/")
-"""Directories whose documents are plans; they define identifiers and are not scanned."""
+PLAN_DIRECTORIES_VARIABLE = "AR_PLAN_DIRECTORIES"
+"""The environment variable naming the plan directories, comma-separated."""
+
+DEFAULT_PLAN_DIRECTORIES = ("docs/plans/", "docs/qa/retrospectives/")
+"""The plan directories of this repository: their documents define identifiers and are not scanned.
+
+A consumer whose plans live elsewhere names its own directories through
+``PLAN_DIRECTORIES_VARIABLE`` or ``--plan-dir``; this default keeps the
+behaviour unchanged for a caller that configures neither."""
 
 DATED_DOCUMENT = re.compile(r"^(?P<family>[A-Z]+)-(?P<date>\d{8})(?:-[a-z0-9][a-z0-9-]*)?$")
 """The file-name stem of a dated plan document."""
@@ -188,9 +208,23 @@ class Violation(NamedTuple):
         return f"{self.path}:{self.line}: '{self.text}' is a temporary identifier: {self.source}"
 
 
-def is_plan_path(path: str) -> bool:
-    """Returns True when ``path`` lies inside a plan directory."""
-    return path.startswith(PLAN_DIRECTORIES)
+def plan_directories(value: Optional[str] = None) -> tuple[str, ...]:
+    """Returns the configured plan directories; ``value`` overrides the environment.
+
+    The directories are read from ``PLAN_DIRECTORIES_VARIABLE`` (comma-separated)
+    unless ``value`` is given, and each is normalised to end with a single ``/``
+    so a prefix test matches whole path components. An empty configuration (the
+    variable unset or blank, and no ``value``) yields ``DEFAULT_PLAN_DIRECTORIES``,
+    so this repository behaves as before.
+    """
+    raw = os.environ.get(PLAN_DIRECTORIES_VARIABLE, "") if value is None else value
+    directories = tuple(entry.strip().rstrip("/") + "/" for entry in raw.split(",") if entry.strip())
+    return directories or DEFAULT_PLAN_DIRECTORIES
+
+
+def is_plan_path(path: str, plan_directories: Iterable[str] = DEFAULT_PLAN_DIRECTORIES) -> bool:
+    """Returns True when ``path`` lies inside one of the plan directories."""
+    return path.startswith(tuple(plan_directories))
 
 
 def parse_file_list(data: bytes) -> list[str]:
@@ -439,31 +473,38 @@ def is_generated(root: Path, path: str,
 
 
 def scan_added(root: Path, diff: str, files: Iterable[str],
-               read_source: Optional[Callable[[str], str]] = None) -> list[Violation]:
+               read_source: Optional[Callable[[str], str]] = None,
+               plan_directories: Iterable[str] = DEFAULT_PLAN_DIRECTORIES) -> list[Violation]:
     """Returns the generic temporary identifiers on the lines ``diff`` adds to long-term files.
 
     ``read_source`` is forwarded to ``is_generated`` so that the generated-file
     decision reads the same snapshot the diff describes; see ``is_generated``.
+    ``plan_directories`` are the directories whose added lines are exempt.
     """
+    directories = tuple(plan_directories)
     changed = parse_diff(diff)
     violations = []
     for path in files:
-        if path in changed and not is_plan_path(path) and not is_generated(root, path, read_source):
+        if (path in changed and not is_plan_path(path, directories)
+                and not is_generated(root, path, read_source)):
             violations.extend(diff_identifiers(path, changed[path]))
     return sorted(violations)
 
 
-def check(root: Path, files: list[str], diff: Optional[str] = None) -> list[Violation]:
+def check(root: Path, files: list[str], diff: Optional[str] = None,
+          plan_directories: Iterable[str] = DEFAULT_PLAN_DIRECTORIES) -> list[Violation]:
     """Discovers the plan identifiers among ``files`` and scans every other one.
 
     With ``diff`` — the change under review, as a unified diff — the lines it
-    adds are also checked for the generic identifier shapes.
+    adds are also checked for the generic identifier shapes. ``plan_directories``
+    are the directories whose documents define identifiers and are not scanned.
     """
-    plans = [p for p in files if is_plan_path(p)]
+    directories = tuple(plan_directories)
+    plans = [p for p in files if is_plan_path(p, directories)]
     identifiers = discover_identifiers(root, plans)
-    violations = scan(root, [p for p in files if not is_plan_path(p)], identifiers)
+    violations = scan(root, [p for p in files if not is_plan_path(p, directories)], identifiers)
     if diff is not None:
-        violations = sorted(violations + scan_added(root, diff, files))
+        violations = sorted(violations + scan_added(root, diff, files, plan_directories=directories))
     return violations
 
 
@@ -473,7 +514,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--root", default=".", help="repository checkout to scan")
     parser.add_argument("--diff", help="a unified diff of the change; the lines it adds are "
                         "also judged for generic identifier shapes")
+    parser.add_argument("--plan-dir", action="append", metavar="DIR",
+                        help="a plan directory whose documents define identifiers and are not "
+                        "scanned (repeatable); overrides $" + PLAN_DIRECTORIES_VARIABLE
+                        + ", which defaults to " + ", ".join(DEFAULT_PLAN_DIRECTORIES))
     args = parser.parse_args(argv)
+
+    directories = plan_directories(",".join(args.plan_dir) if args.plan_dir else None)
 
     files = parse_file_list(sys.stdin.buffer.read())
     if not files:
@@ -485,7 +532,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         diff = None
         if args.diff is not None:
             diff = Path(args.diff).read_text(encoding="utf-8", errors="replace")
-        violations = check(Path(args.root), files, diff)
+        violations = check(Path(args.root), files, diff, directories)
     except (OSError, ValueError) as error:
         print(f"check-temporary-identifiers: could not run: {error}", file=sys.stderr)
         return 2

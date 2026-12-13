@@ -226,8 +226,18 @@ public class PdslToken {
 	/** The 1-based source column number where this token starts. */
 	private final int column;
 
+	/** The 1-based source line number where this token's lexeme ends. */
+	private final int endLine;
+
+	/** The 1-based source column number one past the last character of this token's lexeme. */
+	private final int endColumn;
+
 	/**
-	 * Construct a token with location information.
+	 * Construct a token whose source span is the width of its value. This is correct for every
+	 * token whose value equals its source lexeme — identifiers, numbers, keywords and operators —
+	 * so the end is {@code column + value.length()} on the same line. A token whose lexeme is wider
+	 * than its value (a {@link Type#STRING}, which drops its quotes and may unescape) must instead be
+	 * constructed with {@link #PdslToken(Type, String, int, int, int, int)} and its true end.
 	 *
 	 * @param type   the token type
 	 * @param value  the textual value
@@ -235,10 +245,28 @@ public class PdslToken {
 	 * @param column the source column (1-based)
 	 */
 	public PdslToken(Type type, String value, int line, int column) {
+		this(type, value, line, column, line, column + value.length());
+	}
+
+	/**
+	 * Construct a token with an explicit source span. Used when the lexeme is wider than the stored
+	 * value — a {@link Type#STRING} whose quotes are dropped and whose escapes are resolved — so that
+	 * the end position still covers the whole lexeme in the source.
+	 *
+	 * @param type      the token type
+	 * @param value     the textual value
+	 * @param line      the source line (1-based)
+	 * @param column    the source column (1-based)
+	 * @param endLine   the source line where the lexeme ends (1-based)
+	 * @param endColumn the source column one past the last character of the lexeme (1-based)
+	 */
+	public PdslToken(Type type, String value, int line, int column, int endLine, int endColumn) {
 		this.type = type;
 		this.value = value;
 		this.line = line;
 		this.column = column;
+		this.endLine = endLine;
+		this.endColumn = endColumn;
 	}
 
 	/** Returns the token type. */
@@ -252,6 +280,12 @@ public class PdslToken {
 
 	/** Returns the 1-based source column number. */
 	public int getColumn() { return column; }
+
+	/** Returns the 1-based source line where this token's lexeme ends. */
+	public int getEndLine() { return endLine; }
+
+	/** Returns the 1-based source column one past the last character of this token's lexeme. */
+	public int getEndColumn() { return endColumn; }
 
 	/**
 	 * Returns whether this token is spelled as a word: an identifier or a reserved word.

@@ -17,6 +17,7 @@
 package org.almostrealism.collect.computations;
 
 import io.almostrealism.code.Computation;
+import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
@@ -398,6 +399,19 @@ public class PackedCollectionRepeat
 		HardwareEvaluable<PackedCollection> hev = new HardwareEvaluable(getInputs().get(1)::get, null, null, false);
 		hev.setResultProcessor(out -> out.repeat(r));
 		return hev;
+	}
+
+	/**
+	 * Determines if this repetition results in a zero-valued output, which is the
+	 * case exactly when the repeated input collection is algebraically zero.
+	 *
+	 * @return true if the repeated output will be all zeros
+	 *
+	 * @see Algebraic#isZero()
+	 */
+	@Override
+	public boolean isZero() {
+		return Algebraic.isZero(getInputs().get(1));
 	}
 
 	/**

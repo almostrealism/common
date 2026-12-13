@@ -52,6 +52,9 @@ import java.util.stream.Stream;
  *       exceeds {@link #maxCount}.</li>
  *   <li><b>Narrow max optimization</b> - When enabled, skips isolation if max child
  *       parallelism exceeds target and context has sufficient parallelism.</li>
+ *   <li><b>Small fused work</b> - Skips isolation if the parent aggregates its children and,
+ *       kept in one kernel, they do too little work to pay for a separate kernel
+ *       (see {@link #isFusionFavored(ParallelProcessContext, long, long)}).</li>
  *   <li><b>Score comparison</b> - Skips isolation if it would result in a worse
  *       score than the current configuration.</li>
  *   <li><b>Score ratio check</b> - Skips isolation if current score is more than
@@ -176,6 +179,8 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 			isolate = false;
 		} else if (enableNarrowMax && max > targetCount && context.getCountLong() >= minCount) {
 			isolate = false;
+		} else if (isFusionFavored(context, cn, max)) {
+			isolate = false;
 		} else {
 			isolate = isIsolationScoreFavored(parent, cn, processed, counts);
 		}
@@ -184,6 +189,54 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 		// TODO  so that this strategy can cascade to another if
 		// TODO  it is not the last one in the chain
 		return generate(parent, children, isolate);
+	}
+
+	/**
+	 * Determines whether an aggregating parent and its children, kept in one kernel, do so
+	 * little work that a separate kernel for the children would cost more than it saves, as
+	 * decided by {@link ParallelismSettings#isFusionFavored(long, long)}.
+	 *
+	 * <p>The rule applies only when the context records an aggregation over more than
+	 * {@link ParallelismSettings#fusionMinAggregationCount} elements. Smaller aggregations
+	 * (a small matrix product, a pooling window) keep the boundaries the scores choose, which
+	 * the graphs built from them rely on. It also applies only when the parent is the
+	 * aggregation the context records, which is the case when its largest child has exactly
+	 * the parent's parallelism multiplied by the aggregation count. A context passes the
+	 * aggregation count of an enclosing reduction down to processes that do not aggregate
+	 * themselves, and for those the premise below does not hold.</p>
+	 *
+	 * <p>A parent that aggregates a child of greater parallelism reads each element of the
+	 * child once, so keeping the child inline adds no redundant arithmetic and saves
+	 * the child's kernel and its intermediate buffer; whether that is worth the lost
+	 * parallelism depends only on how much work the fused kernel does. For a parent that does
+	 * not aggregate, the scores decide as before.</p>
+	 *
+	 * <p>The fused kernel runs one thread for each unit of the parent's parallelism. Each
+	 * thread performs, serially, the aggregation count of the context multiplied by its
+	 * expansion width, and at least the work of the children that falls to it
+	 * ({@code max / parallelism}, rounded up). For example, a sum of 40 elements for each of
+	 * 100 outputs, reading an element-wise product of parallelism 4000, is 100 threads of 40
+	 * operations each, which is kept fused rather than computing the product in a separate
+	 * kernel.</p>
+	 *
+	 * <p>The rule does not apply while {@link ParallelProcess#explicitIsolationTargets
+	 * explicit isolation targets} are configured, since those state exactly which processes
+	 * are to be isolated.</p>
+	 *
+	 * @param context     the context of the parent, which carries its aggregation count and
+	 *                    expansion width
+	 * @param parallelism the parallelism of the parent
+	 * @param max         the largest parallelism among the children
+	 * @return {@code true} if keeping the children fused with the parent is favored
+	 */
+	protected boolean isFusionFavored(ParallelProcessContext context, long parallelism, long max) {
+		if (Process.isExplicitIsolation() || parallelism <= 0) return false;
+		if (context.getAggregationCount() <= ParallelismSettings.fusionMinAggregationCount) return false;
+		if (max != parallelism * context.getAggregationCount()) return false;
+
+		long distributed = (max + parallelism - 1) / parallelism;
+		long aggregated = context.getAggregationCount() * context.getExpansionWidth();
+		return ParallelismSettings.isFusionFavored(parallelism, Math.max(distributed, aggregated));
 	}
 
 	/**

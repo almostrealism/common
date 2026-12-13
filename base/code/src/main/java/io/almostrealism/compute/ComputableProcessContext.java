@@ -105,9 +105,11 @@ public class ComputableProcessContext extends ParallelProcessContext {
 	 * @return a new {@code ComputableProcessContext} with the combined settings
 	 */
 	public static ComputableProcessContext of(ParallelProcessContext c, List<ComputeRequirement> requirements) {
-		return new ComputableProcessContext(c.getDepth(), c.getCountLong(),
+		ComputableProcessContext result = new ComputableProcessContext(c.getDepth(), c.getCountLong(),
 					c.getAggregationCount(), c.getExpansionWidth(),
 					c.isFixedCount(), requirements);
+		result.inheritReaders(c);
+		return result;
 	}
 
 	/**

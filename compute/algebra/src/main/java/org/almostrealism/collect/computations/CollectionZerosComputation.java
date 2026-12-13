@@ -208,6 +208,14 @@ public class CollectionZerosComputation extends CollectionConstantComputation {
 	 * fix is to make that operation collapse the zero (e.g. {@code multiply(x, 0.0)} returns a
 	 * zeros, a reshaped zeros returns a zeros), not to permit isolation here.</p>
 	 *
+	 * <p>The optimizer never reaches this method: a zeros is a
+	 * {@link Process#isConstantLeaf() constant leaf}, so
+	 * {@link Process#isolationPermitted(java.util.function.Supplier)} refuses it and bulk
+	 * isolation leaves it inline. {@link SingleConstantComputation} answers direct isolation
+	 * differently (it returns itself); the two are governed by the same constant-leaf rule
+	 * for every optimizer path and differ only for a direct call, where a zeros signals a
+	 * defect and a single value is a harmless no-op.</p>
+	 *
 	 * @throws UnsupportedOperationException always
 	 * @see Process#isolate()
 	 */

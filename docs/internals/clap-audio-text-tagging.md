@@ -118,7 +118,11 @@ by default ten seconds), and reads the clip's valid length at run time:
 
 - **Input contract.** A clip must be at least `Clap2Config.MIN_CLIP_SAMPLES` (one analysis window);
   a shorter clip is rejected with an `IllegalArgumentException`. The centered STFT reflect-pads a
-  clip by half a window on each side, which needs a clip longer than that.
+  clip by half a window on each side, which needs a clip longer than that. A `WaveTagProvider`
+  over this model reports `Clap2Config.minimumClipFrames(sampleRate)` from
+  `getMinimumAnalysisFrames(int)` (about 1,412 frames at 44.1 kHz). `WaveDetailsFactory` then pads a
+  shorter sound with trailing silence before tagging it, so the sound is tagged once instead of
+  being left without tags and re-analysed at every launch.
 - **A short clip is padded, and the padding is masked.** A clip that fits one window is copied into
   the window buffer and its valid length recorded on the device; the patches beyond the clip are
   masked out of every attention and of the pool, and the buffer is reflect-padded at the *clip's*
@@ -184,6 +188,20 @@ byte-level BPE lineage — `TiktokenBPETokenizer` and `Clap2Tokenizer` alongside
 int[] actual = tokenizer.encode(text, true);         // [BOS, ..., EOS]
 Assert.assertArrayEquals(expected, actual);          // equals the reference tiktoken ids exactly
 Assert.assertEquals(text, tokenizer.decode(actual)); // and round-trips
+```
+
+A text tower created with a tokenizer, `new Clap2TextEncoder(config, weights, tokenizer)` (as `Clap2`
+creates its own, so `Clap2.getTokenizer()` returns the text tower's), also takes captions as text:
+`tokenize(caption)` frames the caption with `Clap2Tokenizer.encodeCaption` (which refuses more than
+`Clap2Config.CONTEXT_LENGTH` positions) and rejects one longer than the compiled text length, and
+`encode(caption)` embeds those ids exactly as `encode(int[])` does. Tokenizing touches no device
+memory, so a caller can validate every caption before allocating anything; text given to a tower
+created without a tokenizer is refused with an `IllegalStateException`.
+
+```java
+// Clap2TaggingTest.textEncoderEncodesCaptionStrings
+Clap2TextEncoder text = new Clap2TextEncoder(config, weights, tokenizer);
+PackedCollection fromText = text.encode("A deep kick drum hits.");    // same as encode(plainIds)
 ```
 
 `tokenizerReproducesReferenceIds` checks the native ids against the reference dump over the
@@ -259,6 +277,12 @@ PackedCollection other    = model.score(high, tags).evaluate();
 > clip buffer, which the next `score` (or `encodeClip`) overwrites. Evaluate it — or clone what you
 > keep — before calling again.
 
+For scoring many clips against one vocabulary, `Clap2.scores(waveform, vocabulary)` returns the
+scores already computed, through a comparison compiled once per vocabulary (for the first clip
+only). The returned collection is a buffer the model owns: the next `scores` call for the same
+vocabulary overwrites it, the caller must not destroy it, and it is released together with the
+vocabulary's cached embeddings (§4.2) or by `destroy()`.
+
 The scores are **raw cosines**, deliberately: the model's distribution over the tags is the softmax
 of `logits`, and a consumer that owns a library usually **centers** each tag's score by its mean
 over the library before thresholding, as the model card advises. Per-tag centering and thresholds
@@ -321,7 +345,7 @@ The full feasibility, memory, cost and licence study is in
 
 | File | Contents |
 |---|---|
-| `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2.java` | The model: towers, similarity/logits, `embed`, `score`, the LRU cache |
+| `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2.java` | The model: towers, similarity/logits, `embed`, `score`, `scores`, the LRU cache |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2AudioEncoder.java` | Audio tower: log-mel front end, patch/angle layout, `encode`, `encodeClip` windowing |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2TextEncoder.java` | Text tower: tokenized caption to embedding, masked padding |
 | `engine/ml/src/main/java/org/almostrealism/ml/clap/Clap2Tokenizer.java` | Native `r50k_base` tiktoken BPE caption tokenizer |

@@ -31,8 +31,12 @@ java --enable-native-access=ALL-UNNAMED -cp ... org.almostrealism.studio.discove
 List<PrototypeDiscovery.PrototypeResult> results =
         PrototypeDiscovery.discoverPrototypes(library, 12, statusCallback);
 
-// Each result has: identifier, centrality, communitySize, memberIdentifiers
-PrototypeIndexData index = PrototypeDiscovery.buildIndex(results);
+// Each result has: identifier, centrality, communitySize, memberIdentifiers.
+// buildIndex requires the feature model and the number of samples discovery saw
+// (the library's identifier count); recording the sampled count is what keeps the
+// freshly built index from being judged stale and recomputed on the next open.
+PrototypeIndexData index = PrototypeDiscovery.buildIndex(
+        results, library.currentModelId(), library.getAllIdentifiers().size());
 library.setPrototypeIndex(index);
 ```
 
@@ -157,6 +161,11 @@ AudioLibrary library = AudioLibraryPersistence.loadLibrary(
   computed it, each tagged with that model's identifier (the legacy
   unattributed feature fields are still written and read alongside them)
 - Pre-computed similarity scores, kept with the feature set they were computed from
+- Descriptive metadata: instrument/type, musical key (`MusicalKey`, stored as a pitch
+  system number, a tonic pitch class and a scale shape) and tempo, each as a computed
+  value and a separate user override, plus the sample's origin and the key/tempo
+  estimator versions the computed values were produced under (see
+  [Audio Library](../../../engine/audio/docs/AUDIO_LIBRARY.md#instrumenttype-key-tempo-and-origin))
 
 **NOT stored**: File paths (resolved at runtime via `AudioLibrary.find()`)
 
@@ -181,7 +190,9 @@ present in the library is reused where it lies and is not copied again;
 
 The `AudioLayerPitch` helper is the single, authoritative accessor for
 the captured pitch of an `AudioLayer`; it returns a `KeyPosition` (the
-project's internal pitch type, strictly more general than MIDI), and reads
+project's internal pitch type, strictly more general than MIDI; stored pitch
+data is decoded through the `PitchSystem` registry by its pitch-system
+number, so an unknown system decodes to no pitch), and reads
 the live per-member name as `capturedNoteName(layer)` — used by stem
 naming so a name and a rendered pitch can never disagree.
 

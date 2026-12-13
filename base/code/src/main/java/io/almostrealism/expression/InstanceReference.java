@@ -91,6 +91,12 @@ public class InstanceReference<T, V> extends Expression<V> implements Expression
 	@Override
 	public boolean isVariableReference() { return true; }
 
+	/** {@inheritDoc} True when this reference has no position and its referent is {@code variable}. */
+	@Override
+	public boolean isReferenceTo(Variable<?, ?> variable) {
+		return getChildren().isEmpty() && var == variable;
+	}
+
 	/** {@inheritDoc} The referent renders the reference, at this reference's position. */
 	@Override
 	public String getExpression(LanguageOperations lang) {

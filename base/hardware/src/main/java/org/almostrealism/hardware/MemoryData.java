@@ -307,6 +307,105 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	}
 
 	/**
+	 * Returns whether the contents of this data are meaningful only within the pass of an
+	 * operation that writes them, so that between passes nothing reads them: the output of a
+	 * layer, or a scratch buffer of a computation, rather than a weight, an input, a cache that
+	 * carries values from one pass to the next, or a result a caller reads afterwards.
+	 *
+	 * <p>Transient memory is what a {@link org.almostrealism.hardware.mem.MemorySharingRegime}
+	 * may share with other transient memory whose contents are never needed at the same time.
+	 * Whether two buffers are needed at the same time is established by analysing the operation;
+	 * whether a buffer is read outside the operation is not visible in it, so the code that
+	 * allocates memory declares it. Only memory with no delegate is declared transient.</p>
+	 *
+	 * <p>The declaration does not change while the data is {@link #isPinned() pinned}: a pinned
+	 * buffer is still transient, so every operation compiled against it finds it and pins it
+	 * too, but it is not moved.</p>
+	 *
+	 * <p>The default is false.</p>
+	 *
+	 * @return true when the contents of this data do not outlive a pass
+	 */
+	default boolean isTransient() {
+		return false;
+	}
+
+	/**
+	 * Returns the {@link #isTransient() transient} memory this data is, or is a view of at any
+	 * depth of delegation, or {@code null} when it is neither.
+	 *
+	 * @return the transient buffer behind this data, or {@code null}
+	 */
+	default MemoryData getTransientBuffer() {
+		for (MemoryData m = this; m != null; m = m.getDelegate()) {
+			if (m.isTransient()) return m;
+		}
+
+		return null;
+	}
+
+	/**
+	 * Declares that an operation which is in use refers to the memory this data holds now, so
+	 * that while it is {@link #isPinned() pinned} it cannot be {@link #relocate(MemoryData, int)
+	 * relocated} and no {@link org.almostrealism.hardware.mem.MemorySharingRegime} moves it:
+	 * moving it would re-point that operation onto memory other buffers overwrite. Pins nest;
+	 * each is removed by one {@link #unpin()}, and every live operation that refers to the data
+	 * holds a pin of its own. The default does nothing, which is correct for data that is never
+	 * transient.
+	 */
+	default void pin() { }
+
+	/**
+	 * Removes one {@link #pin()}; this data may be moved again once every pin is removed. The
+	 * default does nothing.
+	 */
+	default void unpin() { }
+
+	/**
+	 * Returns whether any {@link #pin()} on this data has not been removed, so that some live
+	 * operation refers to the memory it holds and it must not be moved. The default is false.
+	 *
+	 * @return true while this data is pinned
+	 */
+	default boolean isPinned() { return false; }
+
+	/**
+	 * Returns a short description of this data, its type and the length of its memory, for
+	 * messages about the memory it holds.
+	 *
+	 * @return the type and memory length of this data
+	 */
+	default String describeMemory() {
+		return getClass().getSimpleName() + "[" + getMemLength() + "]";
+	}
+
+	/**
+	 * Moves this {@link #isTransient() transient}, unpinned data, which holds memory of its own,
+	 * onto the given region of other memory:
+	 * the memory this data holds is released, and this data becomes a view of {@code target} at
+	 * {@code offset}, with every value it held lost. With a {@code null} target this data is left
+	 * without memory, {@link #isDestroyed() destroyed}, as it is when the memory it was moved onto
+	 * is released. Every operation that refers to this data then reads and writes the new memory.
+	 *
+	 * <p>This is how a {@link org.almostrealism.hardware.mem.MemorySharingRegime} places
+	 * transient buffers on shared memory.</p>
+	 *
+	 * @param target the memory to move onto, or {@code null}
+	 * @param offset the offset within {@code target}
+	 * @throws UnsupportedOperationException if this data is not transient, which is always the
+	 *                                       case for an implementation that cannot be moved
+	 * @throws IllegalStateException         if this data is {@link #isPinned() pinned}, or if
+	 *                                       {@code target} is not {@code null} and this data
+	 *                                       is already a view of other memory, or if this data
+	 *                                       reads its memory through a
+	 *                                       {@link #getDelegateOrdering() delegate ordering},
+	 *                                       which a move would discard
+	 */
+	default void relocate(MemoryData target, int offset) {
+		throw new UnsupportedOperationException("Only transient memory can be relocated");
+	}
+
+	/**
 	 * Returns a view of the region this data describes, bound directly to the {@link Memory}
 	 * backing it at the moment of the call rather than through this object or its delegate chain.
 	 *

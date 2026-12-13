@@ -43,6 +43,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
+import java.security.interfaces.RSAKey;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
@@ -64,6 +65,15 @@ import java.util.Scanner;
  * @author  Michael Murray
  */
 public class KMSEngine implements ConsoleFeatures {
+
+    /** The RSA key algorithm name. */
+    public static final String RSA = "RSA";
+
+    /**
+     * The smallest RSA modulus, in bits, that {@link #genKeyPair(String, int)}
+     * will generate (roughly 128-bit classical security).
+     */
+    public static final int MIN_RSA_KEY_SIZE = 3072;
 
     /** Shared secure random generator used for RSA key-pair generation. */
     private static final SecureRandom srand = new SecureRandom();
@@ -162,8 +172,7 @@ public class KMSEngine implements ConsoleFeatures {
      * @throws Exception if key generation, saving, or loading fails
      */
     public void doKeys(String keyDir) throws Exception {
-        // Generate RSA key pair of 1024 bits
-        KeyPair keypair = genKeyPair("RSA", 2048);
+        KeyPair keypair = genKeyPair(RSA, MIN_RSA_KEY_SIZE);
         // Save to file system
         saveKeyPair(keyDir, keypair);
         // Loads from file system to verify the round-trip
@@ -171,21 +180,40 @@ public class KMSEngine implements ConsoleFeatures {
     }
 
     /**
-     * Generates a new RSA key pair of the specified bit length using a shared
+     * Generates a new key pair of the specified bit length using a shared
      * {@link SecureRandom} instance.
      *
-     * @param algorithm the key algorithm (e.g. {@code "RSA"})
-     * @param bitLength the desired key length in bits (the {@code bitLength}
-     *                  parameter is accepted but the actual initialisation always
-     *                  uses 2048 bits)
+     * <p>An RSA key with a modulus below {@link #MIN_RSA_KEY_SIZE} bits is refused
+     * rather than returned or silently enlarged: RSA keys smaller than that fall
+     * below the current classical security floor, independent of any quantum
+     * threat. The floor is checked on the generated key itself, so it holds for
+     * every name a provider resolves to an RSA generator — {@code "RSA"} in any
+     * case, its OID {@code 1.2.840.113549.1.1.1}, {@code "RSASSA-PSS"} and its
+     * OID — not only for the literal {@link #RSA}.</p>
+     *
+     * @param algorithm the key algorithm (e.g. {@link #RSA})
+     * @param bitLength the key length in bits
      * @return the newly generated {@link KeyPair}
      * @throws NoSuchAlgorithmException if the requested algorithm is unavailable
+     * @throws IllegalArgumentException if the generated key is an RSA key smaller
+     *                                  than {@link #MIN_RSA_KEY_SIZE} bits
      */
-    public KeyPair genKeyPair(String algorithm, int bitLength)
+    public static KeyPair genKeyPair(String algorithm, int bitLength)
             throws NoSuchAlgorithmException {
         KeyPairGenerator keyGenerator = KeyPairGenerator.getInstance(algorithm);
-        keyGenerator.initialize(2048, srand);
-        return keyGenerator.generateKeyPair();
+        keyGenerator.initialize(bitLength, srand);
+        KeyPair pair = keyGenerator.generateKeyPair();
+
+        if (pair.getPublic() instanceof RSAKey) {
+            int modulusBits = ((RSAKey) pair.getPublic()).getModulus().bitLength();
+            if (modulusBits < MIN_RSA_KEY_SIZE) {
+                throw new IllegalArgumentException("RSA key size " + modulusBits
+                        + " (algorithm " + algorithm + ") is below the minimum of "
+                        + MIN_RSA_KEY_SIZE + " bits");
+            }
+        }
+
+        return pair;
     }
 
     /**

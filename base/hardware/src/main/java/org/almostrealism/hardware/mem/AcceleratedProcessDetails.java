@@ -20,6 +20,7 @@ import io.almostrealism.concurrent.DefaultLatchSemaphore;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
+import io.almostrealism.relation.Evaluable;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
@@ -31,6 +32,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.IntFunction;
 import java.util.stream.Stream;
@@ -105,8 +108,9 @@ import java.util.stream.Stream;
  *     executeKernel(args, details.getKernelSize());
  * });
  *
- * // If already ready, listener executes immediately
- * // Otherwise, waits for remaining arguments
+ * // If already ready, the listener runs now on synchronous hardware; with asynchronous
+ * // hardware and a readiness latch set, it runs in awaitReady() on the waiting thread.
+ * // Otherwise, it waits for the remaining arguments.
  * }</pre>
  *
  * <h2>Synchronous vs Asynchronous Execution</h2>
@@ -125,13 +129,16 @@ import java.util.stream.Stream;
  * <pre>{@code
  * // Listeners execute via Executor
  * details.result(2, lastResult);  // Last argument
- * // -> checkReady() -> executor.execute(this::notifyListeners)
+ * // -> checkReady() -> handOffListeners() -> executor.execute(runQueuedNotification)
  * // -> Listeners run on executor thread pool
  * }</pre>
  *
  * <p>A thread that reaches {@link #awaitReady()} before an executor thread has taken the
  * listeners runs them itself instead of parking until one does; whichever thread takes them
- * first runs them, exactly once.</p>
+ * first runs them, exactly once. When a {@link #setReadyLatch readiness latch} is set and the
+ * arguments are already processed as {@link #whenReady(Runnable)} registers a listener, the
+ * listener is not handed to the executor at all: it is left for the thread that awaits the latch,
+ * which is the thread about to wait for it, so issuing a dispatch wakes no other thread.</p>
  *
  * <h2>Two-stage synchronization: readiness latch vs. completion semaphore</h2>
  *
@@ -175,7 +182,7 @@ import java.util.stream.Stream;
  * @see MemoryReplacementManager
  * @see OperationList
  */
-public class AcceleratedProcessDetails implements ConsoleFeatures {
+public class AcceleratedProcessDetails implements Destroyable, ConsoleFeatures {
 
 	/** Original unprocessed arguments, potentially containing nulls for async results. */
 	private Object[] originalArguments;
@@ -257,6 +264,21 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	private List<Runnable> listeners;
 
 	/**
+	 * Whether a thread has already entered {@link #awaitReady()} and passed the point at which it
+	 * runs pending listeners itself (see {@link #runPendingListeners()}). A listener registered
+	 * after that point has no waiter left to run it, so {@link #whenReady(Runnable)} hands it to
+	 * the {@link #executor} instead of leaving it pending. Guarded by {@code this}.
+	 */
+	private boolean waiterArrived;
+
+	/**
+	 * The number of hand-offs the {@link #executor} has accepted that have not yet started to run
+	 * (see {@link #handOffListeners()}). While one is queued, a refused hand-off leaves the pending
+	 * listeners to it instead of settling them as failed. Guarded by {@code this}.
+	 */
+	private int queuedNotifications;
+
+	/**
 	 * Handlers to run when the arguments can never become ready &mdash; i.e. when
 	 * {@link #failListeners(Throwable)} discards the {@link #whenReady(Runnable)} listeners
 	 * because processing the arguments failed, so the dispatch those listeners would issue
@@ -273,6 +295,13 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * chain has fired, returning each buffer to its slot for the next invocation.
 	 */
 	private List<Runnable> destinationLeases;
+
+	/**
+	 * The temporary destinations this invocation created for its arguments (see
+	 * {@link #createTemporaryDestination(Evaluable, int)}). Only this instance creates them, it
+	 * owns them, and it {@link #destroy() destroys} them when it is itself destroyed.
+	 */
+	private List<MemoryData> temporaryDestinations;
 
 	/**
 	 * Creates a new process details instance with the specified configuration.
@@ -435,20 +464,75 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	}
 
 	/**
-	 * Returns true when this invocation holds anything that must be released once its
-	 * completion chain has fired: leased destination buffers, or temporary replacement
-	 * buffers created for its arguments.
+	 * Creates a temporary destination of {@code size} elements for one of this invocation's
+	 * arguments, with {@link Evaluable#createDestination(int)}. The destination holds the
+	 * argument's value for this dispatch alone, or is a staging output that is copied out to the
+	 * caller's own output bank, so nothing outside this invocation refers to it: this instance
+	 * creates it, owns it, and destroys it when it is itself {@link #destroy() destroyed}. An
+	 * output handed back to the caller of an evaluation is not created here, since the caller may
+	 * still read it after completion.
 	 *
-	 * @return true when {@link #releaseResources()} has something to release
+	 * @param evaluable the argument's evaluable, which allocates the destination
+	 * @param size      the number of elements the destination holds
+	 * @return the destination, to bind as the argument's memory
 	 */
-	public boolean hasResources() {
-		return hasDestinationLeases() || !isEmpty();
+	public MemoryData createTemporaryDestination(Evaluable<?> evaluable, int size) {
+		return recordTemporaryDestination((MemoryData) evaluable.createDestination(size));
 	}
 
 	/**
-	 * Releases everything this invocation holds for the duration of its completion chain:
-	 * the leased destination buffers ({@link #releaseDestinationLeases()}) and the temporary
-	 * buffers its arguments were replaced with
+	 * Creates a temporary destination for the result of an argument that is evaluated ahead of
+	 * this invocation's dispatch, with {@link Evaluable#createDestinationFor(Object...)}: the
+	 * memory the evaluation would otherwise allocate for itself. As with
+	 * {@link #createTemporaryDestination(Evaluable, int)}, this instance creates it, owns it, and
+	 * destroys it when it is itself destroyed.
+	 *
+	 * @param evaluable the argument's evaluable, which allocates the destination
+	 * @param args      the arguments the evaluation receives
+	 * @return the destination, or {@code null} when the evaluable provides none
+	 */
+	public MemoryData createTemporaryDestinationFor(Evaluable<?> evaluable, Object[] args) {
+		return recordTemporaryDestination((MemoryData) evaluable.createDestinationFor(args));
+	}
+
+	/**
+	 * Records a destination one of the {@code createTemporaryDestination} methods just created,
+	 * so that {@link #destroy()} destroys it.
+	 *
+	 * @param destination the destination just created, or {@code null}
+	 * @return {@code destination}
+	 */
+	private synchronized MemoryData recordTemporaryDestination(MemoryData destination) {
+		if (destination == null) return null;
+		if (temporaryDestinations == null) temporaryDestinations = new ArrayList<>();
+		temporaryDestinations.add(destination);
+		return destination;
+	}
+
+	/**
+	 * Returns true when this invocation has created temporary destinations that
+	 * {@link #destroy()} will destroy.
+	 *
+	 * @return whether there are temporary destinations
+	 */
+	private synchronized boolean hasTemporaryDestinations() {
+		return temporaryDestinations != null && !temporaryDestinations.isEmpty();
+	}
+
+	/**
+	 * Returns true when this invocation holds anything that must be released once its
+	 * completion chain has fired: leased destination buffers, temporary destinations it
+	 * created, or temporary replacement buffers created for its arguments.
+	 *
+	 * @return true when {@link #destroy()} has something to release
+	 */
+	public boolean hasResources() {
+		return hasDestinationLeases() || hasTemporaryDestinations() || !isEmpty();
+	}
+
+	/**
+	 * Releases the leased destination buffers ({@link #releaseDestinationLeases()}) and the
+	 * temporary buffers its arguments were replaced with
 	 * ({@link MemoryReplacementManager#releaseTemporaries()}). The same condition applies as
 	 * for {@link #releaseDestinationLeases()}: call only once the completion from
 	 * {@link #getSemaphore()} has fired.
@@ -461,6 +545,29 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	public void releaseResources() {
 		Destroyable.releaseAll(List.<Runnable>of(this::releaseDestinationLeases,
 				replacementManager::releaseTemporaries));
+	}
+
+	/**
+	 * Destroys this invocation: everything {@link #releaseResources()} releases, and the
+	 * temporary destinations it created ({@link #createTemporaryDestination(Evaluable, int)}).
+	 * Call only once the completion from {@link #getSemaphore()} has fired, since nothing may read
+	 * or write that memory after. Destroying an instance that was already destroyed releases
+	 * nothing further.
+	 */
+	@Override
+	public void destroy() {
+		List<MemoryData> memory;
+
+		synchronized (this) {
+			memory = temporaryDestinations;
+			temporaryDestinations = null;
+		}
+
+		try {
+			releaseResources();
+		} finally {
+			if (memory != null) memory.forEach(MemoryData::destroy);
+		}
 	}
 
 	/**
@@ -484,7 +591,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 		if (inflight != null) inflight.waitForSettled(failure);
 
 		try {
-			releaseResources();
+			destroy();
 		} catch (RuntimeException | Error releaseFailure) {
 			if (releaseFailure != failure) failure.addSuppressed(releaseFailure);
 		}
@@ -604,37 +711,143 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * Runs, on the calling thread, the listeners that are ready to run but have not yet been
 	 * taken by the {@link #executor}. Called by {@link #awaitReady()}.
 	 *
-	 * <p>With asynchronous hardware, {@link #checkReady()} hands the listeners to the
-	 * {@link #executor} as soon as the arguments are processed, and every caller of
-	 * {@code AcceleratedOperation.apply} then waits in {@link #awaitReady()} for them to have run.
-	 * The waiting thread would do nothing but wait, while an executor thread is woken to issue the
-	 * dispatch and then wakes the waiter in turn &mdash; two cross-thread hand-offs, each costing
-	 * far more than issuing a small kernel. Whichever of the two threads takes the listeners first
-	 * runs them; the other finds none left. Listeners taken here run exactly as on the executor,
-	 * outside this instance's monitor, recording a failure for {@link #awaitReady()} to report and
-	 * counting down the {@link #readyLatch readiness latch}.</p>
+	 * <p>Every caller of {@code AcceleratedOperation.apply} waits in {@link #awaitReady()} for the
+	 * listener that issues the dispatch to have run. If the waiting thread left it to an
+	 * {@link #executor} thread, it would do nothing but wait while that thread is woken to issue
+	 * the dispatch and then wakes the waiter in turn &mdash; two cross-thread hand-offs, each
+	 * costing far more than issuing a small kernel. So listeners that are ready when
+	 * {@link #whenReady(Runnable)} registers them are never handed to the executor (see
+	 * {@link #checkReady(boolean)}), and run here; listeners made ready later, by an argument
+	 * delivered on another thread, are handed to the executor in case the waiter is already
+	 * blocked, and whichever thread takes them first runs them while the other finds none left.
+	 * Listeners taken here run exactly as on the executor, outside this instance's monitor,
+	 * recording a failure for {@link #awaitReady()} to report and counting down the
+	 * {@link #readyLatch readiness latch}.</p>
 	 *
 	 * <p>Nothing is run before the arguments have been processed, since a listener must never see
 	 * them otherwise (they are then still being delivered, and the delivering thread hands the
 	 * listeners to the executor once the last arrives). Nothing is run when no readiness latch is
-	 * set, since {@link #awaitReady()} then does not wait for the listeners at all, nor on an
-	 * interrupted thread, which waits for the executor exactly as before.</p>
+	 * set, since {@link #awaitReady()} then does not wait for the listeners at all. Nothing is run
+	 * on an interrupted thread either: the listeners still pending are handed to the executor
+	 * instead, and the thread waits for it, since {@link #whenReady(Runnable)} leaves listeners
+	 * that are ready when it registers them to the waiter rather than to the executor. If the
+	 * executor refuses them, they can never run, so they are settled with that refusal (see
+	 * {@link #failListeners(Throwable)}) for {@link #awaitReady()} to report.</p>
+	 *
+	 * <p>Whatever happens here, the waiter is recorded as having arrived (see
+	 * {@link #waiterArrived}), so a listener registered from now on is handed to the executor
+	 * rather than left for a waiter that has already passed this point.</p>
 	 */
 	private void runPendingListeners() {
-		if (readyLatch == null || Thread.currentThread().isInterrupted()) return;
+		if (readyLatch == null) return;
 
-		List<Runnable> pending;
+		List<Runnable> pending = null;
+		boolean handOff = false;
 
 		synchronized (this) {
+			waiterArrived = true;
 			if (arguments == null) return;
-			pending = takeListeners();
+
+			if (Thread.currentThread().isInterrupted()) {
+				handOff = !listeners.isEmpty();
+			} else {
+				pending = takeListeners();
+			}
 		}
+
+		// Outside the monitor, which no listener may run under (see notifyListeners)
+		if (handOff) handOffListeners();
+
+		if (pending == null) return;
 
 		try {
 			runListeners(pending);
 		} catch (RuntimeException | Error e) {
 			// Recorded by runListeners; awaitReady reports it as it reports an executor's failure
 		}
+	}
+
+	/**
+	 * Hands the pending listeners to the {@link #executor}, which runs them unless another thread
+	 * takes them first. Must be called without holding the instance monitor.
+	 *
+	 * <p>If the executor refuses the task, the listeners can never run: nothing else is going to
+	 * take them, and a thread in {@link #awaitReady()} would wait for them forever. Any still
+	 * pending are therefore settled with the refusal (see {@link #failListeners(List, Throwable)}),
+	 * which counts the {@link #readyLatch readiness latch} down, records the refusal for
+	 * {@link #awaitReady()} to report and runs the {@link #whenReadyFailed(Consumer)} handlers.
+	 * The refusal is not rethrown: {@link #awaitReady()} is where it is reported.</p>
+	 *
+	 * <p>The listeners are settled that way only when no earlier hand-off the executor accepted is
+	 * still waiting to run (see {@link #queuedNotifications}). An executor can accept one task and
+	 * refuse the next while the first is still queued, as one that is shut down in between does;
+	 * the queued task will run the listeners, so failing them here would abandon a dispatch that
+	 * is still going to be issued.</p>
+	 *
+	 * <p>Whatever the executor does with the task, a failure of the listeners it runs never
+	 * reaches the caller of this method. An executor that runs the task on the calling thread
+	 * propagates such a failure out of {@code execute}; it has already been recorded by
+	 * {@link #runListeners(List)} for {@link #awaitReady()} to report, exactly as when the task
+	 * runs on an executor thread, so it is not rethrown here. That keeps a waiter whose pending
+	 * listeners are handed off on an interrupt (see {@link #runPendingListeners()}) on its path to
+	 * the wait and to {@link #awaitReady()}'s report. Nor is it treated as a refusal, even when it
+	 * is a {@link RejectedExecutionException}: the started task has already decremented
+	 * {@link #queuedNotifications}. A failure of {@code execute} itself, for a task that never
+	 * started, other than a refusal is rethrown, with the hand-off no longer counted as queued.</p>
+	 *
+	 * <p>Before such a failure is rethrown, the pending listeners are settled with it exactly as
+	 * with a refusal if a waiter has already arrived (see {@link #waiterArrived}) and no accepted
+	 * hand-off is still queued: no thread is left to take them, so a waiter blocked in
+	 * {@link #awaitReady()} would otherwise wait forever and the {@link #whenReadyFailed(Consumer)}
+	 * handlers would never run. Before a waiter arrives they are left pending, since the waiter
+	 * runs them itself when it gets there.</p>
+	 */
+	private void handOffListeners() {
+		AtomicBoolean started = new AtomicBoolean();
+
+		synchronized (this) {
+			queuedNotifications++;
+		}
+
+		try {
+			executor.execute(() -> runQueuedNotification(started));
+		} catch (RuntimeException | Error e) {
+			boolean refusal = e instanceof RejectedExecutionException;
+			List<Runnable> stranded;
+
+			synchronized (this) {
+				if (started.get()) return;
+
+				queuedNotifications--;
+				boolean settle = (refusal || waiterArrived) && queuedNotifications == 0;
+				stranded = settle ? takeListeners() : List.of();
+			}
+
+			if (!stranded.isEmpty()) failListeners(stranded, e);
+			if (!refusal) throw e;
+		}
+	}
+
+	/**
+	 * Runs on the {@link #executor} for a hand-off it accepted (see {@link #handOffListeners()}):
+	 * records that the hand-off has started and is no longer queued, and runs the listeners still
+	 * pending, taking them under the same monitor so that a hand-off refused from now on settles
+	 * exactly those this task did not take.
+	 *
+	 * @param started set, under the instance monitor, once this task has started, so that the
+	 *                hand-off that submitted it never treats an exception the task itself raised
+	 *                as a refusal
+	 */
+	private void runQueuedNotification(AtomicBoolean started) {
+		List<Runnable> pending;
+
+		synchronized (this) {
+			started.set(true);
+			queuedNotifications--;
+			pending = takeListeners();
+		}
+
+		runListeners(pending);
 	}
 
 	/**
@@ -693,8 +906,18 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * @param failure the failure that prevents the listeners from running
 	 */
 	private void failListeners(Throwable failure) {
-		List<Runnable> pending = takeListeners();
+		failListeners(takeListeners(), failure);
+	}
 
+	/**
+	 * Settles {@code pending}, listeners already taken from this instance, with {@code failure}
+	 * instead of running them, exactly as {@link #failListeners(Throwable)} settles the
+	 * listeners it takes.
+	 *
+	 * @param pending the taken listeners that will never run
+	 * @param failure the failure that prevents them from running
+	 */
+	private void failListeners(List<Runnable> pending, Throwable failure) {
 		List<Consumer<Throwable>> handlers;
 		synchronized (this) {
 			listenerFailure = failure;
@@ -759,7 +982,43 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	 * and the failure would be lost on whichever thread delivered the last argument.</p>
 	 */
 	protected void checkReady() {
+		checkReady(true);
+	}
+
+	/**
+	 * Checks if all arguments are ready and, if so, processes them and has the listeners run,
+	 * as described for {@link #checkReady()}.
+	 *
+	 * <p>With asynchronous hardware, {@code handOff} decides who runs the listeners. When it is
+	 * true they are handed to the {@link #executor}, which is required whenever the thread that
+	 * waits for them may already be blocked in {@link #awaitReady()}: an argument delivered by
+	 * {@link #result(int, Object, Semaphore)} on another thread is that case. When it is false they
+	 * are left pending for the thread that awaits the {@link #readyLatch readiness latch}, which
+	 * runs them in {@link #awaitReady()} (see {@link #runPendingListeners()}). That is what
+	 * {@link #whenReady(Runnable)} does when the latch is set, since the thread registering the
+	 * listener is the one about to wait for it; handing them to the executor as well would cost
+	 * every dispatch a task that wakes an executor thread only to find nothing left to run, and,
+	 * when that thread takes the listener first, would park the waiter until it is woken again.
+	 * Nothing is handed over while no listener is registered either, which is the case when the
+	 * last argument is delivered while the invocation is still being constructed: a listener
+	 * registered afterwards is handled by the check {@link #whenReady(Runnable)} makes itself.</p>
+	 *
+	 * <p>A listener is left to the waiter only while no waiter has yet passed the point in
+	 * {@link #awaitReady()} where it runs pending listeners (see {@link #waiterArrived}). That is
+	 * decided under the same monitor in which the arguments are processed, so either the waiter
+	 * arrives afterwards and finds the arguments processed and the listener pending, or it has
+	 * already arrived and the listener is handed to the executor; it is never left unconsumed.</p>
+	 *
+	 * @param handOff whether listeners ready to run are handed to the {@link #executor} on
+	 *                asynchronous hardware even before a waiter has arrived, rather than left
+	 *                for the thread about to await the latch
+	 */
+	private void checkReady(boolean handOff) {
+		boolean pending;
+		boolean noWaiterToRun;
+
 		synchronized (this) {
+			noWaiterToRun = readyLatch == null || waiterArrived;
 			if (!isReady()) return;
 
 			if (arguments == null) {
@@ -770,12 +1029,15 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 					throw e;
 				}
 			}
+
+			pending = !listeners.isEmpty();
 		}
 
-		if (Hardware.getLocalHardware().isAsync()) {
-			executor.execute(this::notifyListeners);
-		} else {
+		if (!Hardware.getLocalHardware().isAsync()) {
 			notifyListeners();
+		} else if ((handOff || noWaiterToRun) && pending) {
+			// With no listener registered there is nothing to hand over: whenReady checks again
+			handOffListeners();
 		}
 	}
 
@@ -857,8 +1119,11 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 	/**
 	 * Registers a listener to be notified when all arguments are ready.
 	 *
-	 * <p>If all arguments are already available, the listener may execute immediately
-	 * (synchronously or asynchronously based on {@link Hardware#isAsync()}).
+	 * <p>If all arguments are already available, the listener runs on the calling thread when
+	 * hardware is synchronous. With asynchronous hardware it is left for the thread that awaits
+	 * the {@link #setReadyLatch readiness latch} to run in {@link #awaitReady()} when a latch is
+	 * set and no thread has yet entered {@link #awaitReady()}, and is otherwise handed to the
+	 * {@link #executor} (see {@link #checkReady(boolean)}).
 	 * Otherwise, the listener is queued and will execute when the last argument
 	 * is provided via {@link #result(int, Object)}.</p>
 	 *
@@ -869,7 +1134,7 @@ public class AcceleratedProcessDetails implements ConsoleFeatures {
 			this.listeners.add(r);
 		}
 
-		checkReady();
+		checkReady(false);
 	}
 
 	/**

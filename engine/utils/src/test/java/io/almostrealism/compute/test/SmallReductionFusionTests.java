@@ -1,0 +1,327 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package io.almostrealism.compute.test;
+
+import io.almostrealism.compute.Isolated;
+import io.almostrealism.compute.ParallelProcessContext;
+import io.almostrealism.compute.ParallelismSettings;
+import io.almostrealism.compute.ParallelismTargetOptimization;
+import io.almostrealism.compute.Process;
+import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.profile.OperationProfileNode;
+import io.almostrealism.relation.Producer;
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.AggregatedProducerComputation;
+import org.almostrealism.collect.computations.IndexOfExtremumComputation;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.stream.Collectors;
+
+/**
+ * Pins the isolation decisions of {@link Process#optimize()} for graphs whose total work is
+ * small, as decided by {@link ParallelismSettings#isFusionFavored(long, long)}: such a graph
+ * is kept in one kernel, while a reduction whose work is large, or which sits inside another
+ * aggregation, is still isolated.
+ *
+ * <p>The graphs are only optimized here, except where noted, so the isolation tests hold on
+ * any backend. An isolated process is recognised by the {@link Isolated} marker that every
+ * isolation wrapper carries.</p>
+ */
+public class SmallReductionFusionTests extends TestSuiteBase {
+
+	/**
+	 * Builds the per-comparison cosine similarity graph of two {@code (frames, bins, 1)}
+	 * tensors: the sum over bins of their product, divided by the product of their lengths.
+	 *
+	 * @param a the first tensor
+	 * @param b the second tensor
+	 * @return the similarity graph, one value for each frame broadcast over the bins
+	 */
+	private CollectionProducer similarity(PackedCollection a, PackedCollection b) {
+		int frames = a.getShape().length(0);
+		return multiply(cp(a), cp(b)).sum(1).reshape(frames, 1, 1)
+				.divide(multiply(length(1, cp(a)), length(1, cp(b))));
+	}
+
+	/**
+	 * Optimizes a graph and returns every isolated process in the result, including isolated processes
+	 * nested inside other isolated processes.
+	 *
+	 * @param graph the graph to optimize
+	 * @return the isolated processes of the optimized graph, in depth-first order
+	 */
+	private List<Process<?, ?>> isolatedProcesses(CollectionProducer graph) {
+		return isolatedProcesses(Process.asProcess(graph).optimize());
+	}
+
+	/**
+	 * Returns every isolated process in an optimized graph, including isolated processes nested
+	 * inside other isolated processes.
+	 *
+	 * @param optimized the optimized graph
+	 * @return the isolated processes of the graph, in depth-first order
+	 */
+	private List<Process<?, ?>> isolatedProcesses(Process<?, ?> optimized) {
+		return optimized.all()
+				.filter(p -> p instanceof Isolated)
+				.<Process<?, ?>>map(p -> p)
+				.collect(Collectors.toList());
+	}
+
+	/**
+	 * Indicates whether any of the given isolated processes wraps a reduction.
+	 *
+	 * @param isolated the isolated processes
+	 * @return {@code true} if one of them has a child that is a reduction
+	 */
+	private boolean containsIsolatedReduction(List<Process<?, ?>> isolated) {
+		return isolated.stream().flatMap(p -> p.getChildren().stream())
+				.anyMatch(c -> c instanceof Producer && CollectionProducer.isReduction((Producer<?>) c));
+	}
+
+	/**
+	 * The similarity graph of two {@code (100, 40, 1)} tensors, a sum over 40 elements for each
+	 * of 100 frames read by a broadcast of parallelism 4000, is kept in one kernel. Without the
+	 * small-work rule the optimizer isolates both the sum and the product under it, so each
+	 * comparison runs three kernels.
+	 */
+	@Test(timeout = 60000)
+	public void similarityGraphIsOneKernel() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+
+		List<Process<?, ?>> isolated = isolatedProcesses(similarity(a, b));
+		Assert.assertEquals("Isolated processes in the optimized similarity graph",
+				0, isolated.size());
+	}
+
+	/**
+	 * Keeping the similarity graph in one kernel does not change its value: the optimized
+	 * evaluation matches the evaluation that skips the optimizer. The optimized evaluation is
+	 * recorded in the operation profile {@code target/test-profiles/similarityFusion.xml}, whose
+	 * compiled operations show the kernel structure of the graph.
+	 *
+	 * @throws IOException if the profile cannot be saved
+	 */
+	@Test(timeout = 120000)
+	public void similarityGraphValueIsUnchanged() throws IOException {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+
+		OperationProfileNode profile = new OperationProfileNode("similarityFusion");
+		PackedCollection optimized;
+
+		Hardware.getLocalHardware().assignProfile(profile);
+		try {
+			optimized = similarity(a, b).evaluate();
+		} finally {
+			Hardware.getLocalHardware().assignProfile(null);
+		}
+
+		profile.save("target/test-profiles/similarityFusion.xml");
+
+		PackedCollection explicit = similarity(a, b).evaluateExplicit();
+		assertEquals(explicit, optimized);
+	}
+
+	/**
+	 * A reduction whose work is large, read by several consumers, is still isolated: a sum of
+	 * 512 elements for each of 1000 rows, read by both a product and a quotient, does more
+	 * serial work per thread than the fusion limits allow.
+	 */
+	@Test(timeout = 60000)
+	public void largeReductionWithSeveralReadersIsIsolated() {
+		int rows = 1000;
+		int cols = 512;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer total = cp(x).sum(1).reshape(rows, 1, 1);
+		CollectionProducer graph = cp(x).multiply(total).add(cp(x).divide(total));
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertTrue("A large reduction with several readers is isolated",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * A small reduction read by several consumers is still isolated, however small its work:
+	 * a sum of 40 elements for each of 10 rows, read by both a product and a quotient of
+	 * parallelism 400, would be within the fusion limits for either reader alone, but embedding
+	 * it would repeat its iterations in each of them.
+	 */
+	@Test(timeout = 60000)
+	public void smallReductionWithSeveralReadersIsIsolated() {
+		int rows = 10;
+		int cols = 40;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer total = cp(x).sum(1).reshape(rows, 1, 1);
+		CollectionProducer graph = cp(x).multiply(total).add(cp(x).divide(total));
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertTrue("A small reduction with several readers is isolated",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * The same small reduction with a single reader is embedded in it: a sum of 40 elements
+	 * for each of 10 rows, read only by a product of parallelism 400, is not isolated.
+	 */
+	@Test(timeout = 60000)
+	public void smallReductionWithOneReaderIsEmbedded() {
+		int rows = 10;
+		int cols = 40;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer total = cp(x).sum(1).reshape(rows, 1, 1);
+		CollectionProducer graph = cp(x).multiply(total);
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertFalse("A small reduction with one reader is embedded",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * A pass started with {@link ProcessContext#base()} does not know how many readers each
+	 * process has, so the same small reduction, read only by a product, is isolated by its
+	 * iteration count as it was before the small-work rule existed. Embedding it there could
+	 * repeat it in readers the pass cannot see.
+	 */
+	@Test(timeout = 60000)
+	public void smallReductionWithUnknownReadersIsIsolated() {
+		int rows = 10;
+		int cols = 40;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer total = cp(x).sum(1).reshape(rows, 1, 1);
+		CollectionProducer graph = cp(x).multiply(total);
+
+		List<Process<?, ?>> isolated =
+				isolatedProcesses(Process.asProcess(graph).optimize(ProcessContext.base()));
+		Assert.assertTrue("A small reduction with unknown readers is isolated",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * A reduction with few elements per output but many outputs is still isolated once the
+	 * total work of embedding it exceeds {@link ParallelismSettings#fusionWorkLimit}: a sum of
+	 * 40 elements for each of 10,000 frames, broadcast to parallelism 400,000, is 16 million
+	 * operations embedded.
+	 */
+	@Test(timeout = 60000)
+	public void reductionWithLargeTotalWorkIsIsolated() {
+		PackedCollection a = new PackedCollection(shape(10000, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(10000, 40, 1)).randFill();
+
+		List<Process<?, ?>> isolated = isolatedProcesses(similarity(a, b));
+		Assert.assertTrue("A reduction whose embedded work is large is isolated",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * The index of the maximum of each row is never embedded because of its small size, since
+	 * its unrolled expression doubles with every element it compares: the index of the
+	 * maximum of 20 elements for each of 3 rows, read only by a mask of parallelism 60, is
+	 * isolated although the work of embedding it is within the fusion limits.
+	 */
+	@Test(timeout = 60000)
+	public void indexOfMaxIsNotEmbeddedBySize() {
+		int rows = 3;
+		int cols = 20;
+		PackedCollection x = new PackedCollection(shape(rows, cols)).randFill();
+
+		CollectionProducer index = indexOfMax(cp(x.traverse(1))).reshape(shape(rows, 1))
+				.repeat(1, cols).reshape(shape(rows, cols));
+		CollectionProducer graph = equals(integers(0, rows * cols).mod(cols).reshape(shape(rows, cols)),
+				index, c(1.0), c(0.0));
+
+		List<Process<?, ?>> isolated = isolatedProcesses(graph);
+		Assert.assertTrue("The index of the maximum is isolated",
+				isolated.stream().flatMap(p -> p.getChildren().stream())
+						.anyMatch(c -> c instanceof IndexOfExtremumComputation));
+	}
+
+	/**
+	 * A small reduction inside another aggregation is still isolated, so that a chain of
+	 * reductions is never embedded in one another: the mean subtracted inside a variance
+	 * ({@code mean((x - mean(x))^2)}) is isolated even though its own work is small.
+	 */
+	@Test(timeout = 60000)
+	public void reductionInsideAggregationIsIsolated() {
+		int rows = 10;
+		int cols = 40;
+		PackedCollection x = new PackedCollection(shape(rows, cols, 1)).randFill();
+
+		CollectionProducer mean = cp(x).sum(1).divide(cols).reshape(rows, 1, 1);
+		CollectionProducer deviation = cp(x).subtract(mean);
+		CollectionProducer variance = deviation.multiply(deviation).sum(1).divide(cols);
+
+		List<Process<?, ?>> isolated = isolatedProcesses(variance);
+		Assert.assertTrue("A reduction inside another aggregation is isolated",
+				containsIsolatedReduction(isolated));
+	}
+
+	/**
+	 * The context a real sum creates for its children records how many elements it aggregates
+	 * for each output, so the small-work rule of {@link ParallelismTargetOptimization}, which
+	 * applies only to a context with an aggregation count above
+	 * {@link ParallelismSettings#fusionMinAggregationCount}, is reached during
+	 * {@link Process#optimize()} and not only when a test builds such a context by hand. The
+	 * sum of the similarity graph aggregates 40 elements for each of its 100 outputs, and the
+	 * context it creates for its children, which is the one the optimization strategy
+	 * receives for them, records both.
+	 */
+	@Test(timeout = 60000)
+	public void sumContextRecordsAggregation() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+
+		List<AggregatedProducerComputation> reductions =
+				Process.asProcess(multiply(cp(a), cp(b)).sum(1)).all()
+					.filter(p -> p instanceof AggregatedProducerComputation)
+					.map(p -> (AggregatedProducerComputation) p)
+					.collect(Collectors.toList());
+		Assert.assertEquals("Aggregations in the sum of the similarity graph", 1, reductions.size());
+
+		ParallelProcessContext context = reductions.get(0).createContext(ProcessContext.base());
+		Assert.assertEquals("Aggregation count recorded by the sum", 40, context.getAggregationCount());
+		Assert.assertEquals("Parallelism recorded by the sum", 100, context.getCountLong());
+	}
+
+	/**
+	 * {@link ParallelismSettings#isFusionFavored(long, long)} accepts a fused kernel only while
+	 * both its serial work per thread and its total work are within their limits.
+	 */
+	@Test(timeout = 10000)
+	public void fusionLimits() {
+		long serial = ParallelismSettings.fusionSerialWorkLimit;
+		long total = ParallelismSettings.fusionWorkLimit;
+
+		Assert.assertTrue(ParallelismSettings.isFusionFavored(4000, 40));
+		Assert.assertTrue(ParallelismSettings.isFusionFavored(total / serial, serial));
+		Assert.assertFalse(ParallelismSettings.isFusionFavored(1, serial + 1));
+		Assert.assertFalse(ParallelismSettings.isFusionFavored(total / serial + 1, serial));
+		Assert.assertFalse(ParallelismSettings.isFusionFavored(Integer.MAX_VALUE, 1));
+		Assert.assertFalse(ParallelismSettings.isFusionFavored(0, 1));
+	}
+}

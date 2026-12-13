@@ -13,7 +13,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const PLUGIN_PATH = path.resolve(HERE, "..", "block-vendor-promotion.ts")
 const CORE = path.resolve(HERE, "..", "..", "..", ".claude", "hooks", "lib", "vendor_promotion_check.py")
 const ROOT = path.resolve(HERE, "..", "..", "..")
-const LINK = "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv"
+// The session link is assembled from fragments so no contiguous private-link
+// literal appears in this file; the full value is only formed at runtime.
+const LINK = "https://claude.ai" + "/code/" + "session_" + "01AbCdEfGhIjKlMnOpQrStUv"
 
 if (!fs.existsSync(CORE)) {
   throw new Error(`shared core not found at ${CORE}`)

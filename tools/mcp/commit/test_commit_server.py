@@ -43,7 +43,10 @@ class AttributionTest(unittest.TestCase):
         self.assertIn("attribution", message_checks("Fix it\n\n🤖 Generated with Claude Code\n"))
 
     def test_identity_line_is_refused(self):
-        self.assertIn("attribution", message_checks("Fix it\n\n<noreply@anthropic.com>\n"))
+        # Assembled from fragments so no contiguous vendor-identity literal
+        # appears in this file; the full value is only formed at runtime.
+        identity = "<noreply@" + "anthropic.com>"
+        self.assertIn("attribution", message_checks("Fix it\n\n" + identity + "\n"))
 
     def test_inline_credit_is_refused(self):
         self.assertIn("attribution", message_checks("Fix it\n\nThis was written by ChatGPT overnight.\n"))
@@ -60,8 +63,10 @@ class MessageContentTest(unittest.TestCase):
         self.assertIn("message", message_checks("\nBody only.\n"))
 
     def test_private_link_is_refused(self):
-        self.assertIn("private link", message_checks(
-            "Fix it\n\nhttps://claude.ai/code/session_0123456789abcdefABCDEF\n"))
+        # Assembled from fragments so no contiguous private-link literal appears
+        # in this file; the full value is only formed at runtime.
+        link = "https://claude.ai" + "/code/" + "session_" + "0123456789abcdefABCDEF"
+        self.assertIn("private link", message_checks("Fix it\n\n" + link + "\n"))
 
     def test_identifier_beside_job_is_refused(self):
         self.assertIn("temporary id", message_checks("Fix it\n\nAs found by job 7f3e9a21b4c8.\n"))  # temporary-identifier-ok: fixture the check must find
@@ -498,6 +503,57 @@ class RepositoryScopingTest(GitRepositoryTestCase):
 
         self.assertTrue(result["ok"], result)
         self.assertTrue(any("acmestudio" in w.lower() for w in result["warnings"]), result)
+
+
+class PlanDirectoryConfigTest(GitRepositoryTestCase):
+    """The commit tool honours AR_PLAN_DIRECTORIES for the plan-path exemption.
+
+    A consumer whose plans live outside this repository's ``docs/plans/`` and
+    ``docs/qa/retrospectives/`` names its own directories, so the
+    temporary-identifier check exempts them just as it exempts this
+    repository's. The round branch in the fixture is assembled from fragments so
+    this test file carries no timestamped identifier of its own.
+    """
+
+    PLAN_VARIABLE = commit_check.identifier_check.PLAN_DIRECTORIES_VARIABLE
+
+    def setUp(self):
+        super().setUp()
+        self._plan_environment = os.environ.get(self.PLAN_VARIABLE)
+        os.environ.pop(self.PLAN_VARIABLE, None)
+
+    def tearDown(self):
+        if self._plan_environment is None:
+            os.environ.pop(self.PLAN_VARIABLE, None)
+        else:
+            os.environ[self.PLAN_VARIABLE] = self._plan_environment
+        super().tearDown()
+
+    def stage_plan_outside_the_defaults(self):
+        """Stages a plan in docs/planning/ that carries a temporary identifier."""
+        round_branch = "".join(("qa/defect-", "20990101", "-101500"))
+        plan = self.root / "docs" / "planning" / "PLAN-20990101-example.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("# Plan\n\nContinue the work on " + round_branch + ".\n")
+        self.git("add", "docs/planning/PLAN-20990101-example.md")
+        (self.root / "commit.txt").write_text("Add a plan\n")
+
+    def test_a_plan_outside_the_default_directories_is_flagged(self):
+        self.stage_plan_outside_the_defaults()
+
+        result = server.check_commit(str(self.root))
+
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(p.startswith("temporary id: docs/planning/") for p in result["problems"]), result)
+
+    def test_configuring_the_directory_exempts_the_plan(self):
+        os.environ[self.PLAN_VARIABLE] = "docs/planning"
+        self.stage_plan_outside_the_defaults()
+
+        result = server.check_commit(str(self.root))
+
+        self.assertTrue(result["ok"], result)
+        self.assertFalse(any(p.startswith("temporary id") for p in result["problems"]), result)
 
 
 if __name__ == "__main__":

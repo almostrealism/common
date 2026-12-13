@@ -132,7 +132,6 @@ import java.util.function.Supplier;
  * }</pre>
  *
  * @see OperationComputationAdapter
- * @see io.almostrealism.scope.HybridScope
  * @see ExpressionFeatures
  */
 public class Abort extends OperationComputationAdapter<MemoryData> implements ExpressionFeatures {

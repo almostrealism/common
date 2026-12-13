@@ -1,7 +1,7 @@
 ---
-status: in-progress
+status: completed
 created: 2026-11-27
-closed:
+closed: 2026-12-03
 tracker: [7f7b02cb-0001-460e-82d0-35e6cdba4486]
 ---
 

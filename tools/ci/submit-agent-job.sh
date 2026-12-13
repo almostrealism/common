@@ -197,6 +197,13 @@
 
 set -euo pipefail
 
+# ci_gh_api: retry a transient 5xx/429 when marking the head commit with the
+# remediation-cap status, so a blip does not lose the only on-PR record that the
+# per-PR cap stopped the loop. A 4xx still fails at once.
+SUBMIT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=tools/ci/github-api.sh
+. "$SUBMIT_SCRIPT_DIR/github-api.sh"
+
 PROMPT_FILE="${1:-}"
 
 # Record whether a job was actually created, for a GitHub Actions caller that
@@ -215,7 +222,7 @@ mark_remediation_cap() {
     if [ -z "${CAP_STATUS_SHA:-}" ] || [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
         return 0
     fi
-    if gh api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${CAP_STATUS_SHA}" \
+    if ci_gh_api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${CAP_STATUS_SHA}" \
             -f state=failure -f context=remediation-cap \
             -f description="${1:0:140}" > /dev/null; then
         echo "::notice::Marked ${CAP_STATUS_SHA} with the remediation-cap status"

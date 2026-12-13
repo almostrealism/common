@@ -403,7 +403,7 @@ layer block_with_imports(size: int) {
 
 ## Builtin catalog
 
-The 35 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
+The 37 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
 core, available to every program. The attention and rotary position primitives of the
 machine-learning engine are an extension, cataloged under
 [The machine-learning extension](#the-machine-learning-extension). The interpreter itself evaluates
@@ -455,6 +455,8 @@ means neither the code nor a test settles it.
 | `repeat` | `repeat(n)` | `[C, S]` → `[C * n, S]` | `LayerFeatures.layer` around `concat` | input: passes; not verified by a test |
 | `repeat_each` | `repeat_each(n)` | `[rows, size]` → `[rows * n, size]` (`n == 1` is a pass-through) | `LayerFeatures.repeatEach` | input: passes; not verified by a test |
 | `sum_channels` | `sum_channels()` | `[C, S]` → `[1, S]` | `LayerFeatures.layer` around `subset` sums | input: passes; not verified by a test |
+| `blend` | `blend(mask, alternate)` | preserved; every element becomes `input * mask + alternate * (1 - mask)`, with `mask` and `alternate` each the input's total size (a size-1 value is broadcast). A hard `0`/`1` mask selects per element, a soft mask interpolates | `PdslBuiltins.callBlend` (`layer` around `multiply`/`add`) | input: passes, times the mask (`BlendConcatInputPrimitivesTest.blendPassesTheGradientTimesItsMask`); `mask`, `alternate`: constant |
+| `concat_input` | `concat_input(other, axis)` | `other` is appended after the input along `axis`; both must have the same rank and agree on every other axis, giving `length(axis) + other.length(axis)` on that axis. The output keeps the input's traversal policy | `CollectionFeatures.concat` | input: passes the input's leading segment of the gradient (`BlendConcatInputPrimitivesTest.concatInputPassesTheInputSegmentOfTheGradient`); `other`: constant |
 | `capture` | `capture(slot)` | preserved; copies the input into `slot` (same total size) | `PdslBuiltins.callCapture` (`DefaultBlock`) | **none.** The backward cell is empty, so a `capture` cuts the gradient to everything upstream of it. |
 
 ### Caches and batched products
@@ -557,9 +559,13 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 
 ## Errors and diagnostics
 
-Every language error is a `PdslParseException`, an unchecked `RuntimeException` that carries
-**only a message**. There are no structured position fields. Whether and how a position appears
-depends on where the error comes from:
+An error the lexer, parser, loader, interpreter or a built-in detects in the document itself is a
+`PdslParseException`, an unchecked `RuntimeException`; the failures that surface as other
+exception types (a missing classpath resource, and the cases listed after the table) are not. Lexer and
+parser errors also carry their position structurally: `getLine()`, `getColumn()` and
+`hasPosition()` report the one-based location of the offending token (a trace uses this to mark the
+error in the source). Every other error carries only its message, and `getLine()` returns `0`.
+Whether and how a position appears in the message depends on where the error comes from:
 
 | Source | Position in the message | Examples |
 |--------|-------------------------|----------|
@@ -578,6 +584,20 @@ parameters to `NormalizationLayerFeatures.dynamicTanhSize`, so a missing `alpha`
 biases whose runs do not tile the input, are an `IllegalArgumentException` with a message when the
 stage is placed. A built-in that casts its argument (see below) throws `ClassCastException` when
 given the wrong kind of value.
+
+### Tracing a run
+
+A `PdslTrace` attached to a loader through `new PdslLoader(registrar, trace)` records how one
+document became a block or model: the source, its tokens, the parsed program with each
+definition's source span, the interpreted definitions and argument bindings, each built `Block`
+with its input/output shapes and weight shapes, and (when the caller hands it in) the compiled
+model. A trace only observes artefacts the pipeline already built, so a loader with a trace builds
+exactly what it builds without one. A trace records a single run, so use one dedicated loader per
+trace. Errors are recorded too (`recordError`), with the structured position when the
+`PdslParseException` has one. `toPayload()` serialises the trace; the `PdslTraceCommand` entry
+point in `ar-tools` writes it as `pdsl-trace.json` for the
+[PDSL visualiser](../visualise/pdsl/README.md). `for each channel` bodies, which the interpreter
+may interpret more than once, are not represented faithfully.
 
 ## Worked examples
 
@@ -728,7 +748,8 @@ normalized with `dynamic_tanh`. `qwen2.pdsl`, `qwen3.pdsl` and `t5gemma_encoder.
 models and encoders. `causal_lm.pdsl` is the small language model the platform trains from scratch,
 in both of its forward passes: the full window it trains with, from token ids through `embedding` to
 `log_softmax` log-probabilities, and the single position it decodes with through key/value caches.
-`midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec and mixdown assets.
+`midi/` and `audio/` hold the SkyTNT, GRU decoder, Oobleck codec, SAME autoencoder and mixdown
+assets.
 
 ## Known limits
 
@@ -801,3 +822,4 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - [Training a Language Model](training-a-language-model.md): how gradients reach the attention
   projections through the PDSL assets
 - [ML module README](../../engine/ml/README.md)
+- [PDSL visualiser](../visualise/pdsl/README.md): rendering a `PdslTrace` of a document

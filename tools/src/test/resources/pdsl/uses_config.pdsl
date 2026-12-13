@@ -1,0 +1,3 @@
+layer uses_config(settings: Config, norm: weight) {
+    rmsnorm(norm, settings.epsilon)
+}

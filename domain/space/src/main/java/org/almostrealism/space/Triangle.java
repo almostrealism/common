@@ -366,119 +366,78 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 		}
 	}
 
+	/**
+	 * Returns a producer of the barycentric weights of a point with respect to this triangle,
+	 * computed by {@link TriangleFeatures#barycentricWeights(Producer, Producer)} over the
+	 * precomputed triangle data. The weights compile into the kernel of whatever consumes them.
+	 *
+	 * @param point  a {@code (3)} point in the local space of this triangle
+	 * @return a {@code (3)} producer of the weights of the first, second and third vertex
+	 */
+	public CollectionProducer barycentricWeights(Producer<PackedCollection> point) {
+		return barycentricWeights(cp(data), point);
+	}
+
+	/**
+	 * Returns the surface color at the given point, which is expected in world space and is
+	 * inverse-transformed to the triangle's local space before the barycentric weights are
+	 * computed. When vertex-color interpolation is enabled the three vertex colors are blended by
+	 * those weights and modulated by the base color; otherwise the base color is returned. A base
+	 * color whose length is below {@code 100 * Intersection.e} yields black.
+	 *
+	 * <p>The whole computation, including the blend and the threshold, is a single
+	 * {@link CollectionProducer} graph. The graph reads the vertex colors from their storage
+	 * ({@link Vertex#getColor()} or {@link Mesh.VertexData#getColor(int)}), so a color changed
+	 * after the producer is built is reflected when it is evaluated. Replacing the vertices with
+	 * {@link #setVertices(Vector, Vector, Vector)} replaces the triangle data and the vertex
+	 * objects themselves, so, as with {@link #intersectAt}, producers must be rebuilt after it.</p>
+	 */
 	@Override
 	public Producer<PackedCollection> getValueAt(Producer<PackedCollection> point) {
-		Producer<PackedCollection> dcp = getColorAt(point, useT);
+		Producer<PackedCollection> base = getColorAt(point, useT);
+		Producer<PackedCollection> color = base;
 
-		return func(shape(3), args -> {
-			PackedCollection dcResult = dcp.get().evaluate(args);
-			RGB dc = RGB.of(dcResult);
+		if (intcolor) {
+			CollectionProducer weights = barycentricWeights(toLocal(point, useT));
+			CollectionProducer blend;
 
-			Vector triple = new Vector(point.get().evaluate(args), 0);
-			if (dc.length() < Intersection.e * 100) return new RGB(0.0, 0.0, 0.0);
-
-			Vector abc = new Vector(data.get(0), 0);
-			Vector def = new Vector(data.get(1), 0);
-			Vector jkl = new Vector(data.get(2), 0);
-
-			if (intcolor) {
-				double g = triple.getX();
-				double h = triple.getY();
-				double i = triple.getZ();
-
-				double m = abc.getX() * (def.getY() * i - h * def.getZ()) +
-						abc.getY() * (g * def.getZ() - def.getX() * i) +
-						abc.getZ() * (def.getX() * h - def.getY() * g);
-
-				double u = jkl.getX() * (def.getY() * i - h * def.getZ()) +
-						jkl.getY() * (g * def.getZ() - def.getX() * i) +
-						jkl.getZ() * (def.getX() * h - def.getY() * g);
-				u = u / m;
-
-				double v = i * (abc.getX() * jkl.getY() - jkl.getX() * abc.getY()) +
-						h * (jkl.getX() * abc.getZ() - abc.getX() * jkl.getZ()) +
-						g * (abc.getY() * jkl.getZ() - jkl.getY() * abc.getZ());
-				v = v / m;
-
-				double w = 1.0 - u - v;
-
-				RGB color = null;
-
-				if (vertexData == null) {
-					color = new RGB(0.0, 0.0, 0.0);
-					color.addTo(((Vertex) p1).getColor(w));
-					color.addTo(((Vertex) p2).getColor(u));
-					color.addTo(((Vertex) p3).getColor(v));
-				} else {
-					double cr = vertexData.getRed(ind1) +
-							vertexData.getRed(ind2) +
-							vertexData.getRed(ind3);
-					double cg = vertexData.getGreen(ind1) +
-							vertexData.getGreen(ind2) +
-							vertexData.getGreen(ind3);
-					double cb = vertexData.getBlue(ind1) +
-							vertexData.getBlue(ind2) +
-							vertexData.getBlue(ind3);
-
-					color = new RGB(cr, cg, cb);
-				}
-
-				color.multiplyBy(dc);
-
-				return color;
+			if (vertexData == null) {
+				blend = barycentricBlend(weights, cp(((Vertex) p1).getColor()),
+						cp(((Vertex) p2).getColor()), cp(((Vertex) p3).getColor()));
 			} else {
-				return dc;
+				blend = barycentricBlend(weights, cp(vertexData.getColor(ind1)),
+						cp(vertexData.getColor(ind2)), cp(vertexData.getColor(ind3)));
 			}
-		});
+
+			color = multiply(blend, base);
+		}
+
+		return greaterThan(length(base), c(Intersection.e * 100), color,
+				vector(0.0, 0.0, 0.0), true);
 	}
-	
+
 	/**
-	 * Returns a {@link Vector} {@link Evaluable} that represents the vector normal to this sphere
-	 * at the point represented by the specified {@link Vector} {@link Evaluable}.
+	 * Returns a producer of the unit vector normal to this triangle at the given world-space
+	 * point. For a smooth triangle the vertex normals are blended by the barycentric weights of
+	 * the point in local space; otherwise the face normal is used. Either way the normal is
+	 * mapped back to world space by the transform when it is in use.
+	 *
+	 * <p>The vertex normals are read from each {@link Vertex}'s own storage, so a normal changed
+	 * with {@link Vertex#setNormal(Vector)} after the producer is built is reflected when it is
+	 * evaluated. Producers must be rebuilt after {@link #setVertices(Vector, Vector, Vector)}.</p>
 	 */
 	@Override
 	public Producer<PackedCollection> getNormalAt(Producer<PackedCollection> p) {
 		if (smooth && vertexData == null) {
-			return func(shape(3), args -> {
-				Vector point = new Vector(p.get().evaluate(args), 0);
+			Producer<PackedCollection> n = barycentricBlend(barycentricWeights(toLocal(p, useT)),
+					cp(((Vertex) p1).getNormal()), cp(((Vertex) p2).getNormal()),
+					cp(((Vertex) p3).getNormal()));
 
-				double g = point.getX();
-				double h = point.getY();
-				double i = point.getZ();
+			if (useT && getTransform(true) != null) {
+				n = getTransform(true).getInverse().transform(n, TransformMatrix.TRANSFORM_AS_NORMAL);
+			}
 
-				Vector abc = new Vector(data.get(0), 0);
-				Vector def = new Vector(data.get(1), 0);
-				Vector jkl = new Vector(data.get(2), 0);
-
-				double m = abc.getX() * (def.getY() * i - h * def.getZ()) +
-						abc.getY() * (g * def.getZ() - def.getX() * i) +
-						abc.getZ() * (def.getX() * h - def.getY() * g);
-
-				double u = jkl.getX() * (def.getY() * i - h * def.getZ()) +
-						jkl.getY() * (g * def.getZ() - def.getX() * i) +
-						jkl.getZ() * (def.getX() * h - def.getY() * g);
-				u = u / m;
-
-				double v = i * (abc.getX() * jkl.getY() - jkl.getX() * abc.getY()) +
-						h * (jkl.getX() * abc.getZ() - abc.getX() * jkl.getZ()) +
-						g * (abc.getY() * jkl.getZ() - jkl.getY() * abc.getZ());
-				v = v / m;
-
-				double w = 1.0 - u - v;
-
-				Vector n = new Vector(0.0, 0.0, 0.0);
-				n.addTo(((Vertex) p1).getNormal(w));
-				n.addTo(((Vertex) p2).getNormal(u));
-				n.addTo(((Vertex) p3).getNormal(v));
-
-				if (useT)
-					n = getTransform(true).getInverse().transformAsNormal(n);
-
-
-				n.divideBy(n.length());
-
-				return n;
-			});
+			return normalize(n);
 		} else {
 			if (useT && getTransform(true) != null) {
 				return getTransform(true).getInverse().transform(
@@ -494,17 +453,23 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 	 * Returns a {@link ShadableIntersection} representing the points along the specified
 	 * {@link Ray} that intersection between the ray and the triangle represented by this
 	 * {@link Triangle} occurs.
+	 *
+	 * <p>When the transform is in use the ray is inverse-transformed into the triangle's local
+	 * space to compute the intersection distance against the local vertex data, but the original
+	 * world-space ray is handed to the {@link ShadableIntersection}. The resulting hit point is
+	 * therefore in world space, matching the contract of {@link AbstractSurface#getColorAt} and
+	 * {@link #getValueAt} (which inverse-transform the incoming point themselves) rather than
+	 * being left in local space and transformed a second time during shading.</p>
 	 */
 	@Override
 	public ContinuousField intersectAt(Producer ray) {
 		TransformMatrix t = getTransform(true);
 		boolean ut = useT && t != null;
-		Producer<Ray> r = ray;
-		if (ut) r = (Producer) t.getInverse().transform(ray);
+		Producer<Ray> local = ray;
+		if (ut) local = (Producer) t.getInverse().transform(ray);
 
-		Evaluable<Ray> er = r.get();
-		// TODO  Perhaps r should be ray...
-		return new ShadableIntersection(this, r, func(shape(1),
+		Evaluable<Ray> er = local.get();
+		return new ShadableIntersection(this, ray, func(shape(1),
 				args ->
 						new AdaptEvaluable<>(intersectAt, er, new Provider<>(data.traverse(0))).evaluate(args)));
 	}

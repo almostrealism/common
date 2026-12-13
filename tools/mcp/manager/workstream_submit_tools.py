@@ -69,6 +69,7 @@ def workstream_submit_task(
     default_runner="",
     runners="",
     inactivity_timeout_seconds: Optional[int] = None,
+    allow_pr_instruction: bool = False,
 ) -> dict:
     """Submit a coding task to a FlowTree agent.
 
@@ -173,7 +174,14 @@ def workstream_submit_task(
             job's branch against its base branch when the job succeeds, using
             the job's commit message as the title and description — what the
             CI-submitted planning and QA rounds do. Leave it off for work that
-            continues on a branch which already has a pull request.
+            continues on a branch which already has a pull request. This is the
+            only way the controller opens a job's pull request; coding agents
+            do not reliably open pull requests themselves, so a prompt telling
+            the agent to open one while this flag is false is refused unless
+            the caller deliberately overrides with ``allow_pr_instruction``
+            (see that parameter). A job can still open its own pull request
+            when ``allow_pr_instruction`` is set — that is the exceptional case
+            the override exists for.
         create_pr_as_draft: If true, the pull request opened by
             ``auto_create_pr`` is a draft — the convention that it carries only
             a plan awaiting the owner's approval. Marking the PR ready for
@@ -475,6 +483,16 @@ def workstream_submit_task(
             (about 35 minutes for Claude Code); a longer value is held to the
             runner's when the job launches. Leave unset (``None``) to use the
             runner's. Must be positive.
+        allow_pr_instruction: Escape hatch for the pull-request-instruction
+            linter, worded like ``allow_commit_language``. By default
+            (``False``), when ``auto_create_pr`` is off the prompt is scanned
+            for instructions telling the agent to open, create or raise a pull
+            request (e.g. "open a PR against master") and the submission is
+            rejected if any are found. Set to ``True`` only for the rare job
+            that must open a pull request itself. Most callers should set
+            ``auto_create_pr`` instead and remove the instruction from the
+            prompt. Has no effect when ``auto_create_pr`` is set, since the
+            phrase is harmless then and the check is skipped.
 
     Returns:
         Dictionary with job_id and workstream_id on success.
@@ -706,6 +724,16 @@ def workstream_submit_task(
                     "allow_commit_language=True to bypass this check."
                 ),
             }
+    # Pull-request-instruction linter -- rejects prompts that tell the agent to
+    # open, create or raise a pull request while auto_create_pr is off. Coding
+    # agents do not reliably open pull requests; the controller opens one on
+    # success when auto_create_pr is set. With auto_create_pr the phrase is
+    # harmless, so the check is skipped then; allow_pr_instruction overrides it
+    # for the rare job that must open a pull request itself.
+    if not auto_create_pr and not allow_pr_instruction:
+        pr_hits = server._lint_prompt_for_pr_instructions(prompt)
+        if pr_hits:
+            return _pr_instruction_rejection(pr_hits)
     # Self-submission protection. When this tool is called from inside a
     # running ClaudeCodeJob (the agent has been issued a temporary token
     # whose payload binds it to a specific workstream), the agent must
@@ -973,5 +1001,50 @@ def _operator_only_rejection(caller_workstream_id: str, workstream_id: str,
         "next_steps": [
             remedy,
             "Or ask an operator to submit the job with the setting out-of-band",
+        ],
+    }
+
+
+def _pr_instruction_rejection(pr_hits: list) -> dict:
+    """Build the rejection returned when a prompt tells the agent to open a PR.
+
+    Reached only when ``auto_create_pr`` is false and ``allow_pr_instruction``
+    is false, so the message explains the mechanism the caller should use
+    instead of instructing the agent.
+
+    Args:
+        pr_hits: ``(line_number, snippet, reason)`` tuples from
+            ``_lint_prompt_for_pr_instructions``.
+
+    Returns:
+        dict with ok=False, an error naming the matched lines and the correct
+        mechanism, and next_steps.
+    """
+    lines = []
+    for lineno, snippet, reason in pr_hits:
+        lines.append("  Line {}: {}\n    > {}".format(lineno, reason, snippet))
+    return {
+        "ok": False,
+        "error": (
+            "Prompt instructs the agent to open a pull request. Coding agents "
+            "cannot reliably open pull requests: the controller opens one for "
+            "the job's branch when the job succeeds, and only when "
+            "auto_create_pr=true is set.\n\n"
+            "Pull-request instructions found:\n"
+            + "\n".join(lines)
+            + "\n\nThe official mechanism is auto_create_pr=true (add "
+            "create_pr_as_draft=true when the pull request carries a plan "
+            "awaiting approval). A pull-request instruction left in the prompt "
+            "while auto_create_pr is false produces a pushed branch with no "
+            "pull request, so the work is invisible until someone notices.\n\n"
+            "Resubmit with auto_create_pr=true and remove the instruction from "
+            "the prompt. If the job really must open a pull request itself, "
+            "pass allow_pr_instruction=true."
+        ),
+        "next_steps": [
+            "Resubmit with auto_create_pr=true and remove the pull-request "
+            "instruction from the prompt",
+            "Or, if the job must open a pull request itself, resubmit with "
+            "allow_pr_instruction=true",
         ],
     }

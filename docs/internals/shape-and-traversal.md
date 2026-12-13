@@ -9,8 +9,15 @@ object that gives that flat memory its N-dimensional interpretation.
 
 ## TraversalPolicy — The Central Type
 
-`TraversalPolicy` is defined in `io.almostrealism.collect` and implements
-`Traversable<TraversalPolicy>`, `Countable`, and `Describable`.
+`TraversalPolicy` is defined in `io.almostrealism.collect`. It extends
+`CollectionExtent` — the abstract type that holds the output dimensions and the
+traversal axis, and answers everything that depends only on those lengths (sizes
+and counts, so `Countable` is inherited from here) — and implements
+`Traversable<TraversalPolicy>`, `ShapeRelations` (how one shape broadcasts into,
+reshapes into, or aligns with another) and `Describable`. `TraversalPolicy` itself
+adds how a position in the output space maps onto an index of the traversed
+elements: the axis permutation, the per-axis traversal rate, and any
+`TraversalOrdering`.
 
 ### Creating a shape
 

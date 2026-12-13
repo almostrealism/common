@@ -146,22 +146,32 @@ public class TemporalJob implements Job {
 	 *
 	 * <p>If {@code iterations} is positive, the loop counts ticks and sets
 	 * {@code stopped} when the limit is reached. Otherwise the loop runs
-	 * indefinitely. The future is completed after the loop exits.</p>
+	 * indefinitely. The future is completed after the loop exits normally.</p>
+	 *
+	 * <p>If a tick throws, the future is completed exceptionally with that
+	 * exception before it is rethrown, so a caller waiting on
+	 * {@link #getCompletableFuture()} observes the failure instead of
+	 * waiting forever.</p>
 	 */
 	@Override
 	public void run() {
 		int index = 0;
 
-		while (!stopped) {
-			if (iterations > 0) {
-				index++;
+		try {
+			while (!stopped) {
+				if (iterations > 0) {
+					index++;
 
-				if (index >= iterations) {
-					stopped = true;
+					if (index >= iterations) {
+						stopped = true;
+					}
 				}
-			}
 
-			temporal.tick().get().run();
+				temporal.tick().get().run();
+			}
+		} catch (RuntimeException | Error e) {
+			future.completeExceptionally(e);
+			throw e;
 		}
 
 		future.complete(null);

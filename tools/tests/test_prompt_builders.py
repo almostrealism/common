@@ -79,6 +79,7 @@ _AUTO_RESOLVE_BUILDERS = (
     "build-policy-violation-prompt.sh",
     "build-python-failure-prompt.sh",
     "build-quality-gate-prompt.sh",
+    "build-resolve-conflicts-prompt.sh",
     "build-resolve-prompt.sh",
     "build-review-prompt.sh",
     "build-verify-prompt.sh",
@@ -732,19 +733,115 @@ class PromptBuilderTests(unittest.TestCase):
     def test_master_fix_escalates_a_tracked_backlog_failure(self):
         """A failure that blocks master and is already covered by a `backlog`
         tracker task must be escalated, not merely appended to: the round raises
-        the task (priority and the `ready` stage) and alerts a person naming the
-        task and how long master has been red, so a human sees the stall. It also
-        states the planner-role limit a master-fix round meets when it tries to
-        raise a task it does not own, so the round does what it is permitted and
-        says what it could not.
+        the task and alerts a person naming the task and how long master has been
+        red, so a human sees the stall. The raise is not a bare priority bump —
+        it lifts the priority, moves the task to the `ready` stage AND assigns
+        the active release (found with `tracker_list_releases`), since a task
+        with no release stays unclaimable; that mechanic lives in the shared
+        raise-master-blocking.txt fragment the prompt includes. The round is
+        granted the `planner` role for exactly this edit, and still says so if
+        the call is refused, doing what it is permitted (the alert and the
+        artifact).
         """
-        text = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        include = "@include raise-master-blocking.txt"
+        self.assertIn(include, template)
+        text = template.replace(
+            include, _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")))
         for phrase in ("escalate it", "backlog", "tracker_update_task", "`ready` stage",
                        "send_alert", "master has been red", "planner",
-                       "github_list_workflow_runs", "tracker_add_artifact"):
+                       "github_list_workflow_runs", "tracker_add_artifact",
+                       # the raise now also assigns the active release
+                       "release_id", "tracker_list_releases", "active release"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertLess(text.index("send_alert"), text.index("tracker_add_artifact"))
+        self.assertIn("`planner` role for exactly this", text)
+
+    def test_master_fix_escalation_is_scoped_to_this_repositorys_project(self):
+        """The `planner` role lets a master-fix round edit any task in its
+        workspace, and the tracker's list and search tools span every project
+        unless given a `project_id`. Before escalating, the round must resolve
+        this repository's project with `tracker_list_projects`, pass that
+        `project_id` on its search and list calls, and raise only a task of that
+        project — so a matching task from another repository is never raised or
+        reassigned. The confirmation must come before the raise, and the shared
+        raise fragment must refuse another project's task on its own as well.
+        """
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        fragment = _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt"))
+        text = template.replace("@include raise-master-blocking.txt", fragment)
+        for phrase in ("tracker_list_projects", "project_id", "tracker_search_tasks",
+                       "tracker_list_tasks", "tracker_get_task",
+                       "another repository's project"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertLess(text.index("Confirm it is this repository's task first"),
+                        text.index("**Raise it**"))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_update_task` may edit"))
+        self.assertIn("Raise only a task in **this** repository's tracker project",
+                      fragment)
+
+    def test_master_fix_scopes_its_earlier_attempts_search_to_the_project(self):
+        """The shared earlier-attempts.txt fragment searches the tracker before
+        the escalation step, and that search spans every project unless given a
+        `project_id`. In master-fix, which holds the `planner` role, the project
+        must be resolved with `tracker_list_projects` before the first tracker
+        search of the rendered prompt — the earlier-attempts one — and the
+        instruction must say that search carries the `project_id` too.
+        """
+        template = _read(os.path.join(_PROMPT_DIR, "master-fix.txt"))
+        include = "@include earlier-attempts.txt"
+        self.assertIn(include, template)
+        text = template.replace(
+            include, _read(os.path.join(_PROMPT_DIR, "earlier-attempts.txt")))
+        self.assertLess(text.index("tracker_list_projects"),
+                        text.index("tracker_search_tasks"))
+        self.assertLess(text.index("## Scope every tracker call to this repository's project"),
+                        text.index("## Find out what has already been tried"))
+        self.assertIn("including the search for earlier attempts", text)
+
+    def test_master_blocking_raise_leaves_declined_linked_and_ready_tasks(self):
+        """The planner role lets a raise edit any task, but a `declined` task was
+        turned down by a person and a task linked to a workstream is already
+        being worked. The shared raise fragment, used by both master-fix and
+        backlog-triage, must restrict the raise to an unlinked `backlog` task
+        and say the others are left unchanged and reported, ahead of the
+        `tracker_update_task` instructions.
+        """
+        fragment = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")).split())
+        restriction = ("Raise only an open task in the `backlog` stage that is "
+                       "not linked to a workstream")
+        self.assertIn(restriction, fragment)
+        for phrase in ("`declined` task was turned down by a person",
+                       "linked to a workstream is already being worked",
+                       "already in `ready`", "Leave every other task as it is"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, fragment)
+        self.assertLess(fragment.index(restriction),
+                        fragment.index("in one `tracker_update_task` call"))
+        for name in ("master-fix.txt", "backlog-triage.txt"):
+            with self.subTest(template=name):
+                self.assertIn("@include raise-master-blocking.txt",
+                              _read(os.path.join(_PROMPT_DIR, name)))
+
+    def test_master_blocking_raise_reports_open_blockers(self):
+        """A planning round claims only a task whose `blocked_by` tasks are all
+        closed, so raising a blocked task does not make it claimable. The shared
+        fragment must check `blocked_by`, refuse to call a blocked task
+        claimable, and name the open blockers in the summary — and its closing
+        instruction must report claimable-or-blocked, not promise claimability.
+        """
+        fragment = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "raise-master-blocking.txt")).split())
+        for phrase in ("`blocked_by`", "do not call it claimable",
+                       "name each open blocker in your summary",
+                       "still waits on an open blocker"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, fragment)
+        self.assertNotIn("is now claimable rather than merely high-priority", fragment)
 
     def test_master_fix_names_each_failing_test_in_its_pull_request(self):
         """The known-failure gate recognises a tracking pull request only by the
@@ -824,6 +921,36 @@ class PromptBuilderTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
         self.assertLess(text.index("`attempt` parameter"), text.index("## How to work"))
+
+    def test_backlog_triage_renders_through_the_qa_round_builder(self):
+        """The backlog-triage round passes its template by path, so this renders
+        it exactly as qa-round.yaml does and proves it builds clean: no leftover
+        placeholder, the round's repository substituted for ${REPO_URL}, and the
+        shared raise-master-blocking.txt fragment expanded in place so the round
+        has the active-release mechanic the master blocker raise needs."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/backlog-triage-20261203-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/backlog-triage.txt",
+        })
+        env.pop("TEMPLATE_VARS", None)
+        env.pop("LEADS_FILE", None)
+        result = subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertIn("git@github.com:example/common.git", text)
+        # The shared fragment was expanded, not left as an @include line.
+        self.assertNotIn("@include", text)
+        for phrase in ("tracker_add_artifact", "origin/master", "send_message",
+                       "What stays with a person", "tracker_list_releases",
+                       "active release", "`ready` stage"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
 
     def test_concept_alignment_renders_through_the_qa_round_builder(self):
         """The concept-alignment round passes its template by path to the
@@ -928,6 +1055,251 @@ class PromptBuilderTests(unittest.TestCase):
                         "the hierarchy must be mapped before anything is changed")
         self.assertNotRegex(text, r"PR #\d+")
         self.assertNotIn("docs/plans/", text)
+
+    def test_security_review_renders_through_the_qa_round_builder(self):
+        """The security round passes its template by path to the generic qa-round
+        builder, so it is not among the fixed-shape builders above. Rendered
+        exactly as qa-round.yaml renders a caller template — this checkout as the
+        caller root, with the findings fragment selected through TEMPLATE_VARS the
+        way the security-qa caller passes it — it must come out with the round's
+        branch and base substituted, its @include lines (the findings fragment and
+        the test-runner fragment) expanded, and no placeholder left in it."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/security-20261208-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/security-review.txt",
+            "TEMPLATE_VARS": '{"SECURITY_FINDINGS_FRAGMENT": "security-findings-public.txt"}',
+        })
+        env.pop("LEADS_FILE", None)
+        result = subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertNotIn("@include", text)
+        self.assertIn('"qa/security-20261208-000000" (created from master)', text)
+        # The findings fragment was expanded in place of its @include line.
+        self.assertIn("The detail lives in a tracker task", text)
+        # The test-runner fragment was expanded too.
+        self.assertIn("MCP test runner", text)
+
+    def test_security_review_states_its_scope_and_prohibitions(self):
+        """The round's contract lives in its template: an honest, plain framing
+        (no claim of special authorization, no persona), a graceful-decline path
+        that is a first-class outcome, fixes-and-regression-tests not exploits,
+        proportionality to the real deployment, one bounded area per run chosen by
+        rotation, the crypto hand-off to the post-quantum workstream, and the
+        shared prohibitions (no new modules, no pom edits, no weakened tests).
+        The findings-visibility policy is embedded by reference to a fragment
+        selected through a variable, so the policy is data rather than a prompt
+        rewrite."""
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        for phrase in ("defensive", "You are not attacking anyone's system",
+                       "no role-play, no persona",
+                       "Working within what is sanctioned",
+                       "outside what you can help with",
+                       "fixes and regression tests, not exploits",
+                       "Do not write working exploit code",
+                       "Proportionality", "One area per run",
+                       "Choose the area least recently covered",
+                       "file, not fix",
+                       "memory_recall", "tracker_search_tasks",
+                       "Crypto hand-off", "post-quantum workstream",
+                       "Do not create a Maven module, modify any `pom.xml`",
+                       "Do not weaken, disable, or narrow an existing test",
+                       "This repository is public"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        # The findings policy is an @include of a variable-selected fragment, not
+        # inlined, so the owner can tune the policy without rewriting the prompt.
+        self.assertIn("@include ${SECURITY_FINDINGS_FRAGMENT}", text)
+        self.assertNotRegex(text, r"PR #\d+")
+        self.assertNotIn("docs/plans/", text)
+
+    def test_security_findings_fragments_state_the_visibility_policy(self):
+        """The public fragment (this repository's default) keeps operational
+        detail off the public record — in a private tracker task — gates the route
+        by severity, and bars finding detail from a public channel before the fix
+        is deployed. The private variant lets a private consumer describe a
+        finding in its own non-public record while still giving a high-impact,
+        externally reachable finding a controlled disclosure. Both are real
+        fragment files the builder can @include (no '/' in the name)."""
+        public = _read(os.path.join(_PROMPT_DIR, "security-findings-public.txt"))
+        self.assertIn("public", public)
+        self.assertIn("tracker_create_task", public)
+        self.assertIn("Severity gates the route", public)
+        self.assertIn("Never in a public channel before the fix is deployed", public)
+        private = _read(os.path.join(_PROMPT_DIR, "security-findings-private.txt"))
+        self.assertIn("This repository is private", private)
+        self.assertIn("controlled disclosure", private)
+        self.assertIn("tracker_create_task", private)
+
+    def test_security_review_scopes_tracker_calls_to_the_common_project(self):
+        """The round runs with a workspace-scoped token, so every tracker call
+        it makes must carry a resolved `project_id`.
+
+        `tracker_create_task` refuses a workspace-scoped call with no
+        `project_id`, and search/list span every project without one, so the
+        prompt must tell the round to resolve the Common project with
+        `tracker_list_projects` and pass that id on each call. The tracker has no
+        tag or label filter, so it must also define a stable title marker to find
+        prior security tasks by, rather than the non-existent tag filter the
+        earlier draft named.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        for phrase in ("tracker_list_projects", "project_id",
+                       "workspace-scoped", "tracker_create_task",
+                       "no tag or label filter", "title beginning `Security:`"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn("filtered by a `security`", text)
+
+    def test_security_review_permits_the_named_advisory_lookups(self):
+        """The dependency-audit area runs `pip-audit`/`npm audit`/a Maven
+        advisory check, which reach external advisory data, so the prompt's
+        no-external-systems line must not forbid them outright.
+
+        The earlier draft barred interacting with any system other than the
+        local checkout, which contradicted the dependency-audit area. The line
+        now narrows the prohibition to target systems and permits exactly the
+        named read-only advisory lookups.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        self.assertNotIn("interact with any system other than this local checkout", text)
+        self.assertIn("operate against any target system", text)
+        self.assertIn("read-only vulnerability-advisory lookup", text)
+
+    def test_security_review_crypto_handoff_does_not_assume_a_workstream_exists(self):
+        """The crypto hand-off must not depend on a workstream or plan that is
+        not in the repository.
+
+        No post-quantum workstream branch or plan exists yet, so the earlier
+        draft's "There is an active workstream" premise and its "file to the
+        workstream" destination had no concrete target. The hand-off now files a
+        tracker task and raises an owner alert — destinations that exist — and
+        explicitly says not to assume the workstream's branch or plan is present.
+        """
+        text = " ".join(_read(os.path.join(_PROMPT_DIR, "security-review.txt")).split())
+        self.assertNotIn("There is an active workstream", text)
+        self.assertIn("Do not assume the post-quantum workstream's branch or plan already exists",
+                      text)
+        self.assertIn("send_alert", text)
+
+    def test_security_public_fragment_keeps_private_references_off_the_record(self):
+        """A public PR must not carry the private tracker task id.
+
+        A private-tracker reference in the public record both leaks a private
+        handle and leaves a dead identifier for later readers. The public
+        fragment keeps the PR summary non-identifying and points the link the
+        other way — the tracker task names the PR, not the reverse.
+        """
+        public = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "security-findings-public.txt")).split())
+        self.assertIn("never the private task id", public)
+        self.assertIn("name the pull request in the tracker task", public)
+        self.assertIn("rather than the task in the pull request", public)
+
+    def test_security_public_fragment_bars_committing_high_impact_findings(self):
+        """A high-impact finding must not reach a public PR before it is deployed.
+
+        Committed changes are opened as a pull request automatically, so the
+        fragment must tell the round not to commit a fix for such a finding at
+        all — leaving the working tree clean so no public PR is created — rather
+        than relying only on "do not open a descriptive public PR".
+        """
+        public = _read(os.path.join(_PROMPT_DIR, "security-findings-public.txt"))
+        self.assertIn("do not commit a fix for such", public)
+        self.assertIn("leave the working tree clean so no public PR is created", public)
+
+    def test_security_send_alert_handoffs_name_a_recipient(self):
+        """Every `send_alert` hand-off must name a recipient handle.
+
+        `send_alert` requires a non-empty `recipients` argument and fails
+        without one, so a hand-off that only names the tool leaves a finding
+        unable to reach the owner. Each place the security prompts call
+        `send_alert` — the crypto hand-off in the round template and the
+        high-impact disclosure in both findings fragments — names `michael`
+        (the handle the master-fix alert already uses) and a severity, so the
+        call always has a deliverable recipient.
+        """
+        for name in ("security-review.txt", "security-findings-public.txt",
+                     "security-findings-private.txt"):
+            with self.subTest(prompt=name):
+                text = _read(os.path.join(_PROMPT_DIR, name))
+                self.assertIn("send_alert", text)
+                self.assertIn("recipients `michael`", text)
+                self.assertIn("severity `WARNING`", text)
+
+    def test_security_review_summary_keeps_task_ids_off_the_public_record(self):
+        """The round's closing summary must follow the visibility policy.
+
+        The round's committed changes open a public PR and its summary becomes
+        part of that public record, so the closing instruction must not tell the
+        round to report the filed tracker task "with its id" unconditionally —
+        the public findings fragment forbids a private task id in the public
+        record. The summary now gates the id on the visibility policy and keeps
+        it out of the public route.
+        """
+        text = _read(os.path.join(_PROMPT_DIR, "security-review.txt"))
+        self.assertNotIn("filed as a tracker task with its id", text)
+        self.assertIn("include its id only where the visibility policy above", text)
+        self.assertIn("the task id stays out of the summary", text)
+
+    def test_security_review_routes_command_output_by_visibility(self):
+        """The "report what you ran" line must defer to the visibility policy.
+
+        The round's summary becomes the public PR description, so a blanket
+        instruction to report what each command printed can leak a sensitive
+        path or finding detail (a dependency-audit report, a guardrail probe)
+        into the public record. The line now routes that evidence by the
+        visibility policy: non-sensitive output in the public summary, sensitive
+        output only through the owner-private tracker task or alert.
+        """
+        text = " ".join(_read(os.path.join(_PROMPT_DIR, "security-review.txt")).split())
+        self.assertNotRegex(
+            text, r"Report what you ran and what it printed\.\s+\"Verified locally\"")
+        self.assertIn("routing that evidence by the visibility policy above", text)
+        self.assertIn("goes only in the owner-private tracker task or alert, never the "
+                      "public record", text)
+
+    def test_security_review_writes_the_memory_its_rotation_reads(self):
+        """The round must store the ``security`` memory it later recalls.
+
+        The rotation rule reads ``memory_recall`` on the ``security`` namespace
+        to pick the least recently covered area. Without an instruction to
+        write that note, the namespace stays empty and every run sees no prior
+        coverage. The prompt must name the same namespace on both sides, ask
+        for the note even when nothing was committed (a high-impact finding
+        leaves the tree clean), and keep it non-operational.
+        """
+        text = " ".join(_read(os.path.join(_PROMPT_DIR, "security-review.txt")).split())
+        self.assertIn("`memory_recall`** on the `security` namespace", text)
+        self.assertIn("store one memory with `memory_store` (namespace `security`", text)
+        self.assertIn("write it even when you committed nothing", text)
+        self.assertIn("never a way to exploit it", text)
+        recall = text.index("`memory_recall`** on the `security` namespace")
+        store = text.index("store one memory with `memory_store`")
+        self.assertLess(recall, store)
+
+    def test_security_private_fragment_item_three_heading_matches_its_body(self):
+        """The private fragment's third rule must describe its own body.
+
+        The heading once promised a channel rule ("not owner-private") while the
+        body stated only the cross-repository boundary, leaving a private
+        consumer a disjointed instruction. The rule now carries both — keep
+        detail out of non-private channels until the fix is deployed, and never
+        cross between repositories — under a heading that names both.
+        """
+        private = " ".join(
+            _read(os.path.join(_PROMPT_DIR, "security-findings-private.txt")).split())
+        self.assertIn("Keep detail out of non-private channels, and never cross between "
+                      "repositories", private)
+        self.assertIn("not owner-private until the fix is deployed", private)
+        self.assertIn("never read, quote, or count anything that belongs to another "
+                      "repository", private)
 
 
 if __name__ == "__main__":

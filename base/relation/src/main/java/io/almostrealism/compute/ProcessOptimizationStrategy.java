@@ -101,6 +101,12 @@ public interface ProcessOptimizationStrategy {
 	 * {@code isolateChildren} is {@code true}, each child process is wrapped via
 	 * {@link Process#isolate(Process)} to force independent execution.</p>
 	 *
+	 * <p>Bulk isolation never isolates a {@link Process#isConstantLeaf() constant leaf}:
+	 * {@link Process#isolate(Process)} consults {@link Process#isolationPermitted(java.util.function.Supplier)},
+	 * which refuses one, so a constant child (a zeros or a single value) stays inline while its
+	 * siblings are isolated. A constant can never usefully be a kernel of its own, and some
+	 * constants deliberately refuse direct isolation.</p>
+	 *
 	 * @param <P>             the type of child processes
 	 * @param <T>             the result type of the process
 	 * @param parent          the parent process being optimized

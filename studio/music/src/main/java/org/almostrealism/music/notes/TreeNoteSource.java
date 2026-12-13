@@ -26,6 +26,7 @@ import org.almostrealism.audio.data.FileWaveDataProvider;
 import org.almostrealism.audio.data.FileWaveDataProviderFilter;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
 import org.almostrealism.audio.data.FileWaveDataProviderTree;
+import org.almostrealism.audio.data.WaveDataProvider;
 import org.almostrealism.audio.tone.KeyPosition;
 import org.almostrealism.audio.tone.KeyboardTuning;
 import org.almostrealism.audio.tone.WesternChromatic;
@@ -36,9 +37,12 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.function.Function;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
@@ -60,11 +64,19 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 	/** The source file tree from which providers are built. */
 	private FileWaveDataProviderTree<? extends Supplier<FileWaveDataProvider>> tree;
 
-	/** The built list of providers from the tree. */
-	private List<Provider> providers;
+	/**
+	 * The built list of providers from the tree. Published as a complete,
+	 * already-sorted list in a single assignment so a concurrent rebuild or
+	 * reader never sees a half-built list or sorts one another thread is still
+	 * filling. Volatile so that single publication is visible across threads.
+	 */
+	private volatile List<Provider> providers;
 
-	/** The final list of notes, potentially split from providers. */
-	private List<Provider> notes;
+	/**
+	 * The final list of notes, potentially split from providers. Published in a
+	 * single assignment for the same reason as {@link #providers}.
+	 */
+	private volatile List<Provider> notes;
 
 	/** The tree signature from the last successful provider computation. */
 	private String latestSignature;
@@ -355,14 +367,29 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		previous.stream().filter(n -> !current.contains(n)).forEach(NoteAudio::releaseCachedAudio);
 	}
 
-	/** Builds the provider list from the current tree using the active filters. */
+	/**
+	 * Builds the provider list from the current tree using the active filters.
+	 *
+	 * <p>The list is built and sorted entirely in a local variable and only then
+	 * assigned to {@link #providers} in one step. A rebuild running on another
+	 * thread (the pattern system reacting to a library change while background
+	 * analysis is underway) therefore never mutates or sorts a list this call is
+	 * still filling, and no reader sees a half-built list.</p>
+	 *
+	 * <p>{@link #latestSignature} is published only after both {@link #providers}
+	 * and {@link #notes} have been rebuilt. Until then {@link #isUpdated()} reports
+	 * the source as out of date, so a reader entering {@link #getNotes()} during a
+	 * rebuild recomputes rather than returning the previous (or empty) notes against
+	 * a provider list that has already been replaced.</p>
+	 */
 	private void buildProviders() {
 		if (filters == null) {
 			providers = null;
 			return;
 		}
 
-		providers = new ArrayList<>();
+		List<Provider> built = new ArrayList<>();
+		String signature = latestSignature;
 
 		if (tree != null) {
 			tree.children().forEach(f -> {
@@ -379,20 +406,24 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 							.orElse(true);
 
 					if (match) {
-						providers.add(new Provider(new NoteAudioProvider(p, rootFor(p), getBpm()),
-													((FileWaveDataProviderTree) f).active()));
+						built.add(new Provider(new NoteAudioProvider(p, rootFor(p), getBpm()),
+												((FileWaveDataProviderTree) f).active()));
 					}
 				} catch (Exception e) {
 					warn(e.getMessage() + "(" + p.getResourcePath() + ")");
 				}
 			});
 
-			Collections.sort(providers);
+			Provider.sortByStableIdentifier(built);
 
-			latestSignature = tree.signature();
+			signature = tree.signature();
 		}
 
+		providers = built;
+
 		buildNotes();
+
+		latestSignature = signature;
 	}
 
 	/**
@@ -405,18 +436,25 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 		releaseDiscarded(previous);
 	}
 
-	/** Builds the notes list from the current providers, applying split/tuning if configured. */
+	/**
+	 * Builds the notes list from the current providers, applying split/tuning if
+	 * configured. The current providers are read once into a local, and the result
+	 * is published to {@link #notes} in a single assignment, so a concurrent rebuild
+	 * cannot swap the providers out mid-build and no reader sees a half-built list.
+	 */
 	private void buildNotes() {
-		if (providers == null) {
+		List<Provider> current = providers;
+
+		if (current == null) {
 			notes = null;
 			return;
 		}
 
 		if (getSplitDurationBeats() == null || getBpm() == null) {
-			providers.forEach(n -> n.getProvider().setTuning(tuning));
-			notes = providers;
+			current.forEach(n -> n.getProvider().setTuning(tuning));
+			notes = current;
 		} else {
-			notes = providers.stream().flatMap(n -> {
+			notes = current.stream().flatMap(n -> {
 				n.getProvider().setTuning(tuning);
 				return n.getProvider().split(getSplitDurationBeats()).stream()
 						.map(m -> new Provider(m, n.getActive()));
@@ -493,6 +531,59 @@ public class TreeNoteSource extends NoteAudioSourceBase implements ConsoleFeatur
 
 		/** Returns the active supplier for this provider. */
 		public BooleanSupplier getActive() { return active; }
+
+		/**
+		 * Returns the extracted value from this provider's underlying
+		 * {@link WaveDataProvider}, or {@code ""} when there is no provider
+		 * to extract it from.
+		 *
+		 * @param extractor reads the desired value from the wave data provider
+		 * @return the extracted value, or {@code ""} when none is available
+		 */
+		private String waveValue(Function<WaveDataProvider, String> extractor) {
+			if (provider == null || provider.getProvider() == null) return "";
+			return Optional.ofNullable(extractor.apply(provider.getProvider())).orElse("");
+		}
+
+		/** Returns this provider's stable location, or {@code ""} when it has none. */
+		private String locationKey() { return waveValue(WaveDataProvider::getKey); }
+
+		/**
+		 * Sorts {@code providers} in place by a one-time snapshot of each
+		 * provider's content identifier, breaking ties by the stable
+		 * {@linkplain WaveDataProvider#getKey() location}.
+		 *
+		 * <p>A provider's identifier is computed lazily (for a file, by hashing
+		 * its contents) and can change from absent to present while a watched
+		 * library is being analysed in the background — the file is still being
+		 * written when the sort begins and readable moments later. Reading the
+		 * identifier live during every comparison would let one provider's sort
+		 * key change in the middle of the sort, which violates the ordering
+		 * contract {@link List#sort} requires and intermittently raises
+		 * {@link IllegalArgumentException}. Capturing each identifier once, before
+		 * any comparison, keeps the ordering consistent for the whole sort and
+		 * makes the result deterministic.</p>
+		 *
+		 * <p>The {@linkplain #locationKey() location} tie-break is snapshotted for
+		 * the same reason: it reads {@link FileWaveDataProvider#getKey()}, whose
+		 * backing resource path is mutable, so retargeting a provider mid-sort
+		 * would otherwise change a comparison key after the sort had begun.</p>
+		 *
+		 * @param providers the providers to sort in place
+		 */
+		static void sortByStableIdentifier(List<Provider> providers) {
+			Map<Provider, String> identifiers = new IdentityHashMap<>();
+			Map<Provider, String> locations = new IdentityHashMap<>();
+			for (Provider p : providers) {
+				identifiers.put(p, p.waveValue(WaveDataProvider::getIdentifier));
+				locations.put(p, p.locationKey());
+			}
+
+			providers.sort(Comparator
+					.comparing((Provider p) -> p.getProvider() == null)
+					.thenComparing(identifiers::get)
+					.thenComparing(locations::get));
+		}
 
 		@Override
 		public int compareTo(Provider provider) {

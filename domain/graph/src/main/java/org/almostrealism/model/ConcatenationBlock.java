@@ -121,8 +121,14 @@ public class ConcatenationBlock extends ParallelBlock {
 	 *
 	 * @param children the child blocks
 	 * @return the flat output shape {@code [Σ part sizes]}
+	 * @throws IllegalArgumentException if no children are given, since a concatenation of nothing
+	 *                                  has no valid (non-empty) output shape
 	 */
 	private static TraversalPolicy outputShapeOf(List<Block> children) {
+		if (children.isEmpty()) {
+			throw new IllegalArgumentException("ConcatenationBlock requires at least one block");
+		}
+
 		int totalSize = 0;
 		for (Block child : children) {
 			totalSize += child.getOutputShape().getTotalSize();

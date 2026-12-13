@@ -8,7 +8,9 @@
  * PatchedPretransform.decode, which built each direction as a single layer whose body was a
  * reshape, a permute of the last two axes, and a reshape. PatchedPretransform.encode and
  * PatchedPretransform.decode now only bind the batch, channel, length and patch arguments and
- * build one of the layers below, so there is one definition of the structure and it is here.
+ * build one of the layers below, and the SAME autoencoder (audio/same_autoencoder.pdsl) calls them
+ * by name as the first stage of its encoder and the last stage of its decoder, so there is one
+ * definition of the structure and it is here.
  *
  * The fold is a pure rearrangement of the elements (no arithmetic, no weights): encode places
  * input channel c at sample l * patch_size + h into output channel c * patch_size + h at frame l,

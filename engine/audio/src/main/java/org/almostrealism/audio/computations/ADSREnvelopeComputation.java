@@ -24,7 +24,6 @@ import io.almostrealism.expression.Min;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.audio.filter.ADSREnvelopeData;
 import org.almostrealism.collect.PackedCollection;
@@ -38,7 +37,7 @@ import java.util.List;
  *
  * <p>The branching ADSR state machine — attack, decay, sustain and release phases with
  * piecewise-linear level segments and position-triggered transitions — is emitted as a
- * {@link HybridScope} of ternary {@code conditional} expressions rather than composed from
+ * {@link Scope} of ternary {@code conditional} expressions rather than composed from
  * comparison-producer nodes. Expressing the selection at the {@link Expression} level keeps the
  * shared operands (the current phase and position) and the phase constants as ordinary subtrees, so
  * the whole update compiles to a single operation with no per-value kernel and no argument-matching
@@ -86,7 +85,7 @@ public class ADSREnvelopeComputation extends CollectionProducerComputationBase
 
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
-		HybridScope<PackedCollection> scope = new HybridScope<>(this);
+		Scope<PackedCollection> scope = createScope(Scope::new);
 
 		double dt = 1.0 / sampleRate;
 

@@ -41,11 +41,18 @@ import java.util.Set;
  * @param modelIdentifier identifier of the feature model whose embeddings the
  *                        communities were computed from, or {@code null} when it
  *                        was not recorded (an index written before models were)
+ * @param sampledIdentifierCount how many samples discovery saw — the identifiers
+ *                        its similarity graph was built over — or {@code 0} when it
+ *                        was not recorded (an index written before the count was).
+ *                        Larger than the retained communities' membership when only
+ *                        the top-N communities are kept, so additions are judged
+ *                        against this rather than against the members
  * @param communities the discovered communities with their prototypes and members
  *
  * @see AudioSimilarityGraph
  */
-public record PrototypeIndexData(long computedAt, String modelIdentifier, List<Community> communities) {
+public record PrototypeIndexData(long computedAt, String modelIdentifier,
+								 int sampledIdentifierCount, List<Community> communities) {
 
 	/** Fraction of indexed members that may go missing before the index is stale. */
 	private static final double STALE_MEMBER_FRACTION = 0.05;
@@ -53,6 +60,20 @@ public record PrototypeIndexData(long computedAt, String modelIdentifier, List<C
 	/** Compact constructor ensuring an unmodifiable, non-null community list. */
 	public PrototypeIndexData {
 		communities = List.copyOf(communities);
+	}
+
+	/**
+	 * Creates an index that records a feature model but not the number of samples
+	 * discovery saw, matching how an index written before that count was recorded
+	 * is represented.
+	 *
+	 * @param computedAt      epoch millis when this index was computed
+	 * @param modelIdentifier the feature model the communities were computed from,
+	 *                        or {@code null} when none was recorded
+	 * @param communities     the discovered communities
+	 */
+	public PrototypeIndexData(long computedAt, String modelIdentifier, List<Community> communities) {
+		this(computedAt, modelIdentifier, 0, communities);
 	}
 
 	/**
@@ -64,7 +85,7 @@ public record PrototypeIndexData(long computedAt, String modelIdentifier, List<C
 	 * @param communities the discovered communities
 	 */
 	public PrototypeIndexData(long computedAt, List<Community> communities) {
-		this(computedAt, null, communities);
+		this(computedAt, null, 0, communities);
 	}
 
 	/**
@@ -78,8 +99,14 @@ public record PrototypeIndexData(long computedAt, String modelIdentifier, List<C
 	 *       computed from (so the communities mix features from different models)</li>
 	 *   <li>Any prototype identifier not found in current ids (prototype was deleted)</li>
 	 *   <li>More than 5% of indexed member identifiers not found (significant removal)</li>
-	 *   <li>Current id count exceeds total indexed members by more than 5% (significant additions)</li>
-	 *   <li>Index is older than 24 hours AND any difference exists between indexed and current members</li>
+	 *   <li>Current id count exceeds the number of samples discovery saw by more than
+	 *       5% (significant additions); when that count was not recorded, the total
+	 *       indexed members stand in for it, preserving the earlier behaviour</li>
+	 *   <li>Index is older than 24 hours AND the current id count differs from that same
+	 *       baseline, or any indexed member has gone missing. The count is compared against
+	 *       the samples discovery saw (the additions baseline), not the retained members,
+	 *       so an unchanged library whose top communities cover only part of the samples is
+	 *       not judged stale by age alone</li>
 	 * </ol>
 	 *
 	 * @param currentIdentifiers the content identifiers currently known to be complete
@@ -116,13 +143,14 @@ public record PrototypeIndexData(long computedAt, String modelIdentifier, List<C
 			return true;
 		}
 
+		int additionsBaseline = sampledIdentifierCount > 0 ? sampledIdentifierCount : totalIndexed;
 		int currentSize = currentIdentifiers.size();
-		if (totalIndexed > 0 && currentSize > totalIndexed * (1 + STALE_MEMBER_FRACTION)) {
+		if (additionsBaseline > 0 && currentSize > additionsBaseline * (1 + STALE_MEMBER_FRACTION)) {
 			return true;
 		}
 
 		long age = System.currentTimeMillis() - computedAt;
-		boolean anyDifference = currentSize != totalIndexed || missingMembers > 0;
+		boolean anyDifference = currentSize != additionsBaseline || missingMembers > 0;
 		return age > Duration.ofHours(24).toMillis() && anyDifference;
 	}
 

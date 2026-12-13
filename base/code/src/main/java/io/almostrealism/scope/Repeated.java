@@ -38,7 +38,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /**
  * A {@link Scope} representing a repeated (loop) block of code.
@@ -68,8 +70,8 @@ import java.util.function.Predicate;
  * reached through variables of different names, so a write recorded under one name does not mark
  * such a read as variant. The analysis therefore also asks, by array, which buffers the loop may
  * write ({@link Scope#collectWrittenArrays()}, on the conservative terms of
- * {@link VariableReferenceSupport#containsAssignment(ArrayVariable, long, long)}, so a call,
- * explicit code or a masked destination counts as a write), and treats a declaration that may
+ * {@link VariableReferenceSupport#containsAssignment(ArrayVariable, long, long)}, so a call
+ * or a masked destination counts as a write), and treats a declaration that may
  * read any of them ({@link VariableReferenceSupport#containsReadOfAny(java.util.Collection)}, on
  * the terms of {@link VariableReferenceSupport#containsRead(ArrayVariable, long, long)}, so a
  * {@link StaticReference} referring to the buffer counts as a read) as variant. Buffers are
@@ -221,6 +223,22 @@ public class Repeated<T> extends Scope<T> {
 	 * @param condition the loop condition
 	 */
 	public void setCondition(Expression<Boolean> condition) { this.condition = condition; }
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The loop {@link #getCondition() condition} and {@link #getInterval() interval} are
+	 * evaluated on every iteration, so the arguments they read are arguments of this scope even
+	 * when no statement in the body reads them, as {@link Cases} does for its branch conditions.</p>
+	 */
+	@Override
+	protected <A> List<A> arguments(Function<Argument<?>, A> mapper) {
+		List<Argument<?>> args = new ArrayList<>();
+		if (condition != null) args.addAll(Argument.dependencies(condition.getDependencies()));
+		if (interval != null) args.addAll(Argument.dependencies(interval.getDependencies()));
+		args.addAll(super.arguments(Function.identity()));
+		return Argument.removeDuplicates(args).stream().map(mapper).collect(Collectors.toList());
+	}
 
 	@Override
 	public void write(CodePrintWriter w) {

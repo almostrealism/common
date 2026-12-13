@@ -26,6 +26,7 @@ import org.almostrealism.hardware.cuda.CudaMemoryProvider;
 import org.almostrealism.hardware.mem.RAM;
 import org.almostrealism.nio.NativeMemoryProvider;
 import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
 import org.junit.Test;
 
 /**
@@ -137,6 +138,24 @@ public class CrossProviderMemoryCopyTest extends TestSuiteBase {
 	@Test(timeout = 120000)
 	public void clToNativeMixedPrecision() {
 		assertMixedPrecisionDeviceToNative(provider(ComputeRequirement.CL, CLMemoryProvider.class));
+	}
+
+	/**
+	 * Copies an OpenCL buffer into native memory too small for the requested range, which must be
+	 * refused rather than written past the end of the native allocation.
+	 */
+	@Test(timeout = 120000)
+	public void clToNativePastEndIsRejected() {
+		assertDeviceToNativePastEndRejected(provider(ComputeRequirement.CL, CLMemoryProvider.class));
+	}
+
+	/**
+	 * Copies a CUDA allocation into native memory too small for the requested range, which must
+	 * be refused rather than written past the end of the native allocation.
+	 */
+	@Test(timeout = 120000)
+	public void cudaToNativePastEndIsRejected() {
+		assertDeviceToNativePastEndRejected(provider(ComputeRequirement.CUDA, CudaMemoryProvider.class));
 	}
 
 	/**
@@ -333,6 +352,47 @@ public class CrossProviderMemoryCopyTest extends TestSuiteBase {
 		} finally {
 			nativeProvider.deallocate(n, dest);
 			device.deallocate(n, source);
+		}
+	}
+
+	/**
+	 * Copies 16 elements of memory from {@code device}, which holds plenty, to position 8 of
+	 * native memory of 16 elements, a range that ends 8 elements past the native allocation.
+	 * The registered bulk writer reads the device memory straight into the native memory's
+	 * address, so the copy must be refused before it starts, and the native memory must be left
+	 * as it was. Logs and returns when either provider is unavailable.
+	 */
+	private <T extends Memory> void assertDeviceToNativePastEndRejected(MemoryProvider<T> device) {
+		NativeMemoryProvider nativeProvider = nativeProvider();
+
+		if (nativeProvider == null || device == null) {
+			log("skipping, JNI or accelerator memory provider unavailable");
+			return;
+		}
+
+		int n = 16;
+		T source = device.allocate(4 * n);
+		RAM dest = nativeProvider.allocate(n);
+
+		try {
+			device.setMem(source, 0, sequence(4 * n), 0, 4 * n);
+			nativeProvider.setMem(dest, 0, sentinel(n), 0, n);
+
+			try {
+				nativeProvider.setMem(dest, 8, source, 0, n);
+				Assert.fail("A copy of " + n + " elements to position 8 of native memory of " + n +
+						" elements was not refused");
+			} catch (IllegalArgumentException expected) {
+				assertNotNull(expected.getMessage());
+			}
+
+			double[] result = nativeProvider.toArray(dest, 0, n);
+			for (int i = 0; i < n; i++) {
+				assertEquals("index " + i, -1.0, result[i]);
+			}
+		} finally {
+			nativeProvider.deallocate(n, dest);
+			device.deallocate(4 * n, source);
 		}
 	}
 

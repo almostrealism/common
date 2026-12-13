@@ -26,6 +26,7 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.Random;
 
 /**
@@ -218,6 +219,125 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 		assertAllZero("perc", percSources);
 	}
 
+	/**
+	 * A dispatch requested into the renderer's window ({@link BatchedPatternRenderer#requestPercWindow})
+	 * delivers the same window as evaluating it on its own. The window belongs to the renderer:
+	 * every request writes the same {@code [targetLength]} buffer, destroying the renderer releases
+	 * it, and the next request builds a new one, as the renderer's other buffers are rebuilt after
+	 * a release.
+	 */
+	@Test(timeout = 120000)
+	public void requestedWindowMatchesEvaluation() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			prepareDryPercussion(renderer);
+
+			double[] evaluated = renderer.percDispatch(LAYERS, false).evaluate().toArray(0, TARGET_LENGTH);
+
+			PackedCollection window = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertEquals(TARGET_LENGTH, window.getShape().getTotalSize());
+			double[] written = window.toArray(0, TARGET_LENGTH);
+
+			Assert.assertTrue("the window must not be silent",
+					Arrays.stream(evaluated).anyMatch(v -> Math.abs(v) > 1e-6));
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("window frame " + i, evaluated[i], written[i]);
+			}
+
+			PackedCollection again = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertSame("the renderer must own one window buffer",
+					window.getRootDelegate(), again.getRootDelegate());
+
+			renderer.destroy();
+			Assert.assertTrue("destroying the renderer must release the window buffer", window.isDestroyed());
+
+			PackedCollection rebuilt = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertNotSame("a released window buffer must be rebuilt",
+					window.getRootDelegate(), rebuilt.getRootDelegate());
+			Assert.assertFalse("the rebuilt window buffer must be usable", rebuilt.isDestroyed());
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
+	 * Destroying the renderer while a requested window has not been waited for releases the
+	 * window only once that dispatch has settled: the destroy returns normally, the window is
+	 * released, and the next request rebuilds a window that again matches the evaluated dispatch.
+	 */
+	@Test(timeout = 120000)
+	public void destroyWithOutstandingWindowRequest() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			prepareDryPercussion(renderer);
+
+			PackedCollection outstanding = renderer.requestPercWindow(LAYERS, false).awaitValue();
+			renderer.destroy();
+			Assert.assertTrue("destroying the renderer must release the outstanding window",
+					outstanding.isDestroyed());
+
+			prepareDryPercussion(renderer);
+
+			double[] evaluated = renderer.percDispatch(LAYERS, false).evaluate().toArray(0, TARGET_LENGTH);
+			double[] written = renderer.requestPercWindow(LAYERS, false)
+					.awaitCompletedValue().toArray(0, TARGET_LENGTH);
+			Assert.assertTrue("the window must not be silent",
+					Arrays.stream(evaluated).anyMatch(v -> Math.abs(v) > 1e-6));
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("window frame " + i, evaluated[i], written[i]);
+			}
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
+	 * The SSS dispatch requested into the renderer's window ({@link BatchedPatternRenderer#requestSssWindow})
+	 * delivers the same window as evaluating it on its own, and writes the one window buffer the
+	 * percussion dispatches are also requested into.
+	 */
+	@Test(timeout = 120000)
+	public void requestedSssWindowMatchesEvaluation() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			double[] evaluated = renderer.sssDispatch(LAYERS).evaluate().toArray(0, TARGET_LENGTH);
+
+			PackedCollection window = renderer.requestSssWindow(LAYERS).awaitCompletedValue();
+			Assert.assertEquals(TARGET_LENGTH, window.getShape().getTotalSize());
+			double[] written = window.toArray(0, TARGET_LENGTH);
+			for (int i = 0; i < TARGET_LENGTH; i++) {
+				assertEquals("sss window frame " + i, evaluated[i], written[i]);
+			}
+
+			prepareDryPercussion(renderer);
+			PackedCollection perc = renderer.requestPercWindow(LAYERS, false).awaitCompletedValue();
+			Assert.assertSame("the sss and percussion dispatches must share one window buffer",
+					window.getRootDelegate(), perc.getRootDelegate());
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
+	 * Builds the dry percussion dispatch and binds non-zero sources and unit pitch ratios to it,
+	 * so that its window is deterministic and not silent.
+	 *
+	 * @param renderer the renderer whose dry percussion dispatch is prepared
+	 */
+	private void prepareDryPercussion(BatchedPatternRenderer renderer) {
+		renderer.percDispatch(LAYERS, false);
+		fillNonZero(renderer.getPercSources());
+		for (PackedCollection ratio : renderer.getPercRatios()) {
+			ratio.fill(1.0);
+		}
+	}
+
 	/** Fills every element of each buffer with distinct non-zero values. */
 	private void fillNonZero(PackedCollection[] buffers) {
 		for (PackedCollection buffer : buffers) {
@@ -252,6 +372,42 @@ public class BatchedPatternRendererTest extends TestSuiteBase implements Tempora
 		}
 		Assert.assertTrue("the sss scalar store must be released", sssScalars.isDestroyed());
 		Assert.assertTrue("the perc scalar store must be released", percScalars.isDestroyed());
+	}
+
+	/**
+	 * A renderer released between dispatches, as a population releases the shared renderers
+	 * when a genome's evaluation ends, is still usable by a dispatch that looked it up before the
+	 * release: the next dispatch builds fresh bound buffers and compiled dispatches, and they
+	 * evaluate to a window of the renderer's width.
+	 */
+	@Test(timeout = 120000)
+	public void destroyedRendererRebuildsOnNextDispatch() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+
+		try {
+			renderer.sssDispatch(LAYERS).evaluate();
+			renderer.percDispatch(LAYERS, true).evaluate();
+			PackedCollection[] released = renderer.getSssSources();
+
+			renderer.destroy();
+			Assert.assertTrue("the first sss source must be released", released[0].isDestroyed());
+
+			PackedCollection sss = renderer.sssDispatch(LAYERS).evaluate();
+			PackedCollection perc = renderer.percDispatch(LAYERS, true).evaluate();
+
+			for (int l = 0; l < LAYERS; l++) {
+				Assert.assertFalse("sss source " + l + " must be rebuilt",
+						renderer.getSssSources()[l].isDestroyed());
+				Assert.assertFalse("perc source " + l + " must be rebuilt",
+						renderer.getPercSources()[l].isDestroyed());
+			}
+
+			Assert.assertEquals(TARGET_LENGTH, sss.getShape().getTotalSize());
+			Assert.assertEquals(TARGET_LENGTH, perc.getShape().getTotalSize());
+		} finally {
+			renderer.destroy();
+		}
 	}
 
 	/** Asserts that every element of every buffer is exactly zero. */

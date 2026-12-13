@@ -20,7 +20,6 @@ import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.collect.PackedCollection;
@@ -42,8 +41,8 @@ import java.util.stream.IntStream;
  * @see ValueSequenceTick
  */
 public abstract class ValueSequenceComputation extends OperationComputationAdapter<PackedCollection> implements CodeFeatures {
-	/** Generated kernel scope; populated by subclasses in their constructors. */
-	protected HybridScope scope;
+	/** Generated kernel scope; populated by subclasses in {@code prepareScope}. */
+	protected Scope<Void> scope;
 
 	/** When true, the sequence wraps around to the beginning after the last step. */
 	protected final boolean repeat;

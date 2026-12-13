@@ -132,6 +132,10 @@ MAX_ATTEMPTS="${MAX_ATTEMPTS:-3}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=tools/ci/infra-failure.sh
 . "$SCRIPT_DIR/infra-failure.sh"
+# ci_gh_api: a transient 5xx/429/connection failure on the jobs query or the
+# re-run request is retried rather than failing the gate; a 4xx still fails.
+# shellcheck source=tools/ci/github-api.sh
+. "$SCRIPT_DIR/github-api.sh"
 
 # emit <retried> [superseded]
 emit() {
@@ -144,7 +148,7 @@ emit() {
 # The tip of the branch the run was for. An empty result (deleted branch,
 # transient API failure) skips the guard rather than suppressing a legitimate
 # retry: the guard exists to avoid wasted work, not to gate correctness.
-CURRENT_SHA=$(gh api "/repos/$HEAD_REPO/commits/$HEAD_BRANCH" --jq '.sha' 2>/dev/null || true)
+CURRENT_SHA=$(ci_gh_api "/repos/$HEAD_REPO/commits/$HEAD_BRANCH" --jq '.sha' 2>/dev/null || true)
 
 if [ -z "$CURRENT_SHA" ]; then
     echo "::notice::Could not resolve the tip of $HEAD_REPO@$HEAD_BRANCH — skipping the superseded check"
@@ -166,7 +170,7 @@ fi
 # correctly as strings. A failed query finds nothing and the run is retried,
 # which is the behaviour before classification.
 if [ -n "${ATTEMPT_STARTED_AT:-}" ]; then
-    STAGED_AT=$(gh api "/repos/$REPO/actions/runs/$RUN_ID/artifacts?name=auto-resolve-request" \
+    STAGED_AT=$(ci_gh_api "/repos/$REPO/actions/runs/$RUN_ID/artifacts?name=auto-resolve-request" \
         --jq '.artifacts[] | select(.expired | not) | .created_at' 2>/dev/null || true)
     while IFS= read -r created; do
         [ -z "$created" ] && continue
@@ -179,7 +183,7 @@ if [ -n "${ATTEMPT_STARTED_AT:-}" ]; then
 fi
 
 # Every job of the attempt that just completed, as "<conclusion>\t<name>\t<id>".
-JOBS=$(gh api --paginate \
+JOBS=$(ci_gh_api --paginate \
     "/repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs" \
     --jq '.jobs[] | "\(.conclusion)\t\(.name)\t\(.id)"')
 
@@ -268,5 +272,5 @@ if [ "$FLAKY_FOUND" != "true" ] && [ "$INFRA_FOUND" != "true" ]; then
 fi
 
 echo "::notice::Re-running failed jobs for run $RUN_ID (attempt $RUN_ATTEMPT of $MAX_ATTEMPTS) — a flaky test or infrastructure failure may not survive a re-run"
-gh api -X POST "/repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
+ci_gh_api -X POST "/repos/$REPO/actions/runs/$RUN_ID/rerun-failed-jobs"
 emit true

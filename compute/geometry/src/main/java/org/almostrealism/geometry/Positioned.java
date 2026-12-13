@@ -24,7 +24,12 @@ package org.almostrealism.geometry;
  * cameras, lights, and other scene elements that need to be
  * positioned in space.</p>
  *
+ * <p>This is a single-precision view. The scene elements that implement it in this
+ * repository are also {@link Locatable}, whose {@link org.almostrealism.algebra.Vector}
+ * location is authoritative and which this view delegates to.</p>
+ *
  * @author Michael Murray
+ * @see Locatable
  * @see Oriented
  * @see Scaled
  * @see BasicGeometry

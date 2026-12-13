@@ -103,6 +103,35 @@ layout, and how an ordered collection is read as a kernel input, are described i
 [Dynamic Indexing](dynamic-indexing.md#sparse-matrices-compressed-sparse-row-ordering); this page
 relies on them rather than re-deriving them.
 
+### Event-driven propagation
+
+The forward product visits every stored synapse each step, whether or not its presynaptic neuron
+fired. When few neurons spike, `MatrixFeatures.scatterProduct` computes the same vector from the
+spiking neurons alone: given the **source-major** matrix `transpose(W)`, whose rows list each
+presynaptic neuron's *outgoing* edges, it launches one kernel thread per presynaptic neuron, and
+each active one adds its outgoing weights into its targets.
+
+```java
+OperationList propagate = scatterProduct(p(input), cp(outgoing), spikes);  // outgoing = transpose(W)
+```
+
+Two firing neurons may share a target, so every addition is an atomic accumulation
+(`io.almostrealism.code.AtomicAccumulation`, rendered by each backend's
+`LanguageOperations.atomicAccumulation`: a native atomic add on Metal and CUDA, a compare-and-swap
+loop on OpenCL and in native code; a backend that cannot express one refuses). The returned list
+first resets `input` to zero in place and then scatters, as two separately dispatched operations,
+because a kernel cannot order one thread's reset before another thread's addition. The scatter is
+an isolation target, so a compiling list the product is flattened into keeps the two in separate
+kernels once optimized; such a list must be optimized before it is run. `scatterAdd` is the
+scatter alone, which adds into what the destination holds. The order of concurrent additions is
+undefined, so the result equals `W s` exactly when every partial sum is exactly representable —
+as it is for the integer weights and a binary spike vector while sums stay below `2^24` at
+FP32 — and to within rounding otherwise. Neither path is selected automatically: `matmul` always
+takes the forward product, and a caller that knows its activity is sparse chooses
+`scatterProduct`. On Metal, with 50,000 neurons and 400 synapses each, the event-driven step is
+about five times faster at 0.1–1% activity and loses to the forward product once between a
+quarter and a half of the neurons fire.
+
 `NeuronConnectome` knows the file layout and nothing about dynamics. It owns the loaded tensors and
 the index collections of the ordering, exposes the body id and annotations of every neuron
 (`getBodyId`, `getType`, `getSide`, `indexOf`, `indicesOfType`), builds an input-set `mask(...)` over a chosen
@@ -330,6 +359,42 @@ authors' `model.run_exp` run in Brian2 on the same connectome. It passes on Meta
 150 and 200 Hz: MN9 within 5%, a median relative difference of at most 1.3% and a 90th
 percentile of at most 4.3% over every neuron above 10 Hz.
 
+Each connectome also has a negative control: the experiment's rate (150 Hz), trials and synapse
+weight, given instead to as many positions spread evenly over the connectome, less any that fall on
+the stimulated class. The two controls carry different criteria:
+
+| Control | Input | Criterion | Measured on Metal |
+|---|---|---|---|
+| FlyWire 630, `nonGustatoryInputLeavesMn9Silent` | 21 positions, less the sugar GRNs | MN9 silent, 0 ± 0.5 Hz | 0.0 Hz |
+| MaleCNS, `maleCnsNonGustatoryInputIsSelectiveForMn9` | 77 positions, less the gustatory class (77 driven) | each MN9 at most 5% of its rate in the Brian2 150 Hz sugar reference | left 3.77 Hz (2.4% of 156.10 Hz), right 0.83 Hz (2.2% of 37.93 Hz) |
+
+MaleCNS is held to selectivity rather than silence because the published model itself is not silent
+there (section 7): the authors' `model.run_exp` in Brian2, given the identical control input, fires
+the left MN9 at 1.17 Hz and, in an independent repeat, 1.50 Hz (0.75% and 0.96% of its sugar rate),
+and no correct simulation can do better than the reference. A silence criterion on MaleCNS would test
+the model, not the platform. Shiu et al. (Nature, 2024) built and calibrated the model on FlyWire:
+the single-synapse weight `w_syn` is the model's only free parameter, and they chose it so that
+activating the sugar GRNs at 100 Hz drove MN9 to roughly 80% of its maximal firing. That one
+FlyWire-calibrated weight, applied unchanged to the denser MaleCNS connectome, is why MaleCNS
+ignites activity across much of the network under any input of the sugar-set size. What the paper
+validated is **input selectivity**, checked experimentally rather than against a silence criterion:
+of 11 predicted MN9 activators, 10 were confirmed in a 106-cell-type optogenetic screen, and 91%
+of 164 testable predictions held. The selectivity bound here is the faithful translation of that to
+a new connectome. The authors' own control is **shuffled connectivity** — the connectivity weights
+shuffled at random while preserving the global weight distribution — against which MN9 was activated
+in 100% of real-connectome simulations and in only 1 of 100 shuffled ones; **the paper reports no
+control that drives random non-gustatory neurons and requires MN9 to stay silent.** The authors also
+caution that absolute firing-rate predictions are unlikely to be accurate, so a criterion resting on
+the ratio of two rates, rather than on an absolute rate, is the appropriate one. The 5% fraction is the
+same relative scale as the MN9
+agreement tolerance above, a factor of 5–7 above both Brian2 runs, and still fails any model in which
+arbitrary input drives MN9 to a twentieth of its sugar response. The margin is not large: under this
+weaker input the activity varies widely between trials, and one Brian2 run on a different 77-neuron
+set (without the premotor neuron `GNG103`) reached a ratio of 4.5% on the left MN9. The test's input
+set and Poisson seed are fixed, so a rerun on the same host repeats its result, but a change to the
+spreading rule, the excluded class, the seed or the number of replicas puts the control on different
+input. The three MaleCNS comparisons, not the control, are what catch a platform regression.
+
 ---
 
 ## 7. Known limits
@@ -356,9 +421,12 @@ percentile of at most 4.3% over every neuron above 10 Hz.
   activity (about 13k neurons above 10 Hz) under any input of the size of the sugar GRN set. MN9
   still separates sugar input from other input by a factor of 20 or more, but the negative control
   finds it at a few hertz rather than silent, in Brian2 as in the platform. Under that weaker input
-  the trial-to-trial variance is large: two Brian2 runs differ by a median of about 24%. The
-  criterion for MaleCNS, or its adaptation (a synapse-count threshold or weight), is open tracker
-  work. The dataset tests
+  the trial-to-trial variance is large: two Brian2 runs differ by a median of about 24%. This is a
+  settled property of the published model on this connectome, not a platform defect: the MaleCNS
+  control is held to selectivity (section 6), and the model is run unchanged rather than adapted
+  with a synapse-count threshold or a MaleCNS-specific weight, neither of which the authors set or
+  the data determines. The platform's MaleCNS results are therefore "the published model on
+  MaleCNS", not a biologically calibrated MaleCNS model. The dataset tests
   (`NeuronConnectomeDatasetTest`, `ConnectomeNetworkDatasetTest`) require their curated datasets on
   every host — a missing dataset fails the test, it is never gated into a skip — and are excluded
   from the pipeline profile as long-running.
@@ -385,6 +453,7 @@ percentile of at most 4.3% over every neuron above 10 Hz.
 | `domain/biology/src/main/java/org/almostrealism/biology/neuron/ExponentialSynapseNeurons.java` | The exact-exponential LIF neuron `Block` |
 | `domain/biology/src/main/java/org/almostrealism/biology/neuron/PoissonInput.java` | The reproducible Poisson-input `Block` |
 | `compute/algebra/src/main/java/org/almostrealism/collect/CompressedRowTraversalOrdering.java` | The compressed-sparse-row ordering the matrix and the drive carry |
+| `compute/algebra/src/main/java/org/almostrealism/algebra/computations/SegmentedScatterAddComputation.java` | The event-driven (scatter-add) propagation from the active presynaptic neurons |
 | `studio/bioscience/scripts/connectome_csr.py` | Reduces each dataset to the signed CSR safetensors form |
 | `studio/bioscience/scripts/brian2_reference.py` | The Brian2 cross-validation oracle |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronLevelConnectomeSimulationExamplesTest.java` | The worked example of this page and its assertions |

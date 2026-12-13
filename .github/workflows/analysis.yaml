@@ -515,7 +515,9 @@ jobs:
           INFRA_FILES=$(git diff --name-only "$BASE" HEAD -- \
             'tools/ci/infra-failure.sh' \
             'tools/ci/rerun-flaky-tests.sh' \
+            'tools/ci/github-api.sh' \
             'tools/tests/test-infra-classification.sh' \
+            'tools/tests/test-github-api-retry.sh' \
             '.github/workflows/analysis.yaml' | filter_ignored)
           if [ -n "$INFRA_FILES" ]; then
             echo "infra_classifier_changed=true" >> "$GITHUB_OUTPUT"
@@ -2383,6 +2385,13 @@ jobs:
       - name: Run infrastructure classifier tests
         run: bash tools/tests/test-infra-classification.sh 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
+      # The shared GitHub API retry helper (ci_gh_api): a transient 5xx/429/
+      # connection failure is retried with backoff, a 4xx other than 429 fails
+      # at once, and the retries are bounded. Driven by a fake `gh` on PATH, so
+      # it needs no network — the only CI coverage of the retry classification.
+      - name: Run GitHub API retry helper tests
+        run: bash tools/tests/test-github-api-retry.sh 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
       # The exfiltration guard's decision logic is Python under
       # .claude/hooks/lib; its tests build scratch git repositories and
       # drive the --stdin adapter contract, so they need git and a HOME.
@@ -2424,6 +2433,11 @@ jobs:
       # pin its registration in .claude/settings.json.
       - name: Run private link hook tests
         run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_private_url_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
+
+      # The unbacked-promise Stop hook blocks a reply that promises a future
+      # action nothing will trigger; these cover its detection and backing rules.
+      - name: Run unbacked promise stop hook tests
+        run: python3 -m unittest discover -v -s .claude/hooks/lib -p "test_stop_promise_check.py" 2>&1 | tee -a "${RUNNER_TEMP}/python-tests.log"
 
       # The vendor-promotion hook refuses an edit that adds vendor attribution or
       # a claude.ai link to any file, and any write to the claude.ai document

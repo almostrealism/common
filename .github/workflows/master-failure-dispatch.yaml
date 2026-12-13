@@ -113,6 +113,14 @@ jobs:
       force: ${{ github.event.inputs.force || 'false' }}
       prompt: tools/ci/prompts/master-fix.txt
       leads-script: tools/ci/collect-master-failures.py
+      # The round escalates a master-blocking failure already tracked only by a
+      # `backlog` task by raising that task (priority, the `ready` stage, and
+      # the active release) so a planning round can claim it. The task is linked
+      # to no workstream, so editing it needs the `planner` role; this grant is
+      # what makes the escalation step in master-fix.txt operative rather than
+      # refused. It is scoped to the master-fix round alone — the other QA
+      # callers of qa-round.yaml pass no tracker role.
+      tracker-capabilities: planner
       protect-test-files: "true"
       phase-configs: '{"primary": {"runner": "claude", "model": "opus", "provider": "anthropic"}}'
       # The same value for both: the submission and every later job on the

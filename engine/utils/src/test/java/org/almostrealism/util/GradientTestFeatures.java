@@ -272,13 +272,15 @@ public interface GradientTestFeatures extends CodeFeatures {
 
 	/**
 	 * Returns the largest output of any computation in the graph of a node that has not been
-	 * visited, visiting each node of a shared subgraph once.
+	 * visited, visiting each node of a shared subgraph once. Every node reached is added to
+	 * {@code visited}, so a caller can also inspect which computations the graph contains.
 	 *
 	 * @param node    the producer or process to start from
-	 * @param visited the nodes already visited, compared by identity
+	 * @param visited the nodes already visited, compared by identity, to which each node reached
+	 *                is added
 	 * @return the largest total size of any computed collection in the unvisited graph
 	 */
-	private long largestComputation(Object node, Set<Object> visited) {
+	default long largestComputation(Object node, Set<Object> visited) {
 		if (node == null || !visited.add(node)) return 0;
 
 		long largest = node instanceof CollectionProducer && !((CollectionProducer) node).isProvider() ?

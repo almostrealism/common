@@ -411,6 +411,17 @@ public interface ComputableInstructionSetManager<K extends ExecutionKey>
 }
 ```
 
+The output location is read from the manager once, when the operation's
+`ProcessDetailsFactory` is created (lazily, on first use):
+`AcceleratedComputationOperation.getOutputArgumentIndex`/`getOutputOffset` query the manager
+by execution key, and `createDetailsFactory` stamps both values onto the factory, which is then
+cached and reused for every subsequent dispatch. The captured location travels with each
+dispatch's argument bindings: `ProcessDetailsFactory` passes it to the
+`AcceleratedProcessDetails` it constructs, and `AcceleratedComputationEvaluable.evaluate`/`request`
+read the result through `AcceleratedProcessDetails.getOutputArgument()` and `getOutputOffset()`.
+Because the location is captured at factory creation rather than re-read on each dispatch, a
+manager released or evicted afterwards cannot leave a dispatch without an output location.
+
 `getKernelStructureContext` returns the manager-owned context that materializes kernel structure
 resources during compilation. The context is created once for the manager's instruction set and
 destroyed when that instruction set is destroyed. `setAggregateLayout` and

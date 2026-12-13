@@ -21,7 +21,9 @@ import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -187,6 +189,123 @@ public class PrototypeIndexDataTest extends TestSuiteBase {
 
 		Assert.assertFalse("with no current model the index is judged only on contents",
 				index.isStale(Set.of("p", "m"), null));
+	}
+
+	/**
+	 * Verifies that an index whose retained communities cover 89% of the samples
+	 * discovery saw is not stale against those same samples. Only the top
+	 * communities are kept, so their membership is smaller than the sampled set;
+	 * judging additions against the sampled count keeps a freshly built index from
+	 * being reported stale the moment it is created.
+	 */
+	@Test(timeout = 5000)
+	public void notStaleWhenAdditionsWithinSampledCount() {
+		int sampled = 100;
+		List<String> members = memberIds(89);
+		PrototypeIndexData index = new PrototypeIndexData(System.currentTimeMillis(), "model-a",
+				sampled, List.of(new PrototypeIndexData.Community(members.get(0), 0.5, members)));
+
+		Set<String> current = identifierSet(members, sampled);
+		Assert.assertFalse("members covering 89% of the sampled set is not a significant addition",
+				index.isStale(current, "model-a"));
+	}
+
+	/**
+	 * Verifies that an index whose retained communities cover 89% of the samples
+	 * discovery saw is not stale against those same samples once it is older than 24
+	 * hours. The age rule compares the current id count against the sampled count, not
+	 * the retained members, so an unchanged library does not become stale merely
+	 * because the top communities cover only part of the samples.
+	 */
+	@Test(timeout = 5000)
+	public void notStaleByAgeWhenUnchangedAgainstSampledCount() {
+		int sampled = 100;
+		List<String> members = memberIds(89);
+		long computedAt = System.currentTimeMillis() - Duration.ofHours(25).toMillis();
+		PrototypeIndexData index = new PrototypeIndexData(computedAt, "model-a",
+				sampled, List.of(new PrototypeIndexData.Community(members.get(0), 0.5, members)));
+
+		Set<String> current = identifierSet(members, sampled);
+		Assert.assertFalse("an unchanged index is not stale by age alone",
+				index.isStale(current, "model-a"));
+	}
+
+	/**
+	 * Verifies that an index older than 24 hours is stale once even a single sample is
+	 * added beyond the sampled count, below the 5% additions threshold: the age rule
+	 * catches small drifts that the additions rule tolerates.
+	 */
+	@Test(timeout = 5000)
+	public void staleByAgeWhenSampleAddedBeyondSampledCount() {
+		int sampled = 100;
+		List<String> members = memberIds(89);
+		long computedAt = System.currentTimeMillis() - Duration.ofHours(25).toMillis();
+		PrototypeIndexData index = new PrototypeIndexData(computedAt, "model-a",
+				sampled, List.of(new PrototypeIndexData.Community(members.get(0), 0.5, members)));
+
+		Set<String> current = identifierSet(members, sampled + 1);
+		Assert.assertTrue("a single addition past the sampled count is stale once aged",
+				index.isStale(current, "model-a"));
+	}
+
+	/**
+	 * Verifies that adding more than 5% of the sampled count makes the index stale.
+	 */
+	@Test(timeout = 5000)
+	public void staleWhenAdditionsExceedSampledCount() {
+		int sampled = 100;
+		List<String> members = memberIds(89);
+		PrototypeIndexData index = new PrototypeIndexData(System.currentTimeMillis(), "model-a",
+				sampled, List.of(new PrototypeIndexData.Community(members.get(0), 0.5, members)));
+
+		Set<String> current = identifierSet(members, sampled + 6);
+		Assert.assertTrue("more than 5% new identifiers beyond the sampled count is stale",
+				index.isStale(current, "model-a"));
+	}
+
+	/**
+	 * Verifies that an index with no recorded sampled count judges additions
+	 * against its member count, as it did before the count was recorded: the same
+	 * 100 identifiers that are not stale against a recorded sampled count of 100
+	 * are stale when the count is absent and only 89 members stand in for it.
+	 */
+	@Test(timeout = 5000)
+	public void additionsUseMemberCountWhenSampledCountAbsent() {
+		List<String> members = memberIds(89);
+		PrototypeIndexData index = new PrototypeIndexData(System.currentTimeMillis(), "model-a",
+				List.of(new PrototypeIndexData.Community(members.get(0), 0.5, members)));
+
+		Assert.assertEquals("the three-argument constructor records no sampled count",
+				0, index.sampledIdentifierCount());
+		Set<String> current = identifierSet(members, 100);
+		Assert.assertTrue("100 identifiers against 89 members exceed the 5% addition threshold",
+				index.isStale(current, "model-a"));
+	}
+
+	/**
+	 * Returns {@code count} distinct synthetic member identifiers.
+	 *
+	 * @param count the number of identifiers to generate
+	 * @return a list of {@code m0..m(count-1)}
+	 */
+	private static List<String> memberIds(int count) {
+		List<String> ids = new ArrayList<>(count);
+		for (int i = 0; i < count; i++) ids.add("m" + i);
+		return ids;
+	}
+
+	/**
+	 * Returns a set of {@code total} identifiers that contains every given member
+	 * plus synthetic extras until it reaches {@code total}.
+	 *
+	 * @param members the member identifiers that must be present
+	 * @param total   the required size of the returned set
+	 * @return a set of {@code total} distinct identifiers including all members
+	 */
+	private static Set<String> identifierSet(List<String> members, int total) {
+		Set<String> ids = new HashSet<>(members);
+		for (int i = 0; ids.size() < total; i++) ids.add("extra" + i);
+		return ids;
 	}
 
 	/**

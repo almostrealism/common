@@ -127,12 +127,12 @@ public class SAMEAutoEncoderCompilationTest extends TestSuiteBase {
 
 	/**
 	 * The duration-based {@link CompiledModelAutoEncoder#encoderOnly(SAMEAutoEncoder, int, double,
-	 * double) encoderOnly} overload compiles no decoder — {@link CompiledModelAutoEncoder#getDecoder()}
-	 * is {@code null} — while still aligning the clip length the duration covers at the sample rate and
-	 * reporting that {@code [batch, channels, samples]} shape, exactly as the duration-based
-	 * {@link CompiledModelAutoEncoder#of(SAMEAutoEncoder, int, double, double) of} overload. This guards
-	 * against a regression that delegated the duration overload to {@code of(...)} and so compiled a
-	 * decoder for duration-based callers.
+	 * double) encoderOnly} overload compiles no decoder: {@link CompiledModelAutoEncoder#getDecoder()}
+	 * is {@code null}, it still aligns the clip length the duration covers at the sample rate and
+	 * reports that {@code [batch, channels, samples]} shape, and its rates and maximum duration match
+	 * the equivalent duration-based
+	 * {@link CompiledModelAutoEncoder#of(SAMEAutoEncoder, int, double, double) of} build. This guards
+	 * against a regression that delegated this overload to {@code of(...)} and so compiled a decoder.
 	 */
 	@Test(timeout = 240000)
 	public void encoderOnlyForDurationHasNoDecoder() {
@@ -152,6 +152,7 @@ public class SAMEAutoEncoderCompilationTest extends TestSuiteBase {
 			assertEquals(duration, encoderOnly.getMaximumDuration(), 0.0);
 			assertEquals(reference.getSampleRate(), encoderOnly.getSampleRate(), 0.0);
 			assertEquals(reference.getLatentSampleRate(), encoderOnly.getLatentSampleRate(), 0.0);
+			assertEquals(reference.getMaximumDuration(), encoderOnly.getMaximumDuration(), 0.0);
 		} finally {
 			encoderOnly.destroy();
 			reference.destroy();

@@ -155,6 +155,8 @@ import java.util.function.Supplier;
  *
  * // Execute (uses cached kernel if available)
  * AcceleratedProcessDetails process = op.apply(output, args);
+ * process.awaitReady();              // Dispatch has been issued
+ * process.getSemaphore().waitFor();  // Kernel has completed
  *
  * // Cleanup
  * op.destroy();
@@ -409,6 +411,19 @@ public class AcceleratedComputationOperation<T> extends AcceleratedOperation<Mem
 		}
 
 		return (ComputableInstructionSetManager) instructions;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The answer is the one the compiled instructions this operation dispatches give (see
+	 * {@link ComputableInstructionSetManager#isArgumentWritten(int)}), read off the scope they are
+	 * compiled from, so an operation reusing shared instructions answers as the operation that
+	 * compiled them does. Without instructions every argument counts as written.</p>
+	 */
+	@Override
+	protected boolean isArgumentWritten(int index) {
+		return instructions == null || instructions.isArgumentWritten(index);
 	}
 
 	/**

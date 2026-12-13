@@ -1,0 +1,4678 @@
+{
+  "schema" : "almostrealism-visualise",
+  "kind" : "pdsl-trace",
+  "generated" : {
+    "commit" : "unknown",
+    "at" : "2026-12-10T07:44:55.399347043Z",
+    "by" : "PdslTraceCommand"
+  },
+  "groups" : [ {
+    "id" : "source",
+    "label" : "Source",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "tokens",
+    "label" : "Tokens",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "parse",
+    "label" : "Parse tree",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "interpreted",
+    "label" : "Interpreted",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "built",
+    "label" : "Built blocks",
+    "kind" : "stage",
+    "parent" : null
+  }, {
+    "id" : "compiled",
+    "label" : "Compiled",
+    "kind" : "stage",
+    "parent" : null
+  } ],
+  "nodes" : [ {
+    "id" : "tok/0",
+    "label" : "tok/0",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 0.0, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 1, 4, 6 ],
+      "type" : "LAYER",
+      "value" : "layer",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/1",
+    "label" : "tok/1",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 3.5999999999999996, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 7, 4, 17 ],
+      "type" : "IDENTIFIER",
+      "value" : "swiglu_ffn",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/2",
+    "label" : "tok/2",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 9.6, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 17, 4, 18 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/3",
+    "label" : "tok/3",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 10.2, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 18, 4, 30 ],
+      "type" : "IDENTIFIER",
+      "value" : "norm_weights",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/4",
+    "label" : "tok/4",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 17.4, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 30, 4, 31 ],
+      "type" : "COLON",
+      "value" : ":",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/5",
+    "label" : "tok/5",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 18.599999999999998, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 32, 4, 38 ],
+      "type" : "WEIGHT",
+      "value" : "weight",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/6",
+    "label" : "tok/6",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 22.2, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 38, 4, 39 ],
+      "type" : "COMMA",
+      "value" : ",",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/7",
+    "label" : "tok/7",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 23.4, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 40, 4, 42 ],
+      "type" : "IDENTIFIER",
+      "value" : "w1",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/8",
+    "label" : "tok/8",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 24.599999999999998, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 42, 4, 43 ],
+      "type" : "COLON",
+      "value" : ":",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/9",
+    "label" : "tok/9",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 25.8, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 44, 4, 50 ],
+      "type" : "WEIGHT",
+      "value" : "weight",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/10",
+    "label" : "tok/10",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 29.4, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 50, 4, 51 ],
+      "type" : "COMMA",
+      "value" : ",",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/11",
+    "label" : "tok/11",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 30.599999999999998, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 52, 4, 54 ],
+      "type" : "IDENTIFIER",
+      "value" : "w2",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/12",
+    "label" : "tok/12",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 31.799999999999997, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 54, 4, 55 ],
+      "type" : "COLON",
+      "value" : ":",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/13",
+    "label" : "tok/13",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 33.0, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 56, 4, 62 ],
+      "type" : "WEIGHT",
+      "value" : "weight",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/14",
+    "label" : "tok/14",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 36.6, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 62, 4, 63 ],
+      "type" : "COMMA",
+      "value" : ",",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/15",
+    "label" : "tok/15",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 37.8, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 64, 4, 66 ],
+      "type" : "IDENTIFIER",
+      "value" : "w3",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/16",
+    "label" : "tok/16",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 39.0, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 66, 4, 67 ],
+      "type" : "COLON",
+      "value" : ":",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/17",
+    "label" : "tok/17",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 40.199999999999996, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 68, 4, 74 ],
+      "type" : "WEIGHT",
+      "value" : "weight",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/18",
+    "label" : "tok/18",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 43.8, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 74, 4, 75 ],
+      "type" : "COMMA",
+      "value" : ",",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/19",
+    "label" : "tok/19",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 45.0, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 76, 4, 83 ],
+      "type" : "IDENTIFIER",
+      "value" : "epsilon",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/20",
+    "label" : "tok/20",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 49.199999999999996, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 83, 4, 84 ],
+      "type" : "COLON",
+      "value" : ":",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/21",
+    "label" : "tok/21",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 50.4, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 85, 4, 90 ],
+      "type" : "FLOAT_TYPE",
+      "value" : "float",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/22",
+    "label" : "tok/22",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 53.4, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 90, 4, 91 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/23",
+    "label" : "tok/23",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 54.6, -4.800000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 4, 92, 4, 93 ],
+      "type" : "LBRACE",
+      "value" : "{",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "tok/24",
+    "label" : "tok/24",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 2.4, -6.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 5, 5, 5, 12 ],
+      "type" : "IDENTIFIER",
+      "value" : "rmsnorm",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "tok/25",
+    "label" : "tok/25",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 6.6, -6.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 5, 12, 5, 13 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "tok/26",
+    "label" : "tok/26",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 7.199999999999999, -6.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 5, 13, 5, 25 ],
+      "type" : "IDENTIFIER",
+      "value" : "norm_weights",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "tok/27",
+    "label" : "tok/27",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 14.399999999999999, -6.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 5, 25, 5, 26 ],
+      "type" : "COMMA",
+      "value" : ",",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "tok/28",
+    "label" : "tok/28",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 15.6, -6.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 5, 27, 5, 34 ],
+      "type" : "IDENTIFIER",
+      "value" : "epsilon",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "tok/29",
+    "label" : "tok/29",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 19.8, -6.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 5, 34, 5, 35 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "tok/30",
+    "label" : "tok/30",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 2.4, -8.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 6, 5, 6, 12 ],
+      "type" : "PRODUCT",
+      "value" : "product",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 6
+    }
+  }, {
+    "id" : "tok/31",
+    "label" : "tok/31",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 6.6, -8.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 6, 12, 6, 13 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 6
+    }
+  }, {
+    "id" : "tok/32",
+    "label" : "tok/32",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 4.8, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 9, 7, 10 ],
+      "type" : "LBRACE",
+      "value" : "{",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/33",
+    "label" : "tok/33",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 6.0, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 11, 7, 16 ],
+      "type" : "IDENTIFIER",
+      "value" : "dense",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/34",
+    "label" : "tok/34",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 9.0, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 16, 7, 17 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/35",
+    "label" : "tok/35",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 9.6, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 17, 7, 19 ],
+      "type" : "IDENTIFIER",
+      "value" : "w1",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/36",
+    "label" : "tok/36",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 10.799999999999999, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 19, 7, 20 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/37",
+    "label" : "tok/37",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 11.4, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 20, 7, 21 ],
+      "type" : "SEMICOLON",
+      "value" : ";",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/38",
+    "label" : "tok/38",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 12.6, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 22, 7, 26 ],
+      "type" : "IDENTIFIER",
+      "value" : "silu",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/39",
+    "label" : "tok/39",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 15.0, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 26, 7, 27 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/40",
+    "label" : "tok/40",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 15.6, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 27, 7, 28 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/41",
+    "label" : "tok/41",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 16.8, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 29, 7, 30 ],
+      "type" : "RBRACE",
+      "value" : "}",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/42",
+    "label" : "tok/42",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 17.4, -9.600000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 7, 30, 7, 31 ],
+      "type" : "COMMA",
+      "value" : ",",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "tok/43",
+    "label" : "tok/43",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 4.8, -11.200000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 8, 9, 8, 10 ],
+      "type" : "LBRACE",
+      "value" : "{",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "tok/44",
+    "label" : "tok/44",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 6.0, -11.200000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 8, 11, 8, 16 ],
+      "type" : "IDENTIFIER",
+      "value" : "dense",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "tok/45",
+    "label" : "tok/45",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 9.0, -11.200000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 8, 16, 8, 17 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "tok/46",
+    "label" : "tok/46",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 9.6, -11.200000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 8, 17, 8, 19 ],
+      "type" : "IDENTIFIER",
+      "value" : "w3",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "tok/47",
+    "label" : "tok/47",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 10.799999999999999, -11.200000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 8, 19, 8, 20 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "tok/48",
+    "label" : "tok/48",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 12.0, -11.200000000000001, 0.0 ],
+    "attrs" : {
+      "span" : [ 8, 21, 8, 22 ],
+      "type" : "RBRACE",
+      "value" : "}",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "tok/49",
+    "label" : "tok/49",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 2.4, -12.8, 0.0 ],
+    "attrs" : {
+      "span" : [ 9, 5, 9, 6 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 9
+    }
+  }, {
+    "id" : "tok/50",
+    "label" : "tok/50",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 2.4, -14.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 10, 5, 10, 10 ],
+      "type" : "IDENTIFIER",
+      "value" : "dense",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "tok/51",
+    "label" : "tok/51",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 5.3999999999999995, -14.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 10, 10, 10, 11 ],
+      "type" : "LPAREN",
+      "value" : "(",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "tok/52",
+    "label" : "tok/52",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 6.0, -14.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 10, 11, 10, 13 ],
+      "type" : "IDENTIFIER",
+      "value" : "w2",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "tok/53",
+    "label" : "tok/53",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 7.199999999999999, -14.4, 0.0 ],
+    "attrs" : {
+      "span" : [ 10, 13, 10, 14 ],
+      "type" : "RPAREN",
+      "value" : ")",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "tok/54",
+    "label" : "tok/54",
+    "kind" : "token",
+    "group" : "tokens",
+    "position" : [ 0.0, -16.0, 0.0 ],
+    "attrs" : {
+      "span" : [ 11, 1, 11, 2 ],
+      "type" : "RBRACE",
+      "value" : "}",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 11
+    }
+  }, {
+    "id" : "parse/swiglu_ffn",
+    "label" : "swiglu_ffn",
+    "kind" : "definition",
+    "group" : "parse",
+    "position" : [ 0.3, -4.800000000000001, -60.0 ],
+    "attrs" : {
+      "span" : [ 4, 1, 11, 2 ],
+      "kind" : "LayerDef",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/param/norm_weights",
+    "label" : "norm_weights",
+    "kind" : "parameter",
+    "group" : "parse",
+    "position" : [ 16.2, -4.800000000000001, -63.0 ],
+    "attrs" : {
+      "span" : [ 4, 18, 4, 38 ],
+      "kind" : "Parameter",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/param/w1",
+    "label" : "w1",
+    "kind" : "parameter",
+    "group" : "parse",
+    "position" : [ 26.4, -4.800000000000001, -63.0 ],
+    "attrs" : {
+      "span" : [ 4, 40, 4, 50 ],
+      "kind" : "Parameter",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/param/w2",
+    "label" : "w2",
+    "kind" : "parameter",
+    "group" : "parse",
+    "position" : [ 33.6, -4.800000000000001, -63.0 ],
+    "attrs" : {
+      "span" : [ 4, 52, 4, 62 ],
+      "kind" : "Parameter",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/param/w3",
+    "label" : "w3",
+    "kind" : "parameter",
+    "group" : "parse",
+    "position" : [ 40.8, -4.800000000000001, -63.0 ],
+    "attrs" : {
+      "span" : [ 4, 64, 4, 74 ],
+      "kind" : "Parameter",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/param/epsilon",
+    "label" : "epsilon",
+    "kind" : "parameter",
+    "group" : "parse",
+    "position" : [ 49.199999999999996, -4.800000000000001, -63.0 ],
+    "attrs" : {
+      "span" : [ 4, 76, 4, 90 ],
+      "kind" : "Parameter",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/0",
+    "label" : "rmsnorm",
+    "kind" : "statement",
+    "group" : "parse",
+    "position" : [ 11.4, -6.4, -63.0 ],
+    "attrs" : {
+      "span" : [ 5, 5, 5, 35 ],
+      "kind" : "ExpressionStatement",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/0/0",
+    "label" : "rmsnorm",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 11.4, -6.4, -66.0 ],
+    "attrs" : {
+      "span" : [ 5, 5, 5, 35 ],
+      "kind" : "FunctionCall",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/0/0/0",
+    "label" : "norm_weights",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 10.799999999999999, -6.4, -69.0 ],
+    "attrs" : {
+      "span" : [ 5, 13, 5, 25 ],
+      "kind" : "Identifier",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/0/0/1",
+    "label" : "epsilon",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 17.7, -6.4, -69.0 ],
+    "attrs" : {
+      "span" : [ 5, 27, 5, 34 ],
+      "kind" : "Identifier",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1",
+    "label" : "ProductStatement",
+    "kind" : "statement",
+    "group" : "parse",
+    "position" : [ 2.6999999999999997, -8.0, -63.0 ],
+    "attrs" : {
+      "span" : [ 6, 5, 9, 6 ],
+      "kind" : "ProductStatement",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 6
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/0",
+    "label" : "InlineBlock",
+    "kind" : "inlineBlock",
+    "group" : "parse",
+    "position" : [ 11.1, -9.600000000000001, -66.0 ],
+    "attrs" : {
+      "span" : [ 7, 9, 7, 30 ],
+      "kind" : "InlineBlock",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/0/0",
+    "label" : "dense",
+    "kind" : "statement",
+    "group" : "parse",
+    "position" : [ 8.7, -9.600000000000001, -69.0 ],
+    "attrs" : {
+      "span" : [ 7, 11, 7, 20 ],
+      "kind" : "ExpressionStatement",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/0/0/0",
+    "label" : "dense",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 8.7, -9.600000000000001, -72.0 ],
+    "attrs" : {
+      "span" : [ 7, 11, 7, 20 ],
+      "kind" : "FunctionCall",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/0/0/0/0",
+    "label" : "w1",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 10.2, -9.600000000000001, -75.0 ],
+    "attrs" : {
+      "span" : [ 7, 17, 7, 19 ],
+      "kind" : "Identifier",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/0/1",
+    "label" : "silu",
+    "kind" : "statement",
+    "group" : "parse",
+    "position" : [ 14.399999999999999, -9.600000000000001, -69.0 ],
+    "attrs" : {
+      "span" : [ 7, 22, 7, 28 ],
+      "kind" : "ExpressionStatement",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/0/1/0",
+    "label" : "silu",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 14.399999999999999, -9.600000000000001, -72.0 ],
+    "attrs" : {
+      "span" : [ 7, 22, 7, 28 ],
+      "kind" : "FunctionCall",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/1",
+    "label" : "InlineBlock",
+    "kind" : "inlineBlock",
+    "group" : "parse",
+    "position" : [ 8.7, -11.200000000000001, -66.0 ],
+    "attrs" : {
+      "span" : [ 8, 9, 8, 22 ],
+      "kind" : "InlineBlock",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/1/0",
+    "label" : "dense",
+    "kind" : "statement",
+    "group" : "parse",
+    "position" : [ 8.7, -11.200000000000001, -69.0 ],
+    "attrs" : {
+      "span" : [ 8, 11, 8, 20 ],
+      "kind" : "ExpressionStatement",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/1/0/0",
+    "label" : "dense",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 8.7, -11.200000000000001, -72.0 ],
+    "attrs" : {
+      "span" : [ 8, 11, 8, 20 ],
+      "kind" : "FunctionCall",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/1/1/0/0/0",
+    "label" : "w3",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 10.2, -11.200000000000001, -75.0 ],
+    "attrs" : {
+      "span" : [ 8, 17, 8, 19 ],
+      "kind" : "Identifier",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/2",
+    "label" : "dense",
+    "kind" : "statement",
+    "group" : "parse",
+    "position" : [ 5.1, -14.4, -63.0 ],
+    "attrs" : {
+      "span" : [ 10, 5, 10, 14 ],
+      "kind" : "ExpressionStatement",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/2/0",
+    "label" : "dense",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 5.1, -14.4, -66.0 ],
+    "attrs" : {
+      "span" : [ 10, 5, 10, 14 ],
+      "kind" : "FunctionCall",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "parse/swiglu_ffn/2/0/0",
+    "label" : "w2",
+    "kind" : "expression",
+    "group" : "parse",
+    "position" : [ 6.6, -14.4, -69.0 ],
+    "attrs" : {
+      "span" : [ 10, 11, 10, 13 ],
+      "kind" : "Identifier",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "def/layer/swiglu_ffn",
+    "label" : "swiglu_ffn",
+    "kind" : "definition",
+    "group" : "interpreted",
+    "position" : [ 0.0, -4.800000000000001, -120.0 ],
+    "attrs" : {
+      "span" : [ 4, 1, 11, 2 ],
+      "kind" : "layer",
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 4
+    }
+  }, {
+    "id" : "bind/norm_weights",
+    "label" : "bind/norm_weights",
+    "kind" : "binding",
+    "group" : "interpreted",
+    "position" : [ 8.0, -4.800000000000001, -120.0 ],
+    "attrs" : {
+      "kind" : "weight",
+      "shape" : [ 4 ],
+      "param" : [ 4, 18, 4, 38 ],
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "bind/w1",
+    "label" : "bind/w1",
+    "kind" : "binding",
+    "group" : "interpreted",
+    "position" : [ 8.0, -4.800000000000001, -120.0 ],
+    "attrs" : {
+      "kind" : "weight",
+      "shape" : [ 8, 4 ],
+      "param" : [ 4, 40, 4, 50 ],
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "bind/w2",
+    "label" : "bind/w2",
+    "kind" : "binding",
+    "group" : "interpreted",
+    "position" : [ 8.0, -4.800000000000001, -120.0 ],
+    "attrs" : {
+      "kind" : "weight",
+      "shape" : [ 4, 8 ],
+      "param" : [ 4, 52, 4, 62 ],
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "bind/w3",
+    "label" : "bind/w3",
+    "kind" : "binding",
+    "group" : "interpreted",
+    "position" : [ 8.0, -4.800000000000001, -120.0 ],
+    "attrs" : {
+      "kind" : "weight",
+      "shape" : [ 8, 4 ],
+      "param" : [ 4, 64, 4, 74 ],
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "bind/epsilon",
+    "label" : "bind/epsilon",
+    "kind" : "binding",
+    "group" : "interpreted",
+    "position" : [ 8.0, -4.800000000000001, -120.0 ],
+    "attrs" : {
+      "kind" : "scalar",
+      "param" : [ 4, 76, 4, 90 ],
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "block/0",
+    "label" : "rmsnorm",
+    "kind" : "block",
+    "group" : "built",
+    "position" : [ 0.0, 0.0, -180.0 ],
+    "attrs" : {
+      "inputShape" : [ 1, 4 ],
+      "outputShape" : [ 1, 4 ],
+      "weights" : [ [ 4 ] ],
+      "node" : [ 5, 5, 5, 35 ],
+      "statementKind" : null,
+      "iteration" : null,
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 5
+    }
+  }, {
+    "id" : "block/1",
+    "label" : "ProductStatement",
+    "kind" : "block",
+    "group" : "built",
+    "position" : [ 10.0, 0.0, -180.0 ],
+    "attrs" : {
+      "inputShape" : [ 1, 4 ],
+      "outputShape" : [ 1, 8 ],
+      "node" : [ 6, 5, 9, 6 ],
+      "statementKind" : null,
+      "iteration" : null,
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 6
+    }
+  }, {
+    "id" : "block/1/0",
+    "label" : "dense",
+    "kind" : "block",
+    "group" : "built",
+    "position" : [ 2.0, -3.0, -180.0 ],
+    "attrs" : {
+      "inputShape" : [ 1, 4 ],
+      "outputShape" : [ 1, 8 ],
+      "weights" : [ [ 8, 4 ] ],
+      "node" : [ 7, 11, 7, 20 ],
+      "statementKind" : null,
+      "iteration" : null,
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "block/1/1",
+    "label" : "silu",
+    "kind" : "block",
+    "group" : "built",
+    "position" : [ 12.0, -3.0, -180.0 ],
+    "attrs" : {
+      "inputShape" : [ 1, 8 ],
+      "outputShape" : [ 1, 8 ],
+      "node" : [ 7, 22, 7, 28 ],
+      "statementKind" : null,
+      "iteration" : null,
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 7
+    }
+  }, {
+    "id" : "block/1/2",
+    "label" : "dense",
+    "kind" : "block",
+    "group" : "built",
+    "position" : [ 22.0, -3.0, -180.0 ],
+    "attrs" : {
+      "inputShape" : [ 1, 4 ],
+      "outputShape" : [ 1, 8 ],
+      "weights" : [ [ 8, 4 ] ],
+      "node" : [ 8, 11, 8, 20 ],
+      "statementKind" : null,
+      "iteration" : null,
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 8
+    }
+  }, {
+    "id" : "block/2",
+    "label" : "dense",
+    "kind" : "block",
+    "group" : "built",
+    "position" : [ 20.0, 0.0, -180.0 ],
+    "attrs" : {
+      "inputShape" : [ 1, 8 ],
+      "outputShape" : [ 1, 4 ],
+      "weights" : [ [ 4, 8 ] ],
+      "node" : [ 10, 5, 10, 14 ],
+      "statementKind" : null,
+      "iteration" : null,
+      "hasSource" : false
+    },
+    "docs" : [ ],
+    "source" : {
+      "path" : "pdsl/swiglu_mini.pdsl",
+      "line" : 10
+    }
+  }, {
+    "id" : "op",
+    "label" : "swiglu_ffn",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 0.0, -109.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0",
+    "label" : "operations_84",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 3.0, -110.39999999999999, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/0",
+    "label" : "copy_4",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -111.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : true
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/1",
+    "label" : "copy_8",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -112.8, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : true
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/2",
+    "label" : "f_assignment_95",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -114.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/2/0",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -115.19999999999999, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/2/0/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -116.39999999999999, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : true
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/2/1",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -117.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/2/1/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -118.8, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : true
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/3",
+    "label" : "copy_8",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -120.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : true
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4",
+    "label" : "f_assignment_102",
+    "kind" : "operationSource",
+    "group" : "compiled",
+    "position" : [ 6.0, -121.19999999999999, -240.0 ],
+    "attrs" : {
+      "hasSource" : true,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/0",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -122.39999999999999, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/0/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -123.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1",
+    "label" : "reshape(f_collectionProductComputation_101)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -124.8, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0",
+    "label" : "f_collectionProductComputation_101",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -126.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -127.19999999999999, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/1",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -128.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/1/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -129.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2",
+    "label" : "reshape(f_collectionQuotientComputation_100)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -130.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0",
+    "label" : "f_collectionQuotientComputation_100",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -132.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 21.0, -133.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/1",
+    "label" : "f_singleConstantComputation_76",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 21.0, -134.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/1/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 24.0, -135.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2",
+    "label" : "reshape(f_collectionAddComputation_99)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 21.0, -136.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0",
+    "label" : "f_collectionAddComputation_99",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 24.0, -138.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 27.0, -139.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/1",
+    "label" : "reshape(f_collectionExponentialComputation_98)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 27.0, -140.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/1/0",
+    "label" : "f_collectionExponentialComputation_98",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 30.0, -141.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/1/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 33.0, -142.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/1/0/1",
+    "label" : "f_collectionMinusComputation_97",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 33.0, -144.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/1/0/1/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 36.0, -145.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/1/0/1/1",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 36.0, -146.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/1/0/1/1/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 39.0, -147.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/2",
+    "label" : "f_singleConstantComputation_73",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 27.0, -148.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/4/1/0/2/0/2/0/2/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 30.0, -150.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5",
+    "label" : "f_assignment_104",
+    "kind" : "operationSource",
+    "group" : "compiled",
+    "position" : [ 6.0, -151.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : true,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/0",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -152.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/0/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -153.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/1",
+    "label" : "reshape(f_collectionProductComputation_103)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -154.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/1/0",
+    "label" : "f_collectionProductComputation_103",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -156.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/1/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -157.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/1/0/1",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -158.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/1/0/1/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -159.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/1/0/2",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -160.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/5/1/0/2/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -162.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6",
+    "label" : "f_assignment_106",
+    "kind" : "operationSource",
+    "group" : "compiled",
+    "position" : [ 6.0, -163.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : true,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/0",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -164.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/0/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -165.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1",
+    "label" : "reshape(reshape(f_weightedSumComputation_105))",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -166.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1/0",
+    "label" : "reshape(f_weightedSumComputation_105)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -168.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1/0/0",
+    "label" : "f_weightedSumComputation_105",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -169.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1/0/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -170.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1/0/0/1",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -171.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1/0/0/1/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 21.0, -172.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1/0/0/2",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -174.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/6/1/0/0/2/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 21.0, -175.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/7",
+    "label" : "f_assignment_107",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -176.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/7/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -177.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/0/7/1",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -178.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1",
+    "label" : "f_collectionProductComputation_93",
+    "kind" : "operationSource",
+    "group" : "compiled",
+    "position" : [ 3.0, -180.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : true,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -181.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1",
+    "label" : "reshape(reshape(f_collectionQuotientComputation_91))",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -182.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0",
+    "label" : "reshape(f_collectionQuotientComputation_91)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -183.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0",
+    "label" : "f_collectionQuotientComputation_91",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -184.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -186.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/1",
+    "label" : "reshape(reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda))",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -187.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/1/0",
+    "label" : "reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -188.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/1/0/0",
+    "label" : "org.almostrealism.collect.computations.CollectionContainer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 21.0, -189.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2",
+    "label" : "f_packedCollectionRepeat_90",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -190.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -192.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1",
+    "label" : "reshape(f_collectionExponentComputation_89)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 18.0, -193.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0",
+    "label" : "f_collectionExponentComputation_89",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 21.0, -194.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 24.0, -195.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1",
+    "label" : "reshape(f_collectionAddComputation_88)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 24.0, -196.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0",
+    "label" : "f_collectionAddComputation_88",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 27.0, -198.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 30.0, -199.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1",
+    "label" : "reshape(f_collectionQuotientComputation_87)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 30.0, -200.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0",
+    "label" : "f_collectionQuotientComputation_87",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 33.0, -201.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 36.0, -202.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1",
+    "label" : "reshape(f_collectionSumComputation_86)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 36.0, -204.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0",
+    "label" : "f_collectionSumComputation_86",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 39.0, -205.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 42.0, -206.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1",
+    "label" : "reshape(delegate(f_collectionExponentComputation_85))",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 42.0, -207.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0",
+    "label" : "delegate(f_collectionExponentComputation_85)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 45.0, -208.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0",
+    "label" : "f_collectionExponentComputation_85",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 48.0, -210.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 51.0, -211.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1",
+    "label" : "reshape(reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda))",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 51.0, -212.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1/0",
+    "label" : "reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 54.0, -213.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1/0/0",
+    "label" : "org.almostrealism.collect.computations.CollectionContainer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 57.0, -214.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/2",
+    "label" : "f_singleConstantComputation_44",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 51.0, -216.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/2/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 54.0, -217.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/2",
+    "label" : "f_atomicConstantComputation_49",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 36.0, -218.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/2/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 39.0, -219.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/2",
+    "label" : "f_atomicConstantComputation_53",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 30.0, -220.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/1/0/2/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 33.0, -222.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/2",
+    "label" : "f_atomicConstantComputation_57",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 24.0, -223.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/1/0/0/2/1/0/2/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 27.0, -224.4, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/2",
+    "label" : "reshape(f_packedCollectionRepeat_92)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -225.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/2/0",
+    "label" : "f_packedCollectionRepeat_92",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -226.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/2/0/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -228.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/2/0/1",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 12.0, -229.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/1/2/0/1/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 15.0, -230.39999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/2",
+    "label" : "f_weightedSumComputation_94",
+    "kind" : "operationSource",
+    "group" : "compiled",
+    "position" : [ 3.0, -231.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : true,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/2/0",
+    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -232.79999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/2/1",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -234.0, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/2/1/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -235.2, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/2/2",
+    "label" : "reshape(collection)",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 6.0, -236.39999999999998, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  }, {
+    "id" : "op/2/2/0",
+    "label" : "collection",
+    "kind" : "operation",
+    "group" : "compiled",
+    "position" : [ 9.0, -237.6, -240.0 ],
+    "attrs" : {
+      "hasSource" : false,
+      "attributed" : false
+    },
+    "docs" : [ ],
+    "source" : null
+  } ],
+  "edges" : [ {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/param/norm_weights",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/param/w1",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/param/w2",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/param/w3",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/param/epsilon",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/0",
+    "to" : "parse/swiglu_ffn/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/0/0",
+    "to" : "parse/swiglu_ffn/0/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/0/0",
+    "to" : "parse/swiglu_ffn/0/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/1",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1",
+    "to" : "parse/swiglu_ffn/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/0",
+    "to" : "parse/swiglu_ffn/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/0/0",
+    "to" : "parse/swiglu_ffn/1/0/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/0/0/0",
+    "to" : "parse/swiglu_ffn/1/0/0/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/0",
+    "to" : "parse/swiglu_ffn/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/0/1",
+    "to" : "parse/swiglu_ffn/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1",
+    "to" : "parse/swiglu_ffn/1/1",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/1",
+    "to" : "parse/swiglu_ffn/1/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/1/0",
+    "to" : "parse/swiglu_ffn/1/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/1/1/0/0",
+    "to" : "parse/swiglu_ffn/1/1/0/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "parse/swiglu_ffn/2",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/2",
+    "to" : "parse/swiglu_ffn/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "parse/swiglu_ffn/2/0",
+    "to" : "parse/swiglu_ffn/2/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "block/1",
+    "to" : "block/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "block/1",
+    "to" : "block/1/1",
+    "kind" : "contains"
+  }, {
+    "from" : "block/1",
+    "to" : "block/1/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op",
+    "to" : "op/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/2",
+    "to" : "op/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/2/0",
+    "to" : "op/0/2/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/2",
+    "to" : "op/0/2/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/2/1",
+    "to" : "op/0/2/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/3",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/4",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4",
+    "to" : "op/0/4/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/0",
+    "to" : "op/0/4/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4",
+    "to" : "op/0/4/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1",
+    "to" : "op/0/4/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0",
+    "to" : "op/0/4/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0",
+    "to" : "op/0/4/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/1",
+    "to" : "op/0/4/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0",
+    "to" : "op/0/4/1/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2",
+    "to" : "op/0/4/1/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0",
+    "to" : "op/0/4/1/0/2/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0",
+    "to" : "op/0/4/1/0/2/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/1",
+    "to" : "op/0/4/1/0/2/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0",
+    "to" : "op/0/4/1/0/2/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2",
+    "to" : "op/0/4/1/0/2/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0",
+    "to" : "op/0/4/1/0/2/0/2/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0",
+    "to" : "op/0/4/1/0/2/0/2/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0/1",
+    "to" : "op/0/4/1/0/2/0/2/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0/1/0",
+    "to" : "op/0/4/1/0/2/0/2/0/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0/1/0",
+    "to" : "op/0/4/1/0/2/0/2/0/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0/1/0/1",
+    "to" : "op/0/4/1/0/2/0/2/0/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0/1/0/1",
+    "to" : "op/0/4/1/0/2/0/2/0/1/0/1/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0/1/0/1/1",
+    "to" : "op/0/4/1/0/2/0/2/0/1/0/1/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0",
+    "to" : "op/0/4/1/0/2/0/2/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/4/1/0/2/0/2/0/2",
+    "to" : "op/0/4/1/0/2/0/2/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/5",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5",
+    "to" : "op/0/5/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5/0",
+    "to" : "op/0/5/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5",
+    "to" : "op/0/5/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5/1",
+    "to" : "op/0/5/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5/1/0",
+    "to" : "op/0/5/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5/1/0",
+    "to" : "op/0/5/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5/1/0/1",
+    "to" : "op/0/5/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5/1/0",
+    "to" : "op/0/5/1/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/5/1/0/2",
+    "to" : "op/0/5/1/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/6",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6",
+    "to" : "op/0/6/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/0",
+    "to" : "op/0/6/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6",
+    "to" : "op/0/6/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/1",
+    "to" : "op/0/6/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/1/0",
+    "to" : "op/0/6/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/1/0/0",
+    "to" : "op/0/6/1/0/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/1/0/0",
+    "to" : "op/0/6/1/0/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/1/0/0/1",
+    "to" : "op/0/6/1/0/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/1/0/0",
+    "to" : "op/0/6/1/0/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/6/1/0/0/2",
+    "to" : "op/0/6/1/0/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0",
+    "to" : "op/0/7",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/7",
+    "to" : "op/0/7/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/0/7",
+    "to" : "op/0/7/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op",
+    "to" : "op/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1",
+    "to" : "op/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1",
+    "to" : "op/1/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1",
+    "to" : "op/1/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0",
+    "to" : "op/1/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0",
+    "to" : "op/1/1/0/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0",
+    "to" : "op/1/1/0/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/1",
+    "to" : "op/1/1/0/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/1/0",
+    "to" : "op/1/1/0/0/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0",
+    "to" : "op/1/1/0/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2",
+    "to" : "op/1/1/0/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2",
+    "to" : "op/1/1/0/0/2/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1",
+    "to" : "op/1/1/0/0/2/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0",
+    "to" : "op/1/1/0/0/2/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1",
+    "to" : "op/1/1/0/0/2/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/2",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/1/0/2",
+    "to" : "op/1/1/0/0/2/1/0/1/0/1/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0",
+    "to" : "op/1/1/0/0/2/1/0/1/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/1/0/2",
+    "to" : "op/1/1/0/0/2/1/0/1/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0",
+    "to" : "op/1/1/0/0/2/1/0/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/1/0/0/2/1/0/2",
+    "to" : "op/1/1/0/0/2/1/0/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1",
+    "to" : "op/1/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/2",
+    "to" : "op/1/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/2/0",
+    "to" : "op/1/2/0/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/2/0",
+    "to" : "op/1/2/0/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/1/2/0/1",
+    "to" : "op/1/2/0/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op",
+    "to" : "op/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/2",
+    "to" : "op/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/2",
+    "to" : "op/2/1",
+    "kind" : "contains"
+  }, {
+    "from" : "op/2/1",
+    "to" : "op/2/1/0",
+    "kind" : "contains"
+  }, {
+    "from" : "op/2",
+    "to" : "op/2/2",
+    "kind" : "contains"
+  }, {
+    "from" : "op/2/2",
+    "to" : "op/2/2/0",
+    "kind" : "contains"
+  }, {
+    "from" : "tok/0",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/1",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/2",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/3",
+    "to" : "parse/swiglu_ffn/param/norm_weights",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/4",
+    "to" : "parse/swiglu_ffn/param/norm_weights",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/5",
+    "to" : "parse/swiglu_ffn/param/norm_weights",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/6",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/7",
+    "to" : "parse/swiglu_ffn/param/w1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/8",
+    "to" : "parse/swiglu_ffn/param/w1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/9",
+    "to" : "parse/swiglu_ffn/param/w1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/10",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/11",
+    "to" : "parse/swiglu_ffn/param/w2",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/12",
+    "to" : "parse/swiglu_ffn/param/w2",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/13",
+    "to" : "parse/swiglu_ffn/param/w2",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/14",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/15",
+    "to" : "parse/swiglu_ffn/param/w3",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/16",
+    "to" : "parse/swiglu_ffn/param/w3",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/17",
+    "to" : "parse/swiglu_ffn/param/w3",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/18",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/19",
+    "to" : "parse/swiglu_ffn/param/epsilon",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/20",
+    "to" : "parse/swiglu_ffn/param/epsilon",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/21",
+    "to" : "parse/swiglu_ffn/param/epsilon",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/22",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/23",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/24",
+    "to" : "parse/swiglu_ffn/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/25",
+    "to" : "parse/swiglu_ffn/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/26",
+    "to" : "parse/swiglu_ffn/0/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/27",
+    "to" : "parse/swiglu_ffn/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/28",
+    "to" : "parse/swiglu_ffn/0/0/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/29",
+    "to" : "parse/swiglu_ffn/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/30",
+    "to" : "parse/swiglu_ffn/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/31",
+    "to" : "parse/swiglu_ffn/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/32",
+    "to" : "parse/swiglu_ffn/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/33",
+    "to" : "parse/swiglu_ffn/1/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/34",
+    "to" : "parse/swiglu_ffn/1/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/35",
+    "to" : "parse/swiglu_ffn/1/0/0/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/36",
+    "to" : "parse/swiglu_ffn/1/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/37",
+    "to" : "parse/swiglu_ffn/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/38",
+    "to" : "parse/swiglu_ffn/1/0/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/39",
+    "to" : "parse/swiglu_ffn/1/0/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/40",
+    "to" : "parse/swiglu_ffn/1/0/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/41",
+    "to" : "parse/swiglu_ffn/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/42",
+    "to" : "parse/swiglu_ffn/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/43",
+    "to" : "parse/swiglu_ffn/1/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/44",
+    "to" : "parse/swiglu_ffn/1/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/45",
+    "to" : "parse/swiglu_ffn/1/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/46",
+    "to" : "parse/swiglu_ffn/1/1/0/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/47",
+    "to" : "parse/swiglu_ffn/1/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/48",
+    "to" : "parse/swiglu_ffn/1/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/49",
+    "to" : "parse/swiglu_ffn/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/50",
+    "to" : "parse/swiglu_ffn/2",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/51",
+    "to" : "parse/swiglu_ffn/2",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/52",
+    "to" : "parse/swiglu_ffn/2/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/53",
+    "to" : "parse/swiglu_ffn/2",
+    "kind" : "becomes"
+  }, {
+    "from" : "tok/54",
+    "to" : "parse/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "parse/swiglu_ffn",
+    "to" : "def/layer/swiglu_ffn",
+    "kind" : "becomes"
+  }, {
+    "from" : "parse/swiglu_ffn/0",
+    "to" : "block/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "parse/swiglu_ffn/1",
+    "to" : "block/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "parse/swiglu_ffn/1/0/0",
+    "to" : "block/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "parse/swiglu_ffn/1/0/1",
+    "to" : "block/1/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "parse/swiglu_ffn/1/1/0",
+    "to" : "block/1/2",
+    "kind" : "becomes"
+  }, {
+    "from" : "parse/swiglu_ffn/2",
+    "to" : "block/2",
+    "kind" : "becomes"
+  }, {
+    "from" : "block/0",
+    "to" : "op/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "block/1/0",
+    "to" : "op/0/1",
+    "kind" : "becomes"
+  }, {
+    "from" : "block/1/1",
+    "to" : "op/0/2/0/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "block/1/2",
+    "to" : "op/0/2/1/0",
+    "kind" : "becomes"
+  }, {
+    "from" : "block/2",
+    "to" : "op/0/3",
+    "kind" : "becomes"
+  }, {
+    "from" : "bind/norm_weights",
+    "to" : "parse/swiglu_ffn/0/0/0",
+    "kind" : "reads"
+  }, {
+    "from" : "bind/w1",
+    "to" : "parse/swiglu_ffn/1/0/0/0/0",
+    "kind" : "reads"
+  }, {
+    "from" : "bind/w2",
+    "to" : "parse/swiglu_ffn/2/0/0",
+    "kind" : "reads"
+  }, {
+    "from" : "bind/w3",
+    "to" : "parse/swiglu_ffn/1/1/0/0/0",
+    "kind" : "reads"
+  }, {
+    "from" : "bind/epsilon",
+    "to" : "parse/swiglu_ffn/0/0/1",
+    "kind" : "reads"
+  }, {
+    "from" : "block/0",
+    "to" : "block/1",
+    "kind" : "flows"
+  }, {
+    "from" : "block/1",
+    "to" : "block/2",
+    "kind" : "flows"
+  }, {
+    "from" : "block/1/0",
+    "to" : "block/1/1",
+    "kind" : "flows"
+  }, {
+    "from" : "block/1/1",
+    "to" : "block/1/2",
+    "kind" : "flows"
+  } ],
+  "payload" : {
+    "document" : {
+      "label" : "swiglu_mini.pdsl",
+      "text" : "/**\n * SwiGLU feed-forward network — the position-wise MLP sub-layer of a transformer block.\n */\nlayer swiglu_ffn(norm_weights: weight, w1: weight, w2: weight, w3: weight, epsilon: float) {\n    rmsnorm(norm_weights, epsilon)\n    product(\n        { dense(w1); silu() },\n        { dense(w3) }\n    )\n    dense(w2)\n}\n"
+    },
+    "stages" : [ {
+      "id" : "source",
+      "label" : "Source"
+    }, {
+      "id" : "tokens",
+      "label" : "Tokens",
+      "items" : [ {
+        "id" : "tok/0",
+        "type" : "LAYER",
+        "value" : "layer",
+        "span" : [ 4, 1, 4, 6 ]
+      }, {
+        "id" : "tok/1",
+        "type" : "IDENTIFIER",
+        "value" : "swiglu_ffn",
+        "span" : [ 4, 7, 4, 17 ]
+      }, {
+        "id" : "tok/2",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 4, 17, 4, 18 ]
+      }, {
+        "id" : "tok/3",
+        "type" : "IDENTIFIER",
+        "value" : "norm_weights",
+        "span" : [ 4, 18, 4, 30 ]
+      }, {
+        "id" : "tok/4",
+        "type" : "COLON",
+        "value" : ":",
+        "span" : [ 4, 30, 4, 31 ]
+      }, {
+        "id" : "tok/5",
+        "type" : "WEIGHT",
+        "value" : "weight",
+        "span" : [ 4, 32, 4, 38 ]
+      }, {
+        "id" : "tok/6",
+        "type" : "COMMA",
+        "value" : ",",
+        "span" : [ 4, 38, 4, 39 ]
+      }, {
+        "id" : "tok/7",
+        "type" : "IDENTIFIER",
+        "value" : "w1",
+        "span" : [ 4, 40, 4, 42 ]
+      }, {
+        "id" : "tok/8",
+        "type" : "COLON",
+        "value" : ":",
+        "span" : [ 4, 42, 4, 43 ]
+      }, {
+        "id" : "tok/9",
+        "type" : "WEIGHT",
+        "value" : "weight",
+        "span" : [ 4, 44, 4, 50 ]
+      }, {
+        "id" : "tok/10",
+        "type" : "COMMA",
+        "value" : ",",
+        "span" : [ 4, 50, 4, 51 ]
+      }, {
+        "id" : "tok/11",
+        "type" : "IDENTIFIER",
+        "value" : "w2",
+        "span" : [ 4, 52, 4, 54 ]
+      }, {
+        "id" : "tok/12",
+        "type" : "COLON",
+        "value" : ":",
+        "span" : [ 4, 54, 4, 55 ]
+      }, {
+        "id" : "tok/13",
+        "type" : "WEIGHT",
+        "value" : "weight",
+        "span" : [ 4, 56, 4, 62 ]
+      }, {
+        "id" : "tok/14",
+        "type" : "COMMA",
+        "value" : ",",
+        "span" : [ 4, 62, 4, 63 ]
+      }, {
+        "id" : "tok/15",
+        "type" : "IDENTIFIER",
+        "value" : "w3",
+        "span" : [ 4, 64, 4, 66 ]
+      }, {
+        "id" : "tok/16",
+        "type" : "COLON",
+        "value" : ":",
+        "span" : [ 4, 66, 4, 67 ]
+      }, {
+        "id" : "tok/17",
+        "type" : "WEIGHT",
+        "value" : "weight",
+        "span" : [ 4, 68, 4, 74 ]
+      }, {
+        "id" : "tok/18",
+        "type" : "COMMA",
+        "value" : ",",
+        "span" : [ 4, 74, 4, 75 ]
+      }, {
+        "id" : "tok/19",
+        "type" : "IDENTIFIER",
+        "value" : "epsilon",
+        "span" : [ 4, 76, 4, 83 ]
+      }, {
+        "id" : "tok/20",
+        "type" : "COLON",
+        "value" : ":",
+        "span" : [ 4, 83, 4, 84 ]
+      }, {
+        "id" : "tok/21",
+        "type" : "FLOAT_TYPE",
+        "value" : "float",
+        "span" : [ 4, 85, 4, 90 ]
+      }, {
+        "id" : "tok/22",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 4, 90, 4, 91 ]
+      }, {
+        "id" : "tok/23",
+        "type" : "LBRACE",
+        "value" : "{",
+        "span" : [ 4, 92, 4, 93 ]
+      }, {
+        "id" : "tok/24",
+        "type" : "IDENTIFIER",
+        "value" : "rmsnorm",
+        "span" : [ 5, 5, 5, 12 ]
+      }, {
+        "id" : "tok/25",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 5, 12, 5, 13 ]
+      }, {
+        "id" : "tok/26",
+        "type" : "IDENTIFIER",
+        "value" : "norm_weights",
+        "span" : [ 5, 13, 5, 25 ]
+      }, {
+        "id" : "tok/27",
+        "type" : "COMMA",
+        "value" : ",",
+        "span" : [ 5, 25, 5, 26 ]
+      }, {
+        "id" : "tok/28",
+        "type" : "IDENTIFIER",
+        "value" : "epsilon",
+        "span" : [ 5, 27, 5, 34 ]
+      }, {
+        "id" : "tok/29",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 5, 34, 5, 35 ]
+      }, {
+        "id" : "tok/30",
+        "type" : "PRODUCT",
+        "value" : "product",
+        "span" : [ 6, 5, 6, 12 ]
+      }, {
+        "id" : "tok/31",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 6, 12, 6, 13 ]
+      }, {
+        "id" : "tok/32",
+        "type" : "LBRACE",
+        "value" : "{",
+        "span" : [ 7, 9, 7, 10 ]
+      }, {
+        "id" : "tok/33",
+        "type" : "IDENTIFIER",
+        "value" : "dense",
+        "span" : [ 7, 11, 7, 16 ]
+      }, {
+        "id" : "tok/34",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 7, 16, 7, 17 ]
+      }, {
+        "id" : "tok/35",
+        "type" : "IDENTIFIER",
+        "value" : "w1",
+        "span" : [ 7, 17, 7, 19 ]
+      }, {
+        "id" : "tok/36",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 7, 19, 7, 20 ]
+      }, {
+        "id" : "tok/37",
+        "type" : "SEMICOLON",
+        "value" : ";",
+        "span" : [ 7, 20, 7, 21 ]
+      }, {
+        "id" : "tok/38",
+        "type" : "IDENTIFIER",
+        "value" : "silu",
+        "span" : [ 7, 22, 7, 26 ]
+      }, {
+        "id" : "tok/39",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 7, 26, 7, 27 ]
+      }, {
+        "id" : "tok/40",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 7, 27, 7, 28 ]
+      }, {
+        "id" : "tok/41",
+        "type" : "RBRACE",
+        "value" : "}",
+        "span" : [ 7, 29, 7, 30 ]
+      }, {
+        "id" : "tok/42",
+        "type" : "COMMA",
+        "value" : ",",
+        "span" : [ 7, 30, 7, 31 ]
+      }, {
+        "id" : "tok/43",
+        "type" : "LBRACE",
+        "value" : "{",
+        "span" : [ 8, 9, 8, 10 ]
+      }, {
+        "id" : "tok/44",
+        "type" : "IDENTIFIER",
+        "value" : "dense",
+        "span" : [ 8, 11, 8, 16 ]
+      }, {
+        "id" : "tok/45",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 8, 16, 8, 17 ]
+      }, {
+        "id" : "tok/46",
+        "type" : "IDENTIFIER",
+        "value" : "w3",
+        "span" : [ 8, 17, 8, 19 ]
+      }, {
+        "id" : "tok/47",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 8, 19, 8, 20 ]
+      }, {
+        "id" : "tok/48",
+        "type" : "RBRACE",
+        "value" : "}",
+        "span" : [ 8, 21, 8, 22 ]
+      }, {
+        "id" : "tok/49",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 9, 5, 9, 6 ]
+      }, {
+        "id" : "tok/50",
+        "type" : "IDENTIFIER",
+        "value" : "dense",
+        "span" : [ 10, 5, 10, 10 ]
+      }, {
+        "id" : "tok/51",
+        "type" : "LPAREN",
+        "value" : "(",
+        "span" : [ 10, 10, 10, 11 ]
+      }, {
+        "id" : "tok/52",
+        "type" : "IDENTIFIER",
+        "value" : "w2",
+        "span" : [ 10, 11, 10, 13 ]
+      }, {
+        "id" : "tok/53",
+        "type" : "RPAREN",
+        "value" : ")",
+        "span" : [ 10, 13, 10, 14 ]
+      }, {
+        "id" : "tok/54",
+        "type" : "RBRACE",
+        "value" : "}",
+        "span" : [ 11, 1, 11, 2 ]
+      } ]
+    }, {
+      "id" : "parse",
+      "label" : "Parse tree",
+      "items" : [ {
+        "id" : "parse/swiglu_ffn",
+        "kind" : "LayerDef",
+        "label" : "swiglu_ffn",
+        "span" : [ 4, 1, 11, 2 ],
+        "children" : [ {
+          "id" : "parse/swiglu_ffn/param/norm_weights",
+          "kind" : "Parameter",
+          "label" : "norm_weights",
+          "span" : [ 4, 18, 4, 38 ],
+          "children" : [ ]
+        }, {
+          "id" : "parse/swiglu_ffn/param/w1",
+          "kind" : "Parameter",
+          "label" : "w1",
+          "span" : [ 4, 40, 4, 50 ],
+          "children" : [ ]
+        }, {
+          "id" : "parse/swiglu_ffn/param/w2",
+          "kind" : "Parameter",
+          "label" : "w2",
+          "span" : [ 4, 52, 4, 62 ],
+          "children" : [ ]
+        }, {
+          "id" : "parse/swiglu_ffn/param/w3",
+          "kind" : "Parameter",
+          "label" : "w3",
+          "span" : [ 4, 64, 4, 74 ],
+          "children" : [ ]
+        }, {
+          "id" : "parse/swiglu_ffn/param/epsilon",
+          "kind" : "Parameter",
+          "label" : "epsilon",
+          "span" : [ 4, 76, 4, 90 ],
+          "children" : [ ]
+        }, {
+          "id" : "parse/swiglu_ffn/0",
+          "kind" : "ExpressionStatement",
+          "label" : "rmsnorm",
+          "span" : [ 5, 5, 5, 35 ],
+          "children" : [ {
+            "id" : "parse/swiglu_ffn/0/0",
+            "kind" : "FunctionCall",
+            "label" : "rmsnorm",
+            "span" : [ 5, 5, 5, 35 ],
+            "children" : [ {
+              "id" : "parse/swiglu_ffn/0/0/0",
+              "kind" : "Identifier",
+              "label" : "norm_weights",
+              "span" : [ 5, 13, 5, 25 ],
+              "children" : [ ]
+            }, {
+              "id" : "parse/swiglu_ffn/0/0/1",
+              "kind" : "Identifier",
+              "label" : "epsilon",
+              "span" : [ 5, 27, 5, 34 ],
+              "children" : [ ]
+            } ]
+          } ]
+        }, {
+          "id" : "parse/swiglu_ffn/1",
+          "kind" : "ProductStatement",
+          "label" : "ProductStatement",
+          "span" : [ 6, 5, 9, 6 ],
+          "children" : [ {
+            "id" : "parse/swiglu_ffn/1/0",
+            "kind" : "InlineBlock",
+            "label" : "InlineBlock",
+            "span" : [ 7, 9, 7, 30 ],
+            "children" : [ {
+              "id" : "parse/swiglu_ffn/1/0/0",
+              "kind" : "ExpressionStatement",
+              "label" : "dense",
+              "span" : [ 7, 11, 7, 20 ],
+              "children" : [ {
+                "id" : "parse/swiglu_ffn/1/0/0/0",
+                "kind" : "FunctionCall",
+                "label" : "dense",
+                "span" : [ 7, 11, 7, 20 ],
+                "children" : [ {
+                  "id" : "parse/swiglu_ffn/1/0/0/0/0",
+                  "kind" : "Identifier",
+                  "label" : "w1",
+                  "span" : [ 7, 17, 7, 19 ],
+                  "children" : [ ]
+                } ]
+              } ]
+            }, {
+              "id" : "parse/swiglu_ffn/1/0/1",
+              "kind" : "ExpressionStatement",
+              "label" : "silu",
+              "span" : [ 7, 22, 7, 28 ],
+              "children" : [ {
+                "id" : "parse/swiglu_ffn/1/0/1/0",
+                "kind" : "FunctionCall",
+                "label" : "silu",
+                "span" : [ 7, 22, 7, 28 ],
+                "children" : [ ]
+              } ]
+            } ]
+          }, {
+            "id" : "parse/swiglu_ffn/1/1",
+            "kind" : "InlineBlock",
+            "label" : "InlineBlock",
+            "span" : [ 8, 9, 8, 22 ],
+            "children" : [ {
+              "id" : "parse/swiglu_ffn/1/1/0",
+              "kind" : "ExpressionStatement",
+              "label" : "dense",
+              "span" : [ 8, 11, 8, 20 ],
+              "children" : [ {
+                "id" : "parse/swiglu_ffn/1/1/0/0",
+                "kind" : "FunctionCall",
+                "label" : "dense",
+                "span" : [ 8, 11, 8, 20 ],
+                "children" : [ {
+                  "id" : "parse/swiglu_ffn/1/1/0/0/0",
+                  "kind" : "Identifier",
+                  "label" : "w3",
+                  "span" : [ 8, 17, 8, 19 ],
+                  "children" : [ ]
+                } ]
+              } ]
+            } ]
+          } ]
+        }, {
+          "id" : "parse/swiglu_ffn/2",
+          "kind" : "ExpressionStatement",
+          "label" : "dense",
+          "span" : [ 10, 5, 10, 14 ],
+          "children" : [ {
+            "id" : "parse/swiglu_ffn/2/0",
+            "kind" : "FunctionCall",
+            "label" : "dense",
+            "span" : [ 10, 5, 10, 14 ],
+            "children" : [ {
+              "id" : "parse/swiglu_ffn/2/0/0",
+              "kind" : "Identifier",
+              "label" : "w2",
+              "span" : [ 10, 11, 10, 13 ],
+              "children" : [ ]
+            } ]
+          } ]
+        } ]
+      } ]
+    }, {
+      "id" : "interpreted",
+      "label" : "Interpreted",
+      "items" : [ {
+        "id" : "def/layer/swiglu_ffn",
+        "kind" : "layer",
+        "label" : "swiglu_ffn",
+        "span" : [ 4, 1, 11, 2 ]
+      }, {
+        "id" : "bind/norm_weights",
+        "kind" : "weight",
+        "shape" : [ 4 ],
+        "param" : [ 4, 18, 4, 38 ]
+      }, {
+        "id" : "bind/w1",
+        "kind" : "weight",
+        "shape" : [ 8, 4 ],
+        "param" : [ 4, 40, 4, 50 ]
+      }, {
+        "id" : "bind/w2",
+        "kind" : "weight",
+        "shape" : [ 4, 8 ],
+        "param" : [ 4, 52, 4, 62 ]
+      }, {
+        "id" : "bind/w3",
+        "kind" : "weight",
+        "shape" : [ 8, 4 ],
+        "param" : [ 4, 64, 4, 74 ]
+      }, {
+        "id" : "bind/epsilon",
+        "kind" : "scalar",
+        "param" : [ 4, 76, 4, 90 ]
+      } ]
+    }, {
+      "id" : "built",
+      "label" : "Built blocks",
+      "items" : [ {
+        "id" : "block/0",
+        "label" : "rmsnorm",
+        "inputShape" : [ 1, 4 ],
+        "outputShape" : [ 1, 4 ],
+        "weights" : [ [ 4 ] ],
+        "node" : [ 5, 5, 5, 35 ],
+        "children" : [ ]
+      }, {
+        "id" : "block/1",
+        "label" : "ProductStatement",
+        "inputShape" : [ 1, 4 ],
+        "outputShape" : [ 1, 8 ],
+        "node" : [ 6, 5, 9, 6 ],
+        "children" : [ {
+          "id" : "block/1/0",
+          "label" : "dense",
+          "inputShape" : [ 1, 4 ],
+          "outputShape" : [ 1, 8 ],
+          "weights" : [ [ 8, 4 ] ],
+          "node" : [ 7, 11, 7, 20 ],
+          "children" : [ ]
+        }, {
+          "id" : "block/1/1",
+          "label" : "silu",
+          "inputShape" : [ 1, 8 ],
+          "outputShape" : [ 1, 8 ],
+          "node" : [ 7, 22, 7, 28 ],
+          "children" : [ ]
+        }, {
+          "id" : "block/1/2",
+          "label" : "dense",
+          "inputShape" : [ 1, 4 ],
+          "outputShape" : [ 1, 8 ],
+          "weights" : [ [ 8, 4 ] ],
+          "node" : [ 8, 11, 8, 20 ],
+          "children" : [ ]
+        } ]
+      }, {
+        "id" : "block/2",
+        "label" : "dense",
+        "inputShape" : [ 1, 8 ],
+        "outputShape" : [ 1, 4 ],
+        "weights" : [ [ 4, 8 ] ],
+        "node" : [ 10, 5, 10, 14 ],
+        "children" : [ ]
+      } ]
+    }, {
+      "id" : "compiled",
+      "label" : "Compiled",
+      "items" : [ {
+        "id" : "op",
+        "label" : "swiglu_ffn",
+        "children" : [ {
+          "id" : "op/0",
+          "label" : "operations_84",
+          "children" : [ {
+            "id" : "op/0/0",
+            "label" : "copy_4",
+            "children" : [ ]
+          }, {
+            "id" : "op/0/1",
+            "label" : "copy_8",
+            "children" : [ ]
+          }, {
+            "id" : "op/0/2",
+            "label" : "f_assignment_95",
+            "children" : [ {
+              "id" : "op/0/2/0",
+              "label" : "reshape(collection)",
+              "children" : [ {
+                "id" : "op/0/2/0/0",
+                "label" : "collection",
+                "children" : [ ]
+              } ]
+            }, {
+              "id" : "op/0/2/1",
+              "label" : "reshape(collection)",
+              "children" : [ {
+                "id" : "op/0/2/1/0",
+                "label" : "collection",
+                "children" : [ ]
+              } ]
+            } ]
+          }, {
+            "id" : "op/0/3",
+            "label" : "copy_8",
+            "children" : [ ]
+          }, {
+            "id" : "op/0/4",
+            "label" : "f_assignment_102",
+            "source" : [ {
+              "code" : "JNIEXPORT void JNICALL Java_org_almostrealism_generated_GeneratedOperation2_apply(JNIEnv *env, jobject obj, jlong commandQueue, jlongArray arg, jintArray offset, jintArray size, jint count, jint global_index, jlong global_total, jint global_id) {\njlong *argArr = (*env)->GetLongArrayElements(env, arg, 0);\njint *offsetArr = (*env)->GetIntArrayElements(env, offset, 0);\njint *sizeArr = (*env)->GetIntArrayElements(env, size, 0);\njint _v36Offset = (int) offsetArr[0];\njint _v36Size = (int) sizeArr[0];\ndouble *_v36 = ((double *) argArr[0]);\nfor (long long global_id = global_index ; global_id < global_total; global_id += 2) {\n_v36[global_id + _v36Offset + 8] = (1.0 / (exp(- _v36[global_id + _v36Offset]) + 1.0)) * _v36[global_id + _v36Offset];\n}\n(*env)->ReleaseLongArrayElements(env, arg, argArr, 0);\n(*env)->ReleaseIntArrayElements(env, offset, offsetArr, 0);\n(*env)->ReleaseIntArrayElements(env, size, sizeArr, 0);\n\n}\n",
+              "argumentKeys" : [ "<unknown>" ],
+              "argumentNames" : [ "null" ]
+            } ],
+            "children" : [ {
+              "id" : "op/0/4/0",
+              "label" : "reshape(collection)",
+              "children" : [ {
+                "id" : "op/0/4/0/0",
+                "label" : "collection",
+                "children" : [ ]
+              } ]
+            }, {
+              "id" : "op/0/4/1",
+              "label" : "reshape(f_collectionProductComputation_101)",
+              "children" : [ {
+                "id" : "op/0/4/1/0",
+                "label" : "f_collectionProductComputation_101",
+                "children" : [ {
+                  "id" : "op/0/4/1/0/0",
+                  "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                  "children" : [ ]
+                }, {
+                  "id" : "op/0/4/1/0/1",
+                  "label" : "reshape(collection)",
+                  "children" : [ {
+                    "id" : "op/0/4/1/0/1/0",
+                    "label" : "collection",
+                    "children" : [ ]
+                  } ]
+                }, {
+                  "id" : "op/0/4/1/0/2",
+                  "label" : "reshape(f_collectionQuotientComputation_100)",
+                  "children" : [ {
+                    "id" : "op/0/4/1/0/2/0",
+                    "label" : "f_collectionQuotientComputation_100",
+                    "children" : [ {
+                      "id" : "op/0/4/1/0/2/0/0",
+                      "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                      "children" : [ ]
+                    }, {
+                      "id" : "op/0/4/1/0/2/0/1",
+                      "label" : "f_singleConstantComputation_76",
+                      "children" : [ {
+                        "id" : "op/0/4/1/0/2/0/1/0",
+                        "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                        "children" : [ ]
+                      } ]
+                    }, {
+                      "id" : "op/0/4/1/0/2/0/2",
+                      "label" : "reshape(f_collectionAddComputation_99)",
+                      "children" : [ {
+                        "id" : "op/0/4/1/0/2/0/2/0",
+                        "label" : "f_collectionAddComputation_99",
+                        "children" : [ {
+                          "id" : "op/0/4/1/0/2/0/2/0/0",
+                          "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                          "children" : [ ]
+                        }, {
+                          "id" : "op/0/4/1/0/2/0/2/0/1",
+                          "label" : "reshape(f_collectionExponentialComputation_98)",
+                          "children" : [ {
+                            "id" : "op/0/4/1/0/2/0/2/0/1/0",
+                            "label" : "f_collectionExponentialComputation_98",
+                            "children" : [ {
+                              "id" : "op/0/4/1/0/2/0/2/0/1/0/0",
+                              "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                              "children" : [ ]
+                            }, {
+                              "id" : "op/0/4/1/0/2/0/2/0/1/0/1",
+                              "label" : "f_collectionMinusComputation_97",
+                              "children" : [ {
+                                "id" : "op/0/4/1/0/2/0/2/0/1/0/1/0",
+                                "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                                "children" : [ ]
+                              }, {
+                                "id" : "op/0/4/1/0/2/0/2/0/1/0/1/1",
+                                "label" : "reshape(collection)",
+                                "children" : [ {
+                                  "id" : "op/0/4/1/0/2/0/2/0/1/0/1/1/0",
+                                  "label" : "collection",
+                                  "children" : [ ]
+                                } ]
+                              } ]
+                            } ]
+                          } ]
+                        }, {
+                          "id" : "op/0/4/1/0/2/0/2/0/2",
+                          "label" : "f_singleConstantComputation_73",
+                          "children" : [ {
+                            "id" : "op/0/4/1/0/2/0/2/0/2/0",
+                            "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                            "children" : [ ]
+                          } ]
+                        } ]
+                      } ]
+                    } ]
+                  } ]
+                } ]
+              } ]
+            } ]
+          }, {
+            "id" : "op/0/5",
+            "label" : "f_assignment_104",
+            "source" : [ {
+              "code" : "JNIEXPORT void JNICALL Java_org_almostrealism_generated_GeneratedOperation3_apply(JNIEnv *env, jobject obj, jlong commandQueue, jlongArray arg, jintArray offset, jintArray size, jint count, jint global_index, jlong global_total, jint global_id) {\njlong *argArr = (*env)->GetLongArrayElements(env, arg, 0);\njint *offsetArr = (*env)->GetIntArrayElements(env, offset, 0);\njint *sizeArr = (*env)->GetIntArrayElements(env, size, 0);\njint _v52Offset = (int) offsetArr[0];\njint _v52Size = (int) sizeArr[0];\ndouble *_v52 = ((double *) argArr[0]);\nfor (long long global_id = global_index ; global_id < global_total; global_id += 2) {\n_v52[global_id + _v52Offset + 16] = _v52[global_id + _v52Offset + 8] * _v52[global_id + _v52Offset];\n}\n(*env)->ReleaseLongArrayElements(env, arg, argArr, 0);\n(*env)->ReleaseIntArrayElements(env, offset, offsetArr, 0);\n(*env)->ReleaseIntArrayElements(env, size, sizeArr, 0);\n\n}\n",
+              "argumentKeys" : [ "<unknown>" ],
+              "argumentNames" : [ "null" ]
+            } ],
+            "children" : [ {
+              "id" : "op/0/5/0",
+              "label" : "reshape(collection)",
+              "children" : [ {
+                "id" : "op/0/5/0/0",
+                "label" : "collection",
+                "children" : [ ]
+              } ]
+            }, {
+              "id" : "op/0/5/1",
+              "label" : "reshape(f_collectionProductComputation_103)",
+              "children" : [ {
+                "id" : "op/0/5/1/0",
+                "label" : "f_collectionProductComputation_103",
+                "children" : [ {
+                  "id" : "op/0/5/1/0/0",
+                  "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                  "children" : [ ]
+                }, {
+                  "id" : "op/0/5/1/0/1",
+                  "label" : "reshape(collection)",
+                  "children" : [ {
+                    "id" : "op/0/5/1/0/1/0",
+                    "label" : "collection",
+                    "children" : [ ]
+                  } ]
+                }, {
+                  "id" : "op/0/5/1/0/2",
+                  "label" : "reshape(collection)",
+                  "children" : [ {
+                    "id" : "op/0/5/1/0/2/0",
+                    "label" : "collection",
+                    "children" : [ ]
+                  } ]
+                } ]
+              } ]
+            } ]
+          }, {
+            "id" : "op/0/6",
+            "label" : "f_assignment_106",
+            "source" : [ {
+              "code" : "JNIEXPORT void JNICALL Java_org_almostrealism_generated_GeneratedOperation4_apply(JNIEnv *env, jobject obj, jlong commandQueue, jlongArray arg, jintArray offset, jintArray size, jint count, jint global_index, jlong global_total, jint global_id) {\njlong *argArr = (*env)->GetLongArrayElements(env, arg, 0);\njint *offsetArr = (*env)->GetIntArrayElements(env, offset, 0);\njint *sizeArr = (*env)->GetIntArrayElements(env, size, 0);\njint _v61Offset = (int) offsetArr[0];\njint _v61Size = (int) sizeArr[0];\ndouble *_v61 = ((double *) argArr[0]);\nfor (long long global_id = global_index ; global_id < global_total; global_id += 2) {\n_v61[global_id + _v61Offset + 40] = (_v61[(global_id * 8) + _v61Offset + 1] * _v61[_v61Offset + 33]) + (_v61[(global_id * 8) + _v61Offset + 2] * _v61[_v61Offset + 34]) + (_v61[(global_id * 8) + _v61Offset + 3] * _v61[_v61Offset + 35]) + (_v61[(global_id * 8) + _v61Offset + 4] * _v61[_v61Offset + 36]) + (_v61[(global_id * 8) + _v61Offset + 5] * _v61[_v61Offset + 37]) + (_v61[(global_id * 8) + _v61Offset + 6] * _v61[_v61Offset + 38]) + (_v61[(global_id * 8) + _v61Offset + 7] * _v61[_v61Offset + 39]) + (_v61[(global_id * 8) + _v61Offset] * _v61[_v61Offset + 32]);\n}\n(*env)->ReleaseLongArrayElements(env, arg, argArr, 0);\n(*env)->ReleaseIntArrayElements(env, offset, offsetArr, 0);\n(*env)->ReleaseIntArrayElements(env, size, sizeArr, 0);\n\n}\n",
+              "argumentKeys" : [ "<unknown>" ],
+              "argumentNames" : [ "null" ]
+            } ],
+            "children" : [ {
+              "id" : "op/0/6/0",
+              "label" : "reshape(collection)",
+              "children" : [ {
+                "id" : "op/0/6/0/0",
+                "label" : "collection",
+                "children" : [ ]
+              } ]
+            }, {
+              "id" : "op/0/6/1",
+              "label" : "reshape(reshape(f_weightedSumComputation_105))",
+              "children" : [ {
+                "id" : "op/0/6/1/0",
+                "label" : "reshape(f_weightedSumComputation_105)",
+                "children" : [ {
+                  "id" : "op/0/6/1/0/0",
+                  "label" : "f_weightedSumComputation_105",
+                  "children" : [ {
+                    "id" : "op/0/6/1/0/0/0",
+                    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                    "children" : [ ]
+                  }, {
+                    "id" : "op/0/6/1/0/0/1",
+                    "label" : "reshape(collection)",
+                    "children" : [ {
+                      "id" : "op/0/6/1/0/0/1/0",
+                      "label" : "collection",
+                      "children" : [ ]
+                    } ]
+                  }, {
+                    "id" : "op/0/6/1/0/0/2",
+                    "label" : "reshape(collection)",
+                    "children" : [ {
+                      "id" : "op/0/6/1/0/0/2/0",
+                      "label" : "collection",
+                      "children" : [ ]
+                    } ]
+                  } ]
+                } ]
+              } ]
+            } ]
+          }, {
+            "id" : "op/0/7",
+            "label" : "f_assignment_107",
+            "children" : [ {
+              "id" : "op/0/7/0",
+              "label" : "collection",
+              "children" : [ ]
+            }, {
+              "id" : "op/0/7/1",
+              "label" : "collection",
+              "children" : [ ]
+            } ]
+          } ]
+        }, {
+          "id" : "op/1",
+          "label" : "f_collectionProductComputation_93",
+          "source" : [ {
+            "code" : "JNIEXPORT void JNICALL Java_org_almostrealism_generated_GeneratedOperation0_apply(JNIEnv *env, jobject obj, jlong commandQueue, jlongArray arg, jintArray offset, jintArray size, jint count, jint global_index, jlong global_total, jint global_id) {\njlong *argArr = (*env)->GetLongArrayElements(env, arg, 0);\njint *offsetArr = (*env)->GetIntArrayElements(env, offset, 0);\njint *sizeArr = (*env)->GetIntArrayElements(env, size, 0);\njint _v1Offset = (int) offsetArr[0];\njint _v14Offset = (int) offsetArr[1];\njint _v16Offset = (int) offsetArr[2];\njint _v19Offset = (int) offsetArr[3];\njint _v1Size = (int) sizeArr[0];\njint _v14Size = (int) sizeArr[1];\njint _v16Size = (int) sizeArr[2];\njint _v19Size = (int) sizeArr[3];\ndouble *_v1 = ((double *) argArr[0]);\ndouble *_v14 = ((double *) argArr[1]);\ndouble *_v16 = ((double *) argArr[2]);\ndouble *_v19 = ((double *) argArr[3]);\nfor (long long global_id = global_index ; global_id < global_total; global_id += 2) {\n_v19[global_id + _v19Offset] = (_v14[global_id + _v14Offset] / pow(((_v1[_v1Offset] + _v1[_v1Offset + 1] + _v1[_v1Offset + 2] + _v1[_v1Offset + 3]) / 4.0) + 1.0E-5, 0.5)) * _v16[global_id + _v16Offset];\n}\n(*env)->ReleaseLongArrayElements(env, arg, argArr, 0);\n(*env)->ReleaseIntArrayElements(env, offset, offsetArr, 0);\n(*env)->ReleaseIntArrayElements(env, size, sizeArr, 0);\n\n}\n",
+            "argumentKeys" : [ "156", "187", "<unknown>", "335" ],
+            "argumentNames" : [ "reshape(delegate(f_collectionExponentComputation_85))", "reshape(reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda))", "null", "io.almostrealism.relation.DynamicProducer$$Lambda" ]
+          } ],
+          "children" : [ {
+            "id" : "op/1/0",
+            "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+            "children" : [ ]
+          }, {
+            "id" : "op/1/1",
+            "label" : "reshape(reshape(f_collectionQuotientComputation_91))",
+            "children" : [ {
+              "id" : "op/1/1/0",
+              "label" : "reshape(f_collectionQuotientComputation_91)",
+              "children" : [ {
+                "id" : "op/1/1/0/0",
+                "label" : "f_collectionQuotientComputation_91",
+                "children" : [ {
+                  "id" : "op/1/1/0/0/0",
+                  "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                  "children" : [ ]
+                }, {
+                  "id" : "op/1/1/0/0/1",
+                  "label" : "reshape(reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda))",
+                  "children" : [ {
+                    "id" : "op/1/1/0/0/1/0",
+                    "label" : "reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda)",
+                    "children" : [ {
+                      "id" : "op/1/1/0/0/1/0/0",
+                      "label" : "org.almostrealism.collect.computations.CollectionContainer$$Lambda",
+                      "children" : [ ]
+                    } ]
+                  } ]
+                }, {
+                  "id" : "op/1/1/0/0/2",
+                  "label" : "f_packedCollectionRepeat_90",
+                  "children" : [ {
+                    "id" : "op/1/1/0/0/2/0",
+                    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                    "children" : [ ]
+                  }, {
+                    "id" : "op/1/1/0/0/2/1",
+                    "label" : "reshape(f_collectionExponentComputation_89)",
+                    "children" : [ {
+                      "id" : "op/1/1/0/0/2/1/0",
+                      "label" : "f_collectionExponentComputation_89",
+                      "children" : [ {
+                        "id" : "op/1/1/0/0/2/1/0/0",
+                        "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                        "children" : [ ]
+                      }, {
+                        "id" : "op/1/1/0/0/2/1/0/1",
+                        "label" : "reshape(f_collectionAddComputation_88)",
+                        "children" : [ {
+                          "id" : "op/1/1/0/0/2/1/0/1/0",
+                          "label" : "f_collectionAddComputation_88",
+                          "children" : [ {
+                            "id" : "op/1/1/0/0/2/1/0/1/0/0",
+                            "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                            "children" : [ ]
+                          }, {
+                            "id" : "op/1/1/0/0/2/1/0/1/0/1",
+                            "label" : "reshape(f_collectionQuotientComputation_87)",
+                            "children" : [ {
+                              "id" : "op/1/1/0/0/2/1/0/1/0/1/0",
+                              "label" : "f_collectionQuotientComputation_87",
+                              "children" : [ {
+                                "id" : "op/1/1/0/0/2/1/0/1/0/1/0/0",
+                                "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                                "children" : [ ]
+                              }, {
+                                "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1",
+                                "label" : "reshape(f_collectionSumComputation_86)",
+                                "children" : [ {
+                                  "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0",
+                                  "label" : "f_collectionSumComputation_86",
+                                  "children" : [ {
+                                    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/0",
+                                    "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                                    "children" : [ ]
+                                  }, {
+                                    "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1",
+                                    "label" : "reshape(delegate(f_collectionExponentComputation_85))",
+                                    "children" : [ {
+                                      "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0",
+                                      "label" : "delegate(f_collectionExponentComputation_85)",
+                                      "children" : [ {
+                                        "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0",
+                                        "label" : "f_collectionExponentComputation_85",
+                                        "children" : [ {
+                                          "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/0",
+                                          "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                                          "children" : [ ]
+                                        }, {
+                                          "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1",
+                                          "label" : "reshape(reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda))",
+                                          "children" : [ {
+                                            "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1/0",
+                                            "label" : "reshape(org.almostrealism.collect.computations.CollectionContainer$$Lambda)",
+                                            "children" : [ {
+                                              "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/1/0/0",
+                                              "label" : "org.almostrealism.collect.computations.CollectionContainer$$Lambda",
+                                              "children" : [ ]
+                                            } ]
+                                          } ]
+                                        }, {
+                                          "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/2",
+                                          "label" : "f_singleConstantComputation_44",
+                                          "children" : [ {
+                                            "id" : "op/1/1/0/0/2/1/0/1/0/1/0/1/0/1/0/0/2/0",
+                                            "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                                            "children" : [ ]
+                                          } ]
+                                        } ]
+                                      } ]
+                                    } ]
+                                  } ]
+                                } ]
+                              }, {
+                                "id" : "op/1/1/0/0/2/1/0/1/0/1/0/2",
+                                "label" : "f_atomicConstantComputation_49",
+                                "children" : [ {
+                                  "id" : "op/1/1/0/0/2/1/0/1/0/1/0/2/0",
+                                  "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                                  "children" : [ ]
+                                } ]
+                              } ]
+                            } ]
+                          }, {
+                            "id" : "op/1/1/0/0/2/1/0/1/0/2",
+                            "label" : "f_atomicConstantComputation_53",
+                            "children" : [ {
+                              "id" : "op/1/1/0/0/2/1/0/1/0/2/0",
+                              "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                              "children" : [ ]
+                            } ]
+                          } ]
+                        } ]
+                      }, {
+                        "id" : "op/1/1/0/0/2/1/0/2",
+                        "label" : "f_atomicConstantComputation_57",
+                        "children" : [ {
+                          "id" : "op/1/1/0/0/2/1/0/2/0",
+                          "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                          "children" : [ ]
+                        } ]
+                      } ]
+                    } ]
+                  } ]
+                } ]
+              } ]
+            } ]
+          }, {
+            "id" : "op/1/2",
+            "label" : "reshape(f_packedCollectionRepeat_92)",
+            "children" : [ {
+              "id" : "op/1/2/0",
+              "label" : "f_packedCollectionRepeat_92",
+              "children" : [ {
+                "id" : "op/1/2/0/0",
+                "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+                "children" : [ ]
+              }, {
+                "id" : "op/1/2/0/1",
+                "label" : "reshape(collection)",
+                "children" : [ {
+                  "id" : "op/1/2/0/1/0",
+                  "label" : "collection",
+                  "children" : [ ]
+                } ]
+              } ]
+            } ]
+          } ]
+        }, {
+          "id" : "op/2",
+          "label" : "f_weightedSumComputation_94",
+          "source" : [ {
+            "code" : "JNIEXPORT void JNICALL Java_org_almostrealism_generated_GeneratedOperation1_apply(JNIEnv *env, jobject obj, jlong commandQueue, jlongArray arg, jintArray offset, jintArray size, jint count, jint global_index, jlong global_total, jint global_id) {\njlong *argArr = (*env)->GetLongArrayElements(env, arg, 0);\njint *offsetArr = (*env)->GetIntArrayElements(env, offset, 0);\njint *sizeArr = (*env)->GetIntArrayElements(env, size, 0);\njint _v22Offset = (int) offsetArr[0];\njint _v23Offset = (int) offsetArr[1];\njint _v22Size = (int) sizeArr[0];\njint _v23Size = (int) sizeArr[1];\ndouble *_v22 = ((double *) argArr[0]);\ndouble *_v23 = ((double *) argArr[1]);\nfor (long long global_id = global_index ; global_id < global_total; global_id += 2) {\n_v22[global_id + _v22Offset] = (_v23[(global_id * 4) + _v23Offset + 1] * _v23[_v23Offset + 33]) + (_v23[(global_id * 4) + _v23Offset + 2] * _v23[_v23Offset + 34]) + (_v23[(global_id * 4) + _v23Offset + 3] * _v23[_v23Offset + 35]) + (_v23[(global_id * 4) + _v23Offset] * _v23[_v23Offset + 32]);\n}\n(*env)->ReleaseLongArrayElements(env, arg, argArr, 0);\n(*env)->ReleaseIntArrayElements(env, offset, offsetArr, 0);\n(*env)->ReleaseIntArrayElements(env, size, sizeArr, 0);\n\n}\n",
+            "argumentKeys" : [ "341", "<unknown>" ],
+            "argumentNames" : [ "io.almostrealism.relation.DynamicProducer$$Lambda", "null" ]
+          } ],
+          "children" : [ {
+            "id" : "op/2/0",
+            "label" : "io.almostrealism.relation.DynamicProducer$$Lambda",
+            "children" : [ ]
+          }, {
+            "id" : "op/2/1",
+            "label" : "reshape(collection)",
+            "children" : [ {
+              "id" : "op/2/1/0",
+              "label" : "collection",
+              "children" : [ ]
+            } ]
+          }, {
+            "id" : "op/2/2",
+            "label" : "reshape(collection)",
+            "children" : [ {
+              "id" : "op/2/2/0",
+              "label" : "collection",
+              "children" : [ ]
+            } ]
+          } ]
+        } ]
+      } ]
+    } ],
+    "documentCount" : 1
+  }
+}

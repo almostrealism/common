@@ -23,7 +23,6 @@ import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationMetadata;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
-import io.almostrealism.scope.HybridScope;
 import io.almostrealism.scope.Scope;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProducerComputationBase;
@@ -60,7 +59,7 @@ public class TransformMatrixAdjoint extends CollectionProducerComputationBase {
 
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
-		HybridScope<PackedCollection> scope = new HybridScope<>(this);
+		Scope<PackedCollection> scope = createScope(Scope::new);
 		scope.setMetadata(new OperationMetadata(getFunctionName(), "TransformMatrixAdjoint"));
 
 		Scope<?> body = new Scope<>();

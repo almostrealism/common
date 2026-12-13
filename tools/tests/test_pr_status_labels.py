@@ -442,7 +442,7 @@ class LabelChangesTest(unittest.TestCase):
 
 class ReadyToLaunchTest(unittest.TestCase):
     """Each condition of the ready-to-launch marker, on and off. It mirrors the
-    ready-plan -> plan-ready -> verify-completion -> implement-plan chain."""
+    pr-target-ready-plan -> plan-ready -> verify-completion -> implement-plan chain."""
 
     REPO = "owner/repo"
 
@@ -1414,8 +1414,8 @@ class GeneralizationTest(unittest.TestCase):
 
     GENERIC = labels.Config(
         workflow_file="", validate_submitters=(), test_submitters=(),
-        staged_request="", cap_status="", all_checks="", test_checks="",
-        expect_test_run=False, plans_dir="")
+        staged_request="", cap_status="", conflict_status="", all_checks="",
+        test_checks="", expect_test_run=False, plans_dir="")
 
     def test_empty_submitters_never_report_an_agent_sent(self):
         state = labels.derive(

@@ -17,9 +17,11 @@
 package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ProcessContext;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.ArithmeticSequenceComputation;
+import org.almostrealism.collect.computations.TraversableExpressionComputation;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -432,5 +434,19 @@ public class ArithmeticSequenceComputationTest extends TestSuiteBase {
 		for (int i = 0; i < len; i++) {
 			assertEquals(i * factor, result.toDouble(i), 1e-6);
 		}
+	}
+
+	/**
+	 * A sequence larger than the constant-isolation threshold is not an isolation target:
+	 * it is a closed-form function of the index, and materializing it would round indices
+	 * past the single-precision range before a consumer such as {@code mod} reads them.
+	 */
+	@Test(timeout = 30000)
+	public void largeSequenceIsNotIsolationTarget() {
+		long size = TraversableExpressionComputation.isolationConstantSizeThreshold * 2;
+		ArithmeticSequenceComputation sequence =
+				new ArithmeticSequenceComputation(shape((int) size), 0.0);
+		Assert.assertTrue(sequence.isConstant());
+		Assert.assertFalse(sequence.isIsolationTarget(ProcessContext.base()));
 	}
 }

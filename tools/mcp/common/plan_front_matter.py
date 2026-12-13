@@ -19,6 +19,11 @@ periodic sweep (``tools/ci/sweep-plans.py``) deletes plans whose ``closed``
 date is older than the retention window. The rules are documented in
 ``docs/plans/CLAUDE.md``.
 
+The plan directory defaults to ``docs/plans`` (:data:`PLANS_DIR`), this
+repository's own layout. :func:`is_plan_path` accepts it as an argument, so a
+consumer repository whose plans live in a different directory applies the same
+lifecycle rules to its own by passing that directory instead.
+
 Exempt from the header: ``docs/plans/CLAUDE.md``, ``docs/plans/MANAGER_LOG.md``,
 everything under a release-version directory (``docs/plans/<version>/``, which
 goal decomposition manages), and any file that is not Markdown.
@@ -40,12 +45,30 @@ _FIELD = re.compile(r"^([a-z]+):\s*(.*?)\s*$")
 _FIELDS = ("status", "created", "closed", "tracker")
 
 
-def is_plan_path(path: str) -> bool:
-    """True if a repository-relative path is a plan that must carry the header."""
+def is_plan_path(path: str, plans_dir: str = PLANS_DIR) -> bool:
+    """True if a repository-relative path is a plan that must carry the header.
+
+    ``plans_dir`` is the directory that holds lifecycle-managed plans. It
+    defaults to this repository's :data:`PLANS_DIR` (``docs/plans``); a consumer
+    whose plans live in a different directory passes its own value so the same
+    rules — the ``.md`` requirement, the top-level :data:`EXEMPT_NAMES`, and the
+    release-version-directory exemption — apply there. A trailing slash is
+    tolerated, and ``.`` names the repository root, in which case every
+    relative Markdown path that stays inside the repository is a candidate.
+    """
+    plans_dir = posixpath.normpath(plans_dir)
     normalized = posixpath.normpath(path)
-    if not normalized.startswith(PLANS_DIR + "/") or not normalized.endswith(".md"):
+    if not normalized.endswith(".md"):
         return False
-    parts = normalized[len(PLANS_DIR) + 1:].split("/")
+    if plans_dir == ".":
+        if posixpath.isabs(normalized) or normalized.split("/")[0] == "..":
+            return False
+        relative = normalized
+    elif normalized.startswith(plans_dir + "/"):
+        relative = normalized[len(plans_dir) + 1:]
+    else:
+        return False
+    parts = relative.split("/")
     if len(parts) == 1 and parts[0] in EXEMPT_NAMES:
         return False
     return not (len(parts) > 1 and _VERSION_DIR.match(parts[0]))

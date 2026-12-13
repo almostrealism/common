@@ -279,7 +279,7 @@ from prompt_linting import (  # noqa: E402
     _COMMIT_LINTER_MIN_LEN,
     _COMMIT_READ_CONTEXT,
     _COMMIT_SEQUENCING_PATTERNS,
-    _lint_prompt_for_commit_sequencing,
+    _lint_prompt_for_commit_sequencing, _lint_prompt_for_pr_instructions,
 )
 from execution_limits import (  # noqa: E402
     POST_COMPLETION_MAX_TIMEOUT_SECONDS,

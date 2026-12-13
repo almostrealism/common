@@ -226,6 +226,8 @@ CollectionProducer mel = logMelSpectrogram(fftSize, hopSize, sampleRate, numMelB
 `reflectPad` and `htkMelFilterbank` are available on their own, and `logMelFrames` computes the
 frames of a signal the caller has already padded (for example with
 `reflectPad(signal, padding, validLength)`, whose valid length is known only at run time).
+`onsetStrength(fftSize, hopSize, sampleRate, numMelBands, fMin, fMax, signal)` builds a log-mel
+spectral-flux onset-strength envelope on the same front end.
 
 #### Multidimensional FFT and Spectral Analysis (`SpectralFeatures`)
 `SpectralFeatures`, which `TemporalFeatures` extends, works on fields sampled on regular periodic
@@ -246,6 +248,10 @@ CollectionProducer lambda = dominantWavelength(field, dy, dx);       // single v
 
 // Periodic Poisson solve: laplacian(p) = f, zero-mean solution
 CollectionProducer p = poissonSolve(f, dy, dx);
+
+// Constant [numFreqBins, 12] chroma filter bank, and a Wiener-Khinchin circular autocorrelation
+CollectionProducer chroma = chromaFilterBank(fftSize, sampleRate, fMin, fMax);
+CollectionProducer acf = autocorrelation(signal);
 ```
 
 See [Spectral Analysis on Regular Grids](../../docs/internals/spectral-analysis.md) for the
@@ -351,6 +357,28 @@ allTicks.get().run();
 // Reset all
 group.reset();
 ```
+
+## Resynthesis: Inverse STFT and Phase Vocoder
+
+`ResynthesisFeatures` (a mixin extending `TemporalFeatures`) inverts and re-times a
+Short-Time Fourier Transform, as domain-agnostic frequency-domain operations expressed as
+`CollectionProducer` graphs:
+
+- **`istft(frames, windowType, hopSize)`** — a phase-preserving inverse STFT whose overlap-add is
+  normalised by its own window sum (the constant-overlap-add, or COLA, correction). It divides the
+  overlap-added frames by the overlap-added squared synthesis window (floored by a small epsilon at
+  the signal ends), so reconstruction is flat for any window and hop, not only for a COLA-exact
+  pair. This is the reusable normalised overlap-add that general resynthesis needs; the
+  magnitude-only `FrequencyToAudioConverter` in the audio module is a separate random-phase tool
+  whose overlap-add is not window-sum normalised.
+- **`phaseVocoder(frames, analysisHop, synthesisHop)`** — re-phases a spectrogram for a time-stretch
+  by the hop ratio: it keeps the magnitudes, measures each bin's instantaneous-frequency phase
+  advance, accumulates it along the frame axis with a per-bin cumulative sum
+  (`MatrixFeatures.cumulativeRowSum`) and scales it by the hop ratio, so every partial keeps its
+  frequency while the duration changes.
+
+The audio-facing `WaveData` time-stretch and pitch-shift primitives in the audio module are built
+on these; see [Audio Module](../../engine/audio/README.md).
 
 ## Common Patterns
 
@@ -472,7 +500,8 @@ TemporalRunner.enableIsolation = false;
 ### Core Interfaces
 - `Temporal` - Tick-based execution interface
 - `TemporalFeatures` - Convenience methods for creating operations
-- `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve
+- `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation
+- `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`)
 - `Updatable` - Simple periodic update interface (legacy)
 
 ### Data Structures

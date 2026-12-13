@@ -151,9 +151,13 @@ protected void run() {
         attemptAutoResume();
 
         if (!paused) {
-            // Execute the processing pipeline
-            next.run();  // read -> process -> write
-            count++;
+            // Execute the processing pipeline under the cycle lock, so that
+            // suspendAndDiscard() can wait for a cycle already in progress
+            synchronized (cycleLock) {
+                if (suspended) continue;  // never write after a suspension
+                next.run();  // read -> process -> write
+                count++;
+            }
 
             // Pause after filling each buffer group
             if (getRenderedFrames() % groupSize == 0) {
@@ -289,7 +293,22 @@ boolean isPaused = scheduler.isSuspended();
 
 // Resume playback
 scheduler.unsuspend();
+
+// Stop playback and drop the audio already queued on the line (user pressed stop)
+scheduler.suspendAndDiscard();
 ```
+
+`suspend()` keeps the output line's queue, so the audio already handed to the device (up to the
+full output buffer) plays out after the next `unsuspend()`. `suspendAndDiscard()` is for a stop
+where that audio is stale: it suspends, waits for a processing cycle already in progress to finish
+its write, and calls `OutputLine.flush()`, so nothing written before the call is heard. The next
+`unsuspend()` rebases the rendering clock so the discarded frames are not counted as audio still
+waiting to play.
+
+`OutputLine.flush()` discards frames written but not yet played. Its default does nothing, which is
+right for lines that do not queue audio; a line that wraps another (`DelegatedAudioLine`,
+`OutputLineGroup`, `SilenceDetectionOutputLine`, `ChannelPairView`, `MultiChannelOutputLine`) must
+forward `start()`, `stop()` and `flush()` to the line it wraps.
 
 ### Internal (Buffer Safety)
 

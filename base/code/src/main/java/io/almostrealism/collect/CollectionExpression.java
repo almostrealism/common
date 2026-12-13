@@ -18,6 +18,7 @@ package io.almostrealism.collect;
 
 import io.almostrealism.code.ExpressionList;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.Mask;
 import org.almostrealism.io.Describable;
 
 import java.util.function.Function;
@@ -157,6 +158,31 @@ public interface CollectionExpression<T> extends TraversableExpression<Double>, 
 	 */
 	default CollectionExpression delta(CollectionExpression target) {
 		throw new UnsupportedOperationException();
+	}
+
+	/**
+	 * Gates every element of this collection by the given boolean guard, returning each value
+	 * where the guard is true and zero where it is false.
+	 *
+	 * <p>This is the collection-level form of {@link Mask}: element {@code i} of the result is
+	 * {@code mask ? getValueAt(i) : 0}. Masking only replaces values with zero, so it preserves
+	 * the sparse structure of this collection — a column that was the unique non-zero candidate
+	 * stays the unique candidate — and the {@link #uniqueNonZeroOffset(io.almostrealism.sequence.Index,
+	 * io.almostrealism.sequence.Index, Expression) unique non-zero offset} is taken from this
+	 * collection unchanged. The single-operand {@link UniformCollectionExpression}, whose
+	 * {@link UniformCollectionExpression.NonZeroIndexPolicy#DISJUNCTIVE disjunctive} policy delegates
+	 * that offset to its operand, provides exactly this behavior.</p>
+	 *
+	 * <p>It is used to carry a mask through differentiation: the derivative of {@code mask ? v : 0}
+	 * is {@code mask ? dv : 0}, so {@link Mask#delta(CollectionExpression)} masks the derivative of
+	 * its masked value with the same guard. See {@code docs/internals/automatic-differentiation.md}.</p>
+	 *
+	 * @param mask the boolean guard expression; every element is gated by the same guard
+	 * @return a collection expression gating each of this collection's values by {@code mask}
+	 */
+	default CollectionExpression<?> masked(Expression<Boolean> mask) {
+		return new UniformCollectionExpression("masked", getShape(),
+				args -> Mask.of(mask, args[0]), this);
 	}
 
 	/**
