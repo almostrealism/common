@@ -232,6 +232,37 @@ public class MinMaxRectifyExpressionTests extends TestSuiteBase implements Expre
 	}
 
 	/**
+	 * A cast to floating point rounds an operand bound that is not representable outward, so the
+	 * bound still holds for the rounded values: under FP32 the cast renders as {@code float}, and
+	 * {@code 2^24 + 1} rounds to a neighbouring {@code float}. A bound that would round past the
+	 * {@code long} range, such as one near {@link Long#MAX_VALUE}, is dropped rather than kept.
+	 */
+	@Test(timeout = 30000)
+	public void floatingPointCastRoundsBoundsOutward() {
+		long unrepresentable = (1L << 24) + 1;
+		Expression<?> index = kernel().imod(unrepresentable + 1);
+		Assert.assertEquals(unrepresentable, index.upperBound(null).orElseThrow());
+		Expression<Double> widened = index.toDouble();
+		Assert.assertEquals(unrepresentable + 1, widened.upperBound(null).orElseThrow());
+		Assert.assertEquals(0, widened.lowerBound(null).orElseThrow());
+
+		Expression<?> negated = kernel().imod(2).subtract((Expression) index);
+		Assert.assertEquals(-unrepresentable, negated.lowerBound(null).orElseThrow());
+		Expression<Double> widenedNegated = negated.toDouble();
+		Assert.assertEquals(-unrepresentable - 1, widenedNegated.lowerBound(null).orElseThrow());
+		Assert.assertEquals(1, widenedNegated.upperBound(null).orElseThrow());
+
+		Expression<?> exact = kernel().imod((1L << 40) + 1);
+		Assert.assertEquals(1L << 40, exact.toDouble().upperBound(null).orElseThrow());
+
+		Expression huge = kernel().imod(Long.MAX_VALUE);
+		Assert.assertEquals(Long.MAX_VALUE - 1, huge.upperBound(null).orElseThrow());
+		Assert.assertTrue(huge.toDouble().upperBound(null).isEmpty());
+		Assert.assertEquals(0, huge.toDouble().lowerBound(null).orElseThrow());
+		Assert.assertTrue(Max.of(huge, e(1.5)).upperBound(null).isEmpty());
+	}
+
+	/**
 	 * Widening a truncating {@link Cast} keeps the truncation: {@code (double) (int) v} must not
 	 * collapse to {@code (double) v}, so a mixed {@link Min}/{@link Max} whose integer operand is
 	 * itself a cast still compares the truncated value. Casts that do not lose the truncation

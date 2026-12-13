@@ -247,12 +247,12 @@ public class Cast<T> extends UnaryExpression<T> {
 	 *
 	 * <p>Bounds are integers, so an integer upper bound of the operand is at least the ceiling
 	 * of every operand value, which is at least that value truncated toward zero. The operand
-	 * bound therefore holds for every cast, except a narrowing to {@code int} that might
-	 * overflow, for which no bound is reported.</p>
+	 * bound therefore holds for a cast to {@code long}, and for a narrowing to {@code int} that
+	 * cannot overflow; a cast to floating point rounds it outward to a representable value.</p>
 	 */
 	@Override
 	protected OptionalLong computeUpperBound(KernelStructureContext context) {
-		return castBound(getChildren().get(0).upperBound(context), context);
+		return castBound(getChildren().get(0).upperBound(context), true, context);
 	}
 
 	/**
@@ -264,7 +264,7 @@ public class Cast<T> extends UnaryExpression<T> {
 	 */
 	@Override
 	protected OptionalLong computeLowerBound(KernelStructureContext context) {
-		return castBound(getChildren().get(0).lowerBound(context), context);
+		return castBound(getChildren().get(0).lowerBound(context), false, context);
 	}
 
 	/**
@@ -274,13 +274,17 @@ public class Cast<T> extends UnaryExpression<T> {
 	 * (or is undefined) in generated code, so an out-of-range operand value can land anywhere
 	 * in the {@code int} range. Such a cast therefore reports a bound only when both operand
 	 * bounds are known and inside the {@code int} range; otherwise neither bound is sound and
-	 * the result is empty. Every other cast reports the operand bound unchanged.</p>
+	 * the result is empty. A cast to floating point rounds the operand bound outward to a
+	 * representable value (see {@link #floatingPointBound(OptionalLong, boolean)}). Every other
+	 * cast reports the operand bound unchanged.</p>
 	 *
 	 * @param bound   a bound of the operand
+	 * @param isUpper true if the bound is an upper bound, false if it is a lower bound
 	 * @param context the kernel structure context used to read the other operand bound
 	 * @return the corresponding bound of this cast
 	 */
-	private OptionalLong castBound(OptionalLong bound, KernelStructureContext context) {
+	private OptionalLong castBound(OptionalLong bound, boolean isUpper, KernelStructureContext context) {
+		if (FP_NAME.equals(typeName)) return floatingPointBound(bound, isUpper);
 		if (!INT_NAME.equals(typeName)) return bound;
 
 		Expression<?> operand = getChildren().get(0);
@@ -292,6 +296,38 @@ public class Cast<T> extends UnaryExpression<T> {
 		}
 
 		return bound;
+	}
+
+	/**
+	 * Returns the given operand bound as a bound of a cast to floating point.
+	 *
+	 * <p>A cast to floating point rounds an operand value to the nearest representable value,
+	 * which can lie beyond an operand bound that is not itself representable: under FP32 the
+	 * cast renders as {@code float}, so an operand bounded by {@code 2^24 + 1} can become
+	 * {@code 2^24 + 2}, and {@link Long#MAX_VALUE} becomes {@code 2^63} even in double precision.
+	 * Rounding is monotonic, so the smallest {@code float} not below an upper bound (the largest
+	 * not above a lower bound) bounds every cast value in both precisions, since every
+	 * {@code float} is also a {@code double}. When that value does not fit in a {@code long}
+	 * no bound is reported.</p>
+	 *
+	 * @param bound a bound of the operand
+	 * @param upper true if the bound is an upper bound, false if it is a lower bound
+	 * @return the bound rounded outward to a {@code float}, or empty if it does not fit in a {@code long}
+	 */
+	private static OptionalLong floatingPointBound(OptionalLong bound, boolean upper) {
+		if (bound.isEmpty()) return bound;
+
+		long b = bound.getAsLong();
+		float f = (float) b;
+		if (upper) {
+			if (f < 0x1p63f && (long) f < b) f = Math.nextUp(f);
+			if (f >= 0x1p63f) return OptionalLong.empty();
+		} else if ((long) f > b) {
+			// f is above b, so it is above Long.MIN_VALUE and the next float down still fits
+			f = Math.nextDown(f);
+		}
+
+		return OptionalLong.of((long) f);
 	}
 
 	/**
