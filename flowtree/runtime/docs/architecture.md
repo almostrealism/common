@@ -638,10 +638,11 @@ run()
  |
  +-- handleGitOperations()
  |       ensureOnTargetBranch()
- |       findChangedFiles()
- |       stageFiles() with guardrails
- |       commit()
- |       pushToOrigin()
+ |       RepositoryCommitter.stageAndCommit()
+ |           findChangedFiles()
+ |           stageFiles() with guardrails
+ |           commit()   (a merge commit when MERGE_HEAD is present)
+ |       push()
  |       detectPullRequestUrl()
  |
  +-- fireJobCompleted()

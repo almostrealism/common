@@ -560,9 +560,13 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 
 ## Errors and diagnostics
 
-Every language error is a `PdslParseException`, an unchecked `RuntimeException` that carries
-**only a message**. There are no structured position fields. Whether and how a position appears
-depends on where the error comes from:
+An error the lexer, parser, loader, interpreter or a built-in detects in the document itself is a
+`PdslParseException`, an unchecked `RuntimeException`; the failures that surface as other
+exception types (a missing classpath resource, and the cases listed after the table) are not. Lexer and
+parser errors also carry their position structurally: `getLine()`, `getColumn()` and
+`hasPosition()` report the one-based location of the offending token (a trace uses this to mark the
+error in the source). Every other error carries only its message, and `getLine()` returns `0`.
+Whether and how a position appears in the message depends on where the error comes from:
 
 | Source | Position in the message | Examples |
 |--------|-------------------------|----------|
@@ -584,6 +588,20 @@ the input to `TraversalPolicy.concat`, so an axis out of range, or an operand th
 input on an axis other than the joined one (for `concat_input`, also one of another rank), is an
 `IllegalArgumentException` naming the built-in. A built-in that casts its argument (see below)
 throws `ClassCastException` when given the wrong kind of value.
+
+### Tracing a run
+
+A `PdslTrace` attached to a loader through `new PdslLoader(registrar, trace)` records how one
+document became a block or model: the source, its tokens, the parsed program with each
+definition's source span, the interpreted definitions and argument bindings, each built `Block`
+with its input/output shapes and weight shapes, and (when the caller hands it in) the compiled
+model. A trace only observes artefacts the pipeline already built, so a loader with a trace builds
+exactly what it builds without one. A trace records a single run, so use one dedicated loader per
+trace. Errors are recorded too (`recordError`), with the structured position when the
+`PdslParseException` has one. `toPayload()` serialises the trace; the `PdslTraceCommand` entry
+point in `ar-tools` writes it as `pdsl-trace.json` for the
+[PDSL visualiser](../visualise/pdsl/README.md). `for each channel` bodies, which the interpreter
+may interpret more than once, are not represented faithfully.
 
 ## Worked examples
 
@@ -808,3 +826,4 @@ Each limit below is recorded with its evidence. Fixing any of them changes this 
 - [Training a Language Model](training-a-language-model.md): how gradients reach the attention
   projections through the PDSL assets
 - [ML module README](../../engine/ml/README.md)
+- [PDSL visualiser](../visualise/pdsl/README.md): rendering a `PdslTrace` of a document
