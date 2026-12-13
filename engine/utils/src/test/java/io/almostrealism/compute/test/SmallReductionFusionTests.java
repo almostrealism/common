@@ -17,6 +17,8 @@
 package io.almostrealism.compute.test;
 
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.compute.ComputableProcessContext;
+import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.Isolated;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.ParallelProcessContext;
@@ -363,6 +365,46 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 				context.getExpansionWidth());
 		Assert.assertEquals("Inherited width after the process is collected", 1,
 				context.getInheritedExpansionWidth());
+	}
+
+	/**
+	 * A {@link ComputableProcessContext} keeps its compute requirements and expansion-width
+	 * position through both ways a context is derived from it: re-wrapping it with other
+	 * requirements copies its inherited width, and nesting a dominated process under it (the
+	 * early-return path of {@link ParallelProcessContext#of(ProcessContext, ParallelProcess)})
+	 * produces a {@link ComputableProcessContext} that carries the ancestor's requirements and
+	 * describes the nested position (inherited 40, accumulated 80).
+	 */
+	@Test(timeout = 60000)
+	public void computableContextKeepsRequirementsAndWidthWhenNested() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection x = new PackedCollection(shape(10)).randFill();
+		PackedCollection y = new PackedCollection(shape(10)).randFill();
+
+		ParallelProcessContext sumContext = similaritySum(a, b).createContext(ProcessContext.base());
+		ComputableProcessContext ancestor =
+				ComputableProcessContext.of(sumContext, List.of(ComputeRequirement.CPU));
+		Assert.assertEquals("Requirements attached to the ancestor",
+				List.of(ComputeRequirement.CPU), ancestor.getRequirements());
+		Assert.assertEquals("Inherited width copied when re-wrapping",
+				sumContext.getInheritedExpansionWidth(), ancestor.getInheritedExpansionWidth());
+		Assert.assertEquals("Accumulated width copied when re-wrapping",
+				sumContext.getExpansionWidth(), ancestor.getExpansionWidth());
+
+		ParallelProcess<?, ?> inner = (ParallelProcess<?, ?>) Process.asProcess(multiply(cp(x), cp(y)));
+		ParallelProcessContext nested = ParallelProcessContext.of(ancestor, inner);
+
+		Assert.assertTrue("Nesting keeps the context type",
+				nested instanceof ComputableProcessContext);
+		Assert.assertEquals("Requirements carried to the nested position",
+				List.of(ComputeRequirement.CPU), ((ComputableProcessContext) nested).getRequirements());
+		Assert.assertEquals("Width inherited from the enclosing sum", 40,
+				nested.getInheritedExpansionWidth());
+		Assert.assertEquals("Width including the multiply", 80, nested.getExpansionWidth());
+		Assert.assertEquals("Parallelism kept from the ancestor", 100, nested.getCountLong());
+		Assert.assertSame("Reader counts shared with the ancestor", ancestor.getReaders(),
+				nested.getReaders());
 	}
 
 	/**
