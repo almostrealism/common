@@ -103,6 +103,10 @@ def recorded(sha):
                   created="2026-12-13T08:00:05Z")
 
 
+def marked(sha):
+    return status(sync.SYNC_STATUS, sync.marker_description({COMPANION: sha}))
+
+
 class RestartTest(unittest.TestCase):
 
     def test_a_companion_newer_than_the_record_restarts_the_validate_run(self):
@@ -112,7 +116,8 @@ class RestartTest(unittest.TestCase):
         self.assertEqual([11], owner.reran)
         self.assertEqual(
             [("head1", sync.SYNC_STATUS, "success",
-              "Restarted: %s@new1" % COMPANION)], owner.set_statuses)
+              sync.marker_description({COMPANION: "new1"}))],
+            owner.set_statuses)
 
     def test_a_running_test_run_of_old_companion_code_is_cancelled(self):
         owner = FakeOwner([pr()], runs=[run(11), run(12, "deployment",
@@ -144,7 +149,7 @@ class RestartTest(unittest.TestCase):
         # but recorded nothing new (say it could not): no second restart.
         owner = FakeOwner(
             [pr()], runs=[run(11, started="2026-12-13T09:30:00Z")],
-            statuses=[status(sync.SYNC_STATUS, "Restarted: %s@new1" % COMPANION),
+            statuses=[marked("new1"),
                       recorded("old1")])
         summary = restart(owner)
         self.assertEqual("already-restarted", reasons(summary)["feature"])
@@ -153,7 +158,7 @@ class RestartTest(unittest.TestCase):
     def test_a_marked_restart_whose_rerun_never_started_is_retried(self):
         owner = FakeOwner(
             [pr()], runs=[run(11, started="2026-12-13T08:00:00Z")],
-            statuses=[status(sync.SYNC_STATUS, "Restarted: %s@new1" % COMPANION),
+            statuses=[marked("new1"),
                       recorded("old1")])
         summary = restart(owner)
         self.assertEqual(["feature"], summary["restarted"])
@@ -163,7 +168,7 @@ class RestartTest(unittest.TestCase):
     def test_a_newer_companion_commit_restarts_again(self):
         owner = FakeOwner(
             [pr()], runs=[run(11, started="2026-12-13T09:30:00Z")],
-            statuses=[status(sync.SYNC_STATUS, "Restarted: %s@new1" % COMPANION),
+            statuses=[marked("new1"),
                       recorded("new1")])
         summary = restart(owner, FakeCompanion(head="new2"))
         self.assertEqual(["feature"], summary["restarted"])
@@ -229,6 +234,38 @@ class RecordTest(unittest.TestCase):
                    "almostrealism/rendering": "2" * 40}
         self.assertLessEqual(
             len("Restarted: " + sync.format_commits(commits)), 140)
+
+
+class MarkerTest(unittest.TestCase):
+    """The restart guard must survive the 140-character cut ``set_status``
+    applies to every description."""
+
+    THREE = {"almostrealism/framework": "1" * 40,
+             "almostrealism/rendering": "2" * 40,
+             "almostrealism/companion": "3" * 40}
+
+    def test_a_truncated_marker_for_three_companions_is_recognised(self):
+        description = sync.marker_description(self.THREE)[:140]
+        self.assertGreater(len(sync.marker_description(self.THREE)), 140)
+        self.assertEqual(sync.sync_key(self.THREE), sync.marked_key(description))
+
+    def test_a_restart_for_three_companions_is_made_once(self):
+        companions = {name: FakeCompanion(head=sha)
+                      for name, sha in self.THREE.items()}
+        owner = FakeOwner(
+            [pr()], runs=[run(11, started="2026-12-13T09:30:00Z")],
+            statuses=[status(sync.SYNC_STATUS,
+                             sync.marker_description(self.THREE)[:140])])
+        summary = sync.restart(owner, companions, CONFIG, log=lambda *a: None)
+        self.assertEqual("already-restarted", reasons(summary)["feature"])
+        self.assertEqual([], owner.reran)
+
+    def test_a_different_commit_set_has_a_different_key(self):
+        subset = dict(list(self.THREE.items())[:2])
+        self.assertNotEqual(sync.sync_key(self.THREE), sync.sync_key(subset))
+
+    def test_a_description_without_a_key_marks_nothing(self):
+        self.assertIsNone(sync.marked_key("Restarted: a/b@1"))
 
 
 class ReusableWorkflowTest(unittest.TestCase):

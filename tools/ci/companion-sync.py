@@ -49,7 +49,9 @@ network, ``test_companion_sync.py``):
 - a pull request whose runs already built against every companion's head is
   **current**;
 - a restart already made for these very companion commits (the ``sync_status``
-  names them and the validate run started after it) is never repeated, so a
+  carries the ``sync=`` digest of exactly that commit set — the description is
+  cut to 140 characters, so the full list cannot be relied on — and the
+  validate run started after it) is never repeated, so a
   pipeline that cannot record its companion commits is restarted once per
   companion commit, not on every round;
 - the head commit is read again right before the re-run, so a push that
@@ -60,6 +62,7 @@ review could not be submitted, so ``main`` acts on nothing (a fork's run, or a
 repository with no controller, never restarts anything).
 """
 import argparse
+import hashlib
 import importlib.util
 import os
 import sys
@@ -87,6 +90,11 @@ RECORD_STATUS = "upstream-commits"
 SYNC_STATUS = "companion-sync"
 
 CAP_STATUS = conflict.CAP_STATUS_CONTEXT
+
+# The token a ``sync_status`` description starts with, naming the companion
+# commit set the restart was made for by a fixed-length digest.
+SYNC_KEY_PREFIX = "sync="
+SYNC_KEY_LENGTH = 16
 
 
 class Repository(conflict.GitHub):
@@ -145,6 +153,31 @@ def format_commits(commits):
     """``owner/name@sha`` for each companion commit, space separated, in a
     stable order — the form both statuses use."""
     return " ".join("%s@%s" % (name, commits[name]) for name in sorted(commits))
+
+
+def sync_key(commits):
+    """A fixed-length digest of the companion commit set ``commits``. The
+    ``sync_status`` description is cut to 140 characters, too short to list
+    three or more companions in full, so the restart guard compares this key
+    rather than the listed commits."""
+    digest = hashlib.sha256(format_commits(commits).encode("utf-8"))
+    return digest.hexdigest()[:SYNC_KEY_LENGTH]
+
+
+def marker_description(commits):
+    """The ``sync_status`` description for a restart made for ``commits``: the
+    ``sync=<key>`` token first, so it survives truncation, then the commits
+    for a person reading the status."""
+    return "%s%s Restarted: %s" % (SYNC_KEY_PREFIX, sync_key(commits),
+                                   format_commits(commits))
+
+
+def marked_key(description):
+    """The key a ``sync_status`` description carries, or None."""
+    for token in (description or "").split():
+        if token.startswith(SYNC_KEY_PREFIX):
+            return token[len(SYNC_KEY_PREFIX):]
+    return None
 
 
 def run_start(run):
@@ -248,9 +281,8 @@ def _restart_one(owner, companions_by_repo, config, pr, branch, skip, summary,
 
     commits = format_commits(moved)
     sync = labels.newest_status(statuses, config["sync_status"])
-    already_marked = sync is not None and all(
-        "%s@%s" % (name, commit) in (sync.get("description") or "")
-        for name, commit in moved.items())
+    already_marked = sync is not None \
+        and marked_key(sync.get("description")) == sync_key(moved)
     if already_marked and not labels.started_before(validate,
                                                     sync.get("created_at")):
         skip(branch, "already-restarted")
@@ -266,7 +298,7 @@ def _restart_one(owner, companions_by_repo, config, pr, branch, skip, summary,
         return
     if not already_marked:
         owner.set_status(sha, config["sync_status"], "success",
-                         "Restarted: %s" % commits, config.get("run_url", ""))
+                         marker_description(moved), config.get("run_url", ""))
     for run in tests:
         if run.get("status") != "completed":
             owner.cancel_run(run["id"])
