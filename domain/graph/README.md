@@ -262,7 +262,7 @@ Layers enforce strict shape validation at creation time. When a layer operator i
 **Key validation methods in LayerFeatures:**
 - `validateFactorShape()` - Validates operator output shape at layer creation
 - `isShapeCompatible()` - Checks if two shapes are compatible (same dimensions, ignoring traversal axis)
-- `into()` - Throws on shape mismatch when copying data between producers
+- `into()` - Copies data between producers; an equal-size copy between different layouts is reshaped into the destination layout, and only a total-size mismatch throws
 
 **Layer Implementation Responsibility:** Each layer's operator must produce output matching its declared output shape. If internal computations (e.g., matmul) produce different shapes, the operator must include an explicit `.reshape(outputShape)` call.
 

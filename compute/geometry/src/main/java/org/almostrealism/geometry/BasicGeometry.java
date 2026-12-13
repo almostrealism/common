@@ -29,10 +29,16 @@ import org.almostrealism.io.DecodePostProcessing;
  * Provides a simple mechanism to keep track of transformation
  * parameters that are used with most types of geometry. This
  * type is convenient for extending or encapsulating.
- * 
+ *
+ * <p>A {@link BasicGeometry} is {@link Locatable}: its location is a {@link Vector}, set
+ * through {@link #setLocation(Vector)}, and the float-based {@link Positioned} view
+ * ({@link #setPosition(float, float, float)}, {@link #getPosition()}) delegates to it. Code that
+ * places scene elements by {@link Vector} can therefore hold any geometry (and every surface
+ * built on it) as a {@link Locatable}, alongside cameras and lights.</p>
+ *
  * @author  Michael Murray
  */
-public class BasicGeometry implements Positioned, Oriented, Scaled, DecodePostProcessing, VectorFeatures, TransformMatrixFeatures, ConsoleFeatures {
+public class BasicGeometry implements Locatable, Positioned, Oriented, Scaled, DecodePostProcessing, VectorFeatures, TransformMatrixFeatures, ConsoleFeatures {
 	// TODO  Make these private
 	/** The location of this geometry in 3D world space. */
 	public Vector location;
@@ -91,6 +97,7 @@ public class BasicGeometry implements Positioned, Oriented, Scaled, DecodePostPr
 	 * {@link Vector} object. This method flags the transform as no
 	 * longer current.
 	 */
+	@Override
 	public void setLocation(Vector location) {
 		this.location = location;
 		this.transformCurrent = false;

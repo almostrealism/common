@@ -85,6 +85,11 @@ public interface Evaluable<T> {
     T evaluate(Object... args);   // Execute computation
     Evaluable<T> into(Object d);  // In-place execution
     StreamingEvaluable<T> async(); // Async execution
+
+    // The destination evaluate(args) would allocate (null when unknown), and whether
+    // into(destination) with args is sized exactly as evaluate(args) is (false when unknown)
+    Multiple<T> createDestinationFor(Object... args);
+    boolean acceptsDestination(Object destination, Object... args);
 }
 ```
 
@@ -354,6 +359,8 @@ CollectionProducerComputation.isolationLogging = true;
 | `ProcessContext` | Context for optimization decisions |
 | `ProcessOptimizationStrategy` | Strategy interface for optimization |
 | `ParallelismTargetOptimization` | Default threshold-based strategy |
+| `ParallelismSettings` | Scoring functions and the small-work fusion limits (`isFusionFavored`) |
+| `ProcessReaders` | Reader counts of the graph being optimized, shared by every context of a pass (`ProcessContext.getReaders()`) |
 | `IsolatedProcess` | Wrapper that breaks expression embedding |
 | `isIsolationTarget()` | Method to request isolation |
 

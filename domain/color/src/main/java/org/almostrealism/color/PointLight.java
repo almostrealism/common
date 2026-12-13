@@ -21,6 +21,7 @@ import org.almostrealism.algebra.Vector;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.color.computations.GeneratedColorProducer;
+import org.almostrealism.geometry.Locatable;
 import org.almostrealism.geometry.Positioned;
 import org.almostrealism.geometry.RayFeatures;
 
@@ -62,12 +63,19 @@ import org.almostrealism.geometry.RayFeatures;
  * Producer<PackedCollection> colorAtSurface = light.getColorAt(surfacePointProducer);
  * }</pre>
  *
+ * <h2>Placement</h2>
+ * <p>A {@code PointLight} is {@link Locatable}: its location is a {@link Vector} set through
+ * {@link #setLocation(Vector)}, and the float-based {@link Positioned} view delegates to it. It
+ * can be placed by the same code that places geometry and cameras, as can the planar light
+ * of the physics module, which is also {@link Locatable}.</p>
+ *
  * @see Light
  * @see AmbientLight
  * @see DirectionalAmbientLight
+ * @see Locatable
  * @author Michael Murray
  */
-public class PointLight implements Light, Positioned, RayFeatures, RGBFeatures {
+public class PointLight implements Light, Locatable, Positioned, RayFeatures, RGBFeatures {
 	/** The intensity of this point light, used as a multiplier on the color. */
 	private double intensity;
 
@@ -151,6 +159,7 @@ public class PointLight implements Light, Positioned, RayFeatures, RGBFeatures {
 	/**
 	 * Sets the location of this PointLight object to the location represented by the specified Vector object.
 	 */
+	@Override
 	public void setLocation(Vector location) {
 		this.location = location;
 	}
