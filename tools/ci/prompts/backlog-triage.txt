@@ -148,9 +148,19 @@ head whose number is not already in your list, and do not filter the heads by
 date: a head's commit date is its last push, not its merge, so a pull request last
 pushed before ${LOOKBACK_SINCE} can still have been rebase-merged inside the
 window. A head whose commits are all on the base branch prints no patch ids and
-drops out at once. A match names the pull request; a commit that matches none
-was pushed directly and has no
-review to read. Count the pull requests, and review all of them, not a sample.
+drops out at once.
+
+A patch-id match is only a candidate. The fetched heads include open pull
+requests, pull requests closed without merging, and ones merged outside the
+window, and any of them can carry the same patch as a commit pushed directly.
+Before you accept a match, confirm the pull request was merged in the window:
+`github_pr_labels` with its `pr_number` gives its `head_branch`, and
+`github_pr_find` with that branch and `state="merged"` must return the same
+`number`, `merged` true and a `merged_at` no earlier than ${LOOKBACK_SINCE}.
+A candidate that fails this check is not the commit's pull request; try the
+next match. A confirmed match names the pull request; a commit with no confirmed
+match was pushed directly and has no review to read. Count the pull requests,
+and review all of them, not a sample.
 
 **Read every review surface of each one.** A pull request has three, and each
 tool reads exactly one:

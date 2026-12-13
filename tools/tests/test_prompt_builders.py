@@ -1009,12 +1009,12 @@ class PromptBuilderTests(unittest.TestCase):
         unnumbered commits to them by patch id, against the substituted base."""
         result = self._render_backlog_triage("1")
         self.assertEqual(0, result.returncode, result.stderr)
-        text = _read(self.output)
+        text = " ".join(_read(self.output).split())
         for phrase in ("rebase merge",
                        "git fetch origin '+refs/pull/*/head:refs/remotes/origin/pull/*'",
                        "git patch-id --stable",
                        "--not origin/master",
-                       "pushed directly and has no\nreview to read"):
+                       "pushed directly and has no review to read"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
@@ -1026,12 +1026,32 @@ class PromptBuilderTests(unittest.TestCase):
         reason, rather than sorting or filtering heads by committer date."""
         result = self._render_backlog_triage("1")
         self.assertEqual(0, result.returncode, result.stderr)
-        text = _read(self.output)
-        self.assertIn("Compare against every fetched\nhead", text)
-        self.assertIn("do not filter the heads by\ndate", text)
+        text = " ".join(_read(self.output).split())
+        self.assertIn("Compare against every fetched head", text)
+        self.assertIn("do not filter the heads by date", text)
         self.assertNotIn("committerdate", text)
         self.assertNotIn("falls in the window", text)
-        self.assertRegex(text, r"last\npushed before \d{4}-\d{2}-\d{2}")
+        self.assertRegex(text, r"last pushed before \d{4}-\d{2}-\d{2}")
+
+    def test_backlog_triage_confirms_a_patch_id_match_was_merged_in_the_window(self):
+        """The fetched heads include open, unmerged and out-of-window pull
+        requests, any of which can share a patch with a direct push, so the
+        rendered prompt treats a patch-id match only as a candidate and has the
+        round confirm through GitHub that the pull request was merged no
+        earlier than the substituted window start before accepting it."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        self.assertIn("A patch-id match is only a candidate.", text)
+        for phrase in ("open pull requests", "closed without merging",
+                       "`github_pr_labels`", "`head_branch`",
+                       '`github_pr_find` with that branch and `state="merged"`',
+                       "same `number`", "`merged` true",
+                       "no confirmed match was pushed directly"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertRegex(text, r"`merged_at` no earlier than "
+                               r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
     def test_backlog_triage_without_an_interval_fails_rather_than_guessing(self):
         """A caller that does not pass the interval leaves the window

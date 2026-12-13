@@ -187,6 +187,33 @@ class QaCadenceTests(_GateTestBase):
         self._branch("qa/docs-%s-010101" % _stamp(7))
         self.assertEqual(("true", "due"), self._decide())
 
+    def test_fractional_interval_blocks_a_run_inside_it(self):
+        # Regression: `[ 1 -lt 1.1 ]` errors, so the integer test took its
+        # else branch and a fractional interval made every round due.
+        self._branch("qa/docs-%s-010101" % _stamp(1))
+        self.assertEqual(("false", "too-recent"), self._decide(interval="1.1"))
+
+    def test_fractional_interval_is_due_on_the_next_whole_day(self):
+        self._branch("qa/docs-%s-010101" % _stamp(2))
+        self.assertEqual(("true", "due"), self._decide(interval="1.1"))
+
+    def test_fractional_interval_below_one_day_blocks_the_same_day(self):
+        self._branch("qa/docs-%s-010101" % _stamp(0))
+        self.assertEqual(("false", "too-recent"), self._decide(interval="0.5"))
+
+    def test_invalid_interval_is_rejected_rather_than_read_as_due(self):
+        self._branch("qa/docs-%s-010101" % _stamp(30))
+        for bad in ("-1", "abc", "1.", ".5", "1e3", "7 days"):
+            env = dict(os.environ, BRANCH_PREFIX="qa/docs-", REMOTE="origin",
+                       MIN_INTERVAL_DAYS=bad, GITHUB_REPOSITORY="",
+                       GITHUB_TOKEN="")
+            env.pop("GITHUB_OUTPUT", None)
+            result = subprocess.run(["bash", _SCRIPT], cwd=self.work, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(1, result.returncode, bad)
+            self.assertIn("MIN_INTERVAL_DAYS must be", result.stderr, bad)
+            self.assertNotIn("run=", result.stdout, bad)
+
     def test_prefixes_are_independent(self):
         # A docs round must not hold off a defect hunt, or the two jobs
         # would starve each other.
