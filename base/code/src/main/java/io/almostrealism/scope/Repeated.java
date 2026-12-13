@@ -23,6 +23,7 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.StaticReference;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.sequence.Index;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.CodePrintWriter;
@@ -156,6 +157,26 @@ public class Repeated<T> extends Scope<T> {
 		if (metadata == null)
 			throw new IllegalArgumentException();
 		setMetadata(new OperationMetadata(metadata));
+	}
+
+	/**
+	 * Creates a {@link Repeated} scope with the given name and operation metadata that counts the
+	 * given index from zero up to, but excluding, its {@link DefaultIndex#getLimit() limit}, one
+	 * at a time: {@code for (int i = 0; i < limit; i++)}. The index is the expression the body
+	 * uses to refer to the current iteration.
+	 *
+	 * @param name     the function name for this scope
+	 * @param metadata the operation metadata; must not be {@code null}
+	 * @param index    the index the loop counts, which must have a limit that fits in an {@code int}
+	 * @throws IllegalArgumentException if {@code metadata} is {@code null} or {@code index} has no limit
+	 * @throws ArithmeticException if the limit of {@code index} does not fit in an {@code int}
+	 */
+	public Repeated(String name, OperationMetadata metadata, DefaultIndex index) {
+		this(name, metadata);
+		int limit = Math.toIntExact(index.getLimit().orElseThrow(IllegalArgumentException::new));
+		setIndex(new Variable<>(index.getName()));
+		setInterval(new IntegerConstant(1));
+		setCondition(index.lessThan(new IntegerConstant(limit)));
 	}
 
 	/**

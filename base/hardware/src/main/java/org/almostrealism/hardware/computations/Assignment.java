@@ -30,7 +30,6 @@ import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.expression.Expression;
-import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationMetadata;
@@ -43,7 +42,6 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
-import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.hardware.AcceleratedOperation;
@@ -307,6 +305,12 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * too large to repeat that many times, in which case they are written by one statement in the
 	 * loop {@link #getElementLoop} returns.</p>
 	 *
+	 * <p>A scope holding that loop does not {@link Scope#collectAssignments() collect} to a flat
+	 * list of assignments, so a {@link Repeated} enclosing it does not
+	 * {@link Repeated#promoteAccumulators() promote accumulators} for any of its children. That
+	 * costs the elements written in the loop, which unrolled would each have been promoted to a
+	 * local of their own, and the other statements of the enclosing loop as well.</p>
+	 *
 	 * @param context the kernel structure context for index generation
 	 * @return a scope containing the assignment statements
 	 * @throws IllegalStateException if {@code context.getKernelMaximum()} is
@@ -326,7 +330,6 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 
 			ExpressionAssignment<?> statement = getElementAssignment(index);
 			if (i == 0 && !ScopeSettings.isUnrolled(len, statement.getExpression())) {
-				// TODO(review): element loop makes collectAssignments() null, so an enclosing Repeated skips promoteAccumulators
 				scope.add(getElementLoop(context));
 				return scope;
 			}
@@ -407,15 +410,10 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 */
 	protected Repeated<Void> getElementLoop(KernelStructureContext context) {
 		int len = getMemLength(context);
-		// TODO(review): same loop construction as CollectionProducerComputationAdapter.getAccumulationLoop; share a Repeated factory
-		String name = getVariablePrefix() + "_e";
-		DefaultIndex element = new DefaultIndex(name, len);
+		DefaultIndex element = new DefaultIndex(getVariablePrefix() + "_e", len);
 
 		Repeated<Void> loop = new Repeated<>(getFunctionName() + "_elements",
-				new OperationMetadata(getFunctionName() + "_elements", "Assignment (Elements)"));
-		loop.setIndex(new Variable<>(name));
-		loop.setInterval(new IntegerConstant(1));
-		loop.setCondition(element.lessThan(new IntegerConstant(len)));
+				new OperationMetadata(getFunctionName() + "_elements", "Assignment (Elements)"), element);
 
 		Scope<Void> body = new Scope<>(getFunctionName() + "_element",
 				new OperationMetadata(getFunctionName() + "_element", "Assignment (Element)"));
