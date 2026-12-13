@@ -60,8 +60,9 @@ public class LocatableTest extends TestSuiteBase {
 			Assert.assertEquals(3.25, position[2], 1e-6);
 		}
 
-		Assert.assertSame(target, sphere.getLocation());
-		Assert.assertSame(target, camera.getLocation());
-		Assert.assertSame(target, light.getLocation());
+		// Locatable specifies the resulting location, not that the given Vector instance is kept.
+		Assert.assertEquals(target, sphere.getLocation());
+		Assert.assertEquals(target, camera.getLocation());
+		Assert.assertEquals(target, light.getLocation());
 	}
 }
