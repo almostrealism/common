@@ -198,7 +198,8 @@ public class MinMaxRectifyExpressionTests extends TestSuiteBase implements Expre
 
 	/**
 	 * A widening {@link Cast} reports the bounds of its operand; a narrowing to {@code int}
-	 * reports no bound when the operand bound does not fit in an {@code int}.
+	 * reports no bound at all when either operand bound does not fit in an {@code int}, because
+	 * an out-of-range value wraps and can land anywhere in the {@code int} range.
 	 */
 	@Test(timeout = 30000)
 	public void castPropagatesBounds() {
@@ -212,11 +213,58 @@ public class MinMaxRectifyExpressionTests extends TestSuiteBase implements Expre
 		Expression<Integer> narrowed = Cast.of(Integer.class, Cast.INT_NAME, wide);
 		Assert.assertTrue(narrowed instanceof Cast);
 		Assert.assertTrue(narrowed.upperBound(null).isEmpty());
-		Assert.assertEquals(0, narrowed.lowerBound(null).orElseThrow());
+		Assert.assertTrue(narrowed.lowerBound(null).isEmpty());
+
+		Expression<Long> widenedLong = Cast.of(Long.class, Cast.LONG_NAME, wide);
+		Assert.assertEquals(4_999_999_999L, widenedLong.upperBound(null).orElseThrow());
+		Assert.assertEquals(0, widenedLong.lowerBound(null).orElseThrow());
 
 		Expression<Integer> fitting = Cast.of(Integer.class, Cast.INT_NAME, kernel().imod(4).toDouble());
 		Assert.assertTrue(fitting instanceof Cast);
 		Assert.assertEquals(3, fitting.upperBound(null).orElseThrow());
+		Assert.assertEquals(0, fitting.lowerBound(null).orElseThrow());
+
+		Expression<?> edge = kernel().imod(Integer.MAX_VALUE + 1L);
+		Assert.assertEquals(Integer.MAX_VALUE, edge.upperBound(null).orElseThrow());
+		Expression<Integer> edgeNarrowed = Cast.of(Integer.class, Cast.INT_NAME, edge.toDouble());
+		Assert.assertEquals(Integer.MAX_VALUE, edgeNarrowed.upperBound(null).orElseThrow());
+		Assert.assertEquals(0, edgeNarrowed.lowerBound(null).orElseThrow());
+	}
+
+	/**
+	 * Widening a truncating {@link Cast} keeps the truncation: {@code (double) (int) v} must not
+	 * collapse to {@code (double) v}, so a mixed {@link Min}/{@link Max} whose integer operand is
+	 * itself a cast still compares the truncated value. Casts that do not lose the truncation
+	 * still flatten.
+	 */
+	@Test(timeout = 30000)
+	public void widenedTruncationIsNotFlattened() {
+		ArrayVariable<Double> values = new ArrayVariable<>(Double.class, "v", e(8));
+		Expression<Double> value = new InstanceReference<>(values, e(0), e(0));
+		Expression<Integer> truncated = Cast.of(Integer.class, Cast.INT_NAME, value);
+		Assert.assertTrue(truncated instanceof Cast);
+
+		Expression<Double> widened = Cast.of(Double.class, Cast.FP_NAME, truncated);
+		Assert.assertTrue(widened instanceof Cast);
+		Assert.assertSame(truncated, widened.getChildren().get(0));
+
+		Expression<Long> longOfInt = Cast.of(Long.class, Cast.LONG_NAME, truncated);
+		Assert.assertSame(truncated, longOfInt.getChildren().get(0));
+
+		Expression<Double> other = new InstanceReference<>(values, e(1), e(1));
+		Expression integerOperand = truncated;
+		for (Expression<?> node : List.of(Min.of(integerOperand, other), Max.of(other, integerOperand))) {
+			Expression<?> operand = node.getChildren().stream()
+					.filter(c -> c != other).findFirst().orElseThrow();
+			Assert.assertTrue(operand instanceof Cast);
+			Assert.assertSame(truncated, operand.getChildren().get(0));
+		}
+
+		Assert.assertSame(value, Cast.of(Integer.class, Cast.INT_NAME, truncated).getChildren().get(0));
+		Expression<Long> asLong = Cast.of(Long.class, Cast.LONG_NAME, value);
+		Assert.assertSame(value, Cast.of(Integer.class, Cast.INT_NAME, asLong).getChildren().get(0));
+		Expression<Double> asDouble = Cast.of(Double.class, Cast.FP_NAME, truncated);
+		Assert.assertSame(value, Cast.of(Integer.class, Cast.INT_NAME, asDouble).getChildren().get(0));
 	}
 
 	/**

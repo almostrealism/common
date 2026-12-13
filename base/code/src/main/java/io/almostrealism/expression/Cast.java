@@ -247,12 +247,12 @@ public class Cast<T> extends UnaryExpression<T> {
 	 *
 	 * <p>Bounds are integers, so an integer upper bound of the operand is at least the ceiling
 	 * of every operand value, which is at least that value truncated toward zero. The operand
-	 * bound therefore holds for every cast, except a narrowing to {@code int} that would
+	 * bound therefore holds for every cast, except a narrowing to {@code int} that might
 	 * overflow, for which no bound is reported.</p>
 	 */
 	@Override
 	protected OptionalLong computeUpperBound(KernelStructureContext context) {
-		return castBound(getChildren().get(0).upperBound(context));
+		return castBound(getChildren().get(0).upperBound(context), context);
 	}
 
 	/**
@@ -264,20 +264,30 @@ public class Cast<T> extends UnaryExpression<T> {
 	 */
 	@Override
 	protected OptionalLong computeLowerBound(KernelStructureContext context) {
-		return castBound(getChildren().get(0).lowerBound(context));
+		return castBound(getChildren().get(0).lowerBound(context), context);
 	}
 
 	/**
-	 * Returns the given operand bound as a bound of this cast, or empty when this cast narrows
-	 * to {@code int} and the bound lies outside the {@code int} range.
+	 * Returns the given operand bound as a bound of this cast.
 	 *
-	 * @param bound a bound of the operand
+	 * <p>A narrowing to {@code int} of an operand that may leave the {@code int} range wraps
+	 * (or is undefined) in generated code, so an out-of-range operand value can land anywhere
+	 * in the {@code int} range. Such a cast therefore reports a bound only when both operand
+	 * bounds are known and inside the {@code int} range; otherwise neither bound is sound and
+	 * the result is empty. Every other cast reports the operand bound unchanged.</p>
+	 *
+	 * @param bound   a bound of the operand
+	 * @param context the kernel structure context used to read the other operand bound
 	 * @return the corresponding bound of this cast
 	 */
-	private OptionalLong castBound(OptionalLong bound) {
-		// TODO(review): an int narrowing must drop both bounds when either operand bound leaves the int range (long-to-int wraps)
-		if (bound.isPresent() && INT_NAME.equals(typeName)
-				&& (bound.getAsLong() > Integer.MAX_VALUE || bound.getAsLong() < Integer.MIN_VALUE)) {
+	private OptionalLong castBound(OptionalLong bound, KernelStructureContext context) {
+		if (!INT_NAME.equals(typeName)) return bound;
+
+		Expression<?> operand = getChildren().get(0);
+		OptionalLong upper = operand.upperBound(context);
+		OptionalLong lower = operand.lowerBound(context);
+		if (upper.isEmpty() || lower.isEmpty()
+				|| upper.getAsLong() > Integer.MAX_VALUE || lower.getAsLong() < Integer.MIN_VALUE) {
 			return OptionalLong.empty();
 		}
 
@@ -379,8 +389,9 @@ public class Cast<T> extends UnaryExpression<T> {
 	 * </ul>
 	 * </p>
 	 * <p>
-	 * If the input is already a Cast expression, the nested cast is flattened by
-	 * casting the innermost expression directly.
+	 * If the input is already a Cast expression whose removal does not change the result
+	 * (see {@link #isFlattenedBy(String)}), the nested cast is flattened by casting its
+	 * operand directly.
 	 * </p>
 	 *
 	 * @param <T>      the target type of the cast
@@ -412,10 +423,28 @@ public class Cast<T> extends UnaryExpression<T> {
 			}
 		}
 
-		if (value instanceof Cast) {
+		if (value instanceof Cast && ((Cast<?>) value).isFlattenedBy(typeName)) {
 			return Cast.of(type, typeName, value.getChildren().get(0));
 		}
 
 		return new Cast<>(type, typeName, value);
+	}
+
+	/**
+	 * Returns whether casting this cast to the given type is the same as casting its operand
+	 * to that type directly, so the nested cast may be removed.
+	 *
+	 * <p>That holds when this cast is to floating point (which preserves the operand value),
+	 * when both casts have the same target, and when this cast is to {@code long} and the outer
+	 * cast narrows further to {@code int}. It does not hold when this cast truncates and the outer
+	 * cast widens: {@code (double) (int) x} discards the fraction of {@code x} that
+	 * {@code (double) x} keeps, and {@code (long) (int) x} wraps where {@code (long) x} does not.</p>
+	 *
+	 * @param outerTypeName the target type name of the enclosing cast
+	 * @return true if the enclosing cast may be applied to this cast's operand instead
+	 */
+	protected boolean isFlattenedBy(String outerTypeName) {
+		return FP_NAME.equals(typeName) || typeName.equals(outerTypeName)
+				|| (LONG_NAME.equals(typeName) && INT_NAME.equals(outerTypeName));
 	}
 }
