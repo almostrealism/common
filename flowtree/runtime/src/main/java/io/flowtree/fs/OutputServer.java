@@ -71,6 +71,12 @@ public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatu
 	 * {@link JobOutput} to store. A request that names any other class is
 	 * refused before anything is constructed; see
 	 * {@link PeerObjectInputStream#readExternalizable(Set)}.
+	 *
+	 * <p>Subtypes are accepted deliberately: {@link io.flowtree.job.Output}
+	 * sends the concrete class name of the output it delivers, so a job's own
+	 * output type, such as {@link io.flowtree.jobs.CodingAgentJobOutput}, must
+	 * be readable. Only classes already on the server's classpath can be named,
+	 * and none of them is initialized unless it is one of these types.</p>
 	 */
 	static final Set<Class<? extends Externalizable>> REQUEST_TYPES = Set.of(Query.class, JobOutput.class);
 
