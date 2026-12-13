@@ -29,6 +29,7 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -244,18 +245,70 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 		Path dir = Files.createTempDirectory("flac-declared-length");
 
 		for (long declared : new long[] { 0x7FFFFF00L, 0xFFFFFFFFFL }) {
-			File patched = AudioFormatFixtures.copy(STEREO_FLAC, dir, Long.toHexString(declared) + ".flac");
-			byte[] bytes = Files.readAllBytes(patched.toPath());
-
-			// STREAMINFO is the first metadata block; its 36-bit total-samples field
-			// starts in the low nibble of byte 13 of the block body, which follows the
-			// 4-byte "fLaC" marker and the 4-byte block header
-			bytes[21] = (byte) ((bytes[21] & 0xF0) | (int) ((declared >>> 32) & 0x0F));
-			for (int i = 0; i < 4; i++) bytes[22 + i] = (byte) (declared >>> (24 - 8 * i));
-			Files.write(patched.toPath(), bytes);
-
+			File patched = declareFlacFrames(dir, declared);
 			assertFails(Long.toHexString(declared), IOException.class, () -> WaveData.load(patched));
 		}
+	}
+
+	/**
+	 * A FLAC whose frames hold more audio than its {@code STREAMINFO} declares
+	 * fails with an {@link IOException} instead of silently dropping samples:
+	 * both when a frame runs past the declared total, and when a whole extra
+	 * frame follows once the declared total has been decoded. The fixture holds
+	 * a 4096-frame block followed by a 314-frame block.
+	 *
+	 * @throws IOException if a fixture cannot be copied or patched
+	 */
+	@Test(timeout = 60000)
+	public void flacAudioBeyondDeclaredLengthIsRejected() throws IOException {
+		Path dir = Files.createTempDirectory("flac-overrun");
+
+		for (long declared : new long[] { STEREO_FRAMES - 1, 4096 }) {
+			File patched = declareFlacFrames(dir, declared);
+			assertFails(Long.toString(declared), IOException.class, () -> WaveData.load(patched));
+		}
+	}
+
+	/**
+	 * Data after the last audio frame that is not another frame, such as a
+	 * trailing ID3v1 tag, does not prevent a FLAC from decoding to its declared
+	 * length.
+	 *
+	 * @throws IOException if the fixture cannot be decoded
+	 */
+	@Test(timeout = 60000)
+	public void flacTrailingTagIsIgnored() throws IOException {
+		Path dir = Files.createTempDirectory("flac-trailing-tag");
+		byte[] bytes = Files.readAllBytes(file(STEREO_FLAC).toPath());
+		byte[] tagged = Arrays.copyOf(bytes, bytes.length + 128);
+		tagged[bytes.length] = 'T';
+		tagged[bytes.length + 1] = 'A';
+		tagged[bytes.length + 2] = 'G';
+
+		File file = AudioFormatFixtures.write(dir, "tagged.flac", tagged);
+		Assert.assertEquals(STEREO_FRAMES, WaveData.load(file).getFrameCount());
+	}
+
+	/**
+	 * Copies the stereo FLAC fixture with its {@code STREAMINFO} total frame
+	 * count replaced.
+	 *
+	 * @param dir      the directory to write the copy into
+	 * @param declared the total frame count to declare
+	 * @return the patched copy
+	 * @throws IOException if the fixture cannot be copied or patched
+	 */
+	private static File declareFlacFrames(Path dir, long declared) throws IOException {
+		File patched = AudioFormatFixtures.copy(STEREO_FLAC, dir, Long.toHexString(declared) + ".flac");
+		byte[] bytes = Files.readAllBytes(patched.toPath());
+
+		// STREAMINFO is the first metadata block; its 36-bit total-samples field
+		// starts in the low nibble of byte 13 of the block body, which follows the
+		// 4-byte "fLaC" marker and the 4-byte block header
+		bytes[21] = (byte) ((bytes[21] & 0xF0) | (int) ((declared >>> 32) & 0x0F));
+		for (int i = 0; i < 4; i++) bytes[22 + i] = (byte) (declared >>> (24 - 8 * i));
+		Files.write(patched.toPath(), bytes);
+		return patched;
 	}
 
 	/**

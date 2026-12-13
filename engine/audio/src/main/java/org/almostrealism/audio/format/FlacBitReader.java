@@ -60,6 +60,23 @@ final class FlacBitReader {
 	}
 
 	/**
+	 * Returns whether the next two bytes, at a byte boundary, begin with the
+	 * 14-bit FLAC frame sync code, without consuming them.
+	 *
+	 * @return true if an audio frame header follows
+	 * @throws IOException if the stream cannot be read
+	 */
+	boolean atFrameSync() throws IOException {
+		if (available > 0) return false;
+
+		in.mark(2);
+		int first = in.read();
+		int second = in.read();
+		in.reset();
+		return first == 0xFF && second >= 0 && (second & 0xFC) == 0xF8;
+	}
+
+	/**
 	 * Discards bits up to the next byte boundary.
 	 */
 	void alignToByte() {

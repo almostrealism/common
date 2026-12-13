@@ -42,7 +42,11 @@ import java.util.Arrays;
  *
  * <p>A stream whose {@code STREAMINFO} leaves the total frame count unknown
  * (zero, which only streamed encodes produce) is counted by decoding it, so the
- * header always reports the frame count a decode produces.</p>
+ * header always reports the frame count a decode produces. A stream that does
+ * declare its length must hold exactly that much audio: fewer frames is a
+ * truncated stream and more (a frame running past the total, or another frame
+ * after it) is rejected, never silently dropped. Non-frame data after the last
+ * frame, such as a trailing tag, is ignored.</p>
  */
 final class FlacFileDecoder implements AudioFileDecoder {
 	/** Sample rates selected by the 4-bit frame-header code, indexed by code. */
@@ -192,11 +196,20 @@ final class FlacFileDecoder implements AudioFileDecoder {
 		double scale = Math.scalb(1.0, info.bitsPerSample - 1);
 		int written = 0;
 
-		while ((expected == 0 || written < expected) && !reader.atEnd()) {
+		while (!reader.atEnd()) {
+			// Once the declared total is reached, data that is not another audio
+			// frame (such as a trailing tag) ends the stream; another frame is
+			// audio beyond the declared length and is rejected below
+			if (expected > 0 && written == expected && !reader.atFrameSync()) break;
+
 			long[][] block = decodeFrame(reader, info, file);
 			int size = block[0].length;
 
-			if (expected > 0) size = (int) Math.min(size, expected - written);
+			if (expected > 0 && written + (long) size > expected) {
+				throw new IOException("FLAC stream holds more audio than STREAMINFO declares (at least "
+						+ (written + (long) size) + " of " + expected + " frames) in " + file.getName());
+			}
+
 			if (written + size > out[0].length) {
 				out = grow(out, written + size, expected > 0 ? (int) expected : MAX_FRAMES);
 			}
