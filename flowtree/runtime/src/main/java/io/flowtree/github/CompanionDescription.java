@@ -135,7 +135,9 @@ public record CompanionDescription(String title, String body) {
     /**
      * Returns this description with every reference to the primary repository
      * removed: the old primary-link line, any line linking the primary
-     * repository or one of its pull requests, and every remaining mention of
+     * repository or one of its pull requests (by a web, API or SSH URL, in the
+     * forms of {@link PrivateReferenceDetector#GITHUB_URL_PREFIX}, or as
+     * {@code owner/repo#n}), and every remaining mention of
      * its {@code owner/repo} slug. The bare repository name is kept (see the
      * class documentation).
      *
@@ -150,8 +152,8 @@ public record CompanionDescription(String title, String body) {
         List<Pattern> mentions = new ArrayList<>();
         if (primaryOwnerRepo != null && primaryOwnerRepo.contains("/")) {
             String slug = Pattern.quote(primaryOwnerRepo);
-            links.add(Pattern.compile("(?i)(?:https?://)?(?:www\\.)?github\\.com/" + slug
-                    + "(?![A-Za-z0-9_.-])\\S*"));
+            links.add(Pattern.compile(PrivateReferenceDetector.GITHUB_URL_PREFIX + "(?i)" + slug
+                    + "(?:\\.git)?(?![A-Za-z0-9_.-])\\S*"));
             links.add(Pattern.compile("(?i)(?<![A-Za-z0-9_.-])" + slug + "#\\d+"));
             mentions.add(Pattern.compile("(?i)(?<![A-Za-z0-9_.-])" + slug + "(?![A-Za-z0-9_-])"));
         }

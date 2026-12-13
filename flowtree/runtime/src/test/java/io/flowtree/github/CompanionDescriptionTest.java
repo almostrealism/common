@@ -73,6 +73,29 @@ public class CompanionDescriptionTest extends TestSuiteBase {
     }
 
     /**
+     * API and SSH URLs of the primary repository are links too: the line is
+     * removed whole rather than left behind as a URL with its slug rewritten.
+     * A URL on another host, or a repository whose name merely extends the
+     * primary's, is kept.
+     */
+    @Test(timeout = 10000)
+    public void apiAndSshUrlsOfThePrimaryAreRemoved() {
+        CompanionDescription cleaned = new CompanionDescription("Reuse the helper",
+                "Reuse the helper.\nAPI: https://api.github.com/repos/org/common/pulls/9\n"
+                        + "Clone git@github.com:org/common.git first.\n"
+                        + "Or ssh://git@github.com/org/common.git\n"
+                        + "Mirror: https://notgithub.example/org/common-tools\n"
+                        + "Sibling: https://github.com/org/common-tools/pull/2")
+                .withoutReferencesTo("org/common", FALLBACK);
+
+        Assert.assertEquals("Reuse the helper.\nMirror: https://notgithub.example/org/common-tools\n"
+                + "Sibling: https://github.com/org/common-tools/pull/2", cleaned.body());
+        Assert.assertEquals(FALLBACK, new CompanionDescription(
+                "https://api.github.com/repos/org/common/pulls/9", "Body.")
+                .withoutReferencesTo("org/common", FALLBACK).title());
+    }
+
+    /**
      * A title and body that are one commit's subject and explanation are what
      * the old refresh wrote, so the companion is rebuilt from the original change.
      */

@@ -115,6 +115,24 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertTrue(detector.isPrivateRepository("git@github.com:acme/internal-tools.git"));
     }
 
+    /**
+     * A target that is neither a GitHub URL nor a bare slug names no private
+     * repository, even when its last segment is a product name, so writes to it are checked.
+     */
+    @Test(timeout = 10000)
+    public void nonGitHubTargetsAreNeverPrivate() {
+        assertFalse(detector.isPrivateRepository("https://notgithub.example/acme/example-private-app"));
+        assertFalse(detector.isPrivateRepository("https://gitlab.example/acme/internal-tools"));
+        assertFalse(detector.isPrivateRepository("some/path/example-private-app"));
+        assertFalse(detector.isPrivateRepository("example-private-app"));
+        assertFalse(detector.scanFor("https://notgithub.example/acme/example-private-app",
+                "Needed by Lantern").isEmpty());
+        assertEquals(detector.redact("Needed by Lantern"),
+                detector.redactFor("https://notgithub.example/acme/example-private-app", "Needed by Lantern"));
+        assertTrue(detector.isPrivateRepository("https://api.github.com/repos/someone/example-private-app"));
+        assertTrue(detector.isPrivateRepository("someone/Example-Private-App.git"));
+    }
+
     /** A write to a private repository itself may reference it. */
     @Test(timeout = 10000)
     public void writesToAPrivateRepositoryAreNotChecked() {

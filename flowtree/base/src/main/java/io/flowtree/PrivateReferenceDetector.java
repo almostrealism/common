@@ -78,10 +78,26 @@ public final class PrivateReferenceDetector {
     /** The text that replaces a private reference in {@link #redact}. */
     public static final String REDACTION = "(private reference removed)";
 
+    /**
+     * The start of a GitHub repository URL in any of its forms — web
+     * ({@code https://github.com/}), API ({@code https://api.github.com/repos/})
+     * and SSH ({@code git@github.com:}) — up to where the {@code owner/repo}
+     * segments begin. The GitHub host must stand alone, so {@code notgithub.com}
+     * is not one. A regular expression fragment, case-insensitive.
+     */
+    public static final String GITHUB_URL_PREFIX =
+            "(?i:(?:https?://|ssh://git@|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:])";
+
     /** A GitHub URL, capturing the owner and repository segments. */
-    private static final Pattern GITHUB_URL = Pattern.compile(
-            "(?i)(?:https?://|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:]"
-                    + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)[^\\s)\\]\"'<>`]*");
+    private static final Pattern GITHUB_URL = Pattern.compile(GITHUB_URL_PREFIX
+            + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)[^\\s)\\]\"'<>`]*");
+
+    /**
+     * A bare {@code owner/repo} slug. A repository given in any other shape that
+     * is not a {@link #GITHUB_URL} (a URL on another host, a longer path) names
+     * no GitHub repository and so is never private.
+     */
+    private static final Pattern SLUG = Pattern.compile("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
 
     /** The message a refused write is answered with. */
     private static final String BLOCK_MESSAGE = "BLOCKED: this write names a private repository or"
@@ -230,7 +246,10 @@ public final class PrivateReferenceDetector {
 
     /**
      * Returns whether {@code repository} is a private repository: listed in the
-     * configuration, or named like a configured product.
+     * configuration, or named like a configured product. Anything that is
+     * neither a GitHub URL nor a bare {@code owner/repo} slug — a URL on another
+     * host, for instance — is not a private repository, so a write addressed to
+     * it is still checked.
      *
      * @param repository an {@code owner/repo} slug or a GitHub repository URL;
      *                   may be {@code null}
@@ -246,6 +265,9 @@ public final class PrivateReferenceDetector {
             slug = url.group(1) + "/" + url.group(2);
         }
         slug = slug.replaceAll("(?i)\\.git$", "").toLowerCase(Locale.ROOT);
+        if (!SLUG.matcher(slug).matches()) {
+            return false;
+        }
         if (repositories.contains(slug)) {
             return true;
         }
