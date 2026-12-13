@@ -17,6 +17,8 @@
 package org.almostrealism.io.test;
 
 import org.almostrealism.io.DistributionMetric;
+import org.almostrealism.io.MetricBase;
+import org.almostrealism.io.TimingMetric;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -30,6 +32,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Tests for {@link org.almostrealism.io.MetricBase} thread safety, verifying
@@ -288,5 +291,119 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 			f.get(20, TimeUnit.SECONDS);
 		}
 		executor.shutdown();
+	}
+
+	/**
+	 * Verifies that {@link TimingMetric#summary()} can be produced while other threads record
+	 * entries under new keys. The summary walks every entry and divides each by its count, so it
+	 * must read a consistent copy of the entries and counts: iterating the live maps while a
+	 * writer inserts a key throws {@link java.util.ConcurrentModificationException}, and an entry
+	 * whose count has not been merged yet has no count to divide by.
+	 */
+	@Test(timeout = 30000)
+	public void concurrentSummaryAndAdd() throws Exception {
+		int threadCount = 4;
+		int entriesPerThread = 20000;
+		TimingMetric metric = new TimingMetric("summary-test");
+
+		ExecutorService executor = Executors.newFixedThreadPool(threadCount + 1);
+		CyclicBarrier barrier = new CyclicBarrier(threadCount + 1);
+		AtomicBoolean writing = new AtomicBoolean(true);
+
+		List<Future<?>> writers = new ArrayList<>();
+		for (int t = 0; t < threadCount; t++) {
+			int threadId = t;
+			writers.add(executor.submit(() -> {
+				awaitQuietly(barrier);
+				for (int i = 0; i < entriesPerThread; i++) {
+					metric.addEntry("key-" + threadId + "-" + i, 1000L);
+				}
+			}));
+		}
+
+		Future<Integer> reader = executor.submit(() -> {
+			awaitQuietly(barrier);
+			int summaries = 0;
+			while (writing.get()) {
+				Assert.assertNotNull(metric.summary());
+				summaries++;
+			}
+			return summaries;
+		});
+
+		try {
+			for (Future<?> f : writers) {
+				f.get(20, TimeUnit.SECONDS);
+			}
+		} finally {
+			writing.set(false);
+		}
+
+		Assert.assertTrue(reader.get(20, TimeUnit.SECONDS) > 0);
+		executor.shutdown();
+
+		Assert.assertEquals((long) threadCount * entriesPerThread, metric.getCount());
+		Assert.assertEquals(threadCount * entriesPerThread, metric.getEntries().size());
+	}
+
+	/**
+	 * Verifies that {@link MetricBase#snapshot()} returns a consistent copy while other threads
+	 * record entries: every key in the copied entries has a count in the copied counts, and the
+	 * copied counts sum to the copied total count.
+	 */
+	@Test(timeout = 30000)
+	public void concurrentSnapshotAndAdd() throws Exception {
+		int threadCount = 4;
+		int entriesPerThread = 20000;
+		DistributionMetric metric = new DistributionMetric("snapshot-test", 1.0);
+
+		ExecutorService executor = Executors.newFixedThreadPool(threadCount + 1);
+		CyclicBarrier barrier = new CyclicBarrier(threadCount + 1);
+		AtomicBoolean writing = new AtomicBoolean(true);
+
+		List<Future<?>> writers = new ArrayList<>();
+		for (int t = 0; t < threadCount; t++) {
+			int threadId = t;
+			writers.add(executor.submit(() -> {
+				awaitQuietly(barrier);
+				for (int i = 0; i < entriesPerThread; i++) {
+					metric.addEntry("key-" + threadId + "-" + (i % 500), 1L);
+				}
+			}));
+		}
+
+		Future<Integer> reader = executor.submit(() -> {
+			awaitQuietly(barrier);
+			int snapshots = 0;
+			while (writing.get()) {
+				MetricBase.Snapshot snapshot = metric.snapshot();
+				Assert.assertEquals(snapshot.getEntries().keySet(), snapshot.getCounts().keySet());
+				long countSum = snapshot.getCounts().values().stream().mapToLong(Integer::longValue).sum();
+				Assert.assertEquals(snapshot.getCount(), countSum);
+				Assert.assertEquals((double) snapshot.getCount(), snapshot.getTotal(), 0.0);
+				snapshots++;
+			}
+			return snapshots;
+		});
+
+		try {
+			for (Future<?> f : writers) {
+				f.get(20, TimeUnit.SECONDS);
+			}
+		} finally {
+			writing.set(false);
+		}
+
+		Assert.assertTrue(reader.get(20, TimeUnit.SECONDS) > 0);
+		executor.shutdown();
+	}
+
+	/** Waits on {@code barrier}, rethrowing any interruption or breakage unchecked. */
+	private static void awaitQuietly(CyclicBarrier barrier) {
+		try {
+			barrier.await();
+		} catch (Exception e) {
+			throw new RuntimeException(e);
+		}
 	}
 }

@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiConsumer;
+import java.util.stream.Stream;
 
 /**
  * Abstract base class for metric collection and tracking.
@@ -53,11 +54,11 @@ import java.util.function.BiConsumer;
  * }</pre>
  *
  * <h2>Thread Safety</h2>
- * <p>All internal maps are synchronized for thread-safe access, and the scalar aggregates
- * returned by {@link #getCount()} and {@link #getTotal()} are updated under an internal lock
- * so that concurrent {@link #addEntry} calls do not lose increments. However, compound
- * operations spanning more than one accessor (read-modify-write across the maps and the
- * aggregates) should be externally synchronized if needed.</p>
+ * <p>All internal maps are synchronized for thread-safe access, and every update made by
+ * {@link #addEntry} (the per-entry maps and the scalar aggregates returned by
+ * {@link #getCount()} and {@link #getTotal()}) happens under one internal lock, so concurrent
+ * calls lose no increments. Code that walks the entries while other threads may still record
+ * them reads a consistent copy from {@link #snapshot()} instead of iterating the live maps.</p>
  *
  * @see DistributionMetric
  * @see TimingMetric
@@ -230,14 +231,14 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 		long interval = getCurrentInterval();
 
 		String name = entry instanceof String ? (String) entry : Named.nameOf(entry);
-		entries.merge(name, value, Double::sum);
-		counts.merge(name, 1, Integer::sum);
 
 		long completed = -1;
 		double completedTotal = 0.0;
 		int completedCount = 0;
 
 		synchronized (aggregateLock) {
+			entries.merge(name, value, Double::sum);
+			counts.merge(name, 1, Integer::sum);
 			total += value;
 			count++;
 
@@ -270,8 +271,8 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * @param entries the new entries map
 	 */
 	public void setEntries(Map<String, Double> entries) {
-		this.entries = entries;
 		synchronized (aggregateLock) {
+			this.entries = entries;
 			this.total = entries.values().stream().mapToDouble(Double::doubleValue).sum();
 		}
 	}
@@ -290,8 +291,8 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * @param counts the new counts map
 	 */
 	public void setCounts(Map<String, Integer> counts) {
-		this.counts = counts;
 		synchronized (aggregateLock) {
+			this.counts = counts;
 			this.count = counts.values().stream().mapToInt(Integer::intValue).sum();
 		}
 	}
@@ -373,8 +374,93 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 			lastEntryInterval = -1;
 			intervalTotals.clear();
 			intervalCounts.clear();
+			entries.clear();
+			counts.clear();
 		}
-		entries.clear();
-		counts.clear();
+	}
+
+	/**
+	 * Returns a consistent copy of this metric's per-entry totals and counts and its scalar
+	 * aggregates. Every update made by {@link #addEntry} happens under the same lock the copy is
+	 * taken under, so the copy reflects a point between two entries: each copied entry has its
+	 * count, and the copied counts sum to the copied total count. Reading the live maps from
+	 * {@link #getEntries()} and {@link #getCounts()} while other threads record entries offers
+	 * neither guarantee, and iterating them can throw
+	 * {@link java.util.ConcurrentModificationException}.
+	 *
+	 * @return an immutable snapshot of this metric
+	 */
+	public Snapshot snapshot() {
+		synchronized (aggregateLock) {
+			return new Snapshot(entries, counts, count, total);
+		}
+	}
+
+	/**
+	 * An immutable, internally consistent copy of a metric's state, taken by {@link #snapshot()}.
+	 * Code that walks the entries of a metric other threads may still be updating (a summary, a
+	 * before/after comparison) reads it from a snapshot rather than from the live maps.
+	 */
+	public static final class Snapshot {
+		/** Copied entry totals, by entry name. */
+		private final Map<String, Double> entries;
+		/** Copied entry counts, by entry name. */
+		private final Map<String, Integer> counts;
+		/** Copied total number of recorded values. */
+		private final long count;
+		/** Copied sum of all recorded values. */
+		private final double total;
+
+		/**
+		 * Copies the specified state. The caller holds whatever lock keeps it consistent.
+		 *
+		 * @param entries entry totals to copy
+		 * @param counts entry counts to copy
+		 * @param count total number of recorded values
+		 * @param total sum of all recorded values
+		 */
+		private Snapshot(Map<String, Double> entries, Map<String, Integer> counts,
+						 long count, double total) {
+			this.entries = Collections.unmodifiableMap(new HashMap<>(entries));
+			this.counts = Collections.unmodifiableMap(new HashMap<>(counts));
+			this.count = count;
+			this.total = total;
+		}
+
+		/** Returns the copied entry totals, by entry name. */
+		public Map<String, Double> getEntries() { return entries; }
+
+		/** Returns the copied entry counts, by entry name. */
+		public Map<String, Integer> getCounts() { return counts; }
+
+		/** Returns the copied total number of recorded values. */
+		public long getCount() { return count; }
+
+		/** Returns the copied sum of all recorded values. */
+		public double getTotal() { return total; }
+
+		/**
+		 * Returns the copied entry totals, sorted by value descending.
+		 *
+		 * @return stream of name-to-value entries, largest first
+		 */
+		public Stream<Map.Entry<String, Double>> sortedEntries() {
+			return entries.entrySet().stream()
+					.sorted(Map.Entry.<String, Double>comparingByValue().reversed());
+		}
+
+		/**
+		 * Returns the most significant copied entries: those whose share of {@link #getTotal()}
+		 * exceeds {@code minFraction}, largest first, at most {@code maxEntries} of them.
+		 *
+		 * @param minFraction share of the total an entry must exceed to be included
+		 * @param maxEntries maximum number of entries to include
+		 * @return stream of name-to-value entries, largest first
+		 */
+		public Stream<Map.Entry<String, Double>> largestEntries(double minFraction, int maxEntries) {
+			return sortedEntries()
+					.filter(entry -> (entry.getValue() / total) > minFraction)
+					.limit(maxEntries);
+		}
 	}
 }

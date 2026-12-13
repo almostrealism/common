@@ -98,8 +98,8 @@ public class TimingMetric extends DistributionMetric {
 	public String summary(String displayName, UnaryOperator<String> keyFormatter) {
 		StringBuilder builder = new StringBuilder();
 
-		double all = getTotal();
-		// getEntries().values().stream().mapToDouble(Double::doubleValue).sum();
+		Snapshot snapshot = snapshot();
+		double all = snapshot.getTotal();
 
 		if (all > 90) {
 			builder.append(displayName + " - " + format.getValue().format(all / 60.0) + " minutes");
@@ -107,16 +107,17 @@ public class TimingMetric extends DistributionMetric {
 			builder.append(displayName + " - " + format.getValue().format(all) + " seconds");
 		}
 
-		if (getEntries().isEmpty()) return builder.toString();
+		if (snapshot.getEntries().isEmpty()) return builder.toString();
 
 		builder.append(":\n");
 
 		String form = "\t%s: %d [%ss tot | %sms avg] %d%%\n";
 
-		entries(true).forEachOrdered(entry -> {
-			builder.append(String.format(form, keyFormatter.apply(entry.getKey()), getCounts().get(entry.getKey()),
+		snapshot.largestEntries(MIN_SUMMARY_PERCENTAGE, MAX_SUMMARY_ENTRIES).forEachOrdered(entry -> {
+			int entryCount = snapshot.getCounts().get(entry.getKey());
+			builder.append(String.format(form, keyFormatter.apply(entry.getKey()), entryCount,
 							format.getValue().format(entry.getValue()),
-							format.getValue().format(1000 * entry.getValue() / getCounts().get(entry.getKey())),
+							format.getValue().format(1000 * entry.getValue() / entryCount),
 							(int) (100 * entry.getValue() / all)));
 		});
 

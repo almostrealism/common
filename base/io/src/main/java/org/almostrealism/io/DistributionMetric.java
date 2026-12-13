@@ -148,7 +148,7 @@ public class DistributionMetric extends MetricBase {
 			throw new IllegalArgumentException();
 		}
 
-		metric.getEntries().forEach(this::addEntry);
+		metric.snapshot().getEntries().forEach(this::addEntry);
 	}
 
 	/**
@@ -178,20 +178,16 @@ public class DistributionMetric extends MetricBase {
 	 * Returns a stream of distribution entries, optionally filtered to a summary
 	 * of the most significant entries.
 	 *
+	 * <p>The entries are read from a {@link #snapshot()}, so the stream can be consumed while other
+	 * threads continue to record entries.</p>
+	 *
 	 * @param summary if true, only entries above the minimum percentage threshold are included
 	 * @return stream of name-to-value entries
 	 */
 	public Stream<Map.Entry<String, Double>> entries(boolean summary) {
-		double all = getTotal();
-
-		Stream<Map.Entry<String, Double>> s = getEntries().entrySet().stream()
-				.sorted(Map.Entry.<String, Double>comparingByValue().reversed());
-		if (summary) {
-			s = s.filter(entry -> (entry.getValue() / all) > MIN_SUMMARY_PERCENTAGE)
-					.limit(MAX_SUMMARY_ENTRIES);
-		}
-
-		return s;
+		Snapshot snapshot = snapshot();
+		return summary ? snapshot.largestEntries(MIN_SUMMARY_PERCENTAGE, MAX_SUMMARY_ENTRIES)
+				: snapshot.sortedEntries();
 	}
 
 	/**
@@ -205,18 +201,19 @@ public class DistributionMetric extends MetricBase {
 	public String summary(String displayName, UnaryOperator<String> keyFormatter) {
 		StringBuilder builder = new StringBuilder();
 
-		double all = getTotal();
+		Snapshot snapshot = snapshot();
+		double all = snapshot.getTotal();
 
 		builder.append(displayName + " - " + (long) all + " total");
 
-		if (getEntries().isEmpty()) return builder.toString();
+		if (snapshot.getEntries().isEmpty()) return builder.toString();
 
 		builder.append(":\n");
 
 		String form = "\t%s: %d | %d%%\n";
 
-		entries(true).forEachOrdered(entry -> {
-			builder.append(String.format(form, entry.getKey(), getCounts().get(entry.getKey()),
+		snapshot.largestEntries(MIN_SUMMARY_PERCENTAGE, MAX_SUMMARY_ENTRIES).forEachOrdered(entry -> {
+			builder.append(String.format(form, entry.getKey(), snapshot.getCounts().get(entry.getKey()),
 							(int) (100 * entry.getValue() / all)));
 		});
 
