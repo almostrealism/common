@@ -42,6 +42,7 @@ import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CollectionProviderProducer;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -493,6 +494,43 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
 		assertEvaluatesTo(new double[] { 2.0, 4.0, 6.0 }, () -> c(2).multiply(cp(fromTwo)));
 		assertEvaluatesTo(new double[] { 6.0, 2.0, 4.0 }, () -> c(2).multiply(cp(fromOne)));
+	}
+
+	/**
+	 * A view inheriting a shift from its delegate and a collection whose own shape carries the
+	 * same shift are read through the same ordering, but a reshape with an ordering of its own
+	 * re-addresses only the second one's members: the first one's members stay where its delegate
+	 * stores them. Their providers must therefore have different signatures, so that a kernel
+	 * compiled for a reshape of one is never reused for a reshape of the other, and each reshape
+	 * must evaluate to its own values.
+	 */
+	@Test(timeout = 60000)
+	public void inheritedAndOwnShiftsHaveDifferentSignatures() {
+		PackedCollection root = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0);
+		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
+		PackedCollection shifted = new PackedCollection(shape(4), 0, root, 0, two);
+		PackedCollection inherited = new PackedCollection(shape(4), 0, shifted, 0);
+		PackedCollection own = new PackedCollection(shape(4), 0, root, 0, two);
+		assertTrue("the view should not carry an ordering of its own", inherited.getShape().getOrder() == null);
+		assertTrue("both are read through the same ordering",
+				inherited.getOrdering().signature().equals(own.getOrdering().signature()));
+		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0, 5.0, 6.0 }, inherited);
+		assertReadsThroughMemOrdering(new double[] { 3.0, 4.0, 5.0, 6.0 }, own);
+
+		String inheritedSignature = Signature.of(cp(inherited));
+		String ownSignature = Signature.of(cp(own));
+		assertNotNull(inheritedSignature);
+		assertNotNull(ownSignature);
+		assertFalse("an inherited and an own shift must not share a signature",
+				inheritedSignature.equals(ownSignature));
+
+		TraversalPolicy reshaped = new TraversalPolicy(new DefaultTraversalOrdering(1, OptionalInt.empty()), 4);
+		assertEvaluatesTo(new double[] { 8.0, 10.0, 12.0, 14.0 },
+				() -> c(2).multiply(new ReshapeProducer(reshaped, cp(inherited))));
+		assertEvaluatesTo(new double[] { 4.0, 6.0, 8.0, 10.0 },
+				() -> c(2).multiply(new ReshapeProducer(reshaped, cp(own))));
+		assertEvaluatesTo(new double[] { 8.0, 10.0, 12.0, 14.0 },
+				() -> c(2).multiply(new ReshapeProducer(reshaped, cp(inherited))));
 	}
 
 	/**

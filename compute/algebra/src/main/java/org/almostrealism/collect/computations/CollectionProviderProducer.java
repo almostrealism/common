@@ -418,6 +418,13 @@ public class CollectionProviderProducer<T extends Shape>
 	 * An ordering without a signature (one that reads a collection delivered to the kernel as an
 	 * argument) leaves this producer without one, so no kernel that reads it is reused.</p>
 	 *
+	 * <p>A provided {@link MemoryData} whose delegate reads its memory through an ordering also
+	 * includes the signature of that {@link MemoryData#getDelegateMemOrdering() delegate memory
+	 * ordering}. A consumer that visits the members in an order of its own reads them through
+	 * {@link #getOrdering(TraversalOrdering)}, which composes that order with the delegate's
+	 * ordering alone, so a view inheriting an ordering and a collection whose shape carries the
+	 * same ordering are read alike on their own but differently by such a consumer.</p>
+	 *
 	 * @return A signature string, or {@code null} if kernels reading this value must not be reused
 	 */
 	@Override
@@ -430,7 +437,12 @@ public class CollectionProviderProducer<T extends Shape>
 
 		if (value instanceof MemoryData) {
 			MemoryData md = (MemoryData) value;
-			String sig = md.getOffset() + ":" + md.getMemLength() + shape;
+			TraversalOrdering memory = md.getDelegateMemOrdering();
+			String stored = memory == null ? "" : memory.signature();
+			if (stored == null) return null;
+
+			String sig = md.getOffset() + ":" + md.getMemLength() + shape
+					+ (stored.isEmpty() ? "" : "|stored=" + stored);
 
 			// Aggregation-eligible: scope reuse to compatible aggregate layouts (see javadoc).
 			if (MemoryDataArgumentMap.isAggregationTarget(md.getRootDelegate())) {
