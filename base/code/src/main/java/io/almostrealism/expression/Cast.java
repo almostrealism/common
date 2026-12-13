@@ -17,6 +17,8 @@
 package io.almostrealism.expression;
 
 import io.almostrealism.code.Precision;
+import io.almostrealism.collect.CollectionExpression;
+import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.Index;
@@ -238,6 +240,64 @@ public class Cast<T> extends UnaryExpression<T> {
 		if (isFP() || getChildren().get(0).isFP()) return null;
 
 		return getChildren().get(0).arithmeticSequence(index, len);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Bounds are integers, so an integer upper bound of the operand is at least the ceiling
+	 * of every operand value, which is at least that value truncated toward zero. The operand
+	 * bound therefore holds for every cast, except a narrowing to {@code int} that would
+	 * overflow, for which no bound is reported.</p>
+	 */
+	@Override
+	protected OptionalLong computeUpperBound(KernelStructureContext context) {
+		return castBound(getChildren().get(0).upperBound(context));
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The mirror of {@link #computeUpperBound(KernelStructureContext)}: an integer lower bound
+	 * of the operand is at most the floor of every operand value, and so at most that value
+	 * truncated toward zero.</p>
+	 */
+	@Override
+	protected OptionalLong computeLowerBound(KernelStructureContext context) {
+		return castBound(getChildren().get(0).lowerBound(context));
+	}
+
+	/**
+	 * Returns the given operand bound as a bound of this cast, or empty when this cast narrows
+	 * to {@code int} and the bound lies outside the {@code int} range.
+	 *
+	 * @param bound a bound of the operand
+	 * @return the corresponding bound of this cast
+	 */
+	private OptionalLong castBound(OptionalLong bound) {
+		// TODO(review): an int narrowing must drop both bounds when either operand bound leaves the int range (long-to-int wraps)
+		if (bound.isPresent() && INT_NAME.equals(typeName)
+				&& (bound.getAsLong() > Integer.MAX_VALUE || bound.getAsLong() < Integer.MIN_VALUE)) {
+			return OptionalLong.empty();
+		}
+
+		return bound;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A cast to floating point preserves the value, so its derivative is the derivative of the
+	 * operand. A cast to {@code int} or {@code long} truncates, which is piecewise constant, so its
+	 * derivative is zero everywhere it is differentiable.</p>
+	 */
+	@Override
+	public CollectionExpression<?> delta(CollectionExpression<?> target) {
+		if (FP_NAME.equals(typeName)) {
+			return getChildren().get(0).delta(target);
+		}
+
+		return constantZero(target.getShape());
 	}
 
 	/**

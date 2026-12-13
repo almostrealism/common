@@ -17,12 +17,17 @@
 package io.almostrealism.expression.test;
 
 import io.almostrealism.code.ExpressionFeatures;
+import io.almostrealism.collect.CollectionExpression;
+import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.expression.Cast;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.InstanceReference;
 import io.almostrealism.expression.Max;
 import io.almostrealism.expression.Min;
 import io.almostrealism.expression.Rectify;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
+import io.almostrealism.scope.ArrayVariable;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -174,6 +179,76 @@ public class MinMaxRectifyExpressionTests extends TestSuiteBase implements Expre
 
 		assertRecreateRejects(max, List.of(e(1.0)));
 		assertRecreateRejects(min, List.of(e(1.0), e(2.0), e(3.0)));
+	}
+
+	/**
+	 * Aligning mixed operand types wraps the integer operand in a widening {@link Cast}, which
+	 * must keep the operand's bound: a {@link Min} or {@link Max} over a bounded integer and a
+	 * bounded floating-point operand still reports the bound derived from both.
+	 */
+	@Test(timeout = 30000)
+	public void mixedOperandTypesKeepBounds() {
+		Expression index = kernel().imod(4);
+		Expression value = kernel().imod(6).toDouble();
+		Assert.assertEquals(3, Min.of(index, value).upperBound(null).orElseThrow());
+		Assert.assertEquals(3, Min.of(value, index).upperBound(null).orElseThrow());
+		Assert.assertEquals(5, Max.of(index, value).upperBound(null).orElseThrow());
+		Assert.assertEquals(5, Max.of(value, index).upperBound(null).orElseThrow());
+	}
+
+	/**
+	 * A widening {@link Cast} reports the bounds of its operand; a narrowing to {@code int}
+	 * reports no bound when the operand bound does not fit in an {@code int}.
+	 */
+	@Test(timeout = 30000)
+	public void castPropagatesBounds() {
+		Expression<Double> widened = kernel().imod(4).toDouble();
+		Assert.assertTrue(widened instanceof Cast);
+		Assert.assertEquals(3, widened.upperBound(null).orElseThrow());
+		Assert.assertEquals(0, widened.lowerBound(null).orElseThrow());
+
+		Expression<?> wide = kernel().imod(5_000_000_000L);
+		Assert.assertEquals(4_999_999_999L, wide.upperBound(null).orElseThrow());
+		Expression<Integer> narrowed = Cast.of(Integer.class, Cast.INT_NAME, wide);
+		Assert.assertTrue(narrowed instanceof Cast);
+		Assert.assertTrue(narrowed.upperBound(null).isEmpty());
+		Assert.assertEquals(0, narrowed.lowerBound(null).orElseThrow());
+
+		Expression<Integer> fitting = Cast.of(Integer.class, Cast.INT_NAME, kernel().imod(4).toDouble());
+		Assert.assertTrue(fitting instanceof Cast);
+		Assert.assertEquals(3, fitting.upperBound(null).orElseThrow());
+	}
+
+	/**
+	 * A {@link Min} or {@link Max} over a mixed integer and floating-point pair remains
+	 * differentiable after its integer operand is widened: the widening {@link Cast} passes the
+	 * operand derivative through, and a narrowing {@link Cast} has a zero derivative.
+	 */
+	@Test(timeout = 30000)
+	public void mixedOperandTypesRemainDifferentiable() {
+		TraversalPolicy shape = new TraversalPolicy(3);
+		ArrayVariable<Integer> counts = new ArrayVariable<>(Integer.class, "n", e(8));
+		ArrayVariable<Double> values = new ArrayVariable<>(Double.class, "v", e(8));
+		Expression count = new InstanceReference<>(counts, e(0), e(0));
+		Expression<Double> value = new InstanceReference<>(values, e(0), e(0));
+
+		assertZeroDelta(Min.of(count, value).delta(constantZero(shape)), shape);
+		assertZeroDelta(Max.of(value, count).delta(constantZero(shape)), shape);
+		assertZeroDelta(count.toDouble().delta(constantZero(shape)), shape);
+		assertZeroDelta(value.toInt().delta(constantZero(shape)), shape);
+	}
+
+	/**
+	 * Asserts that the given derivative has the given shape and is zero at every position.
+	 *
+	 * @param delta the derivative to check
+	 * @param shape the expected shape
+	 */
+	private void assertZeroDelta(CollectionExpression<?> delta, TraversalPolicy shape) {
+		Assert.assertEquals(shape.getTotalSize(), delta.getShape().getTotalSize());
+		for (int i = 0; i < shape.getTotalSize(); i++) {
+			Assert.assertEquals(0.0, delta.getValueAt(e(i)).doubleValue().getAsDouble(), 0.0);
+		}
 	}
 
 	/**
