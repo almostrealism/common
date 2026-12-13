@@ -26,6 +26,7 @@ import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
+import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
@@ -705,6 +706,41 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 		for (int i = 0; i < expected.length; i++) {
 			assertEquals("element " + i, expected[i], actual[i]);
 		}
+	}
+
+	/**
+	 * A delegate of a provided sparse matrix whose entries are stored in reverse delivers the
+	 * provided matrix, so the ordering of its transpose is read through the permutation of the
+	 * entries, as the transpose of the matrix itself is, whether the delegation is direct or not,
+	 * and the product of the transpose of a direct delegate visits every entry where it is
+	 * stored. Reading the ordering of the transpose alone would visit the reversed memory and
+	 * give a different product. A delegate of a computed value is stored in order.
+	 */
+	@Test(timeout = 60000)
+	public void delegatedNestedOrderedTransposeProductIsExact() {
+		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
+		PackedCollection entries = new PackedCollection(shape(8), 0, reversed, 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, entries, 0,
+				CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS));
+		TraversalOrdering transpose = ((CompressedRowTraversalOrdering) matrix.getShape().getOrder()).transpose();
+		TraversalOrdering expected = matrix.getMemOrdering(transpose);
+		assertTrue("the entries should not be stored in order", expected.indexOf(0) != transpose.indexOf(0));
+
+		for (boolean direct : new boolean[] { true, false }) {
+			TraversalOrdering ordering = new DelegatedCollectionProducer(cp(matrix), direct).getOrdering(transpose);
+			for (int i = 0; i < 8; i++) {
+				assertEquals("member " + i + " with direct=" + direct, expected.indexOf(i), ordering.indexOf(i));
+			}
+		}
+
+		CollectionProducer product = matmul(transpose(new DelegatedCollectionProducer(cp(matrix), true)),
+				cp(pack(1.0, 2.0, 3.0, 4.0)));
+		assertTrue("the product should visit only the stored entries", product instanceof SegmentedWeightedSumComputation);
+		assertProductEquals(new double[] { 8.0, -12.0, 47.0, 20.0, -21.0, 0.0 }, product);
+
+		DelegatedCollectionProducer computed = new DelegatedCollectionProducer(cp(matrix).multiply(c(2.0)), false);
+		assertTrue("a computed value is stored in order", computed.getOrdering(transpose) == transpose);
 	}
 
 	/**

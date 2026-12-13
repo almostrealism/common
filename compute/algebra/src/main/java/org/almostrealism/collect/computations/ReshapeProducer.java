@@ -383,10 +383,10 @@ public class ReshapeProducer
 	 * {@link #getOwnOrder() ordering of its own}. The ordering of the explicit shape addresses the
 	 * members of the reshaped producer where they are stored, and that storage may itself be read
 	 * through an ordering (the entries of a sparse matrix can be stored in another order, or start
-	 * part way into an ordered collection): a provided collection is read through its
-	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering(TraversalOrdering) memory} in
-	 * the ordering of the explicit shape. The result of any
-	 * other producer is stored in order, so the ordering of the explicit shape alone describes it.
+	 * part way into an ordered collection), so the ordering of the explicit shape is read
+	 * {@link Shape#getOrdering(TraversalOrdering) as the reshaped producer reads it}. The result
+	 * of a computed producer is stored in order, so the ordering of the explicit shape alone
+	 * describes it.
 	 *
 	 * @return the unbound ordering of this reshape's memory, or {@code null} if this reshape has
 	 *         no ordering of its own
@@ -395,8 +395,22 @@ public class ReshapeProducer
 		TraversalOrdering own = getOwnOrder();
 		if (own == null) return null;
 
-		PackedCollection value = Provider.valueOf(producer, PackedCollection.class);
-		return value == null ? own : value.getMemOrdering(own);
+		return producer instanceof Shape ? ((Shape<?>) producer).getOrdering(own) : own;
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A reshape of a provider delivers the provided collection in this reshape's shape, and
+	 * that collection is read through its
+	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering(TraversalOrdering) memory}.
+	 * The result of a computed producer is stored in order.</p>
+	 */
+	@Override
+	public TraversalOrdering getOrdering(TraversalOrdering order) {
+		// TODO(review): a reshape of a delegate of a provider has no Provider value, so it falls back to order alone
+		PackedCollection value = Provider.valueOf(this, PackedCollection.class);
+		return value == null ? order : value.getMemOrdering(order);
 	}
 
 	/**

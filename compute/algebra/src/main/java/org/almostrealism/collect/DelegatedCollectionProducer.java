@@ -192,6 +192,18 @@ public class DelegatedCollectionProducer
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A producer that {@link #deliversProvidedValue() delivers the value of a provider} stores
+	 * its elements where that provider stores them, so the order is read as the provider reads it.
+	 * Any other value is a result stored in order.</p>
+	 */
+	@Override
+	public TraversalOrdering getOrdering(TraversalOrdering order) {
+		return deliversProvidedValue() ? ((CollectionProducer) op).getOrdering(order) : order;
+	}
+
+	/**
 	 * Prepares the wrapped producer when this producer {@link #deliversProvidedValue() delivers
 	 * its value}, so that the ordering through which the value is read is bound to the arguments
 	 * of the kernel that reads it.

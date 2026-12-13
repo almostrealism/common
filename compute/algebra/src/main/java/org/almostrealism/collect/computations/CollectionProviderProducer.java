@@ -267,6 +267,18 @@ public class CollectionProviderProducer<T extends Shape>
 	}
 
 	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A provided {@link MemoryData} stores its elements in its memory, which may itself be read
+	 * through an ordering, so the order is read through the value's
+	 * {@link MemoryData#getMemOrdering(TraversalOrdering) memory}.</p>
+	 */
+	@Override
+	public TraversalOrdering getOrdering(TraversalOrdering order) {
+		return value instanceof MemoryData ? ((MemoryData) value).getMemOrdering(order) : order;
+	}
+
+	/**
 	 * Binds the ordering through which the value is read to the arguments supplied by the given
 	 * manager, so that any collection the ordering reads in order to map an index is delivered to
 	 * the kernel. A value read in order depends on no other argument. Binding is

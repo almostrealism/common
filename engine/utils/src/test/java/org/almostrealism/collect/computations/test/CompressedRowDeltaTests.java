@@ -18,12 +18,14 @@ package org.almostrealism.collect.computations.test;
 
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedOuterProductComputation;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
+import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.util.GradientTestFeatures;
@@ -37,6 +39,7 @@ import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -591,6 +594,31 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 	 */
 	@Test(timeout = 120000)
 	public void inputGradientOfPermutedEntries() {
+		assertPermutedInputGradient("permuted input gradient", m -> cp(m));
+	}
+
+	/**
+	 * A direct delegate of a provided sparse matrix whose entries are stored in reverse delivers
+	 * the provided matrix, so the input gradient of a product over the delegate reads the operand
+	 * through the ordering of the transpose and then the permutation of the entries, exactly as
+	 * the input gradient over the matrix itself does.
+	 */
+	@Test(timeout = 120000)
+	public void inputGradientOfDelegatedPermutedEntries() {
+		assertPermutedInputGradient("delegated permuted input gradient",
+				m -> new DelegatedCollectionProducer(cp(m), true));
+	}
+
+	/**
+	 * Compares the input gradient of a product over a sparse matrix whose entries are stored in
+	 * reverse and read back through a permutation with the transposed product of the logical
+	 * entries, on every available backend.
+	 *
+	 * @param label    the label of the assertion
+	 * @param operand  produces the operand of the product from the sparse matrix
+	 */
+	private void assertPermutedInputGradient(String label,
+											 Function<PackedCollection, Producer<PackedCollection>> operand) {
 		Sparse sparse = fixed();
 		double[] logical = { 2.0, -1.0, 3.0, -4.0, 5.0, 6.0, -7.0, 8.0 };
 		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
@@ -598,12 +626,12 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
 		PackedCollection g = pattern(sparse.rows, 2, 9);
 		CollectionProducer input = cp(pattern(sparse.cols, 1, 5));
-		CollectionProducer gradient = matmul(cp(sparse.matrix(entries)), input)
+		CollectionProducer gradient = matmul(operand.apply(sparse.matrix(entries)), input)
 				.delta(input, ReduceAxis.OUT, cp(g));
 
 		double[] expected = sparse.transposedProduct(logical, host(g), 1);
 		for (ComputeRequirement backend : backends()) {
-			assertValues("permuted input gradient on " + backend, expected,
+			assertValues(label + " on " + backend, expected,
 					evaluate(gradient, backend).toArray(0, sparse.cols));
 		}
 	}

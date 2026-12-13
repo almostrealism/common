@@ -31,7 +31,6 @@ import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.relation.Producer;
-import io.almostrealism.relation.Provider;
 import org.almostrealism.calculus.ReduceAxis;
 import org.almostrealism.collect.CollectionFeatures;
 import org.almostrealism.collect.CollectionProducer;
@@ -195,10 +194,10 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 *
 	 * <p>The {@link #inputGradient transpose} reads the same operand through the ordering of the
 	 * transpose rather than the operand's own ordering. Its members address the entries of the
-	 * operand where the operand's shape stores them, so for a provided collection the ordering of
-	 * the transpose is read through the collection's
-	 * {@link PackedCollection#getMemOrdering(TraversalOrdering) memory}, as a reshape with an
-	 * ordering of its own is.</p>
+	 * operand where the operand's shape stores them, so the ordering of the transpose is read
+	 * {@link Shape#getOrdering(TraversalOrdering) as the operand reads it}, as a reshape with an
+	 * ordering of its own is. For a provided collection, directly or through a delegate, that is
+	 * the collection's memory.</p>
 	 *
 	 * @return the ordering of the matrix, which both binding and argument counting use
 	 */
@@ -208,9 +207,7 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 		TraversalOrdering operandOrder = shape(matrix).getOrder();
 		if (operandOrder == null) return order;
 		if (operandOrder == order) return ((Shape<?>) matrix).getOrdering();
-
-		PackedCollection value = Provider.valueOf(matrix, PackedCollection.class);
-		return value == null ? order : value.getMemOrdering(order);
+		return ((Shape<?>) matrix).getOrdering(order);
 	}
 
 	/**
