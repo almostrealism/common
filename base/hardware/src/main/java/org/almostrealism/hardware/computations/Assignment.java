@@ -30,6 +30,7 @@ import io.almostrealism.compute.ProcessCollection;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.kernel.KernelIndex;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.profile.OperationMetadata;
@@ -39,8 +40,11 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.relation.Provider;
 import io.almostrealism.scope.ArrayVariable;
+import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
+import io.almostrealism.scope.Variable;
+import io.almostrealism.sequence.DefaultIndex;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.hardware.AcceleratedOperation;
 import org.almostrealism.hardware.Aggregatable;
@@ -104,6 +108,18 @@ import java.util.stream.Collectors;
  * // output[global_id * 4 + 1] = value[global_id * 4 + 1];
  * // output[global_id * 4 + 2] = value[global_id * 4 + 2];
  * // output[global_id * 4 + 3] = value[global_id * 4 + 3];
+ * }</pre>
+ *
+ * <p>When unrolling would repeat a large value many times (see {@link ScopeSettings#isUnrolled}),
+ * as it does for a row of a matrix product assigned by the single thread of a compiled loop, the
+ * elements are written by a single statement inside a loop over them instead, so that the value
+ * expression is generated once rather than once per element:</p>
+ *
+ * <pre>{@code
+ * // memLength = 128:
+ * // for (int e = 0; e < 128; e++) {
+ * //     output[global_id * 128 + e] = value[global_id * 128 + e];
+ * // }
  * }</pre>
  *
  * <h2>Adaptive Memory Length</h2>
@@ -285,8 +301,46 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	/**
 	 * Generates the assignment scope with value-to-destination assignment statements.
 	 *
-	 * <p>Creates assignment statements for each element based on the memory length,
-	 * adapting to kernel context when {@code enableAdaptiveMemLength} is true.</p>
+	 * <p>Creates an assignment statement for each of the {@link #getMemLength(KernelStructureContext)
+	 * elements} each kernel thread writes. The elements are each written by a statement of their
+	 * own unless {@link ScopeSettings#isUnrolled} judges the values, measured by the first of them,
+	 * too large to repeat that many times, in which case they are written by one statement in the
+	 * loop {@link #getElementLoop} returns.</p>
+	 *
+	 * @param context the kernel structure context for index generation
+	 * @return a scope containing the assignment statements
+	 * @throws IllegalStateException if {@code context.getKernelMaximum()} is
+	 *         present but zero, indicating a broken producer of kernel context
+	 * @throws UnsupportedOperationException if the kernel count does not evenly
+	 *         divide this assignment's element count
+	 * @see #getMemLength(KernelStructureContext)
+	 */
+	@Override
+	public Scope<Void> getScope(KernelStructureContext context) {
+		Scope<Void> scope = super.getScope(context);
+
+		int len = getMemLength(context);
+		for (int i = 0; i < len; i++) {
+			Expression index = new KernelIndex(context);
+			if (len > 1) index = index.multiply(len).add(i);
+
+			ExpressionAssignment<?> statement = getElementAssignment(index);
+			if (i == 0 && !ScopeSettings.isUnrolled(len, statement.getExpression())) {
+				scope.add(getElementLoop(context));
+				return scope;
+			}
+
+			scope.getStatements().add(statement);
+		}
+
+		return scope;
+	}
+
+	/**
+	 * Returns the number of consecutive elements each thread of a kernel with the given structure
+	 * assigns: the memory length this assignment was created with when the size of the kernel is
+	 * unknown or equal to this assignment's {@link #getCountLong() count}, and otherwise, when
+	 * {@link #enableAdaptiveMemLength} is set, that count divided by the number of threads.
 	 *
 	 * <p><strong>Contract on {@link KernelStructureContext#getKernelMaximum()}:</strong>
 	 * if it returns {@code isPresent()}, the value MUST be a positive count of
@@ -299,66 +353,99 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * the whole compilation is invalid — there is no sane fallback, so we fail
 	 * loudly.</p>
 	 *
-	 * @param context the kernel structure context for index generation
-	 * @return a scope containing the assignment statements
+	 * @param context the kernel structure context the scope is generated for
+	 * @return the number of elements each kernel thread assigns
 	 * @throws IllegalStateException if {@code context.getKernelMaximum()} is
 	 *         present but zero, indicating a broken producer of kernel context
 	 * @throws UnsupportedOperationException if the kernel count does not evenly
 	 *         divide this assignment's element count
 	 */
-	@Override
-	public Scope<Void> getScope(KernelStructureContext context) {
-		Scope<Void> scope = super.getScope(context);
-
-		int len = memLength;
+	protected int getMemLength(KernelStructureContext context) {
 		OptionalLong contextCount = context.getKernelMaximum();
+		if (!contextCount.isPresent()) return memLength;
 
-		if (contextCount.isPresent()) {
-			long ctx = contextCount.getAsLong();
-			if (ctx <= 0) {
-				throw new IllegalStateException(
-						"KernelStructureContext reported a kernel maximum of "
-						+ ctx + " for " + context + ". A kernel with " + ctx
-						+ " iterations cannot exist. If the caller does not know "
-						+ "the kernel bound, it MUST return OptionalLong.empty() "
-						+ "from getKernelMaximum() — NEVER a present zero. "
-						+ "Fix the KernelStructureContext, not this call site.");
-			}
-			if (ctx != getCountLong()) {
-				if (enableAdaptiveMemLength && getCountLong() % ctx == 0) {
-					len = Math.toIntExact(getCountLong() / ctx);
-				} else {
-					throw new UnsupportedOperationException();
-				}
-			}
+		long ctx = contextCount.getAsLong();
+		if (ctx <= 0) {
+			throw new IllegalStateException(
+					"KernelStructureContext reported a kernel maximum of "
+					+ ctx + " for " + context + ". A kernel with " + ctx
+					+ " iterations cannot exist. If the caller does not know "
+					+ "the kernel bound, it MUST return OptionalLong.empty() "
+					+ "from getKernelMaximum() — NEVER a present zero. "
+					+ "Fix the KernelStructureContext, not this call site.");
 		}
 
-		ArrayVariable<Double> output = (ArrayVariable<Double>) getArgument(0);
+		if (ctx == getCountLong()) return memLength;
 
-		for (int i = 0; i < len; i++) {
-			Expression index = new KernelIndex(context);
-			if (len > 1) index = index.multiply(len).add(i);
-
-			TraversableExpression exp = getArgument(1).getTraversableExpression();
-			Expression<Double> value = exp == null ? getArgument(1).reference(index) : exp.getValueAt(index);
-			if (value == null) {
-				throw new UnsupportedOperationException();
-			}
-
-			ExpressionAssignment<?> v;
-			TraversableExpression out = output.getTraversableExpression();
-
-			if (out == null) {
-				v = output.reference(index).assign(value);
-			} else {
-				Expression o = out.getValueAt(index);
-				v = o.assign(value);
-			}
-
-			scope.getStatements().add(v);
+		if (enableAdaptiveMemLength && getCountLong() % ctx == 0) {
+			return Math.toIntExact(getCountLong() / ctx);
 		}
 
-		return scope;
+		throw new UnsupportedOperationException();
+	}
+
+	/**
+	 * Returns a loop that assigns the {@link #getMemLength(KernelStructureContext) consecutive
+	 * elements} each thread of a kernel with the given structure covers, one per iteration, with
+	 * a single statement whose index is {@code kernelIndex * memLength + iteration}. This is the
+	 * form {@link #getScope} uses when {@link ScopeSettings#isUnrolled} judges the elements too
+	 * many for the size of their values: the value expression is generated once rather than once
+	 * per element, so the size of the kernel no longer grows with the number of elements each
+	 * thread writes.
+	 *
+	 * <p>The elements are assigned in the same order as the unrolled statements would assign
+	 * them, so a value that reads an element written earlier in the same assignment sees the same
+	 * data either way.</p>
+	 *
+	 * @param context the kernel structure context for index generation
+	 * @return the loop over the elements
+	 * @throws IllegalStateException if {@code context.getKernelMaximum()} is
+	 *         present but zero, indicating a broken producer of kernel context
+	 * @throws UnsupportedOperationException if the kernel count does not evenly
+	 *         divide this assignment's element count
+	 */
+	protected Repeated<Void> getElementLoop(KernelStructureContext context) {
+		int len = getMemLength(context);
+		String name = getVariablePrefix() + "_e";
+		DefaultIndex element = new DefaultIndex(name, len);
+
+		Repeated<Void> loop = new Repeated<>(getFunctionName() + "_elements",
+				new OperationMetadata(getFunctionName() + "_elements", "Assignment (Elements)"));
+		loop.setIndex(new Variable<>(name));
+		loop.setInterval(new IntegerConstant(1));
+		loop.setCondition(element.lessThan(new IntegerConstant(len)));
+
+		Scope<Void> body = new Scope<>(getFunctionName() + "_element",
+				new OperationMetadata(getFunctionName() + "_element", "Assignment (Element)"));
+		body.getStatements().add(getElementAssignment(new KernelIndex(context).multiply(len).add(element)));
+		loop.add(body);
+		return loop;
+	}
+
+	/**
+	 * Returns the statement that assigns the value of this assignment at the given index to the
+	 * element of the destination at the same index.
+	 *
+	 * @param index the index of the element to assign
+	 * @return the assignment statement
+	 * @throws UnsupportedOperationException if the value cannot be expressed at {@code index}
+	 */
+	protected ExpressionAssignment<?> getElementAssignment(Expression<?> index) {
+		ArrayVariable<Double> output = getArgument(0);
+
+		TraversableExpression exp = getArgument(1).getTraversableExpression();
+		Expression<Double> value = exp == null ? getArgument(1).reference(index) : exp.getValueAt(index);
+		if (value == null) {
+			throw new UnsupportedOperationException();
+		}
+
+		TraversableExpression out = output.getTraversableExpression();
+		if (out == null) {
+			return output.reference(index).assign(value);
+		}
+
+		Expression o = out.getValueAt(index);
+		return o.assign(value);
 	}
 
 	/**
