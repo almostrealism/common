@@ -16,29 +16,26 @@
 
 package io.almostrealism.expression;
 
-import io.almostrealism.collect.CollectionExpression;
-import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.lang.LanguageOperations;
 
-import java.util.List;
 import java.util.OptionalDouble;
-import java.util.OptionalLong;
 
 /**
  * A minimum expression that returns the smaller of two numeric sub-expressions.
  *
  * <p>Generates code using the language-specific {@code min()} function.
- * Constant operands are folded at factory time.</p>
+ * Constant operands are folded at factory time. Operand type alignment, bounds,
+ * evaluation and the derivative are shared with {@link Max} through {@link Extremum}.</p>
  */
-public class Min extends BinaryExpression<Double> {
+public class Min extends Extremum {
 	/**
 	 * Constructs a minimum expression for the two given operands.
 	 *
 	 * @param a the first operand
 	 * @param b the second operand
 	 */
-	protected Min(Expression<Double> a, Expression<Double> b) {
-		super(Double.class, a, b);
+	protected Min(Expression<? extends Number> a, Expression<? extends Number> b) {
+		super(a, b);
 	}
 
 	@Override
@@ -48,44 +45,24 @@ public class Min extends BinaryExpression<Double> {
 				getChildren().get(1).getExpression(lang));
 	}
 
+	/** {@inheritDoc} Selects the smaller value. */
 	@Override
-	protected OptionalLong computeUpperBound(KernelStructureContext context) {
-		OptionalLong l = getChildren().get(0).upperBound(context);
-		OptionalLong r = getChildren().get(1).upperBound(context);
-		if (l.isPresent() && r.isPresent()) {
-			return OptionalLong.of(Math.min(l.getAsLong(), r.getAsLong()));
-		}
+	protected long select(long a, long b) { return Math.min(a, b); }
 
-		return OptionalLong.empty();
+	/** {@inheritDoc} Selects the smaller value. */
+	@Override
+	protected double select(double a, double b) { return Math.min(a, b); }
+
+	/** {@inheritDoc} The left operand is selected where it is less than the right. */
+	@Override
+	protected Expression<Boolean> selectsLeft() {
+		return getLeft().lessThan(getRight());
 	}
 
+	/** {@inheritDoc} Delegates to {@link #of(Expression, Expression)}. */
 	@Override
-	public Number evaluate(Number... children) {
-		return Math.min(children[0].doubleValue(), children[1].doubleValue());
-	}
-
-	/**
-	 * {@inheritDoc}
-	 *
-	 * <p>The mirror of {@link Max#delta(CollectionExpression)}: the derivative follows the
-	 * smaller operand, selecting the derivative of the left operand where it is less than
-	 * the right operand and the derivative of the right operand otherwise.</p>
-	 */
-	@Override
-	public CollectionExpression<?> delta(CollectionExpression<?> target) {
-		return conditional(target.getShape(),
-				getLeft().lessThan(getRight()),
-				getLeft().delta(target),
-				getRight().delta(target));
-	}
-
-	@Override
-	public Expression recreate(List<Expression<?>> children) {
-		if (children.size() != 2) {
-			throw new UnsupportedOperationException();
-		}
-
-		return Min.of(children.get(0), children.get(1));
+	protected Expression<Double> rebuild(Expression<?> a, Expression<?> b) {
+		return Min.of(a, b);
 	}
 
 	/**
@@ -116,6 +93,6 @@ public class Min extends BinaryExpression<Double> {
 			return Constant.of(Math.min(aVal.getAsDouble(), bVal.getAsDouble()));
 		}
 
-		return new Min((Expression<Double>) a, (Expression<Double>) b);
+		return new Min((Expression<? extends Number>) a, (Expression<? extends Number>) b);
 	}
 }
