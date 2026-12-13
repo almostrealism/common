@@ -16,6 +16,10 @@
 
 package org.almostrealism.hardware.test;
 
+import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
+import io.almostrealism.expression.StaticReference;
+import io.almostrealism.expression.Sum;
 import io.almostrealism.kernel.DefaultKernelStructureContext;
 import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.scope.Scope;
@@ -120,6 +124,62 @@ public class AssignmentElementLoopTest extends TestSuiteBase {
 
 		assertEquals(n, scope.getStatements().size());
 		assertTrue("Unrolled elements need no loop", scope.getChildren().isEmpty());
+	}
+
+	/**
+	 * When a kernel has several threads but fewer than the assignment has elements, each thread
+	 * writes its share of the elements, and many large ones are still written in a loop: the 128
+	 * rows of a 128 x 128 matrix-vector product split over two threads are 64 per thread.
+	 */
+	@Test(timeout = 60000)
+	public void multiThreadLargeElementsAreWrittenInALoop() {
+		int n = 128;
+		PackedCollection matrix = tensor(shape(n, n)).pack();
+		PackedCollection vector = tensor(shape(n)).pack();
+		PackedCollection destination = new PackedCollection(shape(n));
+		Assignment<PackedCollection> assignment = new Assignment<>(1,
+				p(destination.traverseEach()),
+				matmul(p(matrix), p(vector)).reshape(shape(n).traverseEach()));
+		assertEquals("Test assumes one element per kernel index", n, assignment.getCountLong());
+
+		MemoryDataArgumentMap arguments = MemoryDataArgumentMap.create(
+				Hardware.getLocalHardware().getComputeContext(), null);
+		KernelStructureContext context = new DefaultKernelStructureContext(2);
+		assignment.prepareScope(arguments, context);
+		Scope<Void> scope = assignment.getScope(context);
+
+		assertTrue("No statement should be unrolled", scope.getStatements().isEmpty());
+		assertEquals("The elements should be written by one loop", 1, scope.getChildren().size());
+		assertEquals(1, scope.getChildren().get(0).getChildren().get(0).getStatements().size());
+	}
+
+	/**
+	 * Up to {@link ScopeSettings#maxUnrolledStatements} elements are unrolled whatever their size,
+	 * and beyond that only while the elements' values total at most
+	 * {@link ScopeSettings#maxUnrolledNodes} nodes.
+	 */
+	@Test(timeout = 10000)
+	public void unrolledBoundaries() {
+		Expression<?> leaf = new IntegerConstant(1);
+		assertEquals("Test assumes a constant is a single node", 1, leaf.countNodes());
+
+		Expression<?>[] terms = new Expression<?>[ScopeSettings.maxUnrolledNodes];
+		for (int i = 0; i < terms.length; i++) {
+			terms[i] = new StaticReference<>(Double.class, "x" + i);
+		}
+
+		Expression<?> large = Sum.of(terms);
+		assertTrue("Test assumes the sum exceeds the node budget",
+				large.countNodes() > ScopeSettings.maxUnrolledNodes);
+
+		assertTrue(ScopeSettings.isUnrolled(1, large));
+		assertTrue(ScopeSettings.isUnrolled(ScopeSettings.maxUnrolledStatements, large));
+		assertFalse(ScopeSettings.isUnrolled(ScopeSettings.maxUnrolledStatements + 1, large));
+
+		assertTrue(ScopeSettings.isUnrolled(ScopeSettings.maxUnrolledNodes, leaf));
+		assertFalse(ScopeSettings.isUnrolled(ScopeSettings.maxUnrolledNodes + 1, leaf));
+		assertFalse("The product of count and size must not overflow",
+				ScopeSettings.isUnrolled(Integer.MAX_VALUE, large));
 	}
 
 	/**

@@ -326,6 +326,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 
 			ExpressionAssignment<?> statement = getElementAssignment(index);
 			if (i == 0 && !ScopeSettings.isUnrolled(len, statement.getExpression())) {
+				// TODO(review): element loop makes collectAssignments() null, so an enclosing Repeated skips promoteAccumulators
 				scope.add(getElementLoop(context));
 				return scope;
 			}
@@ -406,6 +407,7 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 */
 	protected Repeated<Void> getElementLoop(KernelStructureContext context) {
 		int len = getMemLength(context);
+		// TODO(review): same loop construction as CollectionProducerComputationAdapter.getAccumulationLoop; share a Repeated factory
 		String name = getVariablePrefix() + "_e";
 		DefaultIndex element = new DefaultIndex(name, len);
 
