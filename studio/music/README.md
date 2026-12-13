@@ -228,20 +228,34 @@ public Supplier<Runnable> sum(Supplier<AudioSceneContext> context,
                               IntSupplier startFrame,
                               int frameCount) {
     return OperationWithInfo.of(metadata, () -> () -> {
-        Map<NoteAudioChoice, List<PatternElement>> elements = getAllElementsByChoice(0.0, duration);
+        int frame = startFrame.getAsInt();  // Resolve the frame position for this tick
+        AudioSceneContext ctx = context.get();
+        sumInternal(ctx, voicing, audioChannel, frame, frameCount, noteAudioCache);
+    });
+}
 
-        int count = ctx.getMeasures() / duration;  // How many times pattern repeats
+// PatternLayerManager.sumInternal()
+private void sumInternal(AudioSceneContext ctx, ChannelInfo.Voicing voicing,
+                         ChannelInfo.StereoChannel audioChannel,
+                         int startFrame, int frameCount, NoteAudioCache cache) {
+    Map<NoteAudioChoice, List<PatternElement>> elements = getAllElementsByChoice(0.0, duration);
 
-        IntStream.range(0, count).forEach(i -> {
-            // Check if section is active
-            ChannelSection section = ctx.getSection(i * duration);
-            double active = activeSelection.apply(params, section.getPosition());
-            if (active < 0) return;
+    // The cache is used only for partial (frame-range) renders
+    NoteAudioCache effectiveCache = (frameCount < ctx.getFrames()) ? cache : null;
 
-            // Render each choice's elements
-            elements.keySet().forEach(choice -> {
-                render(ctx, audioContext, elements.get(choice), melodic, offset);
-            });
+    // Visit only the pattern repetitions that overlap [startFrame, startFrame + frameCount)
+    IntStream.range(firstRepetition, lastRepetition).forEach(rep -> {
+        double repStart = rep * duration;
+
+        // Check if section is active
+        ChannelSection section = ctx.getSection(repStart);
+        double active = activeSelection.apply(params, section.getPosition());
+        if (active < 0) return;
+
+        // Render each choice's elements
+        elements.keySet().forEach(choice -> {
+            render(ctx, audioContexts.get(choice), elements.get(choice), melodic,
+                    repStart, startFrame, frameCount, effectiveCache);
         });
     });
 }
@@ -249,26 +263,26 @@ public Supplier<Runnable> sum(Supplier<AudioSceneContext> context,
 
 ### Pattern Rendering (`PatternFeatures.render()`)
 
-The actual audio summation happens in `PatternFeatures.render()`:
+The actual audio summation happens under `PatternFeatures.render()`, which dispatches to the
+batched renderer when the `AR_PATTERN_BATCHED` flag is on (the default) and to the per-note
+path otherwise:
 
 ```java
 default void render(AudioSceneContext sceneContext, NoteAudioContext audioContext,
-                    List<PatternElement> elements, boolean melodic, double offset) {
-    PackedCollection destination = sceneContext.getDestination();
+                    List<PatternElement> elements, boolean melodic, double offset,
+                    int startFrame, int frameCount, NoteAudioCache cache) {
+    if (PatternLayerManager.enableBatched) {
+        BatchedPatternLayerRenderer batchedRenderer = getBatchedLayerRenderer();
+        if (batchedRenderer != null) {
+            batchedRenderer.render(sceneContext, audioContext, elements,
+                    melodic, offset, startFrame, frameCount, cache);
+            return;
+        }
+    }
 
-    elements.stream()
-        .map(e -> e.getNoteDestinations(melodic, offset, sceneContext, audioContext))
-        .flatMap(List::stream)
-        .forEach(note -> {
-            // Calculate frame range
-            int frames = Math.min(audio.getShape().getCount(),
-                    destination.getShape().length(0) - note.getOffset());
-
-            // Sum audio to destination
-            AudioProcessingUtils.getSum().sum(
-                destination.range(shape(frames), note.getOffset()),
-                audio.range(shape(frames)));
-        });
+    // Per-note path: evaluates each note, then sums it via renderNotes()
+    renderPerNote(sceneContext, audioContext, elements, melodic, offset,
+            startFrame, frameCount, cache);
 }
 ```
 
