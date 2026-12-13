@@ -91,6 +91,13 @@ public class InstructionPromptBuilder {
     /** List of file paths with merge conflicts (used when {@code hasMergeConflicts} is true). */
     private List<String> mergeConflictFiles;
 
+    /**
+     * Dependent repositories whose base-branch synchronization conflicted and
+     * was left in progress for the agent to resolve, each naming its repo and
+     * files; rendered alongside any primary-repo conflict.
+     */
+    private List<DependentMergeConflict> dependentMergeConflicts;
+
     /** Maximum cost budget in USD (0 or negative to omit the budget instruction). */
     private double maxBudgetUsd;
 
@@ -300,6 +307,43 @@ public class InstructionPromptBuilder {
     public InstructionPromptBuilder setMergeConflictFiles(List<String> mergeConflictFiles) {
         this.mergeConflictFiles = mergeConflictFiles;
         return this;
+    }
+
+    /**
+     * Sets the dependent repositories whose base-branch synchronization
+     * conflicted and was left in progress for the agent to resolve. Each is
+     * named, with its conflicted files, in the Merge Conflicts section —
+     * alongside any primary-repo conflict.
+     *
+     * @param dependentMergeConflicts the dependent-repo conflicts, or {@code null}/empty for none
+     * @return this builder for chaining
+     */
+    public InstructionPromptBuilder setDependentMergeConflicts(
+            List<DependentMergeConflict> dependentMergeConflicts) {
+        this.dependentMergeConflicts = dependentMergeConflicts;
+        return this;
+    }
+
+    /**
+     * Sets every merge conflict the repository setup recorded — whether the
+     * primary repository conflicted, its conflicted files, and each conflicted
+     * dependent repository — so the Merge Conflicts section describes exactly
+     * what the setup left in progress. A {@code null} summary (no repository was
+     * prepared) clears every conflict field, so a reused builder emits no stale
+     * Merge Conflicts section.
+     *
+     * @param summary the conflicts the repository setup recorded, or {@code null}
+     * @return this builder for chaining
+     */
+    public InstructionPromptBuilder setMergeConflicts(MergeConflictSummary summary) {
+        if (summary == null) {
+            return setHasMergeConflicts(false)
+                    .setMergeConflictFiles(null)
+                    .setDependentMergeConflicts(null);
+        }
+        return setHasMergeConflicts(summary.primaryConflict())
+                .setMergeConflictFiles(summary.primaryConflictFiles())
+                .setDependentMergeConflicts(summary.dependentConflicts());
     }
 
     /**
@@ -884,28 +928,49 @@ public class InstructionPromptBuilder {
             sb.append("after you finish.\n\n");
         }
 
-        // Merge conflict instructions -- when the base branch has diverged
-        if (hasMergeConflicts) {
+        // Merge conflict instructions -- when the base branch has diverged in
+        // the primary repository or in any dependent repository.
+        boolean dependentConflicts = dependentMergeConflicts != null
+                && !dependentMergeConflicts.isEmpty();
+        if (hasMergeConflicts || dependentConflicts) {
             sb.append("## Merge Conflicts\n");
-            sb.append("IMPORTANT: A merge from origin/").append(baseBranch);
-            sb.append(" into your branch (").append(targetBranch);
-            sb.append(") is ALREADY IN PROGRESS. Do NOT run `git merge` — the merge ");
-            sb.append("has already been started and is waiting for conflict resolution.\n\n");
-            sb.append("The following files have conflict markers that you MUST resolve:\n");
-            if (mergeConflictFiles != null) {
-                for (String file : mergeConflictFiles) {
-                    sb.append("   - `").append(file).append("`\n");
+            if (hasMergeConflicts) {
+                sb.append("IMPORTANT: A merge from origin/").append(baseBranch);
+                sb.append(" into your branch (").append(targetBranch);
+                sb.append(") is ALREADY IN PROGRESS. Do NOT run `git merge` — the merge ");
+                sb.append("has already been started and is waiting for conflict resolution.\n\n");
+                sb.append("The following files have conflict markers that you MUST resolve:\n");
+                if (mergeConflictFiles != null) {
+                    for (String file : mergeConflictFiles) {
+                        sb.append("   - `").append(file).append("`\n");
+                    }
                 }
+                sb.append("\n");
             }
-            sb.append("\nTo resolve:\n");
+            if (dependentConflicts) {
+                sb.append("A merge from origin/").append(baseBranch);
+                sb.append(" into the same-named branch is ").append(hasMergeConflicts ? "ALSO " : "");
+                sb.append("ALREADY IN PROGRESS in the ");
+                sb.append("following dependent repositories. Resolve each one in that ");
+                sb.append("repository's working directory; do NOT run `git merge` or ");
+                sb.append("`git merge --abort` there").append(hasMergeConflicts ? " either" : "").append(":\n");
+                for (DependentMergeConflict conflict : dependentMergeConflicts) {
+                    sb.append("   - `").append(conflict.repoPath()).append("`:\n");
+                    for (String file : conflict.conflictFiles()) {
+                        sb.append("      - `").append(file).append("`\n");
+                    }
+                }
+                sb.append("\n");
+            }
+            sb.append("To resolve:\n");
             sb.append("1. Open each conflicted file and remove the conflict markers ");
             sb.append("(`<<<<<<<`, `=======`, `>>>>>>>`) by choosing the correct content.\n");
-            sb.append("2. Stage each resolved file with `git add <file>`.\n");
+            sb.append("2. Stage each resolved file with `git add <file>` in its own repository.\n");
             sb.append("3. Do NOT run `git commit` — the harness will create the merge ");
-            sb.append("commit automatically after you finish.\n");
+            sb.append("commit automatically in each repository after you finish.\n");
             sb.append("4. Then proceed with the user's requested work.\n\n");
             sb.append("Do NOT skip conflict resolution. Do NOT run `git merge --abort`. ");
-            sb.append("Do NOT run `git commit`. The merge must be completed by resolving ");
+            sb.append("Do NOT run `git commit`. Each merge must be completed by resolving ");
             sb.append("all conflict markers and staging the files.\n\n");
         }
 

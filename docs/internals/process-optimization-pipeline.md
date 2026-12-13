@@ -165,6 +165,10 @@ Is max child parallelism > maxCount (2^20)?
 Is max child parallelism > targetCount (2^17) with sufficient context? (if enableNarrowMax)
   → YES: No isolation
 
+Does the parent aggregate its children (aggregation count > fusionMinAggregationCount)
+and is the fused kernel small? (ParallelismSettings.isFusionFavored)
+  → YES: No isolation (a separate kernel would cost more than it saves)
+
 Is alternative score worse than current score?
   → YES: No isolation (isolation would make things worse)
 
@@ -187,7 +191,9 @@ memoryCost(size) = size^1.5 / 4096
 **Intuition:** More parallelism is good (GPU utilization), but larger memory footprint
 is bad (cache pressure, bandwidth). The scoring function balances these two factors.
 
-**Configurable thresholds** (static fields on `ParallelismSettings`):
+**Configurable thresholds** (static fields on `ParallelismTargetOptimization`; the small-work
+fusion limits `fusionWorkLimit`, `fusionSerialWorkLimit` and `fusionMinAggregationCount` are on
+`ParallelismSettings`, see [Process Optimization](process-optimization.md)):
 
 | Threshold | Default | Purpose |
 |-----------|---------|---------|
@@ -213,7 +219,10 @@ static double memoryCost(long size)          // size^1.5 / 4096
 static double score(long parallelism, long size)
 
 // Batch scoring for analysis
-static DoubleStream scores(Stream<Process<?, ?>> processes)
+static <T> DoubleStream scores(Stream<T> processes)
+
+// Whether a fused kernel is small enough to keep in one kernel
+static boolean isFusionFavored(long parallelism, long serialWork)
 ```
 
 ## Optimization in Action

@@ -607,8 +607,9 @@ for details.
 
 Each dependent repository checked out beside the primary one is prepared on the
 same target branch by `GitRepositorySetup.prepareDependentReposBranches()`, with
-two differences from the primary sequence: a stale branch is restarted, and a
-base-branch conflict fails the job instead of being left for the agent.
+one difference from the primary sequence: a stale branch is restarted. A
+base-branch conflict is left in progress for the agent to resolve, exactly as the
+primary repository's is.
 
 1. Residual changes are stashed (the working tree is wiped if the stash fails).
 2. When the repository has an `origin` remote (`GitOperations.hasOriginRemote()`),
@@ -624,12 +625,42 @@ base-branch conflict fails the job instead of being left for the agent.
    behind `origin/<baseBranch>`. An open pull request, or a state that could not
    be determined, keeps the branch, so in-flight work is never discarded on a
    failed lookup.
-5. Otherwise `origin/<baseBranch>` is merged in. A conflict aborts the merge
-   (falling back to `git reset --hard HEAD` if the abort fails) and fails the job
-   with the conflicted files listed, rather than pushing a branch behind its base.
+5. Otherwise `origin/<baseBranch>` is merged in. A clean merge brings the branch
+   up to date and is published even when the agent changes nothing else, as long
+   as `HEAD` is still exactly that merge commit (`wasDependentBaseSynced`). A
+   commit the agent made itself on top of that clean merge
+   (`isDependentCleanSyncCommittedByAgent`) is never published by this path;
+   instead the job fails, since that commit never passed the staging guardrails,
+   mirroring the conflict case below rather than leaving the commit silently
+   local. A conflict is
+   recorded as a `DependentMergeConflict` and left in progress for the agent to
+   resolve in place; `GitCommitHandler` then commits it as a two-parent merge
+   commit through `RepositoryCommitter` and pushes it. The job fails, and nothing
+   is pushed, when the agent leaves the conflict unresolved; abandons the recorded
+   merge by removing `MERGE_HEAD` so the branch would be left behind its base;
+   replaces it with a different merge whose `MERGE_HEAD` no longer resolves to the
+   recorded merge parent (rejected before any commit, since such a merge is not the
+   synchronization the harness started even when its other parent happens to carry
+   the base commit); aborts the recorded merge, commits on the branch and restarts
+   a merge of the same base commit, so `HEAD` is no longer the target commit the
+   setup recorded when it started the merge (`getDependentMergeTarget`); or runs
+   `git commit` on the recorded
+   merge itself (`isDependentMergeCommittedByAgent`), producing a merge commit
+   that never passed the staging guardrails. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
+   histories) fails the setup rather than leaving the agent a branch behind its
+   base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
+   (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
+   An owner's `accepted_merge_resolutions` grant names repository-relative paths
+   without naming a repository, so `RepositoryCommitter` honours it only in the
+   job's primary repository; it never accepts a resolution in a dependent one.
 
 Steps 4 and 5 are skipped when there is no base branch, when it equals the target
 branch, or when `origin/<baseBranch>` does not exist.
+
+At commit time `GitCommitHandler.handleDependentRepos` commits every dependent
+repository, and evaluates every refusal above, before it pushes any of them. A
+later repository that fails the job therefore never follows an earlier one that
+was already published; the earlier repository's merge stays a local commit.
 
 ---
 
