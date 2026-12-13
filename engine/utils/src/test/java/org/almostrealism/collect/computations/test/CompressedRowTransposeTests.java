@@ -22,6 +22,7 @@ import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.kernel.KernelIndex;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
@@ -32,6 +33,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionPermute;
 import org.almostrealism.collect.computations.PackedCollectionEnumerate;
+import org.almostrealism.collect.computations.ReshapeProducer;
 import org.almostrealism.util.TestDepth;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -740,6 +742,44 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 		assertProductEquals(new double[] { 8.0, -12.0, 47.0, 20.0, -21.0, 0.0 }, product);
 
 		DelegatedCollectionProducer computed = new DelegatedCollectionProducer(cp(matrix).multiply(c(2.0)), false);
+		assertTrue("a computed value is stored in order", computed.getOrdering(transpose) == transpose);
+	}
+
+	/**
+	 * A reshape without an ordering of its own moves no element, so it reads an order through the
+	 * memory of a provided sparse matrix whose entries are stored in reverse, whether it reshapes
+	 * the provider itself or a direct or indirect delegate of it; and the product of the transpose
+	 * of a reshape of a direct delegate visits every entry where it is stored. A reshape of a
+	 * computed value is stored in order.
+	 */
+	@Test(timeout = 60000)
+	public void reshapeOfDelegatedNestedOrderedMatrixReadsThroughTheMatrix() {
+		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
+		PackedCollection entries = new PackedCollection(shape(8), 0, reversed, 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, entries, 0,
+				CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS));
+		TraversalOrdering transpose = ((CompressedRowTraversalOrdering) matrix.getShape().getOrder()).transpose();
+		TraversalOrdering expected = matrix.getMemOrdering(transpose);
+		assertTrue("the entries should not be stored in order", expected.indexOf(0) != transpose.indexOf(0));
+
+		List<Producer<PackedCollection>> sources = List.of(cp(matrix),
+				new DelegatedCollectionProducer(cp(matrix), true),
+				new DelegatedCollectionProducer(cp(matrix), false));
+		for (int s = 0; s < sources.size(); s++) {
+			ReshapeProducer reshape = new ReshapeProducer(shape(4, 6), sources.get(s));
+			TraversalOrdering ordering = reshape.getOrdering(transpose);
+			for (int i = 0; i < 8; i++) {
+				assertEquals("member " + i + " of source " + s, expected.indexOf(i), ordering.indexOf(i));
+			}
+		}
+
+		ReshapeProducer delegated = new ReshapeProducer(shape(4, 6), new DelegatedCollectionProducer(cp(matrix), true));
+		CollectionProducer product = matmul(transpose(delegated), cp(pack(1.0, 2.0, 3.0, 4.0)));
+		assertTrue("the product should visit only the stored entries", product instanceof SegmentedWeightedSumComputation);
+		assertProductEquals(new double[] { 8.0, -12.0, 47.0, 20.0, -21.0, 0.0 }, product);
+
+		ReshapeProducer computed = new ReshapeProducer(shape(4, 6), cp(matrix).multiply(c(2.0)));
 		assertTrue("a computed value is stored in order", computed.getOrdering(transpose) == transpose);
 	}
 

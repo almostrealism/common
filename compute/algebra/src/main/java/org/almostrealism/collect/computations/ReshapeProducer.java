@@ -401,16 +401,14 @@ public class ReshapeProducer
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>A reshape of a provider delivers the provided collection in this reshape's shape, and
-	 * that collection is read through its
-	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering(TraversalOrdering) memory}.
-	 * The result of a computed producer is stored in order.</p>
+	 * <p>A reshape moves no element: it stores its elements where the reshaped producer stores
+	 * them, so the order is read {@link Shape#getOrdering(TraversalOrdering) as the reshaped
+	 * producer reads it}. For a provided collection, directly or through a delegate, that is the
+	 * collection's memory; the result of a computed producer is stored in order.</p>
 	 */
 	@Override
 	public TraversalOrdering getOrdering(TraversalOrdering order) {
-		// TODO(review): a reshape of a delegate of a provider has no Provider value, so it falls back to order alone
-		PackedCollection value = Provider.valueOf(this, PackedCollection.class);
-		return value == null ? order : value.getMemOrdering(order);
+		return producer instanceof Shape ? ((Shape<?>) producer).getOrdering(order) : order;
 	}
 
 	/**
