@@ -567,6 +567,78 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * Verifies that {@link DistributionMetric#addAll} merges the source metric's per-entry totals
+	 * into the target, adding one recorded value per source entry, and leaves the source unchanged.
+	 */
+	@Test(timeout = 10000)
+	public void addAllMergesSourceEntries() {
+		DistributionMetric source = new DistributionMetric("source", 1.0);
+		source.addEntry("a", 1.0);
+		source.addEntry("a", 2.0);
+		source.addEntry("b", 4.0);
+
+		DistributionMetric target = new DistributionMetric("target", 1.0);
+		target.addEntry("a", 10.0);
+		target.addAll(source);
+
+		MetricBase.Snapshot merged = target.snapshot();
+		Assert.assertEquals(13.0, merged.getEntries().get("a"), 0.0);
+		Assert.assertEquals(4.0, merged.getEntries().get("b"), 0.0);
+		Assert.assertEquals(2, (int) merged.getCounts().get("a"));
+		Assert.assertEquals(1, (int) merged.getCounts().get("b"));
+		Assert.assertEquals(3, merged.getCount());
+		Assert.assertEquals(17.0, merged.getTotal(), 0.0);
+
+		MetricBase.Snapshot unchanged = source.snapshot();
+		Assert.assertEquals(3, unchanged.getCount());
+		Assert.assertEquals(7.0, unchanged.getTotal(), 0.0);
+	}
+
+	/** Verifies that {@link DistributionMetric#addAll} refuses a metric with a different scale. */
+	@Test(timeout = 10000)
+	public void addAllRejectsDifferentScale() {
+		DistributionMetric target = new DistributionMetric("target", 1.0);
+		DistributionMetric source = new DistributionMetric("source", 1e9);
+		source.addEntry("a", 1.0);
+
+		try {
+			target.addAll(source);
+			Assert.fail("Expected a scale mismatch to be refused");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertEquals(0, target.getCount());
+		}
+	}
+
+	/**
+	 * Verifies that {@link DistributionMetric#entries(boolean)} lists every entry largest first,
+	 * and that the summary form drops entries whose share of the total does not exceed
+	 * {@link DistributionMetric#MIN_SUMMARY_PERCENTAGE}.
+	 */
+	@Test(timeout = 10000)
+	public void entriesSortedAndSummaryFiltered() {
+		DistributionMetric metric = new DistributionMetric("entries", 1.0);
+		metric.addEntry("small", 0.5);
+		metric.addEntry("large", 60.0);
+		metric.addEntry("medium", 39.5);
+
+		List<String> all = new ArrayList<>();
+		metric.entries(false).forEachOrdered(entry -> all.add(entry.getKey()));
+		Assert.assertEquals(List.of("large", "medium", "small"), all);
+
+		List<String> summary = new ArrayList<>();
+		metric.entries(true).forEachOrdered(entry -> summary.add(entry.getKey()));
+		Assert.assertEquals(List.of("large", "medium"), summary);
+	}
+
+	/** Verifies that the entries stream of an empty metric is empty in both forms. */
+	@Test(timeout = 10000)
+	public void entriesOfEmptyMetric() {
+		DistributionMetric metric = new DistributionMetric("empty", 1.0);
+		Assert.assertEquals(0, metric.entries(false).count());
+		Assert.assertEquals(0, metric.entries(true).count());
+	}
+
 	/** Asserts that {@code change} is refused with an {@link UnsupportedOperationException}. */
 	private static void assertUnsupported(Runnable change) {
 		try {
