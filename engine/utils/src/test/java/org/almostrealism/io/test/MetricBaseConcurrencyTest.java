@@ -467,49 +467,73 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Verifies that {@link MetricBase#snapshot()} can copy restored state while another thread
-	 * inserts keys directly into the map returned by {@link MetricBase#getEntries()}, bypassing
-	 * {@link MetricBase#addEntry}. The snapshot holds the map's own lock while copying, so the
-	 * copy never fails with {@link java.util.ConcurrentModificationException}.
+	 * Verifies that the maps returned by {@link MetricBase#getEntries()} and
+	 * {@link MetricBase#getCounts()} are read-only views of the live state: they reflect later
+	 * entries, but a caller cannot change them and so cannot bypass the lock every update is
+	 * made under.
 	 */
 	@Test(timeout = 30000)
-	public void snapshotWhileEntriesMapMutatedDirectly() throws Exception {
-		int insertions = 5000;
-		DistributionMetric metric = new DistributionMetric("direct-mutation", 1.0);
-		metric.setEntries(new HashMap<>());
-		metric.setCounts(new HashMap<>());
+	public void returnedMapsAreReadOnlyViews() {
+		DistributionMetric metric = new DistributionMetric("read-only", 1.0);
+		Map<String, Double> entries = metric.getEntries();
+		Map<String, Integer> counts = metric.getCounts();
 
-		ExecutorService executor = Executors.newFixedThreadPool(2);
-		CyclicBarrier barrier = new CyclicBarrier(2);
-		AtomicBoolean writing = new AtomicBoolean(true);
+		metric.addEntry("a", 2.0);
+		Assert.assertEquals(2.0, entries.get("a"), 0.0);
+		Assert.assertEquals(1, counts.get("a").intValue());
 
-		Future<?> writer = executor.submit(() -> {
-			awaitQuietly(barrier);
-			Map<String, Double> live = metric.getEntries();
-			for (int i = 0; i < insertions; i++) {
-				live.put("key-" + i, 1.0);
-			}
-		});
+		assertUnsupported(() -> entries.put("b", 1.0));
+		assertUnsupported(() -> counts.put("b", 1));
+		assertUnsupported(entries::clear);
+		assertUnsupported(() -> counts.remove("a"));
 
-		Future<Integer> reader = executor.submit(() -> {
-			awaitQuietly(barrier);
-			int snapshots = 0;
-			do {
-				Assert.assertNotNull(metric.snapshot().getEntries());
-				snapshots++;
-			} while (writing.get());
-			return snapshots;
-		});
+		Assert.assertEquals(1, metric.getEntries().size());
+		Assert.assertEquals(1, metric.getCount());
+		Assert.assertEquals(2.0, metric.getTotal(), 0.0);
+	}
 
+	/**
+	 * Verifies that a caller holding the monitor of a map returned by {@link MetricBase#getEntries()}
+	 * or {@link MetricBase#getCounts()} (the synchronized-map iteration protocol) cannot block
+	 * another thread's {@link MetricBase#snapshot()} or {@link MetricBase#addEntry}. If those
+	 * monitors took part in the metric's own locking, a caller that held one while calling
+	 * {@code addEntry} could deadlock with a concurrent snapshot.
+	 */
+	@Test(timeout = 30000)
+	public void heldReturnedMapMonitorDoesNotBlockMetric() throws Exception {
+		DistributionMetric metric = new DistributionMetric("held-monitor", 1.0);
+		metric.addEntry("a", 1.0);
+
+		ExecutorService executor = Executors.newSingleThreadExecutor();
 		try {
-			writer.get(20, TimeUnit.SECONDS);
-		} finally {
-			writing.set(false);
-		}
+			Map<String, Double> entries = metric.getEntries();
+			Map<String, Integer> counts = metric.getCounts();
+			synchronized (entries) {
+				synchronized (counts) {
+					Future<MetricBase.Snapshot> other = executor.submit(() -> {
+						metric.addEntry("b", 2.0);
+						return metric.snapshot();
+					});
 
-		Assert.assertTrue(reader.get(20, TimeUnit.SECONDS) > 0);
-		executor.shutdown();
-		Assert.assertEquals(insertions, metric.snapshot().getEntries().size());
+					MetricBase.Snapshot snapshot = other.get(10, TimeUnit.SECONDS);
+					Assert.assertEquals(2, snapshot.getCount());
+					Assert.assertEquals(3.0, snapshot.getTotal(), 0.0);
+					Assert.assertEquals(2.0, snapshot.getEntries().get("b"), 0.0);
+				}
+			}
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	/** Asserts that {@code change} is refused with an {@link UnsupportedOperationException}. */
+	private static void assertUnsupported(Runnable change) {
+		try {
+			change.run();
+			Assert.fail("Expected the change to be refused");
+		} catch (UnsupportedOperationException expected) {
+			Assert.assertNotNull(expected);
+		}
 	}
 
 	/** Waits on {@code barrier}, rethrowing any interruption or breakage unchecked. */

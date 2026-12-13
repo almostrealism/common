@@ -57,8 +57,10 @@ import java.util.stream.Stream;
  * <p>All internal maps are synchronized for thread-safe access, and every update made by
  * {@link #addEntry} (the per-entry maps and the scalar aggregates returned by
  * {@link #getCount()} and {@link #getTotal()}) happens under one internal lock, so concurrent
- * calls lose no increments. Code that walks the entries while other threads may still record
- * them reads a consistent copy from {@link #snapshot()} instead of iterating the live maps.</p>
+ * calls lose no increments. The maps returned by {@link #getEntries()} and {@link #getCounts()}
+ * are read-only views, so that lock is never exposed to callers. Code that walks the entries
+ * while other threads may still record them reads a consistent copy from {@link #snapshot()}
+ * instead of iterating the live maps.</p>
  *
  * @see DistributionMetric
  * @see TimingMetric
@@ -90,6 +92,7 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	/** The console to which interval summaries are logged. */
 	private Console console;
 
+	// TODO(review): reassigned by setEntries/setCounts under aggregateLock but read unlocked and not volatile
 	/** Map of entry names to their accumulated values. */
 	protected Map<String, Double> entries;
 	/** Map of entry names to their occurrence counts. */
@@ -274,48 +277,54 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * Readers of a snapshot treat a missing count as zero.</p>
 	 *
 	 * <p>The contents of {@code entries} are copied into a new synchronized map, so later changes
-	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}.</p>
+	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
+	 * copy and the recomputed total are both made under the lock {@link #addEntry} updates under,
+	 * so the replacement is ordered entirely before or entirely after any concurrent entry.</p>
 	 *
 	 * @param entries the new entries map
 	 */
 	public void setEntries(Map<String, Double> entries) {
-		Map<String, Double> copy = Collections.synchronizedMap(new HashMap<>(entries));
 		synchronized (aggregateLock) {
-			this.entries = copy;
-			this.total = entries.values().stream().mapToDouble(Double::doubleValue).sum();
+			this.entries = Collections.synchronizedMap(new HashMap<>(entries));
+			this.total = this.entries.values().stream().mapToDouble(Double::doubleValue).sum();
 		}
 	}
 
 	/**
-	 * Returns the map of entry names to accumulated values.
+	 * Returns a read-only view of the map of entry names to accumulated values. The view reflects
+	 * later entries; to walk it while other threads may record entries, use {@link #snapshot()}.
+	 * Synchronizing on the view does not exclude writers.
 	 *
-	 * @return the entries map
+	 * @return an unmodifiable view of the entries map
 	 */
-	public Map<String, Double> getEntries() { return entries; }
+	public Map<String, Double> getEntries() { return Collections.unmodifiableMap(entries); }
 
 	/**
 	 * Replaces the counts map with the specified map.
 	 * The total count is recalculated from the new counts.
 	 *
 	 * <p>The contents of {@code counts} are copied into a new synchronized map, so later changes
-	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}.</p>
+	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
+	 * copy and the recomputed count are both made under the lock {@link #addEntry} updates under,
+	 * so the replacement is ordered entirely before or entirely after any concurrent entry.</p>
 	 *
 	 * @param counts the new counts map
 	 */
 	public void setCounts(Map<String, Integer> counts) {
-		Map<String, Integer> copy = Collections.synchronizedMap(new HashMap<>(counts));
 		synchronized (aggregateLock) {
-			this.counts = copy;
-			this.count = counts.values().stream().mapToInt(Integer::intValue).sum();
+			this.counts = Collections.synchronizedMap(new HashMap<>(counts));
+			this.count = this.counts.values().stream().mapToInt(Integer::intValue).sum();
 		}
 	}
 
 	/**
-	 * Returns the map of entry names to occurrence counts.
+	 * Returns a read-only view of the map of entry names to occurrence counts. The view reflects
+	 * later entries; to walk it while other threads may record entries, use {@link #snapshot()}.
+	 * Synchronizing on the view does not exclude writers.
 	 *
-	 * @return the counts map
+	 * @return an unmodifiable view of the counts map
 	 */
-	public Map<String, Integer> getCounts() { return counts; }
+	public Map<String, Integer> getCounts() { return Collections.unmodifiableMap(counts); }
 
 	/**
 	 * Computes the average value for each time interval.
@@ -364,7 +373,7 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * Prints all entries to the console.
 	 */
 	public void print() {
-		getEntries().forEach((k, v) ->
+		snapshot().getEntries().forEach((k, v) ->
 				log(k + " - " + v.longValue()));
 	}
 
@@ -399,19 +408,15 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * count, and the copied counts sum to the copied total count. Reading the live maps from
 	 * {@link #getEntries()} and {@link #getCounts()} while other threads record entries offers
 	 * neither guarantee, and iterating them can throw
-	 * {@link java.util.ConcurrentModificationException}. The copy is also taken while holding each
-	 * synchronized map's own lock, so a caller that changes the map returned by
-	 * {@link #getEntries()} or {@link #getCounts()} cannot race with it.
+	 * {@link java.util.ConcurrentModificationException}. Every change to the maps is made under
+	 * the lock the copy is taken under, and callers only ever receive read-only views of them, so
+	 * no other lock is needed and none a caller holds can block the copy.
 	 *
 	 * @return an immutable snapshot of this metric
 	 */
 	public Snapshot snapshot() {
 		synchronized (aggregateLock) {
-			synchronized (entries) {
-				synchronized (counts) {
-					return new Snapshot(entries, counts, count, total);
-				}
-			}
+			return new Snapshot(entries, counts, count, total);
 		}
 	}
 
