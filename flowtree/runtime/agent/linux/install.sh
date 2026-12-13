@@ -214,14 +214,14 @@ echo ""
 # ── Build ──────────────────────────────────────────────────────────
 
 build_runtime
+# The worker image each container Node starts per job, built into that
+# Node's own daemon. Built before the swap, so a failed image build leaves
+# the installed runtime exactly as it was.
+build_worker_images
 
 # ── Stage and swap ─────────────────────────────────────────────────
 
 stage_runtime
-
-# The worker image each container Node starts per job, built into that
-# Node's own daemon, and the properties carrying the node list.
-build_worker_images
 install_agent_properties
 # The launcher is replaced the same way: Restart=always may start it at any
 # moment, and must never execute a partially copied script.

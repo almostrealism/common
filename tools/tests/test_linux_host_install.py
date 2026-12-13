@@ -114,6 +114,7 @@ _FAKE_DOCKER = r"""#!/bin/bash
 [ -n "${FAKE_DOCKER_LOG:-}" ] && echo "$*" >> "${FAKE_DOCKER_LOG}"
 for arg in "$@"; do
     [ "$arg" = info ] && exit "${FAKE_DOCKER_INFO_RC:-0}"
+    [ "$arg" = build ] && exit "${FAKE_DOCKER_BUILD_RC:-0}"
 done
 exit 0
 """
@@ -225,7 +226,7 @@ class _InstallFixture(unittest.TestCase):
         self.pids.append(pid)
         return pid
 
-    def run_install(self, *args, timeout_seconds="20", **env_overrides):
+    def run_install(self, *args, timeout_seconds="20", build=False, **env_overrides):
         env = {
             "PATH": self.bin + os.pathsep + "/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": self.home,
@@ -234,7 +235,8 @@ class _InstallFixture(unittest.TestCase):
             "CONNECT_TIMEOUT_SECONDS": timeout_seconds,
         }
         env.update(env_overrides)
-        return subprocess.run(["bash", self.install_sh, "--no-build", *args],
+        flags = [] if build else ["--no-build"]
+        return subprocess.run(["bash", self.install_sh, *flags, *args],
                               capture_output=True, text=True, env=env, timeout=90)
 
     def render(self):
@@ -486,6 +488,37 @@ class PreconditionTests(_InstallFixture):
         self.assertIn("is not registered", result.stderr)
         self.assertFalse(any(" build " in " %s " % call for call in _read(log).splitlines()))
 
+    def test_failed_worker_image_build_leaves_the_installed_runtime_alone(self):
+        self.use_fake_tools_only()
+        self.render()
+        lib = os.path.join(self.agent_home, "lib")
+        provenance = _read(os.path.join(lib, "BUILD_PROVENANCE"))
+        properties = os.path.join(self.agent_home, "conf", "agent.properties")
+        installed_properties = _read(properties)
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=native\nnodes.1.kind=docker\nnodes.1.image=flowtree/agent:latest\n")
+        log = os.path.join(self.tmp, "docker.log")
+        result = self.run_install(build=True, FAKE_DOCKER_LOG=log, FAKE_DOCKER_BUILD_RC="1")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("Building the agent worker image flowtree/agent:latest", result.stdout)
+        self.assertTrue(any(call.startswith("build ") for call in _read(log).splitlines()))
+        self.assertEqual(provenance, _read(os.path.join(lib, "BUILD_PROVENANCE")))
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib.previous")))
+        self.assertFalse(os.path.exists(os.path.join(self.agent_home, "lib.staging")))
+        self.assertEqual(installed_properties, _read(properties))
+        self.assertNotIn("is not registered", result.stderr)
+
+    def test_successful_worker_image_build_proceeds_to_the_swap(self):
+        self.use_fake_tools_only()
+        _write(os.path.join(self.agent_home, "nodes.properties"),
+               "nodes.0.kind=native\nnodes.1.kind=docker\nnodes.1.image=flowtree/agent:latest\n")
+        result = self.run_install(build=True)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("is not registered", result.stderr)
+        self.assertIn("built=true", _read(os.path.join(self.agent_home, "lib", "BUILD_PROVENANCE")))
+        self.assertIn("nodes.1.kind=docker",
+                      _read(os.path.join(self.agent_home, "conf", "agent.properties")))
+
     def test_env_file_readable_by_other_accounts_is_refused(self):
         for mode in (0o644, 0o640, 0o604, 0o620, 0o602):
             with self.subTest(mode=oct(mode)):
@@ -683,6 +716,15 @@ class WorkerImageTests(unittest.TestCase):
 
     def test_native_only_node_list_builds_no_image(self):
         self.assertEqual([], self.build("nodes.0.kind=native\nnodes.1.kind=native\n"))
+
+    def test_each_installer_builds_worker_images_before_the_swap(self):
+        for installer in ("macos/install.sh", "linux/install.sh"):
+            text = _read(os.path.join(_AGENT_DIR, installer))
+            images = text.find("\nbuild_worker_images\n")
+            swap = text.find("\nstage_runtime\n")
+            self.assertGreater(images, 0, installer)
+            self.assertGreater(swap, 0, installer)
+            self.assertLess(images, swap, installer)
 
 
 class AgentToolPathTests(unittest.TestCase):
