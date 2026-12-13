@@ -69,7 +69,7 @@ The controller generates a temporary HMAC token at job submission time:
 | `github_pr_conversation` | Get PR conversation (issue comments) |
 | `github_pr_reply` | Reply to a review comment |
 | `github_list_open_prs` | List open pull requests |
-| `github_pr_labels` | Read a PR's labels and draft status |
+| `github_pr_labels` | Read a PR's labels, draft status and merge state (merged, merged_at, base_branch) by number |
 | `github_create_pr` | Create a pull request |
 | `github_update_pr` | Change an existing pull request's title and/or description |
 | `github_set_pr_state` | Close or reopen a pull request (state only) |

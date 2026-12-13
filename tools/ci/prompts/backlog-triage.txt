@@ -153,10 +153,12 @@ drops out at once.
 A patch-id match is only a candidate. The fetched heads include open pull
 requests, pull requests closed without merging, and ones merged outside the
 window, and any of them can carry the same patch as a commit pushed directly.
-Before you accept a match, confirm the pull request was merged in the window:
-`github_pr_labels` with its `pr_number` gives its `head_branch`, and
-`github_pr_find` with that branch and `state="merged"` must return the same
-`number`, `merged` true and a `merged_at` no earlier than ${LOOKBACK_SINCE}.
+Before you accept a match, confirm the pull request was merged in the window
+by looking it up by number: `github_pr_labels` with its `pr_number` must report
+`merged` true, a `base_branch` of `${BASE_BRANCH}` and a `merged_at` no earlier
+than ${LOOKBACK_SINCE}. Look it up by number, not by branch: a lookup by head
+branch misses a pull request opened from a fork and returns only one of the
+pull requests that reused a branch name.
 A candidate that fails this check is not the commit's pull request; try the
 next match. A confirmed match names the pull request; a commit with no confirmed
 match was pushed directly and has no review to read. Count the pull requests,

@@ -1037,19 +1037,23 @@ class PromptBuilderTests(unittest.TestCase):
         """The fetched heads include open, unmerged and out-of-window pull
         requests, any of which can share a patch with a direct push, so the
         rendered prompt treats a patch-id match only as a candidate and has the
-        round confirm through GitHub that the pull request was merged no
-        earlier than the substituted window start before accepting it."""
+        round confirm through GitHub, looking the pull request up by number,
+        that it was merged into the base branch no earlier than the substituted
+        window start before accepting it. A lookup by head branch misses fork
+        pull requests and reused branch names, so the prompt must not use one."""
         result = self._render_backlog_triage("1")
         self.assertEqual(0, result.returncode, result.stderr)
         text = " ".join(_read(self.output).split())
         self.assertIn("A patch-id match is only a candidate.", text)
         for phrase in ("open pull requests", "closed without merging",
-                       "`github_pr_labels`", "`head_branch`",
-                       '`github_pr_find` with that branch and `state="merged"`',
-                       "same `number`", "`merged` true",
+                       "`github_pr_labels` with its `pr_number`",
+                       "`merged` true", "a `base_branch` of `master`",
+                       "Look it up by number, not by branch",
+                       "opened from a fork", "reused a branch name",
                        "no confirmed match was pushed directly"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+        self.assertNotIn('`github_pr_find` with that branch', text)
         self.assertRegex(text, r"`merged_at` no earlier than "
                                r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 
