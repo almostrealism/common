@@ -18,6 +18,7 @@ package io.almostrealism.expression.test;
 
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.collect.CollectionExpression;
+import io.almostrealism.collect.ConstantCollectionExpression;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.expression.Cast;
 import io.almostrealism.expression.Expression;
@@ -315,6 +316,32 @@ public class MinMaxRectifyExpressionTests extends TestSuiteBase implements Expre
 		assertZeroDelta(Max.of(value, count).delta(constantZero(shape)), shape);
 		assertZeroDelta(count.toDouble().delta(constantZero(shape)), shape);
 		assertZeroDelta(value.toInt().delta(constantZero(shape)), shape);
+	}
+
+	/**
+	 * Differentiating with respect to the cast operand itself separates the two {@link Cast}
+	 * derivatives: a cast to floating point passes the operand derivative (one) through, while a
+	 * truncating cast is piecewise constant and has a zero derivative.
+	 */
+	@Test(timeout = 30000)
+	public void castDeltaFollowsOperandOnlyWhenFloatingPoint() {
+		TraversalPolicy shape = new TraversalPolicy(3);
+		ArrayVariable<Integer> counts = new ArrayVariable<>(Integer.class, "n", e(8));
+		ArrayVariable<Double> values = new ArrayVariable<>(Double.class, "v", e(8));
+		Expression count = new InstanceReference<>(counts, e(0), e(0));
+		Expression<Double> value = new InstanceReference<>(values, e(0), e(0));
+
+		CollectionExpression<?> widened = count.toDouble()
+				.delta(new ConstantCollectionExpression(shape, count));
+		CollectionExpression<?> truncated = Cast.of(Integer.class, Cast.INT_NAME, value)
+				.delta(new ConstantCollectionExpression(shape, value));
+
+		Assert.assertEquals(shape.getTotalSize(), widened.getShape().getTotalSize());
+		for (int i = 0; i < shape.getTotalSize(); i++) {
+			Assert.assertEquals(1.0, widened.getValueAt(e(i)).doubleValue().getAsDouble(), 0.0);
+		}
+
+		assertZeroDelta(truncated, shape);
 	}
 
 	/**
