@@ -1534,6 +1534,8 @@ public class CodingAgentJobFactory extends AbstractJobFactory implements Console
     private void setEnforcementFlag(String key, String value) {
         switch (key) {
             case "dedupMode":
+                // TODO(review): set() has already called super.set, so a refused mode stays in properties and encode() re-emits it
+                JobFactory.requireUnencodedEntry(key, value);
                 this.deduplicationMode = value;
                 return;
             case "maxDedupPasses":

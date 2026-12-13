@@ -141,13 +141,21 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 * the required-labels map so that Node targeting constraints survive the
 	 * encode/decode round-trip. For example, setting key {@code "req.platform"}
 	 * with value {@code "macos"} is equivalent to calling
-	 * {@link #setRequiredLabel(String, String) setRequiredLabel("platform", "macos")}.</p>
+	 * {@link #setRequiredLabel(String, String) setRequiredLabel("platform", "macos")},
+	 * and is checked the same way before anything is stored, so a decoded payload
+	 * cannot carry a label that would not encode as written.</p>
 	 *
 	 * @param key   the property name
 	 * @param value the property value
+	 * @throws IllegalArgumentException if {@code key} names a required label that
+	 *                                  cannot be encoded as written
 	 */
 	@Override
 	public void set(String key, String value) {
+		if (key.startsWith("req.")) {
+			JobFactory.requireUnencodedEntry(key, value);
+		}
+
 		properties.put(key, value);
 		if (key.startsWith("req.")) {
 			requiredLabels.put(key.substring(4), value);
@@ -177,11 +185,17 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 * by {@link #setRequiredLabel(String, String)}, and is available to a caller
 	 * that needs to refuse a label before it has a factory to set it on.
 	 *
-	 * @param key   the label key
+	 * @param key   the label key; {@code null} is refused, since it would be
+	 *              written as the literal key {@code "null"}
 	 * @param value the required value
-	 * @throws IllegalArgumentException if the label would not decode as written
+	 * @throws IllegalArgumentException if the key is {@code null} or the label
+	 *                                  would not decode as written
 	 */
 	public static void requireEncodableLabel(String key, String value) {
+		if (key == null) {
+			throw new IllegalArgumentException("A required label must have a key");
+		}
+
 		JobFactory.requireUnencodedEntry("req." + key, value);
 	}
 

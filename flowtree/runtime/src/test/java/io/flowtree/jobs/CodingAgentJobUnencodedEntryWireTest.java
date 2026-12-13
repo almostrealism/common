@@ -26,6 +26,7 @@ import java.util.Map;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -106,6 +107,55 @@ public class CodingAgentJobUnencodedEntryWireTest extends TestSuiteBase {
         assertNotNull("the job must decode", decodedJob);
         assertTrue(decodedJob.getRequiredLabels().isEmpty());
         assertEquals(CodingAgentJob.DEDUP_NONE, decodedJob.getDeduplicationMode());
+    }
+
+    /**
+     * A deduplication mode that would move an entry boundary is refused when it
+     * is set directly on a job, and a job left unchanged still encodes the mode
+     * it had.
+     */
+    @Test(timeout = 30000)
+    public void unencodableModesAreRefusedOnTheJob() {
+        CodingAgentJobFactory factory = new CodingAgentJobFactory(PROMPT);
+        factory.setDeduplicationMode(CodingAgentJob.DEDUP_LOCAL);
+        CodingAgentJob job = (CodingAgentJob) factory.nextJob();
+
+        for (String value : REFUSED_VALUES) {
+            assertRefused(() -> job.setDeduplicationMode(value), value);
+        }
+
+        assertEquals(CodingAgentJob.DEDUP_LOCAL, job.getDeduplicationMode());
+        CodingAgentJob decodedJob = (CodingAgentJob) Job.decode(job.encode());
+        assertNotNull("the job must decode", decodedJob);
+        assertEquals(CodingAgentJob.DEDUP_LOCAL, decodedJob.getDeduplicationMode());
+    }
+
+    /**
+     * A received payload that carries a deduplication mode or a required label
+     * that would not encode again as written is refused by both decoders, so it
+     * can never be stored and re-emitted with a different entry boundary. The
+     * factory decoder discards the whole factory; the job decoder stops at the
+     * refused entry, so the job it returns does not carry the refused value.
+     */
+    @Test(timeout = 30000)
+    public void decodersRefuseUnencodableEntries() {
+        CodingAgentJobFactory factory = new CodingAgentJobFactory(PROMPT);
+        String factoryWire = factory.encode();
+        String jobWire = factory.nextJob().encode();
+        assertNotNull("the unmodified factory must decode", JobFactory.decode(factoryWire));
+        assertNotNull("the unmodified job must decode", Job.decode(jobWire));
+
+        for (String entry : new String[] { "::dedupMode:=trailing:", "::dedupMode:=trailing\\",
+                "::req.platform:=trailing:", "::req.platform:=a\\::b" }) {
+            assertNull("factory entry " + entry + " must not decode", JobFactory.decode(factoryWire + entry));
+
+            CodingAgentJob decodedJob = (CodingAgentJob) Job.decode(jobWire + entry);
+            assertNotNull("the job decoder returns the entries before the refused one", decodedJob);
+            assertEquals(PROMPT, decodedJob.getPrompt());
+            assertEquals(CodingAgentJob.DEDUP_NONE, decodedJob.getDeduplicationMode());
+            assertTrue(decodedJob.getRequiredLabels().isEmpty());
+            assertEquals(jobWire, decodedJob.encode());
+        }
     }
 
     /**

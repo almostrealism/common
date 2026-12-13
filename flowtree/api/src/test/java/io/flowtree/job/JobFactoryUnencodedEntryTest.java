@@ -106,6 +106,52 @@ public class JobFactoryUnencodedEntryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A {@code null} label key is refused rather than written as the literal
+	 * key {@code "null"}, which would decode as a different label.
+	 */
+	@Test(timeout = 10000)
+	public void nullLabelKeyIsRefused() {
+		LabelledFactory factory = new LabelledFactory();
+
+		assertRefused(() -> factory.setRequiredLabel(null, "macos"), "null");
+		assertRefused(() -> AbstractJobFactory.requireEncodableLabel(null, "macos"), "null");
+
+		Assert.assertTrue(factory.getRequiredLabels().isEmpty());
+		Assert.assertEquals(LabelledFactory.class.getName(), factory.encode());
+	}
+
+	/**
+	 * A required label set through the generic {@link AbstractJobFactory#set(String, String)},
+	 * the path decoding uses, is checked like one set through
+	 * {@link AbstractJobFactory#setRequiredLabel(String, String)}: a refused label
+	 * stores nothing, and an encoded payload carrying one does not decode.
+	 */
+	@Test(timeout = 10000)
+	public void unencodableLabelsAreRefusedThroughGenericSetAndDecode() {
+		LabelledFactory factory = new LabelledFactory();
+		for (String value : REFUSED_VALUES) {
+			assertRefused(() -> factory.set("req.platform", value), value);
+		}
+
+		Assert.assertTrue(factory.getRequiredLabels().isEmpty());
+		Assert.assertNull(factory.get("req.platform"));
+		Assert.assertEquals(LabelledFactory.class.getName(), factory.encode());
+
+		String prefix = LabelledFactory.class.getName() + "::before:=first";
+		Assert.assertNull("an escaped separator in a label value must not decode",
+				JobFactory.decode(prefix + "::req.platform:=a\\::b"));
+		Assert.assertNull("a trailing label value ending with : must not decode",
+				JobFactory.decode(prefix + "::req.platform:=trailing:"));
+		Assert.assertNull("a trailing label value ending with \\ must not decode",
+				JobFactory.decode(prefix + "::req.platform:=trailing\\"));
+
+		LabelledFactory decoded = (LabelledFactory) JobFactory.decode(prefix + "::req.platform:=macos");
+		Assert.assertNotNull("an encodable label must still decode", decoded);
+		Assert.assertEquals(Map.of("platform", "macos"), decoded.getRequiredLabels());
+		Assert.assertEquals("first", decoded.get("before"));
+	}
+
+	/**
 	 * The general check refuses keys that are empty, start with {@code /} (which
 	 * would join the entry to the one before it) or carry a separator, and
 	 * accepts a {@code null} value, which is never written.
