@@ -331,12 +331,25 @@ public class DiffusionNoiseScheduler implements CodeFeatures {
 	}
 
 	/**
-	 * Creates timestep indices for DDIM sampling with fewer steps.
+	 * Creates timestep indices for DDIM sampling with fewer steps, evenly spaced from
+	 * the last (highest-noise) training timestep down to zero. A single inference step
+	 * samples at the highest-noise timestep alone, since sampling must begin from pure
+	 * noise.
 	 *
-	 * @param numInferenceSteps Number of steps for inference (e.g., 50)
-	 * @return Array of timestep indices
+	 * @param numInferenceSteps Number of steps for inference (e.g., 50); at least one
+	 * @return Array of timestep indices, in descending order
+	 * @throws IllegalArgumentException if {@code numInferenceSteps} is less than one
 	 */
 	public int[] getDDIMTimesteps(int numInferenceSteps) {
+		if (numInferenceSteps < 1) {
+			throw new IllegalArgumentException(
+					"numInferenceSteps must be at least 1 (was " + numInferenceSteps + ")");
+		}
+
+		if (numInferenceSteps == 1) {
+			return new int[] { numSteps - 1 };
+		}
+
 		int[] timesteps = new int[numInferenceSteps];
 		double step = (double) (numSteps - 1) / (numInferenceSteps - 1);
 		for (int i = 0; i < numInferenceSteps; i++) {

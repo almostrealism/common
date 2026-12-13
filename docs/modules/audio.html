@@ -155,7 +155,7 @@
                     </div>
                     <div class="class-item">
                         <h4>BatchedPatternRenderer</h4>
-                        <p>Batched render path for pattern layers (the a2 dispatch). Owns the per-note scalar column layout (<code>getSssScalarColumns</code>, <code>sssRatioColumn</code>, <code>sssFilterAdsrColumn</code>, etc.) so the dispatch uploads one contiguous store instead of one buffer per scalar.</p>
+                        <p>Batched render path for pattern layers. Owns the per-note scalar column layout (<code>getSssScalarColumns</code>, <code>sssRatioColumn</code>, <code>sssFilterAdsrColumn</code>, etc.) so the dispatch uploads one contiguous store instead of one buffer per scalar.</p>
                     </div>
                 </div>
 
@@ -234,7 +234,7 @@
                     </div>
                     <div class="class-item">
                         <h4>ContentIndex</h4>
-                        <p>Identifier → file lookup held by <a href="../apidocs/org/almostrealism/audio/AudioLibrary.html">AudioLibrary</a>. Populated by <code>indexFiles()</code> and the tree-refresh path; <code>replace()</code> swaps the entries wholesale rather than mutating, and the generation counter increments on every swap so a derivation made from it can notice the library has moved on.</p>
+                        <p>Identifier → file lookup held by <a href="../apidocs/org/almostrealism/audio/AudioLibrary.html">AudioLibrary</a>. Populated by <code>indexFiles()</code> and the tree-refresh path; <code>replace()</code> swaps the entries wholesale rather than mutating, and the generation counter increments on every swap so a derivation made from it can notice the library has moved on. Every path recorded for an identifier is kept, not only the one a lookup resolves to, so the index also reports byte-identical duplicates as <code>ContentGroup</code>s through <code>AudioLibrary.getContentGroups()</code>.</p>
                     </div>
                 </div>
 
