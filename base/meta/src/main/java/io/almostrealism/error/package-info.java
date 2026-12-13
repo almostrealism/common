@@ -15,11 +15,11 @@
  */
 
 /**
- * Language-level building blocks shared by every AR module.
+ * Attribution of rejected steps to the operations that requested them, shared by every AR module.
  *
- * <p>{@link io.almostrealism.lang.Try} runs a step on behalf of a named operation, so that a
+ * <p>{@link io.almostrealism.error.Try} runs a step on behalf of a named operation, so that a
  * general-purpose check describes a rejection in its own terms and the caller attributes it to the
  * operation that asked for it, instead of every such check accepting an operation name only for its
  * error message.</p>
  */
-package io.almostrealism.lang;
+package io.almostrealism.error;

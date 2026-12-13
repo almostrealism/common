@@ -18,7 +18,7 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.collect.CollectionExtent;
 import io.almostrealism.collect.TraversalPolicy;
-import io.almostrealism.lang.Try;
+import io.almostrealism.error.Try;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;

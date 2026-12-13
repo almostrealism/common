@@ -725,7 +725,7 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	 *
 	 * <p>The message of a rejection describes the two shapes only; a caller that joins them on behalf
 	 * of an operation attributes the rejection to it with
-	 * {@link io.almostrealism.lang.Try#forOperation Try.forOperation}.</p>
+	 * {@link io.almostrealism.error.Try#forOperation Try.forOperation}.</p>
 	 *
 	 * @param axis  the axis along which the two are joined
 	 * @param other the shape of the collection joined to one of this shape

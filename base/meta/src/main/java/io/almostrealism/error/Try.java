@@ -14,8 +14,7 @@
  * limitations under the License.
  */
 
-// TODO(review): io.almostrealism.lang is also an ar-code package with its own package-info; consider a package ar-meta owns alone.
-package io.almostrealism.lang;
+package io.almostrealism.error;
 
 import java.util.function.Supplier;
 
