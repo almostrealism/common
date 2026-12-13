@@ -20,6 +20,7 @@ import io.almostrealism.collect.CollectionExpression;
 import io.almostrealism.collect.DefaultCollectionExpression;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lang.Try;
 import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -395,7 +396,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * operand (a bound tensor or a producer the caller refreshes), normalized the way every other
 	 * operand is; its shape is read to size the output, and an operand the input's shape cannot be
 	 * joined with along the axis is rejected by
-	 * {@link TraversalPolicy#concat(String, int, TraversalPolicy)} when the stage is placed.
+	 * {@link TraversalPolicy#concat(int, TraversalPolicy)} when the stage is placed.
 	 *
 	 * <p>This is the composition primitive for joining a separately computed tensor onto the signal —
 	 * a learned token appended to each sequence segment, a duration or classification token added to a
@@ -418,7 +419,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		CollectionProducer other = normalizeToProducer(args.get(0), null, "concat_input() other");
 		TraversalPolicy otherShape = shape(other);
 		return inputShape -> {
-			TraversalPolicy outputShape = inputShape.concat("concat_input()", axis, otherShape);
+			TraversalPolicy outputShape = Try.forOperation("concat_input()", () -> inputShape.concat(axis, otherShape));
 			return layer("concat_input", inputShape, outputShape,
 					input -> (CollectionProducer) concat(outputShape, c(input), other));
 		};
@@ -438,7 +439,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * one {@code [k, dim]} set of learned tokens goes in front of the sequence of every batch entry of
 	 * a {@code [batch, length, dim]} input; the axis must then be one of the operand's own axes. The
 	 * operand, so shared, must then agree with the input as {@code concat_input} requires, which
-	 * {@link TraversalPolicy#concat(String, int, TraversalPolicy)} checks when the stage is placed.</p>
+	 * {@link TraversalPolicy#concat(int, TraversalPolicy)} checks when the stage is placed.</p>
 	 *
 	 * <p>Any arguments after the axis, {@code prepend(other, axis, w1..wN)}, are the collections
 	 * {@code other} is built from; the non-null ones are registered as the layer's learnable weights,
@@ -471,7 +472,8 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			for (int i = shared - 1; i >= 0; i--) {
 				item = item.prependDimension(inputShape.length(i));
 			}
-			TraversalPolicy outputShape = inputShape.concat("prepend()", axis, item);
+			TraversalPolicy joined = item;
+			TraversalPolicy outputShape = Try.forOperation("prepend()", () -> inputShape.concat(axis, joined));
 			return layer("prepend", inputShape, outputShape,
 					input -> concat(outputShape, other, c(input)), weights);
 		};

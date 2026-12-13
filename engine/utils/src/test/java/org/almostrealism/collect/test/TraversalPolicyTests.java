@@ -18,6 +18,7 @@ package org.almostrealism.collect.test;
 
 import io.almostrealism.collect.CollectionExtent;
 import io.almostrealism.collect.TraversalPolicy;
+import io.almostrealism.lang.Try;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -605,36 +606,36 @@ public class TraversalPolicyTests extends TestSuiteBase {
 	}
 
 	/**
-	 * {@link TraversalPolicy#concat(String, int, TraversalPolicy)} adds the length of the joined
+	 * {@link TraversalPolicy#concat(int, TraversalPolicy)} adds the length of the joined
 	 * shape on the joined axis to this shape's own and keeps every other axis, along the first axis
 	 * and along an inner one alike, and keeps the traversal axis of this shape.
 	 */
 	@Test(timeout = 10000)
 	public void concatLengthensTheJoinedAxis() {
 		TraversalPolicy inner = new TraversalPolicy(2, 3, 4).traverse(1)
-				.concat("op", 1, new TraversalPolicy(2, 5, 4));
+				.concat(1, new TraversalPolicy(2, 5, 4));
 		Assert.assertTrue(inner.equalsIgnoreAxis(new TraversalPolicy(2, 8, 4)));
 		Assert.assertEquals(1, inner.getTraversalAxis());
 
-		TraversalPolicy first = new TraversalPolicy(2, 3).concat("op", 0, new TraversalPolicy(1, 3));
+		TraversalPolicy first = new TraversalPolicy(2, 3).concat(0, new TraversalPolicy(1, 3));
 		Assert.assertTrue(first.equalsIgnoreAxis(new TraversalPolicy(3, 3)));
 	}
 
 	/**
-	 * {@link TraversalPolicy#concat(String, int, TraversalPolicy)} rejects an axis the shape does
+	 * {@link TraversalPolicy#concat(int, TraversalPolicy)} rejects an axis the shape does
 	 * not have, a shape with another number of dimensions, and a shape that differs on an axis other
-	 * than the joined one, with a message naming the operation.
+	 * than the joined one, with a message that {@link Try#forOperation} attributes to the operation.
 	 */
 	@Test(timeout = 10000)
 	public void concatRejectsShapesItCannotJoin() {
 		TraversalPolicy shape = new TraversalPolicy(2, 3, 4);
 		TraversalPolicy same = new TraversalPolicy(2, 3, 4);
-		assertRejected("op axis 3 is out of range", () -> shape.concat("op", 3, same));
-		assertRejected("op axis -1 is out of range", () -> shape.concat("op", -1, same));
+		assertRejected("op axis 3 is out of range", () -> Try.forOperation("op", () -> shape.concat(3, same)));
+		assertRejected("op axis -1 is out of range", () -> Try.forOperation("op", () -> shape.concat(-1, same)));
 		assertRejected("op cannot join (3, 4) to (2, 3, 4), which has another number of dimensions",
-				() -> shape.concat("op", 1, new TraversalPolicy(3, 4)));
+				() -> Try.forOperation("op", () -> shape.concat(1, new TraversalPolicy(3, 4))));
 		assertRejected("op cannot join (2, 1, 5) to (2, 3, 4) along axis 1; they differ on axis 2",
-				() -> shape.concat("op", 1, new TraversalPolicy(2, 1, 5)));
+				() -> Try.forOperation("op", () -> shape.concat(1, new TraversalPolicy(2, 1, 5))));
 	}
 
 	/**

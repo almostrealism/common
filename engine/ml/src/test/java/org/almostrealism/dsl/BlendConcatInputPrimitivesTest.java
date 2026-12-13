@@ -496,7 +496,7 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 	/**
 	 * Asserts that building a {@code concat_input} or {@code prepend} fixture layer with the given
 	 * operand is rejected: with a {@link PdslParseException} from the built-in itself, or with the
-	 * {@link IllegalArgumentException} that {@link TraversalPolicy#concat(String, int, TraversalPolicy)}
+	 * {@link IllegalArgumentException} that {@link TraversalPolicy#concat(int, TraversalPolicy)}
 	 * throws for an operand the input cannot be joined with.
 	 *
 	 * @param name       the fixture layer

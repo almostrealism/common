@@ -177,13 +177,14 @@ public interface PdslPrimitiveContext {
 	 *
 	 * @param contextName human-readable identifier for error messages, such as {@code "scale()"}
 	 * @param values      the weight arguments, in order
+	 * @param <T>         the type of the weight arguments as the caller holds them
 	 * @return the bound weights, in argument order
 	 * @throws PdslParseException if a value is neither {@code null} nor a bound tensor
 	 */
-	static List<PackedCollection> toWeights(String contextName, List<Object> values) {
+	static <T> List<PackedCollection> toWeights(String contextName, List<T> values) {
 		List<PackedCollection> weights = new ArrayList<>();
 		for (int i = 0; i < values.size(); i++) {
-			Object weight = values.get(i);
+			T weight = values.get(i);
 			if (weight == null) {
 				continue;
 			}
