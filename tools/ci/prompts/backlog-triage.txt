@@ -129,7 +129,25 @@ git rather than guessing:
 
 A merge commit reads `Merge pull request #<number> from <owner>/<branch>`; a
 squash merge ends its subject with `(#<number>)`. Every such number is a merged
-pull request in the window. Count them, and review all of them, not a sample.
+pull request in the window.
+
+A first-parent commit whose subject names no number is either a direct push or
+part of a rebase merge, which replays a pull request's commits under their own
+subjects. Do not skip those: map each to its pull request through the pull
+request refs and patch ids, since a rebased commit keeps its patch but not its
+hash:
+
+    git fetch origin '+refs/pull/*/head:refs/remotes/origin/pull/*'
+    git show <commit> | git patch-id --stable
+    git log -p origin/pull/<number> --not origin/${BASE_BRANCH} | git patch-id --stable
+
+The first command fetches every pull request's head as `origin/pull/<number>`;
+the second gives the commit's patch id; the third gives the patch ids of a pull
+request's commits that are not on the base branch. Compare against the heads
+whose last commit falls in the window and whose number is not already in your
+list (`git for-each-ref --sort=-committerdate refs/remotes/origin/pull`). A match
+names the pull request; a commit that matches none was pushed directly and has no
+review to read. Count the pull requests, and review all of them, not a sample.
 
 **Read every review surface of each one.** A pull request has three, and each
 tool reads exactly one:

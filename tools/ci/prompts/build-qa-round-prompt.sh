@@ -174,7 +174,7 @@ except ValueError:
 if not math.isfinite(interval) or interval < 0:
     sys.stderr.write("MIN_INTERVAL_DAYS must be a non-negative number of days: %r\n" % raw)
     sys.exit(1)
-days = max(math.ceil(interval * 1.5), math.floor(interval) + 1)
+days = max(math.ceil(interval * 1.5), math.ceil(interval + 1))
 now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
 since = now - datetime.timedelta(days=days)
 print("%d %s" % (days, since.strftime("%Y-%m-%dT%H:%M:%SZ")))

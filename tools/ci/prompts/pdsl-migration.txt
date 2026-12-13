@@ -108,7 +108,7 @@ left in Java is boilerplate that hides the asset from readers and is copied once
 **What a thin wrapper does, and nothing else.** A wrapper class:
 
 - names a `.pdsl` resource, or a few of them, usually as a `private static final String`
-  constant, and calls `PdslLoader.parseResource` on it (often re-parsing it on every call);
+  constant, and calls `PdslLoader.parseResource` on it;
 - creates, allocates or fetches weights — `new PackedCollection(...)` buffers that exist only
   to be handed to the program, or `StateDictionary` lookups by checkpoint key;
 - builds a `Map<String, Object>` of string keys — `args.put("batch", ...)`,
@@ -149,8 +149,8 @@ helper in the general PDSL layer (`PdslLoader`, `PdslInterpreter` and the rest o
 `domain/graph/src/main/java/org/almostrealism/dsl/`), where every caller can use it, rather than
 another per-model scaffold. Examples of the helpers that are missing or incomplete:
 
-- loading a PDSL program and building a named layer or model from it in one call, with the
-  parsed program cached rather than re-parsed per call;
+- loading a PDSL program and building a named layer or model from it in one call, on top of
+  the parse cache `parseResource` already keeps;
 - binding a weights source — a `StateDictionary`, a safetensors or protobuf checkpoint, or
   freshly initialised weights — to a program's declared parameters by name, so a caller does
   not repeat each parameter as a string key;
