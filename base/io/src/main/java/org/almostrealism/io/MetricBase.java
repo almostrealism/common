@@ -92,11 +92,16 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	/** The console to which interval summaries are logged. */
 	private Console console;
 
-	// TODO(review): reassigned by setEntries/setCounts under aggregateLock but read unlocked and not volatile
-	/** Map of entry names to their accumulated values. */
-	protected Map<String, Double> entries;
-	/** Map of entry names to their occurrence counts. */
-	protected Map<String, Integer> counts;
+	/**
+	 * Map of entry names to their accumulated values. It is never replaced, only changed under
+	 * {@link #aggregateLock}, so the read-only view {@link #getEntries()} returns stays live.
+	 */
+	private final Map<String, Double> entries;
+	/**
+	 * Map of entry names to their occurrence counts. It is never replaced, only changed under
+	 * {@link #aggregateLock}, so the read-only view {@link #getCounts()} returns stays live.
+	 */
+	private final Map<String, Integer> counts;
 	/** Map of interval indices to their accumulated totals. */
 	protected Map<Long, Double> intervalTotals;
 	/** Map of interval indices to their occurrence counts. */
@@ -276,24 +281,29 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * the two calls, or after restoring maps whose keys differ, can hold an entry with no count.
 	 * Readers of a snapshot treat a missing count as zero.</p>
 	 *
-	 * <p>The contents of {@code entries} are copied into a new synchronized map, so later changes
+	 * <p>The contents of {@code entries} are copied into this metric's own map, so later changes
 	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
 	 * copy and the recomputed total are both made under the lock {@link #addEntry} updates under,
-	 * so the replacement is ordered entirely before or entirely after any concurrent entry.</p>
+	 * so the replacement is ordered entirely before or entirely after any concurrent entry. The
+	 * map itself is kept, so views returned earlier by {@link #getEntries()} show the new contents.</p>
 	 *
 	 * @param entries the new entries map
 	 */
 	public void setEntries(Map<String, Double> entries) {
+		Map<String, Double> replacement = new HashMap<>(entries);
+
 		synchronized (aggregateLock) {
-			this.entries = Collections.synchronizedMap(new HashMap<>(entries));
-			this.total = this.entries.values().stream().mapToDouble(Double::doubleValue).sum();
+			this.entries.clear();
+			this.entries.putAll(replacement);
+			this.total = replacement.values().stream().mapToDouble(Double::doubleValue).sum();
 		}
 	}
 
 	/**
 	 * Returns a read-only view of the map of entry names to accumulated values. The view reflects
-	 * later entries; to walk it while other threads may record entries, use {@link #snapshot()}.
-	 * Synchronizing on the view does not exclude writers.
+	 * later entries, including a replacement by {@link #setEntries}; to walk it while other threads
+	 * may record entries, use {@link #snapshot()}. Synchronizing on the view does not exclude
+	 * writers.
 	 *
 	 * @return an unmodifiable view of the entries map
 	 */
@@ -303,24 +313,29 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * Replaces the counts map with the specified map.
 	 * The total count is recalculated from the new counts.
 	 *
-	 * <p>The contents of {@code counts} are copied into a new synchronized map, so later changes
+	 * <p>The contents of {@code counts} are copied into this metric's own map, so later changes
 	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
 	 * copy and the recomputed count are both made under the lock {@link #addEntry} updates under,
-	 * so the replacement is ordered entirely before or entirely after any concurrent entry.</p>
+	 * so the replacement is ordered entirely before or entirely after any concurrent entry. The
+	 * map itself is kept, so views returned earlier by {@link #getCounts()} show the new contents.</p>
 	 *
 	 * @param counts the new counts map
 	 */
 	public void setCounts(Map<String, Integer> counts) {
+		Map<String, Integer> replacement = new HashMap<>(counts);
+
 		synchronized (aggregateLock) {
-			this.counts = Collections.synchronizedMap(new HashMap<>(counts));
-			this.count = this.counts.values().stream().mapToInt(Integer::intValue).sum();
+			this.counts.clear();
+			this.counts.putAll(replacement);
+			this.count = replacement.values().stream().mapToInt(Integer::intValue).sum();
 		}
 	}
 
 	/**
 	 * Returns a read-only view of the map of entry names to occurrence counts. The view reflects
-	 * later entries; to walk it while other threads may record entries, use {@link #snapshot()}.
-	 * Synchronizing on the view does not exclude writers.
+	 * later entries, including a replacement by {@link #setCounts}; to walk it while other threads
+	 * may record entries, use {@link #snapshot()}. Synchronizing on the view does not exclude
+	 * writers.
 	 *
 	 * @return an unmodifiable view of the counts map
 	 */

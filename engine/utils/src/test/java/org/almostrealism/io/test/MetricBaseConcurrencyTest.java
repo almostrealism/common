@@ -493,6 +493,47 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that views taken from {@link MetricBase#getEntries()} and
+	 * {@link MetricBase#getCounts()} before {@link MetricBase#setEntries} and
+	 * {@link MetricBase#setCounts} show the restored contents afterwards, and keep reflecting
+	 * entries recorded after the restore. The setters replace the contents of the metric's maps
+	 * rather than the maps themselves, so a view never goes stale.
+	 */
+	@Test(timeout = 30000)
+	public void viewsTakenBeforeSettersReflectRestoredContents() {
+		DistributionMetric metric = new DistributionMetric("restored", 1.0);
+		metric.addEntry("old", 9.0);
+		Map<String, Double> entries = metric.getEntries();
+		Map<String, Integer> counts = metric.getCounts();
+
+		Map<String, Double> restoredEntries = new HashMap<>();
+		restoredEntries.put("a", 3.0);
+		restoredEntries.put("b", 5.0);
+		Map<String, Integer> restoredCounts = new HashMap<>();
+		restoredCounts.put("a", 2);
+		restoredCounts.put("b", 4);
+		metric.setEntries(restoredEntries);
+		metric.setCounts(restoredCounts);
+
+		Assert.assertEquals(restoredEntries, entries);
+		Assert.assertEquals(restoredCounts, counts);
+		Assert.assertFalse(entries.containsKey("old"));
+		Assert.assertEquals(6, metric.getCount());
+		Assert.assertEquals(8.0, metric.getTotal(), 0.0);
+
+		metric.addEntry("a", 1.0);
+		Assert.assertEquals(4.0, entries.get("a"), 0.0);
+		Assert.assertEquals(3, counts.get("a").intValue());
+
+		metric.setEntries(new HashMap<>());
+		metric.setCounts(new HashMap<>());
+		Assert.assertTrue(entries.isEmpty());
+		Assert.assertTrue(counts.isEmpty());
+		Assert.assertEquals(0, metric.getCount());
+		Assert.assertEquals(0.0, metric.getTotal(), 0.0);
+	}
+
+	/**
 	 * Verifies that a caller holding the monitor of a map returned by {@link MetricBase#getEntries()}
 	 * or {@link MetricBase#getCounts()} (the synchronized-map iteration protocol) cannot block
 	 * another thread's {@link MetricBase#snapshot()} or {@link MetricBase#addEntry}. If those
