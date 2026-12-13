@@ -24,6 +24,14 @@ ar-audio
 |   +-- WavFile           - WAV file I/O (RIFF/PCM format)
 |   +-- WaveOutput        - Audio output coordination
 |   +-- BatchedPatternRenderer - Batched four-kernel pattern-render dispatch; owns the bound scalar column layout consumed by BatchedPatternLayerRenderer
+|   +-- TimeStretchFeatures - Time-stretch and pitch-shift of WaveData
+|   +-- AudioLibrary      - Sample library: loading, analysis, similarity
+|   +-- SamplePackArchive - ZIP sample-pack import (returns a PackImportReport)
+|
++-- analysis/             - Musical Analysis
+|   +-- KeyEstimator      - Key estimation from chroma
+|   +-- KeyProfile        - Probe-tone key profiles
+|   +-- TempoEstimator    - Tempo estimation from onset periodicity
 |
 +-- sources/              - Signal Generators
 |   +-- OscillatorCell    - Shared oscillator scaffold (parameters, envelope, setup, tick)
@@ -44,12 +52,17 @@ ar-audio
 |   +-- DelayNetwork      - Delay lines and reverb
 |   +-- BasicDelayCell    - Simple delay effect
 |   +-- EnvelopeProcessor - ADSR envelope processing
+|   +-- AbstractEnvelopeProcessor - Shared ADSR parameter block and setters for envelope processors
+|   +-- AudioSumProvider  - Adds one buffer into another (optionally chained after a Semaphore)
 |
 +-- data/                 - Audio Data Management
 |   +-- WaveData          - Audio sample container with FFT
 |   +-- WaveDataProvider  - Abstract data source
 |   +-- FileWaveDataProvider - File-based audio loading
 |   +-- WaveDetails       - Audio file metadata
+|   +-- WaveDetailsFactory - Computes WaveDetails (frequency, features, tags, key, tempo)
+|   +-- WaveDetailsJobQueue - Background analysis worker
+|   +-- ContentIndex      - Identifier -> recorded paths; duplicate ContentGroups
 |
 +-- line/                 - Hardware Audio I/O
 |   +-- AudioLine         - Full-duplex audio interface
@@ -647,6 +660,7 @@ follow-up.
 ## See Also
 
 - [Audio Library Documentation](docs/AUDIO_LIBRARY.md) - Detailed AudioLibrary system docs
+- [Key and Tempo Estimation](docs/KEY_TEMPO_ESTIMATION.md) - KeyEstimator/TempoEstimator method and limits
 - [Compose Module](../../studio/compose/README.md) - Protobuf persistence, PrototypeDiscovery
 - [Graph Module](../../domain/graph/README.md) - Cell and temporal abstractions
 - [Time Module](../../compute/time/README.md) - Temporal processing
@@ -654,5 +668,5 @@ follow-up.
 - [Hardware Module](../../base/hardware/README.md) - GPU acceleration
 - [Internal Docs: CellList Architecture](../../docs/internals/celllist-architecture.md) - Detailed architecture
 - [Internal Docs: CellList Tick Ordering](../../docs/internals/celllist-tick-ordering.md) - Tick order details
-- [Internal Docs: CellList Fluent API](../docs/internals/celllist-fluent-api.md) - Fluent API reference
-- [Internal Docs: CellList Real-Time Streaming](../docs/internals/celllist-realtime-streaming.md) - Streaming details
+- [Internal Docs: CellList Fluent API](../../docs/internals/celllist-fluent-api.md) - Fluent API reference
+- [Internal Docs: CellList Real-Time Streaming](../../docs/internals/celllist-realtime-streaming.md) - Streaming details
