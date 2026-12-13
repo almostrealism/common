@@ -21,6 +21,7 @@ the one instruction that tells it what a reviewer has already asked for and what
 the branch left unfinished.
 """
 
+import datetime
 import os
 import re
 import subprocess
@@ -927,7 +928,28 @@ class PromptBuilderTests(unittest.TestCase):
         it exactly as qa-round.yaml does and proves it builds clean: no leftover
         placeholder, the round's repository substituted for ${REPO_URL}, and the
         shared raise-master-blocking.txt fragment expanded in place so the round
-        has the active-release mechanic the master blocker raise needs."""
+        has the active-release mechanic the master blocker raise needs. The
+        round's one-day interval reaches the builder as MIN_INTERVAL_DAYS, as
+        qa-round.yaml passes it, and becomes the merged-PR review window."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertIn("git@github.com:example/common.git", text)
+        # The shared fragment was expanded, not left as an @include line.
+        self.assertNotIn("@include", text)
+        for phrase in ("tracker_add_artifact", "origin/master", "send_message",
+                       "What stays with a person", "tracker_list_releases",
+                       "active release", "`ready` stage",
+                       "Unresolved review comments on merged pull requests",
+                       "include_resolved=true", "tracker_create_task"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def _render_backlog_triage(self, interval):
+        """Renders backlog-triage.txt through the qa-round builder the way
+        qa-round.yaml does, with ``interval`` as MIN_INTERVAL_DAYS (None leaves
+        it unset), and returns the completed process."""
         env = dict(os.environ)
         env.update({
             "BRANCH": "qa/backlog-triage-20261203-000000",
@@ -937,18 +959,71 @@ class PromptBuilderTests(unittest.TestCase):
         })
         env.pop("TEMPLATE_VARS", None)
         env.pop("LEADS_FILE", None)
+        env.pop("MIN_INTERVAL_DAYS", None)
+        if interval is not None:
+            env["MIN_INTERVAL_DAYS"] = interval
+        return subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+
+    def test_backlog_triage_review_window_is_derived_from_the_interval(self):
+        """The merged-PR window is about one and a half times the round's
+        interval, and always longer than it, measured back from the moment the
+        prompt is built: a one-day round looks back two days, a seven-day round
+        eleven. The rendered window names both its length and its UTC start, and
+        the git command the round runs uses that start."""
+        for interval, days in (("1", 2), ("2", 3), ("7", 11)):
+            with self.subTest(interval=interval):
+                before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+                result = self._render_backlog_triage(interval)
+                after = datetime.datetime.now(datetime.timezone.utc)
+                self.assertEqual(0, result.returncode, result.stderr)
+                text = _read(self.output)
+                match = re.search(r"the last (\d+) days, that is since\n?\s*"
+                                  r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", text)
+                self.assertIsNotNone(match, "the rendered window is missing")
+                self.assertEqual(days, int(match.group(1)))
+                since = datetime.datetime.strptime(match.group(2), "%Y-%m-%dT%H:%M:%SZ") \
+                    .replace(tzinfo=datetime.timezone.utc)
+                self.assertGreaterEqual(since, before - datetime.timedelta(days=days))
+                self.assertLessEqual(since, after - datetime.timedelta(days=days))
+                self.assertIn('git log --first-parent --since="%s"' % match.group(2), text)
+
+    def test_backlog_triage_without_an_interval_fails_rather_than_guessing(self):
+        """A caller that does not pass the interval leaves the window
+        placeholders unsubstituted, and the build fails rather than shipping a
+        prompt with a made-up window or a hole in it."""
+        result = self._render_backlog_triage(None)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("LOOKBACK_SINCE", result.stderr)
+
+    def test_pdsl_migration_renders_through_the_qa_round_builder(self):
+        """The PDSL migration round passes its template by path. Rendered
+        exactly as qa-round.yaml renders it, with its five-day interval, it must
+        build clean and carry the thin-wrapper migration and its helper
+        guidance."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/pdsl-20261213-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/pdsl-migration.txt",
+            "MIN_INTERVAL_DAYS": "5",
+        })
+        env.pop("TEMPLATE_VARS", None)
+        env.pop("LEADS_FILE", None)
         result = subprocess.run(
             ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
             env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(0, result.returncode, result.stderr)
         text = _read(self.output)
         self.assertNotRegex(text, _PLACEHOLDER)
-        self.assertIn("git@github.com:example/common.git", text)
-        # The shared fragment was expanded, not left as an @include line.
         self.assertNotIn("@include", text)
-        for phrase in ("tracker_add_artifact", "origin/master", "send_message",
-                       "What stays with a person", "tracker_list_releases",
-                       "active release", "`ready` stage"):
+        self.assertIn('"qa/pdsl-20261213-000000"', text)
+        for phrase in ("A second kind of migration: removing thin PDSL-loading wrappers",
+                       "What makes a wrapper worth keeping",
+                       "Build the helpers that make direct use easy",
+                       "never introduce a new class whose only job is to load an asset"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 

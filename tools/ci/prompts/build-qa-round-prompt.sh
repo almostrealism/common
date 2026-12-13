@@ -53,6 +53,21 @@
 #   FRAMEWORK_TRACKER_PROJECT - the tracker project a consuming repository files
 #                             its harness findings into; named only by the
 #                             consumer findings fragment.
+#   MIN_INTERVAL_DAYS    - the round's configured interval in days (qa-round.yaml
+#                          passes its min-interval-days input). When set, the
+#                          builder derives the round's look-back window from it
+#                          at the time the round runs and substitutes:
+#                            ${LOOKBACK_DAYS}  - 1.5 x the interval, rounded up,
+#                                                and always at least one day more
+#                                                than the interval, so a round
+#                                                that runs late still overlaps
+#                                                the previous one;
+#                            ${LOOKBACK_SINCE} - the UTC start of that window,
+#                                                e.g. 2026-12-11T18:00:00Z.
+#                          Unset leaves both unsubstituted, so a template that
+#                          names them fails the build rather than receiving a
+#                          made-up window. Neither may be set through
+#                          TEMPLATE_VARS: the window follows the interval.
 #   LEADS_FILE           - path to a file whose contents the round's workflow
 #                          computed before the prompt was built (e.g. the flaky
 #                          round's observed-flake evidence). Its text replaces
@@ -145,6 +160,30 @@ fi
 # TEMPLATE_VARS.
 NAMES=(BRANCH BASE_BRANCH REPO_URL REPORT_DIR LEADS)
 
+# The look-back window, derived from the round's interval at the moment the round
+# runs; see MIN_INTERVAL_DAYS in the header. Computed by python3, as TEMPLATE_VARS
+# is, so it does not depend on a GNU or BSD date.
+if [ -n "${MIN_INTERVAL_DAYS:-}" ]; then
+    WINDOW="$(python3 -c '
+import datetime, math, os, sys
+raw = os.environ["MIN_INTERVAL_DAYS"].strip()
+try:
+    interval = float(raw)
+except ValueError:
+    interval = -1.0
+if not math.isfinite(interval) or interval < 0:
+    sys.stderr.write("MIN_INTERVAL_DAYS must be a non-negative number of days: %r\n" % raw)
+    sys.exit(1)
+days = max(math.ceil(interval * 1.5), math.floor(interval) + 1)
+now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+since = now - datetime.timedelta(days=days)
+print("%d %s" % (days, since.strftime("%Y-%m-%dT%H:%M:%SZ")))
+')"
+    export LOOKBACK_DAYS="${WINDOW%% *}"
+    export LOOKBACK_SINCE="${WINDOW#* }"
+    NAMES+=(LOOKBACK_DAYS LOOKBACK_SINCE)
+fi
+
 if [ -n "${TEMPLATE_VARS:-}" ]; then
     # Captured by command substitution rather than read from a process
     # substitution, so that set -e fails the build when TEMPLATE_VARS is
@@ -153,7 +192,8 @@ if [ -n "${TEMPLATE_VARS:-}" ]; then
 import json, os, sys
 # Keys the build itself relies on: PATH (every sed/grep/mktemp it runs), the
 # three the workflow always supplies, the selector and the TEMPLATE_VARS name,
-# the fragment default set just above, and the GITHUB_/RUNNER_ runner space. A
+# the fragment default set just above, the interval and the look-back window
+# derived from it, and the GITHUB_/RUNNER_ runner space. A
 # caller supplying one of these as a template variable would override process
 # state the build depends on rather than fill a ${NAME} in its template, so the
 # builder refuses it instead of exporting it.
@@ -161,6 +201,7 @@ RESERVED = {
     "PATH", "HOME", "IFS",
     "BRANCH", "BASE_BRANCH", "REPO_URL", "LEADS",
     "PROMPT", "TEMPLATE_VARS", "TEST_RUNNER_FRAGMENT",
+    "MIN_INTERVAL_DAYS", "LOOKBACK_DAYS", "LOOKBACK_SINCE",
 }
 raw = os.environ.get("TEMPLATE_VARS", "").strip()
 if not raw:
