@@ -400,6 +400,62 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Verifies that {@link MetricBase#setEntries} and {@link MetricBase#setCounts} can restore a
+	 * metric from its own live views while other threads record new keys. The setters copy their
+	 * argument under the metric's lock, so walking the live view never races a writer, and every
+	 * restore is ordered entirely before or after each entry, leaving no entry lost.
+	 */
+	@Test(timeout = 30000)
+	public void restoreFromOwnViewsDuringAdd() throws Exception {
+		int threadCount = 4;
+		int entriesPerThread = 2000;
+		DistributionMetric metric = new DistributionMetric("restore-test", 1.0);
+
+		ExecutorService executor = Executors.newFixedThreadPool(threadCount + 1);
+		CyclicBarrier barrier = new CyclicBarrier(threadCount + 1);
+		AtomicBoolean writing = new AtomicBoolean(true);
+
+		List<Future<?>> writers = new ArrayList<>();
+		for (int t = 0; t < threadCount; t++) {
+			int threadId = t;
+			writers.add(executor.submit(() -> {
+				awaitQuietly(barrier);
+				for (int i = 0; i < entriesPerThread; i++) {
+					metric.addEntry("key-" + threadId + "-" + i, 2.0);
+				}
+			}));
+		}
+
+		Future<Integer> restorer = executor.submit(() -> {
+			awaitQuietly(barrier);
+			int restores = 0;
+			do {
+				metric.setEntries(metric.getEntries());
+				metric.setCounts(metric.getCounts());
+				restores++;
+			} while (writing.get());
+			return restores;
+		});
+
+		try {
+			for (Future<?> f : writers) {
+				f.get(20, TimeUnit.SECONDS);
+			}
+		} finally {
+			writing.set(false);
+		}
+
+		Assert.assertTrue(restorer.get(20, TimeUnit.SECONDS) > 0);
+		executor.shutdown();
+
+		int expected = threadCount * entriesPerThread;
+		Assert.assertEquals(expected, metric.getEntries().size());
+		Assert.assertEquals(expected, metric.getCounts().size());
+		Assert.assertEquals(expected, metric.getCount());
+		Assert.assertEquals(2.0 * expected, metric.getTotal(), 1e-6);
+	}
+
+	/**
 	 * Verifies that summaries tolerate restored state in which an entry has no count, as happens
 	 * when {@link MetricBase#setEntries} and {@link MetricBase#setCounts} restore maps whose keys
 	 * differ or a snapshot is taken between the two calls. The entry is listed with a zero count

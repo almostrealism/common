@@ -284,15 +284,15 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * <p>The contents of {@code entries} are copied into this metric's own map, so later changes
 	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
 	 * copy and the recomputed total are both made under the lock {@link #addEntry} updates under,
-	 * so the replacement is ordered entirely before or entirely after any concurrent entry. The
-	 * map itself is kept, so views returned earlier by {@link #getEntries()} show the new contents.</p>
+	 * so the replacement is ordered entirely before or entirely after any concurrent entry, and
+	 * the view {@link #getEntries()} returns may itself be passed in safely. The map itself is kept,
+	 * so views returned earlier by {@link #getEntries()} show the new contents.</p>
 	 *
 	 * @param entries the new entries map
 	 */
 	public void setEntries(Map<String, Double> entries) {
-		Map<String, Double> replacement = new HashMap<>(entries);
-
 		synchronized (aggregateLock) {
+			Map<String, Double> replacement = new HashMap<>(entries);
 			this.entries.clear();
 			this.entries.putAll(replacement);
 			this.total = replacement.values().stream().mapToDouble(Double::doubleValue).sum();
@@ -316,15 +316,15 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * <p>The contents of {@code counts} are copied into this metric's own map, so later changes
 	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
 	 * copy and the recomputed count are both made under the lock {@link #addEntry} updates under,
-	 * so the replacement is ordered entirely before or entirely after any concurrent entry. The
-	 * map itself is kept, so views returned earlier by {@link #getCounts()} show the new contents.</p>
+	 * so the replacement is ordered entirely before or entirely after any concurrent entry, and
+	 * the view {@link #getCounts()} returns may itself be passed in safely. The map itself is kept,
+	 * so views returned earlier by {@link #getCounts()} show the new contents.</p>
 	 *
 	 * @param counts the new counts map
 	 */
 	public void setCounts(Map<String, Integer> counts) {
-		Map<String, Integer> replacement = new HashMap<>(counts);
-
 		synchronized (aggregateLock) {
+			Map<String, Integer> replacement = new HashMap<>(counts);
 			this.counts.clear();
 			this.counts.putAll(replacement);
 			this.count = replacement.values().stream().mapToInt(Integer::intValue).sum();
