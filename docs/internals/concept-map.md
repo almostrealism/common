@@ -403,6 +403,13 @@ Notes on the declarations:
   tests call stays in place — and only *retiring* the deprecated `EnvelopeProcessor` later forces
   migrating those call sites. Filed for a person to approve rather than forced here; this is the
   same shape as the `Volume`/`DistanceEstimator` gaps in families 1 and 2.
+- **The ADSR parameter setters are declared ad hoc outside this family.** `ADSREnvelope`
+  (`org.almostrealism.audio.filter`) and `ADSRSynthesisModel` (`org.almostrealism.audio.synth`)
+  both declare `setAttack`/`setDecay`/`setSustain`/`setRelease` with the meaning
+  `EnvelopeProcessor` gives them. The only interface that names those setters is the deprecated
+  `EnvelopeProcessor`, whose host-valued `process` is wrong for an envelope factor or a
+  synthesis model, so neither type can implement it. Naming the setters on their own needs a new
+  interface. Filed as a tracker task (Common project).
 
 ---
 
@@ -798,6 +805,89 @@ Notes on the declarations:
 
 ---
 
+## 14. Placement in space
+
+Putting a scene element (a surface, a camera, a light) at a point in 3D space. Two interfaces
+in `compute/geometry` (`org.almostrealism.geometry`) name the concept at different
+precisions: `Locatable` takes a `Vector`, and `Positioned` is a single-precision `float` view.
+Wherever a type implements both, the `Vector` location is authoritative and the float view
+reads and writes it.
+
+| Type | Declared as | Module (package) | Members |
+|---|---|---|---|
+| `Locatable` | interface (no supertype) | `compute/geometry` (`org.almostrealism.geometry`) | `setLocation(Vector)` |
+| `Positioned` | interface (no supertype) | `compute/geometry` (`org.almostrealism.geometry`) | `setPosition(float, float, float)`, `getPosition() : float[]` |
+| `BasicGeometry` | `class implements Locatable, Positioned, Oriented, Scaled, ...` | `compute/geometry` (`org.almostrealism.geometry`) | `setLocation(Vector)` (also invalidates the cached transform), `getLocation()`; `setPosition`/`getPosition` delegate to them |
+| `OrthographicCamera` | `class implements Camera, Locatable, Positioned, ...` | `compute/geometry` (`org.almostrealism.projection`) | `setLocation(Vector)`, `getLocation()`; `setPosition`/`getPosition` delegate to them |
+| `PointLight` | `class implements Light, Locatable, Positioned, ...` | `domain/color` (`org.almostrealism.color`) | `setLocation(Vector)`, `getLocation()`; `setPosition`/`getPosition` delegate to them |
+| `PlanarLight` | `extends LightBulb implements SurfaceLight, Locatable, ...` | `domain/physics` (`org.almostrealism.light`) | `setLocation(Vector)` |
+
+The subclasses inherit the relationship: every `BasicGeometry` (`ColoredGeometry`,
+`GeometryStack`, `TriangulatableGeometry`, `AbstractSurface` and the surfaces built on it,
+such as `Sphere`, `Triangle`, `Plane`, `CSG`, `SurfaceGroup` and `PointLightGrid` in
+`domain/space`) and every `OrthographicCamera` (`PinholeCamera`, `ThinLensCamera`, and
+`PinholeCameraAbsorber` in `domain/space`) is `Locatable`.
+
+Notes on the declarations:
+
+- The realignment this family records: `BasicGeometry`, `OrthographicCamera` and `PointLight`
+  *are* `Locatable`. Each already declared `public void setLocation(Vector)`, and its
+  `Positioned` methods already delegated to it, but only `PlanarLight` said so. A reader of
+  `PointLight` was not pointed at `PlanarLight`, and nothing could hold a camera, a light and a
+  surface as the same kind of thing. Now one piece of placement code, such as an editor, an
+  animation that moves elements along a path, or a scene loader, can be written against
+  `Locatable` for all of them. `Locatable` has one member, `setLocation(Vector)`, and it is
+  correct for every implementor: each one stores the vector as its location
+  (`BasicGeometry` also marks its transform stale, which is exactly what moving a geometry
+  requires).
+- Dependency direction: `Locatable` is in `compute/geometry` (`ar-geometry`).
+  `domain/color`'s pom lists `ar-geometry` directly, and `domain/physics` reaches it through
+  `ar-color`, so every implementor depends on the interface's module and no new edge is needed.
+
+### Gaps
+
+- **`Locatable` can set a location but cannot read one.** Every implementor except
+  `PlanarLight` declares `public Vector getLocation()`, so the read side of the concept lives
+  ad hoc on each type. Adding `getLocation()` to `Locatable` adds an abstract member to an
+  established interface that downstream code may implement, so it needs approval rather than
+  a mechanical change. With it in place, `Positioned` could take defaults that delegate to a
+  `Locatable` instead of each implementor writing that delegation by hand. Filed as a tracker
+  task (Common project).
+- **`RigidBody.State` (`domain/physics`) has `setLocation(Vector)`/`getLocation()` but is left
+  out.** It is a kinematic state snapshot that holds location beside momentum, velocity and
+  force. It is not a scene element that something places, so whether it should be `Locatable`
+  is **unclear**. It is recorded here, not aligned.
+
+---
+
+## Candidates examined and set aside
+
+These candidates came up in a survey but are not gaps in an existing family. They are recorded
+so that a later round does not examine them again without a reason.
+
+- **`WaveDetailsStore` (`engine/audio`) and `DiskStore<T>` (`engine/ml`)** express the same
+  keyed-record-store-with-vector-search contract under different names (`allIdentifiers` vs
+  `allIds`, `searchNeighbors`/`NeighborResult` vs `search`/`SearchResult<T>`). The link is
+  blocked by module structure: `engine/audio` and `engine/ml` are siblings, each pom lists only
+  `ar-utils` among its `ar-*` dependencies, and neither depends on the other. Aligning them also
+  means renaming established members. Filed as a tracker task (Common project).
+- **`KeyEstimator` and `TempoEstimator` (`engine/audio`, `org.almostrealism.audio.analysis`)**
+  share `getSampleRate`, `getVersion` and `estimate(..)`, and differ only in result type
+  (`MusicalKey` vs `Tempo`). No existing interface names a versioned estimator.
+  `WaveDataFeatureProvider` returns a feature vector, and `WaveTagProvider` writes tags in place.
+  Closing this gap is a missing generalization that needs a new interface. Filed as a tracker
+  task (Common project).
+- **`TempoAware.setBpm(double)`** looks like the contract of `NoteAudioProvider.setBpm(Double)`
+  and `TreeNoteSource.setBpm(Double)`, but those take a boxed value in which `null` disables
+  tempo scaling. That is a different contract, so the similarity is coincidental.
+- **`RayTracer` (`engine/render`)** has a `trace(Producer<Ray>)` like `Engine.trace`, but it
+  wraps an `Engine` and returns a `Future`. It can be converted to an `Engine`; it is not one.
+- **`Tempo` (`engine/audio` record, BPM plus confidence)** can be converted to a
+  `Frequency` (`compute/time`, `forBPM`/`asBPM`) but is not one: a record cannot extend a
+  class, and the confidence has no counterpart in `Frequency`.
+
+---
+
 ## How to use this map
 
 To find where a concept lives and what it builds on, start from Part I and follow the link to the
@@ -810,7 +900,8 @@ owner drives (a `tick`/`step`), or an operation that transforms a source buffer 
 destination buffer, or a converter between text and token ids, find the family above and extend the existing interface rather
 than a `*Features` mixin alone — a population whose step takes no argument *is a* `Temporal`
 (family 5), a source-to-destination audio transform *is an* `AudioProcessor` (family 6, in its
-producer-valued form), and a text-to-token-id converter *is a* `Tokenizer` (family 7). A grid of sampled values is the one
+producer-valued form), a text-to-token-id converter *is a* `Tokenizer` (family 7), and a scene
+element placed by a `Vector` location *is* `Locatable` (family 14). A grid of sampled values is the one
 case where that advice is reversed: family 4 records that **no interface names "a field
 sampled on a grid"**, and the finite-difference calculus is delivered deliberately through the
 `FieldCalculusFeatures` mixin — so reuse that mixin rather than reimplementing its operators or
