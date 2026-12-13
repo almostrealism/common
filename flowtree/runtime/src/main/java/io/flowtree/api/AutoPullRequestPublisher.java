@@ -237,7 +237,9 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
      * <p>A new companion is described from its whole branch
      * ({@link CompanionDescription#create}); a reused one keeps its title and
      * any human text, and has only its pass record brought up to date
-     * ({@link CompanionDescription#refresh}). Either way the companion never
+     * ({@link CompanionDescription#refresh}). A branch listing that does not
+     * hold the pushed head is incomplete, so a new companion is then described
+     * from the head commit alone rather than from part of the branch. Either way the companion never
      * links to, or names, the primary repository or its pull request — links
      * point one way, from the primary to its companions — and a reference an
      * older companion already carries is removed. Private repository links and
@@ -293,7 +295,8 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
         }
 
         BranchHistory history = github.listBranchCommits(ownerRepo, defaultBranch, push.branch(), token);
-        if (history == null || history.isEmpty()) {
+        if (history == null || history.isEmpty()
+                || (push.commitHash() != null && !history.contains(push.commitHash()))) {
             String message = push.commitHash() == null ? null
                     : github.fetchCommitMessage(ownerRepo, push.commitHash(), token);
             history = new BranchHistory(List.of(new BranchCommit(push.commitHash(), message, null)));

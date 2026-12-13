@@ -547,6 +547,27 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
     }
 
     /**
+     * When the branch listing for a new companion does not hold the pushed head
+     * (a race, or a listing cut short), the history is incomplete: the
+     * companion is described from the head commit alone, not from the
+     * commits that happened to be listed.
+     */
+    @Test(timeout = 30000)
+    public void newCompanionIgnoresAHistoryWithoutTheHead() {
+        github.branchShas.clear();
+        github.addCommit("c1aaaaaaaa", "Unrelated listed change\n\nNot what was pushed.");
+        github.messageByRef.put("c9zzzzzzzz", "Pushed change\n\nWhat the pass did.");
+
+        publisher.publish(passEvent("c9zzzzzzzz"));
+
+        FakePr companion = github.prsFor("widgets/lib").get(0);
+        assertEquals("Pushed change", companion.title);
+        assertTrue(companion.body, companion.body.contains("What the pass did."));
+        assertFalse(companion.body, companion.body.contains("Unrelated listed change"));
+        assertFalse(companion.body, companion.body.contains("Not what was pushed."));
+    }
+
+    /**
      * Builds a distinct commit SHA for a long branch.
      *
      * @param index the commit's position on the branch

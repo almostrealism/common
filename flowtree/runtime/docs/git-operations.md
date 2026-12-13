@@ -710,7 +710,7 @@ and products. These are configured on each machine, never in this repository:
 
 | Variable | Meaning |
 | --- | --- |
-| `AR_PRIVATE_PRODUCT_NAMES` | Comma-separated private product names. A name in lower case matches in any case; a name with capitals matches only as written. A repository with such a name is private, and its `owner/name` slug is found in any case under any owner. |
+| `AR_PRIVATE_PRODUCT_NAMES` | Comma-separated private product names. A name in lower case matches in any case; a name with capitals matches only as written. A repository with such a name is private. Its `owner/name` slug is found in any case when it carries an issue reference (`owner/name#4`) or its owner is the owner of a listed private repository; otherwise only where the name itself matches, so a relative path such as `assets/name` is not taken for a slug. |
 | `AR_PRIVATE_REPOSITORIES` | Comma-separated private repositories, as `owner/repo`. |
 
 A write to a public repository that names a private product or links a private

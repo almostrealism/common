@@ -47,9 +47,13 @@ import java.util.regex.Pattern;
  *   <li>{@value #REPOSITORY_LINK}: a GitHub URL, or an {@code owner/repo}
  *       slug, naming a private repository — one listed in
  *       {@value #REPOSITORIES_VARIABLE}, or one whose repository name is a
- *       configured product name. A slug of the second kind matches in any case
- *       and under any owner, but only as a whole two-segment slug, so a longer
- *       path that happens to end in the product's name is not taken for one.</li>
+ *       configured product name. A slug of the second kind is told apart from
+ *       a relative path such as {@code assets/lantern}, which has the same
+ *       shape, by what marks it as a repository: it matches in any case when
+ *       it carries an issue reference ({@code owner/product#4}) or its owner
+ *       is the owner of a listed repository, and otherwise only where the
+ *       product name itself would match. It must be a whole two-segment
+ *       slug, so a longer path that ends in the product's name is not one.</li>
  * </ul>
  *
  * <p>A private repository naturally names itself, so a write whose target is a
@@ -76,7 +80,7 @@ public final class PrivateReferenceDetector {
 
     /** A GitHub URL, capturing the owner and repository segments. */
     private static final Pattern GITHUB_URL = Pattern.compile(
-            "(?i)(?:https?://|git@)?(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:]"
+            "(?i)(?:https?://|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:]"
                     + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)[^\\s)\\]\"'<>`]*");
 
     /** The message a refused write is answered with. */
@@ -175,18 +179,33 @@ public final class PrivateReferenceDetector {
      *
      * @param names        the product names; a repository named like one is private
      * @param repositories the listed private repositories, lower-cased
-     * @return one case-insensitive pattern per repository and per product
+     * @return the patterns, those carrying an issue reference first so that
+     *         redaction removes the reference whole
      */
     private static List<Pattern> compileSlugs(List<String> names, List<String> repositories) {
         List<Pattern> patterns = new ArrayList<>();
+        List<String> owners = new ArrayList<>();
         for (String repository : repositories) {
             patterns.add(Pattern.compile("(?i)(?<![A-Za-z0-9_.-])" + Pattern.quote(repository)
                     + "(?![A-Za-z0-9_-])"));
+            int slash = repository.indexOf('/');
+            String owner = slash > 0 ? Pattern.quote(repository.substring(0, slash)) : null;
+            if (owner != null && !owners.contains(owner)) {
+                owners.add(owner);
+            }
         }
+        String start = "(?<![A-Za-z0-9_./-])";
+        String anyOwner = "[A-Za-z0-9_.-]+/";
+        String end = "(?![A-Za-z0-9_/-])";
         for (String name : names) {
-            // TODO(review): any two-segment path such as "assets/lantern" matches too, so a write naming that path is refused.
-            patterns.add(Pattern.compile("(?i)(?<![A-Za-z0-9_./-])[A-Za-z0-9_.-]+/" + Pattern.quote(name)
-                    + "(?![A-Za-z0-9_/-])"));
+            String quoted = Pattern.quote(name);
+            patterns.add(Pattern.compile("(?i)" + start + anyOwner + quoted + "#\\d+(?![A-Za-z0-9_])"));
+            if (!owners.isEmpty()) {
+                patterns.add(Pattern.compile("(?i)" + start + "(?:" + String.join("|", owners) + ")/"
+                        + quoted + end));
+            }
+            String asWritten = name.equals(name.toLowerCase(Locale.ROOT)) ? "(?i:" + quoted + ")" : quoted;
+            patterns.add(Pattern.compile(start + anyOwner + asWritten + end));
         }
         return patterns;
     }

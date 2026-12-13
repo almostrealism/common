@@ -90,6 +90,25 @@ public class CompanionDescriptionTest extends TestSuiteBase {
         Assert.assertEquals("the neutral fallback is harness-written too", "Original change", fallback.title());
     }
 
+    /**
+     * A title that was nothing but a primary link falls back to the fallback,
+     * which is cleaned the same way: a fallback naming the primary repository
+     * cannot bring the reference back, and one with nothing left becomes the
+     * neutral title.
+     */
+    @Test(timeout = 10000)
+    public void fallbackTitleIsCleanedOfPrimaryReferences() {
+        CompanionDescription linkOnly = new CompanionDescription("https://github.com/org/common/pull/9", "Body.");
+        Assert.assertEquals("Port another repository support",
+                linkOnly.withoutReferencesTo("org/common", "Port org/common support").title());
+        Assert.assertEquals(CompanionDescription.NEUTRAL_TITLE,
+                linkOnly.withoutReferencesTo("org/common", "https://github.com/org/common/pull/9").title());
+        Assert.assertEquals(CompanionDescription.NEUTRAL_TITLE,
+                linkOnly.withoutReferencesTo("org/common", null).title());
+        Assert.assertEquals(FALLBACK, new CompanionDescription("org/common#9", "Body.")
+                .withoutReferencesTo("org/common", FALLBACK).title());
+    }
+
     /** A history that does not hold the head is incomplete and changes nothing. */
     @Test(timeout = 10000)
     public void historyWithoutTheHeadLeavesTheDescriptionUnchanged() {

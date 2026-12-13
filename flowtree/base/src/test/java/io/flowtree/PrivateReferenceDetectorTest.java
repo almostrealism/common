@@ -82,6 +82,39 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         Assert.assertEquals("a public slug is left alone", "see widgets/lib#7", detector.redact("see widgets/lib#7"));
     }
 
+    /**
+     * A relative path shaped like a slug is not taken for a product-named
+     * repository unless something marks it as one: an issue reference, the
+     * owner of a listed repository, or the product name written as it matches.
+     */
+    @Test(timeout = 10000)
+    public void slugShapedPathsAreNotTakenForProductRepositories() {
+        for (String text : List.of("see assets/lantern", "src/lantern.", "Copy src/LANTERN here")) {
+            assertTrue(text, detector.scan(text).isEmpty());
+            assertEquals(text, detector.redact(text));
+        }
+        assertTrue(detector.scan("Fixes widgets/lantern#12")
+                .contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertEquals("Fixes " + PrivateReferenceDetector.REDACTION + " now",
+                detector.redact("Fixes widgets/lantern#12 now"));
+        assertTrue("the owner of a listed repository marks a slug",
+                detector.scan("ACME/LANTERN").contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertTrue("the name as written marks a slug",
+                detector.scan("assets/Lantern").contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertTrue("a lower-case product matches in any case",
+                detector.scan("assets/Example-Private-App").contains(PrivateReferenceDetector.REPOSITORY_LINK));
+    }
+
+    /** A GitHub URL is recognised only at the GitHub host itself, not inside another host's name. */
+    @Test(timeout = 10000)
+    public void githubUrlsRequireAHostBoundary() {
+        assertFalse(detector.isPrivateRepository("https://notgithub.com/acme/internal-tools"));
+        assertFalse(detector.isPrivateRepository("https://github.com.evil.example/acme/internal-tools"));
+        assertFalse(detector.scanFor("https://notgithub.com/acme/internal-tools", "Needed by Lantern").isEmpty());
+        assertTrue(detector.isPrivateRepository("https://www.github.com/acme/internal-tools"));
+        assertTrue(detector.isPrivateRepository("git@github.com:acme/internal-tools.git"));
+    }
+
     /** A write to a private repository itself may reference it. */
     @Test(timeout = 10000)
     public void writesToAPrivateRepositoryAreNotChecked() {

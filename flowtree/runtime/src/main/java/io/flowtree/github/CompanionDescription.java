@@ -78,6 +78,9 @@ public record CompanionDescription(String title, String body) {
     /** The text a mention of the primary repository is replaced with. */
     static final String REFERENCE_REPLACEMENT = "another repository";
 
+    /** The title used when neither the title nor the fallback has anything left once cleaned. */
+    static final String NEUTRAL_TITLE = "Companion change";
+
     /**
      * Creates a description, reading a {@code null} title or body as empty.
      *
@@ -138,7 +141,8 @@ public record CompanionDescription(String title, String body) {
      *
      * @param primaryOwnerRepo the primary repository's {@code owner/repo}, or
      *                         {@code null} when unknown (only the old line is removed)
-     * @param fallback         the title used when nothing of it remains
+     * @param fallback         the title used when nothing of it remains, cleaned the
+     *                         same way; {@link #NEUTRAL_TITLE} when nothing of that remains either
      * @return the cleaned description
      */
     public CompanionDescription withoutReferencesTo(String primaryOwnerRepo, String fallback) {
@@ -163,10 +167,29 @@ public record CompanionDescription(String title, String body) {
             cleaned.append(replaceAll(mentions, line, REFERENCE_REPLACEMENT));
         }
 
-        String cleanedTitle = replaceAll(mentions, replaceAll(links, title, ""), REFERENCE_REPLACEMENT)
-                .replaceAll("\\s{2,}", " ").strip();
-        return new CompanionDescription(cleanedTitle.isEmpty() ? fallback : cleanedTitle,
+        String cleanedTitle = cleanTitle(links, mentions, title);
+        if (cleanedTitle.isEmpty()) {
+            cleanedTitle = cleanTitle(links, mentions, fallback);
+        }
+        return new CompanionDescription(cleanedTitle.isEmpty() ? NEUTRAL_TITLE : cleanedTitle,
                 cleaned.toString().strip());
+    }
+
+    /**
+     * Returns a title with every primary link removed and every slug mention
+     * replaced by {@link #REFERENCE_REPLACEMENT}, its whitespace collapsed.
+     *
+     * @param links    the patterns of links to the primary repository
+     * @param mentions the patterns of mentions of its slug
+     * @param text     the title, possibly {@code null}
+     * @return the cleaned title; {@code ""} when nothing of it remains
+     */
+    private static String cleanTitle(List<Pattern> links, List<Pattern> mentions, String text) {
+        if (text == null) {
+            return "";
+        }
+        return replaceAll(mentions, replaceAll(links, text, ""), REFERENCE_REPLACEMENT)
+                .replaceAll("\\s{2,}", " ").strip();
     }
 
     /**
