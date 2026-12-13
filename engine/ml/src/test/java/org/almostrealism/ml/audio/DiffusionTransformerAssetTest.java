@@ -478,6 +478,22 @@ public class DiffusionTransformerAssetTest extends TestSuiteBase
 	}
 
 	/**
+	 * A latent with no positions, or a negative number of them, is rejected when the configuration is
+	 * created, for any patch size: such a length is a whole number of patches, but it describes a model
+	 * with no tokens of its own. The smallest positive length is still accepted.
+	 */
+	@Test(timeout = 60000)
+	public void configurationRejectsANonPositiveLatentLength() {
+		assertRejected("an empty latent", () -> modelConfig(CHANNELS, 1, 0, 0, GLOBAL_DIM));
+		assertRejected("an empty patched latent", () -> modelConfig(CHANNELS, PATCH, 0, 0, GLOBAL_DIM));
+		assertRejected("a negative latent", () -> modelConfig(CHANNELS, PATCH, -PATCH, 0, GLOBAL_DIM));
+		assertRejected("a negative length through withSequenceLengths",
+				() -> modelConfig(CHANNELS, 1, MODEL_LENGTH, 0, GLOBAL_DIM).withSequenceLengths(-1, COND_SEQ_LEN));
+		Assert.assertEquals(PATCH, modelConfig(CHANNELS, PATCH, PATCH, 0, GLOBAL_DIM).getAudioSeqLen());
+		Assert.assertEquals(1, modelConfig(CHANNELS, 1, 1, 0, GLOBAL_DIM).getAudioSeqLen());
+	}
+
+	/**
 	 * Prepended conditioning of the timestep and a global vector, with cross-attention, computes what
 	 * the Java assembly computed before the migration.
 	 */

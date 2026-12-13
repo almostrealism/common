@@ -649,7 +649,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Builds one layer of {@link #DIFFUSION_TRANSFORMER_ASSET}.
+	 * Builds one layer of {@link #DIFFUSION_TRANSFORMER_ASSET}. The asset imports nothing, so
+	 * {@link PdslLoader#parseResource(String)} returns the program the loader parsed and cached on
+	 * its first load; building both stages does not parse the asset again.
 	 *
 	 * @param layer      the layer
 	 * @param inputShape the layer's input shape
@@ -657,7 +659,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return the layer
 	 */
 	private Block stage(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
-		// TODO(review): asset is parsed once per stage (twice per buildModel); consider parsing once and reusing
 		PdslLoader loader = new PdslLoader();
 		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET), layer, inputShape, args);
 	}

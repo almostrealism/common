@@ -138,6 +138,10 @@ public final class DiffusionTransformerConfig {
 			throw new IllegalArgumentException("Dimensions and token counts must not be negative");
 		}
 
+		if (audioSeqLen <= 0) {
+			throw new IllegalArgumentException("audioSeqLen must be positive, was " + audioSeqLen);
+		}
+
 		if (audioSeqLen % patchSize != 0) {
 			throw new IllegalArgumentException("audioSeqLen " + audioSeqLen
 					+ " is not a whole number of patches of " + patchSize);
