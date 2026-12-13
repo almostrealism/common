@@ -493,16 +493,7 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 			throw new IllegalArgumentException();
 		}
 
-		int h = inputShape.length(2);
-		int w = inputShape.length(3);
-
-		int batch = inputShape.length(0);
 		int channels = inputShape.length(1);
-		int height = h + 2 * padding;
-		int width = w + 2 * padding;
-
-		int diff = size - 1;
-		TraversalPolicy outputShape = shape(batch, filterCount, height - diff, width - diff);
 
 		TraversalPolicy filterShape = shape(filterCount, channels, size, size);
 		PackedCollection filters = new PackedCollection(filterShape);
@@ -516,10 +507,69 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 			setup.add(randnInit(biases, 1.0 / (channels * size * size)));
 		}
 
+		return convolution2d(inputShape, filters, biases, 1, padding, setup, requirements);
+	}
+
+	/**
+	 * Creates a 2-D convolution block over the given filters, as a checkpoint supplies them, that
+	 * pads each spatial axis with {@code padding} zeros on both sides and moves its filters
+	 * {@code stride} positions at a time. An input of height {@code h} gives an output of height
+	 * {@code (h + 2 * padding - size) / stride + 1}, and likewise for the width: the shape of
+	 * PyTorch's {@code Conv2d(in, out, size, stride, padding)}.
+	 *
+	 * @param inputShape   the input shape {@code (batch, channels, height, width)}, or a shape
+	 *                     of fewer dimensions with leading ones implied
+	 * @param filters      the filters, of shape {@code (filters, channels, size, size)}
+	 * @param biases       the bias of each filter, of shape {@code (filters)}, or {@code null}
+	 *                     for no bias
+	 * @param stride       the distance between the windows of consecutive output positions
+	 * @param padding      the number of zeros added to both sides of each spatial axis
+	 * @param requirements optional compute requirements
+	 * @return the convolution block
+	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution
+	 */
+	default Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
+								PackedCollection biases, int stride, int padding,
+								ComputeRequirement... requirements) {
+		return convolution2d(padDimensions(inputShape, 2, 4), filters, biases, stride, padding,
+				new OperationList(), requirements);
+	}
+
+	/**
+	 * Builds a 2-D convolution block over the given filters: the zero padding, when there is any,
+	 * then the convolution layer, whose setup is {@code setup}.
+	 *
+	 * @param inputShape   the four-dimensional input shape {@code (batch, channels, height, width)}
+	 * @param filters      the filters, of shape {@code (filters, channels, size, size)}
+	 * @param biases       the bias of each filter, or {@code null} for no bias
+	 * @param stride       the distance between the windows of consecutive output positions
+	 * @param padding      the number of zeros added to both sides of each spatial axis
+	 * @param setup        the operations that initialize the filters and biases, if any
+	 * @param requirements optional compute requirements
+	 * @return the convolution block
+	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution
+	 */
+	private Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
+								PackedCollection biases, int stride, int padding,
+								OperationList setup, ComputeRequirement... requirements) {
+		if (inputShape.getDimensions() != 4 || filters.getShape().getDimensions() != 4) {
+			throw new IllegalArgumentException("A 2-D convolution requires a 4-D input and 4-D filters, not "
+					+ inputShape + " and " + filters.getShape());
+		}
+
+		int batch = inputShape.length(0);
+		int channels = inputShape.length(1);
+		int height = inputShape.length(2) + 2 * padding;
+		int width = inputShape.length(3) + 2 * padding;
+		int filterCount = filters.getShape().length(0);
+		int size = filters.getShape().length(2);
+
 		TraversalPolicy convInputShape = shape(batch, channels, height, width);
+		TraversalPolicy outputShape = shape(batch, filterCount,
+				(height - size) / stride + 1, (width - size) / stride + 1);
 		CellularLayer layer = layer("convolution2d",
 								convInputShape.traverse(1), outputShape.traverse(1),
-								convolution2dOperator(convInputShape, filters, biases),
+								convolution2dOperator(convInputShape, filters, biases, stride),
 								biases == null ? List.of(filters) : List.of(filters, biases),
 								setup, requirements);
 
@@ -556,7 +606,37 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	default Factor<PackedCollection> convolution2dOperator(TraversalPolicy inputShape,
 														   PackedCollection filters,
 														   PackedCollection biases) {
+		return convolution2dOperator(inputShape, filters, biases, 1);
+	}
+
+	/**
+	 * Builds the forward operator of a 2-D convolution without padding that moves its filters
+	 * {@code stride} positions at a time along both spatial axes, in the shape
+	 * {@code (batch, filters, (height - size) / stride + 1, (width - size) / stride + 1)}.
+	 * Output position {@code (y, x)} is the weighted sum of the window whose top left corner is
+	 * input position {@code (y * stride, x * stride)}.
+	 *
+	 * @param inputShape the input shape {@code (batch, channels, height, width)}
+	 * @param filters    the filters, of shape {@code (filters, channels, size, size)}
+	 * @param biases     the bias of each filter, of shape {@code (filters)}, or {@code null}
+	 *                   for no bias
+	 * @param stride     the distance between the windows of consecutive output positions
+	 * @return the convolution operator
+	 * @throws IllegalArgumentException if the input or the filters are not 4-D, their
+	 *                                  channel counts differ, the filters are not square,
+	 *                                  the filters are larger than the input, the number of
+	 *                                  biases differs from the number of filters, or the
+	 *                                  stride is not positive
+	 */
+	default Factor<PackedCollection> convolution2dOperator(TraversalPolicy inputShape,
+														   PackedCollection filters,
+														   PackedCollection biases,
+														   int stride) {
 		TraversalPolicy filterShape = filters.getShape();
+		if (stride < 1) {
+			throw new IllegalArgumentException("Convolution requires a positive stride, not " + stride);
+		}
+
 		if (inputShape.getDimensions() != 4 || filterShape.getDimensions() != 4
 				|| filterShape.length(1) != inputShape.length(1)
 				|| filterShape.length(2) != filterShape.length(3)
@@ -578,8 +658,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		int width = inputShape.length(3);
 		int filterCount = filterShape.length(0);
 		int size = filterShape.length(2);
-		int outHeight = height - size + 1;
-		int outWidth = width - size + 1;
+		int outHeight = (height - size) / stride + 1;
+		int outWidth = (width - size) / stride + 1;
 
 		return input -> {
 			CollectionProducer conv =
@@ -592,7 +672,9 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 			TraversalPolicy resultShape = shape(batch, filterCount, 1, outHeight, outWidth);
 			TraversalPolicy inputPositions = resultShape
 					.withRate(1, 1, filterCount)
-					.withRate(2, channels, 1);
+					.withRate(2, channels, 1)
+					.withRate(3, stride, 1)
+					.withRate(4, stride, 1);
 			TraversalPolicy filterPositions = resultShape
 					.withRate(0, 1, batch)
 					.withRate(2, channels, 1)

@@ -276,6 +276,32 @@ public interface CollectionFeatures extends GradientFeatures {
 	}
 
 	/**
+	 * Computes the error function {@code erf(x) = 2 / sqrt(pi) * integral from 0 to x of
+	 * exp(-t^2) dt} element-wise.
+	 *
+	 * <p>The value is the approximation 7.1.26 of Abramowitz and Stegun, whose absolute error is
+	 * below 1.5e-7, finer than single precision resolves near one. For {@code a = |x|} and
+	 * {@code t = 1 / (1 + p a)} it is {@code 1 - (a1 t + a2 t^2 + a3 t^3 + a4 t^4 + a5 t^5)
+	 * exp(-a^2)}, given the sign of {@code x} since the function is odd. It is a composition of
+	 * element-wise operations, so it runs on every backend (not all of them provide an error
+	 * function) and differentiates through those operations.</p>
+	 *
+	 * @param input the values
+	 * @return the producer of the error function of each value, in the input's shape
+	 */
+	default CollectionProducer erf(Producer<PackedCollection> input) {
+		CollectionProducer a = abs(input);
+		CollectionProducer t = c(1.0).divide(a.multiply(c(0.3275911)).add(c(1.0)));
+		CollectionProducer polynomial = t.multiply(c(1.061405429)).add(c(-1.453152027))
+				.multiply(t).add(c(1.421413741))
+				.multiply(t).add(c(-0.284496736))
+				.multiply(t).add(c(0.254829592))
+				.multiply(t);
+		CollectionProducer magnitude = c(1.0).subtract(polynomial.multiply(a.multiply(a).minus().exp()));
+		return greaterThan(input, c(0.0), magnitude, magnitude.minus(), true);
+	}
+
+	/**
 	 * Returns the positions of the {@code k} largest values of a vector, largest first, as a
 	 * {@code [k]} collection.
 	 *

@@ -69,6 +69,14 @@ tags the platform already computes.
 3. **The audio encoder and mel front end**: 128-bin log-mel (the FFT is in `compute/time`),
    the convolutional downsampler, windowed attention layers, and the projection into the
    decoder's embedding space; then the multimodal rotary positions for audio tokens.
+   - Encoder core done: `qwen3_omni_audio.pdsl` (mel frames to 2048-wide embeddings).
+     - New built-ins: `conv2d` (with stride), `gelu_erf`, `sinusoids`, `add`.
+     - Windows are the batch axis of the attention, with a key mask for the padding.
+     - It matches `qwen3_omni_audio_reference.py` to about 1e-6.
+   - Multimodal positions are not needed: for audio-only prompts the reference falls back to
+     plain 1-D positions.
+   - Remaining: the Whisper log-mel front end (n_fft 400, not a power of two, so it needs a
+     general DFT; Slaney filterbank; log10 clamped to max-8, then (x+4)/4).
 4. **End-to-end captioning** of samples from the sample library, compared with the reference
    implementation's captions and logits, and timed on the large host.
 

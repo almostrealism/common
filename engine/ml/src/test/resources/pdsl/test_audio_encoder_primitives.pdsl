@@ -1,0 +1,30 @@
+/**
+ * A 2-D convolution with a bias, as a checkpoint supplies its weights:
+ * [batch, in_channels, height, width] -> [batch, out_channels, height', width'].
+ */
+layer strided_conv(weights: weight, biases: weight, stride: int, padding: int) {
+    conv2d(weights, biases, stride, padding)
+}
+
+/** The same convolution without a bias. */
+layer strided_conv_unbiased(weights: weight, stride: int, padding: int) {
+    conv2d(weights, stride, padding)
+}
+
+/** The exact GELU activation, shape preserved. */
+layer exact_gelu() {
+    gelu_erf()
+}
+
+/**
+ * Adds a sinusoidal position table to every block of the input: [blocks, length, channels] ->
+ * same, with row r of every block shifted by the table's row r.
+ */
+layer positioned(length: int, channels: int) {
+    add(sinusoids(length, channels))
+}
+
+/** Adds a tensor bound by the caller to every trailing block of the input. */
+layer shifted(table: weight) {
+    add(table)
+}
