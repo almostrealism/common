@@ -21,6 +21,7 @@ import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.relation.Delegated;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 
@@ -112,7 +113,10 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 	 * <p>The composition enumerates the segments the first ordering enumerates: its members, and
 	 * their segments and offsets, are those of the first ordering, and each member is stored where
 	 * the second ordering maps the position the first ordering gives it. A sparse matrix whose
-	 * entries are themselves stored in another order is enumerated this way.</p>
+	 * entries are themselves stored in another order is enumerated this way. A member is stored
+	 * only when the second ordering {@link TraversalOrdering#containsIndex(Expression) contains}
+	 * the position the first ordering gives it, so a member the second ordering marks absent is
+	 * reported as not {@link OrderingSegments#contains(Expression) contained}.</p>
 	 */
 	@Override
 	public Optional<OrderingSegments> segments(int segmentLength) {
@@ -129,6 +133,11 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 			@Override
 			public Expression<Integer> position(Expression<?> member) {
 				return getDelegate().indexOf(first.position(member));
+			}
+
+			@Override
+			public Expression<Boolean> contains(Expression<?> member) {
+				return first.contains(member).and(getDelegate().containsIndex(first.position(member)));
 			}
 		});
 	}
@@ -158,5 +167,29 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 		String first = order.signature();
 		String second = getDelegate().signature();
 		return first == null || second == null ? null : "(" + first + ")->(" + second + ")";
+	}
+
+	/**
+	 * Returns {@code true} if the other object is a {@link DelegatedTraversalOrdering} composing
+	 * equal orderings in the same order. A composition is created afresh each time a memory
+	 * ordering is composed through a delegation chain, so two views reading the same memory in
+	 * the same order are recognized by their parts rather than by identity.
+	 *
+	 * @param obj the object to compare with
+	 * @return {@code true} if both compositions apply equal orderings in the same order
+	 */
+	@Override
+	public boolean equals(Object obj) {
+		if (obj == this) return true;
+		if (obj == null || obj.getClass() != getClass()) return false;
+
+		DelegatedTraversalOrdering other = (DelegatedTraversalOrdering) obj;
+		return Objects.equals(order, other.order) && Objects.equals(getDelegate(), other.getDelegate());
+	}
+
+	/** {@inheritDoc} Consistent with {@link #equals(Object)}. */
+	@Override
+	public int hashCode() {
+		return Objects.hash(order, getDelegate());
 	}
 }

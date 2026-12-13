@@ -26,6 +26,7 @@ import org.almostrealism.algebra.MatrixFeatures;
 import org.almostrealism.algebra.computations.SegmentedWeightedSumComputation;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
+import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.SplitIndexTraversalOrdering;
 import org.almostrealism.collect.computations.CollectionPermute;
@@ -701,6 +702,42 @@ public class CompressedRowTransposeTests extends TestSuiteBase implements Matrix
 
 		double[] expected = { 8.0, -12.0, 47.0, 20.0, -21.0, 0.0 };
 		double[] actual = product.evaluate().toArray();
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("element " + i, expected[i], actual[i]);
+		}
+	}
+
+	/**
+	 * A sparse matrix whose entries are themselves read through an ordering that marks one entry
+	 * absent contributes zero for that entry to its product and to the product of its transpose,
+	 * rather than reading memory at the absent entry's negative position.
+	 */
+	@Test(timeout = 60000)
+	public void nestedOrderedProductSkipsAbsentEntries() {
+		PackedCollection stored = pack(2.0, -1.0, 3.0, -4.0, 6.0, -7.0, 8.0);
+		PackedCollection entries = new PackedCollection(shape(8), 0, stored, 0,
+				new ExplicitIndexTraversalOrdering(pack(0, 1, 2, 3, -1, 4, 5, 6)));
+		PackedCollection matrix = new PackedCollection(shape(4, 6), 0, entries, 0,
+				CompressedRowTraversalOrdering.of(6, OFFSETS, COLUMNS));
+
+		CollectionProducer transposed = matmul(cp(matrix).transpose(), cp(pack(1.0, 2.0, 3.0, 4.0)));
+		assertTrue("the product should visit only the stored entries", transposed instanceof SegmentedWeightedSumComputation);
+		assertProductEquals(new double[] { 8.0, -12.0, 32.0, 20.0, -21.0, 0.0 }, transposed);
+
+		CollectionProducer product = matmul(cp(matrix), cp(pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0)));
+		assertTrue("the product should visit only the stored entries", product instanceof SegmentedWeightedSumComputation);
+		assertProductEquals(new double[] { 7.0, 0.0, -16.0, 24.0 }, product);
+	}
+
+	/**
+	 * Evaluates the product and compares every element with the expected values.
+	 *
+	 * @param expected the expected values of the product
+	 * @param product  the product to evaluate
+	 */
+	private void assertProductEquals(double[] expected, CollectionProducer product) {
+		double[] actual = product.evaluate().toArray();
+		assertEquals("size of the product", expected.length, actual.length);
 		for (int i = 0; i < expected.length; i++) {
 			assertEquals("element " + i, expected[i], actual[i]);
 		}

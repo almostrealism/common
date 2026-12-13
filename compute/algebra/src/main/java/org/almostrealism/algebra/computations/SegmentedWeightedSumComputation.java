@@ -25,6 +25,7 @@ import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.DoubleConstant;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.kernel.KernelIndex;
@@ -195,8 +196,9 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 * <p>The {@link #inputGradient transpose} reads the same operand through the ordering of the
 	 * transpose rather than the operand's own ordering. Its members address the entries of the
 	 * operand where the operand's shape stores them, so for a provided collection the ordering of
-	 * the transpose is composed with the {@link PackedCollection#getDelegateMemOrdering() memory
-	 * ordering of the collection's delegate}, as a reshape with an ordering of its own is.</p>
+	 * the transpose is read through the collection's
+	 * {@link PackedCollection#getMemOrdering(TraversalOrdering) memory}, as a reshape with an
+	 * ordering of its own is.</p>
 	 *
 	 * @return the ordering of the matrix, which both binding and argument counting use
 	 */
@@ -207,10 +209,8 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 		if (operandOrder == null) return order;
 		if (operandOrder == order) return ((Shape<?>) matrix).getOrdering();
 
-		// TODO(review): same provider/getDelegateMemOrdering composition as ReshapeProducer.getMemoryOrder; share it (compose(null) already returns this)
 		PackedCollection value = Provider.valueOf(matrix, PackedCollection.class);
-		TraversalOrdering storage = value == null ? null : value.getDelegateMemOrdering();
-		return storage == null ? order : order.compose(storage);
+		return value == null ? order : value.getMemOrdering(order);
 	}
 
 	/**
@@ -320,6 +320,8 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 		Expression<?> position = segments.position(member);
 		Expression<?> entry = shape(getInputs().get(MATRIX)).getOrder() == null ? args[MATRIX].getValueAt(position)
 				: getArgumentForInput(getInputs().get(MATRIX)).reference(position);
+		Expression<Boolean> stored = segments.contains(member);
+		if (!stored.booleanValue().orElse(false)) entry = Conditional.of(stored, entry, new DoubleConstant(0.0));
 		return currentValue.add(entry.multiply(gathered));
 	}
 

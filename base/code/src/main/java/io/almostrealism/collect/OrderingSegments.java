@@ -16,6 +16,7 @@
 
 package io.almostrealism.collect;
 
+import io.almostrealism.expression.BooleanConstant;
 import io.almostrealism.expression.Expression;
 
 /**
@@ -75,5 +76,20 @@ public interface OrderingSegments {
 	 */
 	default Expression<Integer> position(Expression<?> member) {
 		return member.toInt();
+	}
+
+	/**
+	 * Returns whether the given member is stored: whether its {@link #position(Expression)
+	 * position} holds its value. A member that is not stored (one the backing memory's own
+	 * ordering marks absent) has no position to read, and its value is zero; a consumer must
+	 * not read memory at its position. The default is that every member is stored, which is
+	 * correct exactly when every position the enumeration gives is an element of the backing
+	 * memory.
+	 *
+	 * @param member a member, an index into the enumeration
+	 * @return a condition that holds when the member's value is stored at its position
+	 */
+	default Expression<Boolean> contains(Expression<?> member) {
+		return new BooleanConstant(true);
 	}
 }

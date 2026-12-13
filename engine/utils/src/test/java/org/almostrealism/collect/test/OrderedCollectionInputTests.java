@@ -369,6 +369,62 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			assertTrue(expected.getMessage().contains("-1"));
 		}
+
+		try {
+			new DefaultTraversalOrdering(2, OptionalInt.of(-1));
+			Assert.fail("a negative length should be rejected");
+		} catch (IllegalArgumentException expected) {
+			assertTrue(expected.getMessage().contains("-1"));
+		}
+
+		assertEquals(0, new DefaultTraversalOrdering(0, OptionalInt.of(0)).getLength().getAsInt());
+	}
+
+	/**
+	 * Shifted orderings, and compositions of them, are equal when they map every index to the same
+	 * position, even when they were created separately, and differ when their offsets, lengths or
+	 * composed parts do.
+	 */
+	@Test(timeout = 10000)
+	public void shiftedOrderingsAreEqualByValue() {
+		DefaultTraversalOrdering two = new DefaultTraversalOrdering(2, OptionalInt.empty());
+		assertEquals(two, new DefaultTraversalOrdering(2, OptionalInt.empty()));
+		assertEquals(two.hashCode(), new DefaultTraversalOrdering(2, OptionalInt.empty()).hashCode());
+		assertEquals(new DefaultTraversalOrdering(), new DefaultTraversalOrdering(0, OptionalInt.empty()));
+		assertFalse(two.equals(new DefaultTraversalOrdering(3, OptionalInt.empty())));
+		assertFalse(two.equals(new DefaultTraversalOrdering(2, OptionalInt.of(4))));
+		assertFalse(two.equals(null));
+
+		TraversalOrdering permutation = new ExplicitIndexTraversalOrdering(pack(2, 0, 3, 1));
+		TraversalOrdering composed = two.compose(permutation);
+		assertEquals(composed, new DefaultTraversalOrdering(2, OptionalInt.empty()).compose(permutation));
+		assertEquals(composed.hashCode(),
+				new DefaultTraversalOrdering(2, OptionalInt.empty()).compose(permutation).hashCode());
+		assertFalse("the order of composition matters", composed.equals(permutation.compose(two)));
+		assertFalse(composed.equals(new DefaultTraversalOrdering(1, OptionalInt.empty()).compose(permutation)));
+	}
+
+	/**
+	 * A view starting part way into an ordered collection composes its memory ordering afresh on
+	 * every query, yet it, a reshape of it and another view at the same start are recognized as
+	 * presenting the same elements, while a view at another start, which has the same memory
+	 * offset and length, is not.
+	 */
+	@Test(timeout = 10000)
+	public void offsetViewsOfOrderedCollectionHaveSameElements() {
+		PackedCollection permutation = permutation();
+		PackedCollection fromOne = new PackedCollection(shape(2), 0, permutation, 1);
+		PackedCollection fromOneAgain = new PackedCollection(shape(2), 0, permutation, 1);
+		PackedCollection fromTwo = new PackedCollection(shape(2), 0, permutation, 2);
+		TraversalOrdering first = fromOne.getMemOrdering();
+		assertTrue("the ordering is composed afresh on each query", first != fromOne.getMemOrdering());
+		assertEquals(first, fromOne.getMemOrdering());
+
+		assertTrue(fromOne.hasSameElements(fromOne));
+		assertTrue(fromOne.hasSameElements(fromOneAgain));
+		assertTrue(fromOne.hasSameElements(fromOne.reshape(shape(2, 1))));
+		assertEquals("the views share a memory offset", fromOne.getOffset(), fromTwo.getOffset());
+		assertFalse("views at different starts present different elements", fromOne.hasSameElements(fromTwo));
 	}
 
 	/**

@@ -692,9 +692,8 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 	 * @return The composed ordering, or null if this data reads its memory in order
 	 */
 	default TraversalOrdering getMemOrdering() {
-		TraversalOrdering delegate = getDelegateMemOrdering();
-		if (delegate == null) return getDelegateOrdering();
-		return getDelegateOrdering() == null ? delegate : getDelegateOrdering().compose(delegate);
+		TraversalOrdering own = getDelegateOrdering();
+		return own == null ? getDelegateMemOrdering() : getMemOrdering(own);
 	}
 
 	/**
@@ -718,6 +717,21 @@ public interface MemoryData extends TraversableExpression<Double>, Delegated<Mem
 		TraversalOrdering delegate = getDelegate() == null ? null : getDelegate().getMemOrdering();
 		if (delegate == null || getDelegateOffset() == 0) return delegate;
 		return new DefaultTraversalOrdering(getDelegateOffset(), OptionalInt.empty()).compose(delegate);
+	}
+
+	/**
+	 * Returns the ordering through which this data's memory is read when its members are visited
+	 * in the given order rather than through this data's own ordering, as a reshape with an
+	 * ordering of its own or the transpose of a sparse matrix visits them. The order addresses
+	 * the members where this data stores them, and that storage is read through the
+	 * {@link #getDelegateMemOrdering() memory ordering of the delegate's region}, so that ordering
+	 * is composed after it. The result counts from {@link #getOffset()}.
+	 *
+	 * @param order the order in which the members are visited, which must not be null
+	 * @return the ordering that maps each visited member to its position in memory
+	 */
+	default TraversalOrdering getMemOrdering(TraversalOrdering order) {
+		return order.compose(getDelegateMemOrdering());
 	}
 
 	/**

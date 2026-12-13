@@ -383,9 +383,9 @@ public class ReshapeProducer
 	 * {@link #getOwnOrder() ordering of its own}. The ordering of the explicit shape addresses the
 	 * members of the reshaped producer where they are stored, and that storage may itself be read
 	 * through an ordering (the entries of a sparse matrix can be stored in another order, or start
-	 * part way into an ordered collection): for a provided collection, that is its
-	 * {@link org.almostrealism.hardware.MemoryData#getDelegateMemOrdering() delegate's memory
-	 * ordering}, which is composed after the ordering of the explicit shape. The result of any
+	 * part way into an ordered collection): a provided collection is read through its
+	 * {@link org.almostrealism.hardware.MemoryData#getMemOrdering(TraversalOrdering) memory} in
+	 * the ordering of the explicit shape. The result of any
 	 * other producer is stored in order, so the ordering of the explicit shape alone describes it.
 	 *
 	 * @return the unbound ordering of this reshape's memory, or {@code null} if this reshape has
@@ -396,7 +396,7 @@ public class ReshapeProducer
 		if (own == null) return null;
 
 		PackedCollection value = Provider.valueOf(producer, PackedCollection.class);
-		return value == null ? own : own.compose(value.getDelegateMemOrdering());
+		return value == null ? own : value.getMemOrdering(own);
 	}
 
 	/**

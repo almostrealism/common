@@ -62,11 +62,13 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	 * @param offset the number of positions every index is shifted by
 	 * @param length the number of logical indices this ordering maps, or empty if unbounded;
 	 *               the positions they map to extend to {@code offset + length}
-	 * @throws IllegalArgumentException if the offset is negative
+	 * @throws IllegalArgumentException if the offset or the length is negative
 	 */
 	public DefaultTraversalOrdering(int offset, OptionalInt length) {
 		if (offset < 0) {
 			throw new IllegalArgumentException("Offset must not be negative: " + offset);
+		} else if (length.isPresent() && length.getAsInt() < 0) {
+			throw new IllegalArgumentException("Length must not be negative: " + length.getAsInt());
 		}
 
 		this.offset = offset;
@@ -118,5 +120,28 @@ public class DefaultTraversalOrdering implements TraversalOrdering {
 	@Override
 	public String signature() {
 		return "shift:" + offset;
+	}
+
+	/**
+	 * Returns {@code true} if the other object is a {@link DefaultTraversalOrdering} with the same
+	 * offset and the same optional length, so that two such orderings that map every index to
+	 * the same position are equal even when they were created separately.
+	 *
+	 * @param obj the object to compare with
+	 * @return {@code true} if both orderings shift by the same offset over the same length
+	 */
+	@Override
+	public boolean equals(Object obj) {
+		if (obj == this) return true;
+		if (obj == null || obj.getClass() != getClass()) return false;
+
+		DefaultTraversalOrdering other = (DefaultTraversalOrdering) obj;
+		return offset == other.offset && length.equals(other.length);
+	}
+
+	/** {@inheritDoc} Consistent with {@link #equals(Object)}. */
+	@Override
+	public int hashCode() {
+		return 31 * offset + length.hashCode();
 	}
 }
