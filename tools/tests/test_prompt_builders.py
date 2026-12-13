@@ -1018,6 +1018,21 @@ class PromptBuilderTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 
+    def test_backlog_triage_does_not_filter_pull_request_heads_by_date(self):
+        """A pull request head's commit date is its last push, not its merge,
+        so a pull request pushed before the window and rebase-merged inside it
+        would be missed by a date filter: the rendered prompt compares against
+        every fetched head and names the substituted window start as the
+        reason, rather than sorting or filtering heads by committer date."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertIn("Compare against every fetched\nhead", text)
+        self.assertIn("do not filter the heads by\ndate", text)
+        self.assertNotIn("committerdate", text)
+        self.assertNotIn("falls in the window", text)
+        self.assertRegex(text, r"last\npushed before \d{4}-\d{2}-\d{2}")
+
     def test_backlog_triage_without_an_interval_fails_rather_than_guessing(self):
         """A caller that does not pass the interval leaves the window
         placeholders unsubstituted, and the build fails rather than shipping a

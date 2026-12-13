@@ -143,10 +143,13 @@ hash:
 
 The first command fetches every pull request's head as `origin/pull/<number>`;
 the second gives the commit's patch id; the third gives the patch ids of a pull
-request's commits that are not on the base branch. Compare against the heads
-whose last commit falls in the window and whose number is not already in your
-list (`git for-each-ref --sort=-committerdate refs/remotes/origin/pull`). A match
-names the pull request; a commit that matches none was pushed directly and has no
+request's commits that are not on the base branch. Compare against every fetched
+head whose number is not already in your list, and do not filter the heads by
+date: a head's commit date is its last push, not its merge, so a pull request last
+pushed before ${LOOKBACK_SINCE} can still have been rebase-merged inside the
+window. A head whose commits are all on the base branch prints no patch ids and
+drops out at once. A match names the pull request; a commit that matches none
+was pushed directly and has no
 review to read. Count the pull requests, and review all of them, not a sample.
 
 **Read every review surface of each one.** A pull request has three, and each

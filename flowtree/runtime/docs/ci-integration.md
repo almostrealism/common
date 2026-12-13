@@ -163,8 +163,10 @@ supplies in its own checkout, read as *data* by
 `tools/ci/prompts/build-qa-round-prompt.sh` and rendered but never executed.
 `template-vars` is a JSON map of extra `${NAME}` substitutions. The
 interval also reaches the prompt build (as `MIN_INTERVAL_DAYS`), which derives
-a look-back window from it when the round runs — `${LOOKBACK_DAYS}`, about 1.5
-intervals and always longer than one, and `${LOOKBACK_SINCE}`, its UTC start —
+a look-back window from it when the round runs — `${LOOKBACK_DAYS}`, 1.5× the
+interval rounded up and always at least one day longer than the interval (so a
+fractional interval such as 1.1 days gives 3 days), and `${LOOKBACK_SINCE}`,
+its UTC start —
 for a template that reviews recent activity (the backlog-triage round's
 merged-PR review-comment step). And
 `test-runner-fragment` chooses the language-specific tooling
