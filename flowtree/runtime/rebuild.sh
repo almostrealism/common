@@ -107,7 +107,9 @@ Environment variables consulted on every run:
 Environment variables consulted by --with-llm:
   FLOWTREE_AGENT_ENV     path to the agent env file the OPENCODE_* settings
                          are written to (default: the installed host Server's
-                         ${FLOWTREE_AGENT_HOME:-~/flowtree-agent}/agent.env).
+                         ${FLOWTREE_AGENT_HOME:-~/flowtree-agent}/agent.env,
+                         which must already exist). Set it when the host
+                         Server runs as a different account than this script.
                          Restart the host Server afterwards so its container
                          Nodes forward the new values.
   LLM_MODEL          ollama model identifier (default: qwen3-coder:30b)
@@ -138,6 +140,27 @@ for arg in "$@"; do
     *)              SERVICES+=("${arg}") ;;
   esac
 done
+
+# ── Agent env file for --with-llm ──────────────────────────────────
+#
+# The defaulted AGENT_ENV is only right when this account is the one the host
+# Server runs as. Where the two are different accounts (the Colima deploy host:
+# <service-user> runs this script, <agent-user> runs the Server), the default
+# names a file no Server loads, and creating it would record the OPENCODE_*
+# settings where nothing reads them. So a defaulted path must already exist,
+# which an installed host Server's env file does; an explicit
+# FLOWTREE_AGENT_ENV is honoured as given and created if absent. Checked
+# before anything is built or started, so a wrong target changes nothing.
+if [ "${WITH_LLM}" = true ] && [ -z "${FLOWTREE_AGENT_ENV:-}" ] \
+   && [ ! -f "${AGENT_ENV}" ]; then
+  echo "ERROR: --with-llm records OPENCODE_* settings in the host Server's agent" >&2
+  echo "  env file, but ${AGENT_ENV} does not exist, so no host Server" >&2
+  echo "  installed under this account loads it. Set FLOWTREE_AGENT_ENV to the" >&2
+  echo "  env file of the account the host Server runs as (for example" >&2
+  echo "  ~<agent-user>/flowtree-agent/agent.env) and make sure this account" >&2
+  echo "  can write it, or run install.sh for this account first." >&2
+  exit 1
+fi
 
 # ── Rehearsal ──────────────────────────────────────────────────────
 #

@@ -82,6 +82,14 @@ echo "401"
 EOF
 chmod +x "$MOCK_BIN/curl"
 
+# --with-llm drives ollama; the curl mock above reports a server already up,
+# so only `ollama list`/`ollama pull` are reached, and both succeed silently.
+cat > "$MOCK_BIN/ollama" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$MOCK_BIN/ollama"
+
 cleanup() {
   rm -rf "$MOCK_BIN"
   rm -f "$MOCK_DOCKER_LOG"
@@ -641,6 +649,70 @@ run_case "an unsearchable settings directory stops the deploy instead of resetti
     FLEET_BIND_ADDR=100.64.1.2
 check_compose_env "an unsearchable settings directory writes no compose env with the settings dropped" \
     compose_env_lacks "FLEET_BIND_ADDR=100.64.1.2"
+
+# ── --with-llm agent env target ─────────────────────────────────────
+#
+# --with-llm writes OPENCODE_* into the host Server's agent env file. A
+# defaulted path that does not exist means no Server under this account loads
+# it (the split-account deploy host), so the run must stop before building
+# anything; an explicit FLOWTREE_AGENT_ENV, or a defaulted file that exists,
+# receives the settings.
+
+# check_agent_env NAME FILE: records pass/fail for NAME by whether FILE holds
+# the OPENCODE_PROVIDER_URL that --with-llm writes.
+check_agent_env() {
+  if grep -q '^OPENCODE_PROVIDER_URL=http://host.docker.internal:11434/v1$' "$2" 2>/dev/null; then
+    PASS=$((PASS + 1))
+    echo "  PASS: $1"
+  else
+    FAIL=$((FAIL + 1))
+    FAILED_TESTS+=("$1")
+    echo "  FAIL: $1"
+  fi
+}
+
+echo ""
+echo "rebuild.sh --with-llm agent env tests"
+
+LLM_HOME="$(mktemp -d)"
+run_case "--with-llm refuses a defaulted agent env file that does not exist" 1 \
+    "does not exist, so no host Server" "Preflight passed" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="${LLM_HOME}"
+check_docker_log "a refused --with-llm run builds nothing" absent "build"
+if [ ! -e "${LLM_HOME}/flowtree-agent/agent.env" ]; then
+  PASS=$((PASS + 1))
+  echo "  PASS: a refused --with-llm run creates no agent env file"
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("a refused --with-llm run creates no agent env file")
+  echo "  FAIL: a refused --with-llm run creates no agent env file"
+fi
+
+LLM_AGENT_HOME="$(mktemp -d)"
+printf 'FLOWTREE_ROOT_HOST=controller.example\n' > "${LLM_AGENT_HOME}/agent.env"
+run_case "--with-llm writes to an installed host Server's defaulted agent env file" 0 \
+    "OPENCODE_PROVIDER_URL=http://host.docker.internal" "does not exist" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="$(mktemp -d)" FLOWTREE_AGENT_HOME="${LLM_AGENT_HOME}"
+check_agent_env "the defaulted agent env file receives OPENCODE_PROVIDER_URL" \
+    "${LLM_AGENT_HOME}/agent.env"
+if grep -q '^FLOWTREE_ROOT_HOST=controller.example$' "${LLM_AGENT_HOME}/agent.env"; then
+  PASS=$((PASS + 1))
+  echo "  PASS: --with-llm keeps the operator's other agent env settings"
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("--with-llm keeps the operator's other agent env settings")
+  echo "  FAIL: --with-llm keeps the operator's other agent env settings"
+fi
+
+LLM_EXPLICIT_ENV="$(mktemp -d)/agent-user/agent.env"
+run_case "--with-llm creates an explicitly named agent env file" 0 \
+    "OPENCODE_PROVIDER_URL=http://host.docker.internal" "does not exist" \
+    --with-llm -- \
+    FLEET_BIND_ADDR=100.64.1.2 HOME="$(mktemp -d)" FLOWTREE_AGENT_ENV="${LLM_EXPLICIT_ENV}"
+check_agent_env "the explicitly named agent env file receives OPENCODE_PROVIDER_URL" \
+    "${LLM_EXPLICIT_ENV}"
 
 echo ""
 if [ "$FAIL" -eq 0 ]; then

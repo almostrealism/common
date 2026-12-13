@@ -31,7 +31,12 @@ also starts an ollama daemon on the host, pulls the model named by
 `LLM_MODEL` (defaults to a coder-tuned 30B variant — override
 `LLM_MODEL` at invocation to pull something else), and writes
 `OPENCODE_PROVIDER_URL` into the host Server's `agent.env` (by default
-`~/flowtree-agent/agent.env`; override with `FLOWTREE_AGENT_ENV`). Restart
+`~/flowtree-agent/agent.env`; override with `FLOWTREE_AGENT_ENV`). The
+default must already exist: when the script runs as an account other than
+the one the host Server runs as (the split-account deploy host in
+[COLIMA_DEPLOY_HOST.md](COLIMA_DEPLOY_HOST.md)), there is no such file and the
+script stops before building anything, so set `FLOWTREE_AGENT_ENV` to the
+Server account's `agent.env` and give this account write access to it. Restart
 the host Server afterwards (rerun its `install.sh`) so its container Nodes
 forward the new value to each job's container.
 

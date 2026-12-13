@@ -168,7 +168,11 @@ and so must any `OPENCODE_PROVIDER_URL`. The old agent compose file pinned a
 short host name with `extra_hosts`; a container Node adds no hosts entries, so
 use a name the container can resolve (the fully qualified tailnet name) rather
 than a short one. `rebuild.sh` exposes `OLLAMA_HOST_OVERRIDE` for the
-`--with-llm` case.
+`--with-llm` case. `rebuild.sh` runs as `<service-user>` but the
+`OPENCODE_*` settings belong in `<agent-user>`'s `agent.env`, so a
+`--with-llm` run must name that file in `FLOWTREE_AGENT_ENV` (and
+`<service-user>` needs write access to it); without it the script finds no
+`agent.env` in `<service-user>`'s home and stops before building anything.
 
 **6. Whatever fronts ar-manager publicly.** The reverse proxy for
 `<deploy-host>`'s tailnet name targets host port 8010, which does not change —
