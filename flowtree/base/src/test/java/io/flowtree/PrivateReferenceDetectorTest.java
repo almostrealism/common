@@ -1,0 +1,107 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree;
+
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.List;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Tests {@link PrivateReferenceDetector} with invented placeholder names: a
+ * product {@code example-private-app}, a capitalised product {@code Lantern},
+ * and a listed repository {@code acme/internal-tools}.
+ */
+public class PrivateReferenceDetectorTest extends TestSuiteBase {
+
+    /** The detector under test. */
+    private final PrivateReferenceDetector detector = new PrivateReferenceDetector(
+            List.of("example-private-app", "Lantern"), List.of("acme/internal-tools"));
+
+    /** A product name is found as a whole word, in any case when configured in lower case. */
+    @Test(timeout = 10000)
+    public void productNamesAreFoundAsWholeWords() {
+        assertEquals(List.of(PrivateReferenceDetector.PRODUCT_NAME),
+                detector.scan("Needed by Example-Private-App for its tag support."));
+        assertTrue(detector.scan("an example-private-application").isEmpty());
+        assertEquals(List.of(PrivateReferenceDetector.PRODUCT_NAME), detector.scan("Lantern needs it"));
+        assertTrue("a capitalised name matches only as written",
+                detector.scan("hang a lantern").isEmpty());
+    }
+
+    /** GitHub links and slugs of a private repository are found, in every URL form. */
+    @Test(timeout = 10000)
+    public void privateRepositoryLinksAreFound() {
+        for (String text : List.of("https://github.com/acme/internal-tools/pull/4",
+                "git@github.com:acme/internal-tools.git",
+                "https://api.github.com/repos/acme/internal-tools/pulls/4",
+                "see acme/internal-tools#4")) {
+            assertTrue(text, detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        }
+        assertTrue("a repository named like a product is private",
+                detector.scan("https://github.com/someone/example-private-app/pull/1")
+                        .contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertTrue("a public repository link is not private",
+                detector.scan("https://github.com/widgets/lib/pull/7").isEmpty());
+    }
+
+    /** A write to a private repository itself may reference it. */
+    @Test(timeout = 10000)
+    public void writesToAPrivateRepositoryAreNotChecked() {
+        assertTrue(detector.isPrivateRepository("acme/internal-tools"));
+        assertTrue(detector.isPrivateRepository("https://github.com/acme/example-private-app.git"));
+        assertFalse(detector.isPrivateRepository("widgets/lib"));
+        assertTrue(detector.scanFor("acme/internal-tools", "Needed by Lantern").isEmpty());
+        assertFalse(detector.scanFor("widgets/lib", "Needed by Lantern").isEmpty());
+        assertFalse("an unknown target is checked", detector.scanFor(null, "Needed by Lantern").isEmpty());
+    }
+
+    /** Redaction removes every private reference and leaves public text alone. */
+    @Test(timeout = 10000)
+    public void redactionRemovesEveryReference() {
+        String redacted = detector.redact("Port Lantern support; see "
+                + "https://github.com/acme/internal-tools/pull/4 and https://github.com/widgets/lib/pull/7");
+        assertTrue(detector.scan(redacted).isEmpty());
+        assertTrue(redacted, redacted.contains("https://github.com/widgets/lib/pull/7"));
+        assertTrue(redacted, redacted.contains(PrivateReferenceDetector.REDACTION));
+        Assert.assertEquals("clean text is unchanged", "Plain text", detector.redact("Plain text"));
+    }
+
+    /** Redaction for a target leaves text bound for a private repository alone and redacts the rest. */
+    @Test(timeout = 10000)
+    public void redactionForATargetExemptsPrivateRepositories() {
+        String text = "Needed by Lantern";
+        assertEquals(text, detector.redactFor("acme/internal-tools", text));
+        assertEquals(detector.redact(text), detector.redactFor("widgets/lib", text));
+        Assert.assertEquals("an unknown target is redacted", detector.redact(text), detector.redactFor(null, text));
+        assertEquals("", detector.redactFor("acme/internal-tools", null));
+    }
+
+    /** Without configuration nothing is private. */
+    @Test(timeout = 10000)
+    public void anUnconfiguredDetectorFindsNothing() {
+        PrivateReferenceDetector empty = new PrivateReferenceDetector(List.of(), List.of(" "));
+        assertFalse(empty.isConfigured());
+        assertTrue(empty.scan("example-private-app https://github.com/acme/internal-tools").isEmpty());
+        assertEquals(List.of("a", "b"), PrivateReferenceDetector.parseList(" a, ,b "));
+    }
+}
