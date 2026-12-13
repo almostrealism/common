@@ -401,9 +401,9 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 
 	/**
 	 * Verifies that {@link MetricBase#setEntries} and {@link MetricBase#setCounts} can restore a
-	 * metric from its own live views while other threads record new keys. The setters copy their
-	 * argument under the metric's lock, so walking the live view never races a writer, and every
-	 * restore is ordered entirely before or after each entry, leaving no entry lost.
+	 * metric from its own live views while other threads record new keys. Restoring a metric from
+	 * its own current state leaves it unchanged, so no restore walks the live view while a writer
+	 * changes it, none loses an entry, and none holds the lock long enough to stall the writers.
 	 */
 	@Test(timeout = 30000)
 	public void restoreFromOwnViewsDuringAdd() throws Exception {

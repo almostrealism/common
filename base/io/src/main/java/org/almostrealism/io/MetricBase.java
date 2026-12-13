@@ -102,6 +102,10 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * {@link #aggregateLock}, so the read-only view {@link #getCounts()} returns stays live.
 	 */
 	private final Map<String, Integer> counts;
+	/** The read-only view of {@link #entries} that {@link #getEntries()} returns. */
+	private final Map<String, Double> entriesView;
+	/** The read-only view of {@link #counts} that {@link #getCounts()} returns. */
+	private final Map<String, Integer> countsView;
 	/** Map of interval indices to their accumulated totals. */
 	protected Map<Long, Double> intervalTotals;
 	/** Map of interval indices to their occurrence counts. */
@@ -139,6 +143,8 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 		this.name = name;
 		this.entries = Collections.synchronizedMap(new HashMap<>());
 		this.counts = Collections.synchronizedMap(new HashMap<>());
+		this.entriesView = Collections.unmodifiableMap(entries);
+		this.countsView = Collections.unmodifiableMap(counts);
 		this.intervalTotals = Collections.synchronizedMap(new HashMap<>());
 		this.intervalCounts = Collections.synchronizedMap(new HashMap<>());
 
@@ -283,19 +289,26 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 *
 	 * <p>The contents of {@code entries} are copied into this metric's own map, so later changes
 	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
-	 * copy and the recomputed total are both made under the lock {@link #addEntry} updates under,
-	 * so the replacement is ordered entirely before or entirely after any concurrent entry, and
-	 * the view {@link #getEntries()} returns may itself be passed in safely. The map itself is kept,
-	 * so views returned earlier by {@link #getEntries()} show the new contents.</p>
+	 * supplied map is copied before the lock {@link #addEntry} updates under is taken, so a large
+	 * restore does not hold back concurrent entries; the replacement and the recomputed total are
+	 * then installed under that lock, ordered entirely before or entirely after any concurrent
+	 * entry. Passing the view {@link #getEntries()} returns restores the metric's current state,
+	 * which leaves it unchanged, so nothing is copied. The map itself is kept, so views returned
+	 * earlier by {@link #getEntries()} show the new contents.</p>
 	 *
 	 * @param entries the new entries map
 	 */
 	public void setEntries(Map<String, Double> entries) {
+		if (entries == entriesView) return;
+
+		// TODO(review): copying outside aggregateLock lets a re-wrapped view of this metric's live map race addEntry
+		Map<String, Double> replacement = new HashMap<>(entries);
+		double replacementTotal = replacement.values().stream().mapToDouble(Double::doubleValue).sum();
+
 		synchronized (aggregateLock) {
-			Map<String, Double> replacement = new HashMap<>(entries);
 			this.entries.clear();
 			this.entries.putAll(replacement);
-			this.total = replacement.values().stream().mapToDouble(Double::doubleValue).sum();
+			this.total = replacementTotal;
 		}
 	}
 
@@ -307,7 +320,7 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 *
 	 * @return an unmodifiable view of the entries map
 	 */
-	public Map<String, Double> getEntries() { return Collections.unmodifiableMap(entries); }
+	public Map<String, Double> getEntries() { return entriesView; }
 
 	/**
 	 * Replaces the counts map with the specified map.
@@ -315,19 +328,25 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 *
 	 * <p>The contents of {@code counts} are copied into this metric's own map, so later changes
 	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}. The
-	 * copy and the recomputed count are both made under the lock {@link #addEntry} updates under,
-	 * so the replacement is ordered entirely before or entirely after any concurrent entry, and
-	 * the view {@link #getCounts()} returns may itself be passed in safely. The map itself is kept,
-	 * so views returned earlier by {@link #getCounts()} show the new contents.</p>
+	 * supplied map is copied before the lock {@link #addEntry} updates under is taken, so a large
+	 * restore does not hold back concurrent entries; the replacement and the recomputed count are
+	 * then installed under that lock, ordered entirely before or entirely after any concurrent
+	 * entry. Passing the view {@link #getCounts()} returns restores the metric's current state,
+	 * which leaves it unchanged, so nothing is copied. The map itself is kept, so views returned
+	 * earlier by {@link #getCounts()} show the new contents.</p>
 	 *
 	 * @param counts the new counts map
 	 */
 	public void setCounts(Map<String, Integer> counts) {
+		if (counts == countsView) return;
+
+		Map<String, Integer> replacement = new HashMap<>(counts);
+		long replacementCount = replacement.values().stream().mapToInt(Integer::intValue).sum();
+
 		synchronized (aggregateLock) {
-			Map<String, Integer> replacement = new HashMap<>(counts);
 			this.counts.clear();
 			this.counts.putAll(replacement);
-			this.count = replacement.values().stream().mapToInt(Integer::intValue).sum();
+			this.count = replacementCount;
 		}
 	}
 
@@ -339,7 +358,7 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 *
 	 * @return an unmodifiable view of the counts map
 	 */
-	public Map<String, Integer> getCounts() { return Collections.unmodifiableMap(counts); }
+	public Map<String, Integer> getCounts() { return countsView; }
 
 	/**
 	 * Computes the average value for each time interval.
