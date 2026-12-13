@@ -403,7 +403,7 @@ layer block_with_imports(size: int) {
 
 ## Builtin catalog
 
-The 37 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
+The 38 built-ins dispatched by `PdslBuiltins` (package-private). These are the domain-agnostic
 core, available to every program. The attention and rotary position primitives of the
 machine-learning engine are an extension, cataloged under
 [The machine-learning extension](#the-machine-learning-extension). The interpreter itself evaluates
@@ -457,7 +457,8 @@ means neither the code nor a test settles it.
 | `sum_channels` | `sum_channels()` | `[C, S]` → `[1, S]` | `LayerFeatures.layer` around `subset` sums | input: passes; not verified by a test |
 | `blend` | `blend(mask, alternate)` | preserved; every element becomes `input * mask + alternate * (1 - mask)`, with `mask` and `alternate` each the input's total size (a size-1 value is broadcast). A hard `0`/`1` mask selects per element, a soft mask interpolates | `PdslBuiltins.callBlend` (`layer` around `multiply`/`add`) | input: passes, times the mask (`BlendConcatInputPrimitivesTest.blendPassesTheGradientTimesItsMask`); `mask`, `alternate`: constant |
 | `concat_input` | `concat_input(other, axis)` | `other` is appended after the input along `axis`; both must have the same rank and agree on every other axis, giving `length(axis) + other.length(axis)` on that axis. The output keeps the input's traversal policy | `CollectionFeatures.concat` | input: passes the input's leading segment of the gradient (`BlendConcatInputPrimitivesTest.concatInputPassesTheInputSegmentOfTheGradient`); `other`: constant |
-| `capture` | `capture(slot)` | preserved; copies the input into `slot` (same total size) | `PdslBuiltins.callCapture` (`DefaultBlock`) | **none.** The backward cell is empty, so a `capture` cuts the gradient to everything upstream of it. |
+| `prepend` | `prepend(other, axis)`, `prepend(other, axis, w1, ..., wN)` | `other` is placed ahead of the input along `axis`, giving `other.length(axis) + length(axis)` on that axis. An `other` of the input's rank must agree with it on every other axis; one with fewer axes is a single item shared by every index of the leading axes it lacks (one `[k, dim]` set of tokens goes in front of every entry of a `[batch, len, dim]` input), and `axis` must be one of its own axes. The output keeps the input's traversal policy | `CollectionFeatures.concat` | input: passes the input's trailing segment of the gradient (`BlendConcatInputPrimitivesTest.prependPassesTheTrailingSegmentOfTheGradientToItsInput`); `other`: constant, **except** that the non-null `w1..wN` it was computed from are registered weights and train (`BlendConcatInputPrimitivesTest.prependTrainsAnOperandListedAsAWeight`) |
+| `capture` | `capture(slot)` | preserved; copies the input into `slot` (same total size) | `PdslBuiltins.callCapture` (`DefaultBlock`) | **none.** The backward cell is empty, so a `capture` cuts the gradient to everything upstream of it. Inside a `branch { }` only the branch is cut: the main path keeps its gradient, so `branch { capture(slot) }` records an intermediate of a model that trains (`DiffusionTransformerAssetTest.stagesBackpropagateLikeTheJavaAssembly`). |
 
 ### Caches and batched products
 
@@ -574,12 +575,15 @@ depends on where the error comes from:
 
 Three other failure modes are not `PdslParseException`s. A size mismatch caught by `SequentialBlock`
 (for example an `accum` body whose output size differs from its input) is an
-`IllegalArgumentException` with no message. A built-in whose layer checks its own parameters
-reports a bad parameter as that layer does for a Java caller: `dynamic_tanh` leaves its
+`IllegalArgumentException` with no message. A built-in that leaves a check to the framework
+reports a bad parameter as the framework does for a Java caller: `dynamic_tanh` leaves its
 parameters to `NormalizationLayerFeatures.dynamicTanhSize`, so a missing `alpha`, or weights and
 biases whose runs do not tile the input, are an `IllegalArgumentException` with a message when the
-stage is placed. A built-in that casts its argument (see below) throws `ClassCastException` when
-given the wrong kind of value.
+stage is placed. Likewise `concat_input` and `prepend` leave the agreement of their operand with
+the input to `TraversalPolicy.concat`, so an axis out of range, or an operand that differs from the
+input on an axis other than the joined one (for `concat_input`, also one of another rank), is an
+`IllegalArgumentException` naming the built-in. A built-in that casts its argument (see below)
+throws `ClassCastException` when given the wrong kind of value.
 
 ## Worked examples
 

@@ -23,6 +23,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.graph.Receptor;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.dsl.PdslLoader;
 import org.almostrealism.hardware.Hardware;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.layers.ProjectionFactory;
@@ -31,7 +32,6 @@ import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
-import org.almostrealism.model.SequentialBlock;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -48,13 +48,22 @@ import java.util.Set;
  *
  * <h2>Architecture Overview</h2>
  * <ol>
- *   <li><b>Input Preprocessing</b>: 1D convolution projection with optional patchification</li>
+ *   <li><b>Input stage</b>: a residual pointwise convolution, patchification and the projection to
+ *       the transformer width, with any learned memory tokens and the conditioning token placed in
+ *       front of the latent's tokens</li>
  *   <li><b>Conditioning</b>: Timestep embeddings (Fourier features), optional cross-attention
- *       conditioning, and optional global conditioning - combined via prepending</li>
+ *       conditioning, and optional global conditioning - combined via prepending or adaLN</li>
  *   <li><b>Transformer Blocks</b>: {@code depth} layers of self-attention + optional
  *       cross-attention + feed-forward networks with QK-normalization</li>
- *   <li><b>Output Postprocessing</b>: Unpatchification and projection back to audio channels</li>
+ *   <li><b>Output stage</b>: the projection back to patch features, removal of the prefix tokens,
+ *       unpatchification and a residual pointwise convolution</li>
  * </ol>
+ *
+ * <p>The order of the input and output stages is defined once, in
+ * {@link DiffusionTransformerFeatures#DIFFUSION_TRANSFORMER_ASSET}. This class loads the weights,
+ * adds the timestep, cross-attention and global conditioning embedders as model inputs, binds each
+ * stage's weights and state buffers, builds the stage variant its configuration needs, and adds one
+ * transformer block per layer between the two stages.</p>
  *
  * <h2>Key Parameters</h2>
  * <ul>
@@ -87,13 +96,14 @@ import java.util.Set;
  * }</pre>
  *
  * <h2>Conditioning Approach</h2>
- * The conditioning scheme is selected by {@link ConditioningMode}. The default
- * {@link ConditioningMode#PREPEND} uses <b>prepended conditioning</b>: timestep and global
- * conditioning are projected and prepended as an extra token to the sequence before the transformer
- * blocks (see {@link #prependConditioning(Block, Block)}). {@link ConditioningMode#ADALN} instead
- * applies adaptive layer-normalization (adaLN-Zero) modulation, deriving per-block scale/shift/gate
- * vectors from the conditioning and modulating each sub-layer in place without lengthening the
- * sequence (see {@link #adaptiveConditioning(Block, Block)} and
+ * The conditioning scheme is selected by {@link ConditioningMode}. Either way the conditioning is the
+ * timestep embedding plus, when the model has global conditioning, the global embedding (see
+ * {@link #adaptiveConditioning(Block, Block)}). The default {@link ConditioningMode#PREPEND} uses
+ * <b>prepended conditioning</b>: that vector is placed in front of the sequence as an extra token
+ * before the transformer blocks (the {@code dit_input_conditioned} stages of the asset).
+ * {@link ConditioningMode#ADALN} instead applies adaptive layer-normalization (adaLN-Zero)
+ * modulation, deriving per-block scale/shift/gate vectors from the conditioning and modulating each
+ * sub-layer in place without lengthening the sequence (see
  * {@link org.almostrealism.ml.AdaptiveLayerNormFeatures}).
  *
  * <h2>Memory / Register Tokens</h2>
@@ -216,7 +226,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 */
 	private final PackedCollection localAddCond;
 
-	/** Number of patches in the audio sequence (audio length divided by patch size). */
+	/** Length of the latent sequence in positions; it folds into {@link #tokenCount()} tokens. */
 	private final int audioSeqLen;
 
 	/** Number of conditioning tokens in the cross-attention sequence. */
@@ -327,7 +337,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @param condTokenDim          Cross-attention conditioning token dimension (0 to disable)
 	 * @param globalCondDim         Global conditioning vector dimension (0 to disable)
 	 * @param diffusionObjective    Training objective (e.g., {@code "v_prediction"})
-	 * @param audioSeqLen           Number of patches in the audio sequence
+	 * @param audioSeqLen           Length of the latent sequence, in positions
 	 * @param condSeqLen            Number of tokens in the conditioning sequence
 	 * @param stateDictionary       Pre-trained weight store
 	 * @param captureAttentionScores Whether to capture per-layer attention weights for debugging
@@ -354,7 +364,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @param condTokenDim          Cross-attention conditioning token dimension (0 to disable)
 	 * @param globalCondDim         Global conditioning vector dimension (0 to disable)
 	 * @param diffusionObjective    Training objective (e.g., {@code "v_prediction"})
-	 * @param audioSeqLen           Number of patches in the audio sequence
+	 * @param audioSeqLen           Length of the latent sequence, in positions
 	 * @param condSeqLen            Number of tokens in the conditioning sequence
 	 * @param conditioningMode      How timestep and global conditioning are injected ({@code null}
 	 *                              defaults to {@link ConditioningMode#PREPEND})
@@ -411,7 +421,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @param condTokenDim          Cross-attention conditioning token dimension (0 to disable)
 	 * @param globalCondDim         Global conditioning vector dimension (0 to disable)
 	 * @param diffusionObjective    Training objective (e.g., {@code "v_prediction"})
-	 * @param audioSeqLen           Number of patches in the audio sequence
+	 * @param audioSeqLen           Length of the latent sequence, in positions
 	 * @param condSeqLen            Number of tokens in the conditioning sequence
 	 * @param conditioningMode      How timestep and global conditioning are injected ({@code null}
 	 *                              defaults to {@link ConditioningMode#PREPEND})
@@ -495,24 +505,17 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	 * @return The assembled transformer model
 	 */
 	protected Model buildModel() {
-		// Create model with input shape - [batch, channels, sequence_length]
 		Model model = new Model(shape(batchSize, ioChannels, audioSeqLen));
 
-		// Add timestep embedding input
 		Block timestampEmbed = timestampEmbedding();
 		model.addInput(timestampEmbed);
 
-		// Add cross-attention condition input if needed
-		SequentialBlock condEmbed = null;
+		// Bias-free dense -> SiLU -> dense: the silu_mlp asset with null biases.
+		Block condEmbed = null;
 		if (condTokenDim > 0 && condSeqLen > 0) {
-			PackedCollection condProjWeight1 = createWeight("model.model.to_cond_embed.0.weight", embedDim, condTokenDim);
-			PackedCollection condProjWeight2 = createWeight("model.model.to_cond_embed.2.weight", embedDim, embedDim);
-
-			// Bias-free dense -> SiLU -> dense: the silu_mlp asset with null biases.
-			condEmbed = new SequentialBlock(shape(batchSize, condSeqLen, condTokenDim));
-			condEmbed.add(siluMlp(shape(batchSize, condSeqLen, condTokenDim),
-					condProjWeight1, null, condProjWeight2, null));
-			condEmbed.reshape(batchSize, condSeqLen, embedDim);
+			condEmbed = siluMlp(shape(batchSize, condSeqLen, condTokenDim),
+					createWeight("model.model.to_cond_embed.0.weight", embedDim, condTokenDim), null,
+					createWeight("model.model.to_cond_embed.2.weight", embedDim, embedDim), null);
 			model.addInput(condEmbed);
 		} else if (condTokenDim > 0) {
 			// Cross-attention conditioning weights exist in the StateDictionary but
@@ -521,81 +524,142 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			unusedWeights.remove("model.model.to_cond_embed.2.weight");
 		}
 
-		// Add global condition input if needed
-		SequentialBlock globalEmbed = null;
+		Block globalEmbed = null;
 		if (globalCondDim > 0) {
-			PackedCollection globalProjInWeight =
-					createWeight("model.model.to_global_embed.0.weight", embedDim, globalCondDim);
-			PackedCollection globalProjOutWeight =
-					createWeight("model.model.to_global_embed.2.weight", embedDim, embedDim);
-			
-			// Bias-free dense -> SiLU -> dense, as the cross-attention embedding above.
-			globalEmbed = new SequentialBlock(shape(batchSize, globalCondDim));
-			globalEmbed.add(siluMlp(shape(batchSize, globalCondDim),
-					globalProjInWeight, null, globalProjOutWeight, null));
-			globalEmbed.reshape(batchSize, embedDim);
+			globalEmbed = siluMlp(shape(batchSize, globalCondDim),
+					createWeight("model.model.to_global_embed.0.weight", embedDim, globalCondDim), null,
+					createWeight("model.model.to_global_embed.2.weight", embedDim, embedDim), null);
 			model.addInput(globalEmbed);
 		}
 
-		// Main model pipeline
-		SequentialBlock main = model.sequential();
+		Producer<PackedCollection> conditioning = adaptiveConditioning(timestampEmbed, globalEmbed);
+		int seqLen = tokenCount() + prefixLength();
 
-		// Input projection
-		PackedCollection inputProjWeight =
-				createWeight("model.model.preprocess_conv.weight", ioChannels, ioChannels);
-		main.add(residual(convolution1d(batchSize, ioChannels, ioChannels, audioSeqLen,
-				1, 0, inputProjWeight, null)));
-
-		// Reshape from [batch, channels, seq_len] to [batch, seq_len, channels]
-		if (patchSize > 1) {
-			main.add(layer("patchify",
-					shape(1, ioChannels, audioSeqLen),
-					shape(1, audioSeqLen / patchSize, ioChannels * patchSize),
-					in -> reshape(shape(1, audioSeqLen / patchSize, ioChannels * patchSize), in)));
-		} else {
-			main.reshape(batchSize, ioChannels, audioSeqLen)
-					.enumerate(1, 2, 1)
-					.reshape(batchSize, audioSeqLen, ioChannels);
-		}
-
-		// A prepended conditioning token lengthens the sequence by one only in PREPEND mode; adaLN
-		// conditioning modulates the blocks in place and leaves the sequence length unchanged. Learned
-		// memory tokens add a further numMemoryTokens leading positions regardless of conditioning mode.
-		boolean prependConditioning = globalCondDim > 0 && conditioningMode == ConditioningMode.PREPEND;
-		int prependedTokens = (prependConditioning ? 1 : 0) + numMemoryTokens;
-		int seqLen = audioSeqLen + prependedTokens;
-
-		// Add the transformer blocks
-		addTransformerBlocks(main, timestampEmbed,
-				condEmbed, globalEmbed, embedDim, seqLen);
-
-		// Remove any prepended conditioning tokens before output
-		if (seqLen > audioSeqLen) {
-			int prependedLength = seqLen - audioSeqLen;
-			main.reshape(batchSize, seqLen, ioChannels)
-					.subset(shape(batchSize, audioSeqLen, ioChannels), 0, prependedLength, 0);
-		}
-
-		// Reshape back to channels-first format
-		if (patchSize > 1) {
-			main.add(layer("unpatchify",
-					shape(1, audioSeqLen / patchSize, ioChannels * patchSize),
-					shape(1, embedDim, audioSeqLen),
-					in -> reshape(shape(1, ioChannels, audioSeqLen), in)));
-		} else {
-			main.reshape(batchSize, audioSeqLen, ioChannels)
-					.enumerate(1, 2, 1)
-					.reshape(batchSize, ioChannels, audioSeqLen);
-		}
-
-		// Output projection
-		PackedCollection outputProjWeight =
-				createWeight("model.model.postprocess_conv.weight", ioChannels, ioChannels);
-		main.add(residual(convolution1d(
-				batchSize, ioChannels, ioChannels, audioSeqLen,
-				1, 0, outputProjWeight, null)));
-
+		model.add(inputStage(conditioning, seqLen));
+		addTransformerBlocks(model, condEmbed, conditioning, embedDim, seqLen);
+		model.add(outputStage(seqLen));
 		return model;
+	}
+
+	/**
+	 * The number of tokens in front of the latent's own tokens while the transformer blocks run: the
+	 * learned memory tokens and, with {@link ConditioningMode#PREPEND}, the conditioning token, which
+	 * holds the timestep embedding whether or not the model also has global conditioning. adaLN
+	 * conditioning modulates the blocks in place instead and adds no token.
+	 *
+	 * @return the length of the prefix
+	 */
+	private int prefixLength() {
+		return (conditioningMode == ConditioningMode.PREPEND ? 1 : 0) + numMemoryTokens;
+	}
+
+	/**
+	 * The number of tokens the latent's {@link #audioSeqLen} positions fold into: one for every patch
+	 * of {@link #patchSize} consecutive positions.
+	 *
+	 * @return the number of the latent's own tokens
+	 */
+	private int tokenCount() {
+		return audioSeqLen / patchSize;
+	}
+
+	/**
+	 * Builds the input stage of {@link #DIFFUSION_TRANSFORMER_ASSET}: the variant that places this
+	 * model's prefix (memory tokens, the conditioning token, both or neither) in front of the latent's
+	 * tokens, bound to this model's weights. It also allocates the pre-transformer state buffer the
+	 * stage copies the sequence entering the blocks into.
+	 *
+	 * @param conditioning the conditioning vector, {@code [batch, embedDim]}
+	 * @param seqLen       the length of the sequence the stage produces, prefix included
+	 * @return the input stage
+	 */
+	private Block inputStage(Producer<PackedCollection> conditioning, int seqLen) {
+		boolean conditioned = conditioningMode == ConditioningMode.PREPEND;
+		boolean memory = numMemoryTokens > 0;
+
+		Map<String, Object> args = stageArguments();
+		args.put("dim", embedDim);
+		args.put("memory", numMemoryTokens);
+		args.put("preprocess_conv",
+				createWeight("model.model.preprocess_conv.weight", ioChannels, ioChannels, 1));
+		args.put("project_in",
+				createWeight("model.model.transformer.project_in.weight", embedDim, ioChannels * patchSize));
+		args.put("conditioning", conditioning);
+
+		if (memory) {
+			args.put("memory_tokens",
+					createWeight("model.model.transformer.memory_tokens", numMemoryTokens, embedDim));
+		} else {
+			// Irrelevant when disabled; expected-unused so validateWeights() accepts checkpoints carrying it
+			unusedWeights.remove("model.model.transformer.memory_tokens");
+		}
+
+		preTransformerState = new PackedCollection(shape(batchSize, seqLen, embedDim));
+		args.put("pre_transformer", preTransformerState);
+
+		String layer;
+		if (conditioned) {
+			layer = memory ? "dit_input_conditioned_memory" : "dit_input_conditioned";
+		} else {
+			layer = memory ? "dit_input_memory" : "dit_input";
+		}
+
+		return stage(layer, shape(batchSize, ioChannels, audioSeqLen), args);
+	}
+
+	/**
+	 * Builds the output stage of {@link #DIFFUSION_TRANSFORMER_ASSET} for a sequence of
+	 * {@code seqLen} tokens, bound to this model's weights: the variant that drops the prefix when there
+	 * is one. It also allocates the post-transformer state buffer the stage copies the projected
+	 * tokens into.
+	 *
+	 * @param seqLen the length of the sequence the transformer blocks produce, prefix included
+	 * @return the output stage
+	 */
+	private Block outputStage(int seqLen) {
+		int prefix = seqLen - tokenCount();
+
+		Map<String, Object> args = stageArguments();
+		args.put("prefix", prefix);
+		args.put("project_out",
+				createWeight("model.model.transformer.project_out.weight", ioChannels * patchSize, embedDim));
+		args.put("postprocess_conv",
+				createWeight("model.model.postprocess_conv.weight", ioChannels, ioChannels, 1));
+
+		postTransformerState = new PackedCollection(shape(batchSize, seqLen, ioChannels * patchSize));
+		args.put("post_transformer", postTransformerState);
+
+		return stage(prefix > 0 ? "dit_output_prefixed" : "dit_output",
+				shape(batchSize, seqLen, embedDim), args);
+	}
+
+	/**
+	 * The arguments every layer of {@link #DIFFUSION_TRANSFORMER_ASSET} declares: the batch, the
+	 * latent's channels and length, and the patch size.
+	 *
+	 * @return a mutable argument map
+	 */
+	private Map<String, Object> stageArguments() {
+		Map<String, Object> args = new HashMap<>();
+		args.put("batch", batchSize);
+		args.put("channels", ioChannels);
+		args.put("length", audioSeqLen);
+		args.put("patch_size", patchSize);
+		return args;
+	}
+
+	/**
+	 * Builds one layer of {@link #DIFFUSION_TRANSFORMER_ASSET}.
+	 *
+	 * @param layer      the layer
+	 * @param inputShape the layer's input shape
+	 * @param args       the arguments to bind
+	 * @return the layer
+	 */
+	private Block stage(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
+		// TODO(review): asset is parsed once per stage (twice per buildModel); consider parsing once and reusing
+		PdslLoader loader = new PdslLoader();
+		return loader.buildLayer(loader.parseResource(DIFFUSION_TRANSFORMER_ASSET), layer, inputShape, args);
 	}
 
 	/**
@@ -626,35 +690,15 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Builds a block that prepends a combined timestep+global conditioning token to the sequence.
-	 *
-	 * @param timestampEmbed Block producing the timestep embedding
-	 * @param globalEmbed    Block producing the global conditioning embedding
-	 * @return Block that prepends the summed conditioning token to the audio sequence
-	 */
-	protected Block prependConditioning(Block timestampEmbed, Block globalEmbed) {
-		PackedCollection timestep = new PackedCollection(timestampEmbed.getOutputShape());
-		PackedCollection globalCond = new PackedCollection(globalEmbed.getOutputShape());
-
-		timestampEmbed.andThen(into(timestep));
-		globalEmbed.andThen(into(globalCond));
-
-		return layer("prependConditioning",
-				shape(batchSize, audioSeqLen, embedDim),
-				shape(batchSize, audioSeqLen + 1, embedDim),
-				in ->
-						concat(1, add(cp(globalCond), cp(timestep)).reshape(batchSize, 1, embedDim), c(in)));
-	}
-
-	/**
 	 * Captures the combined timestep and global conditioning as the {@code [batch, embedDim]} vector
-	 * that drives adaptive layer-normalization (adaLN) modulation.
+	 * that conditions the model: the token placed in front of the sequence under
+	 * {@link ConditioningMode#PREPEND}, and the input of the adaptive layer-normalization (adaLN)
+	 * modulation under {@link ConditioningMode#ADALN}.
 	 *
 	 * <p>The timestep and global embedding blocks are model inputs evaluated before the main pipeline;
-	 * their outputs are captured into collections so that each transformer block can read the combined
-	 * conditioning via the returned producer. When no global conditioning is configured the timestep
-	 * embedding alone is used. This mirrors the combination in {@link #prependConditioning} without
-	 * lengthening the sequence.</p>
+	 * their outputs are captured into collections so that the input stage or each transformer block
+	 * can read the combined conditioning via the returned producer. When no global conditioning is
+	 * configured the timestep embedding alone is used.</p>
 	 *
 	 * @param timestampEmbed Block producing the timestep embedding
 	 * @param globalEmbed    Block producing the global conditioning embedding (may be {@code null})
@@ -674,31 +718,23 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 	}
 
 	/**
-	 * Appends the full stack of transformer blocks to the given sequential block.
+	 * Adds one transformer block per layer of the checkpoint to the model, between the input stage and
+	 * the output stage that {@link #buildModel()} adds around them.
 	 *
-	 * @param main          The sequential block to append layers to
-	 * @param timestepEmbed Block providing the timestep embedding input
-	 * @param condEmbed     Block providing cross-attention conditioning (may be null)
-	 * @param globalEmbed   Block providing global conditioning (may be null)
-	 * @param dim           Embedding dimension
-	 * @param seqLen        Full sequence length including any prepended conditioning tokens
+	 * @param model        The model to add the blocks to
+	 * @param condEmbed    Block providing cross-attention conditioning (may be null)
+	 * @param conditioning The combined timestep and global conditioning, which drives the blocks'
+	 *                     modulation under {@link ConditioningMode#ADALN}
+	 * @param dim          Embedding dimension
+	 * @param seqLen       Full sequence length including any prepended memory and conditioning tokens
 	 */
-	protected void addTransformerBlocks(SequentialBlock main,
-										Block timestepEmbed,
-										Block condEmbed,
-										Block globalEmbed,
+	protected void addTransformerBlocks(Model model, Block condEmbed,
+										Producer<PackedCollection> conditioning,
 										int dim, int seqLen) {
 		int dimHead = dim / numHeads;
 
-		PackedCollection transformerProjectInWeight =
-				createWeight("model.model.transformer.project_in.weight", dim, ioChannels * patchSize);
-		PackedCollection transformerProjectOutWeight =
-				createWeight("model.model.transformer.project_out.weight", ioChannels * patchSize, dim);
 		PackedCollection invFreq =
 				createWeight("model.model.transformer.rotary_pos_emb.inv_freq", dimHead / 4);
-
-		// Input projection
-		main.add(dense(transformerProjectInWeight));
 
 		boolean hasCrossAttention = condTokenDim > 0 && condEmbed != null;
 
@@ -721,10 +757,9 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			}
 		}
 
-		// Conditioning injection depends on the mode: PREPEND adds an extra sequence token, while ADALN
-		// captures the conditioning vector and drives per-block scale/shift/gate modulation instead.
+		// Under PREPEND the conditioning is a token of the sequence (the input stage places it), while
+		// ADALN embeds the conditioning vector and drives per-block scale/shift/gate modulation instead.
 		boolean adaLN = conditioningMode == ConditioningMode.ADALN;
-		Producer<PackedCollection> conditioning = null;
 
 		// When adaLN conditioning is disabled, the adaLN weights are irrelevant; mark those keys as
 		// expected-unused so that validateWeights() does not reject checkpoints that include them.
@@ -741,38 +776,15 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 		Producer<PackedCollection> embeddedConditioning = null;
 
 		if (adaLN) {
-			conditioning = adaptiveConditioning(timestepEmbed, globalEmbed);
 			embeddedConditioning = globalConditioningEmbedding(conditioning,
 					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[0], dim, dim),
 					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[1], dim),
 					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[2], MODULATION_COMPONENTS * dim, dim),
 					requireAdaLNWeight(GLOBAL_COND_EMBEDDER_KEYS[3], MODULATION_COMPONENTS * dim),
 					batchSize, dim);
-		} else if (globalCondDim > 0) {
-			main.add(prependConditioning(timestepEmbed, globalEmbed));
 		}
 
-		// Prepend learned memory/register tokens. These are orthogonal to the conditioning mode: they
-		// occupy the leading sequence positions (ahead of any prepended conditioning token), are carried
-		// through every transformer block, and are stripped together with the conditioning token before
-		// the output projection. When disabled (numMemoryTokens == 0) the path is absent and the
-		// behaviour is identical to the pre-change model in both conditioning modes.
-		if (numMemoryTokens > 0) {
-			int sequenceBeforeMemory = seqLen - numMemoryTokens;
-			PackedCollection memoryTokens =
-					createWeight("model.model.transformer.memory_tokens", numMemoryTokens, dim);
-			main.add(prependLearnedTokens(batchSize, sequenceBeforeMemory, numMemoryTokens, dim, memoryTokens));
-		} else {
-			// The memory-token parameter is irrelevant when disabled; mark it expected-unused so that
-			// validateWeights() does not reject checkpoints that happen to include it.
-			unusedWeights.remove("model.model.transformer.memory_tokens");
-		}
-
-		// Capture state before transformer blocks for test validation
-		preTransformerState = new PackedCollection(main.getOutputShape());
-		main.branch().andThen(into(preTransformerState));
-
-		int prependedTokens = seqLen - audioSeqLen;
+		int prependedTokens = seqLen - tokenCount();
 		Producer<PackedCollection> localCondInput = localAddCondDim > 0 ?
 				cp(localAddCond).reshape(batchSize, localAddCondDim, audioSeqLen).permute(0, 2, 1) : null;
 		Producer<PackedCollection> attentionMask = paddingMask == null ? null :
@@ -860,7 +872,7 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 			}
 
 			// Add transformer block with updated sequence length
-			main.add(transformerBlock(
+			model.add(transformerBlock(
 					batchSize, dim, seqLen, numHeads,
 					hasCrossAttention, condSeqLen, condEmbed,
 					// Self-attention weights
@@ -882,13 +894,6 @@ public class DiffusionTransformer implements DiffusionModel, DiffusionTransforme
 					normalization, attentionMask
 			));
 		}
-
-		// Output projection
-		main.add(dense(transformerProjectOutWeight));
-
-		// Capture state after transformer blocks for test validation
-		postTransformerState = new PackedCollection(main.getOutputShape());
-		main.branch().andThen(into(postTransformerState));
 	}
 
 	@Override

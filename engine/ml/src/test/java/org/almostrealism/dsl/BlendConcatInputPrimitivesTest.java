@@ -21,6 +21,7 @@ import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
+import org.almostrealism.util.GradientRecorder;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -29,19 +30,25 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Standalone tests of the {@code blend(mask, alternate)} and {@code concat_input(other, axis)}
- * built-ins, the two composition primitives introduced by the Stable Audio 3 conditioner migration.
+ * Standalone tests of the {@code blend(mask, alternate)}, {@code concat_input(other, axis)} and
+ * {@code prepend(other, axis, w1..wN)} built-ins: the two composition primitives introduced by the
+ * Stable Audio 3 conditioner migration and the one introduced by the diffusion transformer migration.
  * {@code blend} interpolates the input with a second full-shape operand under a mask
  * ({@code input * mask + alternate * (1 - mask)}); {@code concat_input} appends a bound operand onto
- * the input along an axis. Each fixture layer of {@code /pdsl/test_blend_concat_primitives.pdsl}
- * applies one stage and is compared with a reference computed on the host, so the built-ins are
- * pinned independently of the migration: their forward values, the shapes they reject, and the
- * gradient they pass back.
+ * the input along an axis; {@code prepend} places an operand ahead of the input along an axis, sharing
+ * a lower-rank operand across the leading axes it lacks and training it when it is listed as a
+ * weight. Each fixture layer of {@code /pdsl/test_blend_concat_primitives.pdsl} and
+ * {@code /pdsl/test_prepend_primitives.pdsl} applies one stage and is compared with a reference
+ * computed on the host, so the built-ins are pinned independently of the migrations: their forward
+ * values, the shapes they reject, and the gradient they pass back.
  */
 public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 
-	/** Classpath location of the fixtures. */
+	/** Classpath location of the {@code blend} and {@code concat_input} fixtures. */
 	private static final String FIXTURE = "/pdsl/test_blend_concat_primitives.pdsl";
+
+	/** Classpath location of the {@code prepend} fixtures, parsed together with {@link #FIXTURE}. */
+	private static final String PREPEND_FIXTURE = "/pdsl/test_prepend_primitives.pdsl";
 
 	/** Largest absolute difference permitted from a host reference of single-precision arithmetic. */
 	private static final double TOLERANCE = 1e-6;
@@ -242,6 +249,173 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
+	 * {@code prepend(other, 1)} places the operand ahead of the input along axis 1: a {@code [1, 3, 2]}
+	 * input and a {@code [1, 1, 2]} operand give {@code [1, 4, 2]}, the operand row first and the input
+	 * rows after it.
+	 */
+	@Test(timeout = 120000)
+	public void prependPlacesTheOperandAheadOfTheInputAlongAxisOne() {
+		TraversalPolicy inputShape = shape(1, 3, 2);
+		PackedCollection other = wave(shape(1, 1, 2), 0.8, 0.61);
+		PackedCollection input = wave(inputShape, 1.2, 0.23);
+
+		double[] actual = forward(inputShape, build("prepend_axis1", inputShape, other), input);
+		assertPrepended(1, other, input, actual);
+	}
+
+	/**
+	 * {@code prepend(other, 0)} places the operand ahead of the input along axis 0: a {@code [2, 3]}
+	 * input and a {@code [1, 3]} operand give {@code [3, 3]}, the operand row first.
+	 */
+	@Test(timeout = 120000)
+	public void prependPlacesTheOperandAheadOfTheInputAlongAxisZero() {
+		TraversalPolicy inputShape = shape(2, 3);
+		PackedCollection other = wave(shape(1, 3), 0.9, 0.37);
+		PackedCollection input = wave(inputShape, 1.0, 0.17);
+
+		double[] actual = forward(inputShape, build("prepend_axis0", inputShape, other), input);
+		assertPrepended(1, other, input, actual);
+	}
+
+	/**
+	 * An operand with fewer axes than the input is one item shared by every index of the leading axes
+	 * it lacks: one {@code [2, 2]} set of tokens goes in front of the sequence of each of the two batch
+	 * entries of a {@code [2, 3, 2]} input, giving {@code [2, 5, 2]}.
+	 */
+	@Test(timeout = 120000)
+	public void prependSharesALowerRankOperandAcrossTheLeadingAxes() {
+		TraversalPolicy inputShape = shape(2, 3, 2);
+		PackedCollection tokens = wave(shape(2, 2), 0.7, 0.47);
+		PackedCollection input = wave(inputShape, 1.1, 0.13);
+
+		double[] actual = forward(inputShape, build("prepend_axis1", inputShape, tokens), input);
+		assertPrepended(2, tokens, input, actual);
+	}
+
+	/**
+	 * An operand differing from the input on an axis other than the prepend axis, one with more axes
+	 * than the input, and a lower-rank operand that lacks the prepend axis itself are all rejected.
+	 */
+	@Test(timeout = 60000)
+	public void prependRejectsAnOperandItCannotPlace() {
+		TraversalPolicy inputShape = shape(2, 3, 2);
+		assertRejected("prepend_axis1", inputShape, new PackedCollection(shape(2, 1, 5)),
+				"prepend() should reject an operand differing on a non-prepend axis");
+		assertRejected("prepend_axis1", inputShape, new PackedCollection(shape(1, 2, 1, 2)),
+				"prepend() should reject an operand with more axes than the input");
+		assertRejected("prepend_axis1", inputShape, new PackedCollection(shape(2)),
+				"prepend() should reject a shared operand that lacks the prepend axis");
+	}
+
+	/** An axis past the rank of the input is rejected rather than silently clamped. */
+	@Test(timeout = 60000)
+	public void prependRejectsAnAxisOutOfRange() {
+		TraversalPolicy inputShape = shape(2, 3);
+		assertRejected("prepend_axis_out_of_range", inputShape, new PackedCollection(shape(1, 3)),
+				"prepend() should reject axis 3 for a two-dimensional input");
+	}
+
+	/**
+	 * Without listed weights the operand is a graph constant: the backward pass records no gradient
+	 * for it, and passes the trailing segment of the output gradient, the part that belongs to the
+	 * input's own positions, back to the input.
+	 */
+	@Test(timeout = 120000)
+	public void prependPassesTheTrailingSegmentOfTheGradientToItsInput() {
+		TraversalPolicy inputShape = shape(1, 3, 2);
+		PackedCollection other = wave(shape(1, 1, 2), 0.8, 0.61);
+		PackedCollection input = wave(inputShape, 1.2, 0.23);
+		PackedCollection outputGradient = wave(shape(1, 4, 2), 0.5, 0.31);
+		double[] g = outputGradient.doubleStream().toArray();
+		int operandSize = (int) other.getShape().getTotalSize();
+
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(inputShape, recorder);
+		model.add(build("prepend_axis1", inputShape, other));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input);
+			double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
+			Assert.assertEquals(g.length - operandSize, inputGradient.length);
+			for (int i = 0; i < inputGradient.length; i++) {
+				Assert.assertEquals("input gradient " + i, g[operandSize + i], inputGradient[i], TOLERANCE);
+			}
+		}
+
+		boolean recorded = true;
+		try {
+			recorder.gradientOfSize(operandSize);
+		} catch (AssertionError expected) {
+			recorded = false;
+		}
+		Assert.assertFalse("an operand that is not listed as a weight should receive no gradient", recorded);
+	}
+
+	/**
+	 * Listing the operand as a weight, {@code prepend(other, 1, other)}, makes it train: a set of tokens
+	 * shared across the batch receives the sum over the batch of the leading segment of each entry's
+	 * output gradient, and each input entry still receives its own trailing segment.
+	 */
+	@Test(timeout = 120000)
+	public void prependTrainsAnOperandListedAsAWeight() {
+		int batch = 2;
+		TraversalPolicy inputShape = shape(batch, 3, 2);
+		PackedCollection tokens = wave(shape(2, 2), 0.7, 0.47);
+		PackedCollection input = wave(inputShape, 1.1, 0.13);
+		PackedCollection outputGradient = wave(shape(batch, 5, 2), 0.6, 0.29);
+		double[] g = outputGradient.doubleStream().toArray();
+		int tokenSize = (int) tokens.getShape().getTotalSize();
+		int inputItem = (int) inputShape.getTotalSize() / batch;
+		int outputItem = tokenSize + inputItem;
+
+		GradientRecorder recorder = new GradientRecorder();
+		Model model = new Model(inputShape, recorder);
+		model.add(build("prepend_trained", inputShape, tokens));
+		try (CompiledModel compiled = model.compile(true, true)) {
+			compiled.forward(input);
+			double[] inputGradient = compiled.backward(outputGradient).doubleStream().toArray();
+
+			double[] tokenGradient = recorder.gradientOfSize(tokenSize);
+			for (int k = 0; k < tokenSize; k++) {
+				double expected = 0.0;
+				for (int b = 0; b < batch; b++) {
+					expected += g[b * outputItem + k];
+				}
+				Assert.assertEquals("token gradient " + k, expected, tokenGradient[k], TOLERANCE);
+			}
+
+			Assert.assertEquals(batch * inputItem, inputGradient.length);
+			for (int b = 0; b < batch; b++) {
+				for (int i = 0; i < inputItem; i++) {
+					Assert.assertEquals("input gradient [" + b + ", " + i + "]",
+							g[b * outputItem + tokenSize + i], inputGradient[b * inputItem + i], TOLERANCE);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The operand is read from the collection it is bound to on every forward pass, so a conditioning
+	 * token written between passes reaches the next pass without a rebuild: one compiled stage, run
+	 * twice, places the token of each pass in front of every batch entry.
+	 */
+	@Test(timeout = 120000)
+	public void prependReadsItsOperandOnEveryForwardPass() {
+		TraversalPolicy inputShape = shape(2, 3, 2);
+		PackedCollection token = new PackedCollection(shape(1, 2));
+		PackedCollection input = wave(inputShape, 1.2, 0.23);
+
+		Model model = new Model(inputShape);
+		model.add(build("prepend_axis1", inputShape, token));
+		try (CompiledModel compiled = model.compile(false)) {
+			for (double amplitude : new double[] { 0.8, 1.4 }) {
+				PackedCollection pass = wave(shape(1, 2), amplitude, 0.61);
+				token.setFrom(0, pass);
+				assertPrepended(2, pass, input, compiled.forward(input).doubleStream().toArray());
+			}
+		}
+	}
+
+	/**
 	 * Builds the {@code blend_fixture} layer with the given mask and alternate.
 	 *
 	 * @param name       the fixture layer
@@ -258,11 +432,11 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Builds a {@code concat_input} fixture layer with the given operand.
+	 * Builds a {@code concat_input} or {@code prepend} fixture layer with the given operand.
 	 *
 	 * @param name       the fixture layer
 	 * @param inputShape the layer's input shape
-	 * @param other      the operand to append
+	 * @param other      the operand to append or prepend
 	 * @return the layer
 	 */
 	private Block build(String name, TraversalPolicy inputShape, PackedCollection other) {
@@ -272,7 +446,8 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Builds a fixture layer from {@link #FIXTURE} with the given argument map.
+	 * Builds a fixture layer from the program of {@link #FIXTURE} and {@link #PREPEND_FIXTURE} with the
+	 * given argument map.
 	 *
 	 * @param name       the fixture layer
 	 * @param inputShape the layer's input shape
@@ -281,7 +456,7 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 	 */
 	private Block build(String name, TraversalPolicy inputShape, Map<String, Object> args) {
 		PdslLoader loader = new PdslLoader();
-		return loader.buildLayer(loader.parseResource(FIXTURE), name, inputShape, args);
+		return loader.buildLayer(loader.parseResources(FIXTURE, PREPEND_FIXTURE), name, inputShape, args);
 	}
 
 	/**
@@ -319,12 +494,12 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Asserts that building a {@code concat_input} fixture layer with the given operand is rejected
-	 * with a {@link PdslParseException}.
+	 * Asserts that building a {@code concat_input} or {@code prepend} fixture layer with the given
+	 * operand is rejected with a {@link PdslParseException}.
 	 *
 	 * @param name       the fixture layer
 	 * @param inputShape the layer's input shape
-	 * @param other      the operand to append
+	 * @param other      the operand to append or prepend
 	 * @param message    the failure message when the layer is not rejected
 	 */
 	private void assertRejected(String name, TraversalPolicy inputShape, PackedCollection other, String message) {
@@ -347,6 +522,33 @@ public class BlendConcatInputPrimitivesTest extends TestSuiteBase {
 			Assert.fail(message);
 		} catch (PdslParseException | IllegalArgumentException expected) {
 			log("rejected " + name + ": " + expected.getMessage());
+		}
+	}
+
+	/**
+	 * Asserts that an output of {@code prepend} along the first axis after {@code items} leading items
+	 * holds, for each item, every value of the operand followed by that item's share of the input. A
+	 * full-rank operand is the single-item case, {@code items == 1}.
+	 *
+	 * @param items   the number of leading items the operand is placed in front of
+	 * @param operand the operand, shared by every item
+	 * @param input   the stage input
+	 * @param actual  the stage output, flattened
+	 */
+	private void assertPrepended(int items, PackedCollection operand, PackedCollection input, double[] actual) {
+		double[] o = operand.doubleStream().toArray();
+		double[] in = input.doubleStream().toArray();
+		int inputItem = in.length / items;
+		int outputItem = o.length + inputItem;
+		Assert.assertEquals(items * outputItem, actual.length);
+		for (int b = 0; b < items; b++) {
+			for (int k = 0; k < o.length; k++) {
+				Assert.assertEquals("item " + b + " operand element " + k, o[k], actual[b * outputItem + k], TOLERANCE);
+			}
+			for (int i = 0; i < inputItem; i++) {
+				Assert.assertEquals("item " + b + " input element " + i,
+						in[b * inputItem + i], actual[b * outputItem + o.length + i], TOLERANCE);
+			}
 		}
 	}
 

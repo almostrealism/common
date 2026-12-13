@@ -36,8 +36,8 @@ import org.almostrealism.time.TemporalFeatures;
 import static org.almostrealism.dsl.PdslPrimitiveContext.toDouble;
 import static org.almostrealism.dsl.PdslPrimitiveContext.toInt;
 import static org.almostrealism.dsl.PdslPrimitiveContext.toInts;
+import static org.almostrealism.dsl.PdslPrimitiveContext.toWeights;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
@@ -50,8 +50,8 @@ import java.util.function.Supplier;
  * layer constructors every PDSL program can call without registering a primitive
  * (dense, conv1d, conv_transpose1d, rmsnorm, layernorm, dynamic_tanh, softmax, log_softmax,
  * embedding, the activations including snake, the trigonometric cos and sin, slice, lerp,
- * reshape, permute, identity, scale, modulate, blend, concat_input, repeat, repeat_each, sum_channels,
- * capture, cache_write,
+ * reshape, permute, identity, scale, modulate, blend, concat_input, prepend, repeat, repeat_each,
+ * sum_channels, capture, cache_write,
  * cache_read, scaled_dot_product, sqrt, shape, range, zeros). {@link PdslInterpreter} evaluates a call's
  * arguments and routes the call here via {@link #call(String, List, Set)}; domain
  * libraries register additional primitives through {@link PdslInterpreter#registerPrimitive},
@@ -126,6 +126,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 			case "modulate": return callModulate(args);
 			case "blend": return callBlend(args);
 			case "concat_input": return callConcatInput(args);
+			case "prepend": return callPrepend(args);
 			case "repeat": return callRepeat(args);
 			case "repeat_each": return callRepeatEach(args);
 			case "sum_channels": return callSumChannels(args);
@@ -318,18 +319,7 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	private Function<TraversalPolicy, Block> callScaleAlongAxis(List<Object> args) {
 		int axis = toInt(args.get(1));
 		PdslAxisValues factors = axisValues("scale() factors", args.get(0), axis);
-		List<PackedCollection> weights = new ArrayList<>();
-		for (int i = 2; i < args.size(); i++) {
-			Object weight = args.get(i);
-			if (weight == null) {
-				continue;
-			}
-			if (!(weight instanceof PackedCollection)) {
-				throw new PdslParseException("scale() weight " + (i - 1)
-						+ " must be a bound tensor, got " + weight.getClass().getSimpleName());
-			}
-			weights.add((PackedCollection) weight);
-		}
+		List<PackedCollection> weights = toWeights("scale()", args.subList(2, args.size()));
 		return inputShape -> scale(inputShape, axis, factors.forInput(inputShape), weights);
 	}
 
@@ -403,7 +393,9 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 	 * shape {@code [..., length(axis), ...]} and an {@code other} of shape {@code [..., k, ...]}
 	 * (identical on every other axis) give {@code [..., length(axis) + k, ...]}. {@code other} is an
 	 * operand (a bound tensor or a producer the caller refreshes), normalized the way every other
-	 * operand is; its shape is read to size the output.
+	 * operand is; its shape is read to size the output, and an operand the input's shape cannot be
+	 * joined with along the axis is rejected by
+	 * {@link TraversalPolicy#concat(String, int, TraversalPolicy)} when the stage is placed.
 	 *
 	 * <p>This is the composition primitive for joining a separately computed tensor onto the signal —
 	 * a learned token appended to each sequence segment, a duration or classification token added to a
@@ -426,24 +418,62 @@ final class PdslBuiltins implements LayerRoutingFeatures, TemporalFeatures {
 		CollectionProducer other = normalizeToProducer(args.get(0), null, "concat_input() other");
 		TraversalPolicy otherShape = shape(other);
 		return inputShape -> {
-			if (axis < 0 || axis >= inputShape.getDimensions()) {
-				throw new PdslParseException("concat_input() axis " + axis
-						+ " is out of range for a " + inputShape.getDimensions() + "-D input");
-			}
-			if (otherShape.getDimensions() != inputShape.getDimensions()) {
-				throw new PdslParseException("concat_input() operand rank " + otherShape.getDimensions()
-						+ " does not match input rank " + inputShape.getDimensions());
-			}
-			for (int i = 0; i < inputShape.getDimensions(); i++) {
-				if (i != axis && otherShape.length(i) != inputShape.length(i)) {
-					throw new PdslParseException("concat_input() operand shape " + otherShape
-							+ " differs from the input " + inputShape + " on axis " + i);
-				}
-			}
-			TraversalPolicy outputShape = inputShape.replaceDimension(axis,
-					inputShape.length(axis) + otherShape.length(axis));
+			TraversalPolicy outputShape = inputShape.concat("concat_input()", axis, otherShape);
 			return layer("concat_input", inputShape, outputShape,
 					input -> (CollectionProducer) concat(outputShape, c(input), other));
+		};
+	}
+
+	/**
+	 * Builds a block factory that places a second tensor ahead of the input along an axis,
+	 * {@code prepend(other, axis)}, the counterpart of {@code concat_input}: an input of shape
+	 * {@code [..., length(axis), ...]} and an {@code other} of shape {@code [..., k, ...]} (identical on
+	 * every other axis) give {@code [..., k + length(axis), ...]}, with {@code other} in the leading
+	 * {@code k} positions and the input after it. {@code other} is an operand (a bound tensor or a
+	 * producer the caller refreshes), normalized the way every other operand is.
+	 *
+	 * <p>This is the composition primitive for tokens that go in front of a sequence: a class token,
+	 * learned memory or register tokens, a prefix of prompt or conditioning tokens. An operand with
+	 * fewer axes than the input is one item shared by every index of the leading axes it lacks, so
+	 * one {@code [k, dim]} set of learned tokens goes in front of the sequence of every batch entry of
+	 * a {@code [batch, length, dim]} input; the axis must then be one of the operand's own axes. The
+	 * operand, so shared, must then agree with the input as {@code concat_input} requires, which
+	 * {@link TraversalPolicy#concat(String, int, TraversalPolicy)} checks when the stage is placed.</p>
+	 *
+	 * <p>Any arguments after the axis, {@code prepend(other, axis, w1..wN)}, are the collections
+	 * {@code other} is built from; the non-null ones are registered as the layer's learnable weights,
+	 * as {@code scale(factors, axis, w1..wN)} registers its weights, so a backward pass delivers their
+	 * gradient (this is how learned tokens train). Without them the operand is a graph constant and
+	 * receives no gradient. The input receives the trailing segment of the output gradient, the part
+	 * that belongs to its own positions.</p>
+	 *
+	 * @param args the operand, the integer axis, and optionally the weight collections the operand is
+	 *             built from
+	 * @return a factory that creates the concatenation for any input shape whose other axes match
+	 * @see org.almostrealism.collect.CollectionFeatures#concat(TraversalPolicy, Producer[])
+	 */
+	private Function<TraversalPolicy, Block> callPrepend(List<Object> args) {
+		if (args.size() < 2) {
+			throw new PdslParseException(
+					"prepend() expects (other, axis) or (other, axis, w1, ..., wN), got " + args.size() + " arguments");
+		}
+		int axis = toInt(args.get(1));
+		CollectionProducer other = normalizeToProducer(args.get(0), null, "prepend() other");
+		TraversalPolicy otherShape = shape(other);
+		List<PackedCollection> weights = toWeights("prepend()", args.subList(2, args.size()));
+		return inputShape -> {
+			int shared = inputShape.getDimensions() - otherShape.getDimensions();
+			if (shared < 0 || (axis >= 0 && axis < shared)) {
+				throw new PdslParseException("prepend() operand " + otherShape + " has more axes than the input "
+						+ inputShape + ", or lacks axis " + axis + " it is prepended along");
+			}
+			TraversalPolicy item = otherShape;
+			for (int i = shared - 1; i >= 0; i--) {
+				item = item.prependDimension(inputShape.length(i));
+			}
+			TraversalPolicy outputShape = inputShape.concat("prepend()", axis, item);
+			return layer("prepend", inputShape, outputShape,
+					input -> concat(outputShape, other, c(input)), weights);
 		};
 	}
 

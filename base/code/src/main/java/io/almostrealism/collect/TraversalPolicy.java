@@ -716,6 +716,42 @@ public class TraversalPolicy extends CollectionExtent implements Traversable<Tra
 	}
 
 	/**
+	 * Returns the shape of a collection of this shape joined with a collection of {@code other} along
+	 * {@code axis}, as {@code operation} requires: this policy with the length of {@code other} on that
+	 * axis added to its own, and otherwise unchanged. The two must have the same number of dimensions
+	 * and the same length on every other axis; which of them comes first along the axis does not
+	 * affect the shape. Unlike {@link #append(TraversalPolicy)}, which places the dimensions of
+	 * another shape after these, this keeps the number of dimensions and lengthens one of them.
+	 *
+	 * @param operation the operation joining the two collections, for the error message
+	 * @param axis      the axis along which the two are joined
+	 * @param other     the shape of the collection joined to one of this shape
+	 * @return the shape of the joined collection
+	 * @throws IllegalArgumentException if {@code axis} is not an axis of this shape, or {@code other}
+	 *                                  has another number of dimensions or differs on another axis
+	 */
+	public TraversalPolicy concat(String operation, int axis, TraversalPolicy other) {
+		if (axis < 0 || axis >= getDimensions()) {
+			throw new IllegalArgumentException(operation + " axis " + axis
+					+ " is out of range for the " + getDimensions() + "-dimensional shape " + this);
+		}
+
+		if (other.getDimensions() != getDimensions()) {
+			throw new IllegalArgumentException(operation + " cannot join " + other + " to " + this
+					+ ", which has another number of dimensions");
+		}
+
+		for (int differing : differingAxes(other)) {
+			if (differing != axis) {
+				throw new IllegalArgumentException(operation + " cannot join " + other + " to " + this
+						+ " along axis " + axis + "; they differ on axis " + differing);
+			}
+		}
+
+		return replaceDimension(axis, lengthLong(axis) + other.lengthLong(axis));
+	}
+
+	/**
 	 * Returns a copy of this policy with one additional dimension of the given size appended
 	 * at the end. The traversal axis is never shifted: the new dimension is added past every
 	 * existing axis, so for a fully traversed policy ({@code traversalAxis == getDimensions()})

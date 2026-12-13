@@ -45,7 +45,12 @@ public final class DiffusionTransformerConfig {
 	private final int depth;
 	/** Number of attention heads. */
 	private final int numHeads;
-	/** Patch size for patchify/unpatchify ({@code 1} = none). */
+	/**
+	 * Patch size for patchify/unpatchify ({@code 1} = none): each token of the transformer holds this
+	 * many consecutive latent positions of every channel. It must divide {@link #audioSeqLen}, and a
+	 * size above one excludes the inputs addressed by latent position, the local additive
+	 * conditioning and the padding mask.
+	 */
 	private final int patchSize;
 	/** Cross-attention conditioning token dimension ({@code 0} = no cross-attention). */
 	private final int condTokenDim;
@@ -131,6 +136,16 @@ public final class DiffusionTransformerConfig {
 
 		if (numMemoryTokens < 0 || localAddCondDim < 0 || condTokenDim < 0 || globalCondDim < 0) {
 			throw new IllegalArgumentException("Dimensions and token counts must not be negative");
+		}
+
+		if (audioSeqLen % patchSize != 0) {
+			throw new IllegalArgumentException("audioSeqLen " + audioSeqLen
+					+ " is not a whole number of patches of " + patchSize);
+		}
+
+		if (patchSize > 1 && (localAddCondDim > 0 || maskPadding)) {
+			throw new IllegalArgumentException("Local additive conditioning and padding masks address latent "
+					+ "positions, and are not supported with patches of " + patchSize + " positions");
 		}
 
 		this.ioChannels = ioChannels;
