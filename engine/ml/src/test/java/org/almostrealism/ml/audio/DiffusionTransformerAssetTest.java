@@ -16,10 +16,12 @@
 
 package org.almostrealism.ml.audio;
 
+import io.almostrealism.code.Precision;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.hardware.Hardware;
 import org.almostrealism.layers.NormalizationType;
 import org.almostrealism.ml.DiffusionTransformerWeightFixture;
 import org.almostrealism.ml.StateDictionary;
@@ -33,6 +35,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -63,8 +66,8 @@ import java.util.function.Supplier;
  * {@link DiffusionTransformer} computed for four configurations while {@code buildModel} and
  * {@code addTransformerBlocks} still assembled the stages on a {@link SequentialBlock}. They were
  * captured with the weights of {@link DiffusionTransformerWeightFixture} and the inputs
- * {@link #runModel} draws from {@link #INPUT_SEED}, at the diffusion time {@link #TIMESTEP}, on the
- * default backend of the test runner. None of the four configurations is affected by the defect
+ * {@link #runModel} draws from {@link #INPUT_SEED}, at the diffusion time {@link #TIMESTEP}, in double
+ * precision. None of the four configurations is affected by the defect
  * described below.</p>
  *
  * <p>Two tests demonstrate defects of the Java assembly that the migration fixes. With prepended
@@ -148,6 +151,18 @@ public class DiffusionTransformerAssetTest extends TestSuiteBase
 	 * captured on, and for one that computes in a different precision.
 	 */
 	private static final double GOLDEN_TOLERANCE = 1e-4;
+
+	/**
+	 * Largest difference of the post-transformer state's prefix rows from the captured values, relative
+	 * to their largest magnitude, on a backend that computes in less than double precision. The
+	 * conditioning token carries the timestep features, whose highest frequency is evaluated at an
+	 * angle near 2.3e4 radians; single precision rounds that angle by about 1e-3 radians, so the token
+	 * and every prefix row that attends to it differ from double-precision values by about 3e-3 of
+	 * their scale. Those rows are dropped before the output, so the output and the latent's own rows
+	 * keep {@link #GOLDEN_TOLERANCE}. A prefix token out of place differs by the order of its own
+	 * magnitude, far beyond this bound. In double precision the prefix rows keep the golden tolerance.
+	 */
+	private static final double SINGLE_PRECISION_PREFIX_TOLERANCE = 1e-2;
 
 	/** Captured output of {@link #prependCrossConfig()}. */
 	private static final double[] PREPEND_CROSS_OUTPUT = {
@@ -535,7 +550,10 @@ public class DiffusionTransformerAssetTest extends TestSuiteBase
 
 	/**
 	 * Runs one configuration over the seeded inputs and asserts that its output and its
-	 * post-transformer state match the values captured before the migration.
+	 * post-transformer state match the values captured before the migration. The post-transformer
+	 * state is compared in two parts: the latent's own rows, which the output is computed from, and the
+	 * prefix rows in front of them, which keep {@link #GOLDEN_TOLERANCE} in double precision and
+	 * {@link #SINGLE_PRECISION_PREFIX_TOLERANCE} otherwise.
 	 *
 	 * @param label  the configuration, for the messages
 	 * @param config the configuration
@@ -546,7 +564,17 @@ public class DiffusionTransformerAssetTest extends TestSuiteBase
 									   double[] output, double[] post) {
 		double[][] values = runModel(config);
 		assertClose(label + " output", output, values[0], GOLDEN_TOLERANCE);
-		assertClose(label + " post-transformer state", post, values[1], GOLDEN_TOLERANCE);
+
+		int prefixValues = post.length - MODEL_LENGTH * CHANNELS;
+		if (prefixValues > 0) {
+			double prefixTolerance = Hardware.getLocalHardware().getPrecision() == Precision.FP64
+					? GOLDEN_TOLERANCE : SINGLE_PRECISION_PREFIX_TOLERANCE;
+			assertClose(label + " post-transformer prefix rows", Arrays.copyOfRange(post, 0, prefixValues),
+					Arrays.copyOfRange(values[1], 0, prefixValues), prefixTolerance);
+		}
+		assertClose(label + " post-transformer latent rows",
+				Arrays.copyOfRange(post, prefixValues, post.length),
+				Arrays.copyOfRange(values[1], prefixValues, values[1].length), GOLDEN_TOLERANCE);
 	}
 
 	/**
