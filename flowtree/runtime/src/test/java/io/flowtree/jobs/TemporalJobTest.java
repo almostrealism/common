@@ -20,6 +20,7 @@ import org.almostrealism.time.Temporal;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
@@ -65,26 +66,52 @@ public class TemporalJobTest extends TestSuiteBase {
     }
 
     /**
-     * An unbounded job keeps ticking until stopped from outside; an operation
-     * that throws ends the loop without completing the future.
+     * An unbounded job keeps ticking until an operation throws; the exception
+     * propagates and completes the future exceptionally with that same
+     * exception, so waiters do not hang.
      */
     @Test(timeout = 10000)
-    public void unboundedJobRunsUntilInterrupted() {
+    public void unboundedJobFailsFutureWhenTickThrows() {
         AtomicInteger runs = new AtomicInteger();
         TemporalJob job = new TemporalJob(() -> () -> () -> {
             if (runs.incrementAndGet() == 50) throw new IllegalStateException("stop");
         });
         assertEquals(0, job.getIterations());
 
+        IllegalStateException thrown = null;
         try {
             job.run();
             fail("the stopping operation must propagate");
         } catch (IllegalStateException expected) {
             assertEquals("stop", expected.getMessage());
+            thrown = expected;
         }
         assertEquals(50, runs.get());
-        // TODO(review): this pins a never-completed future on failure; waiters hang. Consider completeExceptionally in TemporalJob.run.
-        assertFalse(job.getCompletableFuture().isDone());
+        assertTrue(job.getCompletableFuture().isCompletedExceptionally());
+
+        try {
+            job.getCompletableFuture().join();
+            fail("joining a failed job must not return normally");
+        } catch (CompletionException e) {
+            assertSame(thrown, e.getCause());
+        }
+    }
+
+    /** A temporal whose tick itself throws also fails the future rather than leaving it pending. */
+    @Test(timeout = 10000)
+    public void failingTickCompletesFutureExceptionally() {
+        TemporalJob job = new TemporalJob(() -> {
+            throw new UnsupportedOperationException("no tick");
+        }, 3);
+
+        try {
+            job.run();
+            fail("the failing tick must propagate");
+        } catch (UnsupportedOperationException expected) {
+            assertEquals("no tick", expected.getMessage());
+        }
+        assertTrue(job.getCompletableFuture().isDone());
+        assertTrue(job.getCompletableFuture().isCompletedExceptionally());
     }
 
     /** The job is in-process only: it has no task id, no task string and no wire form. */

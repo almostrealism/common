@@ -310,6 +310,7 @@ public class PhaseRunnerConfigTest extends TestSuiteBase {
     public void resolveRunnerFollowsOverrides() {
         PhaseRunnerConfig config = new PhaseRunnerConfig();
         config.setRunnerForPhase(Phase.REVIEW, AgentRunnerRegistry.OPENCODE);
+        assertEquals(AgentRunnerRegistry.OPENCODE, config.resolveRunner(Phase.REVIEW).getName());
         assertEquals(AgentRunnerRegistry.CLAUDE, config.resolveRunner(Phase.PRIMARY).getName());
         assertEquals(AgentRunnerRegistry.CLAUDE, config.resolveRunner(null).getName());
     }
