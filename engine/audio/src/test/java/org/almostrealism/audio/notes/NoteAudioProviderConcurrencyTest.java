@@ -128,6 +128,8 @@ public class NoteAudioProviderConcurrencyTest extends TestSuiteBase implements A
 	/**
 	 * Runs {@link #THREADS} workers, released together, each invoking {@code action}
 	 * with its thread index and iteration number {@link #ITERATIONS_PER_THREAD} times.
+	 * Workers are daemon threads, so a worker stalled by a deadlock cannot keep the test
+	 * JVM alive after the test's timeout interrupts the joining thread.
 	 *
 	 * @param action the operation each worker performs per iteration
 	 * @return every throwable a worker raised, empty when none did
@@ -150,6 +152,7 @@ public class NoteAudioProviderConcurrencyTest extends TestSuiteBase implements A
 					failures.add(e);
 				}
 			});
+			worker.setDaemon(true);
 			workers.add(worker);
 			worker.start();
 		}
