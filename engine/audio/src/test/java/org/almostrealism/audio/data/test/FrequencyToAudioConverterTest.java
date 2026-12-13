@@ -534,6 +534,36 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 		new FrequencyToAudioConverter().convert(defaultB);
 		Assert.assertEquals("The no-argument constructor must be deterministic",
 				0.0, largestDeviation(defaultA.getData(), defaultB.getData()), 1e-9);
+
+		// The default seed applies to every conversion, not only to a new instance.
+		FrequencyToAudioConverter reused = new FrequencyToAudioConverter();
+		WaveDetails reusedA = steadyDetails(STEADY_FRAMES, 10, 11, 12, 13);
+		WaveDetails reusedB = steadyDetails(STEADY_FRAMES, 10, 11, 12, 13);
+		reused.convert(reusedA);
+		reused.convert(reusedB);
+		Assert.assertEquals("A reused no-argument converter must be deterministic",
+				0.0, largestDeviation(reusedA.getData(), reusedB.getData()), 1e-9);
+		Assert.assertEquals("A reused no-argument converter must match a new one",
+				0.0, largestDeviation(defaultA.getData(), reusedB.getData()), 1e-9);
+	}
+
+	/**
+	 * A transform larger than {@link FrequencyToAudioConverter#MAX_FFT_SIZE} cannot have
+	 * its phase advance computed exactly in a single-precision kernel, so it must be
+	 * rejected before any synthesis buffer is allocated.
+	 */
+	@Test(timeout = 120000)
+	public void oversizedTransformIsRejected() {
+		int bins = FrequencyToAudioConverter.MAX_FFT_SIZE / 2 + 1;
+		WaveDetails details = new WaveDetails("oversized", SAMPLE_RATE);
+		details.setFreqData(new PackedCollection(shape(1, bins)));
+		details.setFreqBinCount(bins);
+		details.setFreqFrameCount(1);
+		details.setFreqSampleRate(FREQ_SAMPLE_RATE);
+		details.setSampleRate(SAMPLE_RATE);
+
+		assertConvertRejects(details);
+		Assert.assertNull("No audio should be produced for an oversized transform", details.getData());
 	}
 
 	/**

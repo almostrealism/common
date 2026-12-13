@@ -66,26 +66,59 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 */
 	private static final long DEFAULT_SEED = 0x46726571L; // "Freq"
 
-	/** Random number generator used for phase initialization during synthesis. */
+	/**
+	 * Largest supported transform size. The per-frame phase advance is computed with
+	 * modular products whose intermediates stay below {@code N * ceil(sqrt(N))} (see
+	 * {@link #multiplyMod(CollectionProducer, CollectionProducer, int)}), which is within
+	 * the {@code 2^24} exact-integer range of single-precision kernels only up to
+	 * {@code N = 2^16}, i.e. 32768 frequency bins.
+	 */
+	public static final int MAX_FFT_SIZE = 1 << 16;
+
+	/**
+	 * Random number generator used for phase initialization during synthesis, or
+	 * {@code null} when every conversion draws from a fresh generator seeded with
+	 * {@link #DEFAULT_SEED}.
+	 */
 	private final Random random;
 
 	/**
 	 * Creates a converter with a fixed default seed, so the same magnitude frames
 	 * always synthesize the same audio.
 	 *
+	 * <p>This is a deliberate change from the earlier fresh-seed behavior: with
+	 * phase-coherent synthesis the base phases are the only random choice, and they do
+	 * not depend on the content, so a fresh seed adds nothing but run-to-run variation.
+	 * The default seed is applied anew to every {@link #convert(WaveDetails)} call, so a
+	 * single instance reused across conversions is deterministic too, not just a newly
+	 * constructed one. Callers that want varied phases pass their own {@link Random} to
+	 * {@link #FrequencyToAudioConverter(Random)}.</p>
+	 *
 	 * @see #DEFAULT_SEED
 	 */
 	public FrequencyToAudioConverter() {
-		this(new Random(DEFAULT_SEED));
+		this.random = null;
 	}
 
 	/**
-	 * Creates a converter with the specified random generator.
+	 * Creates a converter with the specified random generator. The generator is
+	 * consumed by each conversion, so successive conversions through the same instance
+	 * draw different base phases.
 	 *
 	 * @param random random generator for phase estimation
 	 */
 	public FrequencyToAudioConverter(Random random) {
 		this.random = random;
+	}
+
+	/**
+	 * Returns the generator the next conversion draws its base phases from: the one
+	 * supplied to the constructor, or a fresh generator seeded with {@link #DEFAULT_SEED}.
+	 *
+	 * @return the generator for the next conversion
+	 */
+	private Random phaseRandom() {
+		return random == null ? new Random(DEFAULT_SEED) : random;
 	}
 
 	/**
@@ -135,8 +168,9 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 *
 	 * @param details the WaveDetails to convert
 	 * @throws IllegalArgumentException if required frequency data is missing, the declared
-	 *                                  channel count is negative, or the data size does not
-	 *                                  match the declared channels, frames and bins
+	 *                                  channel count is negative, the data size does not
+	 *                                  match the declared channels, frames and bins, or the
+	 *                                  transform would exceed {@link #MAX_FFT_SIZE}
 	 */
 	public void convert(WaveDetails details) {
 		PackedCollection freqData = details.getFreqData();
@@ -169,6 +203,10 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 
 		// FFT size is 2x frequency bins for real signals
 		int fftSize = freqBins * 2;
+		if (fftSize > MAX_FFT_SIZE) {
+			throw new IllegalArgumentException("Frequency data has " + freqBins + " bins, but at most " +
+					(MAX_FFT_SIZE / 2) + " are supported");
+		}
 
 		// Hop size between frames
 		int hopSize = (int) (sampleRate / freqSampleRate);
@@ -202,7 +240,8 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			accumulated = new PackedCollection(accumulatedLength);
 			windowSum = new PackedCollection(accumulatedLength);
 			window = createHannWindow(fftSize);
-			spectra = createComplexSpectra(freqData, freqChannels, freqFrames, freqBins, fftSize, hopSize);
+			spectra = createComplexSpectra(freqData, freqChannels, freqFrames, freqBins,
+					fftSize, hopSize, phaseRandom());
 			frameSpectrum = new PackedCollection(shape(fftSize, 2));
 
 			// Fixed-position buffers for the inverse transform, so one compiled operation serves every frame
@@ -245,13 +284,8 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 
 			log("Converted " + freqFrames + " frames to " + outputLength + " samples");
 		} finally {
-			List<Runnable> releases = new ArrayList<>();
-			for (PackedCollection buffer : new PackedCollection[] {
-					accumulated, windowSum, window, spectra, frameSpectrum, transformed,
-					frameSamples, segment, windowSegment }) {
-				if (buffer != null) releases.add(buffer::destroy);
-			}
-			Destroyable.releaseAll(releases);
+			release(accumulated, windowSum, window, spectra, frameSpectrum, transformed,
+					frameSamples, segment, windowSegment);
 		}
 	}
 
@@ -289,15 +323,24 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * inverse convention, frame {@code t} placed at sample {@code t*hop} is then the same
 	 * sinusoid as frame {@code t-1} continued, so a bin held constant reconstructs as one
 	 * continuous tone rather than an independently windowed grain per frame. The advance
-	 * is {@code m(t,k) = ((t mod N) * (((k mod N) * (hop mod N)) mod N)) mod N} with
-	 * {@code N = fftSize}; factoring it this way keeps every intermediate below
-	 * {@code N^2}, within the exact-integer range of single-precision kernels, where the
-	 * plain product {@code t*k*hop} would overflow for a long input.</p>
+	 * is {@code m(t,k) = ((t mod N) * ((k * (hop mod N)) mod N)) mod N} with
+	 * {@code N = fftSize}, where each modular product is formed by
+	 * {@link #multiplyMod(CollectionProducer, CollectionProducer, int)} so that no
+	 * intermediate reaches {@code N * ceil(sqrt(N))}. That stays within the exact-integer
+	 * range of single-precision kernels for every supported size ({@link #MAX_FFT_SIZE}),
+	 * where the plain product {@code t*k*hop}, or even {@code (t mod N) * (k*hop mod N)},
+	 * would be rounded before the modulo. The frame and bin numbers come from two separate
+	 * index sequences broadcast across the table, never decoded from one flattened index,
+	 * so they stay exact however long the input is.</p>
 	 *
 	 * <p>Every frame is built by the same computation rather than one at a time: the
-	 * phase table, the polar to rectangular conversion and the symmetric extension do not
-	 * depend on each other across frames, and running them once for the whole sequence
-	 * avoids paying for a separate evaluation per frame.</p>
+	 * phase table (the base phase repeated across frames, plus the advance), the polar to
+	 * rectangular conversion and the symmetric extension do not depend on each other across
+	 * frames, and running them once for the whole sequence avoids paying for a separate
+	 * evaluation or copy per frame.</p>
+	 *
+	 * <p>The intermediate phase buffers are released in a {@code finally} block, so a
+	 * failure part-way through does not strand their native allocations.</p>
 	 *
 	 * <p>The output is a single channel. When the magnitudes describe more than one
 	 * channel, the magnitude of each bin is averaged across the channels before the
@@ -310,52 +353,102 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * @param bins     the number of magnitude values per frame
 	 * @param fftSize  the transform size, {@code 2 * bins}
 	 * @param hopSize  the number of samples between consecutive frames
+	 * @param random   the generator the base phases are drawn from
 	 * @return the spectra, shaped (frames, 2 * bins, 2), each in interleaved
 	 *         format [re0, im0, re1, im1, ...]
 	 */
 	private PackedCollection createComplexSpectra(PackedCollection freqData, int channels,
-												  int frames, int bins, int fftSize, int hopSize) {
-		// One base phase per bin, drawn once and realized so the cosine and sine see the
-		// same angle. The DC bin is zeroed so that it stays real.
-		PackedCollection binPhase = rand(shape(bins), random)
-				.multiply(2 * Math.PI)
-				.multiply(greaterThan(integers(0, bins), c(0.5), c(1.0), c(0.0)))
-				.evaluate();
+												  int frames, int bins, int fftSize, int hopSize,
+												  Random random) {
+		PackedCollection binPhase = null;
+		PackedCollection angle = null;
 
-		// Tile the per-bin phase across every frame: basePhase[t][k] = binPhase[k]. The
-		// base phase must not vary with the frame, so that each bin is one continuous
-		// sinusoid once the per-frame advance below is added.
-		PackedCollection basePhase = new PackedCollection(shape(frames, bins));
-		for (int frame = 0; frame < frames; frame++) {
-			basePhase.setFrom(frame * bins, binPhase);
+		try {
+			// One base phase per bin, drawn once and realized so that every frame, and both
+			// the cosine and the sine, see the same angle. The DC bin is zeroed so that it
+			// stays real.
+			binPhase = rand(shape(bins), random)
+					.multiply(2 * Math.PI)
+					.multiply(greaterThan(integers(0, bins), c(0.5), c(1.0), c(0.0)))
+					.evaluate();
+
+			// The base phase repeated across every frame: basePhase[t][k] = binPhase[k]. It
+			// must not vary with the frame, so that each bin is one continuous sinusoid once
+			// the per-frame advance below is added.
+			CollectionProducer basePhase = repeat(frames, traverse(0, cp(binPhase)))
+					.reshape(shape(frames, bins));
+
+			// Frame and bin numbers, each from its own bounded sequence broadcast over the table.
+			CollectionProducer frameIndex = repeat(bins, traverse(1, integers(0, frames)))
+					.reshape(shape(frames, bins));
+			CollectionProducer binIndex = repeat(frames, traverse(0, integers(0, bins)))
+					.reshape(shape(frames, bins));
+
+			// Per (frame, bin) advance 2*pi*m/N, m = (t mod N) * (k * (hop mod N) mod N) mod N.
+			CollectionProducer binStep = multiplyMod(binIndex, c((double) (hopSize % fftSize)), fftSize);
+			CollectionProducer advance = multiplyMod(frameIndex.mod((double) fftSize), binStep, fftSize)
+					.multiply(2 * Math.PI / fftSize);
+
+			// Realize the full phase table once: the per-bin base phase plus the advance.
+			angle = basePhase.add(advance).evaluate();
+
+			CollectionProducer magnitude = channels == 1 ? cp(freqData).reshape(shape(frames, bins, 1)) :
+					cp(freqData).reshape(shape(channels, frames * bins)).permute(1, 0)
+							.sum(1).divide(channels).reshape(shape(frames, bins, 1));
+			CollectionProducer phase = cp(angle).reshape(shape(frames, bins, 1));
+
+			CollectionProducer half = concat(2,
+					magnitude.multiply(cos(phase)),
+					magnitude.multiply(sin(phase)));
+
+			return conjugateSymmetric(half).evaluate();
+		} finally {
+			release(binPhase, angle);
 		}
+	}
 
-		// Per (frame, bin) advance 2*pi*m/N, with m = t*k*hop mod N factored to stay exact.
-		int hopModN = hopSize % fftSize;
-		CollectionProducer index = integers(0, frames * bins).reshape(shape(frames, bins));
-		CollectionProducer binIndex = index.mod((double) bins);
-		CollectionProducer frameModN = floor(index.divide((double) bins)).mod((double) fftSize);
-		CollectionProducer binHop = binIndex.multiply((double) hopModN).mod((double) fftSize);
-		CollectionProducer advance = frameModN.multiply(binHop).mod((double) fftSize)
-				.multiply(2 * Math.PI / fftSize);
+	/**
+	 * Destroys every buffer given that is not {@code null}, attempting all of them even
+	 * when one fails (see {@link Destroyable#releaseAll(Iterable)}).
+	 *
+	 * @param buffers the buffers to release; {@code null} entries are skipped
+	 */
+	private static void release(PackedCollection... buffers) {
+		List<Runnable> releases = new ArrayList<>();
+		for (PackedCollection buffer : buffers) {
+			if (buffer != null) releases.add(buffer::destroy);
+		}
+		Destroyable.releaseAll(releases);
+	}
 
-		// Realize the full phase table once: the per-bin base phase plus the advance.
-		PackedCollection angle = cp(basePhase).add(advance).evaluate();
-		binPhase.destroy();
-		basePhase.destroy();
+	/**
+	 * Describes {@code (a * b) mod n} for non-negative integers {@code a, b < n} without
+	 * forming the full product, which for {@code n} beyond {@code 2^12} can exceed the
+	 * {@code 2^24} exact-integer range of single-precision kernels and be rounded before
+	 * the modulo.
+	 *
+	 * <p>{@code b} is split at the radix {@code r = ceil(sqrt(n))} into
+	 * {@code b = high * r + low}, with {@code high, low < r}, and the result is
+	 * {@code (((a * high) mod n) * r mod n + (a * low) mod n) mod n}. Every intermediate
+	 * is then below {@code n * r}, which stays exact for every {@code n} up to
+	 * {@link #MAX_FFT_SIZE}. The split itself is exact too: {@code b - low} is a multiple
+	 * of {@code r}, so dividing it by {@code r} leaves no remainder to round.</p>
+	 *
+	 * @param a the first factor, an integer in {@code [0, n)}
+	 * @param b the second factor, an integer in {@code [0, n)}
+	 * @param n the modulus
+	 * @return the producer of {@code (a * b) mod n}
+	 */
+	private CollectionProducer multiplyMod(CollectionProducer a, CollectionProducer b, int n) {
+		double radix = Math.ceil(Math.sqrt(n));
+		double modulus = n;
 
-		CollectionProducer magnitude = channels == 1 ? cp(freqData).reshape(shape(frames, bins, 1)) :
-				cp(freqData).reshape(shape(channels, frames * bins)).permute(1, 0)
-						.sum(1).divide(channels).reshape(shape(frames, bins, 1));
-		CollectionProducer phase = cp(angle).reshape(shape(frames, bins, 1));
+		CollectionProducer low = b.mod(radix);
+		CollectionProducer high = b.subtract(low).divide(radix);
 
-		CollectionProducer half = concat(2,
-				magnitude.multiply(cos(phase)),
-				magnitude.multiply(sin(phase)));
-
-		PackedCollection spectra = conjugateSymmetric(half).evaluate();
-		angle.destroy();
-		return spectra;
+		CollectionProducer highPart = a.multiply(high).mod(modulus).multiply(radix).mod(modulus);
+		CollectionProducer lowPart = a.multiply(low).mod(modulus);
+		return highPart.add(lowPart).mod(modulus);
 	}
 
 	/**
