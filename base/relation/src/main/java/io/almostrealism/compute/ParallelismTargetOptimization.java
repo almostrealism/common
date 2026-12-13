@@ -228,10 +228,9 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 	 * aggregation the two are equal, but an aggregation that unrolls a nested loop when inlined
 	 * (a looped weighted sum, whose aggregation count is only its outer iteration count) emits
 	 * more terms than it aggregates, and those terms are work each thread performs as well.
-	 * That work is multiplied by the expansion width {@link
-	 * ParallelProcessContext#getInheritedExpansionWidth(Process) inherited from the parent's
-	 * ancestors}; multiplying by the full width of the context instead, which already includes
-	 * the parent's own width, would count the parent's terms twice.</p>
+	 * That work is multiplied by the {@link ParallelProcessContext#getInheritedExpansionWidth()
+	 * width of the positions enclosing the parent}, which amplify each of those terms. The
+	 * parent's own width is already the serial work term, so it is not multiplied in again.</p>
 	 *
 	 * @param context     the context of the parent, which carries its aggregation count and
 	 *                    expansion width
@@ -248,7 +247,7 @@ public class ParallelismTargetOptimization implements ProcessOptimizationStrateg
 
 		long distributed = (max + parallelism - 1) / parallelism;
 		long own = Math.max(context.getAggregationCount(), Process.expansionWidth(parent));
-		long aggregated = own * context.getInheritedExpansionWidth(parent);
+		long aggregated = own * context.getInheritedExpansionWidth();
 		return ParallelismSettings.isFusionFavored(parallelism, Math.max(distributed, aggregated));
 	}
 

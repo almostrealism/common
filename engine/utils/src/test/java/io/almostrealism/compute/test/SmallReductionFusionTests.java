@@ -333,29 +333,22 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 		ParallelProcessContext context = sum.createContext(ProcessContext.base());
 		Assert.assertEquals("Expansion width including the sum", 40, context.getExpansionWidth());
 		Assert.assertEquals("Expansion width inherited from the sum's ancestors",
-				1, context.getInheritedExpansionWidth(sum));
+				1, context.getInheritedExpansionWidth());
 	}
 
 	/**
-	 * A context records which process it was created for so that
-	 * {@link ParallelProcessContext#getInheritedExpansionWidth(Process)} can tell its own
-	 * context from an ancestor's, but it must not keep that process alive. Once the sum is
-	 * unreachable except through the context, it is collected; while it is still held, the
-	 * context continues to recognise it as its source.
+	 * A context describes the structural properties of a position in the process tree and
+	 * holds no reference to the process it was created for: once the sum is unreachable except
+	 * through the context, it is collected, and the context still reports the widths of the
+	 * position it describes.
 	 */
 	@Test(timeout = 60000)
-	public void contextDoesNotRetainSourceProcess() {
+	public void contextDoesNotRetainProcess() {
 		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
 		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
 
 		AggregatedProducerComputation sum = similaritySum(a, b);
 		ParallelProcessContext context = sum.createContext(ProcessContext.base());
-		Assert.assertEquals("Inherited width while the sum is held", 1,
-				context.getInheritedExpansionWidth(sum));
-		Assert.assertEquals("Another process is not the context's source", 40,
-				context.getInheritedExpansionWidth(similaritySum(a, b)));
-		Assert.assertEquals("A null owner is not the context's source", 40,
-				context.getInheritedExpansionWidth(null));
 
 		WeakReference<AggregatedProducerComputation> reference = new WeakReference<>(sum);
 		sum = null;
@@ -365,9 +358,70 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 			Thread.yield();
 		}
 
-		Assert.assertNull("The context kept its source process reachable", reference.get());
-		Assert.assertEquals("Expansion width after the source is collected", 40,
+		Assert.assertNull("The context kept its process reachable", reference.get());
+		Assert.assertEquals("Expansion width after the process is collected", 40,
 				context.getExpansionWidth());
+		Assert.assertEquals("Inherited width after the process is collected", 1,
+				context.getInheritedExpansionWidth());
+	}
+
+	/**
+	 * A process whose parallelism is dominated by its ancestor's keeps the ancestor's
+	 * parallelism and aggregation count, but its context still describes its own position: the
+	 * ancestor's accumulated width is what it inherits, and its own width is folded over that.
+	 * A binary multiply of 10 elements nested under the similarity sum (parallelism 100,
+	 * aggregation 40) therefore inherits 40 and accumulates 80.
+	 */
+	@Test(timeout = 60000)
+	public void dominatedProcessContextDescribesItsOwnPosition() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection x = new PackedCollection(shape(10)).randFill();
+		PackedCollection y = new PackedCollection(shape(10)).randFill();
+
+		ParallelProcessContext ancestor = similaritySum(a, b).createContext(ProcessContext.base());
+		ParallelProcess<?, ?> inner = (ParallelProcess<?, ?>) Process.asProcess(multiply(cp(x), cp(y)));
+		ParallelProcessContext context = ParallelProcessContext.of(ancestor, inner);
+
+		Assert.assertNotSame("The multiply's context describes its own position", ancestor, context);
+		Assert.assertEquals("Parallelism kept from the ancestor", 100, context.getCountLong());
+		Assert.assertEquals("Aggregation count kept from the ancestor", 40,
+				context.getAggregationCount());
+		Assert.assertEquals("Depth kept from the ancestor", ancestor.getDepth(), context.getDepth());
+		Assert.assertEquals("Width inherited from the enclosing sum", 40,
+				context.getInheritedExpansionWidth());
+		Assert.assertEquals("Width including the multiply", 80, context.getExpansionWidth());
+		Assert.assertSame("Reader counts shared with the ancestor", ancestor.getReaders(),
+				context.getReaders());
+	}
+
+	/**
+	 * A process with a single child emits that child once, so its context inherits the
+	 * ancestor's accumulated width and adds nothing of its own, even when, like a reshape, it
+	 * reports its child's width as its own. The reshape of the similarity sum under a binary
+	 * multiply therefore inherits and accumulates 2, leaving the sum's group size of 40 to be
+	 * folded when the sum's own position is reached.
+	 */
+	@Test(timeout = 60000)
+	public void singleChildContextAddsNoWidth() {
+		PackedCollection a = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection b = new PackedCollection(shape(100, 40, 1)).randFill();
+		PackedCollection x = new PackedCollection(shape(100)).randFill();
+		PackedCollection y = new PackedCollection(shape(100)).randFill();
+
+		ParallelProcess<?, ?> outer = (ParallelProcess<?, ?>) Process.asProcess(multiply(cp(x), cp(y)));
+		ParallelProcessContext ancestor = ParallelProcessContext.of(0, outer);
+
+		ParallelProcess<?, ?> reshape = (ParallelProcess<?, ?>)
+				Process.asProcess(multiply(cp(a), cp(b)).sum(1).reshape(100, 1, 1));
+		Assert.assertEquals("The reshape has one child", 1, reshape.getChildren().size());
+		Assert.assertEquals("The reshape reports the width of the sum", 40,
+				Process.expansionWidth(reshape));
+
+		ParallelProcessContext context = ParallelProcessContext.of(ancestor, reshape);
+		Assert.assertEquals("Width inherited from the enclosing multiply", 2,
+				context.getInheritedExpansionWidth());
+		Assert.assertEquals("Width at the reshape's position", 2, context.getExpansionWidth());
 	}
 
 	/**
@@ -397,7 +451,7 @@ public class SmallReductionFusionTests extends TestSuiteBase {
 		Assert.assertEquals("Expansion width including the nested sum", 80,
 				context.getExpansionWidth());
 		Assert.assertEquals("Expansion width inherited from the nested sum's ancestors", 2,
-				context.getInheritedExpansionWidth(sum));
+				context.getInheritedExpansionWidth());
 	}
 
 	/**

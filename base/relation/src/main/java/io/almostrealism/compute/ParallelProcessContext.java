@@ -18,7 +18,6 @@ package io.almostrealism.compute;
 
 import io.almostrealism.relation.Countable;
 
-import java.lang.ref.WeakReference;
 import java.util.Optional;
 
 /**
@@ -91,23 +90,10 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 */
 	private long expansionWidth;
 	/**
-	 * The expansion width accumulated from the ancestors of {@link #source}, before
-	 * {@code source}'s own {@link Process#getExpansionWidth() width} is folded into
-	 * {@link #expansionWidth}. Always &ge; 1.
+	 * The expansion width accumulated by the positions enclosing this one, before the width of
+	 * the process at this position is folded into {@link #expansionWidth}. Always &ge; 1.
 	 */
 	private long inheritedExpansionWidth;
-	/**
-	 * A weak reference to the process this context was created for, or {@code null} when the
-	 * context does not originate from a specific process. Distinguishes a context a process
-	 * built for its own children &mdash; whose own width is folded into {@link #expansionWidth}
-	 * &mdash; from an ancestor context handed back unchanged by {@link #of(ProcessContext,
-	 * ParallelProcess, long)}, for which the descendant's width was never folded in.
-	 *
-	 * <p>The reference is weak because a context must never keep the process tree it
-	 * describes alive: it is used only for an identity comparison against a process the
-	 * caller already holds, and a cleared reference can never equal such a live process.</p>
-	 */
-	private WeakReference<Process<?, ?>> source;
 	/** Whether the parallelism count is fixed and must not be modified by optimization. */
 	private boolean fixed;
 
@@ -197,71 +183,66 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	public long getExpansionWidth() { return expansionWidth; }
 
 	/**
-	 * The expansion width this context accumulated from the ancestors of the process that
-	 * created it, leaving out that process's own {@link Process#getExpansionWidth() width}.
+	 * The expansion width accumulated by the positions that enclose this one. Every context
+	 * describes the position of the process it was created for, and
+	 * {@link #getExpansionWidth()} is this value with that process's own
+	 * {@link Process#getExpansionWidth() width} folded in (per
+	 * {@link #enableProductExpansionWidth}). The two are separate structural properties of
+	 * the position: how much the surroundings amplify an expression emitted here, and how
+	 * much the surroundings together with the process at this position do.
 	 *
-	 * <p>A context a process creates for its children folds the process's own width into
-	 * {@link #getExpansionWidth()}. When the caller already accounts for that width in
-	 * another way (an aggregation whose {@link #getAggregationCount() aggregation count}
-	 * is the number of terms it emits, for instance), counting it again would square it.
-	 * The ancestors' width is recorded at construction (see {@link #of(ProcessContext,
-	 * ParallelProcess, long)}) rather than reverse-engineered, so both propagation modes
-	 * ({@link #enableProductExpansionWidth}) return it directly.</p>
-	 *
-	 * <p>{@link #of(ProcessContext, ParallelProcess, long)} may hand an ancestor's context
-	 * back unchanged when {@code owner} adds no parallelism of its own; in that case
-	 * {@code owner}'s width was never folded into {@link #getExpansionWidth()}, and the full
-	 * accumulated width &mdash; which sits entirely above {@code owner} &mdash; is its
-	 * inherited width.</p>
-	 *
-	 * @param owner the process whose ancestors' width is requested
-	 * @return the width accumulated by the ancestors of {@code owner}, always &ge; 1
+	 * @return the width accumulated by the enclosing positions, always &ge; 1
 	 */
-	public long getInheritedExpansionWidth(Process<?, ?> owner) {
-		if (isSource(owner)) {
-			return Math.max(1L, inheritedExpansionWidth);
-		}
-
-		return Math.max(1L, expansionWidth);
+	public long getInheritedExpansionWidth() {
+		return inheritedExpansionWidth;
 	}
 
 	/**
-	 * Returns whether this context was created for the specified process.
-	 *
-	 * @param process the process to compare against, may be {@code null}
-	 * @return {@code true} if {@code process} is non-null and is the process this context
-	 *         was created for
-	 */
-	private boolean isSource(Process<?, ?> process) {
-		return process != null && source != null && source.get() == process;
-	}
-
-	/**
-	 * Records the process this context was created for, without retaining a strong
-	 * reference to it.
-	 *
-	 * @param process the process this context was created for
-	 */
-	private void setSource(Process<?, ?> process) {
-		this.source = process == null ? null : new WeakReference<>(process);
-	}
-
-	/**
-	 * Copies the expansion-width provenance &mdash; the {@link #getInheritedExpansionWidth(Process)
-	 * inherited width} and the {@link Process} it was accumulated for &mdash; from the context this
-	 * one is a re-wrapping of. A context is re-wrapped when it is copied to attach additional state
-	 * (compute requirements, for example) without re-running the propagation logic of
-	 * {@link #of(ProcessContext, ParallelProcess, long)}; carrying the provenance over keeps the
-	 * copy answering {@link #getInheritedExpansionWidth(Process)} exactly as the original did,
-	 * rather than defaulting {@code source} to {@code null} and reporting the full accumulated width.
+	 * Copies the {@link #getInheritedExpansionWidth() inherited width} from the context this
+	 * one is a re-wrapping of. A context is re-wrapped when it is copied to attach additional
+	 * state (compute requirements, for example) without re-running the propagation logic of
+	 * {@link #of(ProcessContext, ParallelProcess, long)}, and the copy describes the same
+	 * position as the original.
 	 *
 	 * @param c the context this one is a re-wrapping of
 	 */
 	protected void inheritExpansionWidth(ParallelProcessContext c) {
 		if (c != null) {
 			this.inheritedExpansionWidth = c.inheritedExpansionWidth;
-			this.source = c.source;
 		}
+	}
+
+	/**
+	 * Creates the context of a position directly inside this one, for a process that does not
+	 * change the parallelism, aggregation count or fixed-count status recorded here. The new
+	 * context keeps those values, the depth and the {@link ProcessReaders reader counts} of this
+	 * context, inherits this context's {@link #getExpansionWidth() accumulated width}, and folds
+	 * {@code width} over it. Subclasses override this to carry their additional state.
+	 *
+	 * @param width the {@link Process#getExpansionWidth() expansion width} of the process at
+	 *              the nested position
+	 * @return the context of the nested position
+	 */
+	protected ParallelProcessContext nest(long width) {
+		ParallelProcessContext result = new ParallelProcessContext(getDepth(), parallelism,
+				aggregationCount, accumulateExpansionWidth(expansionWidth, width), fixed);
+		result.inheritedExpansionWidth = expansionWidth;
+		result.inheritReaders(this);
+		return result;
+	}
+
+	/**
+	 * Folds the expansion width of a process over the width accumulated by the positions that
+	 * enclose it, by product or by maximum according to {@link #enableProductExpansionWidth}.
+	 *
+	 * @param inherited the width accumulated by the enclosing positions
+	 * @param width     the expansion width of the process
+	 * @return the accumulated width, always &ge; 1
+	 */
+	private static long accumulateExpansionWidth(long inherited, long width) {
+		long outer = Math.max(1L, inherited);
+		long own = Math.max(1L, width);
+		return enableProductExpansionWidth ? Math.multiplyExact(outer, own) : Math.max(outer, own);
 	}
 
 	/**
@@ -305,10 +286,8 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 * @return a new context with the specified characteristics
 	 */
 	public static ParallelProcessContext of(int depth, ParallelProcess c, long aggregationCount) {
-		ParallelProcessContext result = new ParallelProcessContext(depth, c.getParallelism(),
+		return new ParallelProcessContext(depth, c.getParallelism(),
 				aggregationCount, Process.expansionWidth(c), c.isFixedCount());
-		result.setSource(c);
-		return result;
 	}
 
 	/**
@@ -327,11 +306,18 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 	 *
 	 * <p>This factory method implements context propagation logic:</p>
 	 * <ul>
-	 *   <li>If the parent has higher parallelism and aggregation, it may be preserved</li>
-	 *   <li>Single-child processes inherit the parent context unchanged</li>
+	 *   <li>If the parent has higher parallelism and aggregation, those values are preserved</li>
+	 *   <li>Single-child processes keep the parent's parallelism and aggregation, and add no
+	 *       width: such a process emits its one child once, so the positions below it are
+	 *       amplified only by its ancestors (a wrapper such as a reshape reports its child's
+	 *       width as its own, and that width is folded when the child's position is reached)</li>
 	 *   <li>The maximum aggregation count between parent and child is used</li>
-	 *   <li>Depth is incremented from the parent context</li>
+	 *   <li>Depth is incremented from the parent context when the process records its own
+	 *       parallelism</li>
 	 *   <li>The {@link ProcessReaders reader counts} of the parent context are shared</li>
+	 *   <li>In every case the returned context describes the position of {@code c}: its
+	 *       {@link #getInheritedExpansionWidth() inherited width} is the parent's accumulated
+	 *       width, and the width {@code c} contributes is folded over it (see {@link #nest(long)})</li>
 	 * </ul>
 	 *
 	 * @param ctx              the parent process context (may be {@code null})
@@ -346,10 +332,10 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 			ParallelProcessContext pctx = (ParallelProcessContext) ctx;
 
 			boolean parent = c != null && c.getChildren().size() > 1;
-			if (!parent) return pctx;
+			if (!parent) return pctx.nest(1L);
 
 			if (pctx.getCountLong() > c.getCountLong() && pctx.getAggregationCount() >= aggregationCount) {
-				if (pctx.isFixedCount() || !c.isFixedCount()) return pctx;
+				if (pctx.isFixedCount() || !c.isFixedCount()) return pctx.nest(Process.expansionWidth(c));
 			}
 
 			if (pctx.getAggregationCount() > aggregationCount) {
@@ -359,20 +345,14 @@ public class ParallelProcessContext extends ProcessContextBase implements Counta
 			inheritedExpansionWidth = pctx.getExpansionWidth();
 		}
 
-		long childExpansionWidth = Process.expansionWidth(c);
-		long accumulatedExpansionWidth = enableProductExpansionWidth
-				? Math.max(1L, Math.multiplyExact(Math.max(1L, inheritedExpansionWidth),
-						Math.max(1L, childExpansionWidth)))
-				: Math.max(inheritedExpansionWidth, childExpansionWidth);
-
 		int nextDepth = Optional.ofNullable(ctx)
 				.map(ProcessContext::getDepth).orElse(0) + 1;
 
 		ParallelProcessContext result = new ParallelProcessContext(nextDepth,
 				c.getParallelism(), aggregationCount,
-				accumulatedExpansionWidth, c.isFixedCount());
+				accumulateExpansionWidth(inheritedExpansionWidth, Process.expansionWidth(c)),
+				c.isFixedCount());
 		result.inheritedExpansionWidth = Math.max(1L, inheritedExpansionWidth);
-		result.setSource(c);
 		result.inheritReaders(ctx);
 		return result;
 	}

@@ -249,8 +249,9 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 	 * This preserves the arithmetic generator form for further optimizations.
 	 * </p>
 	 * <p>
-	 * When the operand is not a constant, falls back to the {@link Product#of(Expression...)
-	 * factory} so the product picks up zero-detection, {@code Mask} promotion and nested-product
+	 * When the operand is not a constant, falls back to the inherited
+	 * {@link ExpressionArithmetic#multiply(Expression)}, which builds the product through the
+	 * {@link Product#of(Expression...) factory} so the product picks up zero-detection, {@code Mask} promotion and nested-product
 	 * merging. This is safe here, unlike {@link #add(Expression)}: {@link Product#create(Expression...)
 	 * Product.create} only delegates back to this method when the other operand is a constant, which
 	 * the branch above has already absorbed, so the factory does not re-enter this method.
@@ -268,7 +269,7 @@ public class ArithmeticGenerator<T extends Number> extends Product<T> {
 			return ArithmeticGenerator.create(getIndex(), getScale() * d.getAsLong(), getGranularity(), getMod());
 		}
 
-		return (Expression<? extends Number>) Product.of(this, operand);
+		return super.multiply(operand);
 	}
 
 	/**
