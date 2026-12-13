@@ -37,6 +37,7 @@ import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.uml.Signature;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.DelegatedCollectionProducer;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.IndexMaskTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
@@ -286,6 +287,47 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 
 		assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 }, () -> c(2).multiply(cp(whole)));
 		assertEvaluatesTo(new double[] { 80.0, 40.0 }, () -> c(2).multiply(cp(tail)));
+	}
+
+	/**
+	 * A {@link DelegatedCollectionProducer} of a provider delivers the provided collection whether
+	 * its delegation is direct or not, so in both modes it reports the ordering the provided view
+	 * inherits, a kernel reads the values the host reads, and its signature carries the provider's
+	 * (none when that ordering reads an index table). The direct delegate is folded into the
+	 * kernel's aggregate argument and the forwarded one is not, so their signatures differ and
+	 * neither reuses the other's kernel. A delegate of a computed value reports the ordering of
+	 * its shape.
+	 */
+	@Test(timeout = 60000)
+	public void delegatedProviderReadsInheritedOrdering() {
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact(), 0);
+		PackedCollection root = pack(2.0, 3.0, 1.0);
+		PackedCollection repeated = new PackedCollection(shape(2, 3), 1,
+				new PackedCollection(shape(4, 3), 1, root, 0, new RepeatTraversalOrdering(3)), 3);
+		assertTrue("the view's own shape should be regular", repeated.getShape().getOrder() == null);
+
+		for (boolean direct : new boolean[] { true, false }) {
+			DelegatedCollectionProducer delegate = new DelegatedCollectionProducer(cp(whole), direct);
+			assertNotNull("direct=" + direct, delegate.getOrdering());
+			assertEquals("direct=" + direct, whole.getMemOrdering().indexOf(3), delegate.getOrdering().indexOf(3));
+			assertTrue("an index table ordering should leave no signature", Signature.of(delegate) == null);
+			assertEvaluatesTo(new double[] { 4.0, 0.0, 0.0, 6.0 },
+					() -> c(2).multiply(new DelegatedCollectionProducer(cp(whole), direct)));
+
+			String signature = Signature.of(new DelegatedCollectionProducer(cp(repeated), direct));
+			assertNotNull("direct=" + direct, signature);
+			assertTrue(signature, signature.contains("repeat:3"));
+			assertEvaluatesTo(new double[] { 4.0, 6.0, 2.0, 4.0, 6.0, 2.0 },
+					() -> c(2).multiply(new DelegatedCollectionProducer(cp(repeated), direct)));
+
+			DelegatedCollectionProducer computed = new DelegatedCollectionProducer(c(2).multiply(cp(whole)), direct);
+			assertTrue("a computed value should be read through its shape", computed.getOrdering() == null);
+			assertFalse(Signature.of(computed).contains("provider="));
+		}
+
+		assertFalse("a forwarded provider is bound differently from a direct one",
+				Signature.of(new DelegatedCollectionProducer(cp(repeated), true))
+						.equals(Signature.of(new DelegatedCollectionProducer(cp(repeated), false))));
 	}
 
 	/**

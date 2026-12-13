@@ -154,15 +154,28 @@ public class DelegatedCollectionProducer
 	}
 
 	/**
-	 * Returns whether the value this producer delivers is the value of a provider: a direct
-	 * delegate returns the {@link Evaluable} of the wrapped producer itself, so when that producer
+	 * Returns whether the value this producer delivers is the value of a provider. Whether the
+	 * delegation is direct or not decides only whether the {@link Evaluable} of the wrapped
+	 * producer is returned itself or behind a forwarding evaluable; either way, when that producer
 	 * is a {@link Computable#provider(Object) provider} the value is the provided collection, read
 	 * as the provided collection is read, rather than a result computed into memory of its own.
 	 *
 	 * @return true if this producer delivers the value of a provider
 	 */
 	protected boolean deliversProvidedValue() {
-		return direct && Computable.provider(op);
+		return Computable.provider(op);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A kernel reads the value of a provider through the provider's ordering whether the
+	 * delegation is direct or not, so the provider's signature, which encodes that ordering, is
+	 * part of the signature of either kind of delegate.</p>
+	 */
+	@Override
+	protected boolean dependsOnProvidedLayout() {
+		return deliversProvidedValue();
 	}
 
 	/**

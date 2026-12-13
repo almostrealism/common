@@ -320,6 +320,19 @@ public class DelegatedProducer<T> implements
 	public void destroy() { Destroyable.destroy(op); }
 
 	/**
+	 * Returns whether a kernel that reads this producer depends on the layout of the memory of
+	 * the {@link Computable#isProvider() provider} it wraps, so that the provider's signature must
+	 * be part of this producer's {@link #signature()}. A direct delegate of a provider returns the
+	 * provider's evaluable unchanged, and the kernel binds the provided memory as it binds the
+	 * provider itself.
+	 *
+	 * @return true if the kernel reading this producer depends on the provided memory's layout
+	 */
+	protected boolean dependsOnProvidedLayout() {
+		return direct && Computable.provider(op);
+	}
+
+	/**
 	 * Returns a signature string for this delegated producer.
 	 *
 	 * <p>A kernel that reads a delegated producer receives the value of the evaluable this
@@ -336,17 +349,25 @@ public class DelegatedProducer<T> implements
 	 * provider has no signature, neither does this producer, so no kernel reading it is
 	 * reused.</p>
 	 *
+	 * <p>A subclass may report that an indirect delegate also {@link #dependsOnProvidedLayout()
+	 * depends on the provided layout}. Such a delegate hides the provider's evaluable, so the
+	 * kernel receives the provided memory as an argument of its own rather than folding it into
+	 * its aggregate argument, and its signature names it as forwarded to keep the two kernels
+	 * apart.</p>
+	 *
 	 * @return a signature string in format "delegate|count|isFixedCount", followed by
-	 *         "|provider=" and the provider's signature for a direct delegate of a provider,
-	 *         or {@code null} if that provider has no signature
+	 *         "|provider=" (or "|forwarded=" for an indirect delegate) and the provider's
+	 *         signature when the kernel depends on the provided layout, or {@code null} if that
+	 *         provider has no signature
 	 */
 	@Override
 	public String signature() {
 		String signature = "delegate|" + getCountLong() + "|" + isFixedCount();
-		if (!direct || !Computable.provider(op)) return signature;
+		if (!dependsOnProvidedLayout()) return signature;
 
 		String provided = Signature.of(op);
-		return provided == null ? null : signature + "|provider=" + provided;
+		if (provided == null) return null;
+		return signature + (direct ? "|provider=" : "|forwarded=") + provided;
 	}
 
 	/**
