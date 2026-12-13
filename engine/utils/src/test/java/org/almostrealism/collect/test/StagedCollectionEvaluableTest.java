@@ -16,6 +16,7 @@
 
 package org.almostrealism.collect.test;
 
+import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.streams.LatchSemaphore;
 import io.almostrealism.streams.Semaphore;
@@ -102,6 +103,44 @@ public class StagedCollectionEvaluableTest extends TestSuiteBase {
 				assertEquals(2.0 * (i + 1) + 1.0, destination.toDouble(i));
 			}
 		} finally {
+			evaluable.destroy();
+		}
+	}
+
+	/**
+	 * A streaming request run with an inline executor must return, and deliver the destination with
+	 * a pending completion, while its dependency is still incomplete: the stages are submitted
+	 * through their own {@link io.almostrealism.concurrent.Submittable} form rather than run on the
+	 * requesting thread, which would block the request until the dependency and every stage finished.
+	 * Once the dependency completes, the delivered completion must cover the stages and the copy.
+	 */
+	@Test(timeout = 60000)
+	public void requestReturnsBeforeDependencyCompletes() throws InterruptedException {
+		StagedCollectionEvaluable evaluable = staged();
+		PackedCollection destination = new PackedCollection(SIZE);
+		LatchSemaphore dependsOn = new LatchSemaphore(1);
+		List<Semaphore> completions = new ArrayList<>();
+
+		try {
+			Thread requester = new Thread(() ->
+					evaluable.into(destination).async(Runnable::run).request(new Object[0], dependsOn,
+							(CompletionConsumer<PackedCollection>) (value, completion) -> completions.add(completion)),
+					"requester");
+			requester.setDaemon(true);
+			requester.start();
+			requester.join(10000);
+
+			Assert.assertFalse("The request waited for its dependency", requester.isAlive());
+			Assert.assertEquals(1, completions.size());
+			Assert.assertNotNull("The request finished its work before the dependency completed",
+					completions.get(0));
+
+			fillSource();
+			dependsOn.countDown();
+			completions.get(0).waitFor();
+			assertCopied(destination);
+		} finally {
+			dependsOn.countDown();
 			evaluable.destroy();
 		}
 	}

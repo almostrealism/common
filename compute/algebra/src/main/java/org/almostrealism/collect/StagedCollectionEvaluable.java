@@ -49,8 +49,13 @@ import java.util.concurrent.Executor;
  * destination and reused while the destination is unchanged.</p>
  */
 public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, CollectionFeatures, Destroyable {
-	/** The compiled stages, the last of which writes {@link #output}. */
-	private final Runnable stages;
+	/**
+	 * The compiled stages, the last of which writes {@link #output}, held as their own
+	 * {@link Submittable} so that every run of them is submitted through it. A compiled
+	 * {@code OperationList} is its own submission, which issues its members without waiting for
+	 * them; it is never reduced to {@link Runnable#run()}, which waits for every stage.
+	 */
+	private final Submittable stages;
 
 	/** The buffer the last stage writes. */
 	private final PackedCollection output;
@@ -73,11 +78,15 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	/**
 	 * Creates an evaluable over compiled stages whose last stage writes {@code output}.
 	 *
+	 * <p>The stages are resolved to their {@link Submittable} form once, here, by
+	 * {@link Submittable#of(Runnable)}: stages that are {@link Submittable}, such as the runner of a
+	 * compiled {@code OperationList}, are kept as they are and submitted directly.</p>
+	 *
 	 * @param stages the compiled stages, run in order on every evaluation
 	 * @param output the buffer the last stage writes, returned by {@link #evaluate(Object...)}
 	 */
 	public StagedCollectionEvaluable(Runnable stages, PackedCollection output) {
-		this.stages = stages;
+		this.stages = Submittable.of(stages);
 		this.output = output;
 	}
 
@@ -95,7 +104,8 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 	@Override
 	public synchronized PackedCollection evaluate(Object... args) {
 		awaitCopyPending();
-		stages.run();
+		Semaphore written = stages.submit(null);
+		if (written != null) written.waitFor();
 		return output;
 	}
 
@@ -172,7 +182,7 @@ public class StagedCollectionEvaluable implements Evaluable<PackedCollection>, C
 		}
 
 		Semaphore ready = Semaphore.all(Arrays.asList(dependsOn, copyPending));
-		copyPending = Submittable.chain(List.of(Submittable.of(stages), Submittable.of(copy)), ready);
+		copyPending = Submittable.chain(List.of(stages, Submittable.of(copy)), ready);
 		return copyPending;
 	}
 
