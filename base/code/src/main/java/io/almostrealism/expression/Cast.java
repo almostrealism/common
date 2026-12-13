@@ -17,6 +17,8 @@
 package io.almostrealism.expression;
 
 import io.almostrealism.code.Precision;
+import io.almostrealism.collect.CollectionExpression;
+import io.almostrealism.kernel.KernelStructureContext;
 import io.almostrealism.sequence.IndexValues;
 import io.almostrealism.sequence.ArithmeticIndexSequence;
 import io.almostrealism.sequence.Index;
@@ -243,6 +245,110 @@ public class Cast<T> extends UnaryExpression<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>Bounds are integers, so an integer upper bound of the operand is at least the ceiling
+	 * of every operand value, which is at least that value truncated toward zero. The operand
+	 * bound therefore holds for a cast to {@code long}, and for a narrowing to {@code int} that
+	 * cannot overflow; a cast to floating point rounds it outward to a representable value.</p>
+	 */
+	@Override
+	protected OptionalLong computeUpperBound(KernelStructureContext context) {
+		return castBound(getChildren().get(0).upperBound(context), true, context);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>The mirror of {@link #computeUpperBound(KernelStructureContext)}: an integer lower bound
+	 * of the operand is at most the floor of every operand value, and so at most that value
+	 * truncated toward zero.</p>
+	 */
+	@Override
+	protected OptionalLong computeLowerBound(KernelStructureContext context) {
+		return castBound(getChildren().get(0).lowerBound(context), false, context);
+	}
+
+	/**
+	 * Returns the given operand bound as a bound of this cast.
+	 *
+	 * <p>A narrowing to {@code int} of an operand that may leave the {@code int} range wraps
+	 * (or is undefined) in generated code, so an out-of-range operand value can land anywhere
+	 * in the {@code int} range. Such a cast therefore reports a bound only when both operand
+	 * bounds are known and inside the {@code int} range; otherwise neither bound is sound and
+	 * the result is empty. A cast to floating point rounds the operand bound outward to a
+	 * representable value (see {@link #floatingPointBound(OptionalLong, boolean)}). Every other
+	 * cast reports the operand bound unchanged.</p>
+	 *
+	 * @param bound   a bound of the operand
+	 * @param isUpper true if the bound is an upper bound, false if it is a lower bound
+	 * @param context the kernel structure context used to read the other operand bound
+	 * @return the corresponding bound of this cast
+	 */
+	private OptionalLong castBound(OptionalLong bound, boolean isUpper, KernelStructureContext context) {
+		if (FP_NAME.equals(typeName)) return floatingPointBound(bound, isUpper);
+		if (!INT_NAME.equals(typeName)) return bound;
+
+		Expression<?> operand = getChildren().get(0);
+		OptionalLong upper = operand.upperBound(context);
+		OptionalLong lower = operand.lowerBound(context);
+		if (upper.isEmpty() || lower.isEmpty()
+				|| upper.getAsLong() > Integer.MAX_VALUE || lower.getAsLong() < Integer.MIN_VALUE) {
+			return OptionalLong.empty();
+		}
+
+		return bound;
+	}
+
+	/**
+	 * Returns the given operand bound as a bound of a cast to floating point.
+	 *
+	 * <p>A cast to floating point rounds an operand value to the nearest representable value,
+	 * which can lie beyond an operand bound that is not itself representable: under FP32 the
+	 * cast renders as {@code float}, so an operand bounded by {@code 2^24 + 1} can become
+	 * {@code 2^24 + 2}, and {@link Long#MAX_VALUE} becomes {@code 2^63} even in double precision.
+	 * Rounding is monotonic, so the smallest {@code float} not below an upper bound (the largest
+	 * not above a lower bound) bounds every cast value in both precisions, since every
+	 * {@code float} is also a {@code double}. When that value does not fit in a {@code long}
+	 * no bound is reported.</p>
+	 *
+	 * @param bound a bound of the operand
+	 * @param upper true if the bound is an upper bound, false if it is a lower bound
+	 * @return the bound rounded outward to a {@code float}, or empty if it does not fit in a {@code long}
+	 */
+	private static OptionalLong floatingPointBound(OptionalLong bound, boolean upper) {
+		if (bound.isEmpty()) return bound;
+
+		long b = bound.getAsLong();
+		float f = (float) b;
+		if (upper) {
+			if (f < 0x1p63f && (long) f < b) f = Math.nextUp(f);
+			if (f >= 0x1p63f) return OptionalLong.empty();
+		} else if ((long) f > b) {
+			// f is above b, so it is above Long.MIN_VALUE and the next float down still fits
+			f = Math.nextDown(f);
+		}
+
+		return OptionalLong.of((long) f);
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>A cast to floating point preserves the value, so its derivative is the derivative of the
+	 * operand. A cast to {@code int} or {@code long} truncates, which is piecewise constant, so its
+	 * derivative is zero everywhere it is differentiable.</p>
+	 */
+	@Override
+	public CollectionExpression<?> delta(CollectionExpression<?> target) {
+		if (FP_NAME.equals(typeName)) {
+			return getChildren().get(0).delta(target);
+		}
+
+		return constantZero(target.getShape());
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>A cast to {@code int} or {@code long} truncates each value toward zero,
 	 * matching the narrowing {@link #computeValue(IndexValues)} performs via
 	 * {@code (int) v} / {@code (long) v}; any other target type leaves the values
@@ -319,8 +425,9 @@ public class Cast<T> extends UnaryExpression<T> {
 	 * </ul>
 	 * </p>
 	 * <p>
-	 * If the input is already a Cast expression, the nested cast is flattened by
-	 * casting the innermost expression directly.
+	 * If the input is already a Cast expression whose removal does not change the result
+	 * (see {@link #isFlattenedBy(String)}), the nested cast is flattened by casting its
+	 * operand directly.
 	 * </p>
 	 *
 	 * @param <T>      the target type of the cast
@@ -352,10 +459,28 @@ public class Cast<T> extends UnaryExpression<T> {
 			}
 		}
 
-		if (value instanceof Cast) {
+		if (value instanceof Cast && ((Cast<?>) value).isFlattenedBy(typeName)) {
 			return Cast.of(type, typeName, value.getChildren().get(0));
 		}
 
 		return new Cast<>(type, typeName, value);
+	}
+
+	/**
+	 * Returns whether casting this cast to the given type is the same as casting its operand
+	 * to that type directly, so the nested cast may be removed.
+	 *
+	 * <p>That holds when this cast is to floating point (which preserves the operand value),
+	 * when both casts have the same target, and when this cast is to {@code long} and the outer
+	 * cast narrows further to {@code int}. It does not hold when this cast truncates and the outer
+	 * cast widens: {@code (double) (int) x} discards the fraction of {@code x} that
+	 * {@code (double) x} keeps, and {@code (long) (int) x} wraps where {@code (long) x} does not.</p>
+	 *
+	 * @param outerTypeName the target type name of the enclosing cast
+	 * @return true if the enclosing cast may be applied to this cast's operand instead
+	 */
+	protected boolean isFlattenedBy(String outerTypeName) {
+		return FP_NAME.equals(typeName) || typeName.equals(outerTypeName)
+				|| (LONG_NAME.equals(typeName) && INT_NAME.equals(outerTypeName));
 	}
 }
