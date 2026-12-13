@@ -424,7 +424,18 @@ public class AudioLibrary implements ConsoleFeatures {
 		return Collections.unmodifiableSet(persistentIdentifiers);
 	}
 
+	/**
+	 * Returns how many analysis jobs have been submitted to the background worker.
+	 *
+	 * @return the total number of submitted jobs
+	 */
 	public int getTotalJobs() { return jobs.getTotalJobs(); }
+
+	/**
+	 * Returns how many analysis jobs are waiting to run on the background worker.
+	 *
+	 * @return the number of pending jobs
+	 */
 	public int getPendingJobs() { return jobs.getPendingJobs(); }
 
 	/**

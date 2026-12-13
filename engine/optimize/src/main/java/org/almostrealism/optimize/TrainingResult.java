@@ -151,6 +151,19 @@ public class TrainingResult {
 	}
 
 	/**
+	 * Returns whether training produced a usable loss record: at least one epoch
+	 * completed, and every recorded training and validation loss is finite.  A run
+	 * that diverged to {@code NaN} or infinity, or that completed no epoch, is not.
+	 *
+	 * @return {@code true} if at least one epoch completed and every recorded loss is finite
+	 */
+	public boolean isFinite() {
+		if (trainLossHistory.isEmpty()) return false;
+		return trainLossHistory.stream().allMatch(Double::isFinite)
+				&& validationLossHistory.stream().allMatch(Double::isFinite);
+	}
+
+	/**
 	 * Returns whether training converged based on validation loss improvement.
 	 * Returns true if:
 	 * - Early stopping was triggered (validation loss stopped improving)

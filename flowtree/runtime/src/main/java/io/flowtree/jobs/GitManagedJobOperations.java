@@ -39,26 +39,42 @@ import java.io.IOException;
  */
 class GitManagedJobOperations implements FileStager.GitOperations {
 
-    /** The job whose working directory and identity git runs under. */
+    /** The job whose identity git runs under. */
     private final GitManagedJob job;
 
+    /** The repository directory git runs in. */
+    private final String workingDirectory;
+
     /**
-     * Creates an adapter bound to {@code job}.
+     * Creates an adapter bound to {@code job}'s current working directory.
      *
      * @param job the job whose working directory and identity git runs under
      */
     GitManagedJobOperations(GitManagedJob job) {
-        this.job = job;
+        this(job, job.getWorkingDirectory());
     }
 
     /**
-     * Returns the job's {@link GitOperations} for its current working
-     * directory, built fresh so it reflects the job's live identity.
+     * Creates an adapter bound to a specific repository directory under
+     * {@code job}'s identity — the primary working directory or a dependent
+     * checkout — so a dependent repository's staging guardrails run against it.
+     *
+     * @param job              the job whose identity git runs under
+     * @param workingDirectory the repository directory git runs in
+     */
+    GitManagedJobOperations(GitManagedJob job, String workingDirectory) {
+        this.job = job;
+        this.workingDirectory = workingDirectory;
+    }
+
+    /**
+     * Returns the job's {@link GitOperations} for the bound working directory,
+     * built fresh so it reflects the job's live identity.
      *
      * @return the git operations this adapter delegates to
      */
     private GitOperations git() {
-        return job.gitOperations(job.getWorkingDirectory());
+        return job.gitOperations(workingDirectory);
     }
 
     @Override

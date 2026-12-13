@@ -47,7 +47,7 @@ public class Floor extends RoundingExpression {
 
 	@Override
 	protected Expression<Double> createNode(Expression<?> input) {
-		return of(input);
+		return foldOrCreate(Math::floor, input, Floor::new);
 	}
 
 	/**

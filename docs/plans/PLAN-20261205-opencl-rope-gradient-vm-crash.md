@@ -2,7 +2,7 @@
 status: in-progress
 created: 2026-12-05
 closed:
-tracker: [6fb02eb7-7b87-4bc9-aa57-a3fce249dbc8]
+tracker: [6fb02eb7-7b87-4bc9-aa57-a3fce249dbc8, d3d83e6e-7871-4047-bd02-61faa8b3fdcc]
 ---
 
 # Fix the OpenCL native VM crash in RotaryEmbeddingGradientTests.ropeFormulaGradientRealistic
@@ -266,6 +266,37 @@ crash has recurred on every master run that reached the lane since it was filed
 - **Open.** The fix has to be confirmed on the ROCm lane. If the lane still aborts,
   or now fails with the range exception, its log names the offending transfer. If
   neither happens, the CI crash-report follow-up (task d0e24cf4) is next.
+
+## Implementation progress (2026-12-11)
+
+- **The range check did not stop the crash.** Master run 48665303680 aborted the same
+  way (`free(): invalid pointer`, exit 134) on `ropeFormulaGradientRealisticValues`,
+  straight after `CLOperatorMap source length is 103760 characters`. Task d3d83e6e
+  carries this.
+- **Why that kernel is so large.** `CollectionFeatures.a(result, value)` traverses the
+  delta until one work item holds at most `ScopeSettings.preferredStatements` (256)
+  elements. For `(1,2,16,16)` that is exactly 256 (`1024x256`); for the Large shape
+  `(1,4,8,16)` it is 128 (`2048x128`), which is why Large produced half the source.
+  Each of the 256 statements re-evaluated the same `cos(freqs[row])` and
+  `sin(freqs[row])`, and the common-subexpression pass hoisted neither, for two reasons:
+  - `Quotient.tryBoundedRemainderSimplify` classified a constant offset by its factors,
+    so `(256 * i + k) / 512` folded to `i / 2` only for odd `k`. Every even `k` kept
+    the unsimplified row index, and the 12 replacement slots of the scope were spent
+    on 12 of those index variants.
+  - `Sine`/`Cosine` (every `UnaryMathFunction`) were built without `process()`, so the
+    active `ExpressionCache` never counted them. Only their per-statement parents, all
+    different, were counted, so the functions were never offered for replacement.
+- **Fix (expression level).** Constant terms are now added together and dropped as a
+  bounded remainder when that is sound. `UnaryMathFunction` nodes are processed like
+  `Sum`/`Product`/`Exponent`. On Apple OpenCL (`native,cl`, FP32) the assignment kernel
+  shrank from 96,450 to 66,331 characters, with one `cos` and one `sin` per work item
+  instead of 256 of each. Its total time over 261 invocations fell from 1.55 s to 0.36 s.
+  The ROCm source (FP64) should shrink in proportion, from 103,760 to about 71,000.
+  The Jacobian values are unchanged; `ropeFormulaGradient*Values` check every element.
+- **Still unproven on ROCm.** The abort does not reproduce on Apple OpenCL, before or
+  after the change. Whether the smaller kernel stops the crash can only be confirmed
+  on the `test-cl` lane of this branch's pull request. If it still aborts, the next
+  step is CI crash-report collection (task d0e24cf4).
 
 ## Estimated complexity
 

@@ -103,11 +103,16 @@ public class AudioLibraryDataWriter implements ConsoleFeatures, Destroyable {
 	 * Creates a writer that persists recordings to a {@link LibraryDestination} at the given
 	 * prefix and immediately starts a new group with the given key.
 	 *
+	 * <p>The destination is opened in append mode: every flush of the write queue adds new
+	 * batch files after those already present. A destination that is not in append mode
+	 * replaces its batch files from index 0 each time a writer closes, which suits saving a
+	 * whole library but would leave only the last flush of a recording session.</p>
+	 *
 	 * @param groupKey the initial group key
 	 * @param prefix   the destination path prefix
 	 */
 	public AudioLibraryDataWriter(String groupKey, String prefix) {
-		this(new LibraryDestination(prefix));
+		this(new LibraryDestination(prefix, true));
 		restart(groupKey);
 	}
 
