@@ -82,11 +82,15 @@ public final class PrivateReferenceDetector {
      * The start of a GitHub repository URL in any of its forms — web
      * ({@code https://github.com/}), API ({@code https://api.github.com/repos/})
      * and SSH ({@code git@github.com:}) — up to where the {@code owner/repo}
-     * segments begin. The GitHub host must stand alone, so {@code notgithub.com}
-     * is not one. A regular expression fragment, case-insensitive.
+     * segments begin. An {@code https://} or {@code ssh://} URL may carry
+     * userinfo before the host, as a credentialed git remote does
+     * ({@code https://user:token@github.com/}). The GitHub host must stand
+     * alone, so {@code notgithub.com} is not one, and must be the URL's host,
+     * so {@code https://github.com@other.example/} is not one either. A regular
+     * expression fragment, case-insensitive.
      */
     public static final String GITHUB_URL_PREFIX =
-            "(?i:(?:https?://|ssh://git@|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:])";
+            "(?i:(?:(?:https?|ssh)://(?:[^/@\\s]+@)?|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:])";
 
     /** A GitHub URL, capturing the owner and repository segments. */
     private static final Pattern GITHUB_URL = Pattern.compile(GITHUB_URL_PREFIX
@@ -263,7 +267,6 @@ public final class PrivateReferenceDetector {
         }
         String slug = repository.strip();
         Matcher url = GITHUB_URL.matcher(slug);
-        // TODO(review): an origin with userinfo (https://user:token@github.com/o/r.git) no longer counts as private.
         if (url.lookingAt()) {
             slug = url.group(1) + "/" + url.group(2);
         }

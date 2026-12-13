@@ -149,6 +149,25 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertTrue(detector.isPrivateRepository("git@github.com:someone/example-private-app.git"));
     }
 
+    /**
+     * A credentialed remote of a private repository is that repository, but a
+     * URL whose host is not GitHub is not, even with GitHub in its userinfo.
+     */
+    @Test(timeout = 10000)
+    public void credentialedRemotesOfAPrivateRepositoryArePrivate() {
+        String remote = "https://x-access-token:secret@github.com/acme/internal-tools.git";
+        assertTrue(detector.isPrivateRepository(remote));
+        assertTrue(detector.isPrivateRepository("https://user@github.com/someone/example-private-app"));
+        assertTrue(detector.isPrivateRepository("ssh://git@github.com/acme/internal-tools.git"));
+        assertTrue(detector.scanFor(remote, "Needed by Lantern").isEmpty());
+        assertEquals("Needed by Lantern", detector.redactFor(remote, "Needed by Lantern"));
+        assertFalse(detector.isPrivateRepository("https://user:token@github.com/widgets/lib.git"));
+        assertFalse(detector.isPrivateRepository("https://github.com@evil.example/acme/internal-tools"));
+        assertFalse(detector.isPrivateRepository("https://user@notgithub.com/acme/internal-tools"));
+        assertTrue(detector.scan("clone https://user:token@github.com/acme/internal-tools.git")
+                .contains(PrivateReferenceDetector.REPOSITORY_LINK));
+    }
+
     /** A write to a private repository itself may reference it. */
     @Test(timeout = 10000)
     public void writesToAPrivateRepositoryAreNotChecked() {
