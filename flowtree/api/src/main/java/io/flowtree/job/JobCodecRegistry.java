@@ -153,6 +153,11 @@ public final class JobCodecRegistry {
      * {@link JobCodec#supports(Class) supports}, and only then hands the payload
      * to {@code decoder}, so a rejected payload never instantiates anything.
      *
+     * <p>The class name arrives from a peer, so it is resolved without being
+     * initialized: a rejected payload never runs the static initializer of the
+     * class it names either. A class that passes both checks is initialized
+     * when {@code decoder} first constructs it.</p>
+     *
      * <p>Returns {@code null}, with a warning naming {@code target}, when
      * {@code data} is {@code null}, carries a structurally malformed marker,
      * carries no class name, names an unsupported wire format, names a class
@@ -189,7 +194,7 @@ public final class JobCodecRegistry {
 
         Class<?> type;
         try {
-            type = Class.forName(className);
+            type = Class.forName(className, false, JobCodecRegistry.class.getClassLoader());
         } catch (ClassNotFoundException cnf) {
             Console.root().warn(label + "class not found: " + className, cnf);
             return null;
