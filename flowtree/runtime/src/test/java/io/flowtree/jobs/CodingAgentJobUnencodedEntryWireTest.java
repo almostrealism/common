@@ -131,6 +131,31 @@ public class CodingAgentJobUnencodedEntryWireTest extends TestSuiteBase {
     }
 
     /**
+     * A deduplication mode that would move an entry boundary is refused by the
+     * generic {@link CodingAgentJobFactory#set(String, String)} before it is
+     * stored, so the factory keeps the mode it had and {@code encode()} never
+     * re-emits the refused value.
+     */
+    @Test(timeout = 30000)
+    public void unencodableModesAreRefusedThroughGenericSet() {
+        CodingAgentJobFactory factory = new CodingAgentJobFactory(PROMPT);
+        factory.setDeduplicationMode(CodingAgentJob.DEDUP_LOCAL);
+        String wire = factory.encode();
+
+        for (String value : REFUSED_VALUES) {
+            assertRefused(() -> factory.set("dedupMode", value), value);
+            assertEquals(CodingAgentJob.DEDUP_LOCAL, factory.getDeduplicationMode());
+            assertEquals(wire, factory.encode());
+        }
+
+        factory.set("dedupMode", CodingAgentJob.DEDUP_SPAWN);
+        assertEquals(CodingAgentJob.DEDUP_SPAWN, factory.getDeduplicationMode());
+        CodingAgentJobFactory decoded = (CodingAgentJobFactory) JobFactory.decode(factory.encode());
+        assertNotNull("the factory must decode", decoded);
+        assertEquals(CodingAgentJob.DEDUP_SPAWN, decoded.getDeduplicationMode());
+    }
+
+    /**
      * A received payload that carries a deduplication mode or a required label
      * that would not encode again as written is refused by both decoders, so it
      * can never be stored and re-emitted with a different entry boundary. The

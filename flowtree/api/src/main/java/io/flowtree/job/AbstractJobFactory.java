@@ -18,8 +18,10 @@ package io.flowtree.job;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
@@ -74,6 +76,13 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 * jobs produced by this factory.
 	 */
 	private final Map<String, String> requiredLabels = new LinkedHashMap<>();
+
+	/**
+	 * Keys, besides the {@code "req."} labels, whose values a subclass writes to
+	 * the wire without encoding them. {@link #set(String, String)} checks each
+	 * with {@link JobFactory#requireUnencodedEntry(String, String)} before storing.
+	 */
+	private final Set<String> unencodedKeys = new HashSet<>();
 
 	/**
 	 * Constructs an {@link AbstractJobFactory} with no task ID or name.
@@ -143,16 +152,19 @@ public abstract class AbstractJobFactory implements JobFactory {
 	 * with value {@code "macos"} is equivalent to calling
 	 * {@link #setRequiredLabel(String, String) setRequiredLabel("platform", "macos")},
 	 * and is checked the same way before anything is stored, so a decoded payload
-	 * cannot carry a label that would not encode as written.</p>
+	 * cannot carry a label that would not encode as written. Keys a subclass has
+	 * declared with {@link #declareUnencodedKey(String)} are checked the same way,
+	 * so a refused value is never stored and never re-emitted by {@link #encode()}.</p>
 	 *
 	 * @param key   the property name
 	 * @param value the property value
-	 * @throws IllegalArgumentException if {@code key} names a required label that
-	 *                                  cannot be encoded as written
+	 * @throws IllegalArgumentException if {@code key} names a required label or a
+	 *                                  declared unencoded key whose entry cannot be
+	 *                                  encoded as written
 	 */
 	@Override
 	public void set(String key, String value) {
-		if (key.startsWith("req.")) {
+		if (key.startsWith("req.") || unencodedKeys.contains(key)) {
 			JobFactory.requireUnencodedEntry(key, value);
 		}
 
@@ -160,6 +172,18 @@ public abstract class AbstractJobFactory implements JobFactory {
 		if (key.startsWith("req.")) {
 			requiredLabels.put(key.substring(4), value);
 		}
+	}
+
+	/**
+	 * Declares that the value of {@code key} is written to the wire as it is,
+	 * without encoding, so {@link #set(String, String)} must refuse any value that
+	 * {@link JobFactory#requireUnencodedEntry(String, String)} refuses before it
+	 * is stored. A subclass calls this from its constructor for each such key.
+	 *
+	 * @param key the property key whose value travels unencoded
+	 */
+	protected void declareUnencodedKey(String key) {
+		unencodedKeys.add(key);
 	}
 
 	/**

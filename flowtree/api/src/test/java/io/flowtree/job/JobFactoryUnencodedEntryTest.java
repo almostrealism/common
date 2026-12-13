@@ -152,6 +152,38 @@ public class JobFactoryUnencodedEntryTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A key a subclass declares with {@link AbstractJobFactory#declareUnencodedKey(String)}
+	 * is checked by the generic {@link AbstractJobFactory#set(String, String)} before
+	 * anything is stored: a refused value leaves the previous value and the encoded
+	 * form unchanged, a payload carrying one does not decode, and an undeclared key
+	 * still accepts the same value because it is not written unencoded by contract.
+	 */
+	@Test(timeout = 10000)
+	public void declaredUnencodedKeysAreRefusedBeforeStoring() {
+		ModeFactory factory = new ModeFactory();
+		factory.set("mode", "local");
+		String encoded = factory.encode();
+
+		for (String value : REFUSED_VALUES) {
+			assertRefused(() -> factory.set("mode", value), value);
+			Assert.assertEquals("local", factory.get("mode"));
+			Assert.assertEquals(encoded, factory.encode());
+		}
+
+		LabelledFactory undeclared = new LabelledFactory();
+		undeclared.set("mode", "trailing:");
+		Assert.assertEquals("trailing:", undeclared.get("mode"));
+
+		String prefix = ModeFactory.class.getName() + "::before:=first";
+		Assert.assertNull("a declared key ending with : must not decode",
+				JobFactory.decode(prefix + "::mode:=trailing:"));
+		ModeFactory decoded = (ModeFactory) JobFactory.decode(prefix + "::mode:=spawn");
+		Assert.assertNotNull("an encodable value must still decode", decoded);
+		Assert.assertEquals("spawn", decoded.get("mode"));
+		Assert.assertEquals("first", decoded.get("before"));
+	}
+
+	/**
 	 * The general check refuses keys that are empty, start with {@code /} (which
 	 * would join the entry to the one before it) or carry a separator, and
 	 * accepts a {@code null} value, which is never written.
@@ -198,5 +230,16 @@ public class JobFactoryUnencodedEntryTest extends TestSuiteBase {
 		/** {@inheritDoc} This factory is never complete. */
 		@Override
 		public double getCompleteness() { return 0.0; }
+	}
+
+	/**
+	 * A {@link LabelledFactory} that writes its {@code mode} property unencoded,
+	 * and so declares it with {@link AbstractJobFactory#declareUnencodedKey(String)}.
+	 */
+	public static class ModeFactory extends LabelledFactory {
+		/** Public no-argument constructor required for decoding. */
+		public ModeFactory() {
+			declareUnencodedKey("mode");
+		}
 	}
 }
