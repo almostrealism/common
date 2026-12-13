@@ -22,6 +22,7 @@ import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.WeightGroup;
 
+import java.util.HashMap;
 import java.util.Map;
 
 /**
@@ -33,9 +34,10 @@ import java.util.Map;
  *
  * <p>Each tensor is selected from the {@link WeightGroup#stacked stacked} tensors of every member of
  * that name: a row of the stack, at the position the router recorded for this slot. The stack is a
- * {@link CollectionProducer} that reads the members' weights in place, not a copy of them. The
- * stacks are shared by every slot of the mixture through the cache the view is given, so each tensor
- * name is stacked once however many slots read it.</p>
+ * {@link CollectionProducer} that reads the members' weights in place, not a copy of them. A view
+ * creates the cache of its group's stacks itself, and the view of every other slot of the mixture
+ * is derived from it with {@link #atPosition(PackedCollection)}, so the slots share the cache and
+ * each tensor name is stacked once however many slots read it.</p>
  */
 public final class PdslRoutedMember implements CollectionFeatures {
 
@@ -52,15 +54,15 @@ public final class PdslRoutedMember implements CollectionFeatures {
 	private final PackedCollection position;
 
 	/**
-	 * Creates the view of the member chosen for one slot of a mixture.
+	 * Creates the view of the member chosen for one slot of a mixture, with a new cache of the
+	 * group's stacked tensors. The views of the mixture's other slots are obtained from this one
+	 * with {@link #atPosition(PackedCollection)}, which shares that cache.
 	 *
 	 * @param group    the group the member is chosen from
-	 * @param stacks   the stacked tensors of the group, by name, shared by every slot
 	 * @param position the one-element collection the routing stage writes the slot's member to
 	 */
-	public PdslRoutedMember(WeightGroup group, Map<String, CollectionProducer> stacks,
-							PackedCollection position) {
-		this(group, "", stacks, position);
+	public PdslRoutedMember(WeightGroup group, PackedCollection position) {
+		this(group, "", new HashMap<>(), position);
 	}
 
 	/**
@@ -77,6 +79,18 @@ public final class PdslRoutedMember implements CollectionFeatures {
 		this.prefix = prefix;
 		this.stacks = stacks;
 		this.position = position;
+	}
+
+	/**
+	 * Returns the same view of the member chosen at another position, such as another slot of the
+	 * same mixture. The returned view reads the same group, below the same path, and shares this
+	 * view's cache of stacked tensors.
+	 *
+	 * @param position the one-element collection the routing stage writes that member's position to
+	 * @return the view of the member at {@code position}
+	 */
+	public PdslRoutedMember atPosition(PackedCollection position) {
+		return new PdslRoutedMember(group, prefix, stacks, position);
 	}
 
 	/**

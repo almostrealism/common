@@ -287,11 +287,11 @@ public interface CollectionFeatures extends GradientFeatures {
 	 * a {@code [size, size]} grid, which is small for the routing decisions this serves (a few
 	 * hundred candidates).</p>
 	 *
-	 * <p>This is the general-{@code k} form of {@link AggregationFeatures#indexOfMax(Producer)}:
-	 * slot 0 is the position {@code indexOfMax} returns, so {@code indicesOfMax(x, 1)} selects the
-	 * same position as {@code indexOfMax(x)} (the first occurrence of the maximum). The two share
-	 * the term "max" and the tie-breaking rule; {@code indexOfMax} is the optimised single-position
-	 * case, this method the generalisation that ranks every position.</p>
+	 * <p>For {@code k = 1} this method <em>is</em> {@link AggregationFeatures#indexOfMax(Producer)}:
+	 * it returns the {@code indexOfMax} computation of the vector, not a rank grid that happens to
+	 * select the same position. Asking for the single largest position therefore yields one
+	 * computation, one kernel program and one gradient rule, whichever of the two methods asks
+	 * for it. The rank grid is built only when more than one position is requested.</p>
 	 *
 	 * @param input the values to choose from, read as one vector of their total size
 	 * @param k     how many positions to choose, at least one and at most the vector's size
@@ -302,6 +302,11 @@ public interface CollectionFeatures extends GradientFeatures {
 		int size = shape(input).getTotalSize();
 		if (k < 1 || k > size) {
 			throw new IllegalArgumentException("Cannot choose the " + k + " largest of " + size + " values");
+		}
+
+		if (k == 1) {
+			TraversalPolicy vector = shape(size);
+			return indexOfMax(vector.equals(shape(input)) ? input : reshape(vector, input));
 		}
 
 		CollectionProducer positions = integers(0, size).traverse(0);

@@ -16,7 +16,10 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.uml.Signature;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.IndexOfMaxComputation;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -64,6 +67,33 @@ public class IndicesOfMaxTest extends TestSuiteBase {
 		double top = indicesOfMax(cp(values), 1).evaluate().toArray()[0];
 		double max = indexOfMax(cp(values)).evaluate().toArray()[0];
 		Assert.assertEquals("indicesOfMax(x, 1) and indexOfMax(x) disagree", max, top, 0.0);
+	}
+
+	/**
+	 * {@code indicesOfMax(x, 1)} is the {@code indexOfMax(x)} computation itself, not a different
+	 * program that selects the same position: it is an {@link IndexOfMaxComputation} whose
+	 * signature (the key its compiled kernel is identified by) equals that of {@code indexOfMax(x)},
+	 * with the same output shape. A shaped input read as one vector is also searched by
+	 * {@code indexOfMax}, never by the rank grid.
+	 */
+	@Test(timeout = 60000)
+	public void singlePositionIsTheIndexOfMaxComputation() {
+		PackedCollection values = pack(0.1, 0.7, -2.0, 0.3, 0.9, 0.05);
+		CollectionProducer top = indicesOfMax(cp(values), 1);
+		CollectionProducer max = indexOfMax(cp(values));
+
+		Assert.assertTrue("indicesOfMax(x, 1) is " + top.getClass().getSimpleName(),
+				top instanceof IndexOfMaxComputation);
+		Assert.assertNotNull(Signature.of(max));
+		Assert.assertEquals(Signature.of(max), Signature.of(top));
+		Assert.assertEquals(shape(max), shape(top));
+
+		PackedCollection grid = new PackedCollection(shape(2, 3)).randnFill();
+		CollectionProducer shaped = indicesOfMax(cp(grid), 1);
+		Assert.assertTrue("indicesOfMax(grid, 1) is " + shaped.getClass().getSimpleName(),
+				shaped instanceof IndexOfMaxComputation);
+		Assert.assertEquals(indexOfMax(cp(grid.reshape(shape(6)))).evaluate().toDouble(0),
+				shaped.evaluate().toDouble(0), 0.0);
 	}
 
 	/** The eight largest positions of a random 128-element vector agree with a selection made on the host. */

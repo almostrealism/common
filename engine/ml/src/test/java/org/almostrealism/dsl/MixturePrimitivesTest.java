@@ -67,6 +67,15 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 		assertMatchesHost(2, false, new Random(12));
 	}
 
+	/**
+	 * One of six experts, which routes through the {@code indexOfMax} computation that
+	 * {@code indicesOfMax} uses for a single position, with the gate renormalized to one.
+	 */
+	@Test(timeout = 180000)
+	public void singleExpertMatchesHost() {
+		assertMatchesHost(1, true, new Random(14));
+	}
+
 	/** Every expert chosen: with renormalized gates this is the dense softmax-weighted mixture. */
 	@Test(timeout = 180000)
 	public void everyExpertMatchesHost() {
@@ -144,7 +153,7 @@ public class MixturePrimitivesTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void routedMemberOfEmptyGroupFailsClearly() {
 		PdslRoutedMember member = new PdslRoutedMember(new StateDictionary(new HashMap<>()),
-				new HashMap<>(), new PackedCollection(shape(1)));
+				new PackedCollection(shape(1)));
 		try {
 			member.field("gate_proj");
 			Assert.fail("a field of a routed member over an empty group was read");

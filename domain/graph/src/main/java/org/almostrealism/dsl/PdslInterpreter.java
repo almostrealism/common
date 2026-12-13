@@ -843,13 +843,15 @@ public class PdslInterpreter {
 
 		TraversalPolicy inputShape = block.getOutputShape();
 		TopKRoutingBlock routing = router.routing(inputShape);
-		Map<String, CollectionProducer> stacks = new HashMap<>();
 		try {
 			List<Block> slots = new ArrayList<>();
+			PdslRoutedMember chosen = null;
 			for (int slot = 0; slot < router.getK(); slot++) {
+				PackedCollection position = routing.getChosen().range(new TraversalPolicy(1), slot);
+				chosen = chosen == null ? new PdslRoutedMember(experts, position)
+						: chosen.atPosition(position);
 				PdslEnvironment slotEnv = new PdslEnvironment(env);
-				slotEnv.set(mixture.getName(), new PdslRoutedMember(experts, stacks,
-						routing.getChosen().range(new TraversalPolicy(1), slot)));
+				slotEnv.set(mixture.getName(), chosen);
 				SequentialBlock member = new SequentialBlock(inputShape);
 				interpretBody(mixture.getBody(), member, slotEnv);
 				member.add(routing.gate(member.getOutputShape(), slot));
