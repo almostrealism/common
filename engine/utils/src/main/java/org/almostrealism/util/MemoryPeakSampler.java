@@ -21,6 +21,7 @@ import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -64,6 +65,12 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	/** The peak physical footprint since the last reset, in bytes. */
 	private final AtomicLong peakPhysical = new AtomicLong();
 
+	/**
+	 * Guards every read-and-accumulate of a peak and every reset, so a sample read before a reset
+	 * cannot be accumulated after it and carry the previous stage's memory into the new peak.
+	 */
+	private final Object sampleLock = new Object();
+
 	/** The sampling thread, or null before {@link #start()}. */
 	private Thread thread;
 
@@ -82,7 +89,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 			int tick = 0;
 			while (running) {
 				sampleTracked();
-				if (++tick % PHYSICAL_EVERY_TICKS == 0) peakPhysical.accumulateAndGet(footprint()[0], Math::max);
+				if (++tick % PHYSICAL_EVERY_TICKS == 0) samplePhysical();
 
 				try {
 					Thread.sleep(TICK_MILLIS);
@@ -110,8 +117,10 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 
 	/** Resets the peaks to the current readings, at the start of a stage. */
 	public void resetPeaks() {
-		peakTracked.set(trackedBytes());
-		peakPhysical.set(footprint()[0]);
+		synchronized (sampleLock) {
+			peakTracked.set(trackedBytes());
+			peakPhysical.set(footprint()[0]);
+		}
 	}
 
 	/**
@@ -121,9 +130,21 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 	 * @return the tracked bytes read
 	 */
 	public long sampleTracked() {
-		long tracked = trackedBytes();
-		peakTracked.accumulateAndGet(tracked, Math::max);
-		return tracked;
+		synchronized (sampleLock) {
+			long tracked = trackedBytes();
+			peakTracked.accumulateAndGet(tracked, Math::max);
+			return tracked;
+		}
+	}
+
+	/**
+	 * Takes a physical-footprint sample and accumulates it into the physical peak, under the same
+	 * lock as {@link #resetPeaks()}.
+	 */
+	private void samplePhysical() {
+		synchronized (sampleLock) {
+			peakPhysical.accumulateAndGet(footprint()[0], Math::max);
+		}
 	}
 
 	/**
@@ -231,7 +252,7 @@ public class MemoryPeakSampler implements AllocationTestFeatures, AutoCloseable 
 		 * @return the row, matching {@link #HEADER}
 		 */
 		public String row(String stage, long nanos) {
-			return String.format("| %s | %.1f | %.0f | %.0f | %.0f | %.0f | %.0f |", stage, nanos / 1e9,
+			return String.format(Locale.ROOT, "| %s | %.1f | %.0f | %.0f | %.0f | %.0f | %.0f |", stage, nanos / 1e9,
 					tracked / MB, peakTracked / MB, physical / MB, peakPhysical / MB, graphics / MB);
 		}
 	}
