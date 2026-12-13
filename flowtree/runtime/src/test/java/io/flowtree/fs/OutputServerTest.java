@@ -17,6 +17,7 @@
 package io.flowtree.fs;
 
 import io.almostrealism.db.Query;
+import io.flowtree.jobs.CodingAgentJobOutput;
 import io.flowtree.msg.PeerObjectInputStream;
 import io.flowtree.test.PeerStreamContent;
 import org.almostrealism.io.JobOutput;
@@ -132,6 +133,54 @@ public class OutputServerTest extends TestSuiteBase {
 		Assert.assertTrue(request instanceof JobOutput);
 		Assert.assertEquals("task", ((JobOutput) request).getTaskId());
 		Assert.assertEquals("result", ((JobOutput) request).getOutput());
+	}
+
+	/**
+	 * A job output subtype that a job delivers, sent the way
+	 * {@link io.flowtree.job.Output} sends it, is read back as that subtype with
+	 * its own fields: a prompt longer than a modified UTF string can hold, and a
+	 * {@code null} session ID.
+	 *
+	 * @throws Exception if the request cannot be written or read
+	 */
+	@Test(timeout = 5000)
+	public void readRequestReadsCodingAgentJobOutput() throws Exception {
+		String prompt = "p".repeat(70000);
+		CodingAgentJobOutput sent = new CodingAgentJobOutput("task", prompt, "result", null, 3);
+
+		Externalizable request = readRequest(CodingAgentJobOutput.class.getName(), sent::writeExternal);
+
+		Assert.assertTrue(request instanceof CodingAgentJobOutput);
+		CodingAgentJobOutput received = (CodingAgentJobOutput) request;
+		Assert.assertEquals("task", received.getTaskId());
+		Assert.assertEquals("result", received.getOutput());
+		Assert.assertEquals(prompt, received.getPrompt());
+		Assert.assertNull(received.getSessionId());
+		Assert.assertEquals(3, received.getExitCode());
+	}
+
+	/**
+	 * A coding agent job output whose prompt slot carries a serialized object
+	 * instead of a string is refused at its class descriptor.
+	 *
+	 * @throws Exception if the request cannot be written
+	 */
+	@Test(timeout = 5000)
+	public void readRequestRefusesObjectInCodingAgentJobOutputPrompt() throws Exception {
+		JobOutput base = new JobOutput("task", "", "", "result");
+		PeerStreamContent body = out -> {
+			base.writeExternal(out);
+			out.writeObject(new int[] { 1 });
+			out.writeObject("session");
+			out.writeInt(0);
+		};
+
+		try {
+			readRequest(CodingAgentJobOutput.class.getName(), body);
+			Assert.fail("expected the object to be refused");
+		} catch (InvalidClassException expected) {
+			// refused at its class descriptor
+		}
 	}
 
 	/**
