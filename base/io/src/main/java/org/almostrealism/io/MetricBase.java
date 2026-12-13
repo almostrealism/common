@@ -115,9 +115,10 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	/** Running sum of all recorded values, used to compute the overall mean. */
 	private double total = 0.0;
 	/**
-	 * Guards the scalar aggregates {@link #count} and {@link #total}. Unlike the entry maps,
-	 * which are synchronized, these are plain fields whose read-modify-write updates would
-	 * otherwise lose increments under concurrent {@link #addEntry} calls.
+	 * Guards every update {@link #addEntry} makes: the {@link #entries} and {@link #counts}
+	 * maps and the scalar aggregates {@link #count} and {@link #total}, whose read-modify-write
+	 * updates would otherwise lose increments under concurrent calls. {@link #snapshot()} copies
+	 * under the same lock, so a snapshot never sees an {@link #addEntry} half-applied.
 	 */
 	private final Object aggregateLock = new Object();
 
@@ -267,6 +268,10 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	/**
 	 * Replaces the entries map with the specified map.
 	 * The total is recalculated from the new entries.
+	 *
+	 * <p>This and {@link #setCounts} each replace one map, so a {@link #snapshot()} taken between
+	 * the two calls, or after restoring maps whose keys differ, can hold an entry with no count.
+	 * Readers of a snapshot treat a missing count as zero.</p>
 	 *
 	 * @param entries the new entries map
 	 */

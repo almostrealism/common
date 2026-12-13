@@ -25,6 +25,7 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CyclicBarrier;
@@ -324,10 +325,10 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 		Future<Integer> reader = executor.submit(() -> {
 			awaitQuietly(barrier);
 			int summaries = 0;
-			while (writing.get()) {
+			do {
 				Assert.assertNotNull(metric.summary());
 				summaries++;
-			}
+			} while (writing.get());
 			return summaries;
 		});
 
@@ -375,14 +376,14 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 		Future<Integer> reader = executor.submit(() -> {
 			awaitQuietly(barrier);
 			int snapshots = 0;
-			while (writing.get()) {
+			do {
 				MetricBase.Snapshot snapshot = metric.snapshot();
 				Assert.assertEquals(snapshot.getEntries().keySet(), snapshot.getCounts().keySet());
 				long countSum = snapshot.getCounts().values().stream().mapToLong(Integer::longValue).sum();
 				Assert.assertEquals(snapshot.getCount(), countSum);
 				Assert.assertEquals((double) snapshot.getCount(), snapshot.getTotal(), 0.0);
 				snapshots++;
-			}
+			} while (writing.get());
 			return snapshots;
 		});
 
@@ -396,6 +397,37 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 
 		Assert.assertTrue(reader.get(20, TimeUnit.SECONDS) > 0);
 		executor.shutdown();
+	}
+
+	/**
+	 * Verifies that summaries tolerate restored state in which an entry has no count, as happens
+	 * when {@link MetricBase#setEntries} and {@link MetricBase#setCounts} restore maps whose keys
+	 * differ or a snapshot is taken between the two calls. The entry is listed with a zero count
+	 * and average instead of failing on a missing count.
+	 */
+	@Test(timeout = 30000)
+	public void summaryWithEntryMissingCount() {
+		Map<String, Double> entries = new HashMap<>();
+		entries.put("counted", 2.0);
+		entries.put("uncounted", 1.0);
+		Map<String, Integer> counts = new HashMap<>();
+		counts.put("counted", 4);
+
+		TimingMetric timing = new TimingMetric("restored-timing");
+		timing.setEntries(entries);
+		timing.setCounts(counts);
+
+		String timingSummary = timing.summary();
+		Assert.assertTrue(timingSummary, timingSummary.contains("counted: 4 [2.00s tot | 500.00ms avg] 66%"));
+		Assert.assertTrue(timingSummary, timingSummary.contains("uncounted: 0 [1.00s tot | 0.00ms avg] 33%"));
+
+		DistributionMetric distribution = new DistributionMetric("restored-distribution", 1.0);
+		distribution.setEntries(new HashMap<>(entries));
+		distribution.setCounts(new HashMap<>(counts));
+
+		String distributionSummary = distribution.summary();
+		Assert.assertTrue(distributionSummary, distributionSummary.contains("counted: 4 | 66%"));
+		Assert.assertTrue(distributionSummary, distributionSummary.contains("uncounted: 0 | 33%"));
 	}
 
 	/** Waits on {@code barrier}, rethrowing any interruption or breakage unchecked. */

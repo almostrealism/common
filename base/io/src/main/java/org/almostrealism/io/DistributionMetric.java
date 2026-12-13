@@ -213,7 +213,7 @@ public class DistributionMetric extends MetricBase {
 		String form = "\t%s: %d | %d%%\n";
 
 		snapshot.largestEntries(MIN_SUMMARY_PERCENTAGE, MAX_SUMMARY_ENTRIES).forEachOrdered(entry -> {
-			builder.append(String.format(form, entry.getKey(), snapshot.getCounts().get(entry.getKey()),
+			builder.append(String.format(form, entry.getKey(), snapshot.getCounts().getOrDefault(entry.getKey(), 0),
 							(int) (100 * entry.getValue() / all)));
 		});
 

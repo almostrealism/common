@@ -94,6 +94,14 @@ public class TimingMetric extends DistributionMetric {
 		addEntry(key, System.nanoTime() - start);
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>Each listed entry shows its count, total time, average time per call and share of the
+	 * whole. An entry with no recorded count, which state restored through {@link #setEntries}
+	 * and {@link #setCounts} from mismatched maps can produce, is listed with a count and an
+	 * average of zero.</p>
+	 */
 	@Override
 	public String summary(String displayName, UnaryOperator<String> keyFormatter) {
 		StringBuilder builder = new StringBuilder();
@@ -114,10 +122,11 @@ public class TimingMetric extends DistributionMetric {
 		String form = "\t%s: %d [%ss tot | %sms avg] %d%%\n";
 
 		snapshot.largestEntries(MIN_SUMMARY_PERCENTAGE, MAX_SUMMARY_ENTRIES).forEachOrdered(entry -> {
-			int entryCount = snapshot.getCounts().get(entry.getKey());
+			int entryCount = snapshot.getCounts().getOrDefault(entry.getKey(), 0);
+			double average = entryCount == 0 ? 0.0 : 1000 * entry.getValue() / entryCount;
 			builder.append(String.format(form, keyFormatter.apply(entry.getKey()), entryCount,
 							format.getValue().format(entry.getValue()),
-							format.getValue().format(1000 * entry.getValue() / entryCount),
+							format.getValue().format(average),
 							(int) (100 * entry.getValue() / all)));
 		});
 
