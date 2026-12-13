@@ -559,7 +559,9 @@ same purpose, and normalizes its tensor arguments through `PdslPrimitiveContext.
 
 ## Errors and diagnostics
 
-Every language error is a `PdslParseException`, an unchecked `RuntimeException`. Lexer and
+An error the lexer, parser, loader, interpreter or a built-in detects in the document itself is a
+`PdslParseException`, an unchecked `RuntimeException`; the failures that surface as other
+exception types (a missing classpath resource, and the cases listed after the table) are not. Lexer and
 parser errors also carry their position structurally: `getLine()`, `getColumn()` and
 `hasPosition()` report the one-based location of the offending token (a trace uses this to mark the
 error in the source). Every other error carries only its message, and `getLine()` returns `0`.

@@ -228,21 +228,34 @@ public Supplier<Runnable> sum(Supplier<AudioSceneContext> context,
                               IntSupplier startFrame,
                               int frameCount) {
     return OperationWithInfo.of(metadata, () -> () -> {
-        Map<NoteAudioChoice, List<PatternElement>> elements = getAllElementsByChoice(0.0, duration);
+        int frame = startFrame.getAsInt();  // Resolve the frame position for this tick
+        AudioSceneContext ctx = context.get();
+        sumInternal(ctx, voicing, audioChannel, frame, frameCount, noteAudioCache);
+    });
+}
 
-        int count = ctx.getMeasures() / duration;  // How many times pattern repeats
+// PatternLayerManager.sumInternal()
+private void sumInternal(AudioSceneContext ctx, ChannelInfo.Voicing voicing,
+                         ChannelInfo.StereoChannel audioChannel,
+                         int startFrame, int frameCount, NoteAudioCache cache) {
+    Map<NoteAudioChoice, List<PatternElement>> elements = getAllElementsByChoice(0.0, duration);
 
-        IntStream.range(0, count).forEach(i -> {
-            // Check if section is active
-            ChannelSection section = ctx.getSection(i * duration);
-            double active = activeSelection.apply(params, section.getPosition());
-            if (active < 0) return;
+    // The cache is used only for partial (frame-range) renders
+    NoteAudioCache effectiveCache = (frameCount < ctx.getFrames()) ? cache : null;
 
-            // Render each choice's elements
-            elements.keySet().forEach(choice -> {
-                render(ctx, audioContext, elements.get(choice), melodic, offset,
-                        startFrame, frameCount, cache);
-            });
+    // Visit only the pattern repetitions that overlap [startFrame, startFrame + frameCount)
+    IntStream.range(firstRepetition, lastRepetition).forEach(rep -> {
+        double repStart = rep * duration;
+
+        // Check if section is active
+        ChannelSection section = ctx.getSection(repStart);
+        double active = activeSelection.apply(params, section.getPosition());
+        if (active < 0) return;
+
+        // Render each choice's elements
+        elements.keySet().forEach(choice -> {
+            render(ctx, audioContexts.get(choice), elements.get(choice), melodic,
+                    repStart, startFrame, frameCount, effectiveCache);
         });
     });
 }

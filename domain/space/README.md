@@ -264,11 +264,19 @@ public class Triangle extends AbstractSurface implements ParticleGroup, Triangle
 }
 ```
 
-Per-vertex colors and normals live on each `Vertex` (`Vertex.getColor()` and `getNormal()` return
-the vertex's own storage, not a copy). `getValueAt` and `getNormalAt` are single producer graphs
-that blend those values with `TriangleFeatures.barycentricBlend`, so a vertex color or normal
-changed after the producer is built is seen when it is evaluated; producers must be rebuilt after
-`setVertices(...)`.
+Interpolation is opt-in. Without `setInterpolateVertexColor(true)`, `getValueAt` returns the base
+color; without `setSmooth(true)`, `getNormalAt` returns the face normal. When enabled, each is a
+single producer graph that blends per-vertex values with `TriangleFeatures.barycentricBlend`,
+reading them from their storage rather than from a copy, so a value changed after the producer is
+built is seen when it is evaluated. Where that storage is depends on how the triangle was built:
+
+- A standalone triangle (built from `Vector` positions) reads colors and normals from its
+  `Vertex` objects (`Vertex.getColor()` and `getNormal()` return the vertex's own storage).
+- A mesh triangle (built from indices into a `Mesh.VertexData`) reads colors from
+  `Mesh.VertexData.getColor(int)`. Smooth normals are not interpolated for a mesh triangle;
+  `getNormalAt` returns the face normal even when `setSmooth(true)` is set.
+
+Producers must be rebuilt after `setVertices(...)`, which replaces the vertex objects.
 
 ## Spatial Acceleration
 
