@@ -98,9 +98,9 @@ public class TimingMetric extends DistributionMetric {
 	 * {@inheritDoc}
 	 *
 	 * <p>Each listed entry shows its count, total time, average time per call and share of the
-	 * whole. An entry with no recorded count, which state restored through {@link #setEntries}
-	 * and {@link #setCounts} from mismatched maps can produce, is listed with a count and an
-	 * average of zero.</p>
+	 * whole. Restoring state through {@link #setEntries} and {@link #setCounts} from maps whose
+	 * keys differ can leave an entry with no recorded count; such an entry is listed with a count
+	 * and an average of zero.</p>
 	 */
 	@Override
 	public String summary(String displayName, UnaryOperator<String> keyFormatter) {

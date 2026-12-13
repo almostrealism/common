@@ -430,6 +430,88 @@ public class MetricBaseConcurrencyTest extends TestSuiteBase {
 		Assert.assertTrue(distributionSummary, distributionSummary.contains("uncounted: 0 | 33%"));
 	}
 
+	/**
+	 * Verifies that {@link MetricBase#setEntries} and {@link MetricBase#setCounts} copy the
+	 * supplied maps: changing a supplied map afterwards changes neither the metric nor its
+	 * snapshots, and the metric keeps recording new entries into its own synchronized copy.
+	 */
+	@Test(timeout = 30000)
+	public void settersCopySuppliedMaps() {
+		Map<String, Double> entries = new HashMap<>();
+		entries.put("a", 3.0);
+		Map<String, Integer> counts = new HashMap<>();
+		counts.put("a", 2);
+
+		DistributionMetric metric = new DistributionMetric("copied", 1.0);
+		metric.setEntries(entries);
+		metric.setCounts(counts);
+
+		entries.put("b", 5.0);
+		entries.put("a", 100.0);
+		counts.put("b", 7);
+
+		Assert.assertNotSame(entries, metric.getEntries());
+		Assert.assertNotSame(counts, metric.getCounts());
+		Assert.assertEquals(1, metric.getEntries().size());
+		Assert.assertEquals(3.0, metric.getEntries().get("a"), 0.0);
+		Assert.assertNull(metric.getCounts().get("b"));
+
+		metric.addEntry("c", 4.0);
+		MetricBase.Snapshot snapshot = metric.snapshot();
+		Assert.assertEquals(2, snapshot.getEntries().size());
+		Assert.assertEquals(4.0, snapshot.getEntries().get("c"), 0.0);
+		Assert.assertEquals(1, snapshot.getCounts().get("c").intValue());
+		Assert.assertEquals(3, snapshot.getCount());
+		Assert.assertEquals(7.0, snapshot.getTotal(), 0.0);
+		Assert.assertFalse(entries.containsKey("c"));
+	}
+
+	/**
+	 * Verifies that {@link MetricBase#snapshot()} can copy restored state while another thread
+	 * inserts keys directly into the map returned by {@link MetricBase#getEntries()}, bypassing
+	 * {@link MetricBase#addEntry}. The snapshot holds the map's own lock while copying, so the
+	 * copy never fails with {@link java.util.ConcurrentModificationException}.
+	 */
+	@Test(timeout = 30000)
+	public void snapshotWhileEntriesMapMutatedDirectly() throws Exception {
+		int insertions = 5000;
+		DistributionMetric metric = new DistributionMetric("direct-mutation", 1.0);
+		metric.setEntries(new HashMap<>());
+		metric.setCounts(new HashMap<>());
+
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		CyclicBarrier barrier = new CyclicBarrier(2);
+		AtomicBoolean writing = new AtomicBoolean(true);
+
+		Future<?> writer = executor.submit(() -> {
+			awaitQuietly(barrier);
+			Map<String, Double> live = metric.getEntries();
+			for (int i = 0; i < insertions; i++) {
+				live.put("key-" + i, 1.0);
+			}
+		});
+
+		Future<Integer> reader = executor.submit(() -> {
+			awaitQuietly(barrier);
+			int snapshots = 0;
+			do {
+				Assert.assertNotNull(metric.snapshot().getEntries());
+				snapshots++;
+			} while (writing.get());
+			return snapshots;
+		});
+
+		try {
+			writer.get(20, TimeUnit.SECONDS);
+		} finally {
+			writing.set(false);
+		}
+
+		Assert.assertTrue(reader.get(20, TimeUnit.SECONDS) > 0);
+		executor.shutdown();
+		Assert.assertEquals(insertions, metric.snapshot().getEntries().size());
+	}
+
 	/** Waits on {@code barrier}, rethrowing any interruption or breakage unchecked. */
 	private static void awaitQuietly(CyclicBarrier barrier) {
 		try {

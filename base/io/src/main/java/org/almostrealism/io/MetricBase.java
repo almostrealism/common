@@ -273,11 +273,15 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * the two calls, or after restoring maps whose keys differ, can hold an entry with no count.
 	 * Readers of a snapshot treat a missing count as zero.</p>
 	 *
+	 * <p>The contents of {@code entries} are copied into a new synchronized map, so later changes
+	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}.</p>
+	 *
 	 * @param entries the new entries map
 	 */
 	public void setEntries(Map<String, Double> entries) {
+		Map<String, Double> copy = Collections.synchronizedMap(new HashMap<>(entries));
 		synchronized (aggregateLock) {
-			this.entries = entries;
+			this.entries = copy;
 			this.total = entries.values().stream().mapToDouble(Double::doubleValue).sum();
 		}
 	}
@@ -293,11 +297,15 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * Replaces the counts map with the specified map.
 	 * The total count is recalculated from the new counts.
 	 *
+	 * <p>The contents of {@code counts} are copied into a new synchronized map, so later changes
+	 * to the supplied map do not affect this metric and cannot race with {@link #snapshot()}.</p>
+	 *
 	 * @param counts the new counts map
 	 */
 	public void setCounts(Map<String, Integer> counts) {
+		Map<String, Integer> copy = Collections.synchronizedMap(new HashMap<>(counts));
 		synchronized (aggregateLock) {
-			this.counts = counts;
+			this.counts = copy;
 			this.count = counts.values().stream().mapToInt(Integer::intValue).sum();
 		}
 	}
@@ -391,13 +399,19 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * count, and the copied counts sum to the copied total count. Reading the live maps from
 	 * {@link #getEntries()} and {@link #getCounts()} while other threads record entries offers
 	 * neither guarantee, and iterating them can throw
-	 * {@link java.util.ConcurrentModificationException}.
+	 * {@link java.util.ConcurrentModificationException}. The copy is also taken while holding each
+	 * synchronized map's own lock, so a caller that changes the map returned by
+	 * {@link #getEntries()} or {@link #getCounts()} cannot race with it.
 	 *
 	 * @return an immutable snapshot of this metric
 	 */
 	public Snapshot snapshot() {
 		synchronized (aggregateLock) {
-			return new Snapshot(entries, counts, count, total);
+			synchronized (entries) {
+				synchronized (counts) {
+					return new Snapshot(entries, counts, count, total);
+				}
+			}
 		}
 	}
 
