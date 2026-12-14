@@ -585,13 +585,20 @@ def _config_keyword(line):
     unquoted one ends at whitespace or ``=``, and one ``=`` between the keyword
     and its arguments is dropped. ``"ProxyCommand" x`` is a ProxyCommand. A
     quote inside an unquoted keyword (``Proxy"Command"``) is also stripped by
-    ``strdelim``, which this reading does not reproduce, so it blocks."""
+    ``strdelim``, which this reading does not reproduce, so it blocks. One
+    leading ``=`` is skipped too, as ``strdelim`` returns an empty first token
+    for it and OpenSSH reads the next one, so ``= Match exec x`` is a Match."""
+    if line.startswith("="):
+        line = line[1:].lstrip()
     if line.startswith('"'):
         end = line.find('"', 1)
         if end < 0:
             raise _ScanBlock("an SSH config line has a quote that is never closed; the config "
                              "cannot be vouched for")
         keyword, rest = line[1:end], line[end + 1:]
+        if not keyword:
+            raise _ScanBlock("an SSH config line starts with an empty quoted keyword, after "
+                             "which OpenSSH reads the next word; the config cannot be vouched for")
     else:
         match = re.match(r"[^\s=]*", line)
         keyword, rest = match.group(0), line[match.end():]

@@ -702,6 +702,32 @@ class IncludeParsingTests(SshAliasFixture):
                 self.assertBlocked(self.bash("ssh amd-halo"))
                 self.assertFalse(self.ssh_ran())
 
+    def test_leading_equals_before_keyword_still_dangerous(self):
+        """OpenSSH's ``strdelim`` skips one ``=`` (and the whitespace after it)
+        before the keyword, so ``= Match exec cmd`` is a Match exec line."""
+        for text in ('= Match exec "touch /tmp/pwn"\n', '=Match exec "touch /tmp/pwn"\n',
+                     '  =  "ProxyCommand" nc %h %p\n', '= LocalCommand touch /tmp/pwn\n'):
+            with self.subTest(text=text):
+                self.user_config(text)
+                self.assertBlocked(self.bash("ssh amd-halo"))
+                self.assertFalse(self.ssh_ran())
+
+    def test_empty_quoted_keyword_blocks(self):
+        """An empty quoted first token makes OpenSSH read the next word as the
+        keyword, so ``"" Match exec cmd`` must not pass as an ignorable line."""
+        for text in ('"" Match exec "touch /tmp/pwn"\n', '""ProxyCommand nc %h %p\n'):
+            with self.subTest(text=text):
+                self.user_config(text)
+                self.assertBlocked(self.bash("ssh amd-halo"))
+                self.assertFalse(self.ssh_ran())
+
+    def test_double_leading_equals_line_is_ignored(self):
+        """A second ``=`` leaves OpenSSH an empty keyword, so the line is ignored
+        and does not block a clean alias."""
+        self.set_map({"amd-halo-ci": {"hostname": "amd-halo"}})
+        self.user_config("== Match exec x\nHost amd-halo-ci\n  HostName amd-halo\n")
+        self.assertAllowed(self.bash("ssh amd-halo-ci"))
+
     def test_trailing_comment_does_not_break_clean_config(self):
         self.set_map({"amd-halo-ci": {"hostname": "amd-halo"}})
         self.user_config("Host amd-halo-ci # lab alias\n  HostName amd-halo\n")
