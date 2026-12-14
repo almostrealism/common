@@ -144,6 +144,39 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A waveform's features are its Whisper features, one frame per hop with the partial hop
+	 * dropped, followed by zeros up to the encoder's input; a waveform too short for one hop, or
+	 * for the reflect padding of half a 400-sample window, is rejected before anything is built.
+	 */
+	@Test(timeout = 120000)
+	public void waveformFeaturesArePaddedWhisperFeatures() {
+		Qwen3OmniAudioConfig config = new Qwen3OmniAudioConfig(128, 100, 480, 1280, 20, 8, 2048);
+		Assert.assertEquals(3, config.frames(519));
+		Assert.assertEquals(1, config.frames(201));
+		Assert.assertEquals(0, config.frames(159));
+
+		int samples = 519;
+		int frames = config.frames(samples);
+		PackedCollection wave = sin(integers(0, samples).multiply(c(0.37))).multiply(c(0.5)).evaluate();
+		PackedCollection features = config.features(cp(wave)).evaluate();
+		PackedCollection whisper = config.whisperLogMelSpectrogram(Qwen3OmniAudioConfig.WHISPER_FFT_SIZE,
+				Qwen3OmniAudioConfig.WHISPER_HOP_SIZE, Qwen3OmniAudioConfig.WHISPER_SAMPLE_RATE, 128, cp(wave)).evaluate();
+
+		int padded = config.paddedFrames(frames);
+		Assert.assertEquals(config.inputShape(frames).getTotalSize(), features.getShape().getTotalSize());
+		Assert.assertEquals(128 * padded, features.getShape().getTotalSize());
+		for (int m = 0; m < 128; m++) {
+			for (int t = 0; t < padded; t++) {
+				double expected = t < frames ? whisper.toDouble(m * frames + t) : 0.0;
+				Assert.assertEquals("band " + m + " frame " + t, expected, features.toDouble(m * padded + t), 1e-6);
+			}
+		}
+
+		assertRejected("a waveform shorter than one hop", () -> config.features(integers(0, 159)));
+		assertRejected("a waveform no longer than half a window", () -> config.features(integers(0, 200)));
+	}
+
+	/**
 	 * The channel counts are read from the shapes of the convolution, the projection into the
 	 * encoder's width and the output projection; the chunk and window lengths from the frames.
 	 */
@@ -263,10 +296,11 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 	}
 
 	/**
-	 * Asserts that creating a configuration throws {@link IllegalArgumentException}.
+	 * Asserts that an operation (creating a configuration, or computing features) throws
+	 * {@link IllegalArgumentException}.
 	 *
-	 * @param description what makes the configuration invalid, for the failure message
-	 * @param creation    the creation expected to fail
+	 * @param description what makes the input invalid, for the failure message
+	 * @param creation    the operation expected to fail
 	 */
 	private static void assertRejected(String description, Runnable creation) {
 		try {

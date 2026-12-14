@@ -254,7 +254,9 @@ public class Qwen3OmniAudioConfig implements SpectrogramFeatures {
 	 * zero-padded to {@link #inputShape(int)}.
 	 *
 	 * @param waveform the mono waveform at {@link #sampleRate}, of at least {@link #hopSize} samples
+	 *                 and more than {@code fftSize / 2}, the reflect padding of the first window
 	 * @return the producer of the encoder's input
+	 * @throws IllegalArgumentException if the waveform is too short for either requirement
 	 */
 	public CollectionProducer features(Producer<PackedCollection> waveform) {
 		int frames = frames(shape(waveform).getTotalSize());

@@ -902,16 +902,22 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	 * @param sampleRate  the sample rate in Hz
 	 * @param numMelBands the number of mel bands
 	 * @param signal      the mono signal, longer than {@code fftSize / 2} and at least
-	 *                    {@code hopSize} samples
+	 *                    {@code hopSize} samples; for Whisper's 400-sample windows and 160-sample
+	 *                    hop, more than 200 samples
 	 * @return the features, shape {@code [numMelBands, frames]}, band-major as Whisper lays them out
-	 * @throws IllegalArgumentException if the signal is shorter than one hop
+	 * @throws IllegalArgumentException if the signal is shorter than one hop, or not longer than
+	 *                                  the {@code fftSize / 2} samples it is reflect-padded by
 	 */
 	default CollectionProducer whisperLogMelSpectrogram(int fftSize, int hopSize, int sampleRate,
 														int numMelBands, Producer<PackedCollection> signal) {
-		int frames = shape(signal).getTotalSize() / hopSize;
+		int length = shape(signal).getTotalSize();
+		int frames = length / hopSize;
 		if (frames < 1) {
 			throw new IllegalArgumentException("Whisper features need at least one hop of "
-					+ hopSize + " samples, got " + shape(signal).getTotalSize());
+					+ hopSize + " samples, got " + length);
+		} else if (length <= fftSize / 2) {
+			throw new IllegalArgumentException("Whisper features of " + fftSize
+					+ "-sample windows need a signal longer than " + (fftSize / 2) + " samples, got " + length);
 		}
 
 		int total = frames * numMelBands;

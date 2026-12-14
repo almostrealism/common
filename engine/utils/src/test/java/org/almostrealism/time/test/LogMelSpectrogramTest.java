@@ -273,6 +273,45 @@ public class LogMelSpectrogramTest extends TestSuiteBase implements TemporalFeat
 	}
 
 	/**
+	 * A signal of at least one hop but no longer than half a 400-sample window cannot be
+	 * reflect-padded, so Whisper features reject it up front, naming the window, for every length
+	 * from one hop to half the window.
+	 */
+	@Test(timeout = 60000)
+	public void whisperFeaturesRejectASignalNoLongerThanHalfAWindow() {
+		for (int length : new int[] { 160, 180, 200 }) {
+			try {
+				whisperLogMelSpectrogram(400, 160, 16000, 128, integers(0, length));
+				fail("a " + length + "-sample signal was accepted with 400-sample windows");
+			} catch (IllegalArgumentException expected) {
+				assertTrue(expected.getMessage(), expected.getMessage().contains("longer than 200 samples"));
+			}
+		}
+	}
+
+	/**
+	 * The shortest signal Whisper features accept with 400-sample windows, 201 samples, yields its
+	 * single frame, which matches the direct evaluation of the definition in every band.
+	 */
+	@Test(timeout = 120000)
+	public void whisperFeaturesOfTheShortestSignalMatchDirectEvaluation() {
+		int length = 201;
+		PackedCollection signal = sin(integers(0, length).multiply(c(0.37))).multiply(c(0.5)).evaluate();
+		double[] samples = new double[length];
+		for (int i = 0; i < length; i++) {
+			samples[i] = signal.toDouble(i);
+		}
+
+		PackedCollection features = whisperLogMelSpectrogram(400, 160, 16000, 128, cp(signal)).evaluate();
+		double[][] expected = referenceWhisper(samples, 400, 160, 16000, 128);
+		assertEquals(1, expected.length);
+		assertEquals(128, features.getShape().getTotalSize());
+		for (int m = 0; m < 128; m++) {
+			assertEquals("band " + m, expected[0][m], features.toDouble(m), 5e-4);
+		}
+	}
+
+	/**
 	 * The reference filterbank, {@code [bins][bands]}, evaluated in double precision.
 	 *
 	 * @param fftSize    the FFT size
