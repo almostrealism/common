@@ -308,6 +308,48 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 	}
 
 	/**
+	 * An operand that may be negative keeps its sign as a term of the {@link Erf}, so the
+	 * function stays odd: substituting a value that makes the operand negative gives the
+	 * negated error function, and one that makes it zero gives zero.
+	 */
+	@Test(timeout = 30000)
+	public void erfOfPossiblyNegativeOperandIsOdd() {
+		Erf erf = (Erf) Erf.of(operand().add(e(-2.0)));
+		Assert.assertFalse(erf.getChildren().get(0).doubleValue().isPresent());
+
+		Expression<?> negative = erf.withIndex(kernel(), new IntegerConstant(1));
+		Assert.assertEquals(-0.8427007929, negative.doubleValue().getAsDouble(), 2e-7);
+
+		Expression<?> zero = erf.withIndex(kernel(), new IntegerConstant(2));
+		Assert.assertEquals(0.0, zero.doubleValue().getAsDouble(), 2e-7);
+
+		Expression<?> positive = erf.withIndex(kernel(), new IntegerConstant(3));
+		Assert.assertEquals(0.8427007929, positive.doubleValue().getAsDouble(), 2e-7);
+	}
+
+	/**
+	 * Replacing an {@link Erf} itself yields the replacement, replacing within its operand
+	 * rebuilds the error function of the new operand, and regenerating it over a number of
+	 * terms other than two is no longer an error function but the plain {@link Sum}.
+	 */
+	@Test(timeout = 30000)
+	public void erfReplaceAndRecreateArity() {
+		Erf erf = (Erf) Erf.of(operand());
+		Expression<?> replacement = e(4.0);
+		Assert.assertSame(replacement, erf.replace(erf, replacement));
+
+		Expression<?> replaced = erf.replace(erf.getInput(), e(-0.5));
+		Assert.assertEquals(-0.5204998778, replaced.doubleValue().getAsDouble(), 2e-7);
+
+		Expression<?> untouched = erf.replace(e(7.0), e(8.0));
+		Assert.assertTrue(untouched instanceof Erf);
+		Assert.assertEquals(erf.getInput(), ((Erf) untouched).getInput());
+
+		Expression<?> sum = erf.recreate(List.of(operand(), operand(), operand()));
+		Assert.assertFalse(sum instanceof Erf);
+	}
+
+	/**
 	 * {@code recreate} rejects an operand list whose arity is not one.
 	 */
 	@Test(timeout = 30000)
