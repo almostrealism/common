@@ -234,6 +234,19 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
                                 + "#https://api.github.com/repos/acme/other")));
     }
 
+    /**
+     * A protocol-relative or scheme-less GitHub link, as Markdown and HTML allow,
+     * is a reference like a full URL, while a host that merely ends in
+     * {@code github.com} is not.
+     */
+    @Test(timeout = 10000)
+    public void protocolRelativeGitHubUrlsAreReferences() {
+        assertEquals(List.of("acme/closed-app", "acme/second", "acme/third"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "[pr](//github.com/acme/closed-app/pull/7) <a href=\"//www.github.com/acme/second\">"
+                                + " github.com/acme/third //notgithub.com/acme/fourth")));
+    }
+
     /** Text with no URL and no issue reference, or none at all, references nothing. */
     @Test(timeout = 10000)
     public void plainTextReferencesNoRepository() {

@@ -94,6 +94,18 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
         Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
     }
 
+    /**
+     * A protocol-relative link to the private primary pull request, valid in
+     * Markdown and HTML, is refused by GitHub's report of its visibility.
+     */
+    @Test(timeout = 10000)
+    public void dependentBodyWithProtocolRelativeLinkToPrivatePrimaryIsRefused() {
+        List<String> matched = guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "{\"body\":\"Needed by [the primary](//github.com/" + PRIMARY + "/pull/7)\"}");
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+        assertTrue("the primary's visibility was looked up", lookups.contains(PRIMARY));
+    }
+
     /** The private primary pull request may name the dependent pull request. */
     @Test(timeout = 10000)
     public void primaryNamingDependentIsAllowed() {
