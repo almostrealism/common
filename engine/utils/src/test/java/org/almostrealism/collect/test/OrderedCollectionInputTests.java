@@ -332,6 +332,41 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 	}
 
 	/**
+	 * {@link Shape#readOrdering(TraversalOrdering)} resolves a recorded order in each of its three
+	 * cases: a shape with no ordering of its own reads the order alone, even when its memory
+	 * inherits one; the shape's own order reads through the shape's ordering, for a collection
+	 * and for a provider of it; any other order replaces the shape's own ordering and is composed
+	 * with where the shape stores its elements, here a permutation beneath a view.
+	 */
+	@Test(timeout = 60000)
+	public void readOrderingResolvesRecordedOrder() {
+		TraversalOrdering reverse = new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0));
+
+		PackedCollection plain = pack(1.0, 2.0, 3.0, 4.0);
+		assertTrue("a plain collection reads the order alone", plain.readOrdering(reverse) == reverse);
+		PackedCollection whole = new PackedCollection(shape(4), 0, compact(), 0);
+		assertTrue("a view with no ordering of its own reads the order alone", whole.readOrdering(reverse) == reverse);
+
+		PackedCollection compact = compact();
+		TraversalOrdering own = compact.getShape().getOrder();
+		int[] expectedOwn = { 0, -1, -1, 1 };
+		TraversalOrdering read = compact.readOrdering(own);
+		TraversalOrdering provided = ((Shape<?>) cp(compact)).readOrdering(own);
+		for (int i = 0; i < expectedOwn.length; i++) {
+			assertEquals("own order, element " + i, expectedOwn[i], read.indexOf(i));
+			assertEquals("provided own order, element " + i, expectedOwn[i], provided.indexOf(i));
+		}
+
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0, 3, 2));
+		PackedCollection view = new PackedCollection(shape(4), 0, permutation(), 0, swap);
+		int[] expectedOther = { 1, 3, 0, 2 };
+		TraversalOrdering composed = view.readOrdering(reverse);
+		for (int i = 0; i < expectedOther.length; i++) {
+			assertEquals("other order, element " + i, expectedOther[i], composed.indexOf(i));
+		}
+	}
+
+	/**
 	 * A view whose own shape carries an ordering, over a collection that is itself read through an
 	 * ordering, reads through both: its memory ordering applies its own ordering, then its start in
 	 * the delegate, then the delegate's ordering. A kernel reads the values the host reads.

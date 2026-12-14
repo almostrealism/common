@@ -285,15 +285,15 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	 * enumerates its entries, but those entries may themselves be stored through an ordering (a
 	 * view of a collection whose entries are kept in another order inherits that ordering), so
 	 * the matrix's ordering is read {@link Shape#getOrdering(TraversalOrdering) as the operand
-	 * reads it}, as the host does and as {@link SegmentedWeightedSumComputation} reads it.
+	 * reads it}, as the host does. The resolution is {@link Shape#readOrdering(TraversalOrdering)},
+	 * which {@link SegmentedWeightedSumComputation} shares.
 	 *
 	 * @return the ordering of the matrix, which both binding and argument counting use
 	 */
 	protected TraversalOrdering getMatrixOrdering() {
-		// TODO(review): resolves the matrix ordering differently from SegmentedWeightedSumComputation; share one home.
 		Producer<?> matrix = getInputs().get(MATRIX);
 		TraversalOrdering order = matrixShape.getOrder();
-		return matrix instanceof Shape ? ((Shape<?>) matrix).getOrdering(order) : order;
+		return matrix instanceof Shape ? ((Shape<?>) matrix).readOrdering(order) : order;
 	}
 
 	/**

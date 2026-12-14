@@ -197,17 +197,15 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	 * operand where the operand's shape stores them, so the ordering of the transpose is read
 	 * {@link Shape#getOrdering(TraversalOrdering) as the operand reads it}, as a reshape with an
 	 * ordering of its own is. For a provided collection, directly or through a delegate, that is
-	 * the collection's memory.</p>
+	 * the collection's memory. The resolution is {@link Shape#readOrdering(TraversalOrdering)},
+	 * which {@link SegmentedScatterAddComputation} shares.</p>
 	 *
 	 * @return the ordering of the matrix, which both binding and argument counting use
 	 */
 	protected TraversalOrdering getMatrixOrdering() {
 		Producer<?> matrix = getInputs().get(MATRIX);
 		TraversalOrdering order = matrixShape.getOrder();
-		TraversalOrdering operandOrder = shape(matrix).getOrder();
-		if (operandOrder == null) return order;
-		if (operandOrder == order) return ((Shape<?>) matrix).getOrdering();
-		return ((Shape<?>) matrix).getOrdering(order);
+		return matrix instanceof Shape ? ((Shape<?>) matrix).readOrdering(order) : order;
 	}
 
 	/**
