@@ -153,13 +153,19 @@ def _report_workspace(caller_ws: Optional[str], workspace_id: str) -> tuple:
     """Return ``(workspace, error)``: the workspace a report is filed in.
 
     An agent job's report belongs to its own workstream's workspace, so it may
-    not name another. A person names one of their workspaces, may leave it out
-    when their token allows exactly one, and when not limited to any may file
-    a report no workspace owns.
+    not name another. When that workspace cannot be resolved while the
+    controller runs several workspaces (an unknown workstream, or a controller
+    that has not answered yet), the report is refused rather than filed
+    unowned, where every unscoped reader could see it. A person names one of
+    their workspaces, may leave it out when their token allows exactly one,
+    and when not limited to any may file a report no workspace owns.
     """
     workspace_id = workspace_id.strip()
     if caller_ws:
         own = server._workspace_for_workstream(caller_ws)
+        if own is None and server._is_multi_workspace_mode():
+            return None, {"ok": False, "error": "The workspace of this job's workstream "
+                                                "could not be resolved; try again later."}
         if workspace_id and workspace_id != own:
             return None, {"ok": False, "error": "An agent job's report is filed in its own "
                                                 "workstream's workspace; leave workspace_id out."}

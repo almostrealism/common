@@ -114,6 +114,28 @@ class TestReportContext(_IncidentToolTestBase):
         self.assertFalse(result["ok"])
         mock_post.assert_not_called()
 
+    @patch.object(server, "_is_multi_workspace_mode", return_value=True)
+    @patch.object(server, "_workspace_for_workstream", return_value=None)
+    @patch.object(server, "_tracker_post")
+    def test_agent_report_fails_closed_when_its_workspace_is_unresolved(self, mock_post, _ws,
+                                                                       _multi):
+        self._as_agent()
+        result = server.incident_report(**_VALID)
+        self.assertFalse(result["ok"])
+        self.assertIn("could not be resolved", result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_workstream", return_value={"repoUrl": "git@example:o/r.git"})
+    @patch.object(server, "_is_multi_workspace_mode", return_value=False)
+    @patch.object(server, "_workspace_for_workstream", return_value=None)
+    @patch.object(server, "_tracker_post")
+    def test_agent_report_is_unowned_in_single_workspace_mode(self, mock_post, _ws, _multi,
+                                                              _find):
+        self._as_agent()
+        mock_post.return_value = {"ok": True}
+        self.assertTrue(server.incident_report(**_VALID)["ok"])
+        self.assertNotIn("workspace_id", mock_post.call_args.args[1])
+
     @patch.object(server, "_find_workstream", return_value={"repoUrl": "git@example:o/r.git"})
     @patch.object(server, "_workspace_for_workstream", return_value="W1")
     @patch.object(server, "_tracker_post")

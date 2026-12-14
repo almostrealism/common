@@ -228,19 +228,17 @@ class IncidentStore:
         beneficiary = _clip(beneficiary, BENEFICIARY_MAX)
         notes = _clip(notes, NOTES_MAX)
         key = dedupe_key(workspace_id, source_kind, source_location, excerpt)
-        row = self._conn.execute(
-            "SELECT id FROM incidents WHERE dedupe_key = ?", (key,)).fetchone()
-        created = row is None
-        if created:
-            incident_id = str(uuid.uuid4())
-            self._conn.execute(
-                "INSERT INTO incidents (id, dedupe_key, workspace_id, category, "
-                "source_kind, source_location, excerpt, beneficiary, action, notes, "
-                "count, first_seen, last_seen) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)",
-                (incident_id, key, workspace_id or None, category, source_kind,
-                 source_location, excerpt, beneficiary, action, notes, seen_at, seen_at))
-        else:
-            incident_id = row["id"]
+        created = self._conn.execute(
+            "INSERT INTO incidents (id, dedupe_key, workspace_id, category, "
+            "source_kind, source_location, excerpt, beneficiary, action, notes, "
+            "count, first_seen, last_seen) VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?) "
+            "ON CONFLICT(dedupe_key) DO NOTHING",
+            (str(uuid.uuid4()), key, workspace_id or None, category, source_kind,
+             source_location, excerpt, beneficiary, action, notes, seen_at,
+             seen_at)).rowcount == 1
+        incident_id = self._conn.execute(
+            "SELECT id FROM incidents WHERE dedupe_key = ?", (key,)).fetchone()["id"]
+        if not created:
             self._conn.execute(
                 "UPDATE incidents SET count = count + 1, action = ?, "
                 "first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?), "

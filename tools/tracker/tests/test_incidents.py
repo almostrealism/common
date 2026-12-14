@@ -4,6 +4,7 @@ one-time import of the legacy vendor-promotion log."""
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -161,6 +162,33 @@ class IncidentStoreTest(unittest.TestCase):
         finally:
             tracker.close()
 
+
+    def test_concurrent_reports_from_separate_connections_are_repeats(self):
+        other = IncidentStore(self.path)
+        barrier = threading.Barrier(2)
+        errors = []
+
+        def report_many(store):
+            barrier.wait()
+            for _ in range(25):
+                try:
+                    _report(store)
+                except Exception as error:  # noqa: BLE001
+                    errors.append(error)
+
+        try:
+            threads = [threading.Thread(target=report_many, args=(s,))
+                       for s in (self.store, other)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        finally:
+            other.close()
+        self.assertEqual(errors, [])
+        incidents = self.store.list_incidents()
+        self.assertEqual(len(incidents), 1)
+        self.assertEqual(incidents[0]["count"], 50)
 
 class IncidentApiTest(unittest.TestCase):
     """The HTTP routes validate reports and pass filters through."""
