@@ -466,6 +466,12 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * larger one, as a repeat does, leaves elements of the destination that only the processed
 	 * view holds, so such a value is compiled with the assignment instead.</p>
 	 *
+	 * <p>Every one of these direct routes writes element {@code i} of the value at backing
+	 * position {@code i} of the destination. A destination that is not
+	 * {@link MemoryData#isRegularLayout() laid out regularly} reads its logical elements from other
+	 * backing positions, so it is always compiled with the assignment, which writes each element
+	 * through the destination's mapping.</p>
+	 *
 	 * @return a runnable that executes the assignment
 	 */
 	@Override
@@ -492,6 +498,10 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 		// options beyond compiling the Assignment Scope into a kernel
 		if (Computable.provider(out)) {
 			MemoryBank destination = (MemoryBank) out.get().evaluate();
+
+			if (!destination.isRegularLayout()) {
+				return super.get();
+			}
 
 			if (ev instanceof HardwareEvaluable<?> &&
 					((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&

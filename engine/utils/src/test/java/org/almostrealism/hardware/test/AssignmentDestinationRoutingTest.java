@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.PackedCollectionRepeat;
 import org.almostrealism.hardware.computations.Assignment;
@@ -110,6 +111,59 @@ public class AssignmentDestinationRoutingTest extends TestSuiteBase {
 
 			for (int i = 0; i < n; i++) {
 				assertEquals(2.0 * src.toDouble(i), dst.toDouble(i));
+			}
+		}
+	}
+
+	/**
+	 * Assigns a reshape of a kernel result into a destination whose shape carries a
+	 * {@link ExplicitIndexTraversalOrdering} that reverses its backing memory, and verifies that
+	 * every logical element of the destination holds the corresponding element of the value. The
+	 * kernel writes its output in backing-memory order, so evaluating it straight into the view
+	 * would store the values reversed; the assignment must write through the ordering instead.
+	 */
+	@Test(timeout = 60000)
+	public void reshapedKernelFillsOrderedDestination() {
+		assertOrderedDestinationFilled(true);
+	}
+
+	/**
+	 * Repeats {@link #reshapedKernelFillsOrderedDestination()} for a value that is the kernel
+	 * itself rather than a wrapper of it.
+	 */
+	@Test(timeout = 60000)
+	public void kernelFillsOrderedDestination() {
+		assertOrderedDestinationFilled(false);
+	}
+
+	/**
+	 * Assigns a doubled six-element collection into a six-element view whose ordering maps
+	 * logical index {@code i} to backing position {@code 5 - i}, and asserts each logical element
+	 * of the view and each backing element.
+	 *
+	 * @param reshape whether the value is reshaped, so that it evaluates through a wrapper of
+	 *                the kernel
+	 */
+	private void assertOrderedDestinationFilled(boolean reshape) {
+		int n = 6;
+
+		try (PackedCollection src = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+			 PackedCollection backing = new PackedCollection(n);
+			 PackedCollection reversed = pack(5.0, 4.0, 3.0, 2.0, 1.0, 0.0)) {
+			backing.fill(-1.0);
+
+			PackedCollection view = new PackedCollection(shape(n), 0, backing, 0,
+					new ExplicitIndexTraversalOrdering(reversed));
+			Assert.assertNotNull("the destination should carry its ordering", view.getShape().getOrder());
+
+			CollectionProducer value = cp(src).multiply(2.0);
+			if (reshape) value = value.reshape(shape(n));
+
+			a(p(view), value).get().run();
+
+			for (int i = 0; i < n; i++) {
+				assertEquals(2.0 * src.toDouble(i), view.toDouble(i));
+				assertEquals(2.0 * src.toDouble(i), backing.toDouble(n - 1 - i));
 			}
 		}
 	}
