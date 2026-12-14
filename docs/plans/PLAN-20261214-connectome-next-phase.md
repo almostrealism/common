@@ -15,7 +15,8 @@ version.
 This is a planning document. It changes no code. It records where the programme stands after
 Phase 1, assesses each later direction against today's codebase, recommends an ordered next phase
 with steps sized for one agent job each, and lists the questions the owner needs to answer before
-the steps are marked ready. Each step is filed as a backlog task (see "Filed tasks").
+the steps are marked ready. Every step except S3 is filed as a backlog task; S3 is proposed as
+additions to two existing tasks instead (see "Filed tasks").
 
 ---
 
@@ -297,9 +298,11 @@ Optional
 
 ### Steps
 
-Each step is one agent job. Its acceptance criteria are the "done when" of its tracker task. Where
-a step runs on a full dataset, its test is long-running and excluded from the pipeline profile, as
-the existing dataset tests are. A missing dataset fails the test; it never skips.
+Each step is one agent job. Its acceptance criteria are the "done when" of its tracker task; for
+S3, which has no task of its own, they go into the two existing tasks it names once Q5 is
+answered. Where a step runs on a full dataset, its test is long-running and excluded from the
+pipeline profile, as the existing dataset tests are. A missing dataset fails the test; it never
+skips.
 
 **S1 — Shuffled-connectome controls.** Add `--shuffle {weights,degree} --seed s` to
 `connectome_csr.py`. The `weights` mode reproduces Shiu et al.: it permutes the stored weights
