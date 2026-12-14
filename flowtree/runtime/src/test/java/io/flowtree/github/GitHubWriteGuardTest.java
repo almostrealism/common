@@ -246,6 +246,56 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
     }
 
     /**
+     * The target repository is read only from a request path that begins with
+     * {@code /repos/{owner}/{repo}}, after an optional scheme and host. The
+     * segment in a query, in a later path segment, or behind a dot segment
+     * names no target.
+     */
+    @Test(timeout = 10000)
+    public void targetRepositoryIsReadOnlyFromTheStartOfThePath() {
+        Assert.assertEquals(PRIMARY, GitHubWriteGuard.targetRepository("/repos/" + PRIMARY));
+        Assert.assertEquals(PRIMARY, GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "/pulls?state=open"));
+        Assert.assertEquals(PRIMARY, GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "#frag"));
+        Assert.assertEquals(PRIMARY,
+                GitHubWriteGuard.targetRepository("https://api.github.com/repos/" + PRIMARY + "/issues/3/comments"));
+        Assert.assertNull(GitHubWriteGuard.targetRepository(null));
+        Assert.assertNull(GitHubWriteGuard.targetRepository(""));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/example-org"));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/markdown?next=/repos/" + PRIMARY));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/markdown#/repos/" + PRIMARY));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/gists/1/repos/" + PRIMARY));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("https://api.github.com/markdown?r=/repos/" + PRIMARY));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "/../../../markdown"));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "/%2e%2E/x"));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/example-org/.."));
+    }
+
+    /**
+     * A write to a non-repository route whose query names the private primary
+     * repository is not exempted as a write to that repository: its text is
+     * still checked, and a link to the private repository is refused.
+     */
+    @Test(timeout = 10000)
+    public void privateRepositoryInQueryDoesNotExemptTheWrite() {
+        String url = "/markdown?next=/repos/" + PRIMARY;
+        List<String> matched = guard().refusal("test", "POST", url,
+                url + "\n{\"text\":\"See https://github.com/" + PRIMARY + "/pull/7\"}");
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
+    /**
+     * A dot-segment path that starts at the private primary repository but may
+     * resolve elsewhere is not exempted either.
+     */
+    @Test(timeout = 10000)
+    public void dotSegmentPathDoesNotExemptTheWrite() {
+        String url = "/repos/" + PRIMARY + "/../../../markdown";
+        List<String> matched = guard(new PrivateReferenceDetector(List.of("closed-tool"), List.of()))
+                .refusal("test", "POST", url, url + "\n{\"text\":\"closed-tool ships soon\"}");
+        assertTrue(matched.contains(PrivateReferenceDetector.PRODUCT_NAME));
+    }
+
+    /**
      * An issue reference that appears before many URLs is checked before them,
      * so it cannot be pushed past the cap by later links.
      */

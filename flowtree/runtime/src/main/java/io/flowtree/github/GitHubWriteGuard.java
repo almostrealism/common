@@ -50,8 +50,18 @@ import java.util.regex.Pattern;
  */
 public class GitHubWriteGuard implements ConsoleFeatures {
 
-    /** The {@code /repos/{owner}/{repo}} segment of a GitHub API URL or path. */
-    private static final Pattern REPOS_PATH = Pattern.compile("/repos/([^/?#]+)/([^/?#]+)");
+    /**
+     * A GitHub API URL or path whose request path begins with
+     * {@code /repos/{owner}/{repo}}. The match is anchored at the start of the
+     * path, after an optional scheme and host, so the segment cannot be supplied
+     * from a query string or a later path segment of a request to another route.
+     */
+    private static final Pattern REPOS_PATH = Pattern.compile(
+            "^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)?/repos/([^/?#]+)/([^/?#]+)(?:[/?#].*)?$",
+            Pattern.DOTALL);
+
+    /** A {@code .} or {@code ..} segment, literal or percent-encoded, which a server may resolve to another route. */
+    private static final Pattern DOT_SEGMENT = Pattern.compile("(?:^|/)(?:\\.|%2[eE]){1,2}(?:/|$)");
 
     /**
      * The most repositories one write may cause to be looked up, so a body
@@ -201,7 +211,13 @@ public class GitHubWriteGuard implements ConsoleFeatures {
     }
 
     /**
-     * Returns the repository a GitHub API URL or path addresses.
+     * Returns the repository a GitHub API URL or path addresses: the
+     * {@code owner/repo} of a request path that begins with {@code /repos/}.
+     * A {@code /repos/...} segment anywhere else, such as in the query of a
+     * request to another route, does not name the target. A path with a
+     * {@code .} or {@code ..} segment names none, because the server may resolve
+     * it to a different route. An unknown target is never treated as private,
+     * so the write's references are then checked in full.
      *
      * @param url the URL or path, possibly {@code null}
      * @return the {@code owner/repo}, or {@code null} when it names none
@@ -211,6 +227,10 @@ public class GitHubWriteGuard implements ConsoleFeatures {
             return null;
         }
         Matcher m = REPOS_PATH.matcher(url);
-        return m.find() ? m.group(1) + "/" + m.group(2) : null;
+        if (!m.matches()) {
+            return null;
+        }
+        String path = url.split("[?#]", 2)[0];
+        return DOT_SEGMENT.matcher(path).find() ? null : m.group(1) + "/" + m.group(2);
     }
 }
