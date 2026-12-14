@@ -111,8 +111,12 @@ public abstract class SubmissionStream<C extends StreamCompletion> {
 	 * <p>Only a stream that holds submissions back in a batch has anything to commit. A stream
 	 * that launches every submission as it is admitted (such as the CUDA runner) never calls
 	 * {@link #closeWhenQuiet()}, so this has no effect on it.</p>
+	 *
+	 * <p>Volatile because it is written by the host (for instance through
+	 * {@link #overrideQuietCommit(int)}) and read by the stream and timer threads that expire
+	 * deadlines, which must see a change made after the deadline was scheduled.</p>
 	 */
-	public static int quietCommitMicros = SystemUtils.getInt("AR_HARDWARE_QUIET_COMMIT").orElse(10000);
+	public static volatile int quietCommitMicros = SystemUtils.getInt("AR_HARDWARE_QUIET_COMMIT").orElse(10000);
 
 	/**
 	 * Sets {@link #quietCommitMicros} to the given delay until the returned handle is destroyed,

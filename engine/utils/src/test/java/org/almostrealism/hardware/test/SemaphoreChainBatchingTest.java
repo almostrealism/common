@@ -320,6 +320,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			int n = 16;
@@ -350,6 +351,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			}
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 
