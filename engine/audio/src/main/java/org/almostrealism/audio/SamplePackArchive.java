@@ -139,7 +139,9 @@ public class SamplePackArchive extends Archive {
 	 * {@code source} leaves the pack name {@code null}; a {@code null} source records no
 	 * origin at all. Origins are recorded before analysis is queued, so a sample whose
 	 * record does not exist yet receives its origin when analysis creates it (see
-	 * {@link AudioLibrary#recordOrigin(String, SampleOrigin)}).
+	 * {@link AudioLibrary#recordOrigin(String, SampleOrigin)}). A sample whose origin
+	 * cannot be recorded is listed in {@link PackImportReport#unrecorded()} and is not
+	 * analysed; the caller should report that import as failed and import it again.
 	 *
 	 * @param library     the library to import into
 	 * @param destination the destination directory; a relative path is resolved
@@ -159,8 +161,7 @@ public class SamplePackArchive extends Archive {
 		Path confined = confineToRoot(resolved, libraryRoot);
 
 		PackImport extraction = new PackImport(this, library, confined, libraryRoot, originFor(source), limits);
-		ArchiveReport report = extraction.run();
-		return new PackImportReport(getPackName(), report, extraction.commit(report));
+		return extraction.commit(getPackName(), extraction.run());
 	}
 
 	/**
@@ -325,12 +326,19 @@ public class SamplePackArchive extends Archive {
 		 * aborted extraction nothing was placed, so there is nothing to commit and the
 		 * promise completes immediately.</p>
 		 *
-		 * @param report the extraction report
-		 * @return a promise that completes once the imported samples have been analysed
+		 * <p>Recording the origin is the exception: a sample whose origin could not be
+		 * recorded is reported in {@link PackImportReport#unrecorded()} and is not queued
+		 * for analysis, because the origin would otherwise be lost for good. Importing
+		 * the archive again finds the sample already present and records it then.</p>
+		 *
+		 * @param packName the pack name recorded for this import
+		 * @param report   the extraction report
+		 * @return the import report, whose analysis promise completes once the imported
+		 *         samples have been analysed
 		 */
-		private CompletableFuture<Void> commit(ArchiveReport report) {
+		private PackImportReport commit(String packName, ArchiveReport report) {
 			if (report.outcome() != ArchiveReport.Outcome.COMPLETED) {
-				return CompletableFuture.completedFuture(null);
+				return new PackImportReport(packName, report, CompletableFuture.completedFuture(null));
 			}
 
 			for (ArchiveReport.Entry entry : report.extracted()) {
@@ -345,12 +353,14 @@ public class SamplePackArchive extends Archive {
 				}
 			}
 
-			recordOrigins(report);
+			Set<String> failed = recordOrigins(report);
+			List<ArchiveReport.Entry> unrecorded = new ArrayList<>();
 
 			Set<Path> analysisTargets = new LinkedHashSet<>();
-			for (ArchiveReport.Entry entry : report.extracted()) analysisTargets.add(entry.file());
-			for (ArchiveReport.Entry entry : report.skipped()) {
-				if (entry.reason() == ArchiveReport.Reason.ALREADY_PRESENT && entry.file() != null) {
+			for (ArchiveReport.Entry entry : committed(report)) {
+				if (entry.identifier() != null && failed.contains(entry.identifier())) {
+					unrecorded.add(entry);
+				} else if (entry.file() != null) {
 					analysisTargets.add(entry.file());
 				}
 			}
@@ -368,24 +378,40 @@ public class SamplePackArchive extends Archive {
 				}
 			}
 
-			return CompletableFuture.allOf(chains.toArray(new CompletableFuture[0]));
+			return new PackImportReport(packName, report, unrecorded,
+					CompletableFuture.allOf(chains.toArray(new CompletableFuture[0])));
+		}
+
+		/**
+		 * Returns the entries a completed extraction leaves in the library: every
+		 * extracted entry, then every entry skipped as already present.
+		 *
+		 * @param report the extraction report
+		 * @return the extracted and already-present entries
+		 */
+		private static List<ArchiveReport.Entry> committed(ArchiveReport report) {
+			List<ArchiveReport.Entry> entries = new ArrayList<>(report.extracted());
+			for (ArchiveReport.Entry entry : report.skipped()) {
+				if (entry.reason() == ArchiveReport.Reason.ALREADY_PRESENT) entries.add(entry);
+			}
+			return entries;
 		}
 
 		/**
 		 * Records this import's origin on every extracted and already-present sample, by
-		 * the content identifier streamed for it. Best-effort like the rest of the commit:
-		 * a failure for one sample is logged and the others are still recorded.
+		 * the content identifier streamed for it. A failure for one sample does not stop
+		 * the others from being recorded; it is returned so the caller reports that
+		 * sample as failed instead of treating its provenance as recorded.
 		 *
 		 * @param report the extraction report
+		 * @return the identifiers whose origin could not be recorded
 		 */
-		private void recordOrigins(ArchiveReport report) {
-			if (origin == null) return;
+		private Set<String> recordOrigins(ArchiveReport report) {
+			Set<String> failed = new LinkedHashSet<>();
+			if (origin == null) return failed;
 
 			Set<String> identifiers = new LinkedHashSet<>();
-			for (ArchiveReport.Entry entry : report.extracted()) identifiers.add(entry.identifier());
-			for (ArchiveReport.Entry entry : report.skipped()) {
-				if (entry.reason() == ArchiveReport.Reason.ALREADY_PRESENT) identifiers.add(entry.identifier());
-			}
+			for (ArchiveReport.Entry entry : committed(report)) identifiers.add(entry.identifier());
 
 			for (String identifier : identifiers) {
 				if (identifier == null) continue;
@@ -393,8 +419,11 @@ public class SamplePackArchive extends Archive {
 					library.recordOrigin(identifier, origin);
 				} catch (RuntimeException e) {
 					archive.warn("Could not record the origin of " + identifier, e);
+					failed.add(identifier);
 				}
 			}
+
+			return failed;
 		}
 	}
 }

@@ -1305,13 +1305,15 @@ public class WaveDetails implements CodeFeatures, Node {
 	public SampleOrigin getOrigin() { return origin; }
 
 	/**
-	 * Records where this sample came from, exactly as provided.
+	 * Replaces where this sample came from with the given origin, exactly as provided.
+	 * Every other recorded origin is cleared, so {@link #getOrigins()} afterwards holds
+	 * only this one; use {@link #addOrigin(SampleOrigin)} to add an origin instead.
 	 *
-	 * @param origin the origin, or {@code null} to clear it
+	 * @param origin the origin, or {@code null} to clear every origin
 	 */
 	public void setOrigin(SampleOrigin origin) {
 		this.origin = origin;
-		if (origin == null) additionalOrigins.clear();
+		additionalOrigins.clear();
 	}
 
 	/**

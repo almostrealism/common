@@ -36,13 +36,49 @@ import java.util.concurrent.CompletableFuture;
  * examined. An entry rejected as {@link ArchiveReport.Reason#INVALID_CONTENT} is one
  * whose bytes are not a readable WAV.</p>
  *
- * @param packName the pack name recorded for this import
- * @param archive  the general extraction report: the fate of every examined entry
- * @param analysis completes once every imported and already-present sample has been
- *                 analysed; never {@code null}
+ * <p>An imported or already-present entry whose origin could not be recorded is
+ * listed in {@link #unrecorded()}: its file is in the library, but it was not queued
+ * for analysis and its import should be treated as failed, so the caller can keep the
+ * archive and import it again to record the origin.</p>
+ *
+ * @param packName   the pack name recorded for this import
+ * @param archive    the general extraction report: the fate of every examined entry
+ * @param unrecorded the imported and already-present entries whose origin could not be
+ *                   recorded; empty when every origin was recorded or none was asked for
+ * @param analysis   completes once every imported and already-present sample whose
+ *                   origin was recorded has been analysed; never {@code null}
  */
 public record PackImportReport(String packName, ArchiveReport archive,
+							   List<ArchiveReport.Entry> unrecorded,
 							   CompletableFuture<Void> analysis) {
+
+	/**
+	 * Creates a report, copying the unrecorded entries.
+	 */
+	public PackImportReport {
+		unrecorded = unrecorded == null ? List.of() : List.copyOf(unrecorded);
+	}
+
+	/**
+	 * Creates a report in which every requested origin was recorded.
+	 *
+	 * @param packName the pack name recorded for this import
+	 * @param archive  the general extraction report
+	 * @param analysis completes once the imported samples have been analysed
+	 */
+	public PackImportReport(String packName, ArchiveReport archive, CompletableFuture<Void> analysis) {
+		this(packName, archive, List.of(), analysis);
+	}
+
+	/**
+	 * Returns whether every imported and already-present entry had its origin recorded,
+	 * as asked for. An import with failures here should be reported as failed.
+	 *
+	 * @return {@code true} if no entry is {@link #unrecorded()}
+	 */
+	public boolean originsRecorded() {
+		return unrecorded.isEmpty();
+	}
 
 	/**
 	 * Returns the directory the archive was expanded into.

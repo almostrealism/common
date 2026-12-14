@@ -225,6 +225,30 @@ public class SampleMetadataTest extends TestSuiteBase {
 		Assert.assertTrue(details.getOrigins().isEmpty());
 	}
 
+	/**
+	 * Replacing a non-null origin with {@link WaveDetails#setOrigin(SampleOrigin)} drops
+	 * every additional origin, so no stale provenance survives the replacement;
+	 * {@link WaveDetails#addOrigin(SampleOrigin)} still appends afterwards.
+	 */
+	@Test(timeout = 10000)
+	public void setOriginReplacesEveryOrigin() {
+		SampleOrigin a = new SampleOrigin("a", null, null);
+		SampleOrigin b = new SampleOrigin("b", null, null);
+		SampleOrigin c = new SampleOrigin("c", null, null);
+
+		WaveDetails details = new WaveDetails("id");
+		details.addOrigin(a);
+		details.addOrigin(b);
+		Assert.assertEquals(List.of(a, b), details.getOrigins());
+
+		details.setOrigin(c);
+		Assert.assertEquals(c, details.getOrigin());
+		Assert.assertEquals(List.of(c), details.getOrigins());
+
+		Assert.assertTrue(details.addOrigin(a));
+		Assert.assertEquals(List.of(c, a), details.getOrigins());
+	}
+
 	/** Carrying origins over adds only those missing, in the other record's order. */
 	@Test(timeout = 10000)
 	public void copyOriginsFromAddsOnlyMissing() {

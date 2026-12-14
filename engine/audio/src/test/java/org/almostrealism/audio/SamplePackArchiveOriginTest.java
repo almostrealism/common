@@ -30,6 +30,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.almostrealism.audio.SamplePackArchiveTest.newArchive;
 import static org.almostrealism.audio.SamplePackArchiveTest.newRoot;
@@ -100,6 +101,55 @@ public class SamplePackArchiveOriginTest extends TestSuiteBase {
 			assertOrigins(library, first.imported(), List.of(
 					new SampleOrigin(null, "Pack A", null),
 					new SampleOrigin("store.example", "Pack B", null)));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A sample whose origin cannot be recorded is reported as unrecorded rather than
+	 * silently analysed without it, while the other samples are still recorded; importing
+	 * the same archive again finds the sample already present and records its origin.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void failedOriginIsReportedAndRecoveredOnRetry() throws Exception {
+		File root = newRoot();
+		AtomicReference<String> failing = new AtomicReference<>();
+		AudioLibrary library = new AudioLibrary(root, 44100) {
+			@Override
+			public boolean recordOrigin(String identifier, SampleOrigin origin) {
+				if (failing.compareAndSet(null, identifier)) {
+					throw new IllegalStateException("simulated persistence failure");
+				}
+				return super.recordOrigin(identifier, origin);
+			}
+		};
+		try {
+			Path archive = newArchive("Snares", entries(0.5, 0.6), StandardCharsets.UTF_8);
+			SampleOrigin source = new SampleOrigin("store.example", null, null);
+			SampleOrigin expected = new SampleOrigin("store.example", "Snares", null);
+
+			PackImportReport report = new SamplePackArchive(archive)
+					.importInto(library, root.toPath().resolve("Snares"), source, ArchiveLimits.DEFAULT);
+			report.analysis().join();
+			Assert.assertEquals(2, report.imported().size());
+			Assert.assertFalse(report.originsRecorded());
+			Assert.assertEquals(1, report.unrecorded().size());
+
+			Entry unrecorded = report.unrecorded().get(0);
+			Assert.assertEquals(failing.get(), unrecorded.identifier());
+			Entry recorded = report.imported().stream()
+					.filter(e -> !e.identifier().equals(unrecorded.identifier()))
+					.findFirst().orElseThrow();
+			assertOrigins(library, List.of(recorded), List.of(expected));
+
+			PackImportReport retry = new SamplePackArchive(archive)
+					.importInto(library, root.toPath().resolve("Snares"), source, ArchiveLimits.DEFAULT);
+			retry.analysis().join();
+			Assert.assertTrue(retry.originsRecorded());
+			assertOrigins(library, report.imported(), List.of(expected));
 		} finally {
 			library.stop(5);
 		}
