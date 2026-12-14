@@ -212,6 +212,12 @@ final class FlacFileDecoder implements AudioFileDecoder {
 	 * is held at a time, so the memory this needs is independent of the stream's
 	 * length; whatever the sink keeps is its own.
 	 *
+	 * <p>Once the declared total is reached, data that is not another audio frame
+	 * (such as a trailing tag) ends the stream; another frame is audio beyond the
+	 * declared length and is rejected. A stream of unknown length ends the same way
+	 * after its first decoded block, so a trailing tag is ignored there too, while an
+	 * empty or malformed stream still fails on its first frame.</p>
+	 *
 	 * @param reader the reader, at the first audio frame
 	 * @param info   the stream properties
 	 * @param file   the file, for messages
@@ -232,12 +238,7 @@ final class FlacFileDecoder implements AudioFileDecoder {
 		int written = 0;
 
 		while (!reader.atEnd()) {
-			// Once the declared total is reached, data that is not another audio
-			// frame (such as a trailing tag) ends the stream; another frame is
-			// audio beyond the declared length and is rejected below. A stream of
-			// unknown length ends the same way after its first decoded block, so a
-			// trailing tag is ignored there too, while an empty or malformed stream
-			// still fails on its first frame
+			// After the expected audio, anything but a frame sync (e.g. a trailing tag) ends the stream
 			boolean complete = expected > 0 ? written == expected : written > 0;
 			if (complete && !reader.atFrameSync()) break;
 
