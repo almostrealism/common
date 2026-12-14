@@ -70,13 +70,13 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void titleIsTheSubjectLine() {
         assertEquals("fix(collect): correct stride on a reshaped view",
-                GitHubProxyHandler.pullRequestTitle(FULL_MESSAGE, "fallback"));
+                new BranchCommit("", FULL_MESSAGE, null).title("fallback"));
     }
 
     /** Everything after the subject becomes the body, without the leading blank line. */
     @Test(timeout = 10000)
     public void bodyIsEverythingAfterTheSubject() {
-        String body = GitHubProxyHandler.pullRequestBody(FULL_MESSAGE, "fallback");
+        String body = new BranchCommit("", FULL_MESSAGE, null).explanation("fallback");
         assertTrue(body.startsWith("A reshape that changed rank"));
         assertTrue(body.endsWith("addressed the wrong element."));
     }
@@ -84,17 +84,17 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     /** A message with no commit available falls back to the job description. */
     @Test(timeout = 10000)
     public void nullMessageFallsBackToTheDescription() {
-        assertEquals("fallback", GitHubProxyHandler.pullRequestTitle(null, "fallback"));
-        assertEquals("fallback", GitHubProxyHandler.pullRequestBody(null, "fallback"));
+        assertEquals("fallback", new BranchCommit("", null, null).title("fallback"));
+        assertEquals("fallback", new BranchCommit("", null, null).explanation("fallback"));
     }
 
     /** A subject-only message leaves the body to the job description. */
     @Test(timeout = 10000)
     public void subjectOnlyMessageFallsBackForTheBody() {
         assertEquals("docs: describe the dispatch table",
-                GitHubProxyHandler.pullRequestTitle("docs: describe the dispatch table", "fallback"));
+                new BranchCommit("", "docs: describe the dispatch table", null).title("fallback"));
         assertEquals("fallback",
-                GitHubProxyHandler.pullRequestBody("docs: describe the dispatch table", "fallback"));
+                new BranchCommit("", "docs: describe the dispatch table", null).explanation("fallback"));
     }
 
     /** Leading blank lines do not become the title. */
@@ -102,22 +102,22 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     public void leadingBlankLinesAreSkipped() {
         String message = "\n\n  perf: reuse the compiled kernel\n\nDetail.\n";
         assertEquals("perf: reuse the compiled kernel",
-                GitHubProxyHandler.pullRequestTitle(message, "fallback"));
-        assertEquals("Detail.", GitHubProxyHandler.pullRequestBody(message, "fallback"));
+                new BranchCommit("", message, null).title("fallback"));
+        assertEquals("Detail.", new BranchCommit("", message, null).explanation("fallback"));
     }
 
     /** A blank message is treated as no message at all. */
     @Test(timeout = 10000)
     public void blankMessageFallsBack() {
-        assertEquals("fallback", GitHubProxyHandler.pullRequestTitle("   \n\n  ", "fallback"));
-        assertEquals("fallback", GitHubProxyHandler.pullRequestBody("   \n\n  ", "fallback"));
+        assertEquals("fallback", new BranchCommit("", "   \n\n  ", null).title("fallback"));
+        assertEquals("fallback", new BranchCommit("", "   \n\n  ", null).explanation("fallback"));
     }
 
     /** An over-long subject is truncated to what GitHub accepts. */
     @Test(timeout = 10000)
     public void overLongSubjectIsTruncated() {
         String subject = "x".repeat(400);
-        String title = GitHubProxyHandler.pullRequestTitle(subject, "fallback");
+        String title = new BranchCommit("", subject, null).title("fallback");
         assertEquals(256, title.length());
         assertTrue(title.endsWith("..."));
     }
@@ -126,7 +126,7 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     @Test(timeout = 10000)
     public void subjectAtTheLimitIsNotTruncated() {
         String subject = "y".repeat(256);
-        assertEquals(subject, GitHubProxyHandler.pullRequestTitle(subject, "fallback"));
+        assertEquals(subject, new BranchCommit("", subject, null).title("fallback"));
     }
 
     /**

@@ -21,6 +21,7 @@ the one instruction that tells it what a reviewer has already asked for and what
 the branch left unfinished.
 """
 
+import datetime
 import os
 import re
 import subprocess
@@ -927,7 +928,28 @@ class PromptBuilderTests(unittest.TestCase):
         it exactly as qa-round.yaml does and proves it builds clean: no leftover
         placeholder, the round's repository substituted for ${REPO_URL}, and the
         shared raise-master-blocking.txt fragment expanded in place so the round
-        has the active-release mechanic the master blocker raise needs."""
+        has the active-release mechanic the master blocker raise needs. The
+        round's one-day interval reaches the builder as MIN_INTERVAL_DAYS, as
+        qa-round.yaml passes it, and becomes the merged-PR review window."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = _read(self.output)
+        self.assertNotRegex(text, _PLACEHOLDER)
+        self.assertIn("git@github.com:example/common.git", text)
+        # The shared fragment was expanded, not left as an @include line.
+        self.assertNotIn("@include", text)
+        for phrase in ("tracker_add_artifact", "origin/master", "send_message",
+                       "What stays with a person", "tracker_list_releases",
+                       "active release", "`ready` stage",
+                       "Unresolved review comments on merged pull requests",
+                       "include_resolved=true", "tracker_create_task"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def _render_backlog_triage(self, interval):
+        """Renders backlog-triage.txt through the qa-round builder the way
+        qa-round.yaml does, with ``interval`` as MIN_INTERVAL_DAYS (None leaves
+        it unset), and returns the completed process."""
         env = dict(os.environ)
         env.update({
             "BRANCH": "qa/backlog-triage-20261203-000000",
@@ -937,18 +959,139 @@ class PromptBuilderTests(unittest.TestCase):
         })
         env.pop("TEMPLATE_VARS", None)
         env.pop("LEADS_FILE", None)
+        env.pop("MIN_INTERVAL_DAYS", None)
+        if interval is not None:
+            env["MIN_INTERVAL_DAYS"] = interval
+        return subprocess.run(
+            ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
+            env=env, capture_output=True, text=True, timeout=60)
+
+    def test_backlog_triage_review_window_is_derived_from_the_interval(self):
+        """The merged-PR window is about one and a half times the round's
+        interval, and always longer than it, measured back from the moment the
+        prompt is built: a one-day round looks back two days, a seven-day round
+        eleven. The rendered window names both its length and its UTC start, and
+        the git command the round runs uses that start."""
+        for interval, days in (("1", 2), ("2", 3), ("7", 11)):
+            with self.subTest(interval=interval):
+                before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+                result = self._render_backlog_triage(interval)
+                after = datetime.datetime.now(datetime.timezone.utc)
+                self.assertEqual(0, result.returncode, result.stderr)
+                text = _read(self.output)
+                match = re.search(r"the last (\d+) days, that is since\n?\s*"
+                                  r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)", text)
+                self.assertIsNotNone(match, "the rendered window is missing")
+                self.assertEqual(days, int(match.group(1)))
+                since = datetime.datetime.strptime(match.group(2), "%Y-%m-%dT%H:%M:%SZ") \
+                    .replace(tzinfo=datetime.timezone.utc)
+                self.assertGreaterEqual(since, before - datetime.timedelta(days=days))
+                self.assertLessEqual(since, after - datetime.timedelta(days=days))
+                self.assertIn('git log --first-parent --since="%s"' % match.group(2), text)
+
+    def test_backlog_triage_review_window_exceeds_a_fractional_interval_by_a_day(self):
+        """A fractional interval still gets a window at least a full day longer
+        than itself: 1.1 days looks back 3 (not 2, which would fall short of
+        2.1), half a day looks back 2, and a zero interval looks back 1."""
+        for interval, days in (("1.1", 3), ("0.5", 2), ("0", 1), ("2.5", 4)):
+            with self.subTest(interval=interval):
+                result = self._render_backlog_triage(interval)
+                self.assertEqual(0, result.returncode, result.stderr)
+                match = re.search(r"the last (\d+) days, that is since", _read(self.output))
+                self.assertIsNotNone(match, "the rendered window is missing")
+                self.assertEqual(days, int(match.group(1)))
+                self.assertGreaterEqual(int(match.group(1)), float(interval) + 1)
+
+    def test_backlog_triage_maps_rebase_merged_commits_to_their_pull_requests(self):
+        """A rebase merge leaves no pull request number on the base branch, so
+        the round must not discover merged pull requests by subject alone: the
+        rendered prompt tells it to fetch the pull request heads and match the
+        unnumbered commits to them by patch id, against the substituted base."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        for phrase in ("rebase merge",
+                       "git fetch origin '+refs/pull/*/head:refs/remotes/origin/pull/*'",
+                       "git patch-id --stable",
+                       "--not origin/master",
+                       "pushed directly and has no review to read"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_backlog_triage_does_not_filter_pull_request_heads_by_date(self):
+        """A pull request head's commit date is its last push, not its merge,
+        so a pull request pushed before the window and rebase-merged inside it
+        would be missed by a date filter: the rendered prompt compares against
+        every fetched head and names the substituted window start as the
+        reason, rather than sorting or filtering heads by committer date."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        self.assertIn("Compare against every fetched head", text)
+        self.assertIn("do not filter the heads by date", text)
+        self.assertNotIn("committerdate", text)
+        self.assertNotIn("falls in the window", text)
+        self.assertRegex(text, r"last pushed before \d{4}-\d{2}-\d{2}")
+
+    def test_backlog_triage_confirms_a_patch_id_match_was_merged_in_the_window(self):
+        """The fetched heads include open, unmerged and out-of-window pull
+        requests, any of which can share a patch with a direct push, so the
+        rendered prompt treats a patch-id match only as a candidate and has the
+        round confirm through GitHub, looking the pull request up by number,
+        that it was merged into the base branch no earlier than the substituted
+        window start before accepting it. A lookup by head branch misses fork
+        pull requests and reused branch names, so the prompt must not use one."""
+        result = self._render_backlog_triage("1")
+        self.assertEqual(0, result.returncode, result.stderr)
+        text = " ".join(_read(self.output).split())
+        self.assertIn("A patch-id match is only a candidate.", text)
+        for phrase in ("open pull requests", "closed without merging",
+                       "`github_pr_labels` with its `pr_number`",
+                       "`merged` true", "a `base_branch` of `master`",
+                       "Look it up by number, not by branch",
+                       "opened from a fork", "reused a branch name",
+                       "no confirmed match was pushed directly"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+        self.assertNotIn('`github_pr_find` with that branch', text)
+        self.assertRegex(text, r"`merged_at` no earlier than "
+                               r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
+
+    def test_backlog_triage_without_an_interval_fails_rather_than_guessing(self):
+        """A caller that does not pass the interval leaves the window
+        placeholders unsubstituted, and the build fails rather than shipping a
+        prompt with a made-up window or a hole in it."""
+        result = self._render_backlog_triage(None)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("LOOKBACK_SINCE", result.stderr)
+
+    def test_pdsl_migration_renders_through_the_qa_round_builder(self):
+        """The PDSL migration round passes its template by path. Rendered
+        exactly as qa-round.yaml renders it, with its five-day interval, it must
+        build clean and carry the thin-wrapper migration and its helper
+        guidance."""
+        env = dict(os.environ)
+        env.update({
+            "BRANCH": "qa/pdsl-20261213-000000",
+            "BASE_BRANCH": "master",
+            "REPO_URL": "git@github.com:example/common.git",
+            "PROMPT": "tools/ci/prompts/pdsl-migration.txt",
+            "MIN_INTERVAL_DAYS": "5",
+        })
+        env.pop("TEMPLATE_VARS", None)
+        env.pop("LEADS_FILE", None)
         result = subprocess.run(
             ["bash", os.path.join(_PROMPT_DIR, _GENERIC_QA_BUILDER), _REPO_ROOT, self.output],
             env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(0, result.returncode, result.stderr)
         text = _read(self.output)
         self.assertNotRegex(text, _PLACEHOLDER)
-        self.assertIn("git@github.com:example/common.git", text)
-        # The shared fragment was expanded, not left as an @include line.
         self.assertNotIn("@include", text)
-        for phrase in ("tracker_add_artifact", "origin/master", "send_message",
-                       "What stays with a person", "tracker_list_releases",
-                       "active release", "`ready` stage"):
+        self.assertIn('"qa/pdsl-20261213-000000"', text)
+        for phrase in ("A second kind of migration: removing thin PDSL-loading wrappers",
+                       "What makes a wrapper worth keeping",
+                       "Build the helpers that make direct use easy",
+                       "never introduce a new class whose only job is to load an asset"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
 

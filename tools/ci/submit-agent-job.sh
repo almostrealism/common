@@ -160,6 +160,14 @@
 #                       is a warning. A commit nobody's pass produced resets the
 #                       controller's count and has no such status, so the label
 #                       clears by itself.
+#                       The same commit is marked with a successful
+#                       `dependent-repo` status when the controller skips the
+#                       job because this branch belongs to a workstream another
+#                       repository owns (`matchedAsDependentRepo`): this pull
+#                       request is the companion of that repository's pull
+#                       request, whose review and tests cover both, and the
+#                       labeller shows `ci: companion` for it rather than
+#                       `ci: auto-review` (no review agent was sent from here).
 #   SENSITIVE_FILE_PROTECTION_ENABLED - operator grant, "true"/"false". Sent as
 #                       sensitiveFileProtectionEnabled only when "false", which
 #                       asks the controller to turn off the harness's
@@ -216,18 +224,21 @@ emit_submitted() {
     fi
 }
 
-# Record on the pull request's head commit that the per-PR remediation cap
-# stopped the loop; see CAP_STATUS_SHA above.
-mark_remediation_cap() {
+# Record a skip on the pull request's head commit (CAP_STATUS_SHA) as a commit
+# status: $1 names the status for the log, $2 is its description, and the rest
+# are the `-f state=... -f context=...` fields. A missing head commit or token
+# marks nothing; a failed post is a warning, never a failure.
+mark_head_commit() {
+    local name="$1" description="$2"
+    shift 2
     if [ -z "${CAP_STATUS_SHA:-}" ] || [ -z "${GH_TOKEN:-}" ] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
         return 0
     fi
     if ci_gh_api -X POST "/repos/${GITHUB_REPOSITORY}/statuses/${CAP_STATUS_SHA}" \
-            -f state=failure -f context=remediation-cap \
-            -f description="${1:0:140}" > /dev/null; then
-        echo "::notice::Marked ${CAP_STATUS_SHA} with the remediation-cap status"
+            "$@" -f description="${description:0:140}" > /dev/null; then
+        echo "::notice::Marked ${CAP_STATUS_SHA} with the ${name} status"
     else
-        echo "::warning::Could not set the remediation-cap status on ${CAP_STATUS_SHA}"
+        echo "::warning::Could not set the ${name} status on ${CAP_STATUS_SHA}"
     fi
 }
 
@@ -482,8 +493,18 @@ if [ "$SKIPPED" = "true" ]; then
     fi
     # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above.
     case "$REASON" in
-        *"remediation cap"*) mark_remediation_cap "$REASON" ;;
+        *"remediation cap"*)
+            mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
     esac
+    # The branch belongs to a workstream another repository owns: that
+    # repository's pull request runs the review and tests for both, so this one
+    # is its companion, not a pull request a review agent was sent for.
+    if [ "$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')" = "true" ]; then
+        OWNER_WS=$(echo "$BODY" | jq -r '.workstreamId // empty')
+        mark_head_commit dependent-repo \
+            "Companion: the owning repository's pull request runs the review and tests${OWNER_WS:+ (workstream ${OWNER_WS})}" \
+            -f state=success -f context=dependent-repo
+    fi
     emit_submitted false
     exit 0
 fi
