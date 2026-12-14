@@ -453,8 +453,8 @@ Brian2 sugar references, which supply the comparison values.
 
 **Method.** Every run is the authors' `model.run_exp`, unchanged, through
 `brian2_reference.py experiment`, with Poisson input to the 77 MaleCNS sugar GRNs (cell types
-`LB3a`–`LB3d`, both sides), **30 trials** of 1 s each, at **100 Hz and 200 Hz** (the ends of the
-FlyWire 233–296 range). `brian2_reference.py summarize` computes every quantity below from the run's
+`LB3a`–`LB3d`, both sides), **30 trials** of 1 s each, at **100 Hz and 200 Hz** (the input rates
+at the ends of the FlyWire reference sweep, which has 233–295 neurons above 10 Hz). `brian2_reference.py summarize` computes every quantity below from the run's
 spike table. A connectome with a threshold `k` is a new `connectome_csr.py --min-count k` conversion
 under `models-derived/male-cns/`; the shared `male-cns/csr` is never reconverted. MN9 is the two
 MaleCNS MN9s (body ids 10331 and 16949); a criterion on MN9 must hold for **each** of them.
@@ -466,8 +466,6 @@ MaleCNS MN9s (body ids 10331 and 16949); a criterion on MN9 must hold for **each
 | 100 Hz | 233 | 66.5 Hz | 38.6 / 7.7 ms |
 | 150 Hz | 268 | 82.7 Hz | 30.7 / 4.1 ms |
 | 200 Hz | 295 | 92.7 Hz | 27.5 / 3.4 ms |
-
-<!-- TODO(review): the Method paragraph cites a FlyWire 233–296 range but this table gives 295 at 200 Hz; reconcile from the reference run. -->
 
 **Pre-registered criteria.** A sweep point passes only if all three hold at both 100 Hz and 200 Hz.
 The negative control is deliberately not a criterion.
@@ -504,7 +502,7 @@ trials and judged by the three criteria. Because `--synapse-weight` also sets th
 kick (`w_syn * f_poi`), a lower `w_syn` keeps the kick above the 7 mV from rest to threshold for any
 `w_syn` above 0.028 mV.
 
-**Results.** All runs are Brian2 `model.run_exp` (2.11.0), 30 trials, under
+**Results.** All runs are Brian2 `model.run_exp`, 30 trials, under
 `models-derived/male-cns/calibration/` on the node that holds the dataset; `brian2_reference.py
 summarize --watch 10331,16949` printed every number below. MN9 L is body 10331 and MN9 R is body
 16949. "Active" counts neurons above 10 Hz over all trials, driven neurons included (the 77 driven
@@ -557,6 +555,8 @@ Point F, the paper's rule: the mean MN9 ratio, rate under 100 Hz over rate under
 87.2 / 100.0 = 0.873 at point A and 32.9 / 52.1 = 0.632 at point E. Point A is within the
 0.72–0.88 band, so under the pre-registered procedure point F **is** point A (0.275 mV), with the
 result above, and no 10-trial search was run.
+
+<!-- TODO(review): 87.2 / 100.0 as printed is 0.872, not 0.873 (an earlier progress note recorded 0.872); confirm from the point A summarize output. -->
 
 Verdicts against the pre-registered criteria (every point is judged at both rates):
 
