@@ -135,10 +135,16 @@ bins ahead. This is the "read" half of an interface.
   loss, and `ModelOptimizer` as the loop. All of its operators are ones the language model
   already trains. It needs no gradient through the brain.
 - *Data.* Recorded, binned activity under varied stimuli. `SimulationRunner.record` already writes
-  device-side recordings. Example: 2,000 one-second trials of FlyWire 630 or MaleCNS, with 10 ms
-  bins and up to 256 recorded neurons, is about 51M values (about 200 MB). Projected time to
-  simulate it: about 9–10 hours on the Mac Studio at today's replica throughput (30 trials per
-  9 minutes). That falls to roughly 1–2 hours if `eccd1bc2` lands as projected. The rate model
+  device-side recordings, but it only *samples* a producer every `interval` steps; it does not
+  accumulate spikes into bins. Binned rates come from recording the cumulative
+  `ExponentialSynapseNeurons.getSpikeCounts()` once per bin and differencing consecutive samples
+  (S4). Example: 2,000 one-second trials of FlyWire 630 or MaleCNS, with 10 ms bins and up to 256
+  recorded neurons, is about 51M values (about 200 MB). Projected time to simulate it: about
+  10 hours on the Mac Studio at today's replica throughput (30 one-second trials per 9 minutes,
+  about 0.056 trial-seconds per wall second). If `eccd1bc2` reaches its projected 0.2 simulated s
+  per wall s for **one** brain, the same data takes about 10,000 s (2.8 hours) stepping one
+  replica at a time. It falls below that only if the event-driven step keeps replicas batched
+  (2.3, S3), which is unmeasured, so 2.8 hours is the figure to schedule against. The rate model
   gives the same kind of data far faster.
 - *Compute to train.* Each configuration is comparable to the documentation language model: tens
   of minutes on one Mac. A sweep of channel count × site × 3 seeds, about 36 runs, is
@@ -268,7 +274,7 @@ Stage B
   S4 simulated-activity dataset generator           (after S2; scale after eccd1bc2)
   S7 BPTT for RatePopulation                        (after S6 approved)
   S10 CX heading-bump test                          (after S1; substrate per Q1)
-  S11 descending → motor neuron readout on MaleCNS  (substrate per Q1)
+  S11 descending → motor neuron readout on MaleCNS  (after S1; substrate per Q1)
 Stage C
   S5a continuous-input decoder transformer          (after S4)
   S5b decoder sweep: channels × site × real/shuffled (after S5a, S1)
@@ -308,13 +314,24 @@ experiment from the authors' own model match `model.run_exp` within the existing
 
 **S4 — Simulated-activity dataset generator.** A `studio/bioscience` type that runs a
 `ConnectomeNetwork` (or a `RatePopulation`) under a seeded, randomised stimulus protocol:
-randomly chosen sensory types, rates and onsets drawn from a declared distribution. It records a
-declared neuron set and the stimulus as binned rates through `SimulationRunner.record`, and writes
-safetensors plus a manifest (connectome checksum, seed, protocol, bins, recorded identities).
-Replicas carry trials. No `.evaluate()` runs inside the loop; the recording is read once per pass.
-*Acceptance:* a CI test on the sugar-circuit fixture shows the output is deterministic per seed
-and that its per-neuron mean rates agree with `meanRates` under the same protocol. A long-running
-test generates at least 2,000 trial-seconds on the chosen substrate and records the throughput.
+randomly chosen sensory types, rates and onsets drawn from a declared distribution. It produces
+binned rates for a declared neuron set, and the stimulus per bin, and writes safetensors plus a
+manifest (connectome checksum, seed, protocol, bins, recorded identities). Replicas carry trials.
+`SimulationRunner.record` samples a producer at a fixed interval and does not aggregate, so the
+binning is explicit: record the selected entries of the cumulative spike counter
+(`ExponentialSynapseNeurons.getSpikeCounts()`, which is reset by the population's setup) with an
+interval of one bin, so that sample `k` is the count after bin `k`; then, once the pass's buffer
+is read, form per-bin counts as the difference of consecutive samples (the first sample against
+zero) and divide by the bin width. The differencing is a producer over the read buffer (two
+offset views subtracted), not a host loop. For a `RatePopulation`, the rate itself is sampled
+(or a running per-bin sum, if bin averages rather than end-of-bin values are wanted; the step
+declares which). No `.evaluate()` runs inside the loop; the recording is read once per pass.
+*Acceptance:* a CI test on the sugar-circuit fixture shows the output is deterministic per seed;
+that the per-bin counts of each recorded neuron sum to its total from `getSpikeCounts()` at the
+end of the trial; that the binned rates averaged over bins and trials agree with `meanRates`
+under the same protocol; and, on a short run with a single-step bin, that the per-bin counts
+equal the spikes recorded step by step. A long-running test generates at least 2,000
+trial-seconds on the chosen substrate and records the throughput.
 
 **S5a — Continuous-input decoder transformer.** A `Model` (a `...Model` extending the model type)
 with a configuration extending the existing transformer configuration. It has a dense input
@@ -383,7 +400,18 @@ transformer reads `C` rate-model types and writes bounded input to `C'` types, a
 task is to hold a target readout at a commanded level. It is trained (i) by gradients through the
 trained rate model of S8, using S7, and (ii) by `PopulationOptimizer`, as in S9. The controls
 are: the network alone with identical inputs and outputs; the shuffled connectome (S1); and the
-connected region lesioned (S2's mask on the rate model).
+connected region lesioned.
+The lesion control cannot reuse S2 directly. S2's mask is per neuron and lives in the spiking
+`connectome_step` path; `RatePopulation` has one unit per cell type and no mask at all. S13
+therefore adds a per-type lesion to the rate model and fixes its mapping from S2's neuron set
+before any run: a type is lesioned (its output held at zero) when every one of its neurons is in
+the silenced set, and the implant's lesioned region is chosen as whole types so that this is the
+only case the control uses. Partial silencing of a type (scaling the type's output by its
+surviving fraction) is not used for any result; it is Q9. `CellTypeConnectome`'s matrix sums
+the synapse counts of a type's members, so that scaling is right only if the silenced neurons
+carry an average share of their type's synapses, which the type matrix cannot check. The spiking
+side of the comparison silences the same whole types through S2's mask, so the two substrates
+lesion the same neurons.
 *Acceptance:* task error for each regime and control, over at least 3 seeds, with the gradient
 against black-box gap reported. A characterised null is a valid outcome.
 
@@ -449,6 +477,12 @@ event-driven step keeps replicas batched, which this plan proposes adding to `ec
    model.
 8. **Larval connectome.** Should S12 be pursued? It needs the data downloaded to the shared model
    directory.
+9. **Lesions on the rate model.** S13 restricts the rate-model lesion control to whole cell
+   types, because a type is a single unit there. Is that restriction acceptable, or does the
+   programme need partial-type lesions (for example, silencing one identified neuron of a large
+   type)? If it does, the rate model needs a defined partial-lesion rule (output scaled by the
+   surviving fraction, or the type split into silenced and surviving sub-types), and that rule
+   would need its own validation against the spiking network under S2's mask.
 
 ---
 
