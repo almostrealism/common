@@ -568,6 +568,12 @@ public interface TemporalFeatures extends SpectralFeatures {
 	 *
 	 * <p>Creates a Hamming-windowed sinc filter for the specified cutoff frequency.</p>
 	 *
+	 * <p>The window is the {@link #hammingWindow(int)} computation of {@code filterOrder + 1}
+	 * taps, which depends on nothing but the tap index. Kept as its own computation rather than
+	 * folded into the per-tap expression, it is evaluated once per window instead of once per
+	 * (sample, tap) when a per-sample time-varying filter reads this bank inside its
+	 * convolution loop.</p>
+	 *
 	 * @param cutoff Producer providing cutoff frequency in Hz
 	 * @param sampleRate Sample rate in Hz
 	 * @param filterOrder Filter order (number of coefficients - 1)
@@ -592,10 +598,7 @@ public interface TemporalFeatures extends SpectralFeatures {
 				sin(k.multiply(normalizedCutoff)).divide(k);
 		coeff = equals(index, c(center), normalizedCutoff, coeff);
 
-		CollectionProducer alt =
-				c(0.54).subtract(c(0.46)
-						.multiply(cos(c(2).multiply(PI).multiply(index).divide(filterOrder))));
-		return coeff.multiply(alt).consolidate();
+		return coeff.multiply(hammingWindow(filterOrder + 1)).consolidate();
 	}
 
 	/**
