@@ -405,4 +405,45 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertEquals("https://github.com\\acme\\lib end",
                 PrivateReferenceDetector.redactRepositoriesExcept("acme/lib", "https://github.com\\acme\\lib end"));
     }
+
+    /**
+     * Punctuation that closes the sentence around a repository-root link is not
+     * part of the repository name, so {@code someone/lantern,} and
+     * {@code someone/lantern.} name the product-named repository and are found,
+     * judged private and redacted, while a {@code ..} segment at the end of a
+     * path keeps its dots and still resolves.
+     */
+    @Test(timeout = 10000)
+    public void punctuationAfterARepositoryLinkIsNotPartOfItsName() {
+        for (String end : List.of(",", ".", ";", ":", "!", ".,")) {
+            String text = "Needed by https://github.com/someone/lantern" + end + " and more";
+            assertEquals(List.of("someone/lantern"),
+                    List.copyOf(PrivateReferenceDetector.referencedRepositories(text)));
+            assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), detector.scan(text));
+            assertFalse(text, detector.redact(text).contains("lantern"));
+        }
+        assertEquals(List.of("public/repo", "acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "see https://github.com/public/repo/../../acme/closed/x/..")));
+        assertEquals(List.of("public/repo", "acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "see https://github.com/public/repo/../../acme/closed/x/..,")));
+        assertEquals(List.of("acme/lib.js"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories("https://github.com/acme/lib.js.")));
+    }
+
+    /**
+     * A link whose segments are separated by JSON-escaped backslashes, as the
+     * serialised body a proxy caller forwards carries them, is read the way
+     * GitHub stores it once decoded, so the repository it links is found and
+     * redacted.
+     */
+    @Test(timeout = 10000)
+    public void jsonEscapedBackslashSeparatorsAreDecoded() {
+        String text = "{\"body\":\"see https://github.com\\\\acme\\\\internal-tools\\\\pull\\\\7\"}";
+        assertEquals(List.of("acme/internal-tools"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(text)));
+        assertTrue(detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertFalse(detector.redact(text).contains("internal-tools"));
+    }
 }

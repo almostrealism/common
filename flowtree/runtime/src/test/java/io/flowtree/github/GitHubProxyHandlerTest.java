@@ -423,6 +423,41 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
     }
 
     /**
+     * A dependent write whose link to the private primary separates its
+     * segments with JSON-escaped backslashes is refused and never forwarded:
+     * GitHub decodes the escape and renders the link, so the proxy decodes it
+     * before it reads the repositories the body references.
+     */
+    @Test(timeout = 30000)
+    public void writeWithJsonEscapedBackslashLinkToPrivateRepositoryIsRefused() throws IOException {
+        AtomicInteger writes = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if ("GET".equals(exchange.getRequestMethod())) {
+                respond(exchange, "{\"private\":" + path.endsWith("/closed-app") + "}");
+            } else {
+                writes.incrementAndGet();
+                respond(exchange, "{\"number\":9}");
+            }
+        });
+        server.start();
+        try {
+            GitHubProxyHandler handler = new GitHubProxyHandler(Map.of("example-org", "tok"),
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    new PrivateReferenceDetector(List.of(), List.of()));
+
+            String refused = bodyOf(proxyPatch(handler, "/repos/example-org/open-lib/pulls/3",
+                    "{\"body\":\"Needed by https://github.com\\\\example-org\\\\closed-app"
+                            + "\\\\pull\\\\7\"}"));
+            assertTrue(refused, refused.contains("private repository"));
+            assertEquals("the escaped link must not reach GitHub", 0, writes.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
      * Sends one proxied {@code PATCH} through {@code handler}.
      *
      * @param handler the proxy handler

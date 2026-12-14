@@ -118,6 +118,16 @@ public final class PrivateReferenceDetector {
      */
     private static final Pattern URL_PATH = Pattern.compile("[^\\s)\\]\"'<>`?#]*");
 
+    /** The leading run of characters a GitHub owner or repository name may carry. */
+    private static final Pattern NAME = Pattern.compile("[A-Za-z0-9_.-]*");
+
+    /**
+     * The punctuation that ends a sentence or a clause rather than a link when
+     * it follows one, as a Markdown autolink reads it: {@code .}, {@code ,},
+     * {@code ;}, {@code :} and {@code !}.
+     */
+    private static final String TRAILING_PUNCTUATION = ".,;:!";
+
     /**
      * A bare {@code owner/repo} slug. A repository given in any other shape that
      * is not a {@link #GITHUB_URL} (a URL on another host, a longer path) names
@@ -454,7 +464,10 @@ public final class PrivateReferenceDetector {
      * {@code acme/closed}. A dot segment is never an owner or repository.
      * Segments are separated by {@code /} or {@code \}, since a browser reads a
      * backslash in an http(s) path as a slash: {@code public/repo/..\..\acme\closed}
-     * also links to {@code acme/closed}.
+     * also links to {@code acme/closed}. Punctuation that follows the link in
+     * prose is not part of it, so {@code acme/closed,} and {@code acme/closed.}
+     * name {@code acme/closed}, and a segment is read as a name only up to the
+     * first character a name cannot carry.
      *
      * @param start        the offset of the owner segment in the text
      * @param end          the offset just past the path
@@ -474,7 +487,7 @@ public final class PrivateReferenceDetector {
          */
         static UrlPath at(String text, int start) {
             Matcher m = URL_PATH.matcher(text).region(start, text.length());
-            int end = m.lookingAt() ? m.end() : start;
+            int end = withoutTrailingPunctuation(text, start, m.lookingAt() ? m.end() : start);
             String[] segments = text.substring(start, end).split("[/\\\\]");
             List<String> resolved = new ArrayList<>();
             boolean dotted = false;
@@ -489,15 +502,71 @@ public final class PrivateReferenceDetector {
             }
             List<String> repositories = new ArrayList<>();
             if (segments.length >= 2 && !isDot(segments[0]) && !isDot(segments[1])) {
-                repositories.add(withoutGitSuffix(segments[0] + "/" + segments[1]));
+                String first = slug(segments[0], segments[1]);
+                if (first != null) {
+                    repositories.add(first);
+                }
             }
             if (dotted && resolved.size() >= 2) {
-                String target = withoutGitSuffix(resolved.get(0) + "/" + resolved.get(1));
-                if (repositories.stream().noneMatch(target::equalsIgnoreCase)) {
+                String target = slug(resolved.get(0), resolved.get(1));
+                if (target != null && repositories.stream().noneMatch(target::equalsIgnoreCase)) {
                     repositories.add(target);
                 }
             }
             return new UrlPath(start, end, dotted, repositories);
+        }
+
+        /**
+         * Returns {@code end} moved back past the punctuation that closes the
+         * prose around a link. A trailing {@code .} is kept when it belongs to
+         * a {@code .} or {@code ..} segment, so {@code acme/closed/..} keeps
+         * its dot segment while {@code acme/closed.} loses its full stop.
+         *
+         * @param text  the normalised text
+         * @param start the offset of the owner segment
+         * @param end   the offset just past the path as matched
+         * @return the offset just past the link
+         */
+        private static int withoutTrailingPunctuation(String text, int start, int end) {
+            while (end > start && TRAILING_PUNCTUATION.indexOf(text.charAt(end - 1)) >= 0) {
+                if (text.charAt(end - 1) == '.') {
+                    String[] segments = text.substring(start, end).split("[/\\\\]", -1);
+                    if (isDot(segments[segments.length - 1])) {
+                        break;
+                    }
+                }
+                end--;
+            }
+            return end;
+        }
+
+        /**
+         * Returns the {@code owner/repo} slug a pair of path segments names,
+         * each read only up to the first character a name cannot carry and
+         * without a {@code .git} suffix.
+         *
+         * @param owner the owner segment
+         * @param repo  the repository segment
+         * @return the slug, or {@code null} when either segment starts with no name
+         */
+        private static String slug(String owner, String repo) {
+            String ownerName = leadingName(owner);
+            String repoName = leadingName(repo);
+            if (ownerName.isEmpty() || repoName.isEmpty()) {
+                return null;
+            }
+            return withoutGitSuffix(ownerName + "/" + repoName);
+        }
+
+        /**
+         * Returns the leading run of name characters of a path segment.
+         *
+         * @param segment the segment
+         * @return the name it starts with; possibly empty
+         */
+        private static String leadingName(String segment) {
+            Matcher m = NAME.matcher(segment);
+            return m.lookingAt() ? m.group() : "";
         }
 
         /**
