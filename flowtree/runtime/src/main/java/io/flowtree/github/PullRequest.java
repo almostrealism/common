@@ -189,6 +189,15 @@ public record PullRequest(JsonNode json) {
     }
 
     /**
+     * Returns the commit at the head of the pull request.
+     *
+     * @return the {@code head.sha}, or {@code null} when absent
+     */
+    public String headSha() {
+        return json.path("head").path("sha").asText(null);
+    }
+
+    /**
      * Returns the clone URL of the repository that holds the head branch. For
      * a pull request from a fork this is the fork, not the base repository.
      *

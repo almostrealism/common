@@ -134,6 +134,41 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertFalse(os.path.exists(self.gh_log))
 
+    def _status_calls(self):
+        with open(self.gh_log) as f:
+            return f.read()
+
+    def test_a_created_job_marks_the_head_commit_submitted(self):
+        """The labeller shows ci: auto-review/ci: auto-fix only once a job is
+        recorded on the head commit as submitted."""
+        result = self.submit_marking_the_cap('{"ok":true,"jobId":"j1"}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self._status_calls()
+        self.assertIn("/repos/o/r/statuses/abc123", calls)
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=success", calls)
+
+    def test_a_refusal_for_automated_jobs_off_marks_no_agent_sent(self):
+        result = self.submit_marking_the_cap('{"automated":true,"ok":false}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self._status_calls()
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=failure", calls)
+        self.assertIn("Automated jobs are off", calls)
+
+    def test_a_response_without_a_job_marks_no_agent_sent(self):
+        result = self.submit_marking_the_cap('{"ok":false,"error":"No agents connected"}')
+        self.assertNotEqual(0, result.returncode, result.stderr)
+        calls = self._status_calls()
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=failure", calls)
+        self.assertIn("No agents connected", calls)
+
+    def test_a_cap_skip_records_the_cap_not_a_submission(self):
+        result = self.submit_marking_the_cap(self._CAP_BODY)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertNotIn("context=remediation-submitted", self._status_calls())
+
     def test_a_rejected_automated_submission_reports_submitted_false(self):
         result = self.submit('{"automated":true,"ok":false}')
         self.assertEqual(0, result.returncode, result.stderr)

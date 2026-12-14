@@ -168,6 +168,16 @@
 #                       request, whose review and tests cover both, and the
 #                       labeller shows `ci: companion` for it rather than
 #                       `ci: auto-review` (no review agent was sent from here).
+#                       The rest of the outcome is recorded on the same commit
+#                       as the `remediation-submitted` status: `success` when
+#                       the controller created a job, `failure` with the reason
+#                       when it refused the submission because automated jobs
+#                       are off or created no job. A submit step that succeeded
+#                       does not by itself prove an agent was sent, so the
+#                       labeller reads this status before it shows
+#                       `ci: auto-review` or `ci: auto-fix`. Any other skip
+#                       (a newer job is already in flight on the workstream)
+#                       records nothing: an agent is working.
 #   SENSITIVE_FILE_PROTECTION_ENABLED - operator grant, "true"/"false". Sent as
 #                       sensitiveFileProtectionEnabled only when "false", which
 #                       asks the controller to turn off the harness's
@@ -240,6 +250,12 @@ mark_head_commit() {
     else
         echo "::warning::Could not set the ${name} status on ${CAP_STATUS_SHA}"
     fi
+}
+
+# Record how a remediation submission ended as the `remediation-submitted`
+# status on CAP_STATUS_SHA: $1 is the state, $2 the description.
+mark_submission() {
+    mark_head_commit remediation-submitted "$2" -f state="$1" -f context=remediation-submitted
 }
 
 if [ -z "$PROMPT_FILE" ]; then
@@ -513,6 +529,7 @@ fi
 AUTOMATED_REJECTED=$(echo "$BODY" | jq -r 'if .automated == true and .ok == false then "true" else "false" end')
 if [ "$AUTOMATED_REJECTED" = "true" ]; then
     echo "::notice::Automated job submission rejected — automated jobs are currently disabled on the controller"
+    mark_submission failure "Automated jobs are off on the controller; no agent was sent"
     emit_submitted false
     exit 0
 fi
@@ -530,6 +547,7 @@ JOB_ID=$(echo "$BODY" | jq -r '.jobId // empty')
 if [ -z "$JOB_ID" ]; then
     ERROR=$(echo "$BODY" | jq -r '.error // "controller returned no jobId"')
     echo "::error::Agent job was not created: $ERROR"
+    mark_submission failure "No agent job was created: $ERROR"
     emit_submitted false
     exit 1
 fi
@@ -537,6 +555,7 @@ echo "job_id=$JOB_ID"
 echo "workstream_id=$(echo "$BODY" | jq -r '.workstreamId // empty')"
 echo "Agent job submitted: $JOB_ID"
 emit_submitted true
+mark_submission success "An agent job was submitted"
 
 if [ "$(echo "$BODY" | jq -r '.workstreamCreated // empty')" = "true" ]; then
     WS_ID=$(echo "$BODY" | jq -r '.workstreamId // "unknown"')
