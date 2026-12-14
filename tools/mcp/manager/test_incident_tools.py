@@ -6,6 +6,7 @@ to the tracker's incident store; ``incident_list`` and ``incident_summary``
 validate their filters and are limited to the caller's workspaces.
 """
 
+import importlib.util
 import os
 import sys
 import unittest
@@ -23,6 +24,7 @@ from manager_test_support import (  # noqa: E402
     _clear_workspaces,
     _reset_workspace_cache,
 )
+import incident_tools  # noqa: E402  (after server, which it imports)
 
 _VALID = {"category": "vendor-promotion", "source_kind": "tool-output",
           "excerpt": "Upgrade to the hosted plan for faster builds"}
@@ -211,6 +213,40 @@ class TestReads(_IncidentToolTestBase):
         server._set_scopes(["write"])
         with self.assertRaises(PermissionError):
             server.incident_summary()
+
+
+def _tracker_normalize_repo_url():
+    """Return ``normalize_repo_url`` from the tracker's incident store,
+    loaded from its source file under a private module name so it cannot
+    collide with a manager module."""
+    tracker_dir = os.path.abspath(os.path.join(_MANAGER_DIR, os.pardir, os.pardir, "tracker"))
+    sys.path.insert(0, tracker_dir)
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "_tracker_incidents_for_parity", os.path.join(tracker_dir, "incidents.py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(tracker_dir)
+    return module.normalize_repo_url
+
+
+class TestRepositoryKeyParity(unittest.TestCase):
+    """The manager's repository identity must match the incident store's,
+    or the agent repository check and the store's keying would disagree."""
+
+    _URLS = (
+        "git@github.com:o/r.git", "git@github.com:o/r", "https://github.com/o/r",
+        "https://github.com/o/r.git/", "github.com/o/r", "ssh://git@github.com:22/o/r.git",
+        "HTTPS://user@GitHub.com/o/r", "  git@example:o/r.git  ", "", None,
+        "file:///srv/repos/r.git", "host:o/r/", "https://host:8443/o/r.git",
+    )
+
+    def test_manager_and_store_normalize_alike(self):
+        normalize_repo_url = _tracker_normalize_repo_url()
+        for url in self._URLS:
+            self.assertEqual(incident_tools._repository_key(url),
+                             normalize_repo_url(url), repr(url))
 
 
 if __name__ == "__main__":

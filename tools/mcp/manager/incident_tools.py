@@ -74,7 +74,6 @@ _TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?$")
 _REPO_URL_PREFIX = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/]+@)?", re.IGNORECASE)
 
 
-# TODO(review): copy of incidents.normalize_repo_url; add a parity test or share one normalizer so they cannot drift.
 def _repository_key(repo_url: str) -> str:
     """Return *repo_url* as ``host/owner/repo``, the identity the incident
     store keys repositories by.
@@ -83,6 +82,8 @@ def _repository_key(repo_url: str) -> str:
     (``tools/tracker/incidents.py``) across the service boundary, so the SSH,
     HTTPS and bare forms of one repository, with or without a trailing
     ``.git`` or ``/``, compare equal here exactly as they do in the store.
+    ``TestRepositoryKeyParity`` in ``test_incident_tools.py`` runs the same
+    URLs through both, so a change to one that the other lacks fails there.
     """
     url = _REPO_URL_PREFIX.sub("", (repo_url or "").strip(), count=1)
     url = re.sub(r"^([^/:]+):\d+/", r"\1/", url)
