@@ -100,7 +100,7 @@ public class MelFilterBankTest extends TestSuiteBase implements TemporalFeatures
 		int numMelBands = 26;
 		int numFreqBins = fftSize / 2 + 1;
 
-		PackedCollection filterbankMatrix = createMelFilterbankMatrix(fftSize, sampleRate, numMelBands, 0, 8000);
+		PackedCollection filterbankMatrix = melFilterbankMatrix(fftSize, sampleRate, numMelBands, 0, 8000).evaluate();
 
 		// Verify dimensions
 		assertEquals("Filterbank should have numMelBands * numFreqBins elements",

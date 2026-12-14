@@ -19,11 +19,13 @@ package io.almostrealism.expression.test;
 import io.almostrealism.code.ExpressionFeatures;
 import io.almostrealism.expression.ArcCosine;
 import io.almostrealism.expression.Cosine;
+import io.almostrealism.expression.Erf;
 import io.almostrealism.expression.Exp;
 import io.almostrealism.expression.Expression;
 import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.expression.Logarithm;
 import io.almostrealism.expression.Sine;
+import io.almostrealism.expression.Sum;
 import io.almostrealism.expression.Tangent;
 import io.almostrealism.lang.LanguageOperations;
 import io.almostrealism.lang.LanguageOperationsStub;
@@ -246,6 +248,63 @@ public class MathFunctionExpressionTests extends TestSuiteBase implements Expres
 		Expression<?> log = Logarithm.of(operand());
 		Assert.assertTrue(log instanceof Logarithm);
 		Assert.assertTrue(log.getExpression(lang).startsWith("log("));
+	}
+
+	/**
+	 * {@link Erf} is the sum of the operand's sign and the tail of the approximation, so for an
+	 * operand that cannot be negative it is {@code 1 + tail}, and subtracting one from it leaves
+	 * the tail alone rather than a sum that still holds both constants.
+	 */
+	@Test(timeout = 30000)
+	public void erfSimplifiesAsItsSum() {
+		Expression<?> erf = Erf.of(operand());
+		Assert.assertTrue(erf instanceof Erf);
+		Assert.assertEquals(2, erf.getChildren().size());
+		Assert.assertEquals(1.0, erf.getChildren().get(0).doubleValue().getAsDouble(), 0.0);
+
+		Expression<?> tail = erf.getChildren().get(1);
+		Expression<?> difference = erf.add(e(-1.0));
+		Assert.assertFalse(difference instanceof Sum);
+		Assert.assertEquals(tail.getExpression(lang), difference.getExpression(lang));
+	}
+
+	/**
+	 * {@link Erf#of} folds a constant operand to the approximation's value, which is odd and
+	 * agrees with the error function to within the approximation's error.
+	 */
+	@Test(timeout = 30000)
+	public void erfFoldsConstantOperand() {
+		Expression<?> positive = Erf.of(e(0.5));
+		Assert.assertFalse(positive instanceof Erf);
+		Assert.assertEquals(0.5204998778, positive.doubleValue().getAsDouble(), 2e-7);
+		Assert.assertEquals(-0.5204998778, Erf.of(e(-0.5)).doubleValue().getAsDouble(), 2e-7);
+	}
+
+	/**
+	 * The derivative of {@link Erf} is {@code 2 / sqrt(pi) exp(-x^2)}, an exponential of the
+	 * operand, not the derivative of the approximation's polynomial.
+	 */
+	@Test(timeout = 30000)
+	public void erfDerivativeIsGaussian() {
+		Erf erf = (Erf) Erf.of(operand());
+		String derivative = erf.derivative().getExpression(lang);
+		Assert.assertTrue(derivative, derivative.contains("exp("));
+		Assert.assertFalse(derivative, derivative.contains("0.3275911"));
+	}
+
+	/**
+	 * Regenerating an {@link Erf} over its own terms keeps it an {@link Erf} of the same operand,
+	 * and substituting into it rebuilds the error function of the substituted operand.
+	 */
+	@Test(timeout = 30000)
+	public void erfKeepsOperandWhenRegenerated() {
+		Erf erf = (Erf) Erf.of(operand());
+		Expression<?> recreated = erf.recreate(erf.getChildren());
+		Assert.assertTrue(recreated instanceof Erf);
+		Assert.assertSame(erf.getInput(), ((Erf) recreated).getInput());
+
+		Expression<?> substituted = erf.withIndex(kernel(), new IntegerConstant(1));
+		Assert.assertEquals(0.8427007929, substituted.doubleValue().getAsDouble(), 2e-7);
 	}
 
 	/**

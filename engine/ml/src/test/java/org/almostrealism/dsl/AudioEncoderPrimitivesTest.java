@@ -17,7 +17,10 @@
 package org.almostrealism.dsl;
 
 import io.almostrealism.collect.TraversalPolicy;
+import org.almostrealism.calculus.ReduceAxis;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.collect.computations.CollectionErfComputation;
 import org.almostrealism.model.Block;
 import org.almostrealism.model.CompiledModel;
 import org.almostrealism.model.Model;
@@ -271,6 +274,34 @@ public class AudioEncoderPrimitivesTest extends TestSuiteBase {
 
 		double[] tails = erf(c(-8.0, -6.0, 6.0, 8.0)).evaluate().toArray();
 		Assert.assertArrayEquals(new double[] { -1.0, -1.0, 1.0, 1.0 }, tails, 1e-6);
+	}
+
+	/**
+	 * The error function is a computation of its own whose derivative is that of the error
+	 * function, {@code 2 / sqrt(pi) exp(-x^2)}: the Jacobian is that diagonal, and the reduced
+	 * delta scales the weight by it.
+	 */
+	@Test(timeout = 120000)
+	public void errorFunctionDerivative() {
+		double[] values = { -2.0, -0.7, 0.0, 0.4, 1.5 };
+		double[] weights = { 0.5, -1.0, 2.0, 1.5, -0.25 };
+		int n = values.length;
+		CollectionProducer in = cp(pack(-2.0, -0.7, 0.0, 0.4, 1.5));
+
+		Assert.assertTrue(erf(in) instanceof CollectionErfComputation);
+
+		double[] jacobian = erf(in).delta(in).evaluate().toArray();
+		double[] reduced = erf(in).delta(in, ReduceAxis.OUT, cp(pack(0.5, -1.0, 2.0, 1.5, -0.25))).evaluate().toArray();
+		for (int i = 0; i < n; i++) {
+			double derivative = 2.0 / Math.sqrt(Math.PI) * Math.exp(-values[i] * values[i]);
+			for (int j = 0; j < n; j++) {
+				Assert.assertEquals("d erf(x" + i + ") / d x" + j,
+						i == j ? derivative : 0.0, jacobian[i * n + j], 1e-6);
+			}
+
+			Assert.assertEquals("weighted derivative at " + values[i],
+					weights[i] * derivative, reduced[i], 1e-6);
+		}
 	}
 
 	/**

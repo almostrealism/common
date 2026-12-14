@@ -585,20 +585,19 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	default CollectionProducer melFilterBank(int fftSize, int sampleRate, int numMelBands,
 											 double fMin, double fMax,
 											 Producer<PackedCollection> powerSpectrum) {
-		PackedCollection filterbankMatrix = createMelFilterbankMatrix(fftSize, sampleRate, numMelBands, fMin, fMax);
+		CollectionProducer filterbankMatrix = melFilterbankMatrix(fftSize, sampleRate, numMelBands, fMin, fMax);
 		TraversalPolicy outputShape = shape(numMelBands);
 		return MatrixFeatures.getInstance()
-				.matmul(cp(filterbankMatrix), powerSpectrum).reshape(outputShape);
+				.matmul(filterbankMatrix, powerSpectrum).reshape(outputShape);
 	}
 
 	/**
-	 * Creates a mel filterbank matrix.
+	 * Returns the computation of a mel filterbank matrix.
 	 *
 	 * <p>The matrix has shape [numMelBands, numFreqBins] where numFreqBins = fftSize/2 + 1.
-	 * Each row contains the filter weights for one mel band.</p>
-	 *
-	 * <p>This method is useful when you want to reuse the same filterbank matrix across
-	 * multiple frames without recomputing it each time.</p>
+	 * Each row contains the filter weights for one mel band. The weights depend only on the
+	 * configuration, so the computation has no inputs; deciding whether to realize it once
+	 * ahead of the products that read it is left to {@code Process.optimize}.</p>
 	 *
 	 * <p>Every weight is computed on the device as a function of the element's band index m
 	 * and frequency bin index k. The FFT bin index of mel point p is
@@ -616,10 +615,10 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	 * @param numMelBands The number of mel bands
 	 * @param fMin        The minimum frequency in Hz
 	 * @param fMax        The maximum frequency in Hz
-	 * @return PackedCollection with shape [numMelBands, numFreqBins]
+	 * @return the producer of the matrix, shape [numMelBands, numFreqBins]
 	 */
-	default PackedCollection createMelFilterbankMatrix(int fftSize, int sampleRate,
-													   int numMelBands, double fMin, double fMax) {
+	default CollectionProducer melFilterbankMatrix(int fftSize, int sampleRate,
+												   int numMelBands, double fMin, double fMax) {
 		int numFreqBins = fftSize / 2 + 1;
 
 		double melMin = hzToMel(fMin);
@@ -651,8 +650,7 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 		CollectionProducer mask = greaterThan(b0, k, c(0.0), c(1.0))
 				.multiply(greaterThan(b2, k, c(1.0), c(0.0)));
 
-		return mask.multiply(weight)
-				.reshape(shape(numMelBands, numFreqBins)).evaluate();
+		return mask.multiply(weight).reshape(shape(numMelBands, numFreqBins));
 	}
 
 	/**
@@ -722,7 +720,7 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	/**
 	 * Creates a triangular mel filterbank on the HTK mel scale, as the continuous (unquantized)
 	 * filterbank of {@code torchaudio.functional.melscale_fbanks} with {@code norm=None} and
-	 * {@code mel_scale="htk"} defines it. Unlike {@link #createMelFilterbankMatrix}, whose filter
+	 * {@code mel_scale="htk"} defines it. Unlike {@link #melFilterbankMatrix}, whose filter
 	 * edges are rounded to FFT bins, every band here is the triangle between three consecutive
 	 * mel points evaluated at the exact frequency of each bin, so the weights of a bin vary
 	 * continuously with the band edges.
