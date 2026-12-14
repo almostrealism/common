@@ -460,7 +460,11 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * ({@link HardwareEvaluable#getDestinationOperation()}). When that is an
 	 * {@link AcceleratedOperation}, the value evaluates straight into the destination through
 	 * {@link HardwareEvaluable#withDestination(MemoryBank)} instead of into memory of its own
-	 * that a second kernel would then copy.</p>
+	 * that a second kernel would then copy. That is done only when the kernel
+	 * {@link HardwareEvaluable#acceptsDestination(Object, Object...) accepts} the destination as
+	 * its own output: a wrapper whose result processor re-views a smaller kernel result as a
+	 * larger one, as a repeat does, leaves elements of the destination that only the processed
+	 * view holds, so such a value is compiled with the assignment instead.</p>
 	 *
 	 * @return a runnable that executes the assignment
 	 */
@@ -490,7 +494,8 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 			MemoryBank destination = (MemoryBank) out.get().evaluate();
 
 			if (ev instanceof HardwareEvaluable<?> &&
-					((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?>) {
+					((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
+					((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
 				Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
 				return target instanceof Runnable ? (Runnable) target : target::evaluate;
 			}
