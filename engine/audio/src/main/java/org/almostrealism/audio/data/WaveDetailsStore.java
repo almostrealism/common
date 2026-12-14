@@ -84,6 +84,26 @@ public interface WaveDetailsStore extends Closeable {
 	void put(String identifier, WaveDetails details, PackedCollection embeddingVector);
 
 	/**
+	 * Stores a record with the mean-pooled embedding of {@code modelId}'s features when it has
+	 * them, so it joins the nearest-neighbour index under that model, and without one otherwise.
+	 *
+	 * @param identifier the content identifier
+	 * @param details    the record to store
+	 * @param modelId    the model whose features are pooled, or {@code null} for the record's default
+	 */
+	default void putWithEmbedding(String identifier, WaveDetails details, String modelId) {
+		PackedCollection embedding = details.meanPooledEmbedding(modelId);
+		if (embedding == null) {
+			put(identifier, details);
+			return;
+		}
+
+		// The store indexes the vector under the active model; make it the model the vector was pooled from
+		if (modelId != null) details.setActiveModelIdentifier(modelId);
+		put(identifier, details, embedding);
+	}
+
+	/**
 	 * Remove the record (and any indexed embedding) for the given identifier.
 	 * Implementations should treat removal of an absent identifier as a no-op.
 	 *

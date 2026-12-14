@@ -245,12 +245,28 @@ identifier). A background analysis job holds a copy of the record for the whole 
 can be older than a correction made meanwhile. Before writing, the job takes the same lock, re-reads
 the stored record and carries its person-owned fields onto its copy with
 `WaveDetails.copyUserFieldsFrom`: the rank and the corrections (values and explicit nones) of the
-instrument, key and tempo. When a correction was added or removed while the job ran, the stored
-estimator version travels with it, so a removed correction is still re-estimated on the next pass.
-`AudioLibraryUpdateTest` covers the interleavings. `WaveFeatureCleanup.remove` writes through
-`update` for the same reason. Every write (by a job or through `update`) is reported to listeners
-added with `AudioLibrary.addRecordListener`, on the writing thread, so a caller can show values
-as they are found instead of waiting for the pass to end.
+instrument, key and tempo. Every change to the key (or tempo) correction advances a per-attribute
+correction revision, persisted with the record (`key_correction_revision`,
+`tempo_correction_revision`). When the revision differs between the job's copy and the stored
+record, the stored estimator version travels with the correction, so a removed correction is still
+re-estimated on the next pass, even when it was set and removed again while the job ran.
+
+`RecordWrites` coordinates every change to a record under that lock: `update`, analysis writes,
+`include`, `persist` and `remove`. An analysis job takes a ticket before it reads the record, and
+its write is dropped when the record was removed after that, so a removal is never undone by a job
+that started earlier (a pass that starts after the removal adds the record again normally). Each
+write also keeps the library's complete set in step, so a correction that completes a record (a
+stated key where an estimate was owed) makes it visible at once. Without a store the job and a
+correction share one instance of the record; its instrument, key and tempo slots change under the
+record's own lock, so neither write is lost. `WaveFeatureCleanup.remove` writes through
+`AudioLibrary.updateIf`, which re-checks the record under its lock and writes (and counts) only a
+record that still holds stale data. `AudioLibraryUpdateTest` and `RecordWritesTest` cover the
+interleavings.
+
+Every write is reported to listeners added with `AudioLibrary.addRecordListener`, on the writing
+thread while the record's lock is held, so one record's writes are always reported in the order
+they were made and a caller can show values as they are found instead of waiting for the pass to
+end. Listeners must return quickly.
 
 `AudioLibrary.staleAnalysisKinds()` names the analyses (`AnalysisKind`: features, tags, key, tempo)
 whose configured version differs from the one the store was last validated under, so a caller can

@@ -91,6 +91,13 @@ message WaveDetailData {
   // The tempo estimator version the computed tempo was produced under. Additive.
   string tempo_estimator_version = 29;
 
+  // How many times the key (and tempo) correction has changed: set, explicit none or
+  // removed. An analysis job compares these between the copy it read and the record
+  // stored when it writes, so a correction set and removed while the job ran still
+  // keeps the cleared estimator version. Additive.
+  int32 key_correction_revision = 30;
+  int32 tempo_correction_revision = 31;
+
   reserved 1;
 }
 

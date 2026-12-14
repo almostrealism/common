@@ -18,6 +18,7 @@ package org.almostrealism.studio.persistence.test;
 
 import org.almostrealism.audio.AnalysisKind;
 import org.almostrealism.audio.AudioLibrary;
+import org.almostrealism.audio.WaveFeatureCleanup;
 import org.almostrealism.audio.analysis.KeyEstimator;
 import org.almostrealism.audio.analysis.TempoEstimator;
 import org.almostrealism.audio.data.FileWaveDataProviderNode;
@@ -25,6 +26,8 @@ import org.almostrealism.audio.data.InstrumentClassification;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveData;
 import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.audio.data.WaveFeatures;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.audio.tone.MusicalKey;
 import org.almostrealism.audio.tone.WesternChromaticSystem;
 import org.almostrealism.audio.tone.WesternScales;
@@ -52,9 +55,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Proves that a correction a person makes while an analysis job holds a stale copy of the
  * record is never replaced by that job's write ({@link AudioLibrary#update}), that a removed
- * correction's cleared estimator version is not resurrected by the job, that record listeners
- * hear about every written record, and that {@link AudioLibrary#staleAnalysisKinds()} names
- * exactly the analysis kinds a pass is for.
+ * correction's cleared estimator version is not resurrected by the job (even when the correction
+ * was set and removed again while it ran), that a record removed while a job runs stays removed,
+ * that a correction completing a record makes it visible at once, that record listeners hear about
+ * every written record (including {@link AudioLibrary#include} and {@link AudioLibrary#persist}),
+ * that a cleanup counts only the records it actually cleaned, and that
+ * {@link AudioLibrary#staleAnalysisKinds()} names exactly the analysis kinds a pass is for.
  *
  * <p>The interleaving is deterministic: the job's tempo estimator blocks until the test has
  * made its correction, so the job is known to hold a copy read before the correction.</p>
@@ -182,6 +188,49 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Without a store, the analysis job and a correction share the library's one instance of the
+	 * record; a key, tempo and rank set while the job holds it still survive the job's write, next
+	 * to the job's estimate.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void correctionDuringAnalysisSurvivesWithoutAStore() throws Exception {
+		String id = identifier();
+		AudioLibrary memory = new AudioLibrary(new FileWaveDataProviderNode(samplesDir.toFile()), SAMPLE_RATE);
+
+		try {
+			memory.getWaveDetailsFactory().setFeatureProvider(new LogSpectrumFeatureProvider(
+					FEATURE_FRAMES, BINS, SAMPLE_RATE, SAMPLE_DURATION, MODEL));
+			memory.setErrorListener(errors::add);
+			memory.refresh().get(120, TimeUnit.SECONDS);
+
+			BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+			memory.getWaveDetailsFactory().setKeyEstimator(new StubKeyEstimator("key-a"));
+			memory.getWaveDetailsFactory().setTempoEstimator(tempo);
+			CompletableFuture<Void> pass = memory.refresh();
+			Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
+
+			memory.update(id, details -> {
+				details.setKeyOverride(USER_KEY);
+				details.setTempoOverride(USER_TEMPO);
+				details.setRank(7.0);
+			});
+			tempo.release.countDown();
+			pass.get(120, TimeUnit.SECONDS);
+			Assert.assertEquals("analysis must not fail: " + errors, 0, errors.size());
+
+			WaveDetails current = memory.get(id);
+			Assert.assertEquals("the key correction was lost", USER_KEY, current.getKey());
+			Assert.assertEquals("the tempo correction was lost", USER_TEMPO, current.getTempo());
+			Assert.assertEquals("the rank was lost", 7.0, current.getRank(), 0.0);
+			Assert.assertEquals("the job's estimate was lost", COMPUTED_KEY, current.getComputedKey());
+		} finally {
+			memory.stop();
+		}
+	}
+
+	/**
 	 * A user-none correction made while the job runs also survives: the stored record still says
 	 * no key, and the estimate does not come back.
 	 *
@@ -241,6 +290,135 @@ public class AudioLibraryUpdateTest extends TestSuiteBase {
 		library.refresh().get(120, TimeUnit.SECONDS);
 		Assert.assertEquals("the key was not re-estimated", 1, key.calls.get());
 		Assert.assertEquals(COMPUTED_KEY, store.get(id).getKey());
+	}
+
+	/**
+	 * A correction set and removed again while a job that skipped the key (its estimate was
+	 * current) is running still clears the key estimator version: both copies end without a
+	 * correction, but the correction revision tells the job its old version is stale, so the next
+	 * pass estimates the key as the removal asked.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void correctionSetAndRemovedDuringAnalysisIsReEstimated() throws Exception {
+		String id = identifier();
+		StubKeyEstimator key = new StubKeyEstimator("key-a");
+		library.getWaveDetailsFactory().setKeyEstimator(key);
+		library.refresh().get(120, TimeUnit.SECONDS);
+		Assert.assertEquals(1, key.calls.get());
+
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		library.getWaveDetailsFactory().setTempoEstimator(tempo);
+		CompletableFuture<Void> pass = library.refresh();
+		Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
+		Assert.assertEquals("a current key is not estimated", 1, key.calls.get());
+
+		library.update(id, details -> details.setKeyOverride(USER_KEY));
+		library.update(id, details -> details.setKeyOverride(null));
+		tempo.release.countDown();
+		pass.get(120, TimeUnit.SECONDS);
+
+		Assert.assertEquals("the job wrote back the version of a removed correction",
+				"", store.get(id).getKeyEstimatorVersion());
+		library.refresh().get(120, TimeUnit.SECONDS);
+		Assert.assertEquals("the key was not re-estimated", 2, key.calls.get());
+	}
+
+	/**
+	 * A record removed while its analysis job runs is not recreated by that job's write, and a
+	 * later pass analyses the still-present file as a new record.
+	 *
+	 * @throws Exception if the library fails
+	 */
+	@Test(timeout = 180000)
+	public void removalDuringAnalysisIsNotUndone() throws Exception {
+		String id = identifier();
+		List<WaveDetails> heard = Collections.synchronizedList(new ArrayList<>());
+		library.addRecordListener(heard::add);
+
+		BlockingTempoEstimator tempo = new BlockingTempoEstimator("tempo-a");
+		library.getWaveDetailsFactory().setTempoEstimator(tempo);
+		CompletableFuture<Void> pass = library.refresh();
+		Assert.assertTrue(tempo.started.await(60, TimeUnit.SECONDS));
+
+		library.remove(id);
+		tempo.release.countDown();
+		pass.get(120, TimeUnit.SECONDS);
+
+		Assert.assertNull("the job recreated the removed record", store.get(id));
+		Assert.assertFalse(library.getAllIdentifiers().contains(id));
+		Assert.assertTrue("a dropped write was reported", heard.isEmpty());
+
+		library.refresh().get(120, TimeUnit.SECONDS);
+		Assert.assertNotNull("a pass after the removal did not add the record", store.get(id));
+		Assert.assertTrue(library.getAllIdentifiers().contains(id));
+	}
+
+	/**
+	 * A correction that makes an incomplete record complete (a key a person states, where the key
+	 * estimate was owed) puts it back in the complete set with the same write.
+	 */
+	@Test(timeout = 180000)
+	public void correctionCompletingARecordMakesItVisible() {
+		String id = identifier();
+		library.getWaveDetailsFactory().setKeyEstimator(new StubKeyEstimator("key-a"));
+		library.update(id, details -> { });
+		Assert.assertFalse("a record owing a key estimate is complete", library.getAllIdentifiers().contains(id));
+
+		library.update(id, details -> details.setKeyOverride(USER_KEY));
+		Assert.assertTrue("the completed record is not visible", library.getAllIdentifiers().contains(id));
+		Assert.assertEquals(List.of(id), library.allDetails().map(WaveDetails::getIdentifier).toList());
+	}
+
+	/** {@link AudioLibrary#include} and {@link AudioLibrary#persist} are reported to record listeners. */
+	@Test(timeout = 180000)
+	public void includeAndPersistAreReported() {
+		WaveDetails details = store.get(identifier());
+		List<WaveDetails> heard = Collections.synchronizedList(new ArrayList<>());
+		library.addRecordListener(heard::add);
+
+		library.include(details);
+		library.persist(details);
+		Assert.assertEquals(List.of(details, details), heard);
+	}
+
+	/**
+	 * A cleanup counts only the records it cleaned: one removed since the scan, or already cleaned
+	 * by another cleanup made from an earlier scan, is neither written nor counted.
+	 */
+	@Test(timeout = 180000)
+	public void cleanupCountsOnlyRecordsItCleaned() {
+		String id = identifier();
+		addOldModelFeatures(id);
+		WaveFeatureCleanup first = WaveFeatureCleanup.report(library, MODEL);
+		WaveFeatureCleanup second = WaveFeatureCleanup.report(library, MODEL);
+		Assert.assertEquals(1, first.itemCount());
+		Assert.assertEquals(1, second.itemCount());
+
+		List<WaveDetails> heard = Collections.synchronizedList(new ArrayList<>());
+		library.addRecordListener(heard::add);
+		Assert.assertEquals(1, first.remove());
+		Assert.assertEquals("an already-cleaned record was counted", 0, second.remove());
+		Assert.assertEquals("an unchanged record was written", 1, heard.size());
+		Assert.assertEquals(List.of(MODEL), List.copyOf(store.get(id).getFeatureModelIdentifiers()));
+
+		addOldModelFeatures(id);
+		WaveFeatureCleanup third = WaveFeatureCleanup.report(library, MODEL);
+		Assert.assertEquals(1, third.itemCount());
+		library.remove(id);
+		Assert.assertEquals("a removed record was counted", 0, third.remove());
+		Assert.assertNull("the cleanup recreated the removed record", store.get(id));
+	}
+
+	/**
+	 * Gives the record a feature set of a model other than the current one.
+	 *
+	 * @param id the record's identifier
+	 */
+	private void addOldModelFeatures(String id) {
+		library.update(id, details -> details.putFeatures(
+				new WaveFeatures("old-model", 1.0, 1, 2, 2, new PackedCollection(2, 2))));
 	}
 
 	/**

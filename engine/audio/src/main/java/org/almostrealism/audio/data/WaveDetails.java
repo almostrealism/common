@@ -168,20 +168,35 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	private Double rank;
 
+	/**
+	 * Guards every change to the instrument, key and tempo slots, their estimator versions and
+	 * correction revisions. A library without a store hands the same instance to an analysis job
+	 * (which writes computed slots) and to a person's correction (which writes override slots);
+	 * each change replaces an immutable {@link OverridableValue}, so without this lock one of two
+	 * concurrent read-modify-writes of the same slot would be lost.
+	 */
+	private final Object slots = new Object();
+
 	/** Instrument/type classification: computed and user-override slots. */
-	private OverridableValue<InstrumentClassification> instrument = OverridableValue.empty();
+	private volatile OverridableValue<InstrumentClassification> instrument = OverridableValue.empty();
 
 	/** Musical key: computed and user-override slots. */
-	private OverridableValue<MusicalKey> key = OverridableValue.empty();
+	private volatile OverridableValue<MusicalKey> key = OverridableValue.empty();
 
 	/** Tempo: computed and user-override slots. */
-	private OverridableValue<Tempo> tempo = OverridableValue.empty();
+	private volatile OverridableValue<Tempo> tempo = OverridableValue.empty();
 
 	/** The key estimator version the computed key was produced under; empty when never estimated. */
-	private String keyEstimatorVersion = "";
+	private volatile String keyEstimatorVersion = "";
 
 	/** The tempo estimator version the computed tempo was produced under; empty when never estimated. */
-	private String tempoEstimatorVersion = "";
+	private volatile String tempoEstimatorVersion = "";
+
+	/** Counts changes to the key correction (set, explicit none or removed); see {@link #copyUserFieldsFrom}. */
+	private volatile int keyCorrectionRevision;
+
+	/** Counts changes to the tempo correction (set, explicit none or removed); see {@link #copyUserFieldsFrom}. */
+	private volatile int tempoCorrectionRevision;
 
 	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
 	private SampleOrigin origin;
@@ -1119,7 +1134,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param value the classification produced by analysis, or {@code null} to clear it
 	 */
-	public void setComputedInstrument(InstrumentClassification value) { instrument = instrument.withComputed(value); }
+	public void setComputedInstrument(InstrumentClassification value) {
+		synchronized (slots) { instrument = instrument.withComputed(value); }
+	}
 
 	/**
 	 * Returns the user correction of the instrument/type.
@@ -1133,7 +1150,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param value the label a person assigned, or {@code null} to remove the correction
 	 */
-	public void setInstrumentOverride(InstrumentClassification value) { instrument = instrument.withOverride(value); }
+	public void setInstrumentOverride(InstrumentClassification value) {
+		synchronized (slots) { instrument = instrument.withOverride(value); }
+	}
 
 	/**
 	 * Returns whether the resolved instrument/type is a user correction.
@@ -1147,7 +1166,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * user correction: {@link #isInstrumentUserSet()} is true and
 	 * {@link #getInstrument()} is {@code null}. The computed slot is kept.
 	 */
-	public void setInstrumentOverrideNone() { instrument = instrument.withOverrideNone(); }
+	public void setInstrumentOverrideNone() {
+		synchronized (slots) { instrument = instrument.withOverrideNone(); }
+	}
 
 	/**
 	 * Returns whether a person stated this sample has no instrument/type.
@@ -1184,7 +1205,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param value the key produced by analysis, or {@code null} to clear it
 	 */
-	public void setComputedKey(MusicalKey value) { key = key.withComputed(value); }
+	public void setComputedKey(MusicalKey value) {
+		synchronized (slots) { key = key.withComputed(value); }
+	}
 
 	/**
 	 * Returns the user correction of the key.
@@ -1202,8 +1225,11 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * @param value the key a person assigned, or {@code null} to remove the correction
 	 */
 	public void setKeyOverride(MusicalKey value) {
-		if (value == null && key.isUserSet()) keyEstimatorVersion = "";
-		key = key.withOverride(value);
+		synchronized (slots) {
+			if (value == null && key.isUserSet()) keyEstimatorVersion = "";
+			key = key.withOverride(value);
+			keyCorrectionRevision++;
+		}
 	}
 
 	/**
@@ -1220,7 +1246,12 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * {@link #setKeyOverride(MusicalKey) setKeyOverride(null)} clears the stored key
 	 * estimator version, as for any other correction.
 	 */
-	public void setKeyOverrideNone() { key = key.withOverrideNone(); }
+	public void setKeyOverrideNone() {
+		synchronized (slots) {
+			key = key.withOverrideNone();
+			keyCorrectionRevision++;
+		}
+	}
 
 	/**
 	 * Returns whether a person stated this sample has no key.
@@ -1257,7 +1288,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param value the tempo produced by analysis, or {@code null} to clear it
 	 */
-	public void setComputedTempo(Tempo value) { tempo = tempo.withComputed(value); }
+	public void setComputedTempo(Tempo value) {
+		synchronized (slots) { tempo = tempo.withComputed(value); }
+	}
 
 	/**
 	 * Returns the user correction of the tempo.
@@ -1275,8 +1308,11 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * @param value the tempo a person assigned, or {@code null} to remove the correction
 	 */
 	public void setTempoOverride(Tempo value) {
-		if (value == null && tempo.isUserSet()) tempoEstimatorVersion = "";
-		tempo = tempo.withOverride(value);
+		synchronized (slots) {
+			if (value == null && tempo.isUserSet()) tempoEstimatorVersion = "";
+			tempo = tempo.withOverride(value);
+			tempoCorrectionRevision++;
+		}
 	}
 
 	/**
@@ -1293,7 +1329,12 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * {@link #setTempoOverride(Tempo) setTempoOverride(null)} clears the stored tempo
 	 * estimator version, as for any other correction.
 	 */
-	public void setTempoOverrideNone() { tempo = tempo.withOverrideNone(); }
+	public void setTempoOverrideNone() {
+		synchronized (slots) {
+			tempo = tempo.withOverrideNone();
+			tempoCorrectionRevision++;
+		}
+	}
 
 	/**
 	 * Returns whether a person stated this sample has no tempo.
@@ -1312,10 +1353,12 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * <p>The key and tempo estimator versions travel with their corrections. Removing
 	 * a correction clears its attribute's version so the next pass re-estimates it; an
-	 * analysis that started while the correction was present skipped that attribute and
-	 * still holds the old version. So when the user-set state of the key (or tempo)
-	 * differs between the two records, the stored record's correction <em>and</em>
-	 * estimator version are kept.</p>
+	 * analysis that started before the correction changed may hold an older version. Every
+	 * change to a correction advances that attribute's
+	 * {@linkplain #getKeyCorrectionRevision() correction revision}, so when the revision of the
+	 * key (or tempo) differs between the two records — even if the correction was set and
+	 * removed again, ending in the same user-set state — the stored record's correction,
+	 * estimator version <em>and</em> revision are kept.</p>
 	 *
 	 * @param stored the record currently held by the store; ignored when {@code null}
 	 *               or this same instance
@@ -1323,14 +1366,57 @@ public class WaveDetails implements CodeFeatures, Node {
 	public void copyUserFieldsFrom(WaveDetails stored) {
 		if (stored == null || stored == this) return;
 
-		rank = stored.rank;
-		instrument = instrument.withUserCorrectionOf(stored.instrument);
+		synchronized (slots) {
+			rank = stored.rank;
+			instrument = instrument.withUserCorrectionOf(stored.instrument);
 
-		if (key.isUserSet() != stored.key.isUserSet()) keyEstimatorVersion = stored.keyEstimatorVersion;
-		key = key.withUserCorrectionOf(stored.key);
+			if (keyCorrectionRevision != stored.keyCorrectionRevision || key.isUserSet() != stored.key.isUserSet()) {
+				keyEstimatorVersion = stored.keyEstimatorVersion;
+				keyCorrectionRevision = stored.keyCorrectionRevision;
+			}
+			key = key.withUserCorrectionOf(stored.key);
 
-		if (tempo.isUserSet() != stored.tempo.isUserSet()) tempoEstimatorVersion = stored.tempoEstimatorVersion;
-		tempo = tempo.withUserCorrectionOf(stored.tempo);
+			if (tempoCorrectionRevision != stored.tempoCorrectionRevision || tempo.isUserSet() != stored.tempo.isUserSet()) {
+				tempoEstimatorVersion = stored.tempoEstimatorVersion;
+				tempoCorrectionRevision = stored.tempoCorrectionRevision;
+			}
+			tempo = tempo.withUserCorrectionOf(stored.tempo);
+		}
+	}
+
+	/**
+	 * Returns how many times the key correction has changed (set, explicit none or removed).
+	 * Persisted with the record so an analysis job can tell, from two copies of it, whether the
+	 * correction changed in between ({@link #copyUserFieldsFrom(WaveDetails)}).
+	 *
+	 * @return the key correction revision
+	 */
+	public int getKeyCorrectionRevision() { return keyCorrectionRevision; }
+
+	/**
+	 * Restores the key correction revision of a stored record; called after its corrections.
+	 *
+	 * @param revision the persisted revision
+	 */
+	public void setKeyCorrectionRevision(int revision) {
+		synchronized (slots) { keyCorrectionRevision = revision; }
+	}
+
+	/**
+	 * Returns how many times the tempo correction has changed; the tempo counterpart of
+	 * {@link #getKeyCorrectionRevision()}.
+	 *
+	 * @return the tempo correction revision
+	 */
+	public int getTempoCorrectionRevision() { return tempoCorrectionRevision; }
+
+	/**
+	 * Restores the tempo correction revision of a stored record; called after its corrections.
+	 *
+	 * @param revision the persisted revision
+	 */
+	public void setTempoCorrectionRevision(int revision) {
+		synchronized (slots) { tempoCorrectionRevision = revision; }
 	}
 
 	/**
@@ -1345,7 +1431,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param version the key estimator version ({@code null} is stored as an empty string)
 	 */
-	public void setKeyEstimatorVersion(String version) { this.keyEstimatorVersion = version == null ? "" : version; }
+	public void setKeyEstimatorVersion(String version) {
+		synchronized (slots) { this.keyEstimatorVersion = version == null ? "" : version; }
+	}
 
 	/**
 	 * Returns the tempo estimator version the computed tempo was produced under.
@@ -1359,7 +1447,9 @@ public class WaveDetails implements CodeFeatures, Node {
 	 *
 	 * @param version the tempo estimator version ({@code null} is stored as an empty string)
 	 */
-	public void setTempoEstimatorVersion(String version) { this.tempoEstimatorVersion = version == null ? "" : version; }
+	public void setTempoEstimatorVersion(String version) {
+		synchronized (slots) { this.tempoEstimatorVersion = version == null ? "" : version; }
+	}
 
 	/**
 	 * Returns whether an origin has been recorded for this sample.

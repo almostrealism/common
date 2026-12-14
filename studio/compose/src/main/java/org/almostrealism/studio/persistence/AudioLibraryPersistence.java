@@ -821,6 +821,8 @@ public class AudioLibraryPersistence {
 		if (!details.getTempoValue().isEmpty()) data.setTempo(encodeTempo(details.getTempoValue()));
 		data.setKeyEstimatorVersion(details.getKeyEstimatorVersion());
 		data.setTempoEstimatorVersion(details.getTempoEstimatorVersion());
+		data.setKeyCorrectionRevision(details.getKeyCorrectionRevision());
+		data.setTempoCorrectionRevision(details.getTempoCorrectionRevision());
 		if (details.hasOrigin()) data.setOrigin(encodeOrigin(details.getOrigin()));
 		if (audioPrecision != null) {
 			data.setData(CollectionEncoder.encode(details.getData(), audioPrecision));
@@ -937,6 +939,9 @@ public class AudioLibraryPersistence {
 		}
 		details.setKeyEstimatorVersion(data.getKeyEstimatorVersion());
 		details.setTempoEstimatorVersion(data.getTempoEstimatorVersion());
+		// After the corrections, whose setters advance the revisions
+		details.setKeyCorrectionRevision(data.getKeyCorrectionRevision());
+		details.setTempoCorrectionRevision(data.getTempoCorrectionRevision());
 		if (data.hasOrigin()) details.setOrigin(decodeOrigin(data.getOrigin()));
 		if (data.hasData()) details.setData(CollectionEncoder.decode(data.getData()));
 		return details;

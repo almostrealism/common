@@ -388,9 +388,9 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Adds a listener told about every record an analysis job or {@link #update} writes, once
-	 * written, on the writing thread (the analysis thread for jobs); it must return quickly and
-	 * must not modify the record.
+	 * Adds a listener told about every record written (by an analysis job, {@link #update},
+	 * {@link #include} or {@link #persist}), on the writing thread while the record's lock is held,
+	 * so one record's writes are reported in order; it must return quickly and must not modify the record.
 	 *
 	 * @param listener the listener to add
 	 */
@@ -416,12 +416,24 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * @return the written record, or {@code null} when no record exists for the identifier
 	 */
 	public WaveDetails update(String identifier, Consumer<WaveDetails> change) {
-		return writes.update(identifier, this::resolveDetails, change, this::persist);
+		Objects.requireNonNull(change);
+		return updateIf(identifier, details -> { change.accept(details); return true; });
 	}
 
-	/** Writes a job-computed record, keeping corrections made meanwhile ({@link RecordWrites#writeAnalysed}). */
-	private void persistAnalysed(WaveDetails details) {
-		writes.writeAnalysed(details, id -> store == null ? null : store.get(id), this::persist);
+	/**
+	 * {@link #update} that writes (and notifies) only when {@code change} returns {@code true}.
+	 *
+	 * @param identifier the content identifier of the record to change
+	 * @param change     the change to apply; returns whether it changed the record
+	 * @return the written record, or {@code null} when there is no record or no change
+	 */
+	public WaveDetails updateIf(String identifier, Predicate<WaveDetails> change) {
+		return writes.update(identifier, this::resolveDetails, change, this::store);
+	}
+
+	/** Writes a job-computed record ({@link RecordWrites#writeAnalysed}); false when it was removed meanwhile. */
+	private boolean persistAnalysed(WaveDetails details, long ticket) {
+		return writes.writeAnalysed(details, ticket, id -> store == null ? null : store.get(id), this::store);
 	}
 
 	/**
@@ -712,39 +724,26 @@ public class AudioLibrary implements ConsoleFeatures {
 	/**
 	 * Adds pre-computed {@link WaveDetails} to this library.
 	 *
-	 * <p>The details are indexed by their content identifier. This method is
-	 * typically called when loading pre-computed data from external sources.</p>
+	 * <p>The details are indexed by their content identifier, typically when loading
+	 * pre-computed data from external sources; {@link #find(String)} then resolves
+	 * identifiers back to file paths (when the file tree holds the audio files).</p>
 	 *
-	 * <p>After including details, use {@link #find(String)} to resolve identifiers
-	 * back to file paths (requires the file tree to be populated with the
-	 * corresponding audio files).</p>
-	 *
-	 * <p>A record that is not complete for the current model is dropped from the
-	 * complete set before it is written, so replacing a complete record with an
-	 * incomplete one is recomputed rather than trusted.</p>
+	 * <p>The completeness index is updated with the write ({@link #indexed}). The write
+	 * takes the record's lock and is reported to record listeners.</p>
 	 *
 	 * @param details the WaveDetails to add (must have non-null identifier)
 	 * @throws IllegalArgumentException if details.getIdentifier() is null
 	 */
 	public void include(WaveDetails details) {
-		if (details.getIdentifier() == null) {
-			throw new IllegalArgumentException();
-		}
+		if (details.getIdentifier() == null) throw new IllegalArgumentException();
 
-		boolean complete = isComplete(details);
-		if (!complete) completeIdentifiers.remove(details.getIdentifier());
-
-		if (store != null) {
-			store.put(details.getIdentifier(), details);
-		} else {
-			detailsCache.put(details.getIdentifier(), details);
-		}
-
-		if (complete) completeIdentifiers.add(details.getIdentifier());
-
-		if (details.isPersistent()) {
-			persistentIdentifiers.add(details.getIdentifier());
-		}
+		writes.write(details, d -> {
+			indexed(d, () -> {
+				if (store != null) store.put(d.getIdentifier(), d);
+				else detailsCache.put(d.getIdentifier(), d);
+			});
+			if (d.isPersistent()) persistentIdentifiers.add(d.getIdentifier());
+		});
 	}
 
 	/**
@@ -755,20 +754,19 @@ public class AudioLibrary implements ConsoleFeatures {
 	 * <p>This is the inverse of {@link #include(WaveDetails)} and the
 	 * store-backed analysis path, used to undo a partially-applied batch of
 	 * additions (for example, rolling back a multi-layer group save when a
-	 * later member fails). Removing an unknown identifier is a no-op.</p>
+	 * later member fails). Removing an unknown identifier is a no-op. The removal takes the
+	 * record's lock, and an analysis that began before it does not recreate the record
+	 * ({@link RecordWrites#remove}).</p>
 	 *
 	 * @param identifier the content identifier to remove
 	 */
 	public void remove(String identifier) {
-		if (identifier == null) return;
-
-		if (store != null) {
-			store.delete(identifier);
-		}
-
-		detailsCache.evict(identifier);
-		completeIdentifiers.remove(identifier);
-		persistentIdentifiers.remove(identifier);
+		writes.remove(identifier, id -> {
+			if (store != null) store.delete(id);
+			detailsCache.evict(id);
+			completeIdentifiers.remove(id);
+			persistentIdentifiers.remove(id);
+		});
 	}
 
 	// ── Identifier-based retrieval (primary API) ─────────────────────
@@ -995,19 +993,21 @@ public class AudioLibrary implements ConsoleFeatures {
 				return null;
 			}
 
+			// Taken before the read, so a removal made while the job runs drops its write
+			long ticket = writes.begin();
 			String id = provider.getIdentifier();
 			WaveDetails details = store != null ? store.get(id) : detailsCache.get(id);
 
 			if (details == null) {
 				details = computeDetails(provider, null, persistent);
-				persistAnalysed(details);
+				if (!persistAnalysed(details, ticket)) return null;
 			}
 
 			// Recompute whenever the factory's completeness decision is not satisfied, so a
 			// version-bumped estimator reaches records already on disk (see computeDetails javadoc).
 			if (!factory.isComplete(details)) {
 				details = computeDetails(provider, details, persistent);
-				persistAnalysed(details);
+				if (!persistAnalysed(details, ticket)) return null;
 			}
 
 			if (isComplete(details)) {
@@ -1084,33 +1084,34 @@ public class AudioLibrary implements ConsoleFeatures {
 	}
 
 	/**
-	 * Re-persists a details item, keyed by its identifier: store-backed, written
-	 * to the store with a mean-pooled embedding vector (enabling HNSW
-	 * nearest-neighbour search); otherwise returned to the in-memory cache. Used
-	 * by the analysis path and by {@link WaveFeatureCleanup}, which mutates an
-	 * item in place and needs the change to survive a reload. A record that is not
-	 * complete for the current model is dropped from the complete set first, so it is
-	 * recomputed rather than trusted.
+	 * Re-persists a details item, keyed by its identifier: store-backed, written with a
+	 * mean-pooled embedding vector (enabling HNSW nearest-neighbour search); otherwise returned
+	 * to the in-memory cache. The completeness index is updated with the write
+	 * ({@link #indexed}); the write takes the record's lock and is reported to record listeners.
+	 * Change an existing record with {@link #update} instead, so a concurrent correction is kept.
 	 *
 	 * @param details the details to persist
 	 */
-	public void persist(WaveDetails details) {
-		String id = details.getIdentifier();
-		if (!isComplete(details)) completeIdentifiers.remove(id);
-		if (store == null) {
-			detailsCache.put(id, details);
-			return;
-		}
+	public void persist(WaveDetails details) { writes.write(details, this::store); }
 
-		String modelId = currentModelId();
-		PackedCollection embedding = details.meanPooledEmbedding(modelId);
-		if (embedding != null) {
-			// The store indexes the vector under the active model; make it the model the vector was pooled from
-			if (modelId != null) details.setActiveModelIdentifier(modelId);
-			store.put(id, details, embedding);
-		} else {
-			store.put(id, details);
-		}
+	/** The unlocked write behind {@link #persist}, {@link #update} and analysis writes. */
+	private void store(WaveDetails details) {
+		indexed(details, () -> {
+			if (store == null) detailsCache.put(details.getIdentifier(), details);
+			else store.putWithEmbedding(details.getIdentifier(), details, currentModelId());
+		});
+	}
+
+	/**
+	 * Runs {@code put}, keeping the completeness index in step: an incomplete record leaves the
+	 * complete set before it is written (so it is recomputed rather than trusted) and a complete
+	 * one joins it after (so a correction that completes a record makes it visible at once).
+	 */
+	private void indexed(WaveDetails details, Runnable put) {
+		boolean complete = isComplete(details);
+		if (!complete) completeIdentifiers.remove(details.getIdentifier());
+		put.run();
+		if (complete) completeIdentifiers.add(details.getIdentifier());
 	}
 
 	/**
