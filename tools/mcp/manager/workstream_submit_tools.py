@@ -1200,8 +1200,12 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     the job list alone can still block, and the override still exists. When the
     repository comes from the caller's ``repo_url`` (no workstream, or a
     repo-less one), the parsed org must pass ``_require_org_in_scope``, as for
-    the direct GitHub tools; an out-of-scope org is not looked up and
-    contributes no labels.
+    the direct GitHub tools, and the repository and branch must pass
+    ``_require_repo_in_scope``. The second gate matters because a branch owned
+    by an out-of-scope workstream is filtered out of the branch resolution, so
+    it arrives here with no workstream, and the org gate alone would pass
+    whenever the caller owns any other workstream in the same organization. An
+    address failing either gate is not looked up and contributes no labels.
 
     Args:
         resolved_ws: The resolved workstream dict (for its ``repoUrl`` and
@@ -1232,10 +1236,11 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     if ws_repo_url:
         server._set_github_org(resolved_ws)
     else:
-        # A caller-supplied repo_url must pass the same org gate as the direct
-        # GitHub tools; an out-of-scope org is simply not looked up.
+        # A caller-supplied repo_url must pass the org gate and the
+        # repository+branch gate; a branch another workspace owns is not read.
         try:
             server._require_org_in_scope(owner)
+            server._require_repo_in_scope(effective_repo_url, effective_branch)
         except PermissionError:
             return [], None
         server._current_github_org.set(owner)

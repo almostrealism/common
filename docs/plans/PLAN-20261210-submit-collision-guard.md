@@ -269,10 +269,12 @@ operator-only and an in-flight agent may set it.
 
 **`workstream_get_status`** today only scopes the workstream by id
 (`server._require_workstream_in_scope`) and reads its active/pending jobs by id — it does
-**not** load the workstream record, so it has no `repoUrl` or `defaultBranch` in hand. Get
-all three with a single `server._resolve_github_repo(workstream_id=workstream_id)` call (the
-same resolver §1 names, which reads `repoUrl` and `defaultBranch` off the workstream record
-and returns `(owner, repo, effective_branch, err)`). Then, after the job reads, do an open-PR
+**not** load the workstream record, so it has no `repoUrl` or `defaultBranch` in hand. Load
+it with `server._find_workstream(workstream_id)` and take the repository and branch only
+from that record — not through `server._resolve_github_repo`, whose local-git fallback
+would attach the server checkout's PR to a repo-less workstream (the shared
+`_open_pull_request` helper in `workstream_tools.py` does this for both
+`workstream_list` and `workstream_get_status`). Then, after the job reads, do an open-PR
 label lookup for that branch: call `server._find_open_pr_by_branch(owner, repo, branch)` and
 attach to the result:
 
@@ -293,7 +295,10 @@ keys to that dict, read from the raw PR object it already has (`raw_pr.get("labe
 of label *objects* (each with a `name`), as the GitHub PR payload returns them, so extract
 the names the way `github_pr_labels` does (`[label["name"] for label in ...]`) before
 exposing `labels` and before intersecting with `AGENT_DISPATCHED_PR_LABELS` for
-`agent_dispatched_labels`. Update the docstring's `pull_request` field list accordingly.
+`agent_dispatched_labels`. Because `_find_recent_pr_by_branch` returns the latest PR in any
+state, `agent_dispatched_labels` is empty unless that PR is open: a closed or merged PR's
+labels stay in `labels` but no longer mean an agent is working the branch. Update the
+docstring's `pull_request` field list accordingly.
 
 ### 3. Surfacing labels in `workstream_list`
 

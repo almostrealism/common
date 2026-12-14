@@ -485,7 +485,9 @@ normal caller decision, not a capability escalation, so an in-flight agent may s
 
 The same labels are surfaced in the read tools so the signal is visible before a
 submission is even attempted: `workstream_get_status` and `workstream_context` add a
-`pull_request` block with `labels`, `draft` and `agent_dispatched_labels`, and
+`pull_request` block with `labels`, `draft` and `agent_dispatched_labels` (in
+`workstream_context`, whose PR may be closed or merged, `agent_dispatched_labels` is
+empty unless the PR is open), and
 `workstream_list` attaches `pullRequestLabels` / `pullRequestDraft` /
 `agentDispatchedLabels` per entry when called with `include_pull_request_labels=true`
 (a client-side GitHub call per entry with an open PR — narrow the listing first).

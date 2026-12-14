@@ -291,6 +291,62 @@ class TestSubmitCollisionGuard(unittest.TestCase):
         mock_pr.assert_not_called()
         mock_post.assert_called_once()
 
+    @patch.object(server, "_require_repo_in_scope",
+                  side_effect=PermissionError("branch not in scope"))
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_out_of_scope_branch_in_in_scope_org_is_not_looked_up(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org,
+            mock_repo):
+        """A branch owned by an out-of-scope workstream resolves to no
+        workstream; the org gate passes (the caller owns another workstream in
+        the org) but the repository+branch gate refuses, so its PR labels are
+        never read and the controller decides the submission."""
+        mock_by_branch.return_value = None
+        mock_pr.return_value = _pr(["ci: auto-fix"])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Implement it",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/foreign",
+            create_workstream_if_missing=True,
+        )
+        self.assertTrue(result["ok"])
+        mock_org.assert_called_once_with("org")
+        mock_repo.assert_called_once_with(
+            "git@github.com:org/repo.git", "feature/foreign")
+        mock_pr.assert_not_called()
+        mock_get.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_require_repo_in_scope")
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_controller_post")
+    def test_in_scope_branch_passes_repo_gate_before_lookup(
+            self, mock_post, mock_by_branch, mock_get, mock_pr, mock_org,
+            mock_repo):
+        """When both gates pass for a caller-supplied repository, the PR is
+        looked up and a blocking label refuses the submission."""
+        mock_by_branch.return_value = None
+        mock_pr.return_value = _pr(["ci: implementing"])
+        result = server.workstream_submit_task(
+            prompt="Implement it",
+            repo_url="git@github.com:org/repo.git",
+            target_branch="feature/x",
+            create_workstream_if_missing=True,
+        )
+        self.assertFalse(result["ok"])
+        mock_repo.assert_called_once_with(
+            "git@github.com:org/repo.git", "feature/x")
+        mock_pr.assert_called_once_with("org", "repo", "feature/x")
+        mock_post.assert_not_called()
+
     @patch.object(server, "_require_workstream_in_scope")
     @patch.object(server, "_find_open_pr_by_branch")
     @patch.object(server, "_controller_get")
