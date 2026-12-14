@@ -733,14 +733,20 @@ public interface ArithmeticFeatures extends SlicingFeatures, ExpressionFeatures 
 	 * single-element result in [-1, 1]. A small constant (1e-6) is added to the product of
 	 * the magnitudes so a zero vector yields 0 rather than NaN.
 	 *
+	 * <p>Both inputs are re-traversed at axis 0 before reducing, because {@code sum()} and
+	 * {@link #magnitude(Producer)} reduce over each traversal item. An input traversed past
+	 * axis 0 (for example {@code cp(x).traverse(1)} or {@code cp(x).each()}) therefore still
+	 * yields one similarity over all of its elements rather than one per item.</p>
+	 *
 	 * @param a the first collection
 	 * @param b the second collection, with the same shape as {@code a}
 	 * @return a {@link CollectionProducer} computing the single-element cosine similarity
 	 */
 	default CollectionProducer cosineSimilarity(Producer<PackedCollection> a, Producer<PackedCollection> b) {
-		// TODO(review): sum()/magnitude() reduce per traversal item, not all elements, if an input is traversed past axis 0
-		CollectionProducer dotProduct = multiply(a, b).sum();
-		return dotProduct.divide(magnitude(a).multiply(magnitude(b)).add(1e-6));
+		CollectionProducer flatA = traverse(0, a);
+		CollectionProducer flatB = traverse(0, b);
+		CollectionProducer dotProduct = multiply(flatA, flatB).sum();
+		return dotProduct.divide(magnitude(flatA).multiply(magnitude(flatB)).add(1e-6));
 	}
 
 	/**

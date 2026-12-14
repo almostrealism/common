@@ -57,6 +57,27 @@ public class CosineSimilarityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Inputs traversed past axis 0 must still reduce over every element. Without
+	 * re-traversing at axis 0, {@code sum()} and {@code magnitude()} would reduce each
+	 * traversal item separately and yield one value per row (or per element for
+	 * {@code each()}).
+	 */
+	@Test(timeout = 60000)
+	public void traversedInputsReduceOverAllElements() {
+		PackedCollection a = pack(1.0, 0.0, 0.0, 2.0).reshape(2, 2);
+		PackedCollection b = pack(1.0, 1.0, 3.0, 0.0).reshape(2, 2);
+		double expected = 1.0 / (Math.sqrt(5.0) * Math.sqrt(11.0) + 1e-6);
+
+		PackedCollection rows = cp(a).traverse(1).cosineSimilarity(cp(b).traverse(1)).evaluate();
+		Assert.assertEquals(1, rows.getShape().getTotalSize());
+		assertEquals(expected, rows.toDouble(0));
+
+		PackedCollection each = cp(a).each().cosineSimilarity(cp(b).each()).evaluate();
+		Assert.assertEquals(1, each.getShape().getTotalSize());
+		assertEquals(expected, each.toDouble(0));
+	}
+
+	/**
 	 * Identical inputs must have similarity 1 and opposite inputs similarity -1, up to the
 	 * stabilizing constant added to the product of the magnitudes.
 	 */
