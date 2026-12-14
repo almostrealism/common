@@ -487,4 +487,25 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertEquals("see https://github.com:443/" + PrivateReferenceDetector.REDACTION + "/pull/4 now",
                 PrivateReferenceDetector.redactRepositoriesExcept(null, text));
     }
+
+    /**
+     * An empty port is no port: {@code https://github.com:/acme/closed} links
+     * to {@code acme/closed}, so it is found, judged private and redacted, while
+     * the SCP-like {@code git@github.com:acme/closed} still names the owner
+     * after the colon.
+     */
+    @Test(timeout = 10000)
+    public void emptyPortAfterTheHostIsNoPort() {
+        assertEquals(List.of("acme/closed-app", "acme/api", "acme/scp"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com:/acme/closed-app/pull/1 https://api.github.com:/repos/acme/api"
+                                + " git@github.com:acme/scp.git")));
+        String text = "see https://github.com:/acme/internal-tools/pull/1 now";
+        assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), detector.scan(text));
+        assertTrue(detector.isPrivateRepository("https://github.com:/acme/internal-tools"));
+        assertFalse(detector.isPrivateRepository("https://github.com:/acme/public-lib"));
+        assertEquals("see " + PrivateReferenceDetector.REDACTION + " now", detector.redact(text));
+        assertEquals("see https://github.com:/" + PrivateReferenceDetector.REDACTION + "/pull/1 now",
+                PrivateReferenceDetector.redactRepositoriesExcept(null, text));
+    }
 }

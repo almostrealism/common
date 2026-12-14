@@ -88,9 +88,12 @@ public final class PrivateReferenceDetector {
     /** A path separator: a slash, or a backslash, which a browser reads as one. */
     private static final String SEPARATOR = "[/\\\\]";
 
-    // TODO(review): an empty port (https://github.com:/acme/closed) is valid and browser-normalised but unmatched; consider [0-9]*.
-    /** An optional port after a host. */
-    private static final String PORT = "(?::[0-9]+)?";
+    /**
+     * An optional port after a host. The port may be empty, as in
+     * {@code https://github.com:/acme/closed}, which a browser reads as the
+     * host without a port.
+     */
+    private static final String PORT = "(?::[0-9]*)?";
 
     /**
      * A GitHub web or API host, with its optional port, up to the owner
@@ -117,7 +120,9 @@ public final class PrivateReferenceDetector {
      * segment before the owner, so on the web host {@code repos} is the owner:
      * {@code https://github.com/repos/acme} links to {@code repos/acme}. A host
      * followed by a colon and digits carries a port, so
-     * {@code https://github.com:443/acme/closed} links to {@code acme/closed};
+     * {@code https://github.com:443/acme/closed} links to {@code acme/closed},
+     * and an empty port is no port, so {@code https://github.com:/acme/closed}
+     * links to {@code acme/closed} as well;
      * the colon separates the owner only in the SCP-like form of a git remote
      * ({@code git@github.com:acme/closed}). A regular expression fragment,
      * case-insensitive.
