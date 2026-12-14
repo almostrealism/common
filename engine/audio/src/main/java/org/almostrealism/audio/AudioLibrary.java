@@ -1078,14 +1078,7 @@ public class AudioLibrary implements ConsoleFeatures {
 		}
 	}
 
-	/**
-	 * Atomically changes the stored record of the given content under the record's lock; see
-	 * {@link LibraryRecordChanges#update(String, Predicate)}.
-	 *
-	 * @param identifier the content identifier of the record
-	 * @param change     applied to the current record; returns whether it changed anything
-	 * @return {@code true} if a record exists and was changed and written back
-	 */
+	/** Atomically changes a stored record under its lock; see {@link LibraryRecordChanges#update}. */
 	public boolean update(String identifier, Predicate<WaveDetails> change) {
 		return changes.update(identifier, change);
 	}
