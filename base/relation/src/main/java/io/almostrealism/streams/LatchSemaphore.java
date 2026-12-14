@@ -112,6 +112,22 @@ public class LatchSemaphore implements Semaphore {
 	}
 
 	/**
+	 * Returns a completion that has already settled with {@code failure}: its {@link #waitFor()}
+	 * rethrows the failure at once, and work ordered after it does not run. This is how work that
+	 * failed before it could publish a completion of its own reports the failure to whatever is
+	 * ordered after it.
+	 *
+	 * @param failure the failure the work ended with
+	 * @return a settled completion that rethrows {@code failure}
+	 */
+	public static LatchSemaphore failed(Throwable failure) {
+		LatchSemaphore completion = new LatchSemaphore(1);
+		completion.fail(failure);
+		completion.countDown();
+		return completion;
+	}
+
+	/**
 	 * Returns true once the latch has been counted down to zero, that is, once the guarded work
 	 * has settled, successfully or not.
 	 *

@@ -47,14 +47,11 @@ public class Vertex extends Vector {
 	/** Accumulated surface normal for this vertex, used for smooth shading. */
 	private final Vector n = new Vector();
 
-	/** Red component of the vertex color (0.0-1.0). */
-	private double r;
-
-	/** Green component of the vertex color (0.0-1.0). */
-	private double g;
-
-	/** Blue component of the vertex color (0.0-1.0). */
-	private double b;
+	/**
+	 * Color of this vertex. The storage is updated in place by {@link #setColor(RGB)}, so a
+	 * computation built over {@link #getColor()} reads the color current at evaluation time.
+	 */
+	private final RGB color = new RGB();
 
 	/**
 	 * Constructs a new {@link Vertex} at the origin with a zero normal and black color.
@@ -78,17 +75,17 @@ public class Vertex extends Vector {
 	 * @param c the color to assign to this vertex
 	 */
 	public void setColor(RGB c) {
-		this.r = c.getRed();
-		this.g = c.getGreen();
-		this.b = c.getBlue();
+		this.color.set(0, c.getRed(), c.getGreen(), c.getBlue());
 	}
 
 	/**
-	 * Returns the color of this vertex as an {@link RGB} object.
+	 * Returns the color of this vertex. Like {@link #getNormal()}, this is the vertex's own
+	 * storage rather than a copy: later calls to {@link #setColor(RGB)} are visible through it,
+	 * including to producers built over it before the change.
 	 *
 	 * @return the vertex color
 	 */
-	public RGB getColor() { return new RGB(this.r, this.g, this.b); }
+	public RGB getColor() { return color; }
 
 	/**
 	 * Returns the color of this vertex scaled by the specified factor.
@@ -97,7 +94,9 @@ public class Vertex extends Vector {
 	 * @param d the scale factor to apply to each color component
 	 * @return a new {@link RGB} with scaled color values
 	 */
-	public RGB getColor(double d) { return new RGB(d * this.r, d * this.g, d * this.b); }
+	public RGB getColor(double d) {
+		return new RGB(d * color.getRed(), d * color.getGreen(), d * color.getBlue());
+	}
 
 	/**
 	 * Sets the surface normal for this vertex.

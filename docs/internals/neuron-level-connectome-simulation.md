@@ -103,6 +103,35 @@ layout, and how an ordered collection is read as a kernel input, are described i
 [Dynamic Indexing](dynamic-indexing.md#sparse-matrices-compressed-sparse-row-ordering); this page
 relies on them rather than re-deriving them.
 
+### Event-driven propagation
+
+The forward product visits every stored synapse each step, whether or not its presynaptic neuron
+fired. When few neurons spike, `MatrixFeatures.scatterProduct` computes the same vector from the
+spiking neurons alone: given the **source-major** matrix `transpose(W)`, whose rows list each
+presynaptic neuron's *outgoing* edges, it launches one kernel thread per presynaptic neuron, and
+each active one adds its outgoing weights into its targets.
+
+```java
+OperationList propagate = scatterProduct(p(input), cp(outgoing), spikes);  // outgoing = transpose(W)
+```
+
+Two firing neurons may share a target, so every addition is an atomic accumulation
+(`io.almostrealism.code.AtomicAccumulation`, rendered by each backend's
+`LanguageOperations.atomicAccumulation`: a native atomic add on Metal and CUDA, a compare-and-swap
+loop on OpenCL and in native code; a backend that cannot express one refuses). The returned list
+first resets `input` to zero in place and then scatters, as two separately dispatched operations,
+because a kernel cannot order one thread's reset before another thread's addition. The scatter is
+an isolation target, so a compiling list the product is flattened into keeps the two in separate
+kernels once optimized; such a list must be optimized before it is run. `scatterAdd` is the
+scatter alone, which adds into what the destination holds. The order of concurrent additions is
+undefined, so the result equals `W s` exactly when every partial sum is exactly representable —
+as it is for the integer weights and a binary spike vector while sums stay below `2^24` at
+FP32 — and to within rounding otherwise. Neither path is selected automatically: `matmul` always
+takes the forward product, and a caller that knows its activity is sparse chooses
+`scatterProduct`. On Metal, with 50,000 neurons and 400 synapses each, the event-driven step is
+about five times faster at 0.1–1% activity and loses to the forward product once between a
+quarter and a half of the neurons fire.
+
 `NeuronConnectome` knows the file layout and nothing about dynamics. It owns the loaded tensors and
 the index collections of the ordering, exposes the body id and annotations of every neuron
 (`getBodyId`, `getType`, `getSide`, `indexOf`, `indicesOfType`), builds an input-set `mask(...)` over a chosen
@@ -330,6 +359,42 @@ authors' `model.run_exp` run in Brian2 on the same connectome. It passes on Meta
 150 and 200 Hz: MN9 within 5%, a median relative difference of at most 1.3% and a 90th
 percentile of at most 4.3% over every neuron above 10 Hz.
 
+Each connectome also has a negative control: the experiment's rate (150 Hz), trials and synapse
+weight, given instead to as many positions spread evenly over the connectome, less any that fall on
+the stimulated class. The two controls carry different criteria:
+
+| Control | Input | Criterion | Measured on Metal |
+|---|---|---|---|
+| FlyWire 630, `nonGustatoryInputLeavesMn9Silent` | 21 positions, less the sugar GRNs | MN9 silent, 0 ± 0.5 Hz | 0.0 Hz |
+| MaleCNS, `maleCnsNonGustatoryInputIsSelectiveForMn9` | 77 positions, less the gustatory class (77 driven) | each MN9 at most 5% of its rate in the Brian2 150 Hz sugar reference | left 3.77 Hz (2.4% of 156.10 Hz), right 0.83 Hz (2.2% of 37.93 Hz) |
+
+MaleCNS is held to selectivity rather than silence because the published model itself is not silent
+there (section 7): the authors' `model.run_exp` in Brian2, given the identical control input, fires
+the left MN9 at 1.17 Hz and, in an independent repeat, 1.50 Hz (0.75% and 0.96% of its sugar rate),
+and no correct simulation can do better than the reference. A silence criterion on MaleCNS would test
+the model, not the platform. Shiu et al. (Nature, 2024) built and calibrated the model on FlyWire:
+the single-synapse weight `w_syn` is the model's only free parameter, and they chose it so that
+activating the sugar GRNs at 100 Hz drove MN9 to roughly 80% of its maximal firing. That one
+FlyWire-calibrated weight, applied unchanged to the denser MaleCNS connectome, is why MaleCNS
+ignites activity across much of the network under any input of the sugar-set size. What the paper
+validated is **input selectivity**, checked experimentally rather than against a silence criterion:
+of 11 predicted MN9 activators, 10 were confirmed in a 106-cell-type optogenetic screen, and 91%
+of 164 testable predictions held. The selectivity bound here is the faithful translation of that to
+a new connectome. The authors' own control is **shuffled connectivity** — the connectivity weights
+shuffled at random while preserving the global weight distribution — against which MN9 was activated
+in 100% of real-connectome simulations and in only 1 of 100 shuffled ones; **the paper reports no
+control that drives random non-gustatory neurons and requires MN9 to stay silent.** The authors also
+caution that absolute firing-rate predictions are unlikely to be accurate, so a criterion resting on
+the ratio of two rates, rather than on an absolute rate, is the appropriate one. The 5% fraction is the
+same relative scale as the MN9
+agreement tolerance above, a factor of 5–7 above both Brian2 runs, and still fails any model in which
+arbitrary input drives MN9 to a twentieth of its sugar response. The margin is not large: under this
+weaker input the activity varies widely between trials, and one Brian2 run on a different 77-neuron
+set (without the premotor neuron `GNG103`) reached a ratio of 4.5% on the left MN9. The test's input
+set and Poisson seed are fixed, so a rerun on the same host repeats its result, but a change to the
+spreading rule, the excluded class, the seed or the number of replicas puts the control on different
+input. The three MaleCNS comparisons, not the control, are what catch a platform regression.
+
 ---
 
 ## 7. Known limits
@@ -356,9 +421,13 @@ percentile of at most 4.3% over every neuron above 10 Hz.
   activity (about 13k neurons above 10 Hz) under any input of the size of the sugar GRN set. MN9
   still separates sugar input from other input by a factor of 20 or more, but the negative control
   finds it at a few hertz rather than silent, in Brian2 as in the platform. Under that weaker input
-  the trial-to-trial variance is large: two Brian2 runs differ by a median of about 24%. The
-  criterion for MaleCNS, or its adaptation (a synapse-count threshold or weight), is open tracker
-  work. The dataset tests
+  the trial-to-trial variance is large: two Brian2 runs differ by a median of about 24%. This is a
+  settled property of the published model on this connectome, not a platform defect: the MaleCNS
+  control is held to selectivity (section 6), and the model is run unchanged rather than adapted
+  with a synapse-count threshold or a MaleCNS-specific weight, neither of which the authors set or
+  the data determines. The calibration sweep below tried both and found neither gives a sparse
+  MaleCNS model that still drives both MN9s. The platform's MaleCNS results are therefore "the
+  published model on MaleCNS", not a biologically calibrated MaleCNS model. The dataset tests
   (`NeuronConnectomeDatasetTest`, `ConnectomeNetworkDatasetTest`) require their curated datasets on
   every host — a missing dataset fails the test, it is never gated into a skip — and are excluded
   from the pipeline profile as long-running.
@@ -373,6 +442,159 @@ percentile of at most 4.3% over every neuron above 10 Hz.
   [simulation-loop-examples.md](simulation-loop-examples.md#measured-overhead) for the full
   breakdown.
 
+### MaleCNS calibration sweep: min-count and `w_syn`
+
+This is a research study, not a gate: it does not change the MaleCNS comparisons, the MaleCNS
+negative control or the model the platform runs. It asks whether a synapse-count threshold or a
+MaleCNS-specific synapse weight would bring the published model into a sparse regime on MaleCNS
+comparable to the one it has on FlyWire 630. The criteria and sweep points below were fixed
+**before** any MaleCNS run of the sweep; the only data read before fixing them were the FlyWire 630
+Brian2 sugar references, which supply the comparison values.
+
+**Method.** Every run is the authors' `model.run_exp`, unchanged, through `brian2_reference.py
+experiment`, with Poisson input to the 77 MaleCNS sugar GRNs (cell types `LB3a`–`LB3d`, both sides),
+**30 trials** of 1 s each, at **100 Hz and 200 Hz** (the input rates at the ends of the FlyWire
+reference sweep, which has 233–295 neurons above 10 Hz). `brian2_reference.py summarize` computes
+every quantity below from the run's spike table. A connectome with a threshold `k` is a new
+`connectome_csr.py --min-count k` conversion under `models-derived/male-cns/`; the shared
+`male-cns/csr` is never reconverted. MN9 is the two MaleCNS MN9s (body ids 10331 and 16949); a
+criterion on MN9 must hold for **each** of them.
+
+**FlyWire 630 comparison values** (the existing 30-trial Brian2 references, `w_syn` 0.275 mV):
+
+| Input | Neurons above 10 Hz (incl. the 21 driven) | MN9 rate | MN9 onset median / IQR |
+|---|---|---|---|
+| 100 Hz | 233 | 66.5 Hz | 38.6 / 7.7 ms |
+| 150 Hz | 268 | 82.7 Hz | 30.7 / 4.1 ms |
+| 200 Hz | 295 | 92.7 Hz | 27.5 / 3.4 ms |
+
+**Pre-registered criteria.** A sweep point passes only if all three hold at both 100 Hz and 200 Hz.
+The negative control is deliberately not a criterion.
+
+1. **Sugar drives MN9:** each MN9 fires at a mean rate above 10 Hz over the 30 trials.
+2. **Comparable sparsity:** the number of neurons whose mean rate is above 10 Hz (driven neurons
+   included, as in the FlyWire count) lies within a factor of two of FlyWire's at the same input
+   rate: 117–466 at 100 Hz, 148–590 at 200 Hz. The factor of two allows for MaleCNS including the
+   ventral nerve cord and driving 77 rather than 21 neurons.
+3. **Stable onset:** each MN9 fires in at least 27 of the 30 trials, and the interquartile range
+   over trials of its first-spike time is at most twice FlyWire's at the same input rate, and never
+   required below 10 ms: at most 15.3 ms at 100 Hz, at most 10 ms at 200 Hz.
+
+**Pre-registered sweep points.**
+
+| Point | Connectome | `w_syn` |
+|---|---|---|
+| A | `--min-count 1` (the existing conversion; its existing 30-trial references are reused) | 0.275 mV |
+| B | `--min-count 2` | 0.275 mV |
+| C | `--min-count 3` | 0.275 mV |
+| D | `--min-count 5` | 0.275 mV |
+| E | `--min-count 1` | 0.153 mV, 0.275 x 414.4 / 743.6, scaled by synapse density |
+| F | `--min-count 1` | the paper's rule, calibrated as below |
+
+**The paper's rule (point F).** Shiu et al. chose `w_syn` so that 100 Hz sugar GRN input gives
+roughly 80% of maximal MN9 firing. Here "maximal" is the MN9 rate under 200 Hz input at the same
+`w_syn`, the highest rate of the published sweep, and the MaleCNS MN9 rate is the mean of the two
+MN9s. Under this definition the published 0.275 mV gives 66.5 / 92.7 = 0.72 on FlyWire 630. The
+target ratio is 0.80, accepted within 0.72–0.88. The search uses 10-trial runs: starting from the
+ratios of points A and E (if either is already within the band, it is point F), it halves `w_syn`
+until the ratio falls below 0.88, then bisects the bracketing interval geometrically for at most
+three steps, and takes the first `w_syn` whose ratio is within the band (or, failing that, the one
+closest to 0.80). That `w_syn` is then run at 30 trials and judged by the three criteria. Because
+`--synapse-weight` also sets the authors' Poisson kick (`w_syn * f_poi`), a lower `w_syn` keeps the
+kick above the 7 mV from rest to threshold for any `w_syn` above 0.028 mV.
+
+**Results.** All runs are Brian2 `model.run_exp`, 30 trials, under
+`models-derived/male-cns/calibration/` on the node that holds the dataset; `brian2_reference.py
+summarize --watch 10331,16949` printed every number below. MN9 L is body 10331 and MN9 R is body
+16949. "Active" counts neurons above 10 Hz over all trials, driven neurons included (the 77 driven
+neurons are among them in every run). The thresholded conversions keep the neurons and drop edges:
+
+| Connectome | Edges per neuron | Synapses per neuron |
+|---|---|---|
+| FlyWire 630 | 115.3 | 414.4 |
+| MaleCNS `--min-count 1` | 152.8 | 743.6 |
+| MaleCNS `--min-count 2` | 91.4 | 682.1 |
+| MaleCNS `--min-count 3` | 62.9 | 625.2 |
+| MaleCNS `--min-count 5` | 37.3 | 538.6 |
+
+Point A, `--min-count 1`, 0.275 mV (the existing references):
+
+| Input | Active | MN9 L rate, trials, onset median / IQR | MN9 R rate, trials, onset median / IQR |
+|---|---|---|---|
+| 100 Hz | 13,842 | 143.7 Hz, 30/30, 22.0 / 2.0 ms | 30.7 Hz, 30/30, 41.9 / 9.6 ms |
+| 200 Hz | 13,767 | 159.4 Hz, 30/30, 19.2 / 0.8 ms | 40.5 Hz, 30/30, 37.1 / **11.7** ms |
+
+Point B, `--min-count 2`, 0.275 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 12,253 | 132.9 Hz, 30/30, 22.2 / 1.5 ms | 22.4 Hz, 30/30, 41.5 / 8.3 ms |
+| 200 Hz | 12,183 | 158.0 Hz, 30/30, 19.7 / 2.1 ms | 37.2 Hz, 30/30, 39.6 / **15.2** ms |
+
+Point C, `--min-count 3`, 0.275 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 11,349 | 145.3 Hz, 30/30, 22.4 / 1.4 ms | 24.4 Hz, 30/30, 47.6 / 7.0 ms |
+| 200 Hz | 11,279 | 161.3 Hz, 30/30, 19.5 / 0.8 ms | 31.8 Hz, 30/30, 42.6 / **12.3** ms |
+
+Point D, `--min-count 5`, 0.275 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 10,361 | 152.5 Hz, 30/30, 23.1 / 2.8 ms | 22.9 Hz, 30/30, 55.1 / 13.7 ms |
+| 200 Hz | 10,273 | 164.4 Hz, 30/30, 19.7 / 0.8 ms | 24.4 Hz, 30/30, 52.9 / **17.1** ms |
+
+Point E, `--min-count 1`, 0.153 mV:
+
+| Input | Active | MN9 L | MN9 R |
+|---|---|---|---|
+| 100 Hz | 6,391 | 65.8 Hz, 30/30, 43.9 / 5.3 ms | **0 Hz, 0/30** |
+| 200 Hz | 6,478 | 104.1 Hz, 30/30, 30.7 / 1.4 ms | **0 Hz, 0/30** |
+
+Point F, the paper's rule: the mean MN9 ratio, rate under 100 Hz over rate under 200 Hz, is
+87.22 / 99.95 = 0.873 at point A and 32.9 / 52.1 = 0.632 at point E. Point A is within the
+0.72–0.88 band, so under the pre-registered procedure point F **is** point A (0.275 mV), with the
+result above, and no 10-trial search was run.
+
+Verdicts against the pre-registered criteria (every point is judged at both rates):
+
+| Point | 1. Sugar drives MN9 | 2. Active within 117–466 / 148–590 | 3. Stable onset | Result |
+|---|---|---|---|---|
+| A (k 1, 0.275 mV) | pass | **fail** (13,842 / 13,767) | **fail** at 200 Hz (MN9 R IQR 11.7 ms) | fail |
+| B (k 2, 0.275 mV) | pass | **fail** (12,253 / 12,183) | **fail** at 200 Hz (15.2 ms) | fail |
+| C (k 3, 0.275 mV) | pass | **fail** (11,349 / 11,279) | **fail** at 200 Hz (12.3 ms) | fail |
+| D (k 5, 0.275 mV) | pass | **fail** (10,361 / 10,273) | **fail** at 200 Hz (17.1 ms) | fail |
+| E (k 1, 0.153 mV) | **fail** (MN9 R silent) | **fail** (6,391 / 6,478) | **fail** (MN9 R never fires) | fail |
+| F (= A, 0.275 mV) | pass | **fail** | **fail** at 200 Hz | fail |
+
+**Exploratory, not pre-registered.** Because the pre-registered rule landed on 0.275 mV at the edge
+of its band, one further weight was run to see what a ratio nearer 0.80 looks like: 0.205 mV, the
+geometric midpoint of points A and E, at `--min-count 1`. Its ratio is 59.4 / 75.0 = 0.792. It is
+active at 10,317 / 10,346 neurons, MN9 L 114.1 / 134.4 Hz (IQR 1.5 / 1.4 ms), MN9 R 4.8 / 15.7 Hz
+(30/30 trials, IQR 20.8 / 21.4 ms): it fails criterion 1 at 100 Hz, and criteria 2 and 3. Point B
+also happens to sit at 0.796.
+
+**Conclusion.** No sweep point passes; the published model has no point in this sweep at which it is
+sparse on MaleCNS. Criterion 2 fails everywhere by a factor of at least 11 over its upper bound: the
+lowest count, 6,391 at 0.153 mV, is still about 27 times FlyWire's 233. Neither knob reaches the
+FlyWire regime before it breaks the sugar response. Raising the synapse threshold to 5 removes 76%
+of the edges but only 28% of the synapses (538.6 per neuron, still above FlyWire's 414.4), and
+lowers the active count by a quarter (13.8k to 10.3k). Lowering the weight to the density-scaled
+0.153 mV halves the active count but silences MN9 R entirely. The left MN9 is strongly and reliably
+driven at every point, with an onset IQR of at most 5.3 ms. The right MN9 is the weakly driven one,
+and its onset jitter is what fails criterion 3 at 200 Hz. The dense regime itself is not
+intermittent: within each run the per-trial active count stays within about 6% of its median at
+0.275 mV, and within about 15% at 0.153 mV. The paper's calibration rule does not determine a
+MaleCNS weight under this definition: the ratio approaches 1 as MN9 L saturates, it is not monotone
+in the threshold (0.873, 0.796, 0.878, 0.929 for k = 1, 2, 3, 5), and the published weight gives
+0.72 on FlyWire, so the paper's "roughly 80%" probably uses a different maximal rate than the 200 Hz
+one used here. These results support the existing decision in this section and in section 6: run the
+published model unchanged and hold the MaleCNS control to selectivity, since neither a synapse-count
+threshold nor a scaled weight yields a calibrated sparse MaleCNS model. Only Brian2 was run for the
+sweep, because it is the model's own simulator and the `ConnectomeNetworkDatasetTest` comparisons
+already establish that the platform reproduces it on MaleCNS.
+
 ---
 
 ## 8. Related files
@@ -385,6 +607,7 @@ percentile of at most 4.3% over every neuron above 10 Hz.
 | `domain/biology/src/main/java/org/almostrealism/biology/neuron/ExponentialSynapseNeurons.java` | The exact-exponential LIF neuron `Block` |
 | `domain/biology/src/main/java/org/almostrealism/biology/neuron/PoissonInput.java` | The reproducible Poisson-input `Block` |
 | `compute/algebra/src/main/java/org/almostrealism/collect/CompressedRowTraversalOrdering.java` | The compressed-sparse-row ordering the matrix and the drive carry |
+| `compute/algebra/src/main/java/org/almostrealism/algebra/computations/SegmentedScatterAddComputation.java` | The event-driven (scatter-add) propagation from the active presynaptic neurons |
 | `studio/bioscience/scripts/connectome_csr.py` | Reduces each dataset to the signed CSR safetensors form |
 | `studio/bioscience/scripts/brian2_reference.py` | The Brian2 cross-validation oracle |
 | `studio/bioscience/src/test/java/org/almostrealism/bioscience/connectome/test/NeuronLevelConnectomeSimulationExamplesTest.java` | The worked example of this page and its assertions |

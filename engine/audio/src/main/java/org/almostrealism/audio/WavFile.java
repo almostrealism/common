@@ -511,6 +511,28 @@ public class WavFile implements AutoCloseable {
 		// Create a new file input stream for reading file data
 		wavFile.iStream = new FileInputStream(file);
 
+		try {
+			readHeader(wavFile);
+		} catch (IOException | RuntimeException e) {
+			wavFile.iStream.close();
+			throw e;
+		}
+
+		return wavFile;
+	}
+
+	/**
+	 * Parses the RIFF header of a WAV file whose input stream is open, leaving the
+	 * stream positioned at the start of the sample data and the reader ready to
+	 * read frames. {@link #openWavFile(File)} closes the stream when this throws,
+	 * so a malformed file does not leak an open file descriptor.
+	 *
+	 * @param wavFile the file being opened, with its input stream set
+	 * @throws IOException if the header is missing, malformed or unsupported
+	 */
+	private static void readHeader(WavFile wavFile) throws IOException {
+		File file = wavFile.file;
+
 		// Read the first 12 bytes of the file
 		int bytesRead = wavFile.iStream.read(wavFile.buffer, 0, 12);
 		if (bytesRead != 12) throw new IOException("Not enough wav file bytes for header");
@@ -640,8 +662,6 @@ public class WavFile implements AutoCloseable {
 		wavFile.bytesRead = 0;
 		wavFile.frameCounter = 0;
 		wavFile.readerState = ReaderState.READING;
-
-		return wavFile;
 	}
 
 	/**

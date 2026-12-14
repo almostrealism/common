@@ -226,6 +226,8 @@ CollectionProducer mel = logMelSpectrogram(fftSize, hopSize, sampleRate, numMelB
 `reflectPad` and `htkMelFilterbank` are available on their own, and `logMelFrames` computes the
 frames of a signal the caller has already padded (for example with
 `reflectPad(signal, padding, validLength)`, whose valid length is known only at run time).
+`onsetStrength(fftSize, hopSize, sampleRate, numMelBands, fMin, fMax, signal)` builds a log-mel
+spectral-flux onset-strength envelope on the same front end.
 
 #### Multidimensional FFT and Spectral Analysis (`SpectralFeatures`)
 `SpectralFeatures`, which `TemporalFeatures` extends, works on fields sampled on regular periodic
@@ -246,6 +248,10 @@ CollectionProducer lambda = dominantWavelength(field, dy, dx);       // single v
 
 // Periodic Poisson solve: laplacian(p) = f, zero-mean solution
 CollectionProducer p = poissonSolve(f, dy, dx);
+
+// Constant [numFreqBins, 12] chroma filter bank, and a Wiener-Khinchin circular autocorrelation
+CollectionProducer chroma = chromaFilterBank(fftSize, sampleRate, fMin, fMax);
+CollectionProducer acf = autocorrelation(signal);
 ```
 
 See [Spectral Analysis on Regular Grids](../../docs/internals/spectral-analysis.md) for the
@@ -494,7 +500,8 @@ TemporalRunner.enableIsolation = false;
 ### Core Interfaces
 - `Temporal` - Tick-based execution interface
 - `TemporalFeatures` - Convenience methods for creating operations
-- `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve
+- `SpectralFeatures` - N-D FFT, power and radial spectra, dominant wavelength, spectral Poisson solve, chroma filter bank, autocorrelation
+- `ResynthesisFeatures` - Window-sum-normalised inverse STFT (`istft`) and phase vocoder (`phaseVocoder`)
 - `Updatable` - Simple periodic update interface (legacy)
 
 ### Data Structures

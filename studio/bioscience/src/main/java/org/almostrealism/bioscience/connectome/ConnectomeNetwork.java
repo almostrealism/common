@@ -199,7 +199,9 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 	 * @param poissonRate the rate of the Poisson input to each stimulated neuron, in hertz
 	 * @param seed        the Poisson seed of the first trial
 	 * @param stimulated  the indices of the neurons driven by the Poisson input, possibly none
-	 * @throws IllegalArgumentException if there is no replica
+	 * @throws IllegalArgumentException if there is no replica, or the drive does not have one column
+	 *                                  per neuron; when construction fails after state has been
+	 *                                  allocated, that state is released before the failure is thrown
 	 */
 	public ConnectomeNetwork(NeuronConnectome connectome, PackedCollection drive,
 							 double synapseWeight, int replicas, double poissonRate, int seed,
@@ -214,37 +216,49 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 		this.connectome = connectome;
 		this.stimulated = stimulated.clone();
 		this.replicas = replicas;
-		this.step = new PackedCollection(1);
-		this.targets = new PackedCollection(shape(count));
-		this.ring = new PackedCollection(shape(delaySteps + 1, count));
-		this.totals = new PackedCollection(shape(n));
-		this.silence = drive == null ? new PackedCollection(shape(1, n)) : null;
-		this.drive = scheduled(drive == null ? silence : drive);
-
-		this.neurons = new ExponentialSynapseNeurons(count, DT, REST_POTENTIAL, RESET_POTENTIAL,
-				THRESHOLD_POTENTIAL, MEMBRANE_TIME, SYNAPTIC_TIME, REFRACTORY_PERIOD);
-		this.neurons.exemptFromRefractoryPeriod(targets);
 
 		try {
+			this.step = new PackedCollection(shape(1));
+			this.targets = new PackedCollection(shape(count));
+			this.ring = new PackedCollection(shape(delaySteps + 1, count));
+			this.totals = new PackedCollection(shape(n));
+			this.silence = drive == null ? new PackedCollection(shape(1, n)) : null;
+			this.drive = scheduled(drive == null ? silence : drive);
+
+			this.neurons = new ExponentialSynapseNeurons(count, DT, REST_POTENTIAL, RESET_POTENTIAL,
+					THRESHOLD_POTENTIAL, MEMBRANE_TIME, SYNAPTIC_TIME, REFRACTORY_PERIOD);
+			this.neurons.exemptFromRefractoryPeriod(targets);
 			this.poisson = new PoissonInput(poissonRate * 1e-3, DT, POISSON_SYNAPSES * synapseWeight,
 					targets, step, seed);
-		} catch (RuntimeException e) {
-			// release the state already allocated so an invalid Poisson argument does not leak it
-			step.destroy();
-			targets.destroy();
-			ring.destroy();
-			totals.destroy();
-			neurons.destroy();
-			if (silence != null) silence.destroy();
+
+			this.block = stepBlock(synapseWeight, delaySteps, count);
+		} catch (RuntimeException | Error e) {
+			try {
+				destroy();
+			} catch (RuntimeException | Error releaseFailure) {
+				e.addSuppressed(releaseFailure);
+			}
+
 			throw e;
 		}
+	}
 
+	/**
+	 * Builds the network step from {@link #PDSL_RESOURCE} over this network's state, with the
+	 * step's output discarded.
+	 *
+	 * @param synapseWeight the synaptic potential contributed by one synapse
+	 * @param delaySteps    the synaptic delay in steps
+	 * @param count         the number of neurons over every replica
+	 * @return the network step
+	 */
+	private Block stepBlock(double synapseWeight, int delaySteps, int count) {
 		CollectionProducer rows = c((double) (delaySteps + 1));
 		Map<String, Object> args = new HashMap<>();
 		args.put("weights", connectome.getWeights());
 		args.put("synapse_weight", synapseWeight);
 		args.put("ring", ring);
-		args.put("replica_shape", shape(replicas, n));
+		args.put("replica_shape", shape(replicas, connectome.getNeuronCount()));
 		args.put("read_row", mod(cp(step).add(c(1.0)), rows));
 		args.put("write_row", mod(cp(step), rows));
 		args.put("poisson", poisson);
@@ -252,8 +266,9 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parseResource(PDSL_RESOURCE);
-		this.block = loader.buildLayer(program, STEP_LAYER, shape(count), args);
-		this.block.getForward().setReceptor(spikes -> new OperationList("connectome-step-output"));
+		Block layer = loader.buildLayer(program, STEP_LAYER, shape(count), args);
+		layer.getForward().setReceptor(spikes -> new OperationList("connectome-step-output"));
+		return layer;
 	}
 
 	/**
@@ -431,16 +446,20 @@ public class ConnectomeNetwork implements Temporal, Setup, Destroyable, Collecti
 				.mapToLong(PackedCollection::getMemLength).sum();
 	}
 
-	/** Releases the runner, the neurons, the Poisson input and the network's own state. */
+	/**
+	 * Releases the runner, the neurons, the Poisson input and the network's own state. Only what
+	 * has been allocated is released, so the constructor calls this to release a network whose
+	 * construction failed part of the way.
+	 */
 	@Override
 	public void destroy() {
 		if (runner != null) runner.destroy();
-		poisson.destroy();
-		neurons.destroy();
-		ring.destroy();
-		totals.destroy();
-		targets.destroy();
-		step.destroy();
+		if (poisson != null) poisson.destroy();
+		if (neurons != null) neurons.destroy();
+		if (ring != null) ring.destroy();
+		if (totals != null) totals.destroy();
+		if (targets != null) targets.destroy();
+		if (step != null) step.destroy();
 		if (silence != null) silence.destroy();
 	}
 }

@@ -4,12 +4,11 @@ import io.almostrealism.code.ComputeContext;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessCollection;
-import io.almostrealism.concurrent.CompletionConsumer;
+import io.almostrealism.concurrent.Delivery;
 import io.almostrealism.concurrent.Submittable;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.FixedEvaluable;
-import io.almostrealism.streams.LatchSemaphore;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.profile.OperationInfo;
 import io.almostrealism.profile.OperationMetadata;
@@ -491,8 +490,8 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			Semaphore sourceOrder = sourceDestination == null ? order :
 					Semaphore.all(Arrays.asList(order, previousCopy));
 
-			Delivery delivery = new Delivery();
-			((StreamingEvaluable) source).request(new Object[0], sourceOrder, delivery);
+			Delivery<MemoryData> delivery =
+					Delivery.from((StreamingEvaluable<MemoryData>) source, sourceOrder);
 
 			Semaphore copy = transfer(delivery.awaitValue(), target, delivery.getCompletion());
 			previousCopy = sourceDestination == null ? null : copy;
@@ -598,53 +597,6 @@ public class MemoryDataCopy implements ParallelProcess<Process<?, Runnable>, Run
 			sourceInto = null;
 			previousCopy = null;
 		}
-	}
-
-	/**
-	 * Receives the result a {@link StreamingEvaluable} request delivers for the source of a
-	 * {@link Runner}, together with the completion of the work producing its contents.
-	 *
-	 * <p>A dispatch-backed request delivers on the requesting thread as soon as its dispatch has
-	 * been issued, so the result is normally available when the request returns. A request that
-	 * can only deliver once its work has finished (for example while output monitoring must read
-	 * the result) delivers later, with no outstanding completion, and is waited for.</p>
-	 *
-	 * <p>Waiting for a late delivery cannot stall on work that only the waiting thread would
-	 * flush: such a request is delivered from {@link Semaphore#onComplete(Runnable)}, whose
-	 * callback thread calls {@link Semaphore#waitFor()} on the completion it follows, and a
-	 * batching backend's completion commits its open command buffer there.</p>
-	 */
-	private static final class Delivery implements CompletionConsumer<MemoryData> {
-		/** Released once the result has been delivered. */
-		private final LatchSemaphore delivered = new LatchSemaphore(1);
-		/** The delivered result. */
-		private MemoryData value;
-		/** The completion of the work producing the result, or {@code null} if it has finished. */
-		private Semaphore completion;
-
-		@Override
-		public void accept(MemoryData value, Semaphore completion) {
-			this.value = value;
-			this.completion = completion;
-			delivered.countDown();
-		}
-
-		/**
-		 * Waits until the result has been delivered, and returns it.
-		 *
-		 * @return the delivered result
-		 */
-		private MemoryData awaitValue() {
-			delivered.waitForUninterruptibly();
-			return value;
-		}
-
-		/**
-		 * Returns the completion delivered with the result.
-		 *
-		 * @return the completion of the work producing the result, or {@code null} if it has finished
-		 */
-		private Semaphore getCompletion() { return completion; }
 	}
 
 	@Override

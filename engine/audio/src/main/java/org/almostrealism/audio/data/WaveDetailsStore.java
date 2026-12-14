@@ -244,6 +244,28 @@ public interface WaveDetailsStore extends Closeable {
 	}
 
 	/**
+	 * Return the full validated-analysis marker as a single
+	 * {@code [model, tagVersion, keyEstimatorVersion, tempoEstimatorVersion]} snapshot, each entry
+	 * {@code null} when absent. This is the superset of {@link #getValidatedModelAndTagVersion()} the
+	 * library reads to reconstruct the validation key under which its stored records were last marked
+	 * complete, so an unchanged relaunch — same feature model, tag version and estimator versions —
+	 * recognises its marker and skips the per-record completeness scan.
+	 *
+	 * <p>Like {@link #getValidatedModelAndTagVersion()}, the four values are read from one marker
+	 * snapshot so a concurrent atomic marker replacement is never straddled into a combination that was
+	 * never written. The default implementation reports no estimator versions (a store that does not
+	 * persist them), deferring the model and tag version to the individual getters; a persisting store
+	 * overrides it to read all four from a single snapshot without consulting those getters.</p>
+	 *
+	 * @return {@code [model, tagVersion, keyEstimatorVersion, tempoEstimatorVersion]}, each entry
+	 *         {@code null} when absent
+	 */
+	default String[] getValidatedAnalysisVersions() {
+		String[] modelAndTag = getValidatedModelAndTagVersion();
+		return new String[] { modelAndTag[0], modelAndTag[1], null, null };
+	}
+
+	/**
 	 * Return whether this store's records must be re-tagged for the given tag
 	 * version: it holds records, and it was not last validated against that version
 	 * (see {@link #getValidatedTagVersion()}) — as after upgrading the tagging model
@@ -313,6 +335,32 @@ public interface WaveDetailsStore extends Closeable {
 	default void setValidatedModel(String modelIdentifier, String tagVersion,
 								   Predicate<Set<String>> complete) {
 		setValidatedModel(modelIdentifier, complete);
+	}
+
+	/**
+	 * Record the feature model, descriptive-tag version and key/tempo estimator versions the store's
+	 * contents have been fully validated against, so a later reopen can skip the per-record scan when
+	 * all four are unchanged. This is the estimator-aware form of
+	 * {@link #setValidatedModel(String, String, Predicate)}: a library that estimates key and tempo
+	 * records the estimator versions alongside the feature model and tag version, so that bumping an
+	 * estimator (not only a feature model or tag version) re-opens the completeness scan on the next
+	 * launch and re-queues the affected records.
+	 *
+	 * <p>The same fail-closed guarantees as {@link #setValidatedModel(String, Predicate)} apply. A
+	 * {@code null} estimator version records no marker for that estimator, so a library with no
+	 * estimator behaves exactly as before. The default implementation drops the estimator versions and
+	 * delegates to {@link #setValidatedModel(String, String, Predicate)}, so a store that persists no
+	 * estimator marker keeps working — it simply rescans once whenever an estimator version changes.</p>
+	 *
+	 * @param modelIdentifier the validated feature model, or {@code null} to clear
+	 * @param tagVersion      the validated tag version, or {@code null} if none
+	 * @param keyVersion      the validated key-estimator version, or {@code null} if none
+	 * @param tempoVersion    the validated tempo-estimator version, or {@code null} if none
+	 * @param complete        whether the given stored identifiers are all complete for the combination
+	 */
+	default void setValidatedModel(String modelIdentifier, String tagVersion, String keyVersion,
+								   String tempoVersion, Predicate<Set<String>> complete) {
+		setValidatedModel(modelIdentifier, tagVersion, complete);
 	}
 
 	/**

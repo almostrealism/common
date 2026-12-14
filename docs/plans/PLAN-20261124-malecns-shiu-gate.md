@@ -311,6 +311,14 @@ widespread-activity regime. Both are scientific choices that have to be made bef
 is rerun, not tuned by the agent. Until then `maleCnsNonGustatoryInputLeavesMn9Silent` stays as
 written and fails on this host.
 
+**Decision (2026-12-10, `PLAN-20261210-malecns-negative-control.md`):** selectivity, for MaleCNS
+only. The control is renamed `maleCnsNonGustatoryInputIsSelectiveForMn9` and requires each MN9 at
+no more than 5% of its rate in the Brian2 150 Hz sugar reference; the FlyWire control keeps its
+silence assertion. Verification on this host (Metal, `AR_HARDWARE_MEMORY_SCALE=6`): 77 control
+neurons, left MN9 3.77 Hz (2.4% of 156.10 Hz), right 0.83 Hz (2.2% of 37.93 Hz), pass;
+`maleCns100Hz`/`150Hz`/`200Hz` pass again (median 1.1/0.6/0.4%, p90 3.7/2.5/2.1%, top-50 overlap
+49/48/49).
+
 ### CI guard (success criterion 4)
 
 `ConnectomeNetworkTest` in the pipeline profile: 8 tests run, 0 failures, 0 skipped (synthetic

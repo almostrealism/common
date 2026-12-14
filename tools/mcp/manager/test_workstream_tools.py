@@ -187,6 +187,35 @@ class TestWorkstreamList(unittest.TestCase):
             server.workstream_list()
 
     @patch.object(server, "_controller_get")
+    def test_derived_job_state_carried_through(self, mock_get):
+        """Controller-derived LOST/UNRESPONSIVE labels reach the caller unchanged and are counted."""
+        _grant_all_scopes()
+        mock_get.return_value = [
+            {"workstreamId": "ws-lost", "lastJobStatus": "LOST"},
+            {"workstreamId": "ws-silent", "lastJobStatus": "UNRESPONSIVE"},
+            {"workstreamId": "ws-queued", "lastJobStatus": "SUBMITTED"},
+            {"workstreamId": "ws-running", "lastJobStatus": "STARTED"},
+        ]
+        result = server.workstream_list(include_status=True)
+        mock_get.assert_called_once_with("/api/workstreams?includeStatus=true")
+        statuses = {w["workstreamId"]: w["lastJobStatus"] for w in result["workstreams"]}
+        self.assertEqual(statuses, {
+            "ws-lost": "LOST",
+            "ws-silent": "UNRESPONSIVE",
+            "ws-queued": "SUBMITTED",
+            "ws-running": "STARTED",
+        })
+        self.assertEqual(result["stalled_job_counts"], {"LOST": 1, "UNRESPONSIVE": 1})
+
+    @patch.object(server, "_controller_get")
+    def test_stalled_counts_absent_without_status(self, mock_get):
+        """Without include_status there is no status to count, so no summary is added."""
+        _grant_all_scopes()
+        mock_get.return_value = [{"workstreamId": "ws-1"}]
+        result = server.workstream_list()
+        self.assertNotIn("stalled_job_counts", result)
+
+    @patch.object(server, "_controller_get")
     def test_include_archived_flag(self, mock_get):
         _grant_all_scopes()
         mock_get.return_value = [

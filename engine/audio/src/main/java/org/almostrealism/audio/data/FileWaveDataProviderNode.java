@@ -92,9 +92,7 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 		if (!isLeaf()) return null;
 		if (!file.exists()) return null;
 		if (file.getName().equals(".DS_Store")) return null;
-
-		String ext = file.getName().substring(file.getName().length() - 4);
-		if (!ext.contains("wav") && !ext.contains("WAV")) return null;
+		if (!isSupported(file.getName())) return null;
 
 		try {
 			return new FileWaveDataProvider(file.getCanonicalPath());
@@ -102,6 +100,24 @@ public class FileWaveDataProviderNode implements FileWaveDataProviderTree<FileWa
 			warn(e.getMessage(), e);
 			return null;
 		}
+	}
+
+	/**
+	 * Returns whether a file with this name is an audio file the library tree
+	 * reads. This is the single definition of "supported" shared by {@link #get()}
+	 * and by sample-pack import, so the tree and an importer cannot disagree about
+	 * which entries become library samples. A new format (AIFF, FLAC) is added by
+	 * widening this one method.
+	 *
+	 * <p>The test is a case-insensitive {@code .wav} extension. It is safe for any
+	 * name, including names shorter than the extension, so it also removes the
+	 * out-of-bounds failure the previous substring test had on short names.</p>
+	 *
+	 * @param fileName the file name (not a path) to test; may be null
+	 * @return true if the name ends with {@code .wav} ignoring case
+	 */
+	public static boolean isSupported(String fileName) {
+		return fileName != null && fileName.toLowerCase().endsWith(".wav");
 	}
 
 	/**

@@ -36,6 +36,28 @@ statistical distributions, and temporal/frequency-domain processing.
 - Statistical types define distributions and operations, not how to train with them
 - Time/frequency types define signal transforms, not audio-specific processing
 
+## One Request, One Program
+
+If two methods can be asked for the same thing, they must build the **same computation**.
+`indicesOfMax(x, 1)` and `indexOfMax(x)` both ask for the position of the maximum, so
+`indicesOfMax` returns the `indexOfMax` computation when `k == 1`. One method of the pair
+dispatches to the other. They do not merely "select the same position".
+
+- **Agreement on sample values is not equivalence.** Two different kernel programs can
+  differ in floating-point order, tie handling, NaN behaviour, gradient, memory use and
+  speed, and they can differ in all of these on each of the supported backends. Nobody
+  has proved, measured or profiled any of that. A test that compares outputs on a few
+  vectors proves none of it, and must never be offered as the reason to keep two programs.
+- **Do not reargue the instruction.** When the owner says two paths must behave the same,
+  the answer is a change that makes them one path. Proposing to keep both with documentation,
+  or to compare their results, is not an answer. If a concern blocks the obvious direction
+  (routing the special case through the general one would lose an optimised path or its
+  gradient), route the other way: the general method dispatches the special case to the
+  specialised computation. That satisfies the instruction and the concern together.
+- **Test the structure.** Assert that both requests produce the same computation class and
+  `Signature`, as `IndicesOfMaxTest.singlePositionIsTheIndexOfMaxComputation` does, not only
+  that their outputs agree.
+
 ## Automatic Differentiation: the Formula Is the Program
 
 This framework differentiates the formulas people write. That is the property that

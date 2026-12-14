@@ -607,8 +607,9 @@ for details.
 
 Each dependent repository checked out beside the primary one is prepared on the
 same target branch by `GitRepositorySetup.prepareDependentReposBranches()`, with
-two differences from the primary sequence: a stale branch is restarted, and a
-base-branch conflict fails the job instead of being left for the agent.
+one difference from the primary sequence: a stale branch is restarted. A
+base-branch conflict is left in progress for the agent to resolve, exactly as the
+primary repository's is.
 
 1. Residual changes are stashed (the working tree is wiped if the stash fails).
 2. When the repository has an `origin` remote (`GitOperations.hasOriginRemote()`),
@@ -624,12 +625,124 @@ base-branch conflict fails the job instead of being left for the agent.
    behind `origin/<baseBranch>`. An open pull request, or a state that could not
    be determined, keeps the branch, so in-flight work is never discarded on a
    failed lookup.
-5. Otherwise `origin/<baseBranch>` is merged in. A conflict aborts the merge
-   (falling back to `git reset --hard HEAD` if the abort fails) and fails the job
-   with the conflicted files listed, rather than pushing a branch behind its base.
+5. Otherwise `origin/<baseBranch>` is merged in. A clean merge brings the branch
+   up to date and is published even when the agent changes nothing else, as long
+   as `HEAD` is still exactly that merge commit (`wasDependentBaseSynced`). A
+   commit the agent made itself on top of that clean merge
+   (`isDependentCleanSyncCommittedByAgent`) is never published by this path;
+   instead the job fails, since that commit never passed the staging guardrails,
+   mirroring the conflict case below rather than leaving the commit silently
+   local. A conflict is
+   recorded as a `DependentMergeConflict` and left in progress for the agent to
+   resolve in place; `GitCommitHandler` then commits it as a two-parent merge
+   commit through `RepositoryCommitter` and pushes it. The job fails, and nothing
+   is pushed, when the agent leaves the conflict unresolved; abandons the recorded
+   merge by removing `MERGE_HEAD` so the branch would be left behind its base;
+   replaces it with a different merge whose `MERGE_HEAD` no longer resolves to the
+   recorded merge parent (rejected before any commit, since such a merge is not the
+   synchronization the harness started even when its other parent happens to carry
+   the base commit); aborts the recorded merge, commits on the branch and restarts
+   a merge of the same base commit, so `HEAD` is no longer the target commit the
+   setup recorded when it started the merge (`getDependentMergeTarget`); or runs
+   `git commit` on the recorded
+   merge itself (`isDependentMergeCommittedByAgent`), producing a merge commit
+   that never passed the staging guardrails. A merge that fails without starting (no `MERGE_HEAD`, as with unrelated
+   histories) fails the setup rather than leaving the agent a branch behind its
+   base. The conflict state reaches the agent's prompt as a `MergeConflictSummary`
+   (see `GitManagedJob.getMergeConflicts()`), not through per-method subclass hooks.
+   An owner's `accepted_merge_resolutions` grant names repository-relative paths
+   without naming a repository, so `RepositoryCommitter` honours it only in the
+   job's primary repository; it never accepts a resolution in a dependent one.
 
 Steps 4 and 5 are skipped when there is no base branch, when it equals the target
 branch, or when `origin/<baseBranch>` does not exist.
+
+At commit time `GitCommitHandler.handleDependentRepos` commits every dependent
+repository, and evaluates every refusal above, before it pushes any of them. A
+later repository that fails the job therefore never follows an earlier one that
+was already published; the earlier repository's merge stays a local commit.
+
+#### Dependent branches inherit the primary branch name
+
+A dependent repository is always worked on, and pushed to, a branch with exactly
+the primary repository's target branch name. That name is therefore visible in
+the dependent repository: when the primary repository is private and the
+dependent one is public, the branch name is public. Choose target branch names
+that describe the change in platform terms and never name a private product.
+
+#### Companion pull requests
+
+After a dependent repository is pushed, `AutoPullRequestPublisher.publishCompanion`
+opens a *companion* pull request in it, or reuses the one already open on that
+branch. Its title and body are a `CompanionDescription`:
+
+- **Title.** The subject of the branch's original change: the oldest non-merge
+  commit on the first-parent chain of the branch (`BranchHistory.originalChange`).
+  It is set when the pull request is created. A later review, fix or merge pass
+  never replaces it, and a merge commit is never a title source.
+- **Body.** The original change's explanation, followed by a running record of
+  the passes: one line per commit on the first-parent chain, merges included,
+  kept between `<!-- companion-passes:start -->` and `<!-- companion-passes:end -->`.
+  A refresh rewrites only that record.
+- **Human edits.** A refresh never changes the title of a pull request that
+  carries a pass record, and keeps everything in its body outside the record. A
+  companion opened before the record existed is rebuilt from its branch only
+  when its title and body are still, together, what the harness derived from one
+  commit. Otherwise its text is kept and the record is appended.
+- **Whole history.** The branch's commits are read page by page. When the history
+  cannot be read in full (a page fails, or a pull request's listing stops before
+  the head, as GitHub's does past 250 commits), the companion is left as it is.
+- **Links point one way.** The primary pull request receives a comment naming
+  the companion. The companion never links to the primary repository or its pull
+  request, nor names its `owner/repo` slug, whether or not the primary repository
+  is private. Each refresh removes such a reference, including the "Companion to
+  the primary pull request" line older companions carried. The bare repository
+  name is left alone, since it is often an ordinary word in a human's text.
+
+#### Private repositories and products
+
+Every GitHub write the controller makes passes `GitHubWriteGuard` (proxied
+requests, pull requests, updates and comments), which scans the request URL
+together with its body. Every commit message the harness
+builds passes `CommitMessageBuilder`. Both check for private Claude session links,
+and, through `PrivateReferenceDetector`, for references to private repositories
+and products. These are configured on each machine, never in this repository:
+
+| Variable | Meaning |
+| --- | --- |
+| `AR_PRIVATE_PRODUCT_NAMES` | Comma-separated private product names. A name in lower case matches in any case; a name with capitals matches only as written. A repository with such a name is private. Its `owner/name` slug is found in any case when it carries an issue reference (`owner/name#4`) or its owner is the owner of a listed private repository; otherwise only where the name itself matches, so a relative path such as `assets/name` is not taken for a slug. |
+| `AR_PRIVATE_REPOSITORIES` | Comma-separated private repositories, as `owner/repo`. |
+
+`GitHubWriteGuard` also learns which repositories are private from GitHub
+itself (`RepositoryVisibility`), so the configured list is a backstop rather
+than the only source. When a write references a repository other than its
+target (a GitHub URL, or an `owner/repo#N` reference), the guard reads that
+repository's `private` flag from `GET /repos/{owner}/{repo}` with the token
+configured for its owner. It reads the target's flag the same way. The answer
+is cached for an hour. A repository no configured token can see is treated as
+not private. Every referenced repository is checked, in the order it appears;
+a cached answer costs no request, and at most 20 repositories are looked up
+for one write. A write that would need more lookups than that is refused
+(`UNCHECKED_REPOSITORY_REFERENCES`) rather than sent with references left
+unchecked. The
+ar-manager `github_create_pr`, `github_update_pr` and `github_pr_reply` tools
+write through the controller's proxy, so they pass this check. No CI workflow
+posts pull request or issue comments.
+
+Every agent whose job has dependent repositories is told the one-way rule in
+its prompt (`InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE`,
+which the commit-message correction for a dependent repository repeats).
+Nothing it writes in a dependent repository may link or name the primary
+repository's pull requests, branches or issues, or any other private
+repository. Only the primary repository's pull request may mention the
+dependent pull requests.
+
+A write to a public repository that names a private product or links a private
+repository is refused, and so is an agent's `commit.txt` that does. A write to,
+or commit in, the private repository itself is not checked. The harness's own
+fallback commit messages and companion descriptions are redacted instead of
+refused. `AR_PRIVATE_PRODUCT_NAMES` also configures the in-session product-name
+check in `tools/mcp/commit/commit_check.py`.
 
 ---
 

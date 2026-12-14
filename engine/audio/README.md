@@ -24,6 +24,14 @@ ar-audio
 |   +-- WavFile           - WAV file I/O (RIFF/PCM format)
 |   +-- WaveOutput        - Audio output coordination
 |   +-- BatchedPatternRenderer - Batched four-kernel pattern-render dispatch; owns the bound scalar column layout consumed by BatchedPatternLayerRenderer
+|   +-- TimeStretchFeatures - Time-stretch and pitch-shift of WaveData
+|   +-- AudioLibrary      - Sample library: loading, analysis, similarity
+|   +-- SamplePackArchive - ZIP sample-pack import (returns a PackImportReport)
+|
++-- analysis/             - Musical Analysis
+|   +-- KeyEstimator      - Key estimation from chroma
+|   +-- KeyProfile        - Probe-tone key profiles
+|   +-- TempoEstimator    - Tempo estimation from onset periodicity
 |
 +-- sources/              - Signal Generators
 |   +-- OscillatorCell    - Shared oscillator scaffold (parameters, envelope, setup, tick)
@@ -44,12 +52,17 @@ ar-audio
 |   +-- DelayNetwork      - Delay lines and reverb
 |   +-- BasicDelayCell    - Simple delay effect
 |   +-- EnvelopeProcessor - ADSR envelope processing
+|   +-- AbstractEnvelopeProcessor - Shared ADSR parameter block and setters for envelope processors
+|   +-- AudioSumProvider  - Adds one buffer into another (optionally chained after a Semaphore)
 |
 +-- data/                 - Audio Data Management
 |   +-- WaveData          - Audio sample container with FFT
 |   +-- WaveDataProvider  - Abstract data source
 |   +-- FileWaveDataProvider - File-based audio loading
 |   +-- WaveDetails       - Audio file metadata
+|   +-- WaveDetailsFactory - Computes WaveDetails (frequency, features, tags, key, tempo)
+|   +-- WaveDetailsJobQueue - Background analysis worker
+|   +-- ContentIndex      - Identifier -> recorded paths; duplicate ContentGroups
 |
 +-- line/                 - Hardware Audio I/O
 |   +-- AudioLine         - Full-duplex audio interface
@@ -68,6 +81,12 @@ ar-audio
 |   +-- WesternChromatic  - 88-key chromatic scale enum
 |   +-- Scale             - Musical scale abstraction
 |   +-- WesternScales     - Major/minor scale factory
+|   +-- PitchSystem       - Pitch system abstraction + registry
+|   +-- WesternChromaticSystem - The 12-TET pitch system
+|   +-- MusicalKey        - A key: system + tonic pitch class + scale shape
+|   +-- ScaleShape        - A scale/mode as an interval pattern
+|   +-- KeyNaming         - Pluggable display-name convention
+|   +-- WesternKeyNaming  - Letter naming (sharps or flats)
 |
 +-- sequence/             - Timed Value Updates
     +-- ValueSequenceCell - Sequenced value playback
@@ -219,6 +238,41 @@ cMajor.forEach(note -> {
     // Process note...
 });
 ```
+
+A musical key is represented generally as a `MusicalKey`: a `PitchSystem`, a
+tonic **pitch class** within one period of that system (octave-free), and a
+`ScaleShape` (its mode, an interval pattern). Frequency is never stored on the
+key — the tonic resolves to a `KeyPosition` through the system and the system's
+`KeyboardTuning` turns that into a frequency:
+
+```java
+// C major under the Western chromatic system (pitch class 0 = C)
+MusicalKey key = new MusicalKey(WesternChromaticSystem.INSTANCE, 0,
+        WesternScales.majorShape(), 0.9);
+KeyPosition<?> tonic = key.tonicKeyPosition(4);        // C4
+Scale<?> scale = key.scale(4);                         // C major, one octave
+
+// Display name is a separate, pluggable layer — never stored on the key
+String name = WesternChromaticSystem.INSTANCE.defaultNaming().name(key);  // "C major"
+```
+
+### Adding a pitch system or a naming convention
+
+The key model is deliberately not Western-only. Identity (which pitch class,
+which scale shape) is kept separate from realisation (what frequency) and from
+display (what name), so each extends independently:
+
+- **A new pitch system** — a microtonal, just-intonation, or non-12-tone scale
+  MIDI cannot express — is a new `KeyPosition` implementation, a new
+  `KeyboardTuning`, and a `PitchSystem` that ties them together, registered with
+  `PitchSystem.register(...)` under a new `Audio.PitchSystem` proto number. The
+  `MusicalKey` record, the proto, the persistence, and the display layer are all
+  unchanged. Persistence stores only the system's proto number; it never bakes in
+  a 12-tone assumption.
+- **A new naming convention** — flats instead of sharps, or a non-letter system
+  such as solfège — is a new `KeyNaming`, chosen at the display boundary and
+  never stored. Enharmonic spelling (C♯ versus D♭) is a naming choice, not part
+  of a key's identity.
 
 ### CellList Fluent API
 
@@ -606,6 +660,7 @@ follow-up.
 ## See Also
 
 - [Audio Library Documentation](docs/AUDIO_LIBRARY.md) - Detailed AudioLibrary system docs
+- [Key and Tempo Estimation](docs/KEY_TEMPO_ESTIMATION.md) - KeyEstimator/TempoEstimator method and limits
 - [Compose Module](../../studio/compose/README.md) - Protobuf persistence, PrototypeDiscovery
 - [Graph Module](../../domain/graph/README.md) - Cell and temporal abstractions
 - [Time Module](../../compute/time/README.md) - Temporal processing
@@ -613,5 +668,5 @@ follow-up.
 - [Hardware Module](../../base/hardware/README.md) - GPU acceleration
 - [Internal Docs: CellList Architecture](../../docs/internals/celllist-architecture.md) - Detailed architecture
 - [Internal Docs: CellList Tick Ordering](../../docs/internals/celllist-tick-ordering.md) - Tick order details
-- [Internal Docs: CellList Fluent API](../docs/internals/celllist-fluent-api.md) - Fluent API reference
-- [Internal Docs: CellList Real-Time Streaming](../docs/internals/celllist-realtime-streaming.md) - Streaming details
+- [Internal Docs: CellList Fluent API](../../docs/internals/celllist-fluent-api.md) - Fluent API reference
+- [Internal Docs: CellList Real-Time Streaming](../../docs/internals/celllist-realtime-streaming.md) - Streaming details

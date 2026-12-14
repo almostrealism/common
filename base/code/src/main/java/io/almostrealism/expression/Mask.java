@@ -79,6 +79,17 @@ public class Mask<T extends Number> extends Conditional<T> {
 	/**
 	 * {@inheritDoc}
 	 *
+	 * <p>A write to a mask lands in the target of its masked value, the same element
+	 * {@link #assign(Expression)} assigns to.</p>
+	 */
+	@Override
+	public Expression<T> getAssignmentTarget() {
+		return getMaskedValue().getAssignmentTarget();
+	}
+
+	/**
+	 * {@inheritDoc}
+	 *
 	 * <p>A mask is {@code condition ? value : 0}, so its derivative is
 	 * {@code condition ? d(value)/dx : 0}: the derivative of the masked value, gated by the same
 	 * guard. The guard is treated as independent of the target (as in {@link Conditional#delta},

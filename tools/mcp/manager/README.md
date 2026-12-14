@@ -144,7 +144,7 @@ resolved issues). Requires `security_events: write` permission on the PAT.
 | `github_pr_conversation` | github | Get the issue-style conversation comments on a PR |
 | `github_pr_reply` | github | Reply to a PR review thread |
 | `github_pr_check_status` | github | Get CI/check status for a PR head commit |
-| `github_pr_labels` | github | Read a PR's labels and draft status (read-only) |
+| `github_pr_labels` | github | Read a PR's labels, draft status and merge state (merged, merged_at, base_branch) by number (read-only) |
 | `github_list_workflow_runs` | github | Search GitHub Actions workflow runs (by workflow/branch/event/status) |
 | `github_workflow_run_status` | github | Get a workflow run's jobs and failed steps by run id. Reads the latest attempt by default; optional `attempt` (1-based) reads an earlier one through `runs/{id}/attempts/{n}/jobs`. Reports `attempt` (the one read) and `attempts` (how many the run has) |
 | `github_job_logs` | github | Read a workflow job's log (tail, optionally filtered by `grep`) |

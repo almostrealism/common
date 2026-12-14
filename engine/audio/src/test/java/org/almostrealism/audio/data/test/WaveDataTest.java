@@ -566,4 +566,27 @@ public class WaveDataTest extends TestSuiteBase implements TestAudioDataFeatures
 				0.0, -0.8);
 		Assert.assertEquals(20 * Math.log10(0.8), data.peakDbfs(), 1e-6);
 	}
+
+	/**
+	 * Tests that {@link WaveData#mono()} mixes multichannel audio down to the
+	 * per-frame mean of its channels.
+	 */
+	@Test(timeout = 30000)
+	public void monoAveragesChannels() {
+		WaveData data = waveData(2, 3,
+				0.2, -0.4, 1.0,
+				0.6, 0.4, -1.0);
+		double[] mono = data.mono().evaluate().toArray(0, 3);
+		Assert.assertArrayEquals(new double[] { 0.4, 0.0, 0.0 }, mono, 1e-6);
+	}
+
+	/**
+	 * Tests that {@link WaveData#mono()} returns single-channel audio unchanged.
+	 */
+	@Test(timeout = 30000)
+	public void monoOfSingleChannelIsUnchanged() {
+		WaveData data = waveData(1, 4, 0.1, -0.2, 0.3, -0.4);
+		double[] mono = data.mono().evaluate().toArray(0, 4);
+		Assert.assertArrayEquals(new double[] { 0.1, -0.2, 0.3, -0.4 }, mono, 1e-6);
+	}
 }

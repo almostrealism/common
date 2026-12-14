@@ -21,6 +21,7 @@ import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Node;
 import org.almostrealism.CodeFeatures;
 import org.almostrealism.Ops;
+import org.almostrealism.audio.tone.MusicalKey;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.io.Console;
 
@@ -58,13 +59,25 @@ public class WaveDetails implements CodeFeatures, Node {
 	public static boolean enableNormalizeSimilarity = false;
 
 	/**
-	 * The current layout of {@link #getFreqData() frequency data}: each channel analysed
-	 * into its own {@code [frames][bins]} block. Data written before this version may have
-	 * every channel after the first written over the first channel's block. A change to how
-	 * frequency data is laid out increments it, so stored data in an older layout is
-	 * recognised and recomputed.
+	 * The current version of {@link #getFreqData() frequency data}: how it is laid out and
+	 * how it is computed from the audio. A change to either increments it, so stored data
+	 * from an older version is recognised and recomputed.
+	 *
+	 * <ul>
+	 *   <li>Version 1 analyses each channel into its own {@code [frames][bins]} block;
+	 *       data written before it may have every channel after the first written over the
+	 *       first channel's block.</li>
+	 *   <li>Version 2 treats the unfilled part of a partial final analysis window, and of
+	 *       a partial final pooling batch, as silence; data written before it could carry
+	 *       the spectrum of the previously analysed sample, or of an earlier part of the
+	 *       same clip, into its final frame.</li>
+	 * </ul>
+	 *
+	 * <p>{@link #isFrequencyLayoutCurrent()} applies the version to multi-channel data only,
+	 * and is what makes a record incomplete; {@link #isFrequencyDataCurrent()} applies it to
+	 * every record, and is what makes the analysis recompute frequency data it is given.</p>
 	 */
-	public static final int FREQUENCY_LAYOUT_VERSION = 1;
+	public static final int FREQUENCY_LAYOUT_VERSION = 2;
 
 	/** Cache of compiled difference-magnitude evaluables, keyed by bin count. */
 	private static final Map<Integer, Evaluable<PackedCollection>> differenceCalc = new HashMap<>();
@@ -163,6 +176,12 @@ public class WaveDetails implements CodeFeatures, Node {
 
 	/** Tempo: computed and user-override slots. */
 	private OverridableValue<Tempo> tempo = OverridableValue.empty();
+
+	/** The key estimator version the computed key was produced under; empty when never estimated. */
+	private String keyEstimatorVersion = "";
+
+	/** The tempo estimator version the computed tempo was produced under; empty when never estimated. */
+	private String tempoEstimatorVersion = "";
 
 	/** Where this sample came from, as recorded by the importer; {@code null} when unknown. */
 	private SampleOrigin origin;
@@ -506,6 +525,19 @@ public class WaveDetails implements CodeFeatures, Node {
 	 */
 	public boolean isFrequencyLayoutCurrent() {
 		return freqChannelCount <= 1 || freqLayoutVersion == FREQUENCY_LAYOUT_VERSION;
+	}
+
+	/**
+	 * Returns whether the frequency data was computed by the current analysis, so it can be
+	 * trusted whatever its channel count: its recorded version equals the
+	 * {@link #FREQUENCY_LAYOUT_VERSION} this build writes. Unlike
+	 * {@link #isFrequencyLayoutCurrent()}, single-channel data from an older version is not
+	 * current, because a change to how frequency data is computed affects every record.
+	 *
+	 * @return {@code true} when the frequency data matches the current analysis
+	 */
+	public boolean isFrequencyDataCurrent() {
+		return freqLayoutVersion == FREQUENCY_LAYOUT_VERSION;
 	}
 
 	/**
@@ -1148,11 +1180,17 @@ public class WaveDetails implements CodeFeatures, Node {
 	public MusicalKey getKeyOverride() { return key.override(); }
 
 	/**
-	 * Sets or clears the user correction of the key.
+	 * Sets or clears the user correction of the key. Removing an existing correction
+	 * clears the stored {@link #getKeyEstimatorVersion() key estimator version}, so the
+	 * next analysis pass re-estimates the computed key rather than treating a possibly
+	 * stale or absent value as current.
 	 *
 	 * @param value the key a person assigned, or {@code null} to remove the correction
 	 */
-	public void setKeyOverride(MusicalKey value) { key = key.withOverride(value); }
+	public void setKeyOverride(MusicalKey value) {
+		if (value == null && key.isUserSet()) keyEstimatorVersion = "";
+		key = key.withOverride(value);
+	}
 
 	/**
 	 * Returns whether the resolved key is a user correction.
@@ -1199,11 +1237,17 @@ public class WaveDetails implements CodeFeatures, Node {
 	public Tempo getTempoOverride() { return tempo.override(); }
 
 	/**
-	 * Sets or clears the user correction of the tempo.
+	 * Sets or clears the user correction of the tempo. Removing an existing correction
+	 * clears the stored {@link #getTempoEstimatorVersion() tempo estimator version}, so the
+	 * next analysis pass re-estimates the computed tempo rather than treating a possibly
+	 * stale or absent value as current.
 	 *
 	 * @param value the tempo a person assigned, or {@code null} to remove the correction
 	 */
-	public void setTempoOverride(Tempo value) { tempo = tempo.withOverride(value); }
+	public void setTempoOverride(Tempo value) {
+		if (value == null && tempo.isUserSet()) tempoEstimatorVersion = "";
+		tempo = tempo.withOverride(value);
+	}
 
 	/**
 	 * Returns whether the resolved tempo is a user correction.
@@ -1211,6 +1255,34 @@ public class WaveDetails implements CodeFeatures, Node {
 	 * @return true if the override slot is populated
 	 */
 	public boolean isTempoUserSet() { return tempo.isUserSet(); }
+
+	/**
+	 * Returns the key estimator version the computed key was produced under.
+	 *
+	 * @return the key estimator version, or an empty string when the key was never estimated
+	 */
+	public String getKeyEstimatorVersion() { return keyEstimatorVersion; }
+
+	/**
+	 * Sets the key estimator version the computed key was produced under.
+	 *
+	 * @param version the key estimator version ({@code null} is stored as an empty string)
+	 */
+	public void setKeyEstimatorVersion(String version) { this.keyEstimatorVersion = version == null ? "" : version; }
+
+	/**
+	 * Returns the tempo estimator version the computed tempo was produced under.
+	 *
+	 * @return the tempo estimator version, or an empty string when the tempo was never estimated
+	 */
+	public String getTempoEstimatorVersion() { return tempoEstimatorVersion; }
+
+	/**
+	 * Sets the tempo estimator version the computed tempo was produced under.
+	 *
+	 * @param version the tempo estimator version ({@code null} is stored as an empty string)
+	 */
+	public void setTempoEstimatorVersion(String version) { this.tempoEstimatorVersion = version == null ? "" : version; }
 
 	/**
 	 * Returns whether an origin has been recorded for this sample.

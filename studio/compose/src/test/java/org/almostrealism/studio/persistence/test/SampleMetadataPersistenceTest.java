@@ -19,12 +19,15 @@ package org.almostrealism.studio.persistence.test;
 import org.almostrealism.audio.AudioLibrary;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.data.InstrumentClassification;
-import org.almostrealism.audio.data.MusicalKey;
 import org.almostrealism.audio.data.SampleOrigin;
 import org.almostrealism.audio.data.TagModelVersion;
 import org.almostrealism.audio.data.Tempo;
 import org.almostrealism.audio.data.WaveDetails;
 import org.almostrealism.audio.data.WaveTags;
+import org.almostrealism.audio.tone.MusicalKey;
+import org.almostrealism.audio.tone.ScaleShape;
+import org.almostrealism.audio.tone.WesternChromaticSystem;
+import org.almostrealism.audio.tone.WesternScales;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.studio.persistence.AudioLayerGroupPersistence;
 import org.almostrealism.studio.persistence.AudioLibraryPersistence;
@@ -46,16 +49,23 @@ import java.util.Map;
  * {@link AudioLibraryPersistence#encode}/{@link AudioLibraryPersistence#decode},
  * persist through {@link ProtobufWaveDetailsStore} and {@link AudioLibrary},
  * survive a channel-subset copy, and that records written before these fields
- * existed load unchanged.
+ * existed load unchanged. The key is the general {@link MusicalKey}: a pitch
+ * system, a tonic pitch class and a scale shape.
  */
 public class SampleMetadataPersistenceTest extends TestSuiteBase {
 
-	/** Computed key used by the populated fixture. */
-	private static final MusicalKey COMPUTED_KEY =
-			new MusicalKey(MusicalKey.Tonic.F_SHARP, MusicalKey.Mode.MINOR, 0.75);
+	/** C-origin pitch class of F#. */
+	private static final int F_SHARP = 6;
+	/** C-origin pitch class of B. */
+	private static final int B = 11;
 
-	/** User key used by the populated fixture. */
-	private static final MusicalKey USER_KEY = MusicalKey.userSet(MusicalKey.Tonic.B, MusicalKey.Mode.MAJOR);
+	/** Computed key used by the populated fixture (F# minor, with confidence). */
+	private static final MusicalKey COMPUTED_KEY =
+			new MusicalKey(WesternChromaticSystem.INSTANCE, F_SHARP, WesternScales.minorShape(), 0.75);
+
+	/** User key used by the populated fixture (B major, no confidence). */
+	private static final MusicalKey USER_KEY =
+			MusicalKey.userSet(WesternChromaticSystem.INSTANCE, B, WesternScales.majorShape());
 
 	/** Computed tempo used by the populated fixture. */
 	private static final Tempo COMPUTED_TEMPO = new Tempo(127.25, 0.5);
@@ -149,13 +159,52 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	public void populatedRoundTripsThroughProto() {
 		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(populatedDetails("id"), null);
 		Assert.assertTrue(encoded.hasKey());
-		Assert.assertEquals(Audio.MusicalKey.Tonic.F_SHARP, encoded.getKey().getComputed().getTonic());
-		Assert.assertEquals(Audio.MusicalKey.Mode.MAJOR, encoded.getKey().getUser().getMode());
-		Assert.assertFalse("a user key carries no confidence", encoded.getKey().getUser().hasConfidence());
+
+		Audio.MusicalKey computed = encoded.getKey().getComputed();
+		Assert.assertEquals(Audio.PitchSystem.WESTERN_CHROMATIC, computed.getSystem());
+		Assert.assertEquals(F_SHARP, computed.getTonic());
+		Assert.assertEquals("minor", computed.getScale().getName());
+		Assert.assertEquals(List.of(2, 1, 2, 2, 1, 2, 2), computed.getScale().getIntervalsList());
+
+		Audio.MusicalKey user = encoded.getKey().getUser();
+		Assert.assertEquals(Audio.PitchSystem.WESTERN_CHROMATIC, user.getSystem());
+		Assert.assertEquals(B, user.getTonic());
+		Assert.assertEquals("major", user.getScale().getName());
+		Assert.assertFalse("a user key carries no confidence", user.hasConfidence());
 		Assert.assertFalse(encoded.getInstrument().getUser().hasClassifierIdentifier());
 		Assert.assertTrue(encoded.hasOrigin());
 
 		assertPopulated(AudioLibraryPersistence.decode(encoded));
+	}
+
+	/**
+	 * The per-attribute estimator versions round-trip, including the "analysed, none found" case
+	 * where a version is stored without a computed value. A record written before the version fields
+	 * existed decodes with empty versions, so it is estimated once.
+	 */
+	@Test(timeout = 10000)
+	public void estimatorVersionsRoundTripThroughProto() {
+		WaveDetails details = completeDetails("id");
+		details.setComputedTempo(COMPUTED_TEMPO);
+		details.setTempoEstimatorVersion("tempo1");
+		details.setKeyEstimatorVersion("key1");
+
+		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
+		Assert.assertEquals("key1", encoded.getKeyEstimatorVersion());
+		Assert.assertEquals("tempo1", encoded.getTempoEstimatorVersion());
+
+		WaveDetails decoded = AudioLibraryPersistence.decode(encoded);
+		Assert.assertEquals("key1", decoded.getKeyEstimatorVersion());
+		Assert.assertEquals("tempo1", decoded.getTempoEstimatorVersion());
+		Assert.assertEquals(COMPUTED_TEMPO, decoded.getComputedTempo());
+		Assert.assertNull("a stored key version with no computed key is analysed-none",
+				decoded.getComputedKey());
+
+		Audio.WaveDetailData old = AudioLibraryPersistence.encode(completeDetails("old"), null).toBuilder()
+				.clearKeyEstimatorVersion().clearTempoEstimatorVersion().build();
+		WaveDetails loadedOld = AudioLibraryPersistence.decode(old);
+		Assert.assertEquals("", loadedOld.getKeyEstimatorVersion());
+		Assert.assertEquals("", loadedOld.getTempoEstimatorVersion());
 	}
 
 	/** Only the populated slot of an attribute is written, and the other decodes as absent. */
@@ -193,47 +242,45 @@ public class SampleMetadataPersistenceTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A key whose tonic and mode were left unspecified decodes to {@code UNKNOWN},
-	 * never to the first real pitch class or mode.
+	 * A key whose pitch system was left unspecified (or is unknown to this build)
+	 * decodes to "no key" — {@code null} — rather than to a guessed value, the same
+	 * policy the narrow representation applied to an unspecified tonic.
 	 */
 	@Test(timeout = 10000)
-	public void unspecifiedKeyDecodesToUnknown() {
+	public void unspecifiedSystemDecodesToNoKey() {
 		Audio.WaveDetailData data = AudioLibraryPersistence.encode(completeDetails("id"), null).toBuilder()
 				.setKey(Audio.KeyEstimate.newBuilder()
-						.setComputed(Audio.MusicalKey.newBuilder().setConfidence(0.1)))
+						.setComputed(Audio.MusicalKey.newBuilder()
+								.setSystem(Audio.PitchSystem.PITCH_SYSTEM_UNSPECIFIED)
+								.setTonic(5)
+								.setConfidence(0.1)))
 				.build();
 
-		MusicalKey key = AudioLibraryPersistence.decode(data).getComputedKey();
-		Assert.assertEquals(MusicalKey.Tonic.UNKNOWN, key.tonic());
-		Assert.assertEquals(MusicalKey.Mode.UNKNOWN, key.mode());
-		Assert.assertEquals(0.1, key.confidence(), 0.0);
-
-		MusicalKey unknown = new MusicalKey(MusicalKey.Tonic.UNKNOWN, MusicalKey.Mode.UNKNOWN, null);
-		WaveDetails details = completeDetails("id");
-		details.setComputedKey(unknown);
-		Audio.WaveDetailData encoded = AudioLibraryPersistence.encode(details, null);
-		Assert.assertEquals(Audio.MusicalKey.Tonic.TONIC_UNSPECIFIED, encoded.getKey().getComputed().getTonic());
-		Assert.assertEquals(Audio.MusicalKey.Mode.MODE_UNSPECIFIED, encoded.getKey().getComputed().getMode());
-		Assert.assertEquals(unknown, AudioLibraryPersistence.decode(encoded).getComputedKey());
+		WaveDetails decoded = AudioLibraryPersistence.decode(data);
+		Assert.assertNull("an unspecified system is no key", decoded.getComputedKey());
+		Assert.assertTrue(decoded.getKeyValue().isEmpty());
 	}
 
-	/** Every Java tonic and mode maps to the protobuf value of the same name and back. */
+	/** Every pitch class and both modes map to the proto message and back unchanged. */
 	@Test(timeout = 10000)
 	public void everyTonicAndModeRoundTrips() {
-		for (MusicalKey.Tonic tonic : MusicalKey.Tonic.values()) {
-			for (MusicalKey.Mode mode : MusicalKey.Mode.values()) {
+		ScaleShape[] shapes = {WesternScales.majorShape(), WesternScales.minorShape()};
+		for (int tonicClass = 0; tonicClass < 12; tonicClass++) {
+			for (ScaleShape shape : shapes) {
 				WaveDetails details = completeDetails("id");
-				details.setKeyOverride(MusicalKey.userSet(tonic, mode));
+				MusicalKey key = MusicalKey.userSet(WesternChromaticSystem.INSTANCE, tonicClass, shape);
+				details.setKeyOverride(key);
+
 				Audio.MusicalKey encoded = AudioLibraryPersistence.encode(details, null).getKey().getUser();
-				String expectedTonic = tonic == MusicalKey.Tonic.UNKNOWN ? "TONIC_UNSPECIFIED" : tonic.name();
-				String expectedMode = mode == MusicalKey.Mode.UNKNOWN ? "MODE_UNSPECIFIED" : mode.name();
-				Assert.assertEquals(expectedTonic, encoded.getTonic().name());
-				Assert.assertEquals(expectedMode, encoded.getMode().name());
+				Assert.assertEquals(Audio.PitchSystem.WESTERN_CHROMATIC, encoded.getSystem());
+				Assert.assertEquals(tonicClass, encoded.getTonic());
+				Assert.assertEquals(shape.name(), encoded.getScale().getName());
 
 				MusicalKey decoded = AudioLibraryPersistence.decode(
 						AudioLibraryPersistence.encode(details, null)).getKey();
-				Assert.assertEquals(tonic, decoded.tonic());
-				Assert.assertEquals(mode, decoded.mode());
+				Assert.assertEquals(key, decoded);
+				Assert.assertEquals(tonicClass, decoded.tonicClass());
+				Assert.assertEquals(shape, decoded.scaleShape());
 			}
 		}
 	}

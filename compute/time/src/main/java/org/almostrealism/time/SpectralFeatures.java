@@ -301,7 +301,7 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * <p>The spectrum is read by the maximum search and three gathers. Whether it is computed
 	 * once, as its own kernel, is decided by {@link io.almostrealism.compute.Process#optimize()},
 	 * so evaluate the result through an optimizing path such as
-	 * {@link io.almostrealism.relation.Producer#evaluateOptimized}.</p>
+	 * {@link io.almostrealism.relation.Producer#evaluate}.</p>
 	 *
 	 * <p>A parabola through bin centres is exact for a spectrum that is locally quadratic in the
 	 * bin index. For the spectrum of a field on a grid, {@link #dominantWavenumber} is more
@@ -362,7 +362,7 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 	 * <p>The graph contains several reductions over every grid cell, each read by many
 	 * consumers. {@link io.almostrealism.compute.Process#optimize()} gives each of them its own
 	 * kernel, so evaluate the result through an optimizing path such as
-	 * {@link io.almostrealism.relation.Producer#evaluateOptimized}; a path that does not
+	 * {@link io.almostrealism.relation.Producer#evaluate}; a path that does not
 	 * optimize embeds every reduction in each of its readers.</p>
 	 *
 	 * @param field   the real field, shaped like a grid
@@ -437,6 +437,96 @@ public interface SpectralFeatures extends GeometryFeatures, MatrixFeatures {
 		SpectralGrid grid = new SpectralGrid(shape(source), spacing);
 		CollectionProducer spectrum = fftn(toComplex(source), false).multiply(grid.inverseLaplacian());
 		return realPart(fftn(spectrum, true));
+	}
+
+	/**
+	 * Builds a constant chroma filter bank that folds an FFT magnitude or power spectrum onto the
+	 * twelve pitch classes of twelve-tone equal temperament. The matrix has shape
+	 * {@code [numFreqBins, 12]} with {@code numFreqBins = fftSize / 2 + 1}, so that a spectrum
+	 * {@code [frames, numFreqBins]} times it is the chromagram {@code [frames, 12]}, the same
+	 * orientation as {@link TemporalFeatures#htkMelFilterbank}. Pitch class {@code 0} is C, so that
+	 * class {@code c} is the integer semitone {@code c} above C in every octave.
+	 *
+	 * <p>Bin {@code k} sits at {@code k * sampleRate / fftSize} Hz. Its continuous pitch class is
+	 * {@code (69 + 12 * log2(f / 440)) mod 12}, measuring semitones from A4 = 440 Hz, and it is
+	 * weighted into the two pitch classes either side of it by a triangular kernel of half-width one
+	 * semitone: a bin whose continuous pitch class is a circular distance {@code d < 1} from an
+	 * integer class contributes {@code 1 - d} to it, and nothing to classes a full semitone or more
+	 * away. The two non-zero weights of every bin therefore sum to one. The band is inclusive: a bin
+	 * at exactly {@code fMin} or {@code fMax} is kept, and bins strictly below {@code fMin} or
+	 * strictly above {@code fMax} are given zero weight, which keeps sub-bass rumble and high noise
+	 * out of the chromagram. {@code fMin} must be positive: the DC bin at 0 Hz has no pitch and
+	 * so no pitch class, and admitting it would give it an arbitrary one.</p>
+	 *
+	 * @param fftSize    the FFT size, giving {@code fftSize / 2 + 1} frequency bins (need not be a
+	 *                   power of two here, but the spectrum it folds will have been produced by one)
+	 * @param sampleRate the sample rate in Hz
+	 * @param fMin       the lowest frequency admitted to the chromagram, in Hz; must be positive
+	 * @param fMax       the highest frequency admitted to the chromagram, in Hz
+	 * @return the chroma filter bank, shape {@code [numFreqBins, 12]}
+	 * @throws IllegalArgumentException if {@code fftSize} or {@code fMin} is not positive, or the
+	 *                                  band is empty
+	 */
+	default CollectionProducer chromaFilterBank(int fftSize, int sampleRate, double fMin, double fMax) {
+		if (fftSize <= 0) {
+			throw new IllegalArgumentException("FFT size must be positive: " + fftSize);
+		}
+		if (!(fMin > 0)) {
+			throw new IllegalArgumentException("Chroma band must exclude the DC bin, fMin must be positive: " + fMin);
+		}
+		if (!(fMax > fMin)) {
+			throw new IllegalArgumentException("Chroma band is empty: fMin " + fMin + ", fMax " + fMax);
+		}
+
+		int numFreqBins = fftSize / 2 + 1;
+		int pitchClasses = 12;
+		double binHz = (double) sampleRate / fftSize;
+
+		CollectionProducer index = integers(0, numFreqBins * pitchClasses);
+		CollectionProducer k = floor(index.divide(c((double) pitchClasses)));
+		CollectionProducer pitchClass = mod(index, c((double) pitchClasses));
+
+		CollectionProducer frequency = k.multiply(c(binHz));
+		CollectionProducer safeFrequency = max(frequency, c(1.0));
+		CollectionProducer midi = log(safeFrequency.divide(c(440.0))).divide(c(Math.log(2.0)))
+				.multiply(c(12.0)).add(c(69.0));
+		CollectionProducer continuousClass = mod(midi.add(c(1200.0)), c((double) pitchClasses));
+
+		CollectionProducer distance = abs(pitchClass.subtract(continuousClass));
+		CollectionProducer circular = min(distance, c((double) pitchClasses).subtract(distance));
+		CollectionProducer weight = max(c(1.0).subtract(circular), c(0.0));
+
+		CollectionProducer mask = greaterThanOrEqual(frequency, c(fMin))
+				.multiply(lessThanOrEqual(frequency, c(fMax)));
+		return mask.multiply(weight).reshape(shape(numFreqBins, pitchClasses));
+	}
+
+	/**
+	 * Computes the circular autocorrelation of a real signal by the Wiener&ndash;Khinchin theorem,
+	 * {@code ifft(|fft(x)|^2)}: a forward FFT, the power spectrum, and an inverse FFT. Lag {@code 0}
+	 * is the signal energy {@code sum(x^2)}, and lag {@code l} is {@code sum_i x[i] x[(i + l) mod n]}
+	 * over a signal of {@code n} samples.
+	 * A signal zero-padded to at least twice its own length before this call therefore has a linear
+	 * (non-wrapping) autocorrelation for every lag shorter than that padding.
+	 *
+	 * <p>The whole transform is one computation graph of a fixed shape: for a signal of a given
+	 * length it compiles to the same kernels whatever the signal contains, which is what lets a
+	 * periodicity estimator analyse clips of every length with a single compiled evaluable.</p>
+	 *
+	 * @param signal the real signal, read as its flat sequence of samples; its length must be a
+	 *               power of two
+	 * @return the autocorrelation, shape {@code [n]} for a signal of {@code n} samples
+	 * @throws IllegalArgumentException if the signal length is not a power of two
+	 */
+	default CollectionProducer autocorrelation(Producer<PackedCollection> signal) {
+		int n = shape(signal).getTotalSize();
+		if (n <= 0 || (n & (n - 1)) != 0) {
+			throw new IllegalArgumentException("Autocorrelation requires a power-of-two length, not " + n);
+		}
+
+		CollectionProducer real = c(signal).reshape(shape(n));
+		CollectionProducer power = powerSpectrum(fftAxis(toComplex(real), 0, false)).reshape(shape(n));
+		return realPart(fftAxis(toComplex(power), 0, true)).reshape(shape(n));
 	}
 
 	/**

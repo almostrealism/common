@@ -35,6 +35,13 @@ checked against Brian2, the simulator the model was written for:
     with Poisson input. Writes
     the same outputs as ``sugar``, rates in the connectome's index order.
 
+``summarize``
+    Reads ``sugar`` or ``experiment`` outputs and prints, per run, the
+    quantities a calibration of the model is judged on: the number of neurons
+    above 10 Hz (over all trials and within each trial) and, for watched
+    neurons such as MN9, the mean rate, the trials in which it fired and the
+    median and interquartile range of its first-spike time.
+
 Brian2 (and, for ``circuit``, ``sugar`` and ``experiment``, pandas and
 pyarrow, and for ``sugar`` and ``experiment`` joblib) must be installed; all
 are listed in requirements.txt. They are imported only inside the functions
@@ -49,6 +56,7 @@ Usage:
     brian2_reference.py experiment --repo <model repo> --connectome <csr dir> \\
         --name <name> --stimulate-types LB3a,LB3b,LB3c,LB3d --rate 150 --trials 30 \\
         --processes 8 --output <dir>
+    brian2_reference.py summarize --watch <MN9 body ids> <run dir> [<run dir> ...]
 """
 
 import argparse
@@ -77,6 +85,7 @@ CIRCUIT_NAME = "flywire-630-sugar-circuit"
 CIRCUIT_SEED = 20261101
 CIRCUIT_STEPS = 5000
 CIRCUIT_RATE_HZ = 200.0
+ACTIVE_HZ = 10.0
 
 SUGAR_NEURONS = (
     720575940624963786, 720575940630233916, 720575940637568838, 720575940638202345,
@@ -413,6 +422,74 @@ def experiment_command(args):
         })
 
 
+def run_summary(times, trials, ids, n_trials, duration_s, stimulated, watched, active_hz=ACTIVE_HZ):
+    """Summarizes the spikes of a Poisson-input run by the quantities a
+    calibration is judged on.
+
+    Args:
+        times: the time of each spike in seconds.
+        trials: the trial of each spike, ``0 .. n_trials - 1``.
+        ids: the body id of the neuron of each spike.
+        n_trials: the number of trials of the run.
+        duration_s: the length of a trial in seconds.
+        stimulated: the body ids of the Poisson-driven neurons.
+        watched: body ids of neurons (such as MN9) whose rate and onset to report.
+        active_hz: the mean rate above which a neuron counts as active.
+
+    Returns:
+        A dict with ``active`` (the number of neurons above ``active_hz`` over
+        all trials), ``active_unstimulated`` (the same, less the driven
+        neurons), ``active_per_trial`` (the median, smallest and largest number
+        of neurons above ``active_hz`` within one trial), and per watched
+        neuron its mean ``rate``, the number of trials in which it fired
+        (``trials_fired``) and the median and interquartile range in
+        milliseconds of its first spike over the trials in which it fired
+        (``onset_median_ms``, ``onset_iqr_ms``).
+    """
+    times = np.asarray(times, dtype=np.float64)
+    trials = np.asarray(trials, dtype=np.int64)
+    ids = np.asarray(ids, dtype=np.int64)
+    neurons, neuron_of = np.unique(ids, return_inverse=True)
+    rates = np.bincount(neuron_of, minlength=len(neurons)) / n_trials / duration_s
+    driven = np.isin(neurons, np.asarray(list(stimulated), dtype=np.int64))
+    per_trial = np.zeros((n_trials, len(neurons)))
+    np.add.at(per_trial, (trials, neuron_of), 1.0 / duration_s)
+    active_trial = (per_trial > active_hz).sum(axis=1)
+    summary = {
+        "active": int((rates > active_hz).sum()),
+        "active_unstimulated": int((rates[~driven] > active_hz).sum()),
+        "active_per_trial": {"median": float(np.median(active_trial)),
+                             "min": int(active_trial.min()), "max": int(active_trial.max())},
+        "watched": {},
+    }
+    for neuron in watched:
+        mine = ids == int(neuron)
+        onsets = [times[mine & (trials == t)].min() * 1e3 for t in range(n_trials) if (mine & (trials == t)).any()]
+        entry = {"rate": float(mine.sum() / n_trials / duration_s), "trials_fired": len(onsets),
+                 "onset_median_ms": None, "onset_iqr_ms": None}
+        if onsets:
+            q1, median, q3 = np.percentile(onsets, [25, 50, 75])
+            entry.update(onset_median_ms=float(median), onset_iqr_ms=float(q3 - q1))
+        summary["watched"][str(int(neuron))] = entry
+    return summary
+
+
+def summarize_command(args):
+    import pandas as pd
+
+    watched = [int(i) for i in args.watch.split(",")] if args.watch else []
+    for run in args.runs:
+        with open(os.path.join(run, MANIFEST_OUTPUT)) as source:
+            manifest = json.load(source)
+        spikes = pd.read_parquet(os.path.join(run, manifest["experiment"] + ".parquet"))
+        summary = run_summary(spikes["t"].to_numpy(), spikes["trial"].to_numpy(), spikes["flywire_id"].to_numpy(),
+                              manifest["trials"], manifest["duration_s"],
+                              [int(i) for i in manifest["stimulated"]], watched)
+        summary.update(experiment=manifest["experiment"], rate_hz=manifest["rate_hz"],
+                       trials=manifest["trials"], synapse_mv=manifest.get("synapse_mv", SYNAPSE_MV))
+        print(json.dumps(summary, sort_keys=True))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -458,6 +535,11 @@ def main(argv=None):
     experiment.add_argument("--processes", type=int, default=1)
     experiment.add_argument("--output", required=True)
     experiment.set_defaults(run=experiment_command)
+
+    summarize = commands.add_parser("summarize", help="the calibration quantities of sugar/experiment runs")
+    summarize.add_argument("--watch", help="comma-separated body ids (such as MN9) whose rate and onset to report")
+    summarize.add_argument("runs", nargs="+", help="sugar or experiment output directories")
+    summarize.set_defaults(run=summarize_command)
 
     args = parser.parse_args(argv)
     args.run(args)

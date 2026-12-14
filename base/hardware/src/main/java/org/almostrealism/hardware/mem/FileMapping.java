@@ -39,22 +39,49 @@ import java.util.Map;
  * <p>The mapping counts its readers rather than tracking their identities, so
  * a reader must {@link #release()} exactly once for every {@link #of} that
  * handed it out. Whatever holds the mapping owns that pairing.</p>
+ *
+ * <p>One {@link MappedByteBuffer} addresses at most {@link Integer#MAX_VALUE}
+ * bytes, and the shards of a large checkpoint are bigger than that. A larger
+ * file is therefore mapped as overlapping windows: one starts every
+ * {@link #WINDOW_STRIDE} bytes and runs for up to twice that, so any range no
+ * longer than the stride lies wholly inside the window that starts at or
+ * before it. {@link #range} reads through the window that holds a range, and
+ * {@link #buffer()} serves a file small enough to be one window.</p>
  */
 public class FileMapping {
+	/**
+	 * Distance between the starts of consecutive windows of a file too large
+	 * for one mapping, and the longest range {@link #range} can read from such
+	 * a file wherever the range starts.
+	 */
+	public static final long WINDOW_STRIDE = 1L << 30;
+
 	/** Mappings currently held, keyed by file path and byte order. */
 	private static final Map<String, FileMapping> mappings = new HashMap<>();
 
 	/** The mapped file, retained for reporting. */
 	private final File file;
 
-	/** The mapping, or {@code null} once every reader has released it. */
-	private MappedByteBuffer buffer;
+	/** Size of the file in bytes. */
+	private final long size;
+
+	/** Byte order every view of the mapping reads values in. */
+	private final ByteOrder order;
+
+	/**
+	 * The windows, the one at index {@code i} starting at byte
+	 * {@code i * WINDOW_STRIDE}; a file that fits one mapping has a single
+	 * window holding all of it. {@code null} once every reader has released
+	 * the mapping.
+	 */
+	private MappedByteBuffer[] windows;
 
 	/** Number of readers currently holding this mapping. */
 	private int readers;
 
 	/**
-	 * Maps the given file in its entirety, read-only.
+	 * Maps the given file in its entirety, read-only: as one window if it fits
+	 * a single mapping, and otherwise as overlapping windows.
 	 *
 	 * @param file  the file to map
 	 * @param order byte order the file's values are stored in
@@ -62,20 +89,22 @@ public class FileMapping {
 	 */
 	protected FileMapping(File file, ByteOrder order) {
 		this.file = file;
+		this.order = order;
 
 		try (FileChannel channel = FileChannel.open(file.toPath(),
 				StandardOpenOption.READ)) {
-			long size = channel.size();
+			this.size = channel.size();
 
-			if (size > Integer.MAX_VALUE) {
-				throw new IllegalArgumentException(file + " is " + size +
-						" bytes; a single mapping addresses at most " +
-						Integer.MAX_VALUE + ". Read it as several files, or " +
-						"as several mappings of ranges within it.");
+			int count = size <= Integer.MAX_VALUE ? 1 :
+					(int) ((size + WINDOW_STRIDE - 1) / WINDOW_STRIDE);
+			this.windows = new MappedByteBuffer[count];
+
+			for (int i = 0; i < count; i++) {
+				long start = i * WINDOW_STRIDE;
+				long length = Math.min(size - start, Integer.MAX_VALUE);
+				windows[i] = channel.map(FileChannel.MapMode.READ_ONLY, start, length);
+				windows[i].order(order);
 			}
-
-			this.buffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, size);
-			this.buffer.order(order);
 		} catch (IOException e) {
 			throw new UncheckedIOException("Unable to map " + file, e);
 		}
@@ -129,17 +158,78 @@ public class FileMapping {
 	/** Returns the number of readers currently holding this mapping. */
 	public synchronized int getReaders() { return readers; }
 
+	/** Returns the size of the mapped file in bytes. */
+	public long getSize() { return size; }
+
 	/** Returns whether this mapping is still held by at least one reader. */
-	public synchronized boolean isMapped() { return buffer != null; }
+	public synchronized boolean isMapped() { return windows != null; }
 
 	/**
-	 * Returns the mapping to read from.
+	 * Returns the whole file as one buffer, which only a file that fits a
+	 * single mapping has.
 	 *
 	 * @return the mapped bytes
-	 * @throws IllegalStateException if every reader has released this mapping
+	 * @throws IllegalStateException if every reader has released this mapping,
+	 *                               or the file is larger than one mapping
+	 *                               addresses, so it must be read by
+	 *                               {@link #range}
 	 */
 	public ByteBuffer buffer() {
-		ByteBuffer current = buffer;
+		MappedByteBuffer[] current = mapped();
+
+		if (current.length > 1) {
+			throw new IllegalStateException(file + " is " + size + " bytes; a single " +
+					"mapping addresses at most " + Integer.MAX_VALUE + ", so it is read " +
+					"by ranges");
+		}
+
+		return current[0];
+	}
+
+	/**
+	 * Returns a view of a range of the file, in the mapping's byte order, whose
+	 * position 0 is the range's first byte. The view reads the mapping, so it is
+	 * valid only until the mapping is released.
+	 *
+	 * @param offset position of the range's first byte within the file
+	 * @param length number of bytes in the range
+	 * @return the range's bytes
+	 * @throws IllegalStateException     if every reader has released this mapping
+	 * @throws IndexOutOfBoundsException if the range is not within the file
+	 * @throws IllegalArgumentException  if the file is larger than one mapping
+	 *                                   addresses and the range, longer than
+	 *                                   {@link #WINDOW_STRIDE}, lies in no
+	 *                                   single window
+	 */
+	public ByteBuffer range(long offset, long length) {
+		MappedByteBuffer[] current = mapped();
+
+		if (offset < 0 || length < 0 || offset > size || length > size - offset) {
+			throw new IndexOutOfBoundsException("Range of " + length + " bytes at " + offset +
+					" is outside " + file + ", which is " + size + " bytes");
+		}
+
+		int window = current.length == 1 ? 0 :
+				(int) Math.min(offset / WINDOW_STRIDE, current.length - 1);
+		long within = offset - (long) window * WINDOW_STRIDE;
+
+		if (within + length > current[window].capacity()) {
+			throw new IllegalArgumentException("Range of " + length + " bytes at " + offset +
+					" in " + file + " lies in no single mapping; a range of a file this large " +
+					"can be at most " + WINDOW_STRIDE + " bytes");
+		}
+
+		return current[window].slice((int) within, (int) length).order(order);
+	}
+
+	/**
+	 * Returns the windows, failing if the mapping has been released.
+	 *
+	 * @return the windows
+	 * @throws IllegalStateException if every reader has released this mapping
+	 */
+	private MappedByteBuffer[] mapped() {
+		MappedByteBuffer[] current = windows;
 
 		if (current == null) {
 			throw new IllegalStateException("Mapping of " + file + " has been released");
@@ -150,7 +240,7 @@ public class FileMapping {
 
 	/** Records another reader of this mapping. */
 	private synchronized void retain() {
-		if (buffer == null) {
+		if (windows == null) {
 			throw new IllegalStateException("Mapping of " + file + " has been released");
 		}
 
@@ -169,12 +259,12 @@ public class FileMapping {
 	 * @return whether this release was the last
 	 */
 	public synchronized boolean release() {
-		if (buffer == null) return false;
+		if (windows == null) return false;
 
 		readers--;
 		if (readers > 0) return false;
 
-		buffer = null;
+		windows = null;
 		return true;
 	}
 }

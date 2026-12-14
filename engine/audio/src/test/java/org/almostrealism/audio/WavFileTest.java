@@ -19,6 +19,7 @@ package org.almostrealism.audio;
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.collect.ExplicitIndexTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
+import com.sun.management.UnixOperatingSystemMXBean;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
 import org.junit.Test;
@@ -28,6 +29,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.management.ManagementFactory;
+import java.lang.management.OperatingSystemMXBean;
 import java.nio.DoubleBuffer;
 import java.nio.FloatBuffer;
 import java.nio.charset.StandardCharsets;
@@ -987,6 +990,43 @@ public class WavFileTest extends TestSuiteBase {
 			Assert.fail("Expected IOException for chunk size mismatch");
 		} catch (IOException expected) {
 			Assert.assertTrue(expected.getMessage().toLowerCase().contains("size"));
+		}
+	}
+
+	/**
+	 * A file whose header is rejected does not leak the input stream opened to
+	 * read it: opening the same malformed file many times leaves the process's
+	 * open file-descriptor count where it was. The count is read from the platform
+	 * MXBean, which reports it on Unix-like systems.
+	 *
+	 * @throws IOException if the fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void rejectedHeaderClosesStream() throws IOException {
+		File file = tempWav();
+		try (FileOutputStream fos = new FileOutputStream(file)) {
+			fos.write(new byte[]{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'X', 'A', 'V', 'E'});
+		}
+
+		OperatingSystemMXBean os = ManagementFactory.getOperatingSystemMXBean();
+		UnixOperatingSystemMXBean unix = os instanceof UnixOperatingSystemMXBean u ? u : null;
+		long before = unix == null ? 0 : unix.getOpenFileDescriptorCount();
+
+		int attempts = 500;
+		int rejected = 0;
+		for (int i = 0; i < attempts; i++) {
+			try {
+				WavFile.openWavFile(file);
+			} catch (IOException expected) {
+				rejected++;
+			}
+		}
+
+		Assert.assertEquals(attempts, rejected);
+		if (unix != null) {
+			long after = unix.getOpenFileDescriptorCount();
+			Assert.assertTrue("open descriptors grew from " + before + " to " + after,
+					after - before < attempts / 10);
 		}
 	}
 

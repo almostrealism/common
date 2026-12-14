@@ -75,6 +75,35 @@ final class GitTestRepository implements AutoCloseable {
     }
 
     /**
+     * Creates a repository standing in for the framework checked out beside a
+     * consumer repository, as a job's dependent checkout. Its
+     * {@code origin/master} carries {@code path} as {@code mergeBaseContent},
+     * and its working tree sits on a branch of its own — as a dependent
+     * checkout does — whose copy is {@code branchContent}, committed there when
+     * it differs.
+     *
+     * @param path             the repository-relative path of the framework file
+     * @param mergeBaseContent the file's content at the checkout's merge-base
+     * @param branchContent    the file's content on the checkout's own branch
+     * @return the repository
+     * @throws IOException          if the repository cannot be created or git fails
+     * @throws InterruptedException if git is interrupted
+     */
+    static GitTestRepository frameworkCheckout(String path, String mergeBaseContent, String branchContent)
+            throws IOException, InterruptedException {
+        GitTestRepository framework = create("framework-checkout", false);
+        framework.write(path, mergeBaseContent);
+        framework.commitAll("Add " + path);
+        framework.git("update-ref", "refs/remotes/origin/master", "HEAD");
+        framework.git("checkout", "--quiet", "-b", "agent-branch");
+        if (!branchContent.equals(mergeBaseContent)) {
+            framework.write(path, branchContent);
+            framework.commitAll("Replace " + path + " on the job's branch");
+        }
+        return framework;
+    }
+
+    /**
      * Returns the repository's directory.
      *
      * @return the directory

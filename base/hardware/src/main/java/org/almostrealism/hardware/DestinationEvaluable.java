@@ -19,6 +19,7 @@ package org.almostrealism.hardware;
 import io.almostrealism.code.OperationAdapter;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.Submittable;
+import io.almostrealism.streams.LatchSemaphore;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.relation.Evaluable;
@@ -455,15 +456,39 @@ public class DestinationEvaluable<T extends MemoryBank> implements
 			// are host evaluations with no device dispatch to chain dependsOn into, exactly
 			// like a HardwareEvaluable short-circuit, so they run once it has completed.
 			Semaphore.onComplete(dependsOn, () -> {
-				T result = evaluate(args);
-
 				if (downstream instanceof CompletionConsumer) {
-					((CompletionConsumer<T>) downstream).accept(result, null);
+					evaluateInto((CompletionConsumer<T>) downstream, args);
 				} else {
-					downstream.accept(result);
+					downstream.accept(evaluate(args));
 				}
 			});
 		}
+	}
+
+	/**
+	 * Evaluates on the host and delivers the result to {@code downstream} with no outstanding
+	 * completion, or, if the evaluation fails, delivers the destination with a completion that
+	 * has already failed with that failure.
+	 *
+	 * <p>The evaluation may run on a completion's callback thread, where a thrown failure would
+	 * reach no one and the requester would wait for its delivery forever. Delivering it as the
+	 * completion instead hands it to whatever is ordered after the result, as the failure of a
+	 * dispatch would be.</p>
+	 *
+	 * @param downstream the consumer to receive the result and its completion
+	 * @param args       the input arguments
+	 */
+	private void evaluateInto(CompletionConsumer<T> downstream, Object[] args) {
+		T result;
+
+		try {
+			result = evaluate(args);
+		} catch (RuntimeException | Error e) {
+			downstream.accept((T) destination, LatchSemaphore.failed(e));
+			return;
+		}
+
+		downstream.accept(result, null);
 	}
 
 	/**

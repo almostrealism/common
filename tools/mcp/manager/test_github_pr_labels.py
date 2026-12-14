@@ -58,6 +58,55 @@ class TestGithubPrLabels(unittest.TestCase):
     @patch.object(server, "_resolve_github_repo",
                   return_value=("owner", "repo", "feature/x", None))
     @patch.object(server, "_github_request")
+    def test_merged_pull_request_reports_merge_time_and_base(self, mock_gh, _):
+        """A merged PR fetched by number reports merged, merged_at and its
+        base branch, so a caller can confirm a merge without a branch
+        lookup that misses forks and reused branch names."""
+        pr = self._make_pr(state="closed")
+        pr["merged_at"] = "2026-12-01T10:00:00Z"
+        pr["base"] = {"ref": "master"}
+        pr["head"]["repo"] = {"full_name": "contributor/repo"}
+        mock_gh.return_value = pr
+        result = server.github_pr_labels(pr_number=42)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["merged"])
+        self.assertEqual(result["merged_at"], "2026-12-01T10:00:00Z")
+        self.assertEqual(result["base_branch"], "master")
+        self.assertEqual(result["state"], "closed")
+        mock_gh.assert_called_once_with("GET", "/repos/owner/repo/pulls/42")
+
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("owner", "repo", "feature/x", None))
+    @patch.object(server, "_github_request")
+    def test_closed_unmerged_pull_request_is_not_merged(self, mock_gh, _):
+        """A PR closed without merging carries no merged_at, and reports
+        merged false rather than inferring a merge from its closed state."""
+        pr = self._make_pr(state="closed")
+        pr["merged_at"] = None
+        pr["base"] = {"ref": "develop"}
+        mock_gh.return_value = pr
+        result = server.github_pr_labels(pr_number=42)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["merged"])
+        self.assertIsNone(result["merged_at"])
+        self.assertEqual(result["base_branch"], "develop")
+
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("owner", "repo", "feature/x", None))
+    @patch.object(server, "_github_request")
+    def test_missing_base_and_merge_fields_default_to_unmerged(self, mock_gh, _):
+        """A response without base or merged_at fields yields merged false
+        and a None base branch instead of raising."""
+        mock_gh.return_value = self._make_pr()
+        result = server.github_pr_labels(pr_number=42)
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["merged"])
+        self.assertIsNone(result["merged_at"])
+        self.assertIsNone(result["base_branch"])
+
+    @patch.object(server, "_resolve_github_repo",
+                  return_value=("owner", "repo", "feature/x", None))
+    @patch.object(server, "_github_request")
     def test_draft_true(self, mock_gh, _):
         mock_gh.return_value = self._make_pr(draft=True)
         result = server.github_pr_labels(pr_number=42)

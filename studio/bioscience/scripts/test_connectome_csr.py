@@ -10,6 +10,10 @@ Run from the repository root with:
     python3 -m unittest discover -s studio/bioscience/scripts -p "test_*.py"
 """
 
+import contextlib
+import importlib.util
+import io
+import json
 import os
 import sys
 import tempfile
@@ -220,6 +224,58 @@ class ModelInputsTest(unittest.TestCase):
             brian2_reference.stimulated_indices(body_ids, annotations, types=["C"])
         with self.assertRaises(SystemExit):
             brian2_reference.stimulated_indices(body_ids, annotations)
+
+
+class RunSummaryTest(unittest.TestCase):
+    """The calibration quantities of a Poisson-input run."""
+
+    def test_counts_rates_and_onsets(self):
+        # Two trials of 0.1 s: neuron 7 (driven) fires 3 times per trial (30 Hz),
+        # neuron 9 fires twice in trial 0 only (10 Hz mean, 20 Hz in trial 0),
+        # neuron 5 fires once in each trial, at 20 ms and at 40 ms.
+        times = [0.01, 0.02, 0.03, 0.01, 0.05, 0.09, 0.02, 0.04, 0.03, 0.06]
+        trials = [0, 0, 0, 1, 1, 1, 0, 1, 0, 0]
+        ids = [7, 7, 7, 7, 7, 7, 5, 5, 9, 9]
+        summary = brian2_reference.run_summary(times, trials, ids, 2, 0.1, [7], [5, 9, 3])
+        self.assertEqual(1, summary["active"])
+        self.assertEqual(0, summary["active_unstimulated"])
+        self.assertEqual({"median": 1.5, "min": 1, "max": 2}, summary["active_per_trial"])
+        self.assertAlmostEqual(10.0, summary["watched"]["5"]["rate"])
+        self.assertEqual(2, summary["watched"]["5"]["trials_fired"])
+        self.assertAlmostEqual(30.0, summary["watched"]["5"]["onset_median_ms"])
+        self.assertAlmostEqual(10.0, summary["watched"]["5"]["onset_iqr_ms"])
+        self.assertEqual(1, summary["watched"]["9"]["trials_fired"])
+        self.assertAlmostEqual(30.0, summary["watched"]["9"]["onset_median_ms"])
+        self.assertEqual(0, summary["watched"]["3"]["trials_fired"])
+        self.assertIsNone(summary["watched"]["3"]["onset_median_ms"])
+
+    @unittest.skipUnless(importlib.util.find_spec("pandas") and importlib.util.find_spec("pyarrow"),
+                         "summarize reads parquet spike tables through pandas and pyarrow")
+    def test_summarize_command_reads_run_directory(self):
+        import pandas as pd
+
+        with tempfile.TemporaryDirectory() as run:
+            # One trial of 0.5 s: driven neuron 7 fires 6 times (12 Hz), neuron 4 fires 5 times
+            # (exactly 10 Hz, not active), watched neuron 5 fires 7 times (14 Hz) from 12 ms.
+            spikes = pd.DataFrame({"t": [0.01 * i for i in range(1, 7)] + [0.1] * 5 + [0.012 + 0.05 * i for i in range(7)],
+                                   "trial": [0] * 18, "flywire_id": [7] * 6 + [4] * 5 + [5] * 7})
+            spikes.to_parquet(os.path.join(run, "probe.parquet"))
+            with open(os.path.join(run, brian2_reference.MANIFEST_OUTPUT), "w") as manifest:
+                json.dump({"experiment": "probe", "rate_hz": 150.0, "trials": 1, "duration_s": 0.5,
+                           "stimulated": ["7"], "synapse_mv": 0.2}, manifest)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                brian2_reference.main(["summarize", "--watch", "5", run])
+            summary = json.loads(output.getvalue())
+        self.assertEqual("probe", summary["experiment"])
+        self.assertEqual(150.0, summary["rate_hz"])
+        self.assertEqual(0.2, summary["synapse_mv"])
+        self.assertEqual(2, summary["active"])
+        self.assertEqual(1, summary["active_unstimulated"])
+        self.assertAlmostEqual(14.0, summary["watched"]["5"]["rate"])
+        self.assertEqual(1, summary["watched"]["5"]["trials_fired"])
+        self.assertAlmostEqual(12.0, summary["watched"]["5"]["onset_median_ms"])
+        self.assertAlmostEqual(0.0, summary["watched"]["5"]["onset_iqr_ms"])
 
 
 if __name__ == "__main__":

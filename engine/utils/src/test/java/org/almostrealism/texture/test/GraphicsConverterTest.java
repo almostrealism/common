@@ -128,9 +128,41 @@ public class GraphicsConverterTest extends TextureTestBase {
 		Assert.assertEquals(2, width);
 		Assert.assertEquals(1, height);
 
-		// red: r=255/4=63 -> (63<<4) = 1008; green: g=255/4=63 -> (63<<2) = 252
-		Assert.assertEquals(1008 & 0xFF, rgb[8] & 0xFF);
-		Assert.assertEquals(252, rgb[9] & 0xFF);
+		// each channel keeps its top two bits: red 255 fills the rr field, green 255 the gg field
+		Assert.assertEquals((255 >> 6) << 4, rgb[8] & 0xFF);
+		Assert.assertEquals((255 >> 6) << 2, rgb[9] & 0xFF);
+	}
+
+	/**
+	 * Verifies 8-bit extraction quantizes each channel to its two most significant
+	 * bits before packing, so the three 2-bit fields {@code rr gg bb} never overlap.
+	 * Each pixel below sets a single quantization level in a single channel; its
+	 * encoding must be exactly that level in that channel's field, and a bright red
+	 * of {@code 192} must not collapse onto the encoding of black.
+	 */
+	@Test(timeout = 30000)
+	public void extract8BitImageKeepsChannelFieldsSeparate() {
+		int[] pixels = {
+				0x000000, 0xC00000, 0x00C000, 0x0000C0,
+				0x404040, 0x808080, 0xFFFFFF, 0x3F3F3F
+		};
+		int[] expected = {
+				0b000000, 0b110000, 0b001100, 0b000011,
+				0b010101, 0b101010, 0b111111, 0b000000
+		};
+
+		BufferedImage image = new BufferedImage(pixels.length, 1, BufferedImage.TYPE_INT_RGB);
+		for (int i = 0; i < pixels.length; i++) {
+			image.setRGB(i, 0, pixels[i]);
+		}
+
+		byte[] rgb = GraphicsConverter.extract8BitImage(image);
+		Assert.assertEquals(8 + pixels.length, rgb.length);
+
+		for (int i = 0; i < pixels.length; i++) {
+			Assert.assertEquals("Encoding of pixel 0x" + Integer.toHexString(pixels[i]),
+					expected[i], rgb[8 + i] & 0xFF);
+		}
 	}
 
 	/**

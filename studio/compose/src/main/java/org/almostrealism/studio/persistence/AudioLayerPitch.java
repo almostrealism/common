@@ -19,6 +19,7 @@ package org.almostrealism.studio.persistence;
 import org.almostrealism.audio.api.Audio;
 import org.almostrealism.audio.midi.MidiNotes;
 import org.almostrealism.audio.tone.KeyPosition;
+import org.almostrealism.audio.tone.PitchSystem;
 import org.almostrealism.audio.tone.WesternChromatic;
 
 import java.util.Optional;
@@ -137,8 +138,8 @@ public final class AudioLayerPitch {
 	 * system in practical use); the stored {@code position} is the
 	 * key's {@link KeyPosition#position()}, so reconstruction via
 	 * {@link #fromKeyPositionData(Audio.KeyPositionData)} yields the identical
-	 * key. New pitch systems become new {@link Audio.KeyPositionData.PitchSystem}
-	 * values handled here.</p>
+	 * key. New pitch systems become new {@link Audio.PitchSystem} values,
+	 * reconstructed through the {@link PitchSystem} registry.</p>
 	 *
 	 * @param position the key position to persist; must not be {@code null}.
 	 * @return the structured pitch data for {@code position}.
@@ -153,7 +154,7 @@ public final class AudioLayerPitch {
 
 		if (position instanceof WesternChromatic) {
 			return Audio.KeyPositionData.newBuilder()
-					.setSystem(Audio.KeyPositionData.PitchSystem.WESTERN_CHROMATIC)
+					.setSystem(Audio.PitchSystem.WESTERN_CHROMATIC)
 					.setPosition(position.position())
 					.build();
 		}
@@ -175,14 +176,12 @@ public final class AudioLayerPitch {
 	public static KeyPosition<?> fromKeyPositionData(Audio.KeyPositionData data) {
 		if (data == null) return null;
 
-		switch (data.getSystem()) {
-			case WESTERN_CHROMATIC:
-				int position = data.getPosition();
-				if (position < 0 || position >= WesternChromatic.scale().length()) return null;
-				return WesternChromatic.scale().valueAt(position);
-			default:
-				return null;
-		}
+		PitchSystem<?> system = PitchSystem.forNumber(data.getSystemValue());
+		if (system == null) return null;
+
+		int position = data.getPosition();
+		if (position < 0 || position >= system.chromatic().length()) return null;
+		return system.keyPosition(position);
 	}
 
 	/**

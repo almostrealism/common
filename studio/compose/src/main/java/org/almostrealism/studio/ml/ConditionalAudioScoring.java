@@ -110,7 +110,7 @@ public class ConditionalAudioScoring extends ConditionalAudioSystem {
 			);
 
 			// Compute MSE between predicted and actual noise
-			double mse = cp(predictedNoise).subtract(cp(noise)).sq().mean().evaluateOptimized().toDouble();
+			double mse = cp(predictedNoise).subtract(cp(noise)).sq().mean().evaluate().toDouble();
 
 			// Lower MSE = better denoising = better alignment
 			totalScore += Math.exp(-mse);
@@ -147,22 +147,7 @@ public class ConditionalAudioScoring extends ConditionalAudioSystem {
 		}
 
 		// Compare with original latent
-		double similarity = computeCosineSimilarity(current, audioLatent);
-		return similarity;
-	}
-
-	/**
-	 * Computes the cosine similarity between two packed collections.
-	 *
-	 * @param a the first vector
-	 * @param b the second vector
-	 * @return the cosine similarity in [-1, 1]
-	 */
-	private double computeCosineSimilarity(PackedCollection a, PackedCollection b) {
-		double dotProduct = cp(a).multiply(cp(b)).sum(0).evaluateOptimized().valueAt(0);
-		double normA = cp(a).each().sq().sum(0).sqrt().evaluateOptimized().toDouble();
-		double normB = cp(b).each().sq().sum(0).sqrt().evaluateOptimized().toDouble();
-		return dotProduct / (normA * normB + 1e-6);
+		return cp(current).cosineSimilarity(cp(audioLatent)).evaluate().toDouble();
 	}
 
 	/**

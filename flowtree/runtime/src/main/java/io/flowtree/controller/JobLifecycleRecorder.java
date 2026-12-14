@@ -56,6 +56,9 @@ public final class JobLifecycleRecorder {
     /** The per-PR remediation record store; {@code null} disables the update. */
     private final RemediationStateStore remediationStore;
 
+    /** Reports a stopped remediation pass on its pull request; {@code null} reports nothing. */
+    private final RemediationOutcomeReporter outcomeReporter;
+
     /**
      * Creates a recorder writing through {@code statsStore}, with no remediation
      * record store.
@@ -76,8 +79,25 @@ public final class JobLifecycleRecorder {
      *                         disable the per-PR remediation update
      */
     public JobLifecycleRecorder(JobStatsStore statsStore, RemediationStateStore remediationStore) {
+        this(statsStore, remediationStore, null);
+    }
+
+    /**
+     * Creates a recorder that also reports, through {@code outcomeReporter}, a
+     * remediation pass that ended blocked or failed without a commit, so its
+     * pull request stops claiming an agent is at work.
+     *
+     * @param statsStore       the stats store, or {@code null} to disable
+     * @param remediationStore the remediation record store, or {@code null} to
+     *                         disable the per-PR remediation update
+     * @param outcomeReporter  reports a stopped remediation pass on its pull
+     *                         request, or {@code null} to report nothing
+     */
+    public JobLifecycleRecorder(JobStatsStore statsStore, RemediationStateStore remediationStore,
+                                RemediationOutcomeReporter outcomeReporter) {
         this.statsStore = statsStore;
         this.remediationStore = remediationStore;
+        this.outcomeReporter = outcomeReporter;
     }
 
     /**
@@ -130,7 +150,10 @@ public final class JobLifecycleRecorder {
      * person's. The dispatched-pass count is not changed here — a pass is counted
      * when it is dispatched, not when it completes. A {@code CANCELLED} event is a
      * superseded run, not a completed pass, so it records nothing. See
-     * {@link RemediationStateStore#completeJob}.</p>
+     * {@link RemediationStateStore#completeJob}. A pass that ended blocked or
+     * failed without a commit is also reported on its pull request
+     * ({@link RemediationOutcomeReporter}), read from the registration before
+     * {@code completeJob} forgets it.</p>
      *
      * <p>A job the controller has already cancelled keeps that record. A
      * cancellation does not stop the agent still running the job, so the
@@ -152,6 +175,9 @@ public final class JobLifecycleRecorder {
             return false;
         }
         if (remediationStore != null) {
+            RemediationPass pass = outcomeReporter == null ? null
+                    : remediationStore.registeredPass(event.getJobId());
+            if (pass != null) outcomeReporter.report(pass, event);
             remediationStore.completeJob(event.getJobId(), workstreamId, event.getTargetBranch(),
                     event.getCommitHash(), event.getStatus() != JobCompletionEvent.Status.CANCELLED);
         }

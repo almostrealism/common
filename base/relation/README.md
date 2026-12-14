@@ -85,6 +85,11 @@ public interface Evaluable<T> {
     T evaluate(Object... args);   // Execute computation
     Evaluable<T> into(Object d);  // In-place execution
     StreamingEvaluable<T> async(); // Async execution
+
+    // The destination evaluate(args) would allocate (null when unknown), and whether
+    // into(destination) with args is sized exactly as evaluate(args) is (false when unknown)
+    Multiple<T> createDestinationFor(Object... args);
+    boolean acceptsDestination(Object destination, Object... args);
 }
 ```
 
@@ -247,7 +252,6 @@ This applies just as much when the graph is a `Producer` rather than an
 | `producer.evaluate(args)` | **Yes** — `Process.optimized(this).get().evaluate(args)` |
 | `producer.evaluateExplicit(args)` | No — `get().evaluate(args)` |
 | `producer.into(destination)` | No — `get().into(destination)` |
-| `producer.evaluateOptimized(args)` | **Yes** — deprecated alias of `evaluate(args)` |
 | `Process.optimized(producer).get()` | **Yes** |
 
 `evaluate(...)` is the default: it optimizes, so a composite graph containing a
@@ -354,6 +358,8 @@ CollectionProducerComputation.isolationLogging = true;
 | `ProcessContext` | Context for optimization decisions |
 | `ProcessOptimizationStrategy` | Strategy interface for optimization |
 | `ParallelismTargetOptimization` | Default threshold-based strategy |
+| `ParallelismSettings` | Scoring functions and the small-work fusion limits (`isFusionFavored`) |
+| `ProcessReaders` | Reader counts of the graph being optimized, shared by every context of a pass (`ProcessContext.getReaders()`) |
 | `IsolatedProcess` | Wrapper that breaks expression embedding |
 | `isIsolationTarget()` | Method to request isolation |
 

@@ -25,6 +25,7 @@ import org.almostrealism.algebra.VectorFeatures;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.geometry.Camera;
+import org.almostrealism.geometry.Locatable;
 import org.almostrealism.geometry.Positioned;
 import org.almostrealism.geometry.RayFeatures;
 import org.almostrealism.geometry.TransformMatrix;
@@ -40,10 +41,16 @@ import org.almostrealism.io.DecodePostProcessing;
  * orientation of the camera's "up." This value is by default aligned with
  * the positive y axis or (0.0, 1.0, 0.0). The projection dimensions of the
  * camera are the dimensions of the viewing plane.
- * 
+ *
+ * <p>An {@link OrthographicCamera} is {@link Locatable}: its location is a {@link Vector}
+ * set through {@link #setLocation(Vector)}, and the float-based {@link Positioned} view
+ * delegates to it. Every camera built on this class ({@link PinholeCamera},
+ * {@link ThinLensCamera}) is therefore placeable through {@link Locatable} like the
+ * geometry and lights of a scene.</p>
+ *
  * @author  Michael Murray
  */
-public class OrthographicCamera implements Camera, Positioned, DecodePostProcessing, ScalarFeatures, PairFeatures, VectorFeatures, RayFeatures {
+public class OrthographicCamera implements Camera, Locatable, Positioned, DecodePostProcessing, ScalarFeatures, PairFeatures, VectorFeatures, RayFeatures {
 	/** The position of the camera in 3D world space. */
 	private Vector location = new Vector(0.0, 0.0, 0.0);
 
@@ -114,6 +121,7 @@ public class OrthographicCamera implements Camera, Positioned, DecodePostProcess
 	/**
 	 * Sets the location of this OrthographicCamera object to the specified location.
 	 */
+	@Override
 	public void setLocation(Vector location) { this.location = location; }
 	
 	/** Calls the setViewingDirection() method. */
