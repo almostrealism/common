@@ -358,8 +358,7 @@ public final class PrivateReferenceDetector {
         Matcher url = GITHUB_URL.matcher(result);
         StringBuilder sb = new StringBuilder();
         while (url.find()) {
-            String replacement = isPrivateRepository(url.group(1) + "/" + url.group(2))
-                    ? REDACTION : url.group();
+            String replacement = linksPrivateRepository(url.group()) ? REDACTION : url.group();
             url.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         url.appendTail(sb);
@@ -464,12 +463,24 @@ public final class PrivateReferenceDetector {
      * @return {@code true} when a private repository is referenced
      */
     private boolean containsRepositoryReference(String normalised) {
-        Matcher url = GITHUB_URL.matcher(normalised);
-        while (url.find()) {
-            if (isPrivateRepository(url.group(1) + "/" + url.group(2))) {
+        return linksPrivateRepository(normalised)
+                || slugPatterns.stream().anyMatch(slug -> slug.matcher(normalised).find());
+    }
+
+    /**
+     * Returns whether {@code text} carries a GitHub URL of a private repository,
+     * including one embedded in the query or fragment of another GitHub URL.
+     *
+     * @param text the normalised text, or one GitHub URL in it
+     * @return {@code true} when a private repository is linked
+     */
+    private boolean linksPrivateRepository(String text) {
+        Matcher repository = GITHUB_REPOSITORY.matcher(text);
+        while (repository.find()) {
+            if (isPrivateRepository(repository.group(1) + "/" + repository.group(2))) {
                 return true;
             }
         }
-        return slugPatterns.stream().anyMatch(slug -> slug.matcher(normalised).find());
+        return false;
     }
 }

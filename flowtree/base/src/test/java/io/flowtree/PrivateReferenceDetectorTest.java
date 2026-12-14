@@ -268,4 +268,18 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
                 PrivateReferenceDetector.redactRepositoriesExcept("acme/lib", "see src/main for details"));
         assertEquals("", PrivateReferenceDetector.redactRepositoriesExcept("acme/lib", null));
     }
+
+    /**
+     * A link to a private repository embedded in the query of a link to a
+     * public one is found and redacted with the outer link, rather than hidden
+     * by it; the same outer link without the embedded one is left alone.
+     */
+    @Test(timeout = 10000)
+    public void privateLinkEmbeddedInPublicLinkIsFoundAndRedacted() {
+        String outer = "https://github.com/someone/open-repo/pull/1";
+        String text = "see " + outer + "?from=https://github.com/other-org/example-private-app/pull/7 today";
+        assertTrue(detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertEquals("see " + PrivateReferenceDetector.REDACTION + " today", detector.redact(text));
+        assertTrue(detector.scan("see " + outer + "?from=x today").isEmpty());
+    }
 }

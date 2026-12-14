@@ -59,7 +59,18 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
      * @return the guard
      */
     private GitHubWriteGuard guard() {
-        return new GitHubWriteGuard(new PrivateReferenceDetector(List.of(), List.of()),
+        return guard(new PrivateReferenceDetector(List.of(), List.of()));
+    }
+
+    /**
+     * Returns a guard over {@code configured}, whose visibility is read from
+     * {@link #VISIBILITY} and recorded in {@link #lookups}.
+     *
+     * @param configured the configured private repositories and products
+     * @return the guard
+     */
+    private GitHubWriteGuard guard(PrivateReferenceDetector configured) {
+        return new GitHubWriteGuard(configured,
                 new RepositoryVisibility(repository -> {
                     lookups.add(repository);
                     return Optional.ofNullable(VISIBILITY.get(repository));
@@ -114,6 +125,20 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
                 "{\"body\":\"See https://github.com/" + DEPENDENT + "/pull/2?from=https://github.com/"
                         + PRIMARY + "/pull/7\"}");
         Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
+    /**
+     * A configured private repository embedded in a link to a public one is
+     * refused from the configuration alone, without asking GitHub about it, so
+     * a repository whose visibility GitHub does not report still cannot escape.
+     */
+    @Test(timeout = 10000)
+    public void configuredRepositoryEmbeddedInAnotherLinkIsRefused() {
+        List<String> matched = guard(new PrivateReferenceDetector(List.of("closed-tool"), List.of())).refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "{\"body\":\"See https://github.com/" + DEPENDENT + "/pull/2?from=https://github.com/"
+                        + "other-org/closed-tool/pull/7\"}");
+        assertTrue(matched.toString(), matched.contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        Assert.assertEquals(List.of(DEPENDENT), lookups);
     }
 
     /** A repository whose visibility GitHub does not report is not treated as private. */

@@ -166,6 +166,25 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * The dependent-repository rule claims enforcement only where it exists: the
+	 * controller refuses pull request, comment and review writes by real
+	 * visibility, while a commit message is checked against the configured list
+	 * alone, so the rule must not promise the harness refuses every private
+	 * reference in a {@code commit.txt}.
+	 */
+	@Test(timeout = 30000)
+	public void dependentRuleStatesWhereReferencesAreEnforced() {
+		String rule = InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE;
+		assertTrue("Expected the rule to name the writes the controller refuses",
+			rule.contains("The controller refuses a pull request, comment or review reply to a public "
+				+ "repository that references a private one"));
+		assertTrue("Expected the rule to say commit.txt is checked only against the configured list",
+			rule.contains("a `commit.txt` is checked only against the configured private repositories"));
+		assertFalse("Did not expect the rule to promise every write is refused",
+			rule.contains("The harness refuses a write to a public repository"));
+	}
+
+	/**
 	 * When dependent repos are present, the commit-message instructions tell the
 	 * agent to write a separate commit.txt at each changed repository's root.
 	 */

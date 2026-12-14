@@ -57,8 +57,10 @@ public class InstructionPromptBuilder {
             + "change in the dependent repository's own terms. References run one way "
             + "only: the primary repository's pull request may mention the dependent "
             + "repositories' pull requests, and a dependent repository's pull request "
-            + "never mentions the primary one. The harness refuses a write to a public "
-            + "repository that references a private one.\n\n";
+            + "never mentions the primary one. The controller refuses a pull request, "
+            + "comment or review reply to a public repository that references a private "
+            + "one, but a `commit.txt` is checked only against the configured private "
+            + "repositories and products, so keeping it clean is your responsibility.\n\n";
 
     /** The user's request text, wrapped between BEGIN/END markers in the output. */
     private String prompt;
