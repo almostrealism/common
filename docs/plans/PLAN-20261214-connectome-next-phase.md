@@ -232,7 +232,7 @@ simulated brain. This is the programme's Phase 3 core.
 | **Shuffled-connectome control.** Shiu et al.'s weight shuffle that preserves the weight distribution (MN9 activated in 100% of real runs and in 1 of 100 shuffled ones), plus a degree-preserving variant. | High. A `connectome_csr.py` option plus a dataset test. | **High.** It is the control every later claim needs, and it is the authors' own control, which the platform has not yet reproduced. | Nothing. |
 | **Silencing and inhibitory stimulation.** Shiu et al.'s silencing experiments (silencing a candidate neuron removes MN9 activation), and stimulating one set against another (e.g. bitter against sugar input). | High. A per-neuron mask that zeroes a neuron's output, in the `connectome_step` path, plus a `brian2_reference.py experiment` option. | High. It is the paper's main prediction mechanism, and it provides the "lesion" control of Phase 3. | Nothing. Parity with Brian2 on the fixtures. |
 | **Descending → motor neuron readout on MaleCNS (VNC).** Stimulate a descending type and record leg or neck motor-neuron pools. | Medium. It needs only the identities (from annotations) and an experiment. | Medium-high. It is the first use of what MaleCNS adds over FlyWire (motor neurons), and it is the output side of any later body coupling. | Q1 (MaleCNS parameterisation). |
-| **Central-complex heading representation, open loop.** Drive the ring-attractor inputs and test whether the EPG population holds a localised bump after input offset. | Medium. Identities are in the annotations. The criterion must be fixed before the run. | **High as a gate test for Phase 2.** The programme's Phase 2 gate is "a stable heading representation". Whether the Shiu-parameter model can hold one at all, before any body exists, decides whether Phase 2 needs a different neuron model. A null result here is cheap and very informative. | Q1, S1 for the control. |
+| **Central-complex heading representation, open loop.** Drive the ring-attractor inputs and test whether the EPG population holds a localised bump after input offset. | Medium. Identities are in the MaleCNS annotations; the converted FlyWire datasets carry none (Q10). The criterion must be fixed before the run. | **High as a gate test for Phase 2.** The programme's Phase 2 gate is "a stable heading representation". Whether the Shiu-parameter model can hold one at all, before any body exists, decides whether Phase 2 needs a different neuron model. A null result here is cheap and very informative. | Q1, S1 for the control. |
 | **Closed loop with NeuroMechFly (programme Phase 2)** | Low in the next phase. There is no bridge. A Python bridge's placement may need a new module, which agents may not create. At 0.012 simulated s per wall s, one second of closed loop takes 82 s. The programme's ethics decisions (nociception, plasticity, duration cap) are required "before Phase 2". | High eventually. | Owner decisions (Q4), `eccd1bc2`, and the CX bump result. **Defer.** |
 
 ### 2.5 Other datasets
@@ -278,7 +278,7 @@ Stage B
 Stage C
   S5a continuous-input decoder transformer          (after S4)
   S5b decoder sweep: channels × site × real/shuffled (after S5a, S1)
-  S8 trainable cell-type rate model                 (after S7, S4)
+  S8 trainable cell-type rate model                 (after S7, S4, S1)
   S9 black-box stimulation with PopulationOptimizer (after S2; spiking part after eccd1bc2)
 Stage D — the phase gate
   S13 closed-loop implant prototype on the trained rate model (after S5a, S8, S9, S1, S2)
@@ -297,8 +297,19 @@ the existing dataset tests are. A missing dataset fails the test; it never skips
 across edges, which preserves the global weight distribution. The `degree` mode is a
 degree-preserving edge swap. Both write new directories with provenance and checksums. Add a
 dataset test that runs the FlyWire 630 sugar experiment on N shuffles.
+The rate-model controls of S8 and S13 consume a cell-type matrix, which `connectome_csr.py` does
+not write: `CellTypeConnectome` loads only the output of `male_cns_cell_types.py`, which
+aggregates the MaleCNS release itself. S1 therefore implements the shuffle once, on the neuron-level
+edge list, in a helper both scripts import, and gives `male_cns_cell_types.py` the same
+`--shuffle {weights,degree} --seed s` options: it aggregates the shuffled edge list to types
+exactly as it aggregates the real one, with the same type assignment, sizes and annotations,
+and records the shuffle mode and seed in the provenance. The same seed then yields a CSR and a
+type matrix of the same shuffled brain. Shuffling the dense type matrix directly is a different,
+weaker control and is not used.
 *Acceptance:* Python tests prove that the shuffle preserves the stated invariants (weight multiset;
-per-neuron in/out degree) and is deterministic per seed. On FlyWire 630 at the paper's protocol,
+per-neuron in/out degree) and is deterministic per seed, and that the shuffled type matrix equals
+the type aggregation of the shuffled CSR edges (on the synthetic dataset, whose neurons carry
+types). On FlyWire 630 at the paper's protocol,
 MN9 is activated in every real-connectome run, and in a small fraction of weight-shuffled runs,
 compared with the paper's 1 of 100. The fraction is reported, with N fixed before the run. Results
 are written into the internals page, section 6.
@@ -317,6 +328,16 @@ experiment from the authors' own model match `model.run_exp` within the existing
 randomly chosen sensory types, rates and onsets drawn from a declared distribution. It produces
 binned rates for a declared neuron set, and the stimulus per bin, and writes safetensors plus a
 manifest (connectome checksum, seed, protocol, bins, recorded identities). Replicas carry trials.
+`ConnectomeNetwork` cannot run such a protocol today. Its stimulated set is fixed at
+construction and repeated identically over every replica; its Poisson rate is fixed (the kick
+probability in `PoissonInput` is a constructor-time constant); it has no onset; and its optional
+drive schedule is shared by every replica and adds deterministic kicks, not Poisson ones.
+`meanRates` varies only the Poisson seed. S4 must therefore add the missing capability and say
+where it goes: per-replica targets and per-replica rates (or a per-replica rate tensor read by
+`PoissonInput`), and an onset, placed with `PoissonInput` and the network rather than in the
+generator. The fallback, which needs no new capability, is one condition per pass with the
+replicas as repeats of it; it costs the replica batching whenever conditions outnumber repeats,
+and S4 states which it chose.
 `SimulationRunner.record` samples a producer at a fixed interval and does not aggregate, so the
 binning is explicit: record the selected entries of the cumulative spike counter
 (`ExponentialSynapseNeurons.getSpikeCounts()`, which is reset by the population's setup) with an
@@ -328,9 +349,13 @@ offset views subtracted), not a host loop. For a `RatePopulation`, the rate itse
 declares which). No `.evaluate()` runs inside the loop; the recording is read once per pass.
 *Acceptance:* a CI test on the sugar-circuit fixture shows the output is deterministic per seed;
 that the per-bin counts of each recorded neuron sum to its total from `getSpikeCounts()` at the
-end of the trial; that the binned rates averaged over bins and trials agree with `meanRates`
-under the same protocol; and, on a short run with a single-step bin, that the per-bin counts
-equal the spikes recorded step by step. A long-running test generates at least 2,000
+end of the trial; that, for the one protocol `meanRates` can express (a single fixed
+stimulated set at a single rate from step zero, varied only by seed), the binned rates averaged
+over bins and trials equal `meanRates` for the same seeds; that, if S4 takes the per-replica
+route, a randomized protocol with per-replica conditions gives each replica the same counts as
+a separate single-condition run with that replica's set, rate, onset and seed (the reference for
+the protocol `meanRates` cannot express); and, on a short run with a single-step bin, that the
+per-bin counts equal the spikes recorded step by step. A long-running test generates at least 2,000
 trial-seconds on the chosen substrate and records the throughput.
 
 **S5a — Continuous-input decoder transformer.** A `Model` (a `...Model` extending the model type)
@@ -435,7 +460,12 @@ event-driven step keeps replicas batched, which this plan proposes adding to `ec
 1. **Substrate choice.** If `064d0c80` finds no parameterisation that makes MaleCNS sparse, every
    MaleCNS experiment runs in a regime where much of the brain is active, and decoding results on
    it may be trivially positive. Mitigation: run the learned-component steps on FlyWire 630/783
-   first, and use MaleCNS where its VNC is the point (S11).
+   first, and use MaleCNS where its VNC is the point (S11). This mitigation covers only the
+   spiking steps (S4, S5a/b, S10). The cell-type rate model exists only for MaleCNS:
+   `male_cns_cell_types.py` reads the MaleCNS release, and `connectome_csr.py` writes empty type
+   annotations for the FlyWire datasets. S7, S8 and S13 therefore run on MaleCNS whatever Q1
+   decides, unless a FlyWire cell-type aggregation is added first (Q10). The same gap affects S10
+   on FlyWire, whose EPG, PEN and Δ7 identities are not in the converted data.
 2. **Stimulus leakage.** Decoders that see stimulated neurons, or their immediate partners, learn
    the stimulus. Mitigation: exclusion rules on sites, and the linear baseline.
 3. **The rate model is not the spiking model.** Implant results on the rate brain transfer only if
@@ -483,6 +513,12 @@ event-driven step keeps replicas batched, which this plan proposes adding to `ec
    type)? If it does, the rate model needs a defined partial-lesion rule (output scaled by the
    surviving fraction, or the type split into silenced and surviving sub-types), and that rule
    would need its own validation against the spiking network under S2's mask.
+10. **Rate-model substrate.** The rate path (S7, S8, S13) has a cell-type matrix only for
+    MaleCNS, and the converted FlyWire datasets carry no cell types (Risk 1). If FlyWire is the
+    primary substrate (Q1), should a step be added that ingests FlyWire cell-type annotations and
+    aggregates FlyWire to a type matrix (a FlyWire mode of `male_cns_cell_types.py`, or a type
+    column in `connectome_csr.py`'s FlyWire output)? Otherwise S8 fits a MaleCNS rate model to
+    MaleCNS spiking data, which puts the phase gate on the substrate Risk 1 warns about.
 
 ---
 
@@ -501,7 +537,7 @@ blockers, which only a planner may set, so the owner can adjust the order on app
 | S5b decoder sweep | `29ff0e92` | S5a, S1 |
 | S6 BPTT design plan | `81a70f1b` | — |
 | S7 BPTT for `RatePopulation` | `27b10238` | S6 approved |
-| S8 trainable cell-type rate model | `4c16df7b` | S7, S4 |
+| S8 trainable cell-type rate model | `4c16df7b` | S7, S4; S1 for its shuffled-control type matrix; Q10 |
 | S9 black-box stimulation | `90d9b25e` | S2; spiking part after `eccd1bc2` |
 | S10 CX heading-bump test | `a0fb9785` | S1; Q1 / `064d0c80` |
 | S11 descending → motor-neuron readout | `4d006648` | S1; Q1 / `064d0c80`; `ee955a45` if large masks |
