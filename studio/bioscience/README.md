@@ -55,7 +55,10 @@ This module exists to:
   FlyWire 630 and runs it the same way (both fixtures below), `sugar` runs the authors' own
   model for the sugar experiment and writes the mean rate of every neuron, and `experiment` runs
   the same unchanged model on any converted connectome (MaleCNS, for example), driving the neurons
-  named by body id or cell type (optionally only those on one side), and writes the same outputs. A kick-schedule
+  named by body id or cell type (optionally only those on one side), and writes the same outputs;
+  `summarize --watch <body ids> <run dir> ...` reads `sugar` or `experiment` outputs and prints
+  the quantities a calibration is judged on (neurons above 10 Hz, and each watched neuron's mean
+  rate, trials fired and first-spike median and interquartile range). A kick-schedule
   reference stores the kicks and the spikes as `(step, neuron)` events. Brian2 is needed only for
   these runs. Their dependencies are listed in `scripts/requirements.txt`. They are tested by
   `scripts/test_male_cns.py` (standard library only), `scripts/test_connectome_csr.py` and

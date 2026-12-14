@@ -122,7 +122,7 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 			long baseHost = runner.getHostCompleteCommitCount();
 			long baseMaxOpen = runner.getMaxOpenCommitCount();
 			Map<String, Integer> baseCounts =
-					new HashMap<>(MetalCommandRunner.hostCompleteRequesters.getCounts());
+					new HashMap<>(MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts());
 
 			for (int i = 0; i < STEPS; i++) {
 				compiled.forward(input);
@@ -138,7 +138,7 @@ public class CommitCauseMeasurementTest extends TestSuiteBase implements ModelTe
 					" maxOpenCommits=" + maxOpen +
 					" commitsPerStep=" + ((double) total / STEPS));
 
-			MetalCommandRunner.hostCompleteRequesters.getCounts().entrySet().stream()
+			MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts().entrySet().stream()
 					.map(e -> Map.entry(e.getKey(),
 							e.getValue() - baseCounts.getOrDefault(e.getKey(), 0)))
 					.filter(e -> e.getValue() > 0)

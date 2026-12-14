@@ -922,33 +922,31 @@ v.andThen(into(vTensor));
 
 ### Prepended Conditioning Strategy
 
-Instead of adaptive layer normalization (AdaLayerNorm), `DiffusionTransformer` uses
-**prepended conditioning** — timestep and global conditioning are projected and
-prepended as extra tokens to the audio sequence:
+Under the default `ConditioningMode.PREPEND`, `DiffusionTransformer` uses
+**prepended conditioning**: the timestep embedding, plus the global embedding when the
+model has global conditioning, is placed in front of the audio tokens as one extra
+token. (`ConditioningMode.ADALN` instead modulates each block with that vector and adds
+no token.) The stages around the transformer blocks are written in
+`/pdsl/audio/diffusion_transformer.pdsl`:
 
-```java
-// DiffusionTransformer.prependConditioning
-protected Block prependConditioning(Block timestampEmbed, Block globalEmbed) {
-    // ...
-    return layer("prependConditioning",
-        shape(batchSize, audioSeqLen, embedDim),
-        shape(batchSize, audioSeqLen + 1, embedDim),
-        in ->
-            concat(1, add(cp(globalCond), cp(timestep)).reshape(batchSize, 1, embedDim), c(in)));
-}
+```pdsl
+// diffusion_transformer.pdsl, layer dit_input_conditioned
+dit_embed(batch, channels, length, patch_size, preprocess_conv, project_in)
+prepend(conditioning, 1)
+branch { capture(pre_transformer) }
 ```
 
-This adds one extra token at the start of the sequence (the sum of timestep and
-global conditioning), increasing the sequence length from `audioSeqLen` to
-`audioSeqLen + 1`. After the transformer blocks, the prepended token is removed:
+This adds one token at the start of the sequence, so the blocks see
+`audioSeqLen / patchSize + 1` tokens; learned memory tokens go in front of it
+(`dit_input_conditioned_memory`). After the transformer blocks, the output stage drops
+the prefix:
 
-```java
-// DiffusionTransformer
-if (seqLen > audioSeqLen) {
-    int prependedLength = seqLen - audioSeqLen;
-    main.reshape(batchSize, seqLen, ioChannels)
-        .subset(shape(batchSize, audioSeqLen, ioChannels), 0, prependedLength, 0);
-}
+```pdsl
+// diffusion_transformer.pdsl, layer dit_output_prefixed
+dense(project_out)
+branch { capture(post_transformer) }
+slice([batch, length / patch_size, channels * patch_size], 0, prefix, 0)
+dit_unembed(batch, channels, length, patch_size, postprocess_conv)
 ```
 
 ### Sequence-Based Self-Attention (DiffusionTransformer)

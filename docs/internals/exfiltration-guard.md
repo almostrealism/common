@@ -108,7 +108,16 @@ tokenised-`Include` config, a command-line forwarding/control option, a write in
 the config chain earlier on the same line, or a resolution the scan cannot vouch
 for all block; only a genuinely absent config chain (or a bare-destination
 resolution failure with no host-selecting override and an absent chain) falls back
-to today's literal match. The cases are carried by
+to today's literal match. The command and the config are read the way the real
+programs read them: ssh/scp/sftp option clusters are split as `getopt` splits
+them (so `-vM` and `-vL spec` are seen), `sudo`/`doas` options are parsed with
+their full grammar (an option outside it blocks), `env -iu NAME` consumes `NAME`,
+config lines are tokenised like OpenSSH (double-quoted `Include` paths are
+followed; an `Include` with single quotes, backslashes or a trailing comment,
+which OpenSSH versions read differently, blocks), a relative `Include` resolves
+against `~/.ssh` or the system config directory as OpenSSH does, and a write
+counts as reaching the chain when it reaches the same file by `realpath` or
+inode, including from a redirection-only command. The cases are carried by
 `test_exfiltration_guard_ssh_alias.py`.
 
 ## Bypass classes considered

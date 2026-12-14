@@ -956,7 +956,8 @@ def circuit_main(argv):
         "mn9_final": mn9,
         "final": {run: [float(v) for v in results[run][0]] for run in ("grn", "control")},
         "full_matrix": {"mn9_final": full_mn9, "active_types": manifest["active_types"],
-                        "matrix_sha256": manifest["matrix_sha256"]},
+                        "matrix_sha256": manifest["matrix_sha256"],
+                        "matrix_inputs": manifest["matrix_inputs"]},
         "cut": cut,
     }
 

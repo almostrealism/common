@@ -132,7 +132,7 @@ public class HarmonicEnergyFeatureProvider implements WaveDataFeatureProvider, C
 		// Optimizing isolates the window sum into a looped kernel; embedding it
 		// instead unrolls every sample of the window into one expression, whose
 		// native compilation alone can take longer than callers wait for features
-		return energy.abs().divide(window).evaluateOptimized().reshape(frames, bins);
+		return energy.abs().divide(window).evaluate().reshape(frames, bins);
 	}
 
 	/**

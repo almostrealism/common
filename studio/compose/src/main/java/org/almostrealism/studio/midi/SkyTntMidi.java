@@ -64,6 +64,34 @@ import org.almostrealism.music.midi.MidiNoteEvent;
  *   <li>{@code lm_head} — shared projection (no bias) applied after {@code net_token}'s
  *       final norm to produce vocabulary logits.</li>
  * </ul>
+ * <p>Both transformers are LLaMA decoders (pre-RMSNorm, rotary position embeddings,
+ * SwiGLU feed-forward, no biases) sharing one hidden size; their dimensions are given
+ * by {@link SkyTntConfig}.</p>
+ *
+ * <h2>Tokenisation</h2>
+ * <p>A piece is a sequence of <em>events</em>, each a row of {@code maxTokenSeq} (8)
+ * token ids from a single 3406-token vocabulary ({@link SkyTntTokenizerV2}):
+ * token 0 of a row is the event type (note, patch change, control change, tempo,
+ * time signature, key signature), or BOS/EOS for the special rows, and the following
+ * tokens are the event's parameters in a fixed order — delta beat ({@code time1}),
+ * 1/16-beat offset ({@code time2}), track, then the type-specific values (for a note:
+ * channel, pitch, velocity, duration) — each drawn from its own id range. Unused
+ * positions hold PAD (0).</p>
+ * <ul>
+ *   <li>{@code net} sees one position per event: the sum of the embeddings of the
+ *       row's tokens.</li>
+ *   <li>{@code net_token} generates a new row token by token, starting from
+ *       {@code net}'s hidden state for the previous event; at each step the logits
+ *       are restricted to the ids that are valid for that position of the chosen
+ *       event type ({@link SkyTntTokenizerV2#getValidTokenIds(int, int)}).</li>
+ * </ul>
+ *
+ * <h2>Reference parity</h2>
+ * <p>The raw logits of every inner step can be observed with
+ * {@link #setTokenLogitsListener(TokenLogitsListener)}. The parity test
+ * {@code SkyTntReferenceParityTest} compares them, and the greedy tokens, with
+ * fixtures produced from the original Python model by
+ * {@code engine/ml/src/main/python/reference_skytnt_logits.py}.</p>
  *
  * <h2>PDSL Files</h2>
  * <ul>
@@ -140,6 +168,9 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 
 	/** Random number generator for sampling. */
 	private final Random random;
+
+	/** Receives the raw logits of every inner token step during generation; may be null. */
+	private TokenLogitsListener tokenLogitsListener;
 
 	/**
 	 * Load a SkyTntMidi model from a weights directory.
@@ -353,6 +384,9 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 
 				netTokenPosition.fill(step);
 				PackedCollection rawLogits = netTokenCompiledModel.forward(tokenInput);
+				if (tokenLogitsListener != null) {
+					tokenLogitsListener.tokenLogits(gen, step, rawLogits);
+				}
 
 				// Apply validity mask: zero out logits for tokens that are not valid
 				// at this step (given the event type chosen at step 0)
@@ -522,6 +556,36 @@ public class SkyTntMidi implements AttentionFeatures, ConsoleFeatures {
 
 	/** Returns the tokenizer. */
 	public SkyTntTokenizerV2 getTokenizer() { return tokenizer; }
+
+	/**
+	 * Sets the listener that receives the raw logits of every inner token step of
+	 * subsequent {@code generate} calls, or removes it when {@code listener} is null.
+	 *
+	 * @param listener the listener, or null for none
+	 */
+	public void setTokenLogitsListener(TokenLogitsListener listener) {
+		this.tokenLogitsListener = listener;
+	}
+
+	/**
+	 * Receives the raw {@code net_token} logits produced at each step of the inner
+	 * token loop, before the validity mask, track filter or sampling is applied.
+	 * This is how the logits are compared with the reference implementation.
+	 */
+	@FunctionalInterface
+	public interface TokenLogitsListener {
+		/**
+		 * Called once per inner token step.
+		 *
+		 * @param eventIndex index of the event being generated, counted from 0 for
+		 *                   the first event after the prompt
+		 * @param step       position within the event's token row (0 = event type)
+		 * @param logits     raw logits, shape {@code [1, vocabSize]}; the collection
+		 *                   is the model's output buffer and is only valid for the
+		 *                   duration of the call
+		 */
+		void tokenLogits(int eventIndex, int step, PackedCollection logits);
+	}
 
 	// -----------------------------------------------------------------------
 	//  Model construction (static to keep the class orchestration-only)

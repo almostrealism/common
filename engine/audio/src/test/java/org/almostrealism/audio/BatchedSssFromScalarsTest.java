@@ -102,7 +102,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 		PackedCollection destOffsets = destinationOffsets();
 
 		double[] expected = referenceWindow(
-				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr, destOffsets);
+				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr, destOffsets, WINDOW_WIDTH);
 
 		PackedCollection materialized = renderer.buildBatchedSssChainPlaced(
 				sources, ratios, layerCurves, filterCutoffs, volumeEnvelopes, destOffsets, WINDOW_WIDTH)
@@ -113,6 +113,109 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 				sources, ratios, layerEnvParams, filterAdsr, volumeAdsr, destOffsets, WINDOW_WIDTH)
 				.get().evaluate();
 		assertMatchesReference("Fused-from-scalars path", expected, fused);
+	}
+
+	/**
+	 * Verifies the production compile-once {@link BatchedPatternRenderer#sssDispatch}, which
+	 * materializes the merged padded audio and the padded cutoff curve into renderer-owned
+	 * buffers and runs the per-sample FIR over those buffers. The dispatch is driven exactly as
+	 * the pattern renderer drives it, through its bound source and scalar buffers, and on two
+	 * consecutive ticks with different data: each window must match the double-precision
+	 * reference, which shows the materialized buffers are rewritten every tick and that the FIR
+	 * reads them in place of the upstream chain. Destroying the renderer releases the buffers.
+	 */
+	@Test(timeout = 240000)
+	@TestDepth(2)
+	public void testSssDispatchMatchesReference() {
+		BatchedPatternRenderer renderer = new BatchedPatternRenderer(
+				N, SOURCE_LENGTH, TARGET_LENGTH, SAMPLE_RATE, FILTER_ORDER);
+		Random rng = new Random(29L);
+
+		try {
+			renderer.sssDispatch(LAYERS);
+			PackedCollection paddedAudio = renderer.getSssPaddedAudio();
+			PackedCollection paddedCutoff = renderer.getSssPaddedCutoff();
+			int paddedRow = TARGET_LENGTH + FILTER_ORDER;
+			Assert.assertEquals(N * paddedRow, paddedAudio.getMemLength());
+			Assert.assertEquals(N * paddedRow, paddedCutoff.getMemLength());
+
+			for (int tick = 0; tick < 2; tick++) {
+				PackedCollection[] sources = new PackedCollection[LAYERS];
+				PackedCollection[] ratios = new PackedCollection[LAYERS];
+				PackedCollection[][] layerEnvParams = new PackedCollection[LAYERS][];
+				for (int l = 0; l < LAYERS; l++) {
+					sources[l] = rand(shape(N, SOURCE_LENGTH), rng).multiply(2.0).add(-1.0).evaluate();
+					ratios[l] = perNote(1.0 + 0.1 * l + 0.2 * tick, 0.05);
+					layerEnvParams[l] = layerEnvelopeParameters(l);
+				}
+				PackedCollection[] filterAdsr = filterAdsr();
+				PackedCollection[] volumeAdsr = volumeAdsr();
+				PackedCollection destOffsets = destinationOffsets();
+
+				bindSssInputs(renderer, sources, ratios, layerEnvParams, filterAdsr, volumeAdsr, destOffsets);
+				PackedCollection window = renderer.sssDispatch(LAYERS).evaluate();
+
+				double[] expected = referenceWindow(sources, ratios, layerEnvParams,
+						filterAdsr, volumeAdsr, destOffsets, TARGET_LENGTH);
+				assertMatchesReference("Production dispatch, tick " + tick, expected, window);
+				assertPaddedRows(paddedAudio.toArray(), paddedRow);
+				assertPaddedRows(paddedCutoff.toArray(), paddedRow);
+			}
+
+			renderer.destroy();
+			Assert.assertTrue("materialized audio must be released", paddedAudio.isDestroyed());
+			Assert.assertTrue("materialized cutoff must be released", paddedCutoff.isDestroyed());
+			Assert.assertNull(renderer.getSssPaddedAudio());
+		} finally {
+			renderer.destroy();
+		}
+	}
+
+	/**
+	 * Writes one tick's inputs into the renderer's bound SSS buffers, as the pattern renderer
+	 * does: each layer's sources into its source buffer, and each scalar into its bound view of
+	 * the contiguous scalar store. The sampling and source offsets are left at zero.
+	 */
+	private void bindSssInputs(BatchedPatternRenderer renderer, PackedCollection[] sources,
+							   PackedCollection[] ratios, PackedCollection[][] layerEnvParams,
+							   PackedCollection[] filterAdsr, PackedCollection[] volumeAdsr,
+							   PackedCollection destOffsets) {
+		for (int l = 0; l < LAYERS; l++) {
+			copy(sources[l], renderer.getSssSources()[l]);
+			copy(ratios[l], renderer.getSssRatios()[l]);
+			for (int p = 0; p < 8; p++) copy(layerEnvParams[l][p], renderer.getSssLayerEnv()[l][p]);
+		}
+		for (int p = 0; p < 5; p++) {
+			copy(filterAdsr[p], renderer.getSssFilterAdsr()[p]);
+			copy(volumeAdsr[p], renderer.getSssVolumeAdsr()[p]);
+		}
+		copy(destOffsets, renderer.getSssDestOffsets());
+	}
+
+	/** Assigns every element of {@code source} into {@code destination} through the computation graph. */
+	private void copy(PackedCollection source, PackedCollection destination) {
+		cp(source).into(destination.traverseEach()).evaluate();
+	}
+
+	/**
+	 * Asserts that a materialized padded buffer holds zeros in every note's pad zones and a
+	 * non-silent signal between them, so the FIR stage read a materialized input rather than
+	 * an untouched buffer.
+	 */
+	private void assertPaddedRows(double[] padded, int paddedRow) {
+		int half = FILTER_ORDER / 2;
+		double energy = 0.0;
+		for (int n = 0; n < N; n++) {
+			for (int i = 0; i < paddedRow; i++) {
+				double v = padded[n * paddedRow + i];
+				if (i < half || i >= half + TARGET_LENGTH) {
+					Assert.assertEquals("pad zone of note " + n + " at " + i, 0.0, v, 0.0);
+				} else {
+					energy += v * v;
+				}
+			}
+		}
+		Assert.assertTrue("materialized buffer is silent", energy > 0.0);
 	}
 
 	/**
@@ -128,14 +231,16 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 		double[] rendered = actual.toArray();
 		double sumSqDiff = 0.0;
 		double sumSqRef = 0.0;
-		for (int i = 0; i < WINDOW_WIDTH; i++) {
+		int width = expected.length;
+		Assert.assertEquals(label + " window width", width, actual.getShape().getTotalSize());
+		for (int i = 0; i < width; i++) {
 			double diff = rendered[i] - expected[i];
 			sumSqDiff += diff * diff;
 			sumSqRef += expected[i] * expected[i];
 		}
 
-		double rms = Math.sqrt(sumSqDiff / WINDOW_WIDTH);
-		double refRms = Math.sqrt(sumSqRef / WINDOW_WIDTH);
+		double rms = Math.sqrt(sumSqDiff / width);
+		double refRms = Math.sqrt(sumSqRef / width);
 		log(String.format("%s: reference RMS %.4f, difference RMS %.2e", label, refRms, rms));
 
 		Assert.assertTrue("Reference window is silent (RMS " + refRms + ")", refRms > 0.01);
@@ -157,12 +262,13 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 	 * @param filterAdsr     filter-envelope scalars {@code [5]}, each {@code [N]}
 	 * @param volumeAdsr     volume-envelope scalars {@code [5]}, each {@code [N]}
 	 * @param destOffsets    per-note destination offsets in frames, shape {@code [N]}
-	 * @return the reference window, {@code WINDOW_WIDTH} samples
+	 * @param windowWidth    width of the output window in frames
+	 * @return the reference window, {@code windowWidth} samples
 	 */
 	private double[] referenceWindow(PackedCollection[] sources, PackedCollection[] ratios,
 											 PackedCollection[][] layerEnvParams,
 											 PackedCollection[] filterAdsr, PackedCollection[] volumeAdsr,
-											 PackedCollection destOffsets) {
+											 PackedCollection destOffsets, int windowWidth) {
 		double[][] src = new double[LAYERS][];
 		double[][] ratio = new double[LAYERS][];
 		double[][][] layerParams = new double[LAYERS][8][];
@@ -180,7 +286,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 		}
 
 		double[] offsets = destOffsets.toArray();
-		double[] window = new double[WINDOW_WIDTH];
+		double[] window = new double[windowWidth];
 		int half = FILTER_ORDER / 2;
 
 		for (int n = 0; n < N; n++) {
@@ -197,7 +303,7 @@ public class BatchedSssFromScalarsTest extends BatchedSssTestBase {
 			}
 
 			int offset = (int) offsets[n];
-			for (int s = 0; s < TARGET_LENGTH && offset + s < WINDOW_WIDTH; s++) {
+			for (int s = 0; s < TARGET_LENGTH && offset + s < windowWidth; s++) {
 				double time = s / (double) SAMPLE_RATE;
 				double cutoff = adsrGain(time, filter, n) * MultiOrderFilterEnvelopeProcessor.filterPeak;
 				double[] taps = referenceLowPassTaps(cutoff, SAMPLE_RATE, FILTER_ORDER);

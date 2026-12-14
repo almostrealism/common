@@ -195,6 +195,43 @@ class StatsQueryHandler {
     }
 
     /**
+     * Returns the status the workstream listing reports for a job: the derived
+     * {@link PendingJob#LOST} or {@link ActiveJob#UNRESPONSIVE} label when the
+     * job is in flight and past the corresponding threshold, otherwise the
+     * job's persisted status.
+     *
+     * <p>A persisted {@code SUBMITTED} or {@code STARTED} says only that the job
+     * once reached that state; past the lost or silence threshold it describes a
+     * job that is not progressing, and showing it unchanged is what let dropped
+     * jobs read as queued. Only those two warning labels replace the persisted
+     * status: an in-flight job within its threshold keeps {@code SUBMITTED} or
+     * {@code STARTED}, so existing readers of the listing see no change for a
+     * healthy job. The label is derived at read time with
+     * {@link #derivedJob}, the same derivation the pending, active and
+     * single-job views use; nothing is persisted.</p>
+     *
+     * <p>The record is the one the listing already read with
+     * {@link JobStatsStore#getRecentJobRecords}, so deriving the label costs
+     * no further read of the store.</p>
+     *
+     * @param record the snapshot of the job's row, carrying its event and its
+     *               pending or active record
+     * @param now    the reference instant for the thresholds
+     * @return the status to report, or {@code null} when the event has none
+     */
+    String listedStatus(JobRecord record, Instant now) {
+        JobCompletionEvent.Status status = record.event().getStatus();
+        if (status != JobCompletionEvent.Status.SUBMITTED
+                && status != JobCompletionEvent.Status.STARTED) {
+            return status == null ? null : status.name();
+        }
+
+        String derived = derivedJob(record, status, now).state();
+        return PendingJob.LOST.equals(derived) || ActiveJob.UNRESPONSIVE.equals(derived)
+                ? derived : status.name();
+    }
+
+    /**
      * The store-derived enrichment of a single-job lookup: a job's derived
      * lifecycle {@link #state() state} and, for a job that has not finished,
      * the {@link #workstreamId() workstream} that owns it.

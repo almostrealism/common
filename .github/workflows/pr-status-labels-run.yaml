@@ -123,7 +123,7 @@ on:
         default: ""
         type: string
       cap-status:
-        description: "Commit-status context marking a remediation pass refused for a per-PR cap; empty means no such cap exists"
+        description: "Commit-status context marking a remediation pass refused for a per-PR cap; empty means no such cap exists. Setting it also turns on the remediation-submitted, remediation-outcome and remediation-rejected readings, which the same FlowTree submitters and controller write: ci: auto-review/ci: auto-fix then require a job that was actually submitted and has not ended BLOCKED/FAILED"
         required: false
         default: ""
         type: string

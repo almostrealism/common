@@ -717,12 +717,13 @@ conditioning.
 - **Flexibility**: Easy to add/remove conditioning types without architecture changes
 
 How it works:
-1. Timestep and global conditioning projected to embedding dimension
-2. Prepended as extra tokens to the input sequence
+1. The timestep embedding, plus the global embedding when the model has global conditioning, forms one conditioning token
+2. That token is prepended to the input sequence
 3. Self-attention integrates conditioning information
 4. Conditioning tokens removed before output
 
-See `DiffusionTransformer.prependConditioning()` for implementation.
+The stages that place and drop the token are the `dit_input_conditioned` and
+`dit_output_prefixed` layers of `/pdsl/audio/diffusion_transformer.pdsl`.
 
 **`ConditioningMode.ADALN`:**
 adaLN-Zero modulation derives per-block scale/shift/gate vectors from the combined timestep and
