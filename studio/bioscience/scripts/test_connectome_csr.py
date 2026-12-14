@@ -222,5 +222,29 @@ class ModelInputsTest(unittest.TestCase):
             brian2_reference.stimulated_indices(body_ids, annotations)
 
 
+class RunSummaryTest(unittest.TestCase):
+    """The calibration quantities of a Poisson-input run."""
+
+    def test_counts_rates_and_onsets(self):
+        # Two trials of 0.1 s: neuron 7 (driven) fires 3 times per trial (30 Hz),
+        # neuron 9 fires twice in trial 0 only (10 Hz mean, 20 Hz in trial 0),
+        # neuron 5 fires once in each trial, at 20 ms and at 40 ms.
+        times = [0.01, 0.02, 0.03, 0.01, 0.05, 0.09, 0.02, 0.04, 0.03, 0.06]
+        trials = [0, 0, 0, 1, 1, 1, 0, 1, 0, 0]
+        ids = [7, 7, 7, 7, 7, 7, 5, 5, 9, 9]
+        summary = brian2_reference.run_summary(times, trials, ids, 2, 0.1, [7], [5, 9, 3])
+        self.assertEqual(1, summary["active"])
+        self.assertEqual(0, summary["active_unstimulated"])
+        self.assertEqual({"median": 1.5, "min": 1, "max": 2}, summary["active_per_trial"])
+        self.assertAlmostEqual(10.0, summary["watched"]["5"]["rate"])
+        self.assertEqual(2, summary["watched"]["5"]["trials_fired"])
+        self.assertAlmostEqual(30.0, summary["watched"]["5"]["onset_median_ms"])
+        self.assertAlmostEqual(10.0, summary["watched"]["5"]["onset_iqr_ms"])
+        self.assertEqual(1, summary["watched"]["9"]["trials_fired"])
+        self.assertAlmostEqual(30.0, summary["watched"]["9"]["onset_median_ms"])
+        self.assertEqual(0, summary["watched"]["3"]["trials_fired"])
+        self.assertIsNone(summary["watched"]["3"]["onset_median_ms"])
+
+
 if __name__ == "__main__":
     unittest.main()
