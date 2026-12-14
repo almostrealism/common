@@ -50,6 +50,31 @@ What decides each state (``derive``), for the pull request's head commit:
     - otherwise: ``ci: needs attention``
 - no run yet: ``ci: validating``
 
+Pull request pairs. A workstream owned by one repository can list others as
+dependent repositories; its agents may commit to the same-named branch of each,
+and each repository then has its own pull request, merged together. The owning
+repository's pipeline drives the pair: its review loop covers both branches, and
+when that loop settles the controller starts the test run of every pull request
+in the pair. Two readings follow from that:
+
+- the **companion** (the dependent repository's pull request) gets no review
+  agent of its own — the controller skips its auto-review submission with
+  ``matchedAsDependentRepo`` and ``submit-agent-job.sh`` marks its head commit
+  with the ``dependent-repo`` status (``Config.dependent_status``). Such a
+  validate run reads ``ci: companion`` (waiting on the owning pull request), not
+  ``ci: auto-review``; the companion's own test run, once the owner starts it,
+  is read as usual. ``ci: companion`` stalls only after longer than the owning
+  pull request's own stages take together, so ``ci: stalled`` beside it means
+  the pair as a whole is stuck.
+- on the **owning** pull request, a run that started before the companion
+  branch's newest commit tested old companion code. ``companion-sync.py`` marks
+  the head commit with the ``companion-sync`` status (``Config.companion_status``)
+  when it finds a companion commit newer than the one the last run built
+  against, and restarts the validate run. A validate or test run that started
+  before that status is ignored as stale, so the pull request cannot keep
+  ``ci: ready for review`` earned against older companion code: it reads
+  ``ci: validating`` until the restarted run moves it on.
+
 A draft plan pull request can also carry ``ci: ready to launch``: a marker that
 an approver marking it ready for review now would launch an implementation
 agent. It mirrors the conditions of the ready-for-review chain
@@ -186,6 +211,7 @@ REVIEW_LIMIT = "ci: review limit"
 STALLED = "ci: stalled"
 READY_TO_LAUNCH = "ci: ready to launch"
 IMPLEMENTING = "ci: implementing"
+COMPANION = "ci: companion"
 
 # The commit status submit-agent-job.sh sets on the head commit when the
 # controller refuses a remediation pass because the per-PR cap is reached.
@@ -197,6 +223,22 @@ CAP_STATUS = "remediation-cap"
 # needs attention. The status is on the conflicted head commit, so a push that
 # resolves the conflict moves the head off it and the label clears by itself.
 CONFLICT_STATUS = "conflict-resolution"
+
+# The commit status submit-agent-job.sh sets on a companion pull request's head
+# commit when the controller skips its review because another repository's
+# workstream owns the branch (matchedAsDependentRepo). See "Pull request pairs".
+DEPENDENT_STATUS = "dependent-repo"
+
+# The commit status companion-sync.py sets on an owning pull request's head
+# commit when a companion branch has a commit newer than the one the last run
+# built against. Runs that started before it are stale. This repository owns no
+# companions, so its own default is off; an owning repository's caller sets it.
+COMPANION_STATUS = ""
+
+# How long a companion may wait on its owning pull request before it is
+# reported stalled: longer than the owner's validate, review and full test
+# stages together (1 + 4 + 10 hours), so the stall means the pair is stuck.
+COMPANION_STALL_HOURS = 24
 
 # label -> (colour, description, hours in the state before it is stalled;
 # None never stalls).
@@ -219,6 +261,9 @@ LABELS = {
                       None),
     IMPLEMENTING: ("d4c5f9", "An agent is implementing the approved plan; it "
                              "clears when the first commit lands", None),
+    COMPANION: ("c2e0c6", "Waiting on the owning repository's pull request, "
+                          "whose review and test runs cover this one",
+                COMPANION_STALL_HOURS),
 }
 
 # The jobs whose success means a remediation agent was submitted.
@@ -263,7 +308,7 @@ PLAN_EXCLUDE_PATTERN = "MANAGER_LOG.md"
 # and ``ci: review limit`` it sits beside the stage; on ``ci: ready for review``
 # it takes that label's place (see ``wanted_labels``).
 IN_PROGRESS = frozenset({VALIDATING, AUTO_REVIEW, FULL_TESTS, AUTO_FIX,
-                         IMPLEMENTING})
+                         IMPLEMENTING, COMPANION})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -295,6 +340,14 @@ class Config:
     # reading, for a repository with no conflict dispatcher — a dirty pull
     # request there stays ci: needs attention.
     conflict_status: str = CONFLICT_STATUS
+    # The commit-status context marking a companion pull request whose review
+    # the owning repository's pull request runs (ci: companion). Empty disables
+    # that reading. See "Pull request pairs" in the module docstring.
+    dependent_status: str = DEPENDENT_STATUS
+    # The commit-status context marking an owning pull request whose companion
+    # branch moved past what its runs built against; runs older than it are
+    # stale. Empty (this repository's own default) disables the check.
+    companion_status: str = COMPANION_STATUS
     max_attempts: int = MAX_ATTEMPTS
     retry_decision_minutes: int = RETRY_DECISION_MINUTES
     # Whether the pipeline runs a separate, later test-run stage after the
@@ -412,6 +465,15 @@ def derive(facts, now, config=DEFAULTS):
     test = facts.get("test_run")
     validate = facts.get("validate_run")
     checks = facts.get("check_runs", [])
+    # A run that started before a companion branch moved tested old companion
+    # code (see "Pull request pairs"): a stale test run is ignored, and a stale
+    # validate run reads as validating until the restarted run replaces it.
+    moved = facts.get("companion_moved_at")
+    if test and started_before(test, moved):
+        test = None
+    if not test and validate and started_before(validate, moved):
+        return VALIDATING, moved, \
+            "a companion branch has a newer commit; the pipeline is restarting"
     if pr.get("mergeable_state") == "dirty" and not test and not validate \
             and facts.get("conflict_resolving"):
         return AUTO_FIX, pr.get("updated_at"), \
@@ -456,6 +518,10 @@ def derive(facts, now, config=DEFAULTS):
                 "validate run in progress"
         finished = validate.get("updated_at")
         if submitted(facts.get("validate_jobs", []), config.validate_submitters):
+            if facts.get("dependent"):
+                return COMPANION, finished, \
+                    "companion pull request; the owning repository's pull " \
+                    "request runs the review and tests"
             if facts.get("capped"):
                 return REVIEW_LIMIT, facts["capped"], \
                     "the controller refused the review: per-PR pass limit reached"
@@ -482,6 +548,17 @@ def derive(facts, now, config=DEFAULTS):
     if pr.get("mergeable_state") == "dirty":
         return NEEDS_ATTENTION, pr.get("updated_at"), "merge conflict with the base"
     return VALIDATING, pr.get("updated_at"), "no run for the head commit yet"
+
+
+def started_before(run, moment):
+    """Whether ``run`` started before ``moment`` (a GitHub timestamp). A run's
+    ``run_started_at`` is its latest attempt's start, so a re-run attempt counts
+    from when it was re-run. False when ``moment`` is unset."""
+    when = parse_time(moment)
+    if when is None:
+        return False
+    start = parse_time(run.get("run_started_at") or run.get("created_at"))
+    return start is not None and start < when
 
 
 def is_stalled(label, since, now):
@@ -772,6 +849,15 @@ def conflict_resolving(statuses, config=DEFAULTS):
     return False
 
 
+def newest_status(statuses, context):
+    """The newest status of ``context`` (statuses are listed newest first), or
+    None; an empty ``context`` never matches."""
+    for status in statuses:
+        if context and status.get("context") == context:
+            return status
+    return None
+
+
 def gather(client, pr, config=DEFAULTS):
     """Everything ``derive`` reads about one pull request."""
     sha = pr["head"]["sha"]
@@ -796,14 +882,19 @@ def gather(client, pr, config=DEFAULTS):
         "capped": None,
         "conflict_resolving": False,
     }
-    # One statuses read feeds both the cap and the conflict-in-flight readings;
-    # a pipeline that configures neither skips it, so a consumer needs
-    # statuses:read only when it sets one of them.
-    if config.cap_status or config.conflict_status:
+    # One statuses read feeds the cap, conflict-in-flight and pull request pair
+    # readings; a pipeline that configures none of them skips it, so a consumer
+    # needs statuses:read only when it sets one of them.
+    if config.cap_status or config.conflict_status or config.dependent_status \
+            or config.companion_status:
         statuses = client.get_all("commits/%s/statuses" % sha)
         if config.cap_status:
             facts["capped"] = capped_at(statuses, config)
         facts["conflict_resolving"] = conflict_resolving(statuses, config)
+        dependent = newest_status(statuses, config.dependent_status)
+        facts["dependent"] = bool(dependent) and dependent.get("state") == "success"
+        moved = newest_status(statuses, config.companion_status)
+        facts["companion_moved_at"] = moved.get("created_at") if moved else None
     validate = facts["validate_run"]
     if validate and validate.get("status") == "completed":
         facts["validate_jobs"] = client.get_all(

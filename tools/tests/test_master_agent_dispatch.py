@@ -562,6 +562,31 @@ class MasterAgentDispatchTests(unittest.TestCase):
         # empty-handed migration is valid, so the round leaves it off (false).
         self.assertEqual("false", env.get("ENFORCE_CHANGES", "false"))
 
+    def test_the_pdsl_migration_round_removes_thin_pdsl_loading_wrappers(self):
+        """Removing a class that only names a .pdsl asset, creates weights and
+        maps parameters onto string keys is a valid migration for the round.
+        Its template must say how to recognise such a wrapper, what makes one
+        worth keeping, and push the agent to add the missing general helper in
+        the PDSL layer rather than another per-model scaffold — naming that
+        missing helper as the reason earlier rounds left the wrappers alone."""
+        prompt = self.jobs["pdsl-qa"]["with"]["prompt"]
+        with open(os.path.join(_REPO_ROOT, prompt)) as f:
+            text = f.read()
+        for phrase in ("removing thin PDSL-loading wrappers",
+                       "`Map<String, Object>` of string keys",
+                       "`PdslLoader`, `parseResource`, `buildLayer`",
+                       "allocate weights or buffers only to pass them to a PDSL program",
+                       "What makes a wrapper worth keeping",
+                       "checkpoint key renaming",
+                       "Build the helpers that make direct use easy",
+                       "why earlier migration agents left these wrappers in place",
+                       "rather than\nanother per-model scaffold",
+                       "building a named layer or model from it in one call",
+                       "binding a weights source",
+                       "from the PDSL declarations themselves"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
     def test_the_retrospective_round_reports_an_empty_result_without_a_rerun(self):
         """The retrospective's contract is a report on disk. A run that
         committed nothing used to exit SUCCESS; enforceChanges makes that
@@ -1324,6 +1349,82 @@ class MasterAgentDispatchTests(unittest.TestCase):
                        "What stays with a person", "changes no files"):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, text)
+
+    def test_the_backlog_triage_review_window_follows_the_rounds_interval(self):
+        """The round's merged-PR review-comment step looks back over a window
+        derived from its configured interval, not a literal: the template names
+        the builder-derived ${LOOKBACK_DAYS} and ${LOOKBACK_SINCE}, the round
+        passes no window of its own through template-vars, and the interval the
+        caller configures is the one the build step hands the builder."""
+        caller = self.jobs["backlog-triage"]
+        with open(os.path.join(_REPO_ROOT, caller["with"]["prompt"])) as f:
+            text = f.read()
+        for name in ("${LOOKBACK_DAYS}", "${LOOKBACK_SINCE}"):
+            with self.subTest(name=name):
+                self.assertIn(name, text)
+        template_vars = json.loads(caller["with"].get("template-vars", "{}") or "{}")
+        self.assertFalse({"REVIEW_SINCE", "LOOKBACK_DAYS", "LOOKBACK_SINCE"} & set(template_vars),
+                         "the window must be derived from the interval, not passed in")
+        build = next(s for s in self.qa_jobs["backlog-triage"]["steps"]
+                     if "build-qa-round-prompt.sh" in s.get("run", ""))
+        self.assertEqual(str(caller["with"]["min-interval-days"]),
+                         str(build["env"]["MIN_INTERVAL_DAYS"]))
+
+    def test_the_backlog_triage_round_files_unresolved_review_comments(self):
+        """The round turns review comments left unresolved on merged pull
+        requests into tracker tasks: it lists the merged pull requests from the
+        base branch's first-parent history, reads all three review surfaces
+        including resolved threads, checks for an existing task before filing,
+        files into this repository's project, and reports what it looked at,
+        filed and dismissed."""
+        with open(os.path.join(_REPO_ROOT, self.jobs["backlog-triage"]["with"]["prompt"])) as f:
+            text = f.read()
+        for phrase in ("Unresolved review comments on merged pull requests",
+                       "git log --first-parent", "Merge pull request #",
+                       "github_pr_review_comments", "include_resolved=true",
+                       "github_pr_reviews", "github_pr_conversation",
+                       "Check for an existing task first", "tracker_search_tasks",
+                       "tracker_create_task", "#discussion_r",
+                       "Report what you did", "not to need a task"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+    def test_every_qa_round_prompt_renders_with_what_its_caller_supplies(self):
+        """Every placeholder a QA round's template names must be supplied by its
+        caller — the workflow's own variables, the interval-derived window, or
+        the caller's template-vars. Each caller of qa-round.yaml is rendered
+        through the builder with exactly the environment its build step
+        resolves to, and must build with no placeholder or @include left."""
+        builder = os.path.join(_REPO_ROOT, "tools", "ci", "prompts", "build-qa-round-prompt.sh")
+        rendered = 0
+        for name, job in self.qa_jobs.items():
+            build = next((s for s in job["steps"]
+                          if "build-qa-round-prompt.sh" in s.get("run", "")), None)
+            if build is None or "qa-round.yaml" not in self.jobs[name].get("uses", ""):
+                continue
+            step_env = build["env"]
+            env = dict(os.environ)
+            env.pop("LEADS_FILE", None)
+            env.update({
+                "BRANCH": job["env"]["BRANCH_PREFIX"] + "20261213-000000",
+                "BASE_BRANCH": "master",
+                "REPO_URL": "git@github.com:example/common.git",
+                "PROMPT": str(step_env["PROMPT"]),
+                "TEMPLATE_VARS": str(step_env.get("TEMPLATE_VARS") or "{}"),
+                "TEST_RUNNER_FRAGMENT": str(step_env["TEST_RUNNER_FRAGMENT"]),
+                "MIN_INTERVAL_DAYS": str(step_env["MIN_INTERVAL_DAYS"]),
+            })
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(round=name):
+                output = os.path.join(tmp, "prompt.txt")
+                result = subprocess.run(["bash", builder, _REPO_ROOT, output], env=env,
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(0, result.returncode, result.stderr)
+                with open(output) as f:
+                    text = f.read()
+                self.assertNotIn("${", text)
+                self.assertNotRegex(text, r"(?m)^@include ")
+                rendered += 1
+        self.assertGreaterEqual(rendered, 10, "the qa-round.yaml callers were not found")
 
     def test_the_security_pilot_does_not_raise_the_open_pr_limit(self):
         """The security round is a pilot like the flaky hunt, the concept and

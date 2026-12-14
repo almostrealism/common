@@ -16,6 +16,9 @@
 
 package io.flowtree.api;
 
+import io.flowtree.github.BranchCommit;
+import io.flowtree.github.BranchHistory;
+import io.flowtree.github.CompanionDescription;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.github.PullRequest;
 import io.flowtree.jobs.DependentRepoPush;
@@ -43,8 +46,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * no pull request is invisible to the reviewer and cannot merge through the
  * normal flow; once the primary change merges, the dependent repo's default
  * branch no longer carries the change and breaks. The companion pull request
- * makes the dependent-repo work visible and mergeable, cross-linked with the
- * primary.</p>
+ * makes the dependent-repo work visible and mergeable.</p>
+ *
+ * <h2>Links point one way</h2>
+ * <p>The primary pull request receives a comment naming each companion it
+ * needs. The companion never links to, or names, the primary repository or its
+ * pull request: the primary repository may be private, and even when it is
+ * not, a dependent repository's history should not point back at whichever
+ * repository happened to drive the change. A dependent branch inherits the
+ * primary branch's name, so the branch name is the one shared identifier.</p>
  *
  * <h2>The nesting the companion step must avoid</h2>
  * <p>The primary pull request is opened only when none already exists; a job
@@ -63,7 +73,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * unmergeable, and breaking the dependent repo on merge. {@link #publish}
  * therefore opens the companion for every dependent-repo push even when no
  * {@link AutoPrContext} was registered, falling back to a neutral description and
- * a non-draft pull request, and still cross-linking a primary pull request the
+ * a non-draft pull request, and still commenting on a primary pull request the
  * completion event reports.</p>
  *
  * @author Michael Murray
@@ -76,9 +86,8 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
      * commit's own message yields nothing to use: when the message cannot be
      * read at all, when it is blank, and — for the body specifically — when the
      * message is a subject line with no explanation after it (see
-     * {@link GitHubProxyHandler#pullRequestTitle} and
-     * {@link GitHubProxyHandler#pullRequestBody}). The job description is never
-     * used here because it may carry the agent's prompt.
+     * {@link BranchCommit#title} and {@link BranchCommit#explanation}). The job
+     * description is never used here because it may carry the agent's prompt.
      */
     private static final String DEFAULT_COMPANION_DESCRIPTION = "Dependent-repo companion change";
 
@@ -135,8 +144,8 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
      * for every dependent-repo push. The companion step runs even when the job
      * requested no pull request of its own: a dependent-repo push still breaks
      * the dependent repository on merge, so it is opened with a neutral
-     * description and as a non-draft pull request, cross-linked to a primary pull
-     * request the event reports when there is one.</p>
+     * description and as a non-draft pull request, and announced on a primary
+     * pull request the event reports when there is one.</p>
      *
      * @param event the successful completion event, mutated in place with the
      *              primary and companion pull-request URLs
@@ -154,8 +163,8 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
             primaryOwnerRepo = GitHubProxyHandler.extractOwnerRepo(prCtx.repoUrl);
         } else if (event.getPullRequestUrl() != null) {
             // No context, but the completion detected an existing primary PR:
-            // recover its owner/repo and token from the URL so the cross-link
-            // is reciprocal rather than one-way from the companion body.
+            // recover its owner/repo and token from the URL so the primary PR
+            // still receives the comment naming its companion.
             primaryOwnerRepo = PullRequest.ownerRepoFromUrl(event.getPullRequestUrl());
             if (primaryOwnerRepo != null) {
                 primaryToken = github.resolveGithubToken(
@@ -225,8 +234,20 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
      * push, and — when newly opened and a primary PR exists — comments the
      * cross-link on the primary.
      *
+     * <p>A new companion is described from its whole branch
+     * ({@link CompanionDescription#create}); a reused one keeps its title and
+     * any human text, and has only its pass record brought up to date
+     * ({@link CompanionDescription#refresh}). A branch listing that does not
+     * hold the pushed head is incomplete, so a new companion is then described
+     * from the head commit alone rather than from part of the branch. Either way the companion never
+     * links to, or names, the primary repository or its pull request — links
+     * point one way, from the primary to its companions — and a reference an
+     * older companion already carries is removed. Private repository links and
+     * product names are redacted when the dependent repository is not itself
+     * private.</p>
+     *
      * @param push              the dependent-repo push
-     * @param description       fallback title/body when the commit yields none
+     * @param description       fallback title/body when the branch yields none
      * @param draft             whether to open the companion as a draft
      * @param primaryUrl        the primary pull request URL, or {@code null}
      * @param primaryOwnerRepo  the primary repo's {@code owner/repo}, or {@code null}
@@ -259,21 +280,32 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
             return null;
         }
 
-        String suffix = primaryUrl != null
-                ? "Companion to the primary pull request: " + primaryUrl : "";
-
         PullRequest existing = github.findOpenPullRequest(ownerRepo, push.branch());
         if (existing != null) {
             log("Reusing open companion PR for " + ownerRepo + " branch " + push.branch());
-            // Follow the dependent repo's own commit: a reused PR keeps whatever
-            // title it was first opened with, so refresh it from the new commit.
-            github.refreshPullRequestFromCommit(ownerRepo, existing, push.commitHash(),
-                    description, suffix, token);
+            CompanionDescription current = new CompanionDescription(existing.title(), existing.body());
+            CompanionDescription desired = publicDescription(current.refresh(
+                    github.listPullRequestCommits(ownerRepo, existing.number(), token),
+                    push.commitHash(), description), ownerRepo, primaryOwnerRepo, description);
+            if (!desired.equals(current) && github.updatePullRequest(ownerRepo, existing.number(),
+                    desired.title(), desired.body(), token)) {
+                log("Refreshed companion PR #" + existing.number() + " in " + ownerRepo);
+            }
             return existing.htmlUrl();
         }
 
-        String companionUrl = github.createPullRequestFromCommit(ownerRepo, push.branch(),
-                defaultBranch, push.commitHash(), description, draft, token, suffix);
+        BranchHistory history = github.listBranchCommits(ownerRepo, defaultBranch, push.branch(), token);
+        if (history == null || history.isEmpty()
+                || (push.commitHash() != null && !history.contains(push.commitHash()))) {
+            String message = push.commitHash() == null ? null
+                    : github.fetchCommitMessage(ownerRepo, push.commitHash(), token);
+            history = new BranchHistory(List.of(new BranchCommit(push.commitHash(), message, null)));
+        }
+        CompanionDescription created = publicDescription(
+                CompanionDescription.create(history, push.commitHash(), description),
+                ownerRepo, primaryOwnerRepo, description);
+        String companionUrl = github.createGitHubPullRequest(ownerRepo, push.branch(),
+                defaultBranch, created.title(), created.body(), draft, token);
         if (companionUrl == null) {
             return null;
         }
@@ -286,5 +318,23 @@ final class AutoPullRequestPublisher implements ConsoleFeatures {
             }
         }
         return companionUrl;
+    }
+
+    /**
+     * Returns a companion description fit to publish in {@code ownerRepo}: every
+     * reference to the primary repository removed and, unless the dependent
+     * repository is itself private, every private repository link and product
+     * name redacted.
+     *
+     * @param description      the derived description
+     * @param ownerRepo        the dependent repository the companion is written to
+     * @param primaryOwnerRepo the primary repository, or {@code null} when unknown
+     * @param fallback         the title used when nothing of it remains
+     * @return the description to write
+     */
+    private CompanionDescription publicDescription(CompanionDescription description, String ownerRepo,
+            String primaryOwnerRepo, String fallback) {
+        return description.withoutReferencesTo(primaryOwnerRepo, fallback)
+                .redactFor(ownerRepo, github.privateReferences());
     }
 }
