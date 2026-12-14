@@ -152,6 +152,28 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 	}
 
 	/**
+	 * A mask of a single neuron, a sum of one comparison, selects exactly that neuron at either end
+	 * of the index range, and a mask of no neuron or of an index below zero is rejected.
+	 */
+	@Test(timeout = 120000)
+	public void maskOfOneNeuronAndBoundaries() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic())) {
+			for (int index : new int[] { 0, NEURONS - 1 }) {
+				try (PackedCollection mask = connectome.mask(index).evaluate()) {
+					double[] values = mask.toArray();
+					assertEquals(NEURONS, values.length);
+					for (int i = 0; i < NEURONS; i++) {
+						assertEquals("mask of " + index + " at " + i, i == index ? 1.0 : 0.0, values[i], 0.0);
+					}
+				}
+			}
+
+			assertRejected(() -> connectome.mask());
+			assertRejected(() -> connectome.mask(-1));
+		}
+	}
+
+	/**
 	 * A neuron table in the current six-column schema loads its sides, and the same table in the
 	 * legacy five-column schema, written before the side was annotated, loads with every side
 	 * empty and every other annotation intact.
