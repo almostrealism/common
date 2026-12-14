@@ -290,6 +290,7 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	 * @return the ordering of the matrix, which both binding and argument counting use
 	 */
 	protected TraversalOrdering getMatrixOrdering() {
+		// TODO(review): resolves the matrix ordering differently from SegmentedWeightedSumComputation; share one home.
 		Producer<?> matrix = getInputs().get(MATRIX);
 		TraversalOrdering order = matrixShape.getOrder();
 		return matrix instanceof Shape ? ((Shape<?>) matrix).getOrdering(order) : order;
