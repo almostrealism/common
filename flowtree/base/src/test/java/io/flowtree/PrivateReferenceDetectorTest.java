@@ -374,4 +374,35 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
                 PrivateReferenceDetector.redactRepositoriesExcept("acme/lib",
                         "https://github.com/acme/lib\\..\\..\\acme\\hidden end"));
     }
+
+    /**
+     * A backslash right after the host, after {@code /repos}, or between owner
+     * and repository separates segments like a slash, so such a link is a
+     * reference that is found, judged private and redacted. A backslash after
+     * a host that is not GitHub's, or after {@code github.com@}, is not one.
+     */
+    @Test(timeout = 10000)
+    public void backslashAfterHostOrBetweenOwnerAndRepoIsAReference() {
+        assertEquals(List.of("acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories("https://github.com\\acme\\closed")));
+        assertEquals(List.of("acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories("https://github.com/acme\\closed/pull/2")));
+        assertEquals(List.of("acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://api.github.com\\repos\\acme\\closed")));
+        assertEquals(List.of("acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories("https://github.com%5Cacme%5cclosed")));
+        assertTrue(PrivateReferenceDetector.referencedRepositories("https://notgithub.com\\acme\\closed").isEmpty());
+        assertTrue(PrivateReferenceDetector.referencedRepositories("https://github.com@other.example\\a\\b").isEmpty());
+
+        assertTrue(detector.isPrivateRepository("https://github.com\\acme\\internal-tools"));
+        String text = "see https://github.com\\acme\\internal-tools\\pull\\3 today";
+        assertTrue(detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertEquals("see " + PrivateReferenceDetector.REDACTION + " today", detector.redact(text));
+        assertEquals("https://github.com\\" + PrivateReferenceDetector.REDACTION + "\\pull end",
+                PrivateReferenceDetector.redactRepositoriesExcept("acme/lib",
+                        "https://github.com\\acme\\hidden\\pull end"));
+        assertEquals("https://github.com\\acme\\lib end",
+                PrivateReferenceDetector.redactRepositoriesExcept("acme/lib", "https://github.com\\acme\\lib end"));
+    }
 }

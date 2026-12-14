@@ -90,16 +90,19 @@ public final class PrivateReferenceDetector {
      * userinfo before the host, as a credentialed git remote does
      * ({@code https://user:token@github.com/}). The GitHub host must stand
      * alone, so {@code notgithub.com} is not one, and must be the URL's host,
-     * so {@code https://github.com@other.example/} is not one either. A regular
-     * expression fragment, case-insensitive.
+     * so {@code https://github.com@other.example/} is not one either. A
+     * backslash separates path segments like a slash, since a browser reads one
+     * in an http(s) URL as a slash: {@code https://github.com\acme\closed}
+     * links to {@code acme/closed}. A regular expression fragment,
+     * case-insensitive.
      */
-    // TODO(review): a backslash after the host or between owner and repo (github.com\acme\closed) is not matched at all.
     public static final String GITHUB_URL_PREFIX =
-            "(?i:(?:(?:https?|ssh)://(?:[^/@\\s]+@)?|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:])";
+            "(?i:(?:(?:https?|ssh)://(?:[^/@\\s]+@)?|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com"
+                    + "(?:[/\\\\]repos)?[/\\\\:])";
 
     /** A GitHub URL, capturing the owner and repository segments. */
     private static final Pattern GITHUB_URL = Pattern.compile(GITHUB_URL_PREFIX
-            + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)[^\\s)\\]\"'<>`]*");
+            + "([A-Za-z0-9_.-]+)[/\\\\]([A-Za-z0-9_.-]+)[^\\s)\\]\"'<>`]*");
 
     /**
      * The repository part of a GitHub URL, ending after the {@code owner/repo}
@@ -107,7 +110,7 @@ public final class PrivateReferenceDetector {
      * parameter, a fragment) is found as a reference of its own.
      */
     private static final Pattern GITHUB_REPOSITORY = Pattern.compile(GITHUB_URL_PREFIX
-            + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)");
+            + "([A-Za-z0-9_.-]+)[/\\\\]([A-Za-z0-9_.-]+)");
 
     /**
      * The path of a GitHub URL from its owner segment on, ending at a query, a
