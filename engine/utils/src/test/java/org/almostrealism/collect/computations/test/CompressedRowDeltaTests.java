@@ -610,6 +610,46 @@ public class CompressedRowDeltaTests extends TestSuiteBase
 	}
 
 	/**
+	 * The entry gradient of a product over a sparse matrix whose entries are stored in reverse and
+	 * read back through a permutation has one element per member of the matrix, the target, in
+	 * the order of its own entries rather than the order of the memory behind them. It is
+	 * therefore the gradient of the logical entries, and pairs with the entry tangent taken in the
+	 * same order: {@code gᵀ(J t)} equals {@code (gᵀJ)·t}.
+	 */
+	@Test(timeout = 120000)
+	public void entryGradientOfPermutedEntries() {
+		Sparse sparse = fixed();
+		int count = COLUMNS.length;
+		PackedCollection reversed = pack(8.0, -7.0, 6.0, 5.0, -4.0, 3.0, -1.0, 2.0);
+		PackedCollection entries = new PackedCollection(shape(count), 0, reversed, 0,
+				SplitIndexTraversalOrdering.of(7, 6, 5, 4, 3, 2, 1, 0));
+		PackedCollection x = pattern(sparse.cols, 1, 5);
+		PackedCollection g = pattern(sparse.rows, 2, 9);
+		PackedCollection tangent = pattern(count, 5, 8);
+		CollectionProducer matrix = cp(sparse.matrix(entries));
+		CollectionProducer gradient = matmul(matrix, cp(x)).delta(matrix, ReduceAxis.OUT, cp(g));
+		CollectionProducer jvp = matmul(matrix, cp(x)).delta(matrix, ReduceAxis.IN, cp(tangent));
+		assertReduced(gradient, count, SegmentedOuterProductComputation.class);
+
+		double[] expected = sparse.entryGradient(host(g), host(x), 1);
+		double[] product = sparse.product(host(tangent), host(x), 1);
+		double pairing = 0.0;
+		for (int i = 0; i < sparse.rows; i++) pairing += host(g)[i] * product[i];
+
+		for (ComputeRequirement backend : backends()) {
+			double[] actual = evaluate(gradient, backend).toArray(0, count);
+			assertValues("permuted entry gradient on " + backend, expected, actual);
+			assertValues("permuted entry tangent on " + backend, product,
+					evaluate(jvp, backend).toArray(0, sparse.rows));
+
+			double dual = 0.0;
+			for (int k = 0; k < count; k++) dual += actual[k] * host(tangent)[k];
+			assertEquals("gradient and tangent pairing on " + backend, pairing, dual,
+					1e-3 * Math.max(1.0, Math.abs(pairing)));
+		}
+	}
+
+	/**
 	 * Compares the input gradient of a product over a sparse matrix whose entries are stored in
 	 * reverse and read back through a permutation with the transposed product of the logical
 	 * entries, on every available backend.
