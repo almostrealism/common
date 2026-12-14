@@ -20,6 +20,7 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.ComputeContext;
 import io.almostrealism.code.ExpressionAssignment;
 import io.almostrealism.compute.ComputeRequirement;
+import io.almostrealism.compute.Isolated;
 import io.almostrealism.collect.Algebraic;
 import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
@@ -455,12 +456,16 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * value is an {@link AcceleratedOperation} or {@link Provider}. Falls back to
 	 * standard scope compilation when shapes don't match or aggregation would cause issues.</p>
 	 *
-	 * <p>A value that is a {@link HardwareEvaluable} may wrap others, as a reshape of an isolated
-	 * computation does, so the operation it evaluates is found through every level of wrapping
-	 * ({@link HardwareEvaluable#getDestinationOperation()}). When that is an
-	 * {@link AcceleratedOperation}, the value evaluates straight into the destination through
-	 * {@link HardwareEvaluable#withDestination(MemoryBank)} instead of into memory of its own
-	 * that a second kernel would then copy. That is done only when the kernel
+	 * <p>A value whose {@link Producer#getMatchRoot() match root} is {@link Isolated}, such as a
+	 * reshape of an isolated computation, is evaluated as its own dispatch whatever the
+	 * assignment does, so compiling the assignment would only add a kernel copying its result.
+	 * Its {@link HardwareEvaluable} may wrap others, so the operation it evaluates is found
+	 * through every level of wrapping ({@link HardwareEvaluable#getDestinationOperation()}).
+	 * When that is an {@link AcceleratedOperation}, the value evaluates straight into the
+	 * destination through {@link HardwareEvaluable#withDestination(MemoryBank)} instead of into
+	 * memory of its own that a second kernel would then copy. Any other value wrapped more than
+	 * once, such as a traversal of a computation, is compiled with the assignment into one
+	 * operation, as it would be inlined anyway. The direct route is taken only when the kernel
 	 * {@link HardwareEvaluable#acceptsDestination(Object, Object...) accepts} the destination as
 	 * its own output: a wrapper whose result processor re-views a smaller kernel result as a
 	 * larger one, as a repeat does, leaves elements of the destination that only the processed
@@ -511,7 +516,8 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 				return super.get();
 			}
 
-			if (ev instanceof HardwareEvaluable<?> &&
+			if (in instanceof Producer && ((Producer<?>) in).getMatchRoot() instanceof Isolated &&
+					ev instanceof HardwareEvaluable<?> &&
 					((HardwareEvaluable<?>) ev).getDestinationOperation() instanceof AcceleratedOperation<?> &&
 					((HardwareEvaluable<?>) ev).acceptsDestination(destination)) {
 				Evaluable<?> target = ((HardwareEvaluable<?>) ev).withDestination(destination);
