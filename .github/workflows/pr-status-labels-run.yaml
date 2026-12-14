@@ -18,8 +18,9 @@ name: "PR Status Labels (reusable)"
 #     label:
 #       uses: almostrealism/common/.github/workflows/pr-status-labels-run.yaml@master
 #       # The reusable workflow has no permissions of its own, so these are the
-#       # token the labeller runs with. Add `statuses: read` when you set either
-#       # `cap-status` or `conflict-status` below (either makes it read statuses).
+#       # token the labeller runs with. Add `statuses: read` when you set any of
+#       # `cap-status`, `conflict-status`, `dependent-status` or
+#       # `companion-status` (each makes it read statuses).
 #       permissions:
 #         actions: read
 #         checks: read
@@ -131,6 +132,16 @@ on:
         required: false
         default: ""
         type: string
+      dependent-status:
+        description: "Commit-status context marking a companion pull request whose review the owning repository's pull request runs (submit-agent-job.sh sets dependent-repo when the controller answers matchedAsDependentRepo); it reads as ci: companion. Empty disables the reading"
+        required: false
+        default: ""
+        type: string
+      companion-status:
+        description: "Commit-status context companion-sync.py sets on an owning pull request whose companion branch moved; runs that started before it are stale, so the pull request cannot stay ready for review on old companion code. Empty disables the check"
+        required: false
+        default: ""
+        type: string
       max-attempts:
         description: "The retry gate's final attempt number for a test run"
         required: false
@@ -176,8 +187,8 @@ jobs:
   label:
     runs-on: ubuntu-latest
     # No permissions block: the labeller runs with the caller's grant, so each
-    # caller asks for only what its config needs (statuses: read for either
-    # cap-status or conflict-status).
+    # caller asks for only what its config needs (statuses: read for any of
+    # cap-status, conflict-status, dependent-status or companion-status).
     steps:
       - name: Checkout the labeller script
         uses: actions/checkout@v4
@@ -202,6 +213,8 @@ jobs:
           STAGED_REQUEST: ${{ inputs.staged-request }}
           CAP_STATUS: ${{ inputs.cap-status }}
           CONFLICT_STATUS: ${{ inputs.conflict-status }}
+          DEPENDENT_STATUS: ${{ inputs.dependent-status }}
+          COMPANION_STATUS: ${{ inputs.companion-status }}
           MAX_ATTEMPTS: ${{ inputs.max-attempts }}
           RETRY_DECISION_MINUTES: ${{ inputs.retry-decision-minutes }}
           EXPECT_TEST_RUN: ${{ inputs.expect-test-run }}

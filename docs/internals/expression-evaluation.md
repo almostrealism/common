@@ -68,6 +68,16 @@ String code = scope.generate(language);
 
 Generates target language code (C, OpenCL, Metal).
 
+**Several elements per thread.** An `Assignment` whose kernel threads each write several
+consecutive elements (a memory length greater than one, which every assignment of a
+single-threaded kernel such as a compiled `Loop` has) writes them with one statement each, so
+each index folds to a constant. When `ScopeSettings.isUnrolled` judges that too large (more than
+`maxUnrolledStatements` elements whose values total more than `maxUnrolledNodes` expression
+nodes), it writes them with a single statement inside a `Repeated` loop over the elements
+instead. Unrolled, the 128 rows of a 128 x 128 matrix-vector product written by one thread are
+128 statements of 128 terms each, a kernel that compiles slowly and, on a GPU, runs slowly
+because its single thread keeps missing the instruction cache.
+
 ### 5. Compilation
 
 ```java

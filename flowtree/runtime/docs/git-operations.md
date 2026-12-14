@@ -662,6 +662,64 @@ repository, and evaluates every refusal above, before it pushes any of them. A
 later repository that fails the job therefore never follows an earlier one that
 was already published; the earlier repository's merge stays a local commit.
 
+#### Dependent branches inherit the primary branch name
+
+A dependent repository is always worked on, and pushed to, a branch with exactly
+the primary repository's target branch name. That name is therefore visible in
+the dependent repository: when the primary repository is private and the
+dependent one is public, the branch name is public. Choose target branch names
+that describe the change in platform terms and never name a private product.
+
+#### Companion pull requests
+
+After a dependent repository is pushed, `AutoPullRequestPublisher.publishCompanion`
+opens a *companion* pull request in it, or reuses the one already open on that
+branch. Its title and body are a `CompanionDescription`:
+
+- **Title.** The subject of the branch's original change: the oldest non-merge
+  commit on the first-parent chain of the branch (`BranchHistory.originalChange`).
+  It is set when the pull request is created. A later review, fix or merge pass
+  never replaces it, and a merge commit is never a title source.
+- **Body.** The original change's explanation, followed by a running record of
+  the passes: one line per commit on the first-parent chain, merges included,
+  kept between `<!-- companion-passes:start -->` and `<!-- companion-passes:end -->`.
+  A refresh rewrites only that record.
+- **Human edits.** A refresh never changes the title of a pull request that
+  carries a pass record, and keeps everything in its body outside the record. A
+  companion opened before the record existed is rebuilt from its branch only
+  when its title and body are still, together, what the harness derived from one
+  commit. Otherwise its text is kept and the record is appended.
+- **Whole history.** The branch's commits are read page by page. When the history
+  cannot be read in full (a page fails, or a pull request's listing stops before
+  the head, as GitHub's does past 250 commits), the companion is left as it is.
+- **Links point one way.** The primary pull request receives a comment naming
+  the companion. The companion never links to the primary repository or its pull
+  request, nor names its `owner/repo` slug, whether or not the primary repository
+  is private. Each refresh removes such a reference, including the "Companion to
+  the primary pull request" line older companions carried. The bare repository
+  name is left alone, since it is often an ordinary word in a human's text.
+
+#### Private repositories and products
+
+Every GitHub write the controller makes passes `GitHubWriteGuard` (proxied
+requests, pull requests, updates and comments), which scans the request URL
+together with its body. Every commit message the harness
+builds passes `CommitMessageBuilder`. Both check for private Claude session links,
+and, through `PrivateReferenceDetector`, for references to private repositories
+and products. These are configured on each machine, never in this repository:
+
+| Variable | Meaning |
+| --- | --- |
+| `AR_PRIVATE_PRODUCT_NAMES` | Comma-separated private product names. A name in lower case matches in any case; a name with capitals matches only as written. A repository with such a name is private. Its `owner/name` slug is found in any case when it carries an issue reference (`owner/name#4`) or its owner is the owner of a listed private repository; otherwise only where the name itself matches, so a relative path such as `assets/name` is not taken for a slug. |
+| `AR_PRIVATE_REPOSITORIES` | Comma-separated private repositories, as `owner/repo`. |
+
+A write to a public repository that names a private product or links a private
+repository is refused, and so is an agent's `commit.txt` that does. A write to,
+or commit in, the private repository itself is not checked. The harness's own
+fallback commit messages and companion descriptions are redacted instead of
+refused. `AR_PRIVATE_PRODUCT_NAMES` also configures the in-session product-name
+check in `tools/mcp/commit/commit_check.py`.
+
 ---
 
 ## Branch Management

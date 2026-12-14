@@ -19,6 +19,8 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.JsonFieldExtractor;
 import io.flowtree.Server;
+import io.flowtree.job.AbstractJobFactory;
+import io.flowtree.job.JobFactory;
 import io.flowtree.jobs.BlockReportRegistry;
 import io.flowtree.jobs.CodingAgentJob;
 import io.flowtree.jobs.CodingAgentJobFactory;
@@ -937,6 +939,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         String limitsError = limits.validationError();
         if (limitsError != null) return errorResponse(limitsError);
 
+        // Labels and the deduplication mode travel unencoded in the job wire
+        // format, so a value that would not decode as written is refused here.
+        String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
+        try {
+            JsonFieldExtractor.extractStringObject(body, "requiredLabels").forEach(AbstractJobFactory::requireEncodableLabel);
+            JobFactory.requireUnencodedEntry("deduplicationMode", deduplicationMode);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
+
         // Reject automated jobs when the gate is closed
         boolean automated = JsonFieldExtractor.extractBoolean(body, "automated");
         if (automated && !automatedJobs.isAccepting()) {
@@ -961,6 +973,16 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         Workstream workstream = resolution.workstream();
         boolean workstreamCreated = !resolution.existing();
         String workstreamId = workstream.getWorkstreamId();
+
+        // The effective labels may be workstream defaults loaded from configuration,
+        // which nothing above has checked, so they are checked before any are applied.
+        Map<String, String> requiredLabels = workstream.requiredLabelsWith(
+                JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
+        try {
+            requiredLabels.forEach(AbstractJobFactory::requireEncodableLabel);
+        } catch (IllegalArgumentException e) {
+            return errorResponse(e.getMessage());
+        }
 
         // Resolved only as a dependent-repo match: decline rather than review
         // the wrong checkout (see method javadoc). Before the git-identity
@@ -1037,7 +1059,6 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         String jobDescription = JsonFieldExtractor.extractString(body, "description");
         boolean protectTestFiles = JsonFieldExtractor.extractBoolean(body, "protectTestFiles");
         boolean enforceChanges = JsonFieldExtractor.extractBoolean(body, "enforceChanges");
-        String deduplicationMode = JsonFieldExtractor.extractString(body, "deduplicationMode");
         int maxDeduplicationPasses = JsonFieldExtractor.extractInt(body, "maxDeduplicationPasses");
         boolean autoCreatePr = JsonFieldExtractor.extractBoolean(body, "autoCreatePr");
         boolean createPrAsDraft = JsonFieldExtractor.extractBoolean(body, "createPrAsDraft");
@@ -1063,7 +1084,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
 
         if (shellJob) {
             return shellCommandSubmissionHandler().handle(workstream, command, targetBranch, repoUrl,
-                    JsonFieldExtractor.extractStringObject(body, "requiredLabels"), delaySeconds, selfNotify);
+                    requiredLabels, delaySeconds, selfNotify);
         }
 
         // Start from the workstream's job defaults, then apply request overrides
@@ -1169,10 +1190,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
             }
         }
 
-        // Required labels for Node routing (e.g., {"platform": "macos"}).
-        // Job-level labels take precedence; fall back to workstream-level defaults when absent.
-        Map<String, String> requiredLabels = workstream.requiredLabelsWith(
-                JsonFieldExtractor.extractStringObject(body, "requiredLabels"));
+        // Required labels for Node routing (e.g., {"platform": "macos"}), resolved and checked above.
         for (Map.Entry<String, String> entry : requiredLabels.entrySet()) {
             factory.setRequiredLabel(entry.getKey(), entry.getValue());
         }
