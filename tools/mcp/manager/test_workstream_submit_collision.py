@@ -684,5 +684,105 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
         mock_post.assert_called_once()
 
 
+class TestSubmitCollisionRepoUrl(unittest.TestCase):
+    """The PR-label read follows the repository the job will check out.
+
+    The controller applies a request ``repoUrl`` to the job factory even when
+    the workstream is named explicitly, so the submission's ``repo_url`` is
+    the repository whose open PR is read, not the workstream's ``repoUrl``.
+    """
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    @patch.object(server, "_require_repo_in_scope")
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_submission_repo_url_is_read_instead_of_workstream_repo(
+            self, mock_post, mock_find, mock_get, mock_pr, mock_org,
+            mock_repo):
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-fix"])
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            repo_url="git@github.com:other-org/other-repo.git")
+        self.assertFalse(result["ok"])
+        self.assertIn("ci: auto-fix", result["error"])
+        mock_pr.assert_called_once_with("other-org", "other-repo", "feature/x")
+        mock_org.assert_called_once_with("other-org")
+        mock_repo.assert_called_once_with(
+            "git@github.com:other-org/other-repo.git", "feature/x")
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_require_org_in_scope",
+                  side_effect=PermissionError("org not in scope"))
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_out_of_scope_submission_repo_is_not_read(
+            self, mock_post, mock_find, mock_get, mock_pr, mock_org):
+        """A ``repo_url`` other than the workstream's must pass the caller's
+        org gate; one outside it is never looked up, not even by falling back
+        to the workstream's own repository."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-fix"])
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            repo_url="git@github.com:foreign-org/repo.git")
+        self.assertTrue(result["ok"])
+        mock_org.assert_called_once_with("foreign-org")
+        mock_pr.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_set_github_org")
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_other_spelling_of_workstream_repo_routes_through_workstream(
+            self, mock_post, mock_find, mock_get, mock_pr, mock_org,
+            mock_set_org):
+        """An HTTPS, differently-cased spelling of the workstream's own SSH
+        repository is the same repository: it is routed through the
+        workstream's org context and the caller-org gate is not applied."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: implementing"])
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            repo_url="https://github.com/Org/Repo")
+        self.assertFalse(result["ok"])
+        mock_pr.assert_called_once_with("Org", "Repo", "feature/x")
+        mock_set_org.assert_called_with(mock.ANY)
+        self.assertEqual("ws-x",
+                         mock_set_org.call_args[0][0].get("workstreamId"))
+        mock_org.assert_not_called()
+        mock_post.assert_not_called()
+
+    def test_is_workstream_repo_boundaries(self):
+        """Identity compares parsed owner and name, case-insensitively, and an
+        empty or unparsable workstream URL never matches."""
+        same = ("org", "repo")
+        self.assertTrue(workstream_submit_tools._is_workstream_repo(
+            same, "git@github.com:org/repo.git"))
+        self.assertTrue(workstream_submit_tools._is_workstream_repo(
+            ("ORG", "Repo"), "https://github.com/org/repo/"))
+        self.assertFalse(workstream_submit_tools._is_workstream_repo(
+            same, "git@github.com:org/repo-two.git"))
+        self.assertFalse(workstream_submit_tools._is_workstream_repo(
+            same, "git@github.com:other/repo.git"))
+        self.assertFalse(workstream_submit_tools._is_workstream_repo(same, ""))
+        self.assertFalse(workstream_submit_tools._is_workstream_repo(
+            same, "not a url"))
+
+
 if __name__ == "__main__":
     unittest.main()
