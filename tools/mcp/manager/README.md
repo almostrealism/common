@@ -478,7 +478,10 @@ that workstream's default branch is still checked out on `target_branch` by the
 controller. When another workstream owns that branch, its active and pending jobs
 are read too and block the submission the same way. The same holds for the
 workstream's default branch name in a `repo_url` that names a different repository:
-that is another repository's branch, so its owner is looked up there. Likewise the PR-label read uses
+that is another repository's branch, so its owner is looked up there. An omitted
+`target_branch` counts as the workstream's default branch, as it does for the
+controller, so a bare `repo_url` naming another repository is checked the same way.
+Likewise the PR-label read uses
 the submission's `repo_url` when one is given, since the controller checks the job out
 in that repository, and falls back to the workstream's repository only when it is
 absent; a `repo_url` naming a repository other than the workstream's passes the same

@@ -1308,10 +1308,12 @@ def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
     ``target_branch`` other than that workstream's ``defaultBranch`` — or its
     ``defaultBranch`` name in a ``repo_url`` naming a different repository —
     the job lands on a branch that may belong to a different workstream, whose
-    in-flight jobs it would collide with. This resolves that owner the way the
-    controller resolves a branch (``_find_workstream_by_branch``, preferring
-    the submission's ``repo_url`` and falling back to the resolved
-    workstream's ``repoUrl``).
+    in-flight jobs it would collide with. An empty ``target_branch`` is read as
+    the workstream's ``defaultBranch``, as ``Workstream.newJobFactory`` does,
+    so a bare ``repo_url`` naming another repository is still checked. This
+    resolves that owner the way the controller resolves a branch
+    (``_find_workstream_by_branch``, preferring the submission's ``repo_url``
+    and falling back to the resolved workstream's ``repoUrl``).
 
     The owner is returned only when it lies inside the caller's scope: the
     branch lookup already skips out-of-scope workstreams, and
@@ -1322,14 +1324,18 @@ def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
         resolved_ws_id: The resolved workstream id, or ``""``.
         resolved_ws: The resolved workstream dict, or ``None``.
         repo_url: The submission's ``repo_url``.
-        branch: The submission's ``target_branch``.
+        branch: The submission's ``target_branch``, or ``""`` for the
+            resolved workstream's ``defaultBranch``.
 
     Returns:
         The owning workstream's id, or ``""`` when the target branch is the
         resolved workstream's own branch in its own repository, has no other
         owner, or its owner is out of scope.
     """
-    if not resolved_ws_id or not resolved_ws or not branch:
+    if not resolved_ws_id or not resolved_ws:
+        return ""
+    branch = branch or resolved_ws.get("defaultBranch", "") or ""
+    if not branch:
         return ""
     ws_repo_url = resolved_ws.get("repoUrl", "") or ""
     effective_repo_url = repo_url or ws_repo_url
