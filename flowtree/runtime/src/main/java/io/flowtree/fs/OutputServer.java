@@ -19,6 +19,7 @@ package io.flowtree.fs;
 import io.almostrealism.db.DatabaseConnection;
 import io.almostrealism.db.Query;
 import io.almostrealism.db.QueryHandler;
+import io.flowtree.msg.PeerObjectInputStream;
 import io.flowtree.node.Client;
 import org.almostrealism.io.Console;
 import org.almostrealism.io.ConsoleFeatures;
@@ -30,13 +31,13 @@ import java.io.EOFException;
 import java.io.Externalizable;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.Hashtable;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -55,13 +56,29 @@ import java.util.function.Consumer;
  * from the {@code db.handler} property.
  *
  * <p>A background thread handles socket requests in a simple request/response
- * protocol: the client writes the class name of an {@link java.io.Externalizable}
- * object, the object's data, and the server either executes a query and returns
- * the result {@link java.util.Hashtable}, or persists the output.
+ * protocol: the client writes the class name of a {@link io.almostrealism.db.Query}
+ * or a {@link org.almostrealism.io.JobOutput}, then the object's externalized
+ * data, and the server either executes a query and returns the result
+ * {@link java.util.Hashtable}, or persists the output. Any other class name is
+ * refused; see {@link #REQUEST_TYPES}.
  *
  * @author  Michael Murray
  */
 public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatures {
+
+	/**
+	 * The types a client may send: a {@link Query} to execute, or a
+	 * {@link JobOutput} to store. A request that names any other class is
+	 * refused before anything is constructed; see
+	 * {@link PeerObjectInputStream#readExternalizable(Set)}.
+	 *
+	 * <p>Subtypes are accepted deliberately: {@link io.flowtree.job.Output}
+	 * sends the concrete class name of the output it delivers, so a job's own
+	 * output type, such as {@link io.flowtree.jobs.CodingAgentJobOutput}, must
+	 * be readable. Only classes already on the server's classpath can be named,
+	 * and none of them is initialized unless it is one of these types.</p>
+	 */
+	static final Set<Class<? extends Externalizable>> REQUEST_TYPES = Set.of(Query.class, JobOutput.class);
 
 	/** Name of the database table used to store job output data. */
 	private static String outputTable;
@@ -357,8 +374,9 @@ public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatu
 
 	/**
 	 * Runs the database server accept loop. For each accepted socket connection
-	 * the server reads the class name of an {@link java.io.Externalizable}
-	 * object, deserialises it, and then:
+	 * the server reads one request, an object of one of the
+	 * {@link #REQUEST_TYPES} sent as its class name and externalized form, and
+	 * then:
 	 * <ul>
 	 *   <li>If the object is a {@link io.almostrealism.db.Query}, executes the
 	 *       query and writes the result {@link java.util.Hashtable} back to the
@@ -375,17 +393,9 @@ public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatu
 			
 			try (Socket s = this.socket.accept();
 				ObjectOutputStream out = new ObjectOutputStream(s.getOutputStream());
-				ObjectInputStream in = new ObjectInputStream(s.getInputStream())) {
-				
-				String type = in.readUTF();
-				
-				Object o = Class.forName(type).newInstance();
-				if (o instanceof Externalizable)
-					((Externalizable)o).readExternal(in);
-				else
-					warn("DBS: Received class that is not externalizable.");
+				PeerObjectInputStream in = new PeerObjectInputStream(s.getInputStream())) {
 
-//				Object o = in.readObject();
+				Externalizable o = in.readExternalizable(REQUEST_TYPES);
 
 				if (o instanceof Query) {
 					Map h = this.db.executeQuery((Query)o);
@@ -394,8 +404,6 @@ public class OutputServer implements Runnable, Consumer<JobOutput>, ConsoleFeatu
 					out.flush();
 				} else if (o instanceof JobOutput) {
 					this.db.storeOutput((JobOutput)o);
-				} else {
-					log("DBS: Recieved " + o);
 				}
 
 				done = true;

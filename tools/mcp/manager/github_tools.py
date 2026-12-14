@@ -1224,12 +1224,18 @@ def github_pr_labels(
     org: str = "",
     repo: str = "",
 ) -> dict:
-    """Read a pull request's labels and draft status.
+    """Read a pull request's labels, draft status and merge state.
 
     A CI label's meaning depends on whether the PR is still a draft — for
     example "ci: ready for review" is only meaningful once ``draft`` is
     False — so this returns the two together. Strictly read-only: it reports
     labels and never adds, removes, or edits them.
+
+    Because the PR is fetched by number, this is also the exact lookup for
+    whether a given pull request was merged, into which branch and when.
+    Unlike ``github_pr_find``, which searches by head branch, it answers
+    correctly for a pull request opened from a fork and for a head branch
+    name that more than one pull request has used.
 
     Fetches the PR by number, or looks it up for the workstream/branch when
     ``pr_number`` is omitted (the same open-PR lookup
@@ -1249,10 +1255,11 @@ def github_pr_labels(
         repo: GitHub repository name. Must be passed together with ``org``.
 
     Returns:
-        dict with ok=True, pr_number, repo, draft (bool), state, labels (a
-        list of label names), label_details (a list of {name, color,
-        description} dicts), head_branch and head_sha; or ok=False with
-        error details.
+        dict with ok=True, pr_number, repo, draft (bool), state, merged
+        (bool), merged_at (GitHub's timestamp, or None when not merged),
+        base_branch, labels (a list of label names), label_details (a list
+        of {name, color, description} dicts), head_branch and head_sha; or
+        ok=False with error details.
     """
     server._require_scope("github")
     if org and repo:
@@ -1305,12 +1312,16 @@ def github_pr_labels(
         })
 
     head = pr_data.get("head", {}) or {}
+    base = pr_data.get("base", {}) or {}
     return {
         "ok": True,
         "pr_number": effective_pr,
         "repo": f"{owner}/{repo}",
         "draft": bool(pr_data.get("draft")),
         "state": pr_data.get("state"),
+        "merged": bool(pr_data.get("merged_at")),
+        "merged_at": pr_data.get("merged_at"),
+        "base_branch": base.get("ref"),
         "labels": [label["name"] for label in label_details],
         "label_details": label_details,
         "head_branch": head.get("ref"),

@@ -184,6 +184,24 @@ scanner exists, `python3` is missing, the scan times out or exits non-zero), eve
 Java file is refused and the job completes `DEGRADED` with the reason. See
 `docs/internals/agent-hooks.md` ("New-type equivalence gate").
 
+**Consumer repositories.** The search is the framework's, so a repository that builds on
+the framework does not carry it. When the repository being changed has no copy on its base
+branch, `NewTypeAudit` runs the copy from the first of the job's dependent checkouts
+(`GitManagedJob.getDependentRepoPaths()`) whose merge-base carries it, against the
+consumer's own tree. The merge-base is taken against that checkout's `origin/<baseBranch>`, or its own
+default branch (`refs/remotes/origin/HEAD`) when it lacks the consumer's base-branch name. The
+copy is read through `AgentProtectionTooling.readFile`, the same lookup the test lock uses
+for the framework's agent-protection scripts. A reusable QA round registers the framework as
+the workstream's dependent repository for every caller other than the framework itself, and a
+workstream registered with `dependentRepos` naming it does the same. Such a consumer gets the
+type audit, the deduplication session and the staging refusal exactly as the framework's own
+jobs do, with nothing copied into its tree. A checkout sits on the job's own branch, so its
+working tree and branch head are never read. A checkout's merge-base copy is also preferred
+over a working-tree copy in the repository being changed, since the audited session could
+have written that copy itself. Only when no checkout carries the search is that working-tree
+copy used (the branch that introduces the search). The framework's own repository always
+carries the search on its base branch, so its checkouts are never consulted there.
+
 ### Via ar-manager MCP
 
 The `workstream_submit_task` tool exposes the `deduplication_mode` parameter.

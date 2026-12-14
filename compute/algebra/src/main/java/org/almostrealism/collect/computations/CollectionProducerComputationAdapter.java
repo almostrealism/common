@@ -36,7 +36,6 @@ import io.almostrealism.scope.ArrayVariable;
 import io.almostrealism.scope.Repeated;
 import io.almostrealism.scope.Scope;
 import io.almostrealism.scope.ScopeSettings;
-import io.almostrealism.scope.Variable;
 import io.almostrealism.sequence.DefaultIndex;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
@@ -408,16 +407,11 @@ public abstract class CollectionProducerComputationAdapter
 	 */
 	protected Repeated<PackedCollection> getAccumulationLoop(Scope<PackedCollection> scope,
 															 KernelStructureContext context) {
-		int iterations = getAccumulationCount();
-		String name = getVariablePrefix() + "_i";
-		DefaultIndex iteration = new DefaultIndex(name, iterations);
+		DefaultIndex iteration = new DefaultIndex(getVariablePrefix() + "_i", getAccumulationCount());
 
-		Repeated<PackedCollection> loop = new Repeated<>(scope.getName(), scope.getMetadata());
+		Repeated<PackedCollection> loop = new Repeated<>(scope.getName(), scope.getMetadata(), iteration);
 		loop.setComputeRequirements(scope.getComputeRequirements());
 		loop.getVariables().addAll(scope.getVariables());
-		loop.setIndex(new Variable<>(name));
-		loop.setInterval(e(1));
-		loop.setCondition(iteration.lessThan(e(iterations)));
 
 		Scope<PackedCollection> body = new Scope<>(getFunctionName() + "_body",
 				new OperationMetadata(getFunctionName() + "_body", "Accumulation (Body)"));
@@ -524,10 +518,7 @@ public abstract class CollectionProducerComputationAdapter
 		kernel.setLaneCount(lanes);
 
 		Repeated<PackedCollection> loop = new Repeated<>(getFunctionName() + "_lanes",
-				new OperationMetadata(getFunctionName() + "_lanes", "Accumulation (Lanes)"));
-		loop.setIndex(new Variable<>(name));
-		loop.setInterval(e(1));
-		loop.setCondition(step.lessThan(e(steps)));
+				new OperationMetadata(getFunctionName() + "_lanes", "Accumulation (Lanes)"), step);
 
 		Scope<PackedCollection> body = new Scope<>(getFunctionName() + "_body",
 				new OperationMetadata(getFunctionName() + "_body", "Accumulation (Body)"));

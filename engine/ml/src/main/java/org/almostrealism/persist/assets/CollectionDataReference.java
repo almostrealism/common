@@ -114,19 +114,23 @@ public class CollectionDataReference {
 	public long getValueLength() { return (long) count * encoding.bytes(); }
 
 	/**
-	 * Reads one value from a buffer holding the whole file this reference was resolved
-	 * against, decoding it from the form it is stored in.
+	 * Reads one value from a buffer holding this reference's values, the first of them at
+	 * position 0 (the {@link #getValueLength()} bytes at {@link #getValueOffset()} of the file
+	 * this reference was resolved against), decoding it from the form it is stored in.
+	 *
+	 * <p>The buffer holds the values alone rather than the whole file, so values anywhere in a
+	 * file of any size are read with {@code int} positions.</p>
 	 *
 	 * <p>The {@link NumberSystem} decodes each value from its little-endian bytes, so a format
 	 * that stores values in any of the readable forms is served without this needing to know
 	 * which.</p>
 	 *
-	 * @param buffer the file's bytes, in the order the values were written
+	 * @param values this reference's values, in the order they were written
 	 * @param index  the position of the value among this reference's values
 	 * @return the value
 	 */
-	protected double valueAt(ByteBuffer buffer, int index) {
-		return encoding.decode(buffer, (int) (valueOffset + (long) index * encoding.bytes()));
+	protected double valueAt(ByteBuffer values, int index) {
+		return encoding.decode(values, index * encoding.bytes());
 	}
 
 	/**
