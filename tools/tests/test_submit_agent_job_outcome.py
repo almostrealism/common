@@ -169,6 +169,47 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertNotIn("context=remediation-submitted", self._status_calls())
 
+    def test_an_already_reviewed_skip_marks_no_agent_sent(self):
+        """The controller skips a pass that already ran on this commit; no job
+        exists, so the head records that nobody was sent."""
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"skipped":true,"reason":"The last remediation pass of this '
+            'kind already ran on commit abc123 and no review thread has opened since"}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("submitted=false", self.outputs())
+        calls = self._status_calls()
+        self.assertIn("/repos/o/r/statuses/abc123", calls)
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=failure", calls)
+        self.assertIn("already ran on commit", calls)
+        self.assertNotIn("context=remediation-cap", calls)
+
+    def test_an_unavailable_state_skip_marks_no_agent_sent(self):
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"skipped":true,"reason":"Remediation state could not be read; '
+            'refusing automated submission until it can be read again"}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self._status_calls()
+        self.assertIn("context=remediation-submitted", calls)
+        self.assertIn("state=failure", calls)
+        self.assertIn("could not be read", calls)
+
+    def test_the_controllers_newer_job_skip_marks_nothing(self):
+        """The controller's own wording of the newer-job skip: an agent is
+        working, so nothing is recorded."""
+        result = self.submit_marking_the_cap(
+            '{"ok":true,"skipped":true,"reason":"Newer job exists on this workstream"}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(os.path.exists(self.gh_log))
+
+    def test_a_dependent_repo_skip_is_not_marked_as_no_agent_sent(self):
+        result = self.submit_marking_the_cap(
+            '{"skipped":true,"reason":"owned elsewhere","matchedAsDependentRepo":true}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self._status_calls()
+        self.assertIn("context=dependent-repo", calls)
+        self.assertNotIn("context=remediation-submitted", calls)
+
     def test_a_rejected_automated_submission_reports_submitted_false(self):
         result = self.submit('{"automated":true,"ok":false}')
         self.assertEqual(0, result.returncode, result.stderr)

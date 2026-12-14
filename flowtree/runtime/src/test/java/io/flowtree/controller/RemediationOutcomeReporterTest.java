@@ -64,6 +64,12 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
     /** Every write the stub received, as {@code path + "\n" + body}. */
     private final List<String> writes = new ArrayList<>();
 
+    /** Status writes whose body contains this text are refused with HTTP 422; {@code null} refuses none. */
+    private volatile String refuseStatusesContaining;
+
+    /** Every status write the stub refused. */
+    private final List<String> refused = new ArrayList<>();
+
     /** The reporter under test, pointed at the stub. */
     private RemediationOutcomeReporter reporter;
 
@@ -102,6 +108,13 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
             code = 200;
             response = "[{\"number\":5,\"state\":\"open\",\"head\":{\"ref\":\"feature/x\",\"sha\":\""
                     + HEAD + "\"}}]";
+        } else if (path.contains("/statuses/") && refuseStatusesContaining != null
+                && body.contains(refuseStatusesContaining)) {
+            synchronized (refused) {
+                refused.add(path + "\n" + body);
+            }
+            code = 422;
+            response = "{\"message\":\"refused\"}";
         } else {
             synchronized (writes) {
                 writes.add(path + "\n" + body);
@@ -180,6 +193,49 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
             Assert.assertFalse(write, write.contains(session));
             Assert.assertFalse(write, write.contains("12345678-0000"));
         }
+    }
+
+    /**
+     * A status carrying the agent's reason that GitHub refuses is written again
+     * with the outcome alone, so the head is still marked and the labeller does
+     * not keep reporting an agent at work; the comment keeps the reason.
+     */
+    @Test(timeout = 30000)
+    public void aRefusedStatusIsRetriedWithoutTheReason() {
+        refuseStatusesContaining = "superseded by master";
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                blocked("The branch is superseded by master."));
+
+        Assert.assertEquals(1, refused.size());
+        List<String> statuses = writesTo("statuses/" + HEAD);
+        Assert.assertEquals(1, statuses.size());
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"context\":\"remediation-outcome\""));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"state\":\"failure\""));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"description\":\"BLOCKED (already_done)\""));
+        Assert.assertFalse(statuses.get(0), statuses.get(0).contains("superseded"));
+
+        List<String> comments = writesTo("issues/5/comments");
+        Assert.assertEquals(1, comments.size());
+        Assert.assertTrue(comments.get(0), comments.get(0).contains("superseded by master"));
+    }
+
+    /** An accepted status is written once, with no retry. */
+    @Test(timeout = 30000)
+    public void anAcceptedStatusIsNotRetried() {
+        refuseStatusesContaining = "text the reason does not contain";
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), blocked("nothing to do"));
+        Assert.assertTrue(refused.isEmpty());
+        Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
+    }
+
+    /** The status description is the outcome and the reason, whitespace collapsed; without a reason, the outcome. */
+    @Test(timeout = 30000)
+    public void theStatusDescribesTheOutcome() {
+        JobCompletionEvent event = blocked("line one\n\n  line two");
+        Assert.assertEquals("BLOCKED (already_done): line one line two",
+                reporter.status(event, "line one\n\n  line two").description());
+        Assert.assertEquals("BLOCKED (already_done)", reporter.status(event, null).description());
+        Assert.assertEquals(RemediationOutcomeReporter.STATUS_CONTEXT, reporter.status(event, null).context());
     }
 
     /** A head that moved past the pass's commit is not marked. */

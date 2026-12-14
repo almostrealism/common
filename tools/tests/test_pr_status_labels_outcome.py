@@ -187,6 +187,19 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual(labels.COMPANION, state[0])
         self.assertIn("owning repository", state[2])
 
+    def test_a_companion_with_nothing_staged_still_waits_on_its_owner(self):
+        """No request artifact and no submitter: the dependent status alone
+        says the owning repository handles the fix."""
+        records = fix(staged=False)
+        records["dependent"] = True
+        state = labels.derive(records, NOW)
+        self.assertEqual(labels.COMPANION, state[0])
+
+    def test_a_failed_run_with_nothing_staged_and_no_companion_needs_attention(self):
+        state = labels.derive(fix(staged=False, finished=120), NOW)
+        self.assertEqual(labels.NEEDS_ATTENTION, state[0])
+        self.assertIn("no agent was sent", state[2])
+
 
 class ConflictOutcomeTest(unittest.TestCase):
 
@@ -274,6 +287,25 @@ class GatherOutcomeTest(unittest.TestCase):
         self.assertEqual(2, len(gathered["remediation"]))
         self.assertEqual([labels.AUTO_REVIEW], gathered["current_labels"])
         self.assertEqual(labels.NEEDS_ATTENTION, labels.derive(gathered, NOW)[0])
+
+    def test_gather_reads_the_head_from_the_final_detail(self):
+        """A push during the mergeability re-reads moves the head: the runs and
+        statuses are read for the new head, not the listed one."""
+        client = _Client([
+            {"number": 7, "mergeable": None, "mergeable_state": "unknown",
+             "head": {"sha": "old", "ref": "feature/x"}},
+            {"number": 7, "mergeable": True, "mergeable_state": "clean",
+             "head": {"sha": "new", "ref": "feature/x"}}], {
+            "actions/workflows/": {"workflow_runs": []},
+            "commits/new/check-runs": {"check_runs": []},
+            "commits/new/statuses": [],
+        })
+        pr = {"number": 7, "labels": [],
+              "head": {"sha": "old", "ref": "feature/x",
+                       "repo": {"full_name": "owner/repo"}}}
+        gathered = labels.gather(client, pr, sleep=lambda seconds: None)
+        self.assertEqual("clean", gathered["pr"]["mergeable_state"])
+        self.assertIsNone(gathered["test_run"])
 
 
 class ConfigOutcomeTest(unittest.TestCase):

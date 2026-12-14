@@ -54,8 +54,8 @@ import java.util.regex.Pattern;
  * agent's text is passed through {@link #publicText}: private links and session
  * ids ({@link PrivateLinkDetector}), private repository names and links
  * ({@link PrivateReferenceDetector}) and bare ids (job, workstream and memory
- * UUIDs) are removed. Should the write guard still refuse the comment, a short
- * comment without the agent's text is posted instead.</p>
+ * UUIDs) are removed. Should the write guard still refuse the status or the
+ * comment, it is written again without the agent's text.</p>
  *
  * <p>The GitHub calls run on {@link #executor}, off the status-event request
  * that delivered the terminal event. Every failure is logged and dropped: the
@@ -161,13 +161,30 @@ public final class RemediationOutcomeReporter implements ConsoleFeatures {
             return;
         }
         String reason = publicText(ownerRepo, event.stopReason());
-        // TODO(review): if the write guard refuses this status, retry without the reason as the comment does; else the label stays ci: auto-*.
-        github.setCommitStatus(ownerRepo, pr.headSha(), new CommitStatus(STATUS_CONTEXT,
-                CommitStatus.FAILURE, event.outcomeLabel() + ": "
-                + reason.replaceAll("\\s+", " ")), token);
+        if (!github.setCommitStatus(ownerRepo, pr.headSha(), status(event, reason), token)) {
+            github.setCommitStatus(ownerRepo, pr.headSha(), status(event, null), token);
+        }
         if (!github.commentOnPullRequest(ownerRepo, pr.number(), comment(event, reason), token)) {
             github.commentOnPullRequest(ownerRepo, pr.number(), comment(event, null), token);
         }
+    }
+
+    /**
+     * Returns the failing {@value #STATUS_CONTEXT} status for the head commit.
+     * Its description is the outcome followed by the agent's reason, or the
+     * outcome alone when {@code reason} is {@code null} — the form retried when
+     * the write guard refuses the first, so the head is still marked and the
+     * labeller does not keep reporting an agent at work.
+     *
+     * @param event  the terminal event
+     * @param reason the public form of the agent's reason, or {@code null} to
+     *               leave it out
+     * @return the commit status to set
+     */
+    CommitStatus status(JobCompletionEvent event, String reason) {
+        String description = reason == null ? event.outcomeLabel()
+                : event.outcomeLabel() + ": " + reason.replaceAll("\\s+", " ");
+        return new CommitStatus(STATUS_CONTEXT, CommitStatus.FAILURE, description);
     }
 
     /**

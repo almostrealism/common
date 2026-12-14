@@ -175,9 +175,13 @@
 #                       are off or created no job. A submit step that succeeded
 #                       does not by itself prove an agent was sent, so the
 #                       labeller reads this status before it shows
-#                       `ci: auto-review` or `ci: auto-fix`. Any other skip
-#                       (a newer job is already in flight on the workstream)
-#                       records nothing: an agent is working.
+#                       `ci: auto-review` or `ci: auto-fix`. A skip because a
+#                       newer job is already in flight on the workstream
+#                       records nothing: an agent is working. Any other skip
+#                       that is neither the cap nor a companion (the pass
+#                       already ran on this commit, the remediation state could
+#                       not be read) sent nobody and records a failing
+#                       `remediation-submitted` status with the reason.
 #   SENSITIVE_FILE_PROTECTION_ENABLED - operator grant, "true"/"false". Sent as
 #                       sensitiveFileProtectionEnabled only when "false", which
 #                       asks the controller to turn off the harness's
@@ -507,15 +511,22 @@ if [ "$SKIPPED" = "true" ]; then
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
         echo "Agent job for \`$BRANCH\` was not submitted — the controller skipped it: $REASON" >> "$GITHUB_STEP_SUMMARY"
     fi
-    # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above.
+    DEPENDENT=$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')
+    # RemediationBudgetGuard's cap reason; see CAP_STATUS_SHA above. A newer
+    # job in flight means an agent is working; every other skip (the pass
+    # already ran on this commit, remediation state unreadable) sent nobody.
     case "$REASON" in
         *"remediation cap"*)
             mark_head_commit remediation-cap "$REASON" -f state=failure -f context=remediation-cap ;;
+        *[Nn]"ewer job exists"*) ;;
+        *)
+            [ "$DEPENDENT" = "true" ] \
+                || mark_submission failure "The controller skipped the submission: $REASON" ;;
     esac
     # The branch belongs to a workstream another repository owns: that
     # repository's pull request runs the review and tests for both, so this one
     # is its companion, not a pull request a review agent was sent for.
-    if [ "$(echo "$BODY" | jq -r '.matchedAsDependentRepo // empty')" = "true" ]; then
+    if [ "$DEPENDENT" = "true" ]; then
         OWNER_WS=$(echo "$BODY" | jq -r '.workstreamId // empty')
         mark_head_commit dependent-repo \
             "Companion: the owning repository's pull request runs the review and tests${OWNER_WS:+ (workstream ${OWNER_WS})}" \

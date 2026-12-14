@@ -148,8 +148,10 @@ therefore also read three commit statuses on the head commit
 - ``remediation-submitted`` — set by ``submit-agent-job.sh`` when a
   remediation submission reaches the controller: ``success`` when the
   controller created a job, ``failure`` (with the reason) when it refused it
-  (automated jobs off) or created none. A skip records nothing here: the cap
-  and dependent-repo skips have their own statuses.
+  (automated jobs off) or created none, or skipped it for a reason that sends
+  nobody (the pass already ran on this commit, its state could not be read).
+  The cap and dependent-repo skips have their own statuses, and a skip because
+  a newer job is in flight records nothing: an agent is working.
 - ``remediation-outcome`` — set ``failure`` by the controller when the
   dispatched remediation job ended BLOCKED or FAILED without a commit, with the
   agent's reason; the same reason is posted as a pull request comment.
@@ -635,7 +637,9 @@ def derive(facts, now, config=DEFAULTS):
         if test.get("conclusion") == "cancelled":
             return NEEDS_ATTENTION, finished, "test run cancelled"
         sent = submitted(facts.get("test_jobs", []), config.test_submitters)
-        if facts.get("staged") or sent:
+        # A companion's fix belongs to its owning pull request whether or not
+        # this run staged a request, so the dependent status alone suffices.
+        if facts.get("staged") or sent or facts.get("dependent"):
             if facts.get("dependent"):
                 return COMPANION, finished, \
                     "companion pull request; the owning repository's pull " \
@@ -1041,10 +1045,13 @@ def read_detail(client, number, sleep=time.sleep):
 
 def gather(client, pr, config=DEFAULTS, sleep=time.sleep):
     """Everything ``derive`` reads about one pull request. ``sleep`` paces the
-    mergeability re-reads (``read_detail``)."""
-    sha = pr["head"]["sha"]
-    branch = pr["head"]["ref"]
+    mergeability re-reads (``read_detail``). The head commit is taken from the
+    final detail read, so a push during those re-reads cannot pair the new
+    head's mergeability with the old head's runs and statuses."""
     detail = read_detail(client, pr["number"], sleep)
+    head = detail.get("head") or pr["head"]
+    sha = head["sha"]
+    branch = head["ref"]
     if config.workflow_file:
         runs = client.get("actions/workflows/%s/runs?head_sha=%s&per_page=50"
                           % (config.workflow_file, sha)).get("workflow_runs", [])
