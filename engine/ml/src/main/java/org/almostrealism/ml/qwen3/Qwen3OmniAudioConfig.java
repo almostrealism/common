@@ -17,9 +17,11 @@
 package org.almostrealism.ml.qwen3;
 
 import io.almostrealism.collect.TraversalPolicy;
-import org.almostrealism.collect.CollectionFeatures;
+import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.WeightGroup;
+import org.almostrealism.time.SpectrogramFeatures;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -36,10 +38,28 @@ import java.util.Map;
  * zero-padded to {@link #paddedFrames(int)}, and {@link #keyMask(int)} marks the positions the
  * clip's own frames produce.</p>
  */
-public class Qwen3OmniAudioConfig implements CollectionFeatures {
+public class Qwen3OmniAudioConfig implements SpectrogramFeatures {
+
+	/** Sample rate of the waveform the features are computed from, Whisper's 16 kHz. */
+	public static final int WHISPER_SAMPLE_RATE = 16000;
+
+	/** Window and FFT length of Whisper's features. */
+	public static final int WHISPER_FFT_SIZE = 400;
+
+	/** Number of samples between the centers of Whisper's feature frames. */
+	public static final int WHISPER_HOP_SIZE = 160;
 
 	/** Number of mel bands of the features. */
 	public final int bands;
+
+	/** Sample rate of the waveform the features are computed from, in Hz. */
+	public final int sampleRate;
+
+	/** Window and FFT length of the features, in samples. */
+	public final int fftSize;
+
+	/** Number of samples between the centers of feature frames. */
+	public final int hopSize;
 
 	/** Number of frames in each chunk the features are cut into. */
 	public final int chunkFrames;
@@ -63,7 +83,9 @@ public class Qwen3OmniAudioConfig implements CollectionFeatures {
 	public final int output;
 
 	/**
-	 * Creates a configuration from explicit sizes.
+	 * Creates a configuration from explicit sizes, for features computed as Whisper computes them:
+	 * from a {@link #WHISPER_SAMPLE_RATE 16 kHz} waveform, {@link #WHISPER_FFT_SIZE 400}-sample
+	 * windows every {@link #WHISPER_HOP_SIZE 160} samples.
 	 *
 	 * @param bands        number of mel bands of the features
 	 * @param chunkFrames  number of frames in each chunk
@@ -77,13 +99,38 @@ public class Qwen3OmniAudioConfig implements CollectionFeatures {
 	 */
 	public Qwen3OmniAudioConfig(int bands, int chunkFrames, int channels, int width, int heads,
 								int windowChunks, int output) {
-		if (bands <= 0 || chunkFrames <= 0 || channels <= 0 || width <= 0 || heads <= 0
-				|| windowChunks <= 0 || output <= 0) {
+		this(WHISPER_SAMPLE_RATE, WHISPER_FFT_SIZE, WHISPER_HOP_SIZE,
+				bands, chunkFrames, channels, width, heads, windowChunks, output);
+	}
+
+	/**
+	 * Creates a configuration from explicit sizes and feature parameters.
+	 *
+	 * @param sampleRate   sample rate of the waveform, in Hz
+	 * @param fftSize      window and FFT length of the features
+	 * @param hopSize      number of samples between feature frames
+	 * @param bands        number of mel bands of the features
+	 * @param chunkFrames  number of frames in each chunk
+	 * @param channels     number of output channels of the downsampling convolutions
+	 * @param width        width of the encoder's layers
+	 * @param heads        number of attention heads
+	 * @param windowChunks number of chunks in each attention window
+	 * @param output       width of the encoder's output
+	 * @throws IllegalArgumentException if a size is not positive, or the heads do not divide the
+	 *                                  width
+	 */
+	public Qwen3OmniAudioConfig(int sampleRate, int fftSize, int hopSize, int bands, int chunkFrames,
+								int channels, int width, int heads, int windowChunks, int output) {
+		if (sampleRate <= 0 || fftSize <= 0 || hopSize <= 0 || bands <= 0 || chunkFrames <= 0
+				|| channels <= 0 || width <= 0 || heads <= 0 || windowChunks <= 0 || output <= 0) {
 			throw new IllegalArgumentException("Every size of an audio encoder must be positive");
 		} else if (width % heads != 0) {
 			throw new IllegalArgumentException(heads + " heads do not divide a width of " + width);
 		}
 
+		this.sampleRate = sampleRate;
+		this.fftSize = fftSize;
+		this.hopSize = hopSize;
 		this.bands = bands;
 		this.chunkFrames = chunkFrames;
 		this.chunkRows = downsampled(chunkFrames);
@@ -191,6 +238,31 @@ public class Qwen3OmniAudioConfig implements CollectionFeatures {
 	}
 
 	/**
+	 * Returns the number of feature frames a waveform of the given length yields: one for every
+	 * {@link #hopSize} samples, the partial hop at the end dropped.
+	 *
+	 * @param samples the number of samples of the waveform, at {@link #sampleRate}
+	 * @return the number of feature frames
+	 */
+	public int frames(int samples) {
+		return samples / hopSize;
+	}
+
+	/**
+	 * Returns the encoder's input for a waveform: its
+	 * {@link #whisperLogMelSpectrogram Whisper features}, {@code [bands, frames(samples)]},
+	 * zero-padded to {@link #inputShape(int)}.
+	 *
+	 * @param waveform the mono waveform at {@link #sampleRate}, of at least {@link #hopSize} samples
+	 * @return the producer of the encoder's input
+	 */
+	public CollectionProducer features(Producer<PackedCollection> waveform) {
+		int frames = frames(shape(waveform).getTotalSize());
+		return pad(inputShape(frames),
+				whisperLogMelSpectrogram(fftSize, hopSize, sampleRate, bands, waveform), 0, 0);
+	}
+
+	/**
 	 * Returns the key mask of a clip: one for each position its own frames produce, which are the
 	 * first {@link #positions(int)} positions, and zero for those of padding.
 	 *
@@ -230,8 +302,10 @@ public class Qwen3OmniAudioConfig implements CollectionFeatures {
 
 	@Override
 	public String toString() {
-		return String.format("Qwen3OmniAudioConfig{bands=%d, chunkFrames=%d, chunkRows=%d, channels=%d,"
-						+ " width=%d, heads=%d, windowChunks=%d, output=%d}",
-				bands, chunkFrames, chunkRows, channels, width, heads, windowChunks, output);
+		return String.format("Qwen3OmniAudioConfig{sampleRate=%d, fftSize=%d, hopSize=%d, bands=%d,"
+						+ " chunkFrames=%d, chunkRows=%d, channels=%d, width=%d, heads=%d, windowChunks=%d,"
+						+ " output=%d}",
+				sampleRate, fftSize, hopSize, bands, chunkFrames, chunkRows, channels, width, heads,
+				windowChunks, output);
 	}
 }

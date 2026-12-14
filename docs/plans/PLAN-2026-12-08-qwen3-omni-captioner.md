@@ -75,8 +75,13 @@ tags the platform already computes.
      - It matches `qwen3_omni_audio_reference.py` to about 1e-6.
    - Multimodal positions are not needed: for audio-only prompts the reference falls back to
      plain 1-D positions.
-   - Remaining: the Whisper log-mel front end (n_fft 400, not a power of two, so it needs a
-     general DFT; Slaney filterbank; log10 clamped to max-8, then (x+4)/4).
+   - Whisper log-mel front end done: `SpectrogramFeatures.whisperLogMelSpectrogram`.
+     - It needed a direct DFT for 400-sample windows (`dft`, used by `stft` for any size that is
+       not a power of two) and the Slaney filterbank.
+     - The spectrogram family moved out of `TemporalFeatures` into `SpectrogramFeatures`, which
+       `TemporalFeatures` extends.
+     - `Qwen3OmniAudioConfig.features` turns a 16 kHz waveform into the encoder's input.
+     - The whole path from a waveform matches the reference to a few parts in a million.
 4. **End-to-end captioning** of samples from the sample library, compared with the reference
    implementation's captions and logits, and timed on the large host.
 

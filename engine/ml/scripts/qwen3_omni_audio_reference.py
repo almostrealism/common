@@ -38,7 +38,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from safetensors_extractor import SafetensorsCheckpoint  # noqa: E402
+from safetensors_extractor import ShardedCheckpoint  # noqa: E402
 
 
 def slaney_hz_to_mel(hz):
@@ -92,6 +92,17 @@ def synthetic_mel(bands, frames):
     return (0.6 * np.sin(0.05 * t + 0.17 * m) + 0.1 * tick - 0.2).astype(np.float32)
 
 
+def synthetic_wave(samples):
+    """A deterministic broadband waveform, quieter after 120000 samples, for checking the whole audio path.
+
+    Every phase is taken modulo a short period first, so single precision reproduces it closely.
+    """
+    i = np.arange(samples, dtype=np.float64)
+    wave = (0.3 * np.sin(0.0503 * (i % 1249)) + 0.2 * np.sin(0.9 * (i % 331))
+            + 0.1 * np.sin(2.1 * (i % 97)))
+    return wave * np.where(i < 120000, 1.0, 0.05)
+
+
 def gelu(x):
     """The exact GELU, 0.5 x (1 + erf(x / sqrt(2)))."""
     erf = np.vectorize(math.erf)
@@ -140,7 +151,7 @@ class AudioEncoder:
         self.n_window = audio["n_window"]
         self.n_window_infer = audio["n_window_infer"]
         self.width = audio["d_model"]
-        self.checkpoint = SafetensorsCheckpoint(directory)
+        self.checkpoint = ShardedCheckpoint(directory)
         self.prefix = prefix
 
     def weight(self, name):
@@ -214,15 +225,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[1])
     parser.add_argument("checkpoint", help="checkpoint directory (safetensors and config.json)")
     parser.add_argument("--prefix", default="thinker.audio_tower.", help="name prefix of the encoder's weights")
-    parser.add_argument("--synthetic-mel", type=int, required=True, help="frames of synthetic features to encode")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--synthetic-mel", type=int, help="frames of synthetic features to encode")
+    source.add_argument("--synthetic-wave", type=int,
+                        help="samples of the synthetic waveform whose Whisper features are encoded")
     parser.add_argument("--rows", nargs="*", type=int, default=[0], help="output rows to report")
     parser.add_argument("--values", type=int, default=4, help="leading values reported per row")
     parser.add_argument("--out", help="JSON file the report is written to")
     args = parser.parse_args()
 
+    if args.synthetic_wave is not None:
+        features = whisper_log_mel(synthetic_wave(args.synthetic_wave))
+    else:
+        features = synthetic_mel(128, args.synthetic_mel)
+
     encoder = AudioEncoder(args.checkpoint, args.prefix)
-    output = encoder.encode(synthetic_mel(128, args.synthetic_mel))
-    report = {"frames": args.synthetic_mel, "shape": list(output.shape), "rows": {}}
+    output = encoder.encode(features)
+    report = {"frames": features.shape[1], "shape": list(output.shape), "rows": {}}
     for row in args.rows:
         values = [float(v) for v in output[row, :args.values]]
         norm = float(np.linalg.norm(output[row].astype(np.float64)))

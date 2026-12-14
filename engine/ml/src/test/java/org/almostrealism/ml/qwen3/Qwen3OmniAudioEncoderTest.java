@@ -33,6 +33,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Checks {@link Qwen3OmniAudioConfig} and runs the audio encoder of the published
@@ -48,6 +49,13 @@ import java.util.Map;
  *
  * <pre>
  * python3 qwen3_omni_audio_reference.py &lt;checkpoint&gt; --synthetic-mel 950 --rows 0 12 13 103 104 123
+ * </pre>
+ *
+ * <p>The whole path from a waveform is checked the same way against the script's
+ * {@code synthetic_wave}, whose expected rows were produced by</p>
+ *
+ * <pre>
+ * python3 qwen3_omni_audio_reference.py &lt;checkpoint&gt; --synthetic-wave 152000 --rows 0 12 13 103 104 123
  * </pre>
  */
 public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
@@ -79,6 +87,29 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 
 	/** The reference's Euclidean norm of each of {@link #ROWS}. */
 	private static final double[] NORMS = { 1.155292, 1.117670, 1.200111, 1.106788, 1.141266, 1.136367 };
+
+	/** Number of samples of the synthetic waveform encoded, 950 frames at Whisper's hop. */
+	private static final int WAVE_SAMPLES = 152000;
+
+	/** The reference's first four values of each of {@link #ROWS}, encoding the synthetic waveform. */
+	private static final double[][] WAVE_VALUES = {
+			{ 0.021810, 0.051760, 0.018328, -0.082093 },
+			{ -0.001312, 0.006435, 0.013418, -0.054925 },
+			{ -0.006246, 0.015167, -0.002993, -0.064322 },
+			{ 0.002228, -0.004562, 0.009575, -0.061514 },
+			{ 0.017336, -0.014550, 0.014880, -0.049764 },
+			{ -0.000180, -0.006771, 0.030556, -0.018513 }
+	};
+
+	/** The reference's Euclidean norm of each of {@link #ROWS}, encoding the synthetic waveform. */
+	private static final double[] WAVE_NORMS = { 1.396858, 1.180349, 1.235217, 1.191212, 1.054535, 0.986074 };
+
+	/**
+	 * Agreement required of the waveform's encoding, absolute for values and relative for norms:
+	 * the features are computed in single precision here and in double precision by the reference,
+	 * which leaves the norms about 3e-6 apart.
+	 */
+	private static final double WAVE_TOLERANCE = 2e-5;
 
 	/** The layout of a clip follows the reference's chunk and window arithmetic. */
 	@Test(timeout = 60000)
@@ -152,42 +183,80 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 	@TestDepth(3)
 	public void outputMatchesReference() throws Exception {
 		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
-		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
+		assertEncodingMatches(FRAMES, this::syntheticFeatures, VALUES, NORMS, TOLERANCE);
+	}
 
+	/**
+	 * The whole audio path, from a waveform through {@link Qwen3OmniAudioConfig#features Whisper's
+	 * features} to the encoder's output rows, agrees with the reference's {@code whisper_log_mel}
+	 * followed by its encoder. The waveform is the script's {@code synthetic_wave} of
+	 * {@link #WAVE_SAMPLES} samples, which yields the same 950 frames as the features of
+	 * {@link #outputMatchesReference()}.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(3)
+	public void waveformMatchesReference() throws Exception {
+		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
+		assertEncodingMatches(WAVE_SAMPLES / Qwen3OmniAudioConfig.WHISPER_HOP_SIZE,
+				config -> config.features(cp(syntheticWave())).evaluate(), WAVE_VALUES, WAVE_NORMS, WAVE_TOLERANCE);
+	}
+
+	/**
+	 * Encodes one clip with the checkpoint's audio tower and compares the output rows {@link #ROWS}
+	 * with the reference: their first values absolutely, their norms relatively. Every difference is
+	 * logged before any is asserted.
+	 *
+	 * @param frames    the clip's number of feature frames
+	 * @param input     the encoder's input for the clip, given the configuration
+	 * @param values    the reference's first values of each row
+	 * @param norms     the reference's norm of each row
+	 * @param tolerance the agreement required
+	 * @throws Exception if the checkpoint cannot be read
+	 */
+	private void assertEncodingMatches(int frames, Function<Qwen3OmniAudioConfig, PackedCollection> input,
+									   double[][] values, double[] norms, double tolerance) throws Exception {
+		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
 		try (StateDictionary checkpoint = new StateDictionary(CHECKPOINT)) {
 			StateDictionary tower = checkpoint.group("thinker.audio_tower");
 			Qwen3OmniAudioConfig config = Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 20, 50, 800);
 			log("config=" + config);
 
 			Map<String, Object> args = new HashMap<>();
-			args.put("settings", config.toPdslSettings(FRAMES));
-			args.put("key_mask", config.keyMask(FRAMES));
+			args.put("settings", config.toPdslSettings(frames));
+			args.put("key_mask", config.keyMask(frames));
 
 			long start = System.currentTimeMillis();
 			PdslLoader loader = new PdslLoader();
 			Model encoder = loader.buildModel(loader.parseResource("/pdsl/qwen3_omni_audio.pdsl"),
-					"qwen3_omni_audio", config.inputShape(FRAMES), tower, args);
+					"qwen3_omni_audio", config.inputShape(frames), tower, args);
 			try (CompiledModel compiled = encoder.compile(false)) {
 				log("buildMillis=" + (System.currentTimeMillis() - start));
 
 				start = System.currentTimeMillis();
-				double[] output = compiled.forward(syntheticFeatures(config)).toArray();
+				double[] output = compiled.forward(input.apply(config)).toArray();
 				log("encodeMillis=" + (System.currentTimeMillis() - start));
-				Assert.assertEquals("output size", 124 * config.output, output.length);
+				Assert.assertEquals("output size", config.positions(frames) * config.output, output.length);
 
+				double[] actualNorms = new double[ROWS.length];
 				for (int r = 0; r < ROWS.length; r++) {
 					int offset = ROWS[r] * config.output;
 					double norm = 0;
 					for (int i = 0; i < config.output; i++) norm += output[offset + i] * output[offset + i];
-					norm = Math.sqrt(norm);
-					log("row=" + ROWS[r] + " norm=" + norm + " expectedNorm=" + NORMS[r]);
-					for (int i = 0; i < VALUES[r].length; i++) {
+					actualNorms[r] = Math.sqrt(norm);
+					log("row=" + ROWS[r] + " norm=" + actualNorms[r] + " expectedNorm=" + norms[r]);
+					for (int i = 0; i < values[r].length; i++) {
 						log("row=" + ROWS[r] + " i=" + i + " value=" + output[offset + i]
-								+ " expected=" + VALUES[r][i]);
-						Assert.assertEquals("row " + ROWS[r] + " value " + i,
-								VALUES[r][i], output[offset + i], TOLERANCE);
+								+ " expected=" + values[r][i]);
 					}
-					Assert.assertEquals("row " + ROWS[r] + " norm", NORMS[r], norm, TOLERANCE * NORMS[r]);
+				}
+
+				for (int r = 0; r < ROWS.length; r++) {
+					int offset = ROWS[r] * config.output;
+					for (int i = 0; i < values[r].length; i++) {
+						Assert.assertEquals("row " + ROWS[r] + " value " + i,
+								values[r][i], output[offset + i], tolerance);
+					}
+					Assert.assertEquals("row " + ROWS[r] + " norm", norms[r], actualNorms[r], tolerance * norms[r]);
 				}
 			}
 		}
@@ -206,6 +275,21 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			Assert.assertNotNull(expected.getMessage());
 		}
+	}
+
+	/**
+	 * Builds the reference script's {@code synthetic_wave} of {@link #WAVE_SAMPLES} samples:
+	 * {@code 0.3 sin(0.0503 (i mod 1249)) + 0.2 sin(0.9 (i mod 331)) + 0.1 sin(2.1 (i mod 97))},
+	 * scaled by 0.05 from sample 120000 on.
+	 *
+	 * @return the waveform
+	 */
+	private PackedCollection syntheticWave() {
+		CollectionProducer i = integers(0, WAVE_SAMPLES);
+		CollectionProducer wave = sin(i.mod(1249.0).multiply(c(0.0503))).multiply(c(0.3))
+				.add(sin(i.mod(331.0).multiply(c(0.9))).multiply(c(0.2)))
+				.add(sin(i.mod(97.0).multiply(c(2.1))).multiply(c(0.1)));
+		return greaterThan(c(120000.0), i, wave, wave.multiply(c(0.05))).evaluate();
 	}
 
 	/**
