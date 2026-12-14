@@ -1280,6 +1280,19 @@ class TestExtractOwnerRepo(unittest.TestCase):
                     ""):
             self.assertIsNone(server._extract_owner_repo(url), url)
 
+    def test_schemeless_password_is_read_as_scp_host(self):
+        """Without a scheme, a colon before the first slash names an scp host."""
+        for url in ("evil.example:x@github.com/org/repo",
+                    "user:pw@github.com/org/repo",
+                    "evil.example:git@github.com:org/repo.git"):
+            self.assertIsNone(server._extract_owner_repo(url), url)
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("git@github.com:org/repo"))
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("git@github.com/org/repo"))
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("ssh://user:pw@github.com:22/org/repo"))
+
     def test_other_host_with_github_in_path_is_rejected(self):
         for url in ("https://mirror.example/github.com/org/repo.git",
                     "git@mirror.example:github.com:org/repo.git",

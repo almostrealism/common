@@ -201,16 +201,21 @@ def _set_github_org(ws: dict) -> None:
     _current_github_org.set(org)
 
 
-# TODO(review): scheme-less "evil.example:x@github.com/o/r" matches, but git reads it as scp-style host evil.example.
 _GITHUB_URL = re.compile(
-    r"^(?:(?:(?:git\+)?(?:https?|ssh)://|git://)?(?:[^@/:]+(?::[^@/]*)?@)?"
+    r"^(?:(?:(?:git\+)?(?:https?|ssh)://|git://)(?:[^@/:]+(?::[^@/]*)?@)?"
     r"(?:www\.)?github\.com(?::\d+)?/"
+    r"|(?:[^@/:]+@)?(?:www\.)?github\.com/"
     r"|(?:[^@/:]+@)?github\.com:)"
     r"([^/]+)/([^/]+)",
     re.IGNORECASE)
 """A GitHub repository URL, anchored on its host: HTTPS, ``ssh://``/``git://``
 (optionally ``git+``-prefixed), a bare ``github.com/owner/repo`` with no
-scheme, or the scp-style ``git@github.com:owner/repo`` form."""
+scheme, or the scp-style ``git@github.com:owner/repo`` form.
+
+A password (``user:pw@``) or a port is accepted only after a scheme. Without
+one, git reads any colon before the first slash as scp-style ``host:path``, so
+``evil.example:x@github.com/org/repo`` names host ``evil.example`` and must not
+be taken for a GitHub URL."""
 
 
 def _extract_owner_repo(repo_url: str) -> Optional[tuple]:
