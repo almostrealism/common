@@ -49,7 +49,9 @@ import java.util.Random;
  * script follows), and asserts:</p>
  * <ul>
  *   <li>every recorded logit, and every step's log-sum-exp, is within {@link #LOGIT_TOLERANCE}
- *       (absolute) of the reference; and</li>
+ *       (absolute) of the reference;</li>
+ *   <li>the Java port executes exactly the reference's steps, plus at most the PAD-only step
+ *       after the last parameter of a short event, which the reference skips; and</li>
  *   <li>the greedily generated token rows are identical to the reference rows.</li>
  * </ul>
  *
@@ -195,6 +197,40 @@ public class SkyTntReferenceParityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A step missing from the reference is accepted only as the single PAD-only step that follows
+	 * the last parameter of a recorded event; every other unrecorded step is reported as one the
+	 * reference never executed.
+	 */
+	@Test(timeout = 10000)
+	public void onlyTrailingPadStepMayBeUnrecorded() {
+		SkyTntTokenizerV2 tokenizer = new SkyTntTokenizerV2();
+		ObjectMapper mapper = new ObjectMapper();
+		Map<String, JsonNode> steps = new HashMap<>();
+
+		int patchParams = 5;
+		for (int step = 0; step <= patchParams; step++) {
+			steps.put("0:" + step, mapper.createObjectNode().put("chosen",
+					step == 0 ? SkyTntTokenizerV2.EVENT_PATCH_CHANGE : 1));
+		}
+		for (int step = 0; step <= 2; step++) {
+			steps.put("1:" + step, mapper.createObjectNode().put("chosen",
+					step == 0 ? SkyTntTokenizerV2.EVENT_NOTE : 1));
+		}
+		steps.put("2:0", mapper.createObjectNode().put("chosen", SkyTntTokenizerV2.EOS_ID));
+
+		Assert.assertTrue(isTrailingPadStep(steps, tokenizer, 0, patchParams + 1));
+		Assert.assertFalse("a second trailing step follows no recorded step",
+				isTrailingPadStep(steps, tokenizer, 0, patchParams + 2));
+		Assert.assertFalse("step 0 is never padding", isTrailingPadStep(steps, tokenizer, 3, 0));
+		Assert.assertFalse("a note parameter step is not padding",
+				isTrailingPadStep(steps, tokenizer, 1, 3));
+		Assert.assertFalse("an event the reference ended with EOS has no further steps",
+				isTrailingPadStep(steps, tokenizer, 2, 1));
+		Assert.assertFalse("an event the reference never generated",
+				isTrailingPadStep(steps, tokenizer, 4, 1));
+	}
+
+	/**
 	 * Runs one fixture case through the model and asserts that its logits and greedy tokens match.
 	 *
 	 * @param model        the model under test
@@ -218,7 +254,13 @@ public class SkyTntReferenceParityTest extends TestSuiteBase {
 
 		model.setTokenLogitsListener((event, step, logits) -> {
 			JsonNode ref = steps.get(event + ":" + step);
-			if (ref == null) return;
+			if (ref == null) {
+				if (!isTrailingPadStep(steps, model.getTokenizer(), event, step)) {
+					mismatches.add(name + " event " + event + " step " + step
+							+ ": executed by the Java model but not by the reference");
+				}
+				return;
+			}
 
 			double[] values = logits.toArray(0, vocab);
 			compared[0]++;
@@ -263,6 +305,34 @@ public class SkyTntReferenceParityTest extends TestSuiteBase {
 				Arrays.deepToString(expected), Arrays.deepToString(generated));
 		Assert.assertEquals(name + ": not every reference step was produced",
 				steps.size(), compared[0]);
+	}
+
+	/**
+	 * Returns whether a step the reference did not record is the one extra step the Java port
+	 * is known to execute: for an event with fewer parameters than {@code maxTokenSeq - 1}, Java
+	 * runs one more step whose only valid token is PAD, while the reference stops after the
+	 * event's last parameter. Such a step must directly follow a recorded step of the same event
+	 * whose event type (the reference's step-0 choice) allows nothing but PAD at {@code step}.
+	 * Any other unrecorded step is an extra step that the reference did not execute.
+	 *
+	 * @param steps     reference records keyed by {@code "event:step"}
+	 * @param tokenizer the tokenizer giving the valid ids of each step
+	 * @param event     the event index reported by the listener
+	 * @param step      the step reported by the listener
+	 * @return true if the step is the trailing PAD-only step of a recorded event
+	 */
+	private static boolean isTrailingPadStep(Map<String, JsonNode> steps, SkyTntTokenizerV2 tokenizer,
+											 int event, int step) {
+		JsonNode first = steps.get(event + ":0");
+		if (step == 0 || first == null || !steps.containsKey(event + ":" + (step - 1))) return false;
+
+		int eventType = first.get("chosen").asInt();
+		if (eventType < SkyTntTokenizerV2.EVENT_NOTE || eventType > SkyTntTokenizerV2.EVENT_KEY_SIGNATURE) {
+			return false;
+		}
+
+		return Arrays.equals(new int[] { SkyTntTokenizerV2.PAD_ID },
+				tokenizer.getValidTokenIds(step, eventType));
 	}
 
 	/**
