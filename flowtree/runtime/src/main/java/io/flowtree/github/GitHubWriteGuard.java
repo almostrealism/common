@@ -60,8 +60,18 @@ public class GitHubWriteGuard implements ConsoleFeatures {
             "^(?:[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*)?/repos/([^/?#]+)/([^/?#]+)(?:[/?#].*)?$",
             Pattern.DOTALL);
 
-    /** A {@code .} or {@code ..} segment, literal or percent-encoded, which a server may resolve to another route. */
-    private static final Pattern DOT_SEGMENT = Pattern.compile("(?:^|/)(?:\\.|%2[eE]){1,2}(?:/|$)");
+    /**
+     * A path separator as a server or {@link PrivateReferenceDetector} may read
+     * it: {@code /} or {@code \}, literal or percent-encoded.
+     */
+    private static final String SEPARATOR = "(?:/|\\\\|%2[fF]|%5[cC])";
+
+    /**
+     * A {@code .} or {@code ..} segment, literal or percent-encoded, between any
+     * {@link #SEPARATOR}s, which a server may resolve to another route.
+     */
+    private static final Pattern DOT_SEGMENT = Pattern.compile(
+            "(?:^|" + SEPARATOR + ")(?:\\.|%2[eE]){1,2}(?:" + SEPARATOR + "|$)");
 
     /**
      * The most repositories one write may cause to be looked up, so a body
@@ -215,7 +225,8 @@ public class GitHubWriteGuard implements ConsoleFeatures {
      * {@code owner/repo} of a request path that begins with {@code /repos/}.
      * A {@code /repos/...} segment anywhere else, such as in the query of a
      * request to another route, does not name the target. A path with a
-     * {@code .} or {@code ..} segment names none, because the server may resolve
+     * {@code .} or {@code ..} segment, whether delimited by slashes, backslashes
+     * or their percent-encodings, names none, because the server may resolve
      * it to a different route. An unknown target is never treated as private,
      * so the write's references are then checked in full.
      *

@@ -309,6 +309,25 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
     }
 
     /**
+     * Dot segments delimited by backslashes or by percent-encoded separators
+     * may also resolve to another route, so such a path names no target and a
+     * write along it is still checked in full.
+     */
+    @Test(timeout = 10000)
+    public void backslashDotSegmentPathDoesNotExemptTheWrite() {
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "/..%5c..%5cpublic/open-lib/pulls/3"));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "/..%5C%2e%2e%5Cmarkdown"));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "\\..\\..\\markdown"));
+        Assert.assertNull(GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "/..%2f..%2fmarkdown"));
+        Assert.assertEquals(PRIMARY, GitHubWriteGuard.targetRepository("/repos/" + PRIMARY + "/pulls/..x"));
+
+        String url = "/repos/" + PRIMARY + "/..%5c..%5cpublic/open-lib/pulls/3";
+        List<String> matched = guard().refusal("test", "POST", url,
+                url + "\n{\"body\":\"See https://github.com/" + PRIMARY + "/pull/7\"}");
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
+    /**
      * An issue reference that appears before many URLs is checked before them,
      * so it cannot be pushed past the cap by later links.
      */
