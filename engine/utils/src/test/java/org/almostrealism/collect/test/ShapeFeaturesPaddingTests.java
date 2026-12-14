@@ -100,16 +100,23 @@ public class ShapeFeaturesPaddingTests extends TestSuiteBase {
 				padDimensions(new TraversalPolicy(3, 4), 1, 4, false));
 	}
 
-	/** Padding keeps the traversal axis that prepending or appending dimensions produces. */
+	/**
+	 * Padding keeps the traversal axis on the same original dimension: prepending two
+	 * dimensions moves axis 1 to axis 3, while appending leaves it at axis 1.
+	 */
 	@Test(timeout = 10000)
 	public void padPreservesTraversalSemantics() {
 		TraversalPolicy traversed = new TraversalPolicy(3, 4).traverse(1);
+
+		TraversalPolicy front = BARE.padDimensions(traversed, 1, 4, false);
 		assertPolicy("padDimensions([3, 4] traverse(1), 1, 4, false)", new int[] {1, 1, 3, 4},
-				BARE.padDimensions(traversed, 1, 4, false),
-				padDimensions(traversed, 1, 4, false));
+				front, padDimensions(traversed, 1, 4, false));
+		Assert.assertEquals("prepending shifts the traversal axis", 3, front.getTraversalAxis());
+
+		TraversalPolicy back = BARE.padDimensions(traversed, 1, 4, true);
 		assertPolicy("padDimensions([3, 4] traverse(1), 1, 4, true)", new int[] {3, 4, 1, 1},
-				BARE.padDimensions(traversed, 1, 4, true),
-				padDimensions(traversed, 1, 4, true));
+				back, padDimensions(traversed, 1, 4, true));
+		Assert.assertEquals("appending keeps the traversal axis", 1, back.getTraversalAxis());
 	}
 
 	/** An expression that carries a shape reports that shape. */
