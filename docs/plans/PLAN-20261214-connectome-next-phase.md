@@ -157,8 +157,9 @@ bins ahead. This is the "read" half of an interface.
   the wiring. It also exercises the training stack on non-text sequences.
 - *Risks.* The decoder can learn the stimulus rather than the brain, because the stimulus is
   visible upstream. Mitigation: the recorded site excludes the stimulated neurons, and a
-  ridge-regression baseline is reported beside it. On MaleCNS under the published parameters, the
-  widespread activity regime may make every site trivially informative (Q1).
+  ridge-regression baseline is reported beside it. Leakage through the stimulated neurons'
+  direct partners is not yet controlled (Risk 2, Q13). On MaleCNS under the published
+  parameters, the widespread activity regime may make every site trivially informative (Q1).
 - *Dependencies.* None hard. `eccd1bc2` and `8d193a19` decide how much data is affordable, and
   `064d0c80` decides which connectome is the substrate.
 
@@ -341,11 +342,12 @@ fixed in the task before any run:
 Results are written into the internals page, section 6.
 *Cost.* At about 8 minutes per FlyWire 630 sugar experiment on the Mac Studio, 100 shuffles take
 about 13 hours per mode, plus the time to write 100 shuffled datasets. That is far beyond the
-40-minute limit on a test run an agent may start. The agent's job therefore ends with the
-Python invariant tests passing and the dataset test passing on a few shuffles (for example, 3,
-within one run). The 100-shuffle result is a long-running test, excluded from the pipeline
-profile like the existing dataset tests, and someone with the machine time runs it (Q12). S1 is
-not done until that result is recorded.
+40-minute limit on a test run an agent may start. The 10 real runs also exceed it, at about
+80 minutes, because each run already uses all 30 replicas. The agent's job therefore ends with
+the Python invariant tests passing and the dataset test passing on one real run and a few
+shuffles (for example, 3), about 32 minutes in one run. The 100-shuffle, 10-real-run result is a
+long-running test, excluded from the pipeline profile like the existing dataset tests, and
+someone with the machine time runs it (Q12). S1 is not done until that result is recorded.
 
 **S2 — Silencing and opposing stimulation in `ConnectomeNetwork`.** Add a per-neuron silencing
 mask and support for two stimulated sets at different rates. Add the matching options to
@@ -430,7 +432,8 @@ reports held-out R² against the baseline.
 
 **S5b — Decoder sweep: the first programme curve.** Sweep channel count over {4, 16, 64, 256},
 three sites (sensory-adjacent, premotor, random, always excluding stimulated neurons), real
-against weight-shuffled connectome (S1), with 3 seeds each.
+against weight-shuffled connectome (S1), with 3 seeds each. Whether the sites also exclude the
+stimulated neurons' direct partners, and whether a stimulus-only baseline is added, is Q13.
 *Acceptance:* a table and plot of held-out R² against channels per site and connectome, with
 seed spread, written to an internals page. The step is done whether the result is positive or
 null, as long as the null is characterised.
@@ -539,7 +542,12 @@ against black-box gap reported. A characterised null is a valid outcome.
    decides, unless a FlyWire cell-type aggregation is added first (Q10). The same gap affects S10
    on FlyWire, whose EPG, PEN and Δ7 identities are not in the converted data.
 2. **Stimulus leakage.** Decoders that see stimulated neurons, or their immediate partners, learn
-   the stimulus. Mitigation: exclusion rules on sites, and the linear baseline.
+   the stimulus. Mitigation as the steps stand: S5b's sites exclude the stimulated neurons, and
+   the ridge baseline is reported beside the transformer. Neither addresses the immediate
+   partners. The ridge baseline is fed the same recorded channels, so it measures only the gain
+   from nonlinearity, not leakage. Whether S5b also excludes the stimulated neurons' direct
+   postsynaptic partners, and whether it adds a stimulus-only baseline (the same target predicted
+   from the per-bin stimulus S4 already writes), is open (Q13).
 3. **The rate model is not the spiking model.** Implant results on the rate brain transfer only if
    S8 makes the rate model a faithful surrogate. S8's held-out error is the guard. If it is poor,
    S13's result is about the rate model, and must be stated as such.
@@ -604,6 +612,13 @@ against black-box gap reported. A characterised null is a valid outcome.
     the Mac Studio, which no agent test run may take. Who runs it, and on which machine? Or
     should S1 accept fewer shuffles (for example, 30, with a pass bound scaled the same way)
     until `eccd1bc2` makes the step cheaper?
+13. **Leakage controls for the decoder.** S5b excludes the stimulated neurons from every site,
+    but not their direct postsynaptic partners, and its only baseline (ridge regression on the
+    same channels) cannot separate decoding of the brain from decoding of the stimulus (Risk 2).
+    Should S5b also exclude one-hop partners of the stimulated set, and report a stimulus-only
+    baseline, with the decoder's result stated as its margin over that baseline? Both are cheap,
+    since S4 records the stimulus per bin; one-hop exclusion shrinks the sensory-adjacent site,
+    which may then need to be redefined.
 
 ---
 
