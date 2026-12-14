@@ -721,6 +721,16 @@ class IncludeParsingTests(SshAliasFixture):
                 self.assertBlocked(self.bash("ssh amd-halo"))
                 self.assertFalse(self.ssh_ran())
 
+    def test_quoted_keyword_followed_by_equals_blocks(self):
+        """After a quoted keyword ``strdelim`` does not drop an ``=``, so
+        ``"Include" = x`` makes OpenSSH include ``~/.ssh/=``, which the scan
+        would not read; the form is refused."""
+        for text in ('"Include" = /dev/null\n', '"Include"=extra\n'):
+            with self.subTest(text=text):
+                self.user_config(text)
+                self.assertBlocked(self.bash("ssh amd-halo"), "followed by '='")
+                self.assertFalse(self.ssh_ran())
+
     def test_double_leading_equals_line_is_ignored(self):
         """A second ``=`` leaves OpenSSH an empty keyword, so the line is ignored
         and does not block a clean alias."""

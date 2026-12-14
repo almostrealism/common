@@ -599,6 +599,9 @@ def _config_keyword(line):
         if not keyword:
             raise _ScanBlock("an SSH config line starts with an empty quoted keyword, after "
                              "which OpenSSH reads the next word; the config cannot be vouched for")
+        if rest.lstrip().startswith("="):
+            raise _ScanBlock("an SSH config quoted keyword is followed by '=', which OpenSSH "
+                             "keeps as part of an argument; the config cannot be vouched for")
     else:
         match = re.match(r"[^\s=]*", line)
         keyword, rest = match.group(0), line[match.end():]
