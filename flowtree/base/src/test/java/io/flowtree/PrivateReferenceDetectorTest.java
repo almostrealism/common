@@ -208,4 +208,25 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertTrue(empty.scan("example-private-app https://github.com/acme/internal-tools").isEmpty());
         assertEquals(List.of("a", "b"), PrivateReferenceDetector.parseList(" a, ,b "));
     }
+
+    /**
+     * Referenced repositories come back in order of first appearance, with URLs
+     * and {@code owner/repo#N} references interleaved by position, lower-cased,
+     * without a {@code .git} suffix and without duplicates.
+     */
+    @Test(timeout = 10000)
+    public void referencedRepositoriesFollowTextOrder() {
+        String text = "Lands with Acme/First#3, see https://github.com/acme/second/pull/1,"
+                + " then https://github.com/acme/first.git and acme/third#9";
+        assertEquals(List.of("acme/first", "acme/second", "acme/third"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(text)));
+    }
+
+    /** Text with no URL and no issue reference, or none at all, references nothing. */
+    @Test(timeout = 10000)
+    public void plainTextReferencesNoRepository() {
+        assertTrue(PrivateReferenceDetector.referencedRepositories("see src/main for details").isEmpty());
+        assertTrue(PrivateReferenceDetector.referencedRepositories("").isEmpty());
+        assertTrue(PrivateReferenceDetector.referencedRepositories(null).isEmpty());
+    }
 }

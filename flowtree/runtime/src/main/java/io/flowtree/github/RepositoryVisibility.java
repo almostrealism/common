@@ -92,16 +92,13 @@ public class RepositoryVisibility {
      * @return {@code true} only when the repository is known to be private
      */
     public boolean isPrivate(String repository) {
-        if (repository == null) {
-            return false;
-        }
-        String slug = repository.strip().toLowerCase(Locale.ROOT).replaceAll("\\.git$", "");
-        if (!SLUG.matcher(slug).matches()) {
+        String slug = slugOf(repository);
+        if (slug == null) {
             return false;
         }
         long now = clock.getAsLong();
         Entry entry = cache.get(slug);
-        if (entry != null && now - entry.checkedAt() < ttlNanos) {
+        if (isFresh(entry, now)) {
             return entry.isPrivate();
         }
         Optional<Boolean> status = lookup.apply(slug);
@@ -111,6 +108,46 @@ public class RepositoryVisibility {
         }
         cache.put(slug, new Entry(status.get(), now));
         return status.get();
+    }
+
+    /**
+     * Returns whether {@link #isPrivate} would ask GitHub about
+     * {@code repository}: it names a repository whose status is not cached, or
+     * whose cached status has expired. A caller that bounds the requests one
+     * operation may make counts only these.
+     *
+     * @param repository an {@code owner/repo} slug, as {@link #isPrivate} accepts it
+     * @return {@code true} when answering would cost a lookup
+     */
+    public boolean requiresLookup(String repository) {
+        String slug = slugOf(repository);
+        return slug != null && !isFresh(cache.get(slug), clock.getAsLong());
+    }
+
+    /**
+     * Returns whether {@code entry} is present and still within its lifetime.
+     *
+     * @param entry the cached entry, possibly {@code null}
+     * @param now   the current clock reading
+     * @return {@code true} when the entry may be trusted
+     */
+    private boolean isFresh(Entry entry, long now) {
+        return entry != null && now - entry.checkedAt() < ttlNanos;
+    }
+
+    /**
+     * Returns the cache key for {@code repository}: lower case, without a
+     * trailing {@code .git}.
+     *
+     * @param repository an {@code owner/repo} slug, possibly {@code null}
+     * @return the key, or {@code null} when it names no repository
+     */
+    private static String slugOf(String repository) {
+        if (repository == null) {
+            return null;
+        }
+        String slug = repository.strip().toLowerCase(Locale.ROOT).replaceAll("\\.git$", "");
+        return SLUG.matcher(slug).matches() ? slug : null;
     }
 
     /**

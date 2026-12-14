@@ -121,4 +121,67 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
         Assert.assertEquals("the target plus at most the cap of referenced repositories",
                 GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 1, lookups.size());
     }
+
+    /**
+     * Returns a body of {@code count} links to distinct repositories whose
+     * visibility GitHub does not report.
+     *
+     * @param count how many decoy links to write
+     * @return the body
+     */
+    private static String decoys(int count) {
+        StringBuilder body = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            body.append("https://github.com/example-org/decoy").append(i).append("/pull/1\n");
+        }
+        return body.toString();
+    }
+
+    /**
+     * A private reference placed after the cap's worth of decoy references is
+     * not forwarded: the write is refused as unchecked, and answered with a
+     * message that says so rather than claiming a private repository was named.
+     */
+    @Test(timeout = 10000)
+    public void privateReferencePastTheCapIsNotForwarded() {
+        GitHubWriteGuard guard = guard();
+        List<String> matched = guard.refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS) + "Lands with " + PRIMARY + "#7");
+        Assert.assertEquals(List.of(GitHubWriteGuard.UNCHECKED_REFERENCES), matched);
+        assertTrue(guard.blockMessage(matched).contains("visibility has not been checked"));
+        assertFalse(lookups.contains(PRIMARY));
+    }
+
+    /** Exactly the cap's worth of unknown references is checked in full and allowed. */
+    @Test(timeout = 10000)
+    public void referencesUpToTheCapAreAllowed() {
+        assertTrue(guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS)).isEmpty());
+    }
+
+    /**
+     * A repository whose status is cached costs no lookup, so a private
+     * reference already known is found even behind the cap's worth of decoys.
+     */
+    @Test(timeout = 10000)
+    public void cachedPrivateReferenceIsFoundPastTheCap() {
+        GitHubWriteGuard guard = guard();
+        assertFalse(guard.refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "Lands with " + PRIMARY + "#7").isEmpty());
+        List<String> matched = guard.refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "Lands with " + PRIMARY + "#7\n" + decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 5));
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
+    /**
+     * An issue reference that appears before many URLs is checked before them,
+     * so it cannot be pushed past the cap by later links.
+     */
+    @Test(timeout = 10000)
+    public void earlyIssueReferenceIsCheckedBeforeLaterLinks() {
+        List<String> matched = guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "Lands with " + PRIMARY + "#7\n" + decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 5));
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+        Assert.assertEquals(List.of(DEPENDENT, PRIMARY), lookups);
+    }
 }

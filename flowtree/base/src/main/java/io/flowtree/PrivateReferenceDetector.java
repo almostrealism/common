@@ -22,6 +22,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -399,13 +401,15 @@ public final class PrivateReferenceDetector {
             return repositories;
         }
         String normalised = PrivateLinkDetector.normalise(text);
+        SortedMap<Integer, String> byOffset = new TreeMap<>();
         for (Pattern pattern : List.of(GITHUB_URL, ISSUE_REFERENCE)) {
             Matcher m = pattern.matcher(normalised);
             while (m.find()) {
-                repositories.add((m.group(1) + "/" + m.group(2))
+                byOffset.putIfAbsent(m.start(), (m.group(1) + "/" + m.group(2))
                         .replaceAll("(?i)\\.git$", "").toLowerCase(Locale.ROOT));
             }
         }
+        repositories.addAll(byOffset.values());
         return repositories;
     }
 

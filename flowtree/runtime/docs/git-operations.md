@@ -720,7 +720,11 @@ target (a GitHub URL, or an `owner/repo#N` reference), the guard reads that
 repository's `private` flag from `GET /repos/{owner}/{repo}` with the token
 configured for its owner. It reads the target's flag the same way. The answer
 is cached for an hour. A repository no configured token can see is treated as
-not private. At most 20 repositories are looked up for one write. The
+not private. Every referenced repository is checked, in the order it appears;
+a cached answer costs no request, and at most 20 repositories are looked up
+for one write. A write that would need more lookups than that is refused
+(`UNCHECKED_REPOSITORY_REFERENCES`) rather than sent with references left
+unchecked. The
 ar-manager `github_create_pr`, `github_update_pr` and `github_pr_reply` tools
 write through the controller's proxy, so they pass this check. No CI workflow
 posts pull request or issue comments.

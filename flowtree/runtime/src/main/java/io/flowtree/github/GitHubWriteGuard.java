@@ -56,9 +56,22 @@ public class GitHubWriteGuard implements ConsoleFeatures {
     /**
      * The most repositories one write may cause to be looked up, so a body
      * listing hundreds of links cannot turn into hundreds of GitHub requests.
-     * References past this many are still matched against the configuration.
+     * Repositories whose status is already cached cost no lookup and do not
+     * count. A write that would need more lookups than this is refused with
+     * {@link #UNCHECKED_REFERENCES} rather than sent with references unchecked.
      */
     static final int MAX_VISIBILITY_LOOKUPS = 20;
+
+    /**
+     * The pattern name a write is refused with when it references more
+     * repositories of uncached visibility than {@link #MAX_VISIBILITY_LOOKUPS}.
+     */
+    public static final String UNCHECKED_REFERENCES = "UNCHECKED_REPOSITORY_REFERENCES";
+
+    /** The message a write refused with {@link #UNCHECKED_REFERENCES} is answered with. */
+    private static final String UNCHECKED_MESSAGE = "BLOCKED: this write references more than "
+            + MAX_VISIBILITY_LOOKUPS + " repositories whose visibility has not been checked, so it"
+            + " cannot be confirmed to name no private repository. Reference fewer repositories.";
 
     /** The configured private repositories and products. */
     private final PrivateReferenceDetector privateReferences;
@@ -129,13 +142,19 @@ public class GitHubWriteGuard implements ConsoleFeatures {
      * {@code target}: configured product names and repositories, and links or
      * {@code owner/repo#N} references to repositories GitHub reports as
      * private. Nothing is found when the target is itself private. GitHub is
-     * asked only when the text references a repository other than the target,
-     * and about at most {@link #MAX_VISIBILITY_LOOKUPS} of them.
+     * asked only when the text references a repository other than the target.
+     *
+     * <p>Every referenced repository is checked; the cap bounds only the
+     * lookups. When a reference would need a lookup past
+     * {@link #MAX_VISIBILITY_LOOKUPS}, the write is reported as
+     * {@link #UNCHECKED_REFERENCES}, so a run of decoy references cannot push a
+     * private one past the point where checking stops.</p>
      *
      * @param target the repository written to, or {@code null} when unknown
      * @param text   everything the write publishes
-     * @return {@value PrivateReferenceDetector#REPOSITORY_LINK} and/or
-     *         {@value PrivateReferenceDetector#PRODUCT_NAME}; empty when clean
+     * @return {@value PrivateReferenceDetector#REPOSITORY_LINK},
+     *         {@value PrivateReferenceDetector#PRODUCT_NAME} and/or
+     *         {@value #UNCHECKED_REFERENCES}; empty when clean
      */
     private List<String> privateReferencesIn(String target, String text) {
         List<String> found = privateReferences.scan(text);
@@ -144,10 +163,19 @@ public class GitHubWriteGuard implements ConsoleFeatures {
         if ((found.isEmpty() && referenced.isEmpty()) || isPrivate(target)) {
             return new ArrayList<>();
         }
-        // TODO(review): fail-open past the cap - 20 decoy links hide a private ref at #21; refuse over-cap writes or check cached entries beyond it
-        if (!found.contains(PrivateReferenceDetector.REPOSITORY_LINK)
-                && referenced.stream().limit(MAX_VISIBILITY_LOOKUPS).anyMatch(visibility::isPrivate)) {
-            found.add(PrivateReferenceDetector.REPOSITORY_LINK);
+        if (found.contains(PrivateReferenceDetector.REPOSITORY_LINK)) {
+            return found;
+        }
+        int lookups = 0;
+        for (String repository : referenced) {
+            if (visibility.requiresLookup(repository) && ++lookups > MAX_VISIBILITY_LOOKUPS) {
+                found.add(UNCHECKED_REFERENCES);
+                return found;
+            }
+            if (visibility.isPrivate(repository)) {
+                found.add(PrivateReferenceDetector.REPOSITORY_LINK);
+                return found;
+            }
         }
         return found;
     }
@@ -156,13 +184,18 @@ public class GitHubWriteGuard implements ConsoleFeatures {
      * Returns the message a refused write is answered with.
      *
      * @param matched the pattern names {@link #refusal} reported
-     * @return the private-link block message when a session link matched,
-     *         otherwise the private-reference block message
+     * @return the private-link block message when a session link matched, the
+     *         unchecked-references message when only that matched, otherwise
+     *         the private-reference block message
      */
     public String blockMessage(List<String> matched) {
+        if (matched.equals(List.of(UNCHECKED_REFERENCES))) {
+            return UNCHECKED_MESSAGE;
+        }
         boolean referenceOnly = matched.stream().allMatch(name ->
                 name.equals(PrivateReferenceDetector.PRODUCT_NAME)
-                        || name.equals(PrivateReferenceDetector.REPOSITORY_LINK));
+                        || name.equals(PrivateReferenceDetector.REPOSITORY_LINK)
+                        || name.equals(UNCHECKED_REFERENCES));
         return referenceOnly ? PrivateReferenceDetector.blockMessage() : PrivateLinkDetector.blockMessage();
     }
 

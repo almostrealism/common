@@ -89,4 +89,26 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
         assertFalse(visibility.isPrivate("a/b/c"));
         assertTrue(lookups.isEmpty());
     }
+
+    /**
+     * A lookup is required for an uncached, expired or unknown status, and not
+     * for a fresh one (in any case or with {@code .git}) or for a non-slug.
+     */
+    @Test(timeout = 10000)
+    public void requiresLookupTracksTheCache() {
+        AtomicLong now = new AtomicLong();
+        RepositoryVisibility visibility = new RepositoryVisibility(
+                repository -> repository.endsWith("vanished") ? Optional.empty() : Optional.of(true),
+                Duration.ofMinutes(5), now::get);
+        assertTrue(visibility.requiresLookup("example-org/known"));
+        assertTrue(visibility.isPrivate("example-org/known"));
+        assertFalse(visibility.requiresLookup("example-org/known"));
+        assertFalse(visibility.requiresLookup("Example-Org/Known.git"));
+        now.addAndGet(Duration.ofMinutes(6).toNanos());
+        assertTrue("an expired status needs asking again", visibility.requiresLookup("example-org/known"));
+        assertFalse(visibility.isPrivate("example-org/vanished"));
+        assertTrue("an unknown status is never cached", visibility.requiresLookup("example-org/vanished"));
+        assertFalse(visibility.requiresLookup(null));
+        assertFalse(visibility.requiresLookup("a/b/c"));
+    }
 }
