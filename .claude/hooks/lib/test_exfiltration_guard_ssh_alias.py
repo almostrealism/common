@@ -604,6 +604,28 @@ class CommandParsingHardeningTests(SshAliasFixture):
                 self.assertBlocked(self.bash(cmd), "cannot parse")
                 self.assertFalse(self.ssh_ran())
 
+    def test_sudo_no_update_long_option(self):
+        """`--no-update` is the long spelling of sudo's `-N`: it takes no value,
+        and `--no` is ambiguous with `--non-interactive`, as getopt_long reads it."""
+        real, _env, markers = lex.unwrap_with_env(["sudo", "--no-update", "curl", "x"])
+        self.assertEqual(["curl", "x"], real)
+        self.assertTrue(markers.uid_wrapper)
+        real, _env, _markers = lex.unwrap_with_env(["sudo", "--non", "curl", "x"])
+        self.assertEqual(["curl", "x"], real)
+        with self.assertRaises(lex.GuardError):
+            lex.unwrap_with_env(["sudo", "--no", "curl", "x"])
+
+    def test_env_optional_signal_options_do_not_consume_next_word(self):
+        """GNU env's `--block-signal`, `--default-signal` and `--ignore-signal`
+        take an optional value, which getopt_long reads only in the `=` form:
+        `env --block-signal PIPE ssh` runs `PIPE`, so the next word is the program."""
+        for opt in ("--block-signal", "--default-signal", "--ignore-signal"):
+            with self.subTest(opt=opt):
+                real, _env, _markers = lex.unwrap_with_env(["env", opt + "=PIPE", "ssh", "amd-halo"])
+                self.assertEqual(["ssh", "amd-halo"], real)
+                real, _env, _markers = lex.unwrap_with_env(["env", opt, "PIPE", "ssh", "amd-halo"])
+                self.assertEqual(["PIPE", "ssh", "amd-halo"], real)
+
     def test_uid_wrapper_unwraps_to_real_program(self):
         real, _env, markers = lex.unwrap_with_env(["sudo", "--user", "root", "curl", "x"])
         self.assertEqual(["curl", "x"], real)
@@ -673,7 +695,8 @@ class IncludeParsingTests(SshAliasFixture):
 
     def test_quoted_or_negated_directive_keyword_still_dangerous(self):
         for text in ('"Match" "exec" "touch /tmp/pwn"\n', 'Match !exec "touch /tmp/pwn"\n',
-                     'LocalCommand="touch /tmp/pwn"\n'):
+                     'LocalCommand="touch /tmp/pwn"\n', 'Match exec="touch /tmp/pwn"\n',
+                     'Ma"tch" exec "touch /tmp/pwn"\n', 'Proxy"Command" nc %h %p\n'):
             with self.subTest(text=text):
                 self.user_config(text)
                 self.assertBlocked(self.bash("ssh amd-halo"))

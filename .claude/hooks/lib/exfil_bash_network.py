@@ -560,7 +560,7 @@ def _config_directive_dangerous(key, rest):
     value = " ".join(rest).strip()
     value_l = value.lower()
     if key_l == "match":
-        return any(tok.lower().lstrip("!") == "exec" for tok in rest)
+        return any(tok.lower().lstrip("!").split("=", 1)[0] == "exec" for tok in rest)
     if key_l == "proxycommand":
         return value_l not in ("", "none")
     if key_l in ("localcommand", "knownhostscommand"):
@@ -583,7 +583,9 @@ def _config_keyword(line):
     """``(keyword, remainder)`` of a stripped config line, read as OpenSSH's
     ``strdelim`` reads it: a double-quoted keyword loses its quotes, an
     unquoted one ends at whitespace or ``=``, and one ``=`` between the keyword
-    and its arguments is dropped. ``"ProxyCommand" x`` is a ProxyCommand."""
+    and its arguments is dropped. ``"ProxyCommand" x`` is a ProxyCommand. A
+    quote inside an unquoted keyword (``Proxy"Command"``) is also stripped by
+    ``strdelim``, which this reading does not reproduce, so it blocks."""
     if line.startswith('"'):
         end = line.find('"', 1)
         if end < 0:
@@ -593,6 +595,9 @@ def _config_keyword(line):
     else:
         match = re.match(r"[^\s=]*", line)
         keyword, rest = match.group(0), line[match.end():]
+        if '"' in keyword:
+            raise _ScanBlock("an SSH config keyword contains a quote, which OpenSSH strips; the "
+                             "config cannot be vouched for")
     rest = rest.lstrip()
     if rest.startswith("="):
         rest = rest[1:].lstrip()

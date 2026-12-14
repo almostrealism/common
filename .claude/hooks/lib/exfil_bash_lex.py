@@ -726,7 +726,7 @@ _UID_WRAPPER_GRAMMAR = {
              ("auth-type", "chdir", "chroot", "close-from", "command-timeout", "group", "host",
               "login-class", "other-user", "prompt", "role", "type", "user"),
              ("askpass", "background", "bell", "edit", "help", "list", "login",
-              "non-interactive", "preserve-env", "preserve-groups", "remove-timestamp",
+              "no-update", "non-interactive", "preserve-env", "preserve-groups", "remove-timestamp",
               "reset-timestamp", "set-home", "shell", "stdin", "validate", "version")),
     "doas": (frozenset("aCu"), frozenset(), frozenset("Lns"), (), ()),
 }
