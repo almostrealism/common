@@ -19,6 +19,7 @@ package io.flowtree.controller;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.flowtree.PrivateReferenceDetector;
+import io.flowtree.github.CommitStatus;
 import io.flowtree.github.GitHubProxyHandler;
 import io.flowtree.jobs.BlockReport;
 import io.flowtree.jobs.CodingAgentJobEvent;
@@ -251,6 +252,66 @@ public class RemediationOutcomeReporterTest extends TestSuiteBase {
         reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
                 JobCompletionEvent.success("job-1", "Review the branch"));
         Assert.assertTrue(writesTo("").isEmpty());
+    }
+
+    /**
+     * A failed pass that still committed or pushed changed its branch, so a new
+     * pipeline run re-derives the label; nothing is reported for it.
+     */
+    @Test(timeout = 30000)
+    public void aFailedPassThatCommittedIsNotReported() {
+        JobCompletionEvent committed = JobCompletionEvent.failed("job-1", "Resolve test failures",
+                "push rejected", null).withGitInfo("feature/x", "fff999", List.of(), List.of(), false);
+        Assert.assertFalse(committed.isStoppedWithoutChange());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), committed);
+
+        JobCompletionEvent pushed = JobCompletionEvent.failed("job-1", "Resolve test failures",
+                "late failure", null).withGitInfo("feature/x", null, List.of("A.java"), List.of(), true);
+        Assert.assertFalse(pushed.isStoppedWithoutChange());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), pushed);
+
+        Assert.assertTrue(writesTo("").isEmpty());
+    }
+
+    /** A pass whose event carries no reason says so rather than writing an empty description. */
+    @Test(timeout = 30000)
+    public void aMissingReasonIsNamed() {
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                JobCompletionEvent.failed("job-1", "Resolve test failures", "   ", null));
+        List<String> statuses = writesTo("statuses/" + HEAD);
+        Assert.assertEquals(1, statuses.size());
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"description\":\"FAILED: no reason was given\""));
+    }
+
+    /**
+     * A pass is about the head it was sent for, compared without regard to case;
+     * a pass that named no commit is about any head; a different head is not.
+     */
+    @Test(timeout = 30000)
+    public void aPassIsAboutOnlyItsTriggerCommit() {
+        Assert.assertTrue(new RemediationPass("j", "w", "ABC123").isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", "w", "abc124").isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", "w", HEAD).isAbout(null));
+        Assert.assertTrue(new RemediationPass("j", "w", null).isAbout(HEAD));
+        Assert.assertTrue(new RemediationPass("j", "w", "").isAbout(HEAD));
+    }
+
+    /**
+     * A description longer than GitHub accepts is cut to the limit with an
+     * ellipsis; one at the limit is sent whole; a missing one is sent empty.
+     */
+    @Test(timeout = 30000)
+    public void aLongStatusDescriptionIsShortened() {
+        String atLimit = "x".repeat(CommitStatus.MAX_DESCRIPTION);
+        Assert.assertTrue(new CommitStatus("c", CommitStatus.FAILURE, atLimit).toJson()
+                .contains("\"description\":\"" + atLimit + "\""));
+
+        String json = new CommitStatus("c", CommitStatus.FAILURE, atLimit + "y").toJson();
+        Assert.assertTrue(json, json.contains("\"description\":\""
+                + "x".repeat(CommitStatus.MAX_DESCRIPTION - 1) + "…\""));
+
+        Assert.assertEquals("{\"state\":\"failure\",\"context\":\"c\",\"description\":\"\"}",
+                new CommitStatus("c", CommitStatus.FAILURE, null).toJson());
     }
 
     /**
