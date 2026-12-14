@@ -27,6 +27,7 @@ import fi.iki.elonen.NanoHTTPD.Method;
 import fi.iki.elonen.NanoHTTPD.Response;
 import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.api.RequestBodyReader;
+import org.almostrealism.io.Console;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -39,8 +40,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -432,6 +436,66 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
                 Map.of("content-length", String.valueOf(bytes.length)), new ByteArrayInputStream(bytes));
         return handler.handle(session, Method.PATCH, new RequestBodyReader(),
                 GitHubProxyHandlerTest::errorResponse);
+    }
+
+    /**
+     * A visibility lookup is made for repositories named in the text of a write
+     * that may be refused for naming them, and the private repository the guard
+     * protects is the one GitHub answers with {@code 404}. A failed lookup, an
+     * unparseable answer and an unreachable GitHub therefore report an unknown
+     * status and log neither the repository nor the response body, while a
+     * successful lookup still reads the {@code private} flag.
+     */
+    @Test(timeout = 30000)
+    public void visibilityLookupsNeverLogTheRepository() throws IOException {
+        List<String> messages = new CopyOnWriteArrayList<>();
+        Consumer<String> listener = msg -> {
+            if (msg != null) messages.add(msg);
+        };
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            byte[] bytes = ("{\"message\":\"Not Found: " + path + "\"}").getBytes(StandardCharsets.UTF_8);
+            if (path.endsWith("/garbled-app")) {
+                bytes = ("not json " + path).getBytes(StandardCharsets.UTF_8);
+            }
+            int status = path.endsWith("/hidden-app") ? 404 : 200;
+            if (path.endsWith("/open-lib")) {
+                bytes = "{\"private\":false}".getBytes(StandardCharsets.UTF_8);
+            }
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        Console.root().addListener(listener);
+        try {
+            String root = "http://127.0.0.1:" + server.getAddress().getPort();
+            GitHubProxyHandler handler = new GitHubProxyHandler(Map.of("example-org", "tok"), root,
+                    new PrivateReferenceDetector(List.of(), List.of()));
+            assertEquals(Optional.empty(), handler.fetchVisibility("example-org/hidden-app"));
+            assertEquals(Optional.empty(), handler.fetchVisibility("example-org/garbled-app"));
+            assertEquals(Optional.of(false), handler.fetchVisibility("example-org/open-lib"));
+
+            server.stop(0);
+            assertEquals(Optional.empty(), handler.fetchVisibility("example-org/gone-app"));
+
+            assertTrue("each failure is still reported: " + messages,
+                    messages.stream().anyMatch(m -> m.contains("visibility lookup returned HTTP 404")));
+            assertTrue("an unreachable GitHub is still reported: " + messages,
+                    messages.stream().anyMatch(m -> m.contains("visibility lookup failed")));
+            assertTrue("an unparseable answer is still reported: " + messages,
+                    messages.stream().anyMatch(m -> m.contains("visibility lookup answered with a body")));
+            for (String message : messages) {
+                assertFalse(message, message.contains("hidden-app"));
+                assertFalse(message, message.contains("garbled-app"));
+                assertFalse(message, message.contains("gone-app"));
+            }
+        } finally {
+            Console.root().removeListener(listener);
+            server.stop(0);
+        }
     }
 
     /**

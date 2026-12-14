@@ -132,14 +132,33 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * Asks GitHub whether a repository is private, with the token configured
      * for its owner.
      *
+     * <p>The repository comes from the text of a write that may be refused for
+     * naming it, and a repository the token cannot see is answered with
+     * {@code 404} — exactly the private repository the guard is protecting. So
+     * a failed lookup is logged without the repository, the response body or a
+     * parser message quoting that body, none of which may reach the log.</p>
+     *
      * @param ownerRepo the lower-case {@code owner/repo}
      * @return {@code true} for private, {@code false} for public, empty when no
      *         token is configured or GitHub does not answer with the repository
      */
-    private Optional<Boolean> fetchVisibility(String ownerRepo) {
+    Optional<Boolean> fetchVisibility(String ownerRepo) {
         String token = resolveGithubToken(ownerRepo.substring(0, ownerRepo.indexOf('/')));
-        JsonNode repository = token == null || token.isBlank() ? null
-                : apiGet(apiRoot + "/repos/" + ownerRepo, token);
+        if (token == null || token.isBlank()) {
+            return Optional.empty();
+        }
+        String description = "repository visibility lookup";
+        ApiResponse response = apiGetResponse(description, apiRoot + "/repos/" + ownerRepo, token);
+        JsonNode repository = null;
+        if (response != null && response.status() != 200) {
+            log("GitHub " + description + " returned HTTP " + response.status());
+        } else if (response != null) {
+            try {
+                repository = GITHUB_MAPPER.readTree(response.body());
+            } catch (IOException e) {
+                log("GitHub " + description + " answered with a body that is not JSON");
+            }
+        }
         JsonNode flag = repository == null ? null : repository.get("private");
         return flag != null && flag.isBoolean() ? Optional.of(flag.asBoolean()) : Optional.empty();
     }
@@ -1317,18 +1336,19 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @return the parsed response body, or {@code null}
      */
     private JsonNode apiGet(String url, String token) {
-        ApiResponse response = apiGetResponse(url, token);
+        String description = "GET " + url;
+        ApiResponse response = apiGetResponse(description, url, token);
         if (response == null) {
             return null;
         }
         if (response.status() != 200) {
-            log("GitHub GET " + url + " returned HTTP " + response.status() + ": " + response.excerpt());
+            log("GitHub " + description + " returned HTTP " + response.status() + ": " + response.excerpt());
             return null;
         }
         try {
             return GITHUB_MAPPER.readTree(response.body());
         } catch (IOException e) {
-            log("GitHub GET " + url + " failed: " + e.getMessage());
+            log("GitHub " + description + " failed: " + e.getMessage());
             return null;
         }
     }
@@ -1339,11 +1359,13 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * status, which the runner listing needs to tell a permission refusal
      * ({@code 403}/{@code 404}) from a transport failure.
      *
-     * @param url   the fully-built request URL
-     * @param token the GitHub API bearer token
+     * @param description what a transport failure is logged as; it names the
+     *                    URL unless the URL itself must stay out of the log
+     * @param url         the fully-built request URL
+     * @param token       the GitHub API bearer token
      * @return the response, or {@code null} on a transport failure
      */
-    private ApiResponse apiGetResponse(String url, String token) {
+    private ApiResponse apiGetResponse(String description, String url, String token) {
         try {
             HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
             conn.setRequestMethod("GET");
@@ -1360,7 +1382,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
             if (is != null) is.close();
             return new ApiResponse(status, responseBody);
         } catch (IOException e) {
-            log("GitHub GET " + url + " failed: " + e.getMessage());
+            log("GitHub " + description + " failed: " + e.getMessage());
             return null;
         }
     }
@@ -1393,7 +1415,7 @@ public class GitHubProxyHandler implements ConsoleFeatures {
         for (int page = 1; page <= MAX_RUNNER_PAGES; page++) {
             String url = apiRoot + "/orgs/" + URLEncoder.encode(org, StandardCharsets.UTF_8)
                     + "/actions/runners?per_page=100&page=" + page;
-            ApiResponse response = apiGetResponse(url, token);
+            ApiResponse response = apiGetResponse("GET " + url, url, token);
             if (response == null) {
                 return RunnerListing.failed("GitHub was unreachable while listing runners for " + org);
             }
