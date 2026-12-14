@@ -473,6 +473,11 @@ the label guard cannot be bypassed by submitting to a branch no workstream was
 registered for yet. Both reads are best-effort: a transient controller or GitHub error
 contributes nothing rather than making submission impossible.
 
+A submission that names a `workstream_id` together with a `target_branch` other than
+that workstream's default branch is still checked out on `target_branch` by the
+controller. When another workstream owns that branch, its active and pending jobs
+are read too and block the submission the same way.
+
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub
 tools, before any PR lookup is routed to it. A workstream resolved from `target_branch`

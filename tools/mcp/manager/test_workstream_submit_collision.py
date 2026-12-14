@@ -542,5 +542,147 @@ class TestSubmitCollisionGuard(unittest.TestCase):
         )
 
 
+_OWNER = {
+    "workstreamId": "ws-owner",
+    "repoUrl": "git@github.com:org/repo.git",
+    "defaultBranch": "feature/y",
+}
+
+
+def _per_workstream_jobs(active_by_ws):
+    """Build a ``_controller_get`` side effect with per-workstream active jobs.
+
+    ``active_by_ws`` maps a workstream id to its active job list; every
+    pending read and any unlisted workstream answers an empty list.
+    """
+    def _get(path, *args, **kwargs):
+        for ws_id, jobs in active_by_ws.items():
+            if path == f"/api/workstreams/{ws_id}/jobs/active":
+                return jobs
+        if path.endswith("/jobs/active") or path.endswith("/jobs/pending"):
+            return []
+        return {"ok": False, "error": f"unexpected path {path}"}
+    return _get
+
+
+class TestSubmitCollisionBranchOwner(unittest.TestCase):
+    """An explicit workstream id combined with a ``target_branch`` that another
+    workstream owns: the controller keeps the id but checks the job out on the
+    target branch, so that branch owner's in-flight jobs must block too."""
+
+    def setUp(self):
+        _grant_all_scopes()
+
+    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_branch_owner_running_job_blocks(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr):
+        mock_find.return_value = dict(_WS)
+        mock_by_branch.return_value = dict(_OWNER)
+        mock_get.side_effect = _per_workstream_jobs({"ws-owner": [
+            {"jobId": "job-owner", "state": "RUNNING",
+             "description": "owner work", "ageSeconds": 60}]})
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            target_branch="feature/y")
+        self.assertFalse(result["ok"])
+        self.assertIn("job-owner", result["error"])
+        self.assertIn("owner work", result["error"])
+        mock_get.assert_any_call("/api/workstreams/ws-x/jobs/active")
+        mock_get.assert_any_call("/api/workstreams/ws-owner/jobs/active")
+        mock_get.assert_any_call("/api/workstreams/ws-owner/jobs/pending")
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_idle_branch_owner_submits(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr):
+        """An owner with no in-flight work does not block the submission."""
+        mock_find.return_value = dict(_WS)
+        mock_by_branch.return_value = dict(_OWNER)
+        mock_get.side_effect = _per_workstream_jobs({})
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            target_branch="feature/y")
+        self.assertTrue(result["ok"])
+        mock_get.assert_any_call("/api/workstreams/ws-owner/jobs/active")
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
+    @patch.object(server, "_require_workstream_in_scope")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_out_of_scope_branch_owner_is_not_read(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_scope,
+            mock_pr):
+        """A branch owner outside the caller's scope is neither read nor
+        named; the controller decides that submission."""
+        def _scope(workstream_id):
+            if workstream_id == "ws-owner":
+                raise PermissionError("workstream not in scope")
+        mock_scope.side_effect = _scope
+        mock_find.return_value = dict(_WS)
+        mock_by_branch.return_value = dict(_OWNER)
+        mock_get.side_effect = _per_workstream_jobs({"ws-owner": [
+            {"jobId": "job-foreign", "state": "RUNNING",
+             "description": "another workspace", "ageSeconds": 60}]})
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            target_branch="feature/y")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("job-foreign", str(result))
+        for call in mock_get.call_args_list:
+            self.assertNotIn("ws-owner", call.args[0])
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_own_default_branch_skips_owner_lookup(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr):
+        """A target_branch equal to the workstream's own default branch needs
+        no owner lookup: the explicit workstream already owns it."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _per_workstream_jobs({})
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            target_branch="feature/x")
+        self.assertTrue(result["ok"])
+        mock_by_branch.assert_not_called()
+        self.assertEqual(2, mock_get.call_count)
+
+    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_unregistered_target_branch_reads_only_explicit_workstream(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr):
+        """A target branch no workstream owns adds no further job reads."""
+        mock_find.return_value = dict(_WS)
+        mock_by_branch.return_value = None
+        mock_get.side_effect = _per_workstream_jobs({})
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            target_branch="feature/new")
+        self.assertTrue(result["ok"])
+        self.assertEqual(2, mock_get.call_count)
+        mock_post.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

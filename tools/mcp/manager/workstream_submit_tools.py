@@ -1263,6 +1263,52 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
                       "url": raw_pr.get("html_url")}
 
 
+def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
+                            branch: str) -> str:
+    """Find another workstream that owns the branch the job will check out.
+
+    The controller selects the workstream by a resolved body ``workstreamId``
+    but still checks the job out on ``targetBranch``
+    (``Workstream.newJobFactory``). When a submission names a live workstream
+    and a ``target_branch`` other than that workstream's ``defaultBranch``,
+    the job lands on a branch that may belong to a different workstream, whose
+    in-flight jobs it would collide with. This resolves that owner the way the
+    controller resolves a branch (``_find_workstream_by_branch``, preferring
+    the submission's ``repo_url`` and falling back to the resolved
+    workstream's ``repoUrl``).
+
+    The owner is returned only when it lies inside the caller's scope: the
+    branch lookup already skips out-of-scope workstreams, and
+    ``_require_workstream_in_scope`` is applied again so an owner outside the
+    caller's workspace is neither read nor listed in a refusal.
+
+    Args:
+        resolved_ws_id: The resolved workstream id, or ``""``.
+        resolved_ws: The resolved workstream dict, or ``None``.
+        repo_url: The submission's ``repo_url``.
+        branch: The submission's ``target_branch``.
+
+    Returns:
+        The owning workstream's id, or ``""`` when the target branch is the
+        resolved workstream's own branch, has no other owner, or its owner is
+        out of scope.
+    """
+    if not resolved_ws_id or not resolved_ws or not branch:
+        return ""
+    if branch == resolved_ws.get("defaultBranch"):
+        return ""
+    owner = server._find_workstream_by_branch(
+        repo_url or resolved_ws.get("repoUrl", "") or "", branch)
+    owner_id = (owner.get("workstreamId", "") if owner else "") or ""
+    if not owner_id or owner_id == resolved_ws_id:
+        return ""
+    try:
+        server._require_workstream_in_scope(owner_id)
+    except PermissionError:
+        return ""
+    return owner_id
+
+
 def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
                              branch: str):
     """Detect whether a submission would collide with in-flight work.
@@ -1274,6 +1320,9 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
     (a brand-new branch); the PR-label read runs regardless, from the
     submission's ``repo_url`` and ``target_branch`` — so a caller cannot
     bypass the label guard merely by submitting to an unregistered branch.
+    When the submission names a workstream but a ``target_branch`` another
+    workstream owns, that owner's jobs are read too (see
+    :func:`_target_branch_owner_id`), because the job is checked out there.
 
     A workstream resolved from ``target_branch`` alone has not passed the
     caller's scope check, so one outside the caller's workspace scope is
@@ -1301,6 +1350,10 @@ def _detect_submit_collision(resolved_ws_id: str, resolved_ws, repo_url: str,
         except PermissionError:
             return None
         blocking_jobs = _collision_jobs(resolved_ws_id)
+    owner_id = _target_branch_owner_id(resolved_ws_id, resolved_ws, repo_url,
+                                       branch)
+    if owner_id:
+        blocking_jobs = blocking_jobs + _collision_jobs(owner_id)
     labels, pr = _collision_pr_labels(resolved_ws, repo_url, branch)
     if not blocking_jobs and not labels:
         return None
