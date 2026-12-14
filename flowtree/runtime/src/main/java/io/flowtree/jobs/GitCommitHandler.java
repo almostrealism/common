@@ -88,6 +88,14 @@ class GitCommitHandler implements ConsoleFeatures {
     private final List<String> dependentRepoCommits = new ArrayList<>();
 
     /**
+     * Dependent repository paths holding a commit of the agent's own work (its
+     * changes, or its resolution of a conflicting base merge); see
+     * {@link #hasCommittedIn(String)}. A clean base-sync merge the setup made is
+     * in {@link #dependentRepoCommits} only.
+     */
+    private final List<String> dependentRepoWork = new ArrayList<>();
+
+    /**
      * One entry per dependent repository this handler actually pushed to; see
      * {@link #getDependentRepoPushes()}. Empty on dry runs, push-disabled jobs,
      * and repos where nothing was committed, because a companion pull request
@@ -372,16 +380,19 @@ class GitCommitHandler implements ConsoleFeatures {
     }
 
     /**
-     * Returns whether this handler committed in the repository at
-     * {@code repoPath}: the job's working directory (the primary repository,
-     * the JVM's working directory when the job names none) or one of its
-     * dependent repositories.
+     * Returns whether this handler committed the agent's own work in the
+     * repository at {@code repoPath}: the job's working directory (the primary
+     * repository, the JVM's working directory when the job names none) or one
+     * of its dependent repositories. A clean base-sync merge the setup created
+     * in a dependent repository the agent did not change is not the agent's
+     * work, so it does not count here even though {@link #hasAnyCommit()}
+     * reports it.
      *
      * @param repoPath a repository working directory
-     * @return {@code true} when a commit was made in that repository
+     * @return {@code true} when a commit of the agent's work was made there
      */
     boolean hasCommittedIn(String repoPath) {
-        if (dependentRepoCommits.contains(repoPath)) return true;
+        if (dependentRepoWork.contains(repoPath)) return true;
         String primary = job.getWorkingDirectory() != null
                 ? job.getWorkingDirectory() : System.getProperty("user.dir");
         return primary.equals(repoPath) && commitHash != null && !commitHash.isEmpty();
@@ -599,6 +610,7 @@ class GitCommitHandler implements ConsoleFeatures {
         committer.stageAndCommit();
         if (committer.getCommitHash() != null) {
             dependentRepoCommits.add(depPath);
+            dependentRepoWork.add(depPath);
             List<String> skippedWork = committer.getSkippedWork();
             if (!skippedWork.isEmpty()) {
                 dependentRepoFailures.add(depPath + " (merge committed, but these files were skipped: "
@@ -709,6 +721,7 @@ class GitCommitHandler implements ConsoleFeatures {
             return false;
         }
         dependentRepoCommits.add(depPath);
+        dependentRepoWork.add(depPath);
         // A commit here publishes what was staged, not what changed: an
         // oversized file was dropped on the way and leaves no other trace.
         if (!skippedInDep.isEmpty()) {

@@ -64,7 +64,9 @@ def _build_maps_from_workstreams(entries: list) -> tuple:
     Workstreams whose ``repoUrl`` cannot be parsed as a GitHub URL contribute
     nothing to the org map.  An org may appear in multiple workspaces; the org
     map tracks the full set so ambiguity can be detected by
-    :func:`_require_org_in_scope` rather than silently resolved.
+    :func:`_require_org_in_scope` rather than silently resolved. GitHub org
+    names are case-insensitive, so the org map is keyed by the lower-cased
+    name; :func:`_workspaces_for_org` looks it up the same way.
     """
     ws_map: dict = {}
     org_map: dict = {}
@@ -82,7 +84,7 @@ def _build_maps_from_workstreams(entries: list) -> tuple:
             ws_map[wid] = workspace_id
         org = _extract_owner_repo(ws.get("repoUrl") or "")
         if org and workspace_id:
-            org_map.setdefault(org[0], set()).add(workspace_id)
+            org_map.setdefault(org[0].lower(), set()).add(workspace_id)
     return ws_map, org_map
 
 
@@ -221,12 +223,14 @@ def _is_multi_workspace_mode() -> bool:
 def _workspaces_for_org(org: str) -> set:
     """Return the set of Slack workspace IDs that declare at least one
     workstream on the given GitHub org.  Empty when no registered workstream
-    ties that org to any workspace.
+    ties that org to any workspace. The match ignores case, as GitHub does,
+    so ``Example-Org`` and ``example-org`` name the same org.
     """
     if not org:
         return set()
-    _, org_map = _get_cached_maps(org=org)
-    return set(org_map.get(org, set()))
+    key = org.lower()
+    _, org_map = _get_cached_maps(org=key)
+    return set(org_map.get(key, set()))
 
 
 def _require_org_in_scope(org: str) -> None:

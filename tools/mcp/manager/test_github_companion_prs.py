@@ -15,7 +15,7 @@ _MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
 if _MANAGER_DIR not in sys.path:
     sys.path.insert(0, _MANAGER_DIR)
 
-from manager_test_support import server, _grant_all_scopes  # noqa: E402
+from manager_test_support import server, _grant_all_scopes, _reset_workspace_cache  # noqa: E402
 import github_api  # noqa: E402
 
 BRANCH = "feature/shared-work"
@@ -279,6 +279,30 @@ class TestCompanionPrCoverage(unittest.TestCase):
              patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
             import companion_prs
             self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
+
+    def test_scope_check_ignores_the_case_of_the_dependent_org(self):
+        """An owner spelled in other case in a dependent URL is still the org
+        another workspace claims, so it is skipped rather than read as unclaimed."""
+        import companion_prs
+        registered = [
+            {"workstreamId": "ws-companion", "workspaceId": "T-OWN",
+             "repoUrl": WORKSTREAM["repoUrl"]},
+            {"workstreamId": "ws-foreign", "workspaceId": "T-OTHER",
+             "repoUrl": "git@github.com:example-lib/library.git"},
+        ]
+        recased = dict(WORKSTREAM, dependentRepos=[
+            "https://github.com/EXAMPLE-LIB/framework-dep.git",
+            "https://github.com/Example-Org/app-tools.git"])
+        _reset_workspace_cache()
+        try:
+            with patch.object(server, "_controller_get", return_value=registered), \
+                 patch.object(server, "_find_workstream", return_value=recased), \
+                 patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]):
+                self.assertEqual({"T-OTHER"}, server._workspaces_for_org("EXAMPLE-LIB"))
+                self.assertEqual([("Example-Org", "app-tools")],
+                                 companion_prs.companion_repos("ws-companion", "", ""))
+        finally:
+            _reset_workspace_cache()
 
     def _run_without_graphql(self, fake, call):
         """Like ``_run`` but leaves ``_github_graphql_request`` to the caller's patch."""
