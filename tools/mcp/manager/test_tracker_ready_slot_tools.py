@@ -135,6 +135,26 @@ class TestMergedBranchGuard(_ReadySlotToolTestBase):
         self.assertTrue(server.tracker_update_task("t1", description="notes")["ok"])
         self.mocks["prs"].assert_not_called()
 
+    def test_unlinking_the_task_in_the_slot_is_not_checked(self):
+        self.mocks["prs"].return_value = _merged()
+        self._stored(stage="ready", workstream_id="ws-1")
+        self.assertTrue(server.tracker_update_task("t1", workstream_id="null")["ok"])
+        self.mocks["prs"].assert_not_called()
+        self.assertIsNone(self.mocks["put"].call_args[0][1]["workstream_id"])
+
+    def test_only_a_planner_may_override_the_merged_branch_refusal(self):
+        self.mocks["prs"].return_value = _merged()
+        server._set_token_context(workstream_id="ws-2", job_id="job-2")
+        with patch.object(server, "_is_tracker_planner", return_value=False), \
+                patch("tracker_tools._require_project_in_scope", return_value=None):
+            result = server.tracker_create_task("stage B", project_id="p1",
+                                                allow_merged_branch=True)
+        self.assertFalse(result["ok"])
+        self.assertIn("allow_merged_branch", result["error"])
+        self.assertIn("planner", result["error"])
+        self.mocks["post"].assert_not_called()
+        self.mocks["prs"].assert_not_called()
+
 
 class TestReadySlotRefusalPassesThrough(_ReadySlotToolTestBase):
     """The tracker's 409 refusal reaches the caller as a normal tool error."""
