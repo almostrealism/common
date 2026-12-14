@@ -24,6 +24,11 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.Assert.assertFalse;
@@ -173,6 +178,49 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
         Assert.assertEquals(Optional.of(false), visibility.cachedStatus("example-org/new-two"));
         Assert.assertEquals(Optional.empty(), visibility.cachedStatus("example-org/stale-one"));
         Assert.assertEquals(Optional.empty(), visibility.cachedStatus("example-org/stale-two"));
+    }
+
+    /**
+     * Threads storing different repositories at the same moment never leave
+     * the cache holding more than its size: every lookup is held until all of
+     * them have finished, so the stores race, and afterwards at most
+     * {@code size} of the repositories are still cached.
+     */
+    @Test(timeout = 30000)
+    public void concurrentStoresStayWithinTheSize() throws Exception {
+        int size = 4;
+        int threads = 16;
+        CyclicBarrier released = new CyclicBarrier(threads);
+        RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
+            try {
+                released.await(10, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+            return Optional.of(true);
+        }, Duration.ofMinutes(5), () -> 0L, size);
+
+        ExecutorService pool = Executors.newFixedThreadPool(threads);
+        try {
+            List<Future<Boolean>> answers = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                String repository = "example-org/concurrent-" + i;
+                answers.add(pool.submit(() -> visibility.isPrivate(repository)));
+            }
+            for (Future<Boolean> answer : answers) {
+                assertTrue(answer.get(20, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        int cached = 0;
+        for (int i = 0; i < threads; i++) {
+            if (visibility.cachedStatus("example-org/concurrent-" + i).isPresent()) {
+                cached++;
+            }
+        }
+        Assert.assertEquals("the cache is full but holds no more than its size", size, cached);
     }
 
     /** A cache that can hold nothing is refused. */

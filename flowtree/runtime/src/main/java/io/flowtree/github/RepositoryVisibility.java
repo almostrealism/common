@@ -167,11 +167,17 @@ public class RepositoryVisibility {
      * Stores {@code entry} for {@code slug}, keeping a newer entry already
      * stored, and first makes room when {@code slug} is new and the cache is full.
      *
+     * <p>This is the only way an entry enters the cache, and it is synchronized
+     * so the size check, the eviction and the store happen as one step: two
+     * threads storing different repositories into a nearly full cache cannot
+     * both see room and leave it holding more than its size. Removals elsewhere
+     * only shrink the cache, so they need no lock.</p>
+     *
      * @param slug  the cache key
      * @param entry the status a lookup just produced
      * @return the entry kept for {@code slug}
      */
-    private Entry remember(String slug, Entry entry) {
+    private synchronized Entry remember(String slug, Entry entry) {
         if (!cache.containsKey(slug) && cache.size() >= maxEntries) {
             evict(entry.checkedAt());
         }
