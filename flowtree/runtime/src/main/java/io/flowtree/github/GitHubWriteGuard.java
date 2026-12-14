@@ -118,7 +118,8 @@ public class GitHubWriteGuard implements ConsoleFeatures {
         if (matched.isEmpty()) {
             return matched;
         }
-        String redactedUrl = privateReferences.redact(PrivateLinkDetector.redact(url));
+        String redactedUrl = PrivateReferenceDetector.redactRepositoriesExcept(targetRepository(url),
+                privateReferences.redact(PrivateLinkDetector.redact(url)));
         warn("Refusing GitHub " + verb + " " + redactedUrl
                 + ": it carries private content (" + String.join(",", matched) + ")");
         new PrivateLinkIncident(route, verb.toUpperCase(Locale.ROOT) + " " + redactedUrl, matched).record();

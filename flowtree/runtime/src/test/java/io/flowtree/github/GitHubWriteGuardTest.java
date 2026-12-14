@@ -16,6 +16,7 @@
 
 package io.flowtree.github;
 
+import io.flowtree.PrivateLinkIncident;
 import io.flowtree.PrivateReferenceDetector;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -103,6 +104,18 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
                 lookups.stream().filter(DEPENDENT::equals).count() > 1);
     }
 
+    /**
+     * A link to the private primary embedded in the query of a link to a public
+     * repository is found and refused, not hidden inside the outer link.
+     */
+    @Test(timeout = 10000)
+    public void privateLinkEmbeddedInAnotherLinkIsRefused() {
+        List<String> matched = guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "{\"body\":\"See https://github.com/" + DEPENDENT + "/pull/2?from=https://github.com/"
+                        + PRIMARY + "/pull/7\"}");
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
     /** A repository whose visibility GitHub does not report is not treated as private. */
     @Test(timeout = 10000)
     public void unknownVisibilityIsNotPrivate() {
@@ -171,6 +184,28 @@ public class GitHubWriteGuardTest extends TestSuiteBase {
         List<String> matched = guard.refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
                 "Lands with " + PRIMARY + "#7\n" + decoys(GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 5));
         Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
+    /**
+     * A refusal caused only by a repository GitHub reports as private, which no
+     * configured list names, is recorded without that repository's name: the
+     * URL in the incident keeps the target and loses the private reference.
+     */
+    @Test(timeout = 10000)
+    public void visibilityDerivedRefusalIsRecordedRedacted() {
+        List<String> alerts = new ArrayList<>();
+        PrivateLinkIncident.installAlertSink(alerts::add);
+        try {
+            String url = "/repos/" + DEPENDENT + "/pulls?ref=https://github.com/" + PRIMARY + "/pull/7";
+            Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK),
+                    guard().refusal("test", "POST", url, url));
+        } finally {
+            PrivateLinkIncident.installAlertSink(null);
+        }
+        Assert.assertEquals(1, alerts.size());
+        assertTrue(alerts.get(0).contains("/repos/" + DEPENDENT + "/pulls?ref=https://github.com/"
+                + PrivateReferenceDetector.REDACTION + "/pull/7"));
+        assertFalse(alerts.get(0).contains("closed-app"));
     }
 
     /**

@@ -101,6 +101,14 @@ public final class PrivateReferenceDetector {
             + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)[^\\s)\\]\"'<>`]*");
 
     /**
+     * The repository part of a GitHub URL, ending after the {@code owner/repo}
+     * segments so that a further GitHub URL embedded in the rest of it (a query
+     * parameter, a fragment) is found as a reference of its own.
+     */
+    private static final Pattern GITHUB_REPOSITORY = Pattern.compile(GITHUB_URL_PREFIX
+            + "([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)");
+
+    /**
      * A bare {@code owner/repo} slug. A repository given in any other shape that
      * is not a {@link #GITHUB_URL} (a URL on another host, a longer path) names
      * no GitHub repository and so is never private.
@@ -402,7 +410,7 @@ public final class PrivateReferenceDetector {
         }
         String normalised = PrivateLinkDetector.normalise(text);
         SortedMap<Integer, String> byOffset = new TreeMap<>();
-        for (Pattern pattern : List.of(GITHUB_URL, ISSUE_REFERENCE)) {
+        for (Pattern pattern : List.of(GITHUB_REPOSITORY, ISSUE_REFERENCE)) {
             Matcher m = pattern.matcher(normalised);
             while (m.find()) {
                 byOffset.putIfAbsent(m.start(), (m.group(1) + "/" + m.group(2))
@@ -411,6 +419,41 @@ public final class PrivateReferenceDetector {
         }
         repositories.addAll(byOffset.values());
         return repositories;
+    }
+
+    /**
+     * Returns {@code text} with the {@code owner/repo} of every repository it
+     * {@linkplain #referencedRepositories references}, other than
+     * {@code targetRepository}, replaced by {@link #REDACTION}. Unlike
+     * {@link #redact}, which removes only configured repositories, this needs
+     * no knowledge of which repositories are private, so it is how a refused
+     * write whose private reference GitHub reported can still be logged
+     * without naming that reference. The text is
+     * {@linkplain PrivateLinkDetector#normalise normalised} first.
+     *
+     * @param targetRepository the {@code owner/repo} to keep, or {@code null} to keep none
+     * @param text             the text to redact, possibly {@code null}
+     * @return the redacted text; {@code ""} when {@code text} is {@code null}
+     */
+    public static String redactRepositoriesExcept(String targetRepository, String text) {
+        if (text == null) {
+            return "";
+        }
+        String result = PrivateLinkDetector.normalise(text);
+        for (Pattern pattern : List.of(GITHUB_REPOSITORY, ISSUE_REFERENCE)) {
+            Matcher m = pattern.matcher(result);
+            StringBuilder sb = new StringBuilder();
+            int last = 0;
+            while (m.find()) {
+                String repository = (m.group(1) + "/" + m.group(2)).replaceAll("(?i)\\.git$", "");
+                if (!repository.equalsIgnoreCase(targetRepository)) {
+                    sb.append(result, last, m.start(1)).append(REDACTION);
+                    last = m.end(2);
+                }
+            }
+            result = sb.append(result.substring(last)).toString();
+        }
+        return result;
     }
 
     /**

@@ -222,11 +222,50 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
                 List.copyOf(PrivateReferenceDetector.referencedRepositories(text)));
     }
 
+    /**
+     * A GitHub URL embedded in the query or fragment of another GitHub URL is a
+     * reference of its own, not part of the outer link.
+     */
+    @Test(timeout = 10000)
+    public void embeddedGitHubUrlsAreReferences() {
+        assertEquals(List.of("acme/lib", "acme/hidden", "acme/other"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/acme/lib/pulls?see=https://github.com/acme/hidden/pull/7"
+                                + "#https://api.github.com/repos/acme/other")));
+    }
+
     /** Text with no URL and no issue reference, or none at all, references nothing. */
     @Test(timeout = 10000)
     public void plainTextReferencesNoRepository() {
         assertTrue(PrivateReferenceDetector.referencedRepositories("see src/main for details").isEmpty());
         assertTrue(PrivateReferenceDetector.referencedRepositories("").isEmpty());
         assertTrue(PrivateReferenceDetector.referencedRepositories(null).isEmpty());
+    }
+
+    /**
+     * Every referenced repository other than the target is redacted, in URL
+     * (web, API, SSH, {@code .git}) and {@code owner/repo#N} form, whatever its
+     * case, while the target and plain paths are kept.
+     */
+    @Test(timeout = 10000)
+    public void repositoriesOtherThanTheTargetAreRedacted() {
+        String text = "https://api.github.com/repos/Acme/Lib/pulls?see=https://github.com/acme/hidden/pull/7"
+                + " git@github.com:acme/other.git Acme/Hidden#3 acme/lib#2 src/main";
+        String r = PrivateReferenceDetector.REDACTION;
+        assertEquals("https://api.github.com/repos/Acme/Lib/pulls?see=https://github.com/" + r + "/pull/7"
+                        + " git@github.com:" + r + " " + r + "#3 acme/lib#2 src/main",
+                PrivateReferenceDetector.redactRepositoriesExcept("acme/lib", text));
+    }
+
+    /** With no target every reference is redacted; text with none, or no text, is returned as is. */
+    @Test(timeout = 10000)
+    public void redactingWithoutATargetRemovesEveryRepository() {
+        String r = PrivateReferenceDetector.REDACTION;
+        assertEquals("https://github.com/" + r + "/pull/1 and " + r + "#4",
+                PrivateReferenceDetector.redactRepositoriesExcept(null,
+                        "https://github.com/acme/lib/pull/1 and acme/lib#4"));
+        assertEquals("see src/main for details",
+                PrivateReferenceDetector.redactRepositoriesExcept("acme/lib", "see src/main for details"));
+        assertEquals("", PrivateReferenceDetector.redactRepositoriesExcept("acme/lib", null));
     }
 }
