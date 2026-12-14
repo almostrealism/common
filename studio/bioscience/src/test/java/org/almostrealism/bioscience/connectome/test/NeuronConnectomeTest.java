@@ -27,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 /**
@@ -125,6 +126,117 @@ public class NeuronConnectomeTest extends NeuronConnectomeChecks {
 				assertEquals("mask " + i, i == 3 || i == 17 || i == 39 ? 1.0 : 0.0, values[i], 0.0);
 			}
 		}
+	}
+
+	/**
+	 * A mask over a large set of neurons evaluates, through the optimizing {@code evaluate()}, to
+	 * exactly the selected neurons. The mask is one sum over a comparison per index, so the graph
+	 * stays shallow; a chain of one nested sum per index overflowed the optimizer's estimate of
+	 * the expansion width long before this many indices.
+	 */
+	@Test(timeout = 300000)
+	public void maskOfManyNeurons() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(sugarCircuit())) {
+			int n = connectome.getNeuronCount();
+			int[] selected = IntStream.range(0, n).filter(i -> i % 3 != 1).toArray();
+			Assert.assertTrue(selected.length > 200);
+
+			try (PackedCollection mask = connectome.mask(selected).evaluate()) {
+				double[] values = mask.toArray();
+				assertEquals(n, values.length);
+				for (int i = 0; i < n; i++) {
+					assertEquals("mask " + i, i % 3 != 1 ? 1.0 : 0.0, values[i], 0.0);
+				}
+			}
+		}
+	}
+
+	/**
+	 * A neuron table in the current six-column schema loads its sides, and the same table in the
+	 * legacy five-column schema, written before the side was annotated, loads with every side
+	 * empty and every other annotation intact.
+	 */
+	@Test(timeout = 60000)
+	public void loadsSixAndLegacyFiveColumnTables() throws IOException {
+		List<String> lines = Files.readAllLines(new File(synthetic(), NeuronConnectome.NEURONS_FILE).toPath(),
+				StandardCharsets.UTF_8);
+		lines.removeIf(String::isEmpty);
+		Assert.assertEquals(6, lines.get(0).split("\t", -1).length);
+
+		List<String> legacy = lines.stream()
+				.map(line -> line.substring(0, line.lastIndexOf('\t')))
+				.collect(Collectors.toList());
+
+		for (List<String> table : List.of(lines, legacy)) {
+			boolean sides = table == lines;
+			withNeuronTable(table, directory -> {
+				try (NeuronConnectome connectome = NeuronConnectome.load(directory)) {
+					assertEquals(NEURONS, connectome.getNeuronCount());
+					for (int i = 0; i < NEURONS; i++) {
+						assertEquals(1000 + 7L * i, connectome.getBodyId(i));
+						assertEquals("T" + (i % 5), connectome.getType(i));
+						assertEquals(i % 3 == 2 ? "gaba" : "acetylcholine", connectome.getTransmitter(i));
+						assertEquals(sides ? (i % 2 == 0 ? "L" : "R") : "", connectome.getSide(i));
+					}
+				}
+			});
+		}
+	}
+
+	/**
+	 * A legacy five-column table whose rows carry a sixth field is rejected, since its rows must
+	 * match the width its header declares.
+	 */
+	@Test(timeout = 60000)
+	public void rejectsLegacyTableWithWideRows() throws IOException {
+		List<String> lines = Files.readAllLines(new File(synthetic(), NeuronConnectome.NEURONS_FILE).toPath(),
+				StandardCharsets.UTF_8);
+		lines.removeIf(String::isEmpty);
+		String header = lines.get(0);
+		lines.set(0, header.substring(0, header.lastIndexOf('\t')));
+
+		withNeuronTable(lines, directory -> {
+			try {
+				NeuronConnectome.load(directory).destroy();
+				Assert.fail("A legacy header over six-column rows was accepted");
+			} catch (IllegalArgumentException expected) {
+				log("rejected=" + expected.getMessage());
+			}
+		});
+	}
+
+	/**
+	 * Writes a neuron table beside the synthetic connectome's tensors in a temporary directory, runs
+	 * a check over that directory and deletes it.
+	 *
+	 * @param table the lines of the neuron table
+	 * @param check the check, given the directory
+	 * @throws IOException if the directory cannot be written or loaded
+	 */
+	private void withNeuronTable(List<String> table, ConnectomeDirectoryCheck check) throws IOException {
+		Path directory = Files.createTempDirectory("connectome");
+		try {
+			Files.copy(new File(synthetic(), NeuronConnectome.TENSORS_FILE).toPath(),
+					directory.resolve(NeuronConnectome.TENSORS_FILE));
+			Files.write(directory.resolve(NeuronConnectome.NEURONS_FILE),
+					String.join("\n", table).getBytes(StandardCharsets.UTF_8));
+			check.accept(directory.toFile());
+		} finally {
+			Files.deleteIfExists(directory.resolve(NeuronConnectome.NEURONS_FILE));
+			Files.deleteIfExists(directory.resolve(NeuronConnectome.TENSORS_FILE));
+			Files.delete(directory);
+		}
+	}
+
+	/** A check over a connectome directory that may fail to read it. */
+	private interface ConnectomeDirectoryCheck {
+		/**
+		 * Runs the check.
+		 *
+		 * @param directory the connectome directory
+		 * @throws IOException if the directory cannot be read
+		 */
+		void accept(File directory) throws IOException;
 	}
 
 	/** A neuron table without the expected header is rejected before any tensor is loaded. */

@@ -19,6 +19,7 @@ package org.almostrealism.bioscience.connectome.test;
 import com.google.gson.JsonObject;
 import org.almostrealism.bioscience.connectome.ConnectomeNetwork;
 import org.almostrealism.bioscience.connectome.NeuronConnectome;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.CompressedRowTraversalOrdering;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.collect.computations.CounterRandom;
@@ -29,6 +30,8 @@ import org.junit.Test;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.stream.IntStream;
 import java.util.stream.StreamSupport;
 
@@ -256,6 +259,40 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 			Assert.fail("Accepted rate " + rate + " and seed " + seed);
 		} catch (IllegalArgumentException expected) {
 			log("rejected=" + expected.getMessage());
+		}
+	}
+
+	/**
+	 * The constructor rejects a drive that does not have one column per neuron, and releases the
+	 * state it allocated before reading the drive (the step counter and the delay line among it)
+	 * rather than leaking it. A subclass records that state when the drive is read, since a
+	 * constructor that throws never hands the network back.
+	 */
+	@Test(timeout = 300000)
+	public void constructorRejectsMisShapedDriveAndReleasesState() throws IOException {
+		try (NeuronConnectome connectome = NeuronConnectome.load(synthetic());
+			 PackedCollection drive = new PackedCollection(shape(2, connectome.getNeuronCount() + 1))) {
+			List<PackedCollection> allocated = new ArrayList<>();
+			try {
+				new ConnectomeNetwork(connectome, drive, ConnectomeNetwork.SYNAPSE_WEIGHT, 2, 150.0, 0, 0) {
+					@Override
+					protected CollectionProducer scheduled(PackedCollection schedule) {
+						allocated.add(getStep());
+						allocated.add(getRing());
+						return super.scheduled(schedule);
+					}
+				}.destroy();
+				Assert.fail("Accepted a drive of " + drive.getShape());
+			} catch (IllegalArgumentException expected) {
+				log("rejected=" + expected.getMessage());
+			}
+
+			Assert.assertEquals(2, allocated.size());
+			for (PackedCollection state : allocated) {
+				Assert.assertTrue("State " + state.getShape() + " was not released", state.isDestroyed());
+			}
+
+			Assert.assertFalse("The caller's drive was released", drive.isDestroyed());
 		}
 	}
 
