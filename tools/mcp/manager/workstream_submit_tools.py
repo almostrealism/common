@@ -1205,11 +1205,14 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     A failed or missing PR lookup contributes no labels and is not an error —
     the job list alone can still block, and the override still exists. When the
     repository is the resolved workstream's own, the proxy is routed through
-    that workstream's org context. Otherwise the repository comes from the
-    caller's ``repo_url`` alone (no workstream, a repo-less one, or a
-    ``repo_url`` naming a different repository), and the parsed org must pass
-    ``_require_org_in_scope``, as for the direct GitHub tools, and the
-    repository and branch must pass
+    that workstream's org context; a branch other than the workstream's
+    ``defaultBranch`` must still pass ``_require_repo_in_scope``, because a
+    workstream in another workspace may own that branch of the same
+    repository, and the in-scope workstream authorizes only its own.
+    Otherwise the repository comes from the caller's ``repo_url`` alone (no
+    workstream, a repo-less one, or a ``repo_url`` naming a different
+    repository), and the parsed org must pass ``_require_org_in_scope``, as
+    for the direct GitHub tools, and the repository and branch must pass
     ``_require_repo_in_scope``. The second gate matters because a branch owned
     by an out-of-scope workstream is filtered out of the branch resolution, so
     it arrives here with no workstream, and the org gate alone would pass
@@ -1241,6 +1244,13 @@ def _collision_pr_labels(resolved_ws, repo_url: str, branch: str) -> tuple:
     # Route the proxy at the right org by where the repository came from, not
     # merely by whether a workstream resolved (see the docstring).
     if _is_workstream_repo(owner_repo, ws_repo_url):
+        if effective_branch != resolved_ws.get("defaultBranch"):
+            # Another workstream may own this branch of the same repository.
+            try:
+                server._require_repo_in_scope(effective_repo_url,
+                                              effective_branch)
+            except PermissionError:
+                return [], None
         server._set_github_org(resolved_ws)
     else:
         # A caller-supplied repo_url must pass the org gate and the

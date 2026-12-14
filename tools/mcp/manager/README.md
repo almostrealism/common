@@ -480,7 +480,10 @@ are read too and block the submission the same way. Likewise the PR-label read u
 the submission's `repo_url` when one is given, since the controller checks the job out
 in that repository, and falls back to the workstream's repository only when it is
 absent; a `repo_url` naming a repository other than the workstream's passes the same
-org and repository scope gates as a brand-new branch.
+org and repository scope gates as a brand-new branch. In the workstream's own
+repository, a `target_branch` other than its default branch must still pass the
+repository and branch scope gate, because the workstream authorizes only its own branch
+and another workspace may own that one.
 
 The guard honours the caller's workspace scope. For a brand-new branch, the org parsed
 from `repo_url` must pass `_require_org_in_scope`, the same gate as the direct GitHub

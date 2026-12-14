@@ -767,6 +767,108 @@ class TestSubmitCollisionRepoUrl(unittest.TestCase):
         mock_org.assert_not_called()
         mock_post.assert_not_called()
 
+    def _submit_to_foreign_branch(self, mock_post, mock_find, mock_by_branch,
+                                  mock_get, mock_pr, repo_url):
+        """Submit to ``feature/foreign`` of the workstream's own repository
+        while the repository+branch gate refuses that branch."""
+        mock_find.return_value = dict(_WS)
+        mock_by_branch.return_value = None
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: auto-fix"], number=4242)
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        return server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x", repo_url=repo_url,
+            target_branch="feature/foreign")
+
+    @patch.object(server, "_require_repo_in_scope",
+                  side_effect=PermissionError("branch not in scope"))
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_foreign_branch_of_workstream_repo_is_not_read(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr,
+            mock_repo):
+        """An in-scope workstream authorizes only its own branch: a
+        ``repo_url`` naming the workstream's repository does not let the
+        caller read another workspace's branch of it."""
+        result = self._submit_to_foreign_branch(
+            mock_post, mock_find, mock_by_branch, mock_get, mock_pr,
+            "https://github.com/org/repo")
+        self.assertTrue(result["ok"])
+        self.assertNotIn("4242", str(result))
+        mock_repo.assert_called_once_with(
+            "https://github.com/org/repo", "feature/foreign")
+        mock_pr.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_require_repo_in_scope",
+                  side_effect=PermissionError("branch not in scope"))
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_foreign_branch_without_repo_url_is_not_read(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr,
+            mock_repo):
+        """With no ``repo_url`` the workstream's own repository is used, and
+        a branch other than its default still has to pass the gate."""
+        result = self._submit_to_foreign_branch(
+            mock_post, mock_find, mock_by_branch, mock_get, mock_pr, "")
+        self.assertTrue(result["ok"])
+        mock_repo.assert_called_once_with(
+            "git@github.com:org/repo.git", "feature/foreign")
+        mock_pr.assert_not_called()
+        mock_post.assert_called_once()
+
+    @patch.object(server, "_set_github_org")
+    @patch.object(server, "_require_org_in_scope")
+    @patch.object(server, "_require_repo_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_in_scope_other_branch_routes_through_workstream(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr,
+            mock_repo, mock_org, mock_set_org):
+        """A non-default branch that passes the gate is read through the
+        workstream's org context, and its labels block."""
+        result = self._submit_to_foreign_branch(
+            mock_post, mock_find, mock_by_branch, mock_get, mock_pr,
+            "https://github.com/org/repo")
+        self.assertFalse(result["ok"])
+        self.assertIn("ci: auto-fix", result["error"])
+        mock_repo.assert_called_once_with(
+            "https://github.com/org/repo", "feature/foreign")
+        mock_pr.assert_called_once_with("org", "repo", "feature/foreign")
+        self.assertEqual("ws-x",
+                         mock_set_org.call_args[0][0].get("workstreamId"))
+        mock_org.assert_not_called()
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_require_repo_in_scope")
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_own_default_branch_skips_repo_gate(
+            self, mock_post, mock_find, mock_get, mock_pr, mock_repo):
+        """The workstream's own default branch is authorized by the
+        workstream scope check alone."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter()
+        mock_pr.return_value = _pr(["ci: implementing"])
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            repo_url="git@github.com:org/repo.git")
+        self.assertFalse(result["ok"])
+        mock_pr.assert_called_once_with("org", "repo", "feature/x")
+        mock_repo.assert_not_called()
+        mock_post.assert_not_called()
+
     def test_is_workstream_repo_boundaries(self):
         """Identity compares parsed owner and name, case-insensitively, and an
         empty or unparsable workstream URL never matches."""
