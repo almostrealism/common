@@ -324,7 +324,9 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * the negative frequencies. The DC bin is given zero phase, so that it stays real as
 	 * conjugate symmetry requires.</p>
 	 *
-	 * <p>Each bin draws one random base phase, once, which is then advanced by
+	 * <p>Each bin draws one random base phase, once, and that draw is realized before use
+	 * so that every frame, and both the cosine and the sine, see the same angle. The base
+	 * phase does not vary with the frame; it is advanced by
 	 * {@code 2*pi*k*hop/fftSize} per frame. With the transform's {@code e^{+2*pi*i*k*n/N}}
 	 * inverse convention, frame {@code t} placed at sample {@code t*hop} is then the same
 	 * sinusoid as frame {@code t-1} continued, so a bin held constant reconstructs as one
@@ -373,17 +375,13 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		PackedCollection angle = null;
 
 		try {
-			// One base phase per bin, drawn once and realized so that every frame, and both
-			// the cosine and the sine, see the same angle. The DC bin is zeroed so that it
-			// stays real.
+			// One realized base phase per bin; the DC bin is zeroed so that it stays real.
 			binPhase = rand(shape(bins), random)
 					.multiply(2 * Math.PI)
 					.multiply(greaterThan(integers(0, bins), c(0.5), c(1.0), c(0.0)))
 					.evaluate();
 
-			// The base phase repeated across every frame: basePhase[t][k] = binPhase[k]. It
-			// must not vary with the frame, so that each bin is one continuous sinusoid once
-			// the per-frame advance below is added.
+			// The base phase repeated across every frame: basePhase[t][k] = binPhase[k].
 			CollectionProducer basePhase = repeat(frames, traverse(0, cp(binPhase)))
 					.reshape(shape(frames, bins));
 
