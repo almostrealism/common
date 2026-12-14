@@ -367,14 +367,18 @@ class IncidentStore:
         Every record is reported as by :meth:`report` (its keys are that
         method's arguments), all in one transaction together with the marker
         that names the import, so a batch is applied exactly once: a second
-        call with the same *name* changes nothing.
+        call with the same *name* changes nothing. The marker is reserved
+        first with an insert that ignores a conflict, so a concurrent process
+        importing the same batch waits on the write lock and then skips it.
 
         Returns:
             The number of records applied; 0 when the import was already applied.
         """
         with self._write():
-            if self._conn.execute("SELECT 1 FROM incident_imports WHERE name = ?",
-                                  (name,)).fetchone():
+            if self._conn.execute(
+                    "INSERT INTO incident_imports (name, imported_at, records) "
+                    "VALUES (?,?,0) ON CONFLICT(name) DO NOTHING",
+                    (name, _now())).rowcount != 1:
                 return 0
             applied = 0
             for record in records:
@@ -386,6 +390,5 @@ class IncidentStore:
                              record.get("job_id", ""), record.get("seen_at") or _now())
                 applied += 1
             self._conn.execute(
-                "INSERT INTO incident_imports (name, imported_at, records) VALUES (?,?,?)",
-                (name, _now(), applied))
+                "UPDATE incident_imports SET records = ? WHERE name = ?", (applied, name))
         return applied

@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -152,6 +153,39 @@ class IncidentStoreTest(unittest.TestCase):
         self.assertEqual(self.store.import_batch("batch", records), 0)
         self.assertTrue(self.store.has_import("batch"))
         self.assertEqual(self.store.list_incidents()[0]["count"], 1)
+
+    def test_concurrent_import_from_a_separate_connection_is_skipped(self):
+        other = IncidentStore(self.path)
+        results, errors = [], []
+
+        def import_in_other():
+            try:
+                results.append(other.import_batch("batch", [self._import_record("y")]))
+            except Exception as error:  # noqa: BLE001
+                errors.append(error)
+
+        thread = threading.Thread(target=import_in_other)
+
+        def records():
+            yield self._import_record("x")
+            thread.start()
+            time.sleep(0.2)
+            yield self._import_record("z")
+
+        try:
+            self.assertEqual(self.store.import_batch("batch", records()), 2)
+            thread.join()
+        finally:
+            other.close()
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [0])
+        self.assertEqual(sorted(i["excerpt"] for i in self.store.list_incidents()), ["x", "z"])
+
+    @staticmethod
+    def _import_record(excerpt):
+        """Return one import record with *excerpt* and fixed other fields."""
+        return {"workspace_id": "ws-a", "category": "other", "source_kind": "other",
+                "excerpt": excerpt, "action": "ignored"}
 
     def test_shares_the_tracker_database(self):
         tracker = TrackerStore(self.path)
