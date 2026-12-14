@@ -340,8 +340,6 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		// Placeholder for the index of the current step (position in sequence)
 		this.position = new PackedCollection(1);
 
-		PackedCollection tokenEmbeddings = stateDict.get("model.embed_tokens.weight");
-
 		Map<String, Object> args = new HashMap<>();
 		args.put("settings", config.toPdslSettings());
 		args.put("position", p(position));
@@ -353,11 +351,43 @@ public class Qwen3 implements AttentionFeatures, ConsoleFeatures, Destroyable {
 		// Compile the transformer and store for testing
 		this.compiledModel = transformer.compile(false, profile);
 
-		// Wrap in autoregressive model with token embeddings
-		return AutoregressiveModel.of(
-				compiledModel,
-				position,
-				t -> tokenEmbeddings.range(shape(1, config.dim), t * config.dim));
+		return AutoregressiveModel.of(compiledModel, position, this::embedding);
+	}
+
+	/**
+	 * Returns the input the decoder is fed at the current position for a token: the token's row
+	 * of {@code model.embed_tokens.weight}. A model whose prompts carry other inputs in place of
+	 * some tokens, such as encoded audio, overrides this.
+	 *
+	 * @param token the token fed at the current position
+	 * @return the {@code [1, dim]} input
+	 */
+	protected PackedCollection embedding(int token) {
+		return stateDict.get("model.embed_tokens.weight").range(shape(1, config.dim), token * config.dim);
+	}
+
+	/**
+	 * Feeds a prompt of token ids and {@link AutoregressiveModel#generate continues} it until a
+	 * stop token is generated or {@code limit} tokens have been, choosing each at the
+	 * {@link #setTemperature(double) current temperature}.
+	 *
+	 * @param prompt the prompt's token ids, at least one
+	 * @param limit  the most tokens to generate
+	 * @param stop   the tokens that end the continuation; the stop token generated is included
+	 * @return the generated token ids
+	 * @throws IllegalArgumentException if the prompt is empty, or the prompt and {@code limit}
+	 *                                  tokens would not fit in the {@link Qwen3Config#seqLen}
+	 *                                  positions of the caches
+	 */
+	public int[] generate(int[] prompt, int limit, int... stop) {
+		if (prompt.length + limit > config.seqLen) {
+			throw new IllegalArgumentException("A prompt of " + prompt.length + " tokens and "
+					+ limit + " more do not fit in " + config.seqLen + " positions");
+		}
+
+		return model.generate(Arrays.stream(prompt).boxed().toArray(Integer[]::new), limit,
+						t -> Arrays.stream(stop).anyMatch(s -> s == t))
+				.stream().mapToInt(Integer::intValue).toArray();
 	}
 
 	/**

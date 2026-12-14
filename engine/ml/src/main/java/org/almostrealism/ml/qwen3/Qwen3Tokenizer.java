@@ -1,5 +1,8 @@
 package org.almostrealism.ml.qwen3;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.ml.tokenization.ByteLevelBPETokenizer;
 import org.almostrealism.ml.tokenization.RegexPreTokenizer;
@@ -143,6 +146,59 @@ public class Qwen3Tokenizer extends ByteLevelBPETokenizer implements ConsoleFeat
 				loadMergesFromFile(mergesFile);
 			}
 		}
+	}
+
+	/**
+	 * Loads the tokenizer a Hugging Face checkpoint publishes beside its weights: the vocabulary
+	 * of {@code vocab.json}, the merges of {@code merges.txt}, and the added tokens of
+	 * {@code tokenizer_config.json} ({@code added_tokens_decoder}, such as {@code <|im_start|>} and
+	 * {@code <|audio_pad|>}). Each added token is matched as a whole wherever its content appears
+	 * in text being encoded, so a chat template's markers encode to their own ids.
+	 *
+	 * @param directory the checkpoint directory
+	 * @return the tokenizer
+	 * @throws IOException if one of the three files cannot be read
+	 */
+	public static Qwen3Tokenizer fromCheckpoint(String directory) throws IOException {
+		Path path = Paths.get(directory);
+		JsonObject entries = JsonParser.parseString(
+				Files.readString(path.resolve("vocab.json"), StandardCharsets.UTF_8)).getAsJsonObject();
+		JsonObject added = JsonParser.parseString(
+						Files.readString(path.resolve("tokenizer_config.json"), StandardCharsets.UTF_8))
+				.getAsJsonObject().getAsJsonObject("added_tokens_decoder");
+
+		Map<String, Integer> ids = new HashMap<>();
+		entries.entrySet().forEach(e -> ids.put(e.getKey(), e.getValue().getAsInt()));
+		added.entrySet().forEach(e -> ids.put(content(e), Integer.parseInt(e.getKey())));
+
+		String[] vocab = new String[ids.values().stream().mapToInt(Integer::intValue).max().orElse(-1) + 1];
+		ids.forEach((token, id) -> vocab[id] = token);
+		for (int i = 0; i < vocab.length; i++) {
+			if (vocab[i] == null) {
+				throw new IOException("Token id " + i + " has no entry in " + directory);
+			}
+		}
+
+		Qwen3Tokenizer tokenizer = new Qwen3Tokenizer(vocab, new float[vocab.length]);
+		for (Map.Entry<String, JsonElement> e : added.entrySet()) {
+			boolean normalized = e.getValue().getAsJsonObject().has("normalized")
+					&& e.getValue().getAsJsonObject().get("normalized").getAsBoolean();
+			(normalized ? tokenizer.normalizedAddedTokens : tokenizer.addedTokens)
+					.put(content(e), Integer.parseInt(e.getKey()));
+		}
+
+		tokenizer.loadMergesFromFile(path.resolve("merges.txt"));
+		return tokenizer;
+	}
+
+	/**
+	 * Returns the text of one entry of {@code added_tokens_decoder}.
+	 *
+	 * @param entry the entry, keyed by token id
+	 * @return its {@code content}
+	 */
+	private static String content(Map.Entry<String, JsonElement> entry) {
+		return entry.getValue().getAsJsonObject().get("content").getAsString();
 	}
 
 	/**

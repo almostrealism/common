@@ -1,0 +1,307 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.ml.qwen3;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import io.almostrealism.lifecycle.Destroyable;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.dsl.PdslLoader;
+import org.almostrealism.dsl.PdslNode;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.model.CompiledModel;
+import org.almostrealism.model.Model;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The thinker of a Qwen3-Omni captioner checkpoint (such as Qwen3-Omni-30B-A3B-Captioner): a
+ * {@link Qwen3MoeConfig mixture-of-experts} {@link Qwen3} decoder whose prompts carry a clip of
+ * audio, which it describes in prose.
+ *
+ * <p>{@link #caption(PackedCollection, int)} follows the reference processor and thinker for a
+ * user message holding one clip and no text:</p>
+ * <ol>
+ *   <li>the clip's {@link Qwen3OmniAudioConfig#features Whisper features} are encoded by
+ *       {@code /pdsl/qwen3_omni_audio.pdsl} over the checkpoint's {@code audio_tower}, giving
+ *       {@link Qwen3OmniAudioConfig#positions(int) one row} per encoded position;</li>
+ *   <li>the prompt is the checkpoint's chat template for that message, with one
+ *       {@code <|audio_pad|>} per row: {@code <|im_start|>user\n<|audio_start|>},
+ *       the placeholders, {@code <|audio_end|><|im_end|>\n<|im_start|>assistant\n};</li>
+ *   <li>the decoder is fed each placeholder's row of the encoding in place of the placeholder's
+ *       {@link #embedding(int) embedding}, in order. Positions are plain token indices, which is
+ *       what the multimodal rotary positions reduce to when a prompt holds audio and no image or
+ *       video;</li>
+ *   <li>the caption is continued until {@code <|im_end|>}, greedily unless a
+ *       {@link #setTemperature(double) temperature} is set.</li>
+ * </ol>
+ *
+ * <p>The sizes and token ids are read from the checkpoint's {@code config.json}, its weights from
+ * the safetensors shards, and its tokenizer from {@code vocab.json}, {@code merges.txt} and
+ * {@code tokenizer_config.json}. The decoder is compiled once, when the captioner is created; the
+ * encoder is compiled for each clip, since its layout depends on the clip's length.</p>
+ *
+ * <p>The decoder's experts are widened to 32-bit floats as they are read, about 116 GB for the
+ * published checkpoint, so the host needs that much memory.</p>
+ */
+public class Qwen3OmniCaptioner extends Qwen3 {
+
+	/** The chat template's text before the clip's placeholders. */
+	private static final String PROMPT_START = "<|im_start|>user\n<|audio_start|>";
+
+	/** The text of one audio placeholder. */
+	private static final String AUDIO_PLACEHOLDER = "<|audio_pad|>";
+
+	/** The chat template's text after the clip's placeholders, which opens the answer. */
+	private static final String PROMPT_END = "<|audio_end|><|im_end|>\n<|im_start|>assistant\n";
+
+	/** The checkpoint, which this captioner releases. */
+	private final StateDictionary checkpoint;
+
+	/** The weights of the audio encoder, the checkpoint's {@code thinker.audio_tower}. */
+	private final StateDictionary tower;
+
+	/** Sizes of the audio encoder and of its features. */
+	private final Qwen3OmniAudioConfig audio;
+
+	/** The most samples of a clip the decoder's caches were sized for, with a caption of the given length. */
+	private final int maxSamples;
+
+	/** The parsed audio encoder model. */
+	private final PdslNode.Program encoderProgram;
+
+	/** Token id of an audio placeholder. */
+	private final int audioToken;
+
+	/** Token id that ends an answer. */
+	private final int endToken;
+
+	/** The encoding of the clip being captioned, {@code [positions, dim]}, or null. */
+	private PackedCollection clip;
+
+	/** Number of rows of {@link #clip}. */
+	private int clipRows;
+
+	/** Index of the row of {@link #clip} the next placeholder is fed. */
+	private int clipRow;
+
+	/**
+	 * Loads a captioner from a checkpoint directory and compiles its decoder, with caches large
+	 * enough to describe a clip of up to {@code seconds} seconds in up to {@code tokens} tokens.
+	 *
+	 * @param directory the checkpoint directory: {@code config.json}, the safetensors shards and
+	 *                  the tokenizer's files
+	 * @param seconds   the longest clip to be described, in seconds
+	 * @param tokens    the most tokens a caption may have
+	 * @return the captioner
+	 * @throws IOException if a file of the checkpoint cannot be read
+	 */
+	public static Qwen3OmniCaptioner load(String directory, double seconds, int tokens) throws IOException {
+		JsonObject thinker = JsonParser.parseString(Files.readString(
+						Paths.get(directory, "config.json"), StandardCharsets.UTF_8))
+				.getAsJsonObject().getAsJsonObject("thinker_config");
+		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(directory);
+		StateDictionary checkpoint = new StateDictionary(directory);
+		try {
+			Qwen3OmniAudioConfig audio = Qwen3OmniAudioConfig.fromCheckpoint(
+					checkpoint.group("thinker.audio_tower"), thinker.getAsJsonObject("audio_config"));
+			int maxSamples = (int) Math.ceil(seconds * audio.sampleRate);
+			int rows = audio.positions(audio.frames(maxSamples));
+			int seqLen = tokenizer.encode(promptText(rows), false, false).length + tokens;
+			Qwen3MoeConfig decoder = Qwen3MoeConfig.fromCheckpoint(checkpoint.group("thinker"),
+					thinker.getAsJsonObject("text_config"), seqLen);
+			decoder.stackExperts(checkpoint, "thinker.");
+			checkpoint.moveToKernelMemory("thinker");
+			return new Qwen3OmniCaptioner(checkpoint, thinker, audio, decoder, tokenizer, maxSamples);
+		} catch (RuntimeException e) {
+			checkpoint.destroy();
+			throw e;
+		}
+	}
+
+	/**
+	 * Creates a captioner over a loaded checkpoint and compiles its decoder.
+	 *
+	 * @param checkpoint the checkpoint, released with this captioner
+	 * @param thinker    the {@code thinker_config} of the checkpoint's {@code config.json}
+	 * @param audio      the audio encoder's configuration
+	 * @param decoder    the decoder's configuration, whose experts are laid out in the checkpoint
+	 * @param tokenizer  the checkpoint's tokenizer
+	 * @param maxSamples the most samples of a clip the caches are sized for
+	 */
+	private Qwen3OmniCaptioner(StateDictionary checkpoint, JsonObject thinker, Qwen3OmniAudioConfig audio,
+							   Qwen3MoeConfig decoder, Qwen3Tokenizer tokenizer, int maxSamples) {
+		super(decoder, checkpoint.group("thinker"), tokenizer);
+		this.checkpoint = checkpoint;
+		this.tower = checkpoint.group("thinker.audio_tower");
+		this.audio = audio;
+		this.maxSamples = maxSamples;
+		this.encoderProgram = new PdslLoader().parseResource("/pdsl/qwen3_omni_audio.pdsl");
+		this.audioToken = thinker.get("audio_token_id").getAsInt();
+		this.endToken = Qwen3Tokenizer.EOS_TOKEN;
+	}
+
+	/**
+	 * Returns the sizes of the audio encoder and of its features, among them the
+	 * {@link Qwen3OmniAudioConfig#sampleRate sample rate} a clip must have.
+	 *
+	 * @return the audio configuration
+	 */
+	public Qwen3OmniAudioConfig getAudioConfig() {
+		return audio;
+	}
+
+	/**
+	 * Returns the prompt for a clip whose encoding has {@code rows} rows: the chat template for a
+	 * user message holding the clip, with one audio placeholder per row.
+	 *
+	 * @param rows the number of rows of the clip's encoding
+	 * @return the prompt's token ids
+	 */
+	public int[] prompt(int rows) {
+		return getTokenizer().encode(promptText(rows), false, false);
+	}
+
+	/**
+	 * Returns the most samples of a clip the decoder's caches were sized for when this captioner
+	 * was {@link #load loaded}; a longer clip may not fit with a caption of the full length.
+	 *
+	 * @return the number of samples, at the audio configuration's sample rate
+	 */
+	public int getMaxSamples() {
+		return maxSamples;
+	}
+
+	/**
+	 * Returns the text of the prompt for a clip whose encoding has {@code rows} rows.
+	 *
+	 * @param rows the number of rows of the clip's encoding
+	 * @return the chat template's text, with one audio placeholder per row
+	 */
+	private static String promptText(int rows) {
+		return PROMPT_START + AUDIO_PLACEHOLDER.repeat(rows) + PROMPT_END;
+	}
+
+	/**
+	 * Describes a clip in prose.
+	 *
+	 * @param waveform the clip: mono samples at the audio configuration's
+	 *                 {@link Qwen3OmniAudioConfig#sampleRate sample rate}, at least one
+	 *                 {@link Qwen3OmniAudioConfig#hopSize hop} long
+	 * @param limit    the most tokens the caption may have
+	 * @return the caption's token ids, ending with the end of the answer unless the limit was
+	 *         reached first
+	 * @throws IllegalArgumentException if the clip is shorter than one hop, or its prompt and
+	 *                                  {@code limit} tokens do not fit in the decoder's caches
+	 */
+	public int[] captionTokens(PackedCollection waveform, int limit) {
+		int frames = audio.frames(waveform.getShape().getTotalSize());
+		if (frames < 1) {
+			throw new IllegalArgumentException("A clip of " + waveform.getShape().getTotalSize()
+					+ " samples is shorter than one hop of " + audio.hopSize);
+		}
+
+		int[] prompt = prompt(audio.positions(frames));
+		if (prompt.length + limit > getConfig().seqLen) {
+			throw new IllegalArgumentException("A clip of " + frames + " frames needs a prompt of "
+					+ prompt.length + " tokens, which with " + limit + " more do not fit in "
+					+ getConfig().seqLen + " positions");
+		}
+
+		int samples = waveform.getShape().getTotalSize();
+		try (CompiledModel features = features(samples); CompiledModel encoder = encoder(frames)) {
+			clip = encoder.forward(features.forward(waveform.reshape(shape(samples))));
+			clipRows = audio.positions(frames);
+			clipRow = 0;
+			return generate(prompt, limit, endToken);
+		} finally {
+			clip = null;
+		}
+	}
+
+	/**
+	 * Describes a clip in prose, as {@link #captionTokens(PackedCollection, int)} does, and
+	 * decodes the description.
+	 *
+	 * @param waveform the clip, mono at the audio configuration's sample rate
+	 * @param limit    the most tokens the caption may have
+	 * @return the caption
+	 */
+	public String caption(PackedCollection waveform, int limit) {
+		return getTokenizer().decode(captionTokens(waveform, limit)).trim();
+	}
+
+	/**
+	 * Returns the {@link Qwen3OmniAudioConfig#features Whisper features} compiled for a clip of
+	 * the given length.
+	 *
+	 * @param samples the clip's number of samples
+	 * @return the compiled features, from the waveform {@code [samples]} to the encoder's padded
+	 *         input
+	 */
+	private CompiledModel features(int samples) {
+		Model features = new Model(shape(samples));
+		features.add(layer("whisperFeatures", shape(samples),
+				audio.inputShape(audio.frames(samples)), audio::features));
+		return features.compile(false);
+	}
+
+	/**
+	 * Returns the audio encoder compiled for a clip of the given length.
+	 *
+	 * @param frames the clip's number of feature frames
+	 * @return the compiled encoder, from the padded features to {@code [positions, dim]}
+	 */
+	private CompiledModel encoder(int frames) {
+		Map<String, Object> args = new HashMap<>();
+		args.put("settings", audio.toPdslSettings(frames));
+		args.put("key_mask", audio.keyMask(frames));
+		return new PdslLoader().buildModel(encoderProgram, "qwen3_omni_audio",
+				audio.inputShape(frames), tower, args).compile(false);
+	}
+
+	/**
+	 * Returns the token's embedding, except for an audio placeholder of the prompt being fed,
+	 * which is fed the next row of the clip's encoding.
+	 *
+	 * @param token the token fed at the current position
+	 * @return the {@code [1, dim]} input
+	 */
+	@Override
+	protected PackedCollection embedding(int token) {
+		if (token != audioToken || clip == null || clipRow >= clipRows) {
+			return super.embedding(token);
+		}
+
+		int dim = getConfig().dim;
+		return clip.range(shape(1, dim), dim * clipRow++);
+	}
+
+	/**
+	 * Releases the compiled decoder and the checkpoint.
+	 */
+	@Override
+	public void destroy() {
+		Destroyable.releaseAll(List.<Runnable>of(super::destroy, checkpoint::destroy));
+	}
+}

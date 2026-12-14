@@ -1,0 +1,113 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.ml.test;
+
+import org.almostrealism.collect.CollectionProducer;
+import org.almostrealism.collect.PackedCollection;
+import org.almostrealism.ml.StateDictionary;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Checks {@link StateDictionary#stackMembers(String)}: a group's members are laid out as rows of
+ * one collection without changing what any weight holds, and
+ * {@link org.almostrealism.model.WeightGroup#stacked(String)} then reads that collection, so a
+ * computation choosing among many members takes one argument for them, as a backend with a small
+ * limit on kernel arguments requires.
+ */
+public class StateDictionaryStackTest extends TestSuiteBase {
+
+	/** Number of members, more than a kernel on a backend with a small argument limit can take. */
+	private static final int MEMBERS = 40;
+
+	/** Number of values in each member's tensor. */
+	private static final int SIZE = 6;
+
+	/**
+	 * Builds a dictionary with a group of {@link #MEMBERS} experts, each holding {@code w} of shape
+	 * {@code [2, 3]} with values {@code 100 e + j}, and one weight outside the group.
+	 *
+	 * @return the dictionary, which owns its weights
+	 */
+	private StateDictionary dictionary() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		for (int e = 0; e < MEMBERS; e++) {
+			weights.put("layer.experts." + e + ".w",
+					integers(0, SIZE).add(c(100.0 * e)).reshape(shape(2, 3)).evaluate());
+		}
+		weights.put("layer.norm", PackedCollection.of(1.0, 2.0));
+		return new StateDictionary(weights);
+	}
+
+	/** Every weight holds the same values after the layout, and the group's stack is every member in order. */
+	@Test(timeout = 60000)
+	public void layoutKeepsEveryWeight() {
+		try (StateDictionary dictionary = dictionary()) {
+			dictionary.stackMembers("layer.experts");
+
+			for (int e = 0; e < MEMBERS; e++) {
+				PackedCollection weight = dictionary.require("layer.experts." + e + ".w");
+				Assert.assertEquals(2, weight.getShape().length(0));
+				Assert.assertEquals(3, weight.getShape().length(1));
+				for (int j = 0; j < SIZE; j++) {
+					Assert.assertEquals(100.0 * e + j, weight.toDouble(j), 0.0);
+				}
+			}
+			Assert.assertEquals(2.0, dictionary.require("layer.norm").toDouble(1), 0.0);
+
+			double[] stack = dictionary.group("layer.experts").stacked("w").evaluate().toArray();
+			Assert.assertEquals(MEMBERS * SIZE, stack.length);
+			for (int i = 0; i < stack.length; i++) {
+				Assert.assertEquals(100.0 * (i / SIZE) + i % SIZE, stack[i], 0.0);
+			}
+		}
+	}
+
+	/**
+	 * A member chosen at run time from a laid-out group of {@link #MEMBERS} is gathered by one
+	 * kernel, the way a routed mixture member reads it.
+	 */
+	@Test(timeout = 60000)
+	public void chosenMemberIsGatheredFromTheLayout() {
+		try (StateDictionary dictionary = dictionary()) {
+			dictionary.stackMembers("layer.experts");
+
+			PackedCollection position = PackedCollection.of(37.0);
+			CollectionProducer stack = dictionary.group("layer.experts").stacked("w");
+			double[] chosen = rows(shape(1, SIZE), reshape(shape(MEMBERS, SIZE), stack), p(position))
+					.evaluate().toArray();
+			Assert.assertArrayEquals(new double[] { 3700, 3701, 3702, 3703, 3704, 3705 }, chosen, 0.0);
+		}
+	}
+
+	/** Only the dictionary that owns its weights can lay them out. */
+	@Test(timeout = 60000)
+	public void groupViewCannotLayOut() {
+		try (StateDictionary dictionary = dictionary()) {
+			try {
+				dictionary.group("layer").stackMembers("experts");
+				Assert.fail("a group view laid out weights it does not own");
+			} catch (IllegalStateException expected) {
+				Assert.assertTrue(expected.getMessage().contains("owns"));
+			}
+		}
+	}
+}

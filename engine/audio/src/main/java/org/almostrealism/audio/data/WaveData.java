@@ -34,6 +34,7 @@ import org.almostrealism.graph.TimeCell;
 import org.almostrealism.graph.temporal.WaveCell;
 import org.almostrealism.graph.temporal.WaveCellData;
 import org.almostrealism.io.Console;
+import org.almostrealism.time.TemporalFeatures;
 
 import java.io.File;
 import java.io.IOException;
@@ -93,7 +94,7 @@ import java.util.function.Supplier;
  * @see org.almostrealism.audio.WavFile
  * @see org.almostrealism.graph.temporal.WaveCell
  */
-public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatures {
+public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatures, TemporalFeatures {
 	/** When true, uses GPU-accelerated FFT (256 bins); when false, uses CPU FFT (1024 bins). */
 	public static final boolean enableGpu = false;
 
@@ -148,6 +149,16 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				.get();
 		// mfcc = new FeatureComputer(getDefaultFeatureSettings());
 	}
+
+	/**
+	 * Cutoff of the low-pass {@link #mono(int)} applies before lowering the sample rate, as a
+	 * fraction of the new Nyquist frequency: below one, so the filter's transition band ends near
+	 * the frequencies the new rate can represent.
+	 */
+	public static final double ANTI_ALIASING_CUTOFF = 0.9;
+
+	/** Order of the windowed-sinc low-pass {@link #mono(int)} applies before lowering the sample rate. */
+	public static final int ANTI_ALIASING_ORDER = 128;
 
 	/** The underlying audio sample data stored as a PackedCollection. */
 	private PackedCollection collection;
@@ -393,6 +404,44 @@ public class WaveData implements Destroyable, SamplingFeatures, CollectionFeatur
 				multiply(fraction, subtract(rightValues, leftValues))).evaluate();
 
 		return new WaveData(result, sampleRate);
+	}
+
+	/**
+	 * Returns this audio mixed down to one channel at the given sample rate, as a model whose
+	 * front end expects mono audio at a fixed rate is fed. When the rate is lower than this
+	 * audio's, the mixdown is first low-passed at {@link #ANTI_ALIASING_CUTOFF} of the new Nyquist
+	 * frequency with a windowed-sinc filter of order {@link #ANTI_ALIASING_ORDER}, so the content
+	 * the new rate cannot represent is attenuated rather than folded into the band below it, as
+	 * {@link #resample(int, int)} alone would leave it.
+	 *
+	 * <p>Mono audio already at the given rate is returned itself; any other result is a new
+	 * {@link WaveData} the caller owns, so a caller releases the result only when it is not this
+	 * audio.</p>
+	 *
+	 * @param sampleRate the desired sample rate in Hz
+	 * @return mono audio at {@code sampleRate}
+	 * @throws IllegalArgumentException if either sample rate is not positive
+	 */
+	public WaveData mono(int sampleRate) {
+		if (sampleRate <= 0 || getSampleRate() <= 0) {
+			throw new IllegalArgumentException("Sample rates must be positive");
+		}
+
+		boolean filter = sampleRate < getSampleRate();
+		if (getChannelCount() == 1 && sampleRate == getSampleRate()) {
+			return this;
+		} else if (getChannelCount() == 1 && !filter) {
+			return resample(0, sampleRate);
+		}
+
+		CollectionProducer signal = filter ? c(lowPass(mono(), c(ANTI_ALIASING_CUTOFF * sampleRate / 2.0),
+				getSampleRate(), ANTI_ALIASING_ORDER)) : mono();
+		WaveData mixdown = new WaveData(signal.evaluate(), getSampleRate());
+		if (sampleRate == getSampleRate()) return mixdown;
+
+		try (mixdown) {
+			return mixdown.resample(0, sampleRate);
+		}
 	}
 
 	/**

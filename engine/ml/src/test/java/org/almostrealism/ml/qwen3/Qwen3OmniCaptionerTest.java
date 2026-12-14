@@ -1,0 +1,160 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
+package org.almostrealism.ml.qwen3;
+
+import org.almostrealism.util.TestDepth;
+import org.almostrealism.util.TestSuiteBase;
+import org.almostrealism.util.TestUtils;
+import org.junit.Assert;
+import org.junit.Assume;
+import org.junit.Test;
+
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+/**
+ * Captions a clip with the published Qwen3-Omni-30B-A3B-Captioner checkpoint through
+ * {@link Qwen3OmniCaptioner} and compares the result with
+ * {@code engine/ml/scripts/qwen3_omni_caption_reference.py}, a numpy transcription of the reference
+ * processor, audio encoder and text decoder that shares no code with the framework.
+ *
+ * <p>The clip is the scripts' {@code synthetic_wave} of 48000 samples, three seconds at 16 kHz,
+ * which the encoder turns into 39 rows. Greedy decoding must choose the reference's tokens at
+ * every one of 32 steps; the closest pair of leading logits the reference meets along the way is
+ * 0.034 apart, well beyond the agreement of the two decoders' logits. The expected values were
+ * produced by</p>
+ *
+ * <pre>
+ * python3 qwen3_omni_caption_reference.py &lt;checkpoint&gt; --synthetic-wave 48000 --generate 32
+ * </pre>
+ */
+public class Qwen3OmniCaptionerTest extends TestSuiteBase {
+
+	/** Directory the published checkpoint was downloaded to. */
+	private static final String CHECKPOINT = "/Users/Shared/models/Qwen3-Omni-30B-A3B-Captioner";
+
+	/** Number of samples of the synthetic clip. */
+	private static final int SAMPLES = 48000;
+
+	/** Number of rows the encoder produces for the clip. */
+	private static final int ROWS = 39;
+
+	/** The reference's greedy caption of the clip, as token ids. */
+	private static final int[] CAPTION = {
+			785, 7699, 12327, 12033, 448, 458, 42977, 40980, 315, 264, 17361, 11, 3347, 78312, 14346,
+			16232, 11, 7069, 21274, 279, 10362, 5330, 2041, 894, 15016, 3419, 476, 34188, 16800, 13,
+			1096, 16232
+	};
+
+	/** The reference's decoding of {@link #CAPTION}. */
+	private static final String CAPTION_TEXT = "The audio clip begins with an abrupt onset of a loud,"
+			+ " low-frequency electronic tone, immediately filling the soundscape without any fade-in"
+			+ " or ambient introduction. This tone";
+
+	/**
+	 * The tokenizer read from the checkpoint encodes the chat template's prompt for a clip to the
+	 * reference's ids, its markers each to their own added token, and decodes the reference's
+	 * caption to the reference's text.
+	 */
+	@Test(timeout = 120000)
+	public void tokenizerFollowsReference() throws Exception {
+		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT,
+				Files.exists(Paths.get(CHECKPOINT, "vocab.json")));
+		Qwen3Tokenizer tokenizer = Qwen3Tokenizer.fromCheckpoint(CHECKPOINT);
+
+		int[] expected = new int[ROWS + 10];
+		System.arraycopy(new int[] { 151644, 872, 198, 151669 }, 0, expected, 0, 4);
+		Arrays.fill(expected, 4, 4 + ROWS, 151675);
+		System.arraycopy(new int[] { 151670, 151645, 198, 151644, 77091, 198 }, 0, expected, 4 + ROWS, 6);
+
+		int[] prompt = tokenizer.encode("<|im_start|>user\n<|audio_start|>" + "<|audio_pad|>".repeat(ROWS)
+				+ "<|audio_end|><|im_end|>\n<|im_start|>assistant\n", false, false);
+		Assert.assertArrayEquals(expected, prompt);
+		Assert.assertEquals(CAPTION_TEXT, tokenizer.decode(CAPTION));
+		Assert.assertArrayEquals(CAPTION, tokenizer.encode(CAPTION_TEXT, false, false));
+	}
+
+	/**
+	 * Decoding keeps its pace: over two sequences of 300 tokens with a clip captioned between them,
+	 * timed in blocks of 50 steps, no block after the first of its sequence takes more than twice as
+	 * long per step as any other. A library is captioned by one long-lived captioner, so a sequence
+	 * that decodes several times slower than another makes some captions take many times longer.
+	 */
+	@Test(timeout = 2400000)
+	@TestDepth(3)
+	public void decodingKeepsItsPace() throws Exception {
+		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
+		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
+
+		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(CHECKPOINT, 30.0, 300)) {
+			Integer[] prompt = Arrays.stream(captioner.getTokenizer().encode(
+							"<|im_start|>user\nDescribe a bass loop.<|im_end|>\n<|im_start|>assistant\n", false, false))
+					.boxed().toArray(Integer[]::new);
+
+			List<Double> blocks = new ArrayList<>();
+			for (int round = 0; round < 2; round++) {
+				if (round > 0) captioner.captionTokens(Qwen3OmniAudioEncoderTest.syntheticWave(SAMPLES), 8);
+
+				long[] start = { System.currentTimeMillis() };
+				int[] step = { 0 };
+				captioner.getAutoregressiveModel().generate(prompt, 300, token -> {
+					if (++step[0] % 50 == 0) {
+						long now = System.currentTimeMillis();
+						blocks.add((now - start[0]) / 50.0);
+						start[0] = now;
+					}
+					return false;
+				});
+			}
+
+			log("msPerStep=" + blocks);
+			List<Double> steady = new ArrayList<>(blocks);
+			steady.remove(blocks.size() / 2);
+			steady.remove(0);
+			double fastest = steady.stream().mapToDouble(Double::doubleValue).min().orElseThrow();
+			double slowest = steady.stream().mapToDouble(Double::doubleValue).max().orElseThrow();
+			Assert.assertTrue("steps took from " + fastest + " to " + slowest + " ms", slowest <= 2 * fastest);
+		}
+	}
+
+	/** The captioner's prompt for the clip and its greedy caption agree with the reference. */
+	@Test(timeout = 2400000)
+	@TestDepth(3)
+	public void captionMatchesReference() throws Exception {
+		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
+		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
+
+		long start = System.currentTimeMillis();
+		try (Qwen3OmniCaptioner captioner = Qwen3OmniCaptioner.load(CHECKPOINT,
+				SAMPLES / (double) Qwen3OmniAudioConfig.WHISPER_SAMPLE_RATE, CAPTION.length)) {
+			log("loadMillis=" + (System.currentTimeMillis() - start));
+			Assert.assertEquals(SAMPLES, captioner.getMaxSamples());
+			Assert.assertEquals(ROWS + 10, captioner.prompt(ROWS).length);
+
+			start = System.currentTimeMillis();
+			int[] caption = captioner.captionTokens(Qwen3OmniAudioEncoderTest.syntheticWave(SAMPLES),
+					CAPTION.length);
+			log("captionMillis=" + (System.currentTimeMillis() - start));
+			log("caption=" + Arrays.toString(caption));
+			log("text=" + captioner.getTokenizer().decode(caption));
+			Assert.assertArrayEquals(CAPTION, caption);
+		}
+	}
+}

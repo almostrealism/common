@@ -17,7 +17,11 @@
 package org.almostrealism.ml;
 
 import io.almostrealism.lifecycle.Destroyable;
+import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
+import io.almostrealism.code.MemoryProvider;
+import org.almostrealism.hardware.Hardware;
+import org.almostrealism.hardware.OperationList;
 import org.almostrealism.io.ConsoleFeatures;
 import org.almostrealism.model.WeightGroup;
 import org.almostrealism.persist.assets.Asset;
@@ -107,6 +111,12 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * weights the root dictionary (and any sibling group) still rely on.
 	 */
 	private final boolean owning;
+
+	/**
+	 * The collections {@link #stackMembers} laid groups out in. The entries of their members are
+	 * views of these, which releasing a view does not release, so {@link #destroy()} releases them.
+	 */
+	private final List<PackedCollection> stacks = new ArrayList<>();
 
 	/**
 	 * Create a {@link StateDictionary} by loading weights from the specified directory.
@@ -446,6 +456,98 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	}
 
 	/**
+	 * Lays out the members of a group contiguously: for each weight name the members share, one
+	 * new collection holds every member's tensor as a row, in {@link #members() member order}, and
+	 * each member's entry becomes a view of its row. The members' original tensors are released, so
+	 * the layout costs no memory beyond the weights themselves once it is done.
+	 *
+	 * <p>{@link WeightGroup#stacked} of a group laid out this way reads the rows in place as one
+	 * tensor. A computation that chooses among the members at run time, such as a PDSL
+	 * {@code mixture}, then takes a single argument for each weight name rather than one for every
+	 * member, which a backend with a small limit on kernel arguments requires.</p>
+	 *
+	 * <p>The rows are filled by one compiled assignment per member, all of the same program, run
+	 * one after another rather than compiled into a single kernel, which would take every member
+	 * as an argument. A
+	 * {@link #group} taken before the layout keeps the released tensors, so the layout is done
+	 * before the groups that read the members are taken.</p>
+	 *
+	 * @param name a name, or dotted path of names, of a group within this dictionary
+	 * @throws IllegalStateException    if this dictionary is a non-owning {@link #group} view
+	 * @throws IllegalArgumentException if the group has no members, or a member lacks a weight
+	 *                                  the first member has or holds it in another shape
+	 */
+	public void stackMembers(String name) {
+		if (!owning) {
+			throw new IllegalStateException("Only the dictionary that owns its weights can lay them out");
+		}
+
+		StateDictionary group = group(name);
+		List<String> members = group.members();
+		String first = group.firstMember("lay out the members of " + name);
+		Ops o = Ops.o();
+		for (String key : group.group(first).keySet()) {
+			PackedCollection stack = new PackedCollection(
+					group.group(first).require(key).getShape().prependDimension(members.size()));
+			stacks.add(stack);
+			int size = stack.getShape().subset(1).getTotalSize();
+
+			OperationList fill = new OperationList("stackMembers", false);
+			List<PackedCollection> rows = new ArrayList<>(members.size());
+			for (int i = 0; i < members.size(); i++) {
+				PackedCollection weight = group.group(members.get(i)).require(key);
+				if (!weight.getShape().equalsIgnoreAxis(stack.getShape().subset(1))) {
+					throw new IllegalArgumentException("Cannot lay out " + key + " of " + name + ": member "
+							+ members.get(i) + " has shape " + weight.getShape());
+				}
+
+				PackedCollection row = stack.range(weight.getShape(), i * size);
+				fill.add(o.a(o.cp(row), o.cp(weight)));
+				rows.add(row);
+			}
+
+			Runnable run = fill.get();
+			run.run();
+			Destroyable.destroy(run);
+
+			for (int i = 0; i < members.size(); i++) {
+				String path = name + "." + members.get(i) + "." + key;
+				weights.put(path, rows.get(i)).destroy();
+			}
+		}
+	}
+
+	/**
+	 * Moves every weight of a group into the memory the local hardware's kernels read, so that no
+	 * kernel has to stage it there when it runs. A weight read from a checkpoint stays in the
+	 * checkpoint's own memory until a kernel needs it; one larger than the
+	 * {@link org.almostrealism.hardware.mem.MemoryReplacementManager staging threshold} then moves
+	 * for good, but a smaller one (a norm, a router, a narrow projection) is copied in again for
+	 * every dispatch that reads it. A model that runs many steps moves its weights first.
+	 *
+	 * <p>The tensors move in place, so every {@link #group} that shares them sees the move. A weight
+	 * already in kernel memory, such as a row {@link #stackMembers laid out} on a device, is left
+	 * where it is.</p>
+	 *
+	 * @param name a name, or dotted path of names, of a group within this dictionary, or empty for
+	 *             every weight
+	 * @throws IllegalStateException if this dictionary is a non-owning {@link #group} view
+	 */
+	public void moveToKernelMemory(String name) {
+		if (!owning) {
+			throw new IllegalStateException("Only the dictionary that owns its weights can move them");
+		}
+
+		MemoryProvider<?> kernel = Hardware.getLocalHardware().getDataContext().getKernelMemoryProvider();
+		String prefix = name.isEmpty() ? "" : name + ".";
+		weights.forEach((key, weight) -> {
+			if (key.startsWith(prefix) && weight.getRootDelegate().getMem().getProvider() != kernel) {
+				weight.getRootDelegate().reallocate(kernel);
+			}
+		});
+	}
+
+	/**
 	 * Returns the names at the top of this dictionary's dotted hierarchy, in order: the
 	 * {@link #group} names that, with the weights named directly, make up the dictionary. Names
 	 * that are all whole numbers, such as the layers of a checkpoint's {@code model.layers}, are
@@ -615,5 +717,8 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 			weights.clear();
 			weights = null;
 		}
+
+		stacks.forEach(PackedCollection::destroy);
+		stacks.clear();
 	}
 }

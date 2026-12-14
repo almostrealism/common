@@ -193,6 +193,9 @@ double duration = data.getDuration();
 // Get sample data
 PackedCollection samples = data.getCollection();
 
+// Mix down to one channel at a model's rate, low-passed first when the rate is lower
+WaveData mono = data.mono(16000);
+
 // Perform FFT analysis (1024 bins)
 PackedCollection spectrum = data.getFrequencyDomain(position);
 

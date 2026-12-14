@@ -17,6 +17,7 @@
 package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Assert;
@@ -137,5 +138,73 @@ public class WaveDataResampleTest extends TestSuiteBase {
 		} catch (IllegalArgumentException expected) {
 			// expected
 		}
+	}
+
+	/** {@link WaveData#mono(int)} at the same rate averages the channels of multi-channel audio. */
+	@Test(timeout = 60000)
+	public void monoAtTheSameRateAveragesTheChannels() {
+		WaveData stereo = new WaveData(PackedCollection.of(1.0, 2.0, 3.0, 3.0, 2.0, -1.0).reshape(2, 3), 32000);
+		WaveData mono = stereo.mono(32000);
+		Assert.assertEquals(32000, mono.getSampleRate());
+		Assert.assertArrayEquals(new double[] { 2.0, 2.0, 1.0 },
+				mono.getChannelData(0).toArray(0, mono.getFrameCount()), 1e-6);
+	}
+
+	/** {@link WaveData#mono(int)} returns mono audio already at the rate itself. */
+	@Test(timeout = 60000)
+	public void monoOfMonoAtTheSameRateIsUnchanged() {
+		WaveData audio = mono(PackedCollection.of(0.5, -0.25, 0.375), 32000);
+		WaveData mono = audio.mono(32000);
+		Assert.assertSame(audio, mono);
+		Assert.assertArrayEquals(new double[] { 0.5, -0.25, 0.375 },
+				mono.getChannelData(0).toArray(0, mono.getFrameCount()), 0.0);
+	}
+
+	/**
+	 * {@link WaveData#mono(int)} at a lower rate keeps a tone the new rate can represent and
+	 * attenuates one it cannot, instead of folding it into the band below the new Nyquist
+	 * frequency: from 44.1 kHz to 16 kHz, a 1 kHz tone in one channel survives at half its
+	 * amplitude (the mixdown averages it with the other channel), while a 12 kHz tone in the
+	 * other, which plain resampling folds to 4 kHz, all but vanishes.
+	 */
+	@Test(timeout = 60000)
+	public void monoAtALowerRateAttenuatesWhatTheRateCannotRepresent() {
+		int frames = 44100;
+		CollectionProducer time = integers(0, frames).multiply(c(2 * Math.PI / 44100));
+		PackedCollection samples = concat(0,
+				sin(time.multiply(c(1000.0))).reshape(shape(1, frames)),
+				sin(time.multiply(c(12000.0))).reshape(shape(1, frames))).evaluate();
+
+		WaveData mono = new WaveData(samples.reshape(2, frames), 44100).mono(16000);
+		Assert.assertEquals(16000, mono.getSampleRate());
+		Assert.assertEquals(16000, mono.getFrameCount());
+
+		double[] output = mono.getChannelData(0).toArray(0, mono.getFrameCount());
+		double kept = amplitude(output, 1000.0, 16000);
+		double folded = amplitude(output, 4000.0, 16000);
+		log("kept=" + kept + " folded=" + folded);
+		Assert.assertEquals(0.5, kept, 0.02);
+		Assert.assertTrue("folded tone of amplitude " + folded, folded < 0.01);
+	}
+
+	/**
+	 * The amplitude of one frequency in the middle half of a signal, as a single DFT bin.
+	 *
+	 * @param signal     the samples
+	 * @param frequency  the frequency, in Hz
+	 * @param sampleRate the sample rate, in Hz
+	 * @return the amplitude
+	 */
+	private static double amplitude(double[] signal, double frequency, int sampleRate) {
+		int start = signal.length / 4;
+		int length = signal.length / 2;
+		double re = 0;
+		double im = 0;
+		for (int i = start; i < start + length; i++) {
+			double angle = 2 * Math.PI * frequency * i / sampleRate;
+			re += signal[i] * Math.cos(angle);
+			im += signal[i] * Math.sin(angle);
+		}
+		return 2 * Math.hypot(re, im) / length;
 	}
 }

@@ -25,6 +25,7 @@ import org.almostrealism.Ops;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.model.CompiledModel;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
@@ -32,6 +33,7 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
 
@@ -387,6 +389,36 @@ public class AutoregressiveModel<T> implements Destroyable {
 
 		advance();
 		return currentToken;
+	}
+
+	/**
+	 * Starts a new sequence with a prompt and continues it, one {@link #next() step} at a time,
+	 * until a stop token is generated or {@code limit} tokens have been.
+	 *
+	 * @param prompt the prompt, at least one token
+	 * @param limit  the most tokens to generate
+	 * @param stop   whether a generated token ends the continuation; that token is included
+	 * @return the generated tokens, in order
+	 * @throws IllegalArgumentException if the prompt is empty
+	 */
+	public List<T> generate(T[] prompt, int limit, Predicate<T> stop) {
+		if (prompt.length == 0) {
+			throw new IllegalArgumentException("A prompt needs at least one token");
+		}
+
+		reset();
+		setPrompt(prompt, prompt.length);
+		for (int i = 0; i < prompt.length; i++) {
+			next();
+		}
+
+		List<T> generated = new ArrayList<>();
+		while (generated.size() < limit) {
+			generated.add(next());
+			if (stop.test(generated.get(generated.size() - 1))) break;
+		}
+
+		return generated;
 	}
 
 	/**
