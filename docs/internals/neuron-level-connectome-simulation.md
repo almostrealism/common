@@ -552,11 +552,9 @@ Point E, `--min-count 1`, 0.153 mV:
 | 200 Hz | 6,478 | 104.1 Hz, 30/30, 30.7 / 1.4 ms | **0 Hz, 0/30** |
 
 Point F, the paper's rule: the mean MN9 ratio, rate under 100 Hz over rate under 200 Hz, is
-87.2 / 100.0 = 0.873 at point A and 32.9 / 52.1 = 0.632 at point E. Point A is within the
+87.22 / 99.95 = 0.873 at point A and 32.9 / 52.1 = 0.632 at point E. Point A is within the
 0.72–0.88 band, so under the pre-registered procedure point F **is** point A (0.275 mV), with the
 result above, and no 10-trial search was run.
-
-<!-- TODO(review): 87.2 / 100.0 as printed is 0.872, not 0.873 (an earlier progress note recorded 0.872); confirm from the point A summarize output. -->
 
 Verdicts against the pre-registered criteria (every point is judged at both rates):
 
