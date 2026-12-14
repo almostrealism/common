@@ -1,0 +1,344 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.controller;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import io.flowtree.PrivateReferenceDetector;
+import io.flowtree.github.CommitStatus;
+import io.flowtree.github.GitHubProxyHandler;
+import io.flowtree.jobs.BlockReport;
+import io.flowtree.jobs.CodingAgentJobEvent;
+import io.flowtree.jobs.JobCompletionEvent;
+import io.flowtree.workstream.Workstream;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.After;
+import org.junit.Assert;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Proves that a remediation pass which ended blocked or failed without a commit
+ * is recorded on its pull request — a failing {@code remediation-outcome}
+ * status on the head commit, which the labeller reads as
+ * {@code ci: needs attention}, and a comment carrying the agent's reason with
+ * every private reference removed — and that nothing is recorded for a pass
+ * that pushed, succeeded, or was overtaken by a newer head commit.
+ *
+ * <p>GitHub is a loopback stub; the reports run on the calling thread.</p>
+ */
+public class RemediationOutcomeReporterTest extends TestSuiteBase {
+
+    /** The pull request's head commit the stub reports. */
+    private static final String HEAD = "abc123";
+
+    /** A private repository the write guard knows about (fictional). */
+    private static final String PRIVATE_REPO = "secretco/vault";
+
+    /** The stub GitHub API. */
+    private HttpServer server;
+
+    /** Every write the stub received, as {@code path + "\n" + body}. */
+    private final List<String> writes = new ArrayList<>();
+
+    /** Status writes whose body contains this text are refused with HTTP 422; {@code null} refuses none. */
+    private volatile String refuseStatusesContaining;
+
+    /** Every status write the stub refused. */
+    private final List<String> refused = new ArrayList<>();
+
+    /** The reporter under test, pointed at the stub. */
+    private RemediationOutcomeReporter reporter;
+
+    /** Starts the stub and builds a reporter for the workstream {@code ws-1}. */
+    @Before
+    public void startStub() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", this::handle);
+        server.start();
+        GitHubProxyHandler github = new GitHubProxyHandler(Map.of("acme", "tok"),
+                "http://127.0.0.1:" + server.getAddress().getPort(),
+                new PrivateReferenceDetector(List.of(), List.of(PRIVATE_REPO)));
+        Workstream workstream = new Workstream("ws-1", "C1", "widgets");
+        workstream.setRepoUrl("https://github.com/acme/widgets.git");
+        workstream.setDefaultBranch("feature/x");
+        reporter = new RemediationOutcomeReporter(github,
+                id -> "ws-1".equals(id) ? workstream : null, Runnable::run);
+    }
+
+    /** Stops the stub. */
+    @After
+    public void stopStub() {
+        server.stop(0);
+    }
+
+    /**
+     * Answers the pull request listing with one open pull request whose head is
+     * {@link #HEAD}, and accepts every status and comment write.
+     */
+    private void handle(HttpExchange exchange) throws IOException {
+        String path = exchange.getRequestURI().getPath();
+        String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        String response;
+        int code;
+        if ("GET".equals(exchange.getRequestMethod()) && path.endsWith("/pulls")) {
+            code = 200;
+            response = "[{\"number\":5,\"state\":\"open\",\"head\":{\"ref\":\"feature/x\",\"sha\":\""
+                    + HEAD + "\"}}]";
+        } else if (path.contains("/statuses/") && refuseStatusesContaining != null
+                && body.contains(refuseStatusesContaining)) {
+            synchronized (refused) {
+                refused.add(path + "\n" + body);
+            }
+            code = 422;
+            response = "{\"message\":\"refused\"}";
+        } else {
+            synchronized (writes) {
+                writes.add(path + "\n" + body);
+            }
+            code = 201;
+            response = "{}";
+        }
+        byte[] bytes = response.getBytes(StandardCharsets.UTF_8);
+        exchange.sendResponseHeaders(code, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    /** Returns the writes made to paths containing {@code fragment}. */
+    private List<String> writesTo(String fragment) {
+        List<String> matched = new ArrayList<>();
+        synchronized (writes) {
+            for (String write : writes) {
+                if (write.startsWith("/repos/acme/widgets/" + fragment)) matched.add(write);
+            }
+        }
+        return matched;
+    }
+
+    /** A blocked event with the given detail. */
+    private static JobCompletionEvent blocked(String detail) {
+        return CodingAgentJobEvent.blocked("job-1", "Review the branch",
+                new BlockReport(BlockReport.ALREADY_DONE, detail, false));
+    }
+
+    /** A blocked review marks the head commit and comments with the agent's reason. */
+    @Test(timeout = 30000)
+    public void blockedPassMarksTheHeadAndComments() {
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                blocked("The branch is superseded by master."));
+
+        List<String> statuses = writesTo("statuses/" + HEAD);
+        Assert.assertEquals(1, statuses.size());
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"context\":\"remediation-outcome\""));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"state\":\"failure\""));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("BLOCKED (already_done)"));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("superseded by master"));
+
+        List<String> comments = writesTo("issues/5/comments");
+        Assert.assertEquals(1, comments.size());
+        Assert.assertTrue(comments.get(0), comments.get(0).contains("superseded by master"));
+        Assert.assertTrue(comments.get(0), comments.get(0).contains("ci: needs attention"));
+    }
+
+    /** A failed fix is reported with its error message. */
+    @Test(timeout = 30000)
+    public void failedPassIsReported() {
+        reporter.report(new RemediationPass("job-1", "ws-1", null),
+                JobCompletionEvent.failed("job-1", "Resolve test failures", "the agent exited", null));
+        Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
+        Assert.assertTrue(writesTo("statuses/" + HEAD).get(0).contains("FAILED: the agent exited"));
+    }
+
+    /**
+     * The reason reaches a public repository with private repository links,
+     * session ids and bare controller ids removed.
+     */
+    @Test(timeout = 30000)
+    public void privateReferencesAreRemoved() {
+        String session = "session_" + "01Abc9xyzQ";
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), blocked(
+                "See https://github.com/" + PRIVATE_REPO + "/pull/3 and " + session
+                        + "; workstream 12345678-0000-0000-0000-000000000000 owns it."));
+
+        List<String> all = new ArrayList<>(writesTo("statuses/"));
+        all.addAll(writesTo("issues/5/comments"));
+        Assert.assertEquals(2, all.size());
+        for (String write : all) {
+            Assert.assertFalse(write, write.contains(PRIVATE_REPO));
+            Assert.assertFalse(write, write.contains(session));
+            Assert.assertFalse(write, write.contains("12345678-0000"));
+        }
+    }
+
+    /**
+     * A status carrying the agent's reason that GitHub refuses is written again
+     * with the outcome alone, so the head is still marked and the labeller does
+     * not keep reporting an agent at work; the comment keeps the reason.
+     */
+    @Test(timeout = 30000)
+    public void aRefusedStatusIsRetriedWithoutTheReason() {
+        refuseStatusesContaining = "superseded by master";
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                blocked("The branch is superseded by master."));
+
+        Assert.assertEquals(1, refused.size());
+        List<String> statuses = writesTo("statuses/" + HEAD);
+        Assert.assertEquals(1, statuses.size());
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"context\":\"remediation-outcome\""));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"state\":\"failure\""));
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"description\":\"BLOCKED (already_done)\""));
+        Assert.assertFalse(statuses.get(0), statuses.get(0).contains("superseded"));
+
+        List<String> comments = writesTo("issues/5/comments");
+        Assert.assertEquals(1, comments.size());
+        Assert.assertTrue(comments.get(0), comments.get(0).contains("superseded by master"));
+    }
+
+    /** An accepted status is written once, with no retry. */
+    @Test(timeout = 30000)
+    public void anAcceptedStatusIsNotRetried() {
+        refuseStatusesContaining = "text the reason does not contain";
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), blocked("nothing to do"));
+        Assert.assertTrue(refused.isEmpty());
+        Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
+    }
+
+    /** The status description is the outcome and the reason, whitespace collapsed; without a reason, the outcome. */
+    @Test(timeout = 30000)
+    public void theStatusDescribesTheOutcome() {
+        JobCompletionEvent event = blocked("line one\n\n  line two");
+        Assert.assertEquals("BLOCKED (already_done): line one line two",
+                reporter.status(event, "line one\n\n  line two").description());
+        Assert.assertEquals("BLOCKED (already_done)", reporter.status(event, null).description());
+        Assert.assertEquals(RemediationOutcomeReporter.STATUS_CONTEXT, reporter.status(event, null).context());
+    }
+
+    /** A head that moved past the pass's commit is not marked. */
+    @Test(timeout = 30000)
+    public void aNewerHeadIsNotMarked() {
+        reporter.report(new RemediationPass("job-1", "ws-1", "def456"), blocked("stale"));
+        Assert.assertTrue(writesTo("").isEmpty());
+    }
+
+    /** A pass that succeeded is not a stopped pass. */
+    @Test(timeout = 30000)
+    public void aSuccessfulPassIsNotReported() {
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                JobCompletionEvent.success("job-1", "Review the branch"));
+        Assert.assertTrue(writesTo("").isEmpty());
+    }
+
+    /**
+     * A failed pass that still committed or pushed changed its branch, so a new
+     * pipeline run re-derives the label; nothing is reported for it.
+     */
+    @Test(timeout = 30000)
+    public void aFailedPassThatCommittedIsNotReported() {
+        JobCompletionEvent committed = JobCompletionEvent.failed("job-1", "Resolve test failures",
+                "push rejected", null).withGitInfo("feature/x", "fff999", List.of(), List.of(), false);
+        Assert.assertFalse(committed.isStoppedWithoutChange());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), committed);
+
+        JobCompletionEvent pushed = JobCompletionEvent.failed("job-1", "Resolve test failures",
+                "late failure", null).withGitInfo("feature/x", null, List.of("A.java"), List.of(), true);
+        Assert.assertFalse(pushed.isStoppedWithoutChange());
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD), pushed);
+
+        Assert.assertTrue(writesTo("").isEmpty());
+    }
+
+    /** A pass whose event carries no reason says so rather than writing an empty description. */
+    @Test(timeout = 30000)
+    public void aMissingReasonIsNamed() {
+        reporter.report(new RemediationPass("job-1", "ws-1", HEAD),
+                JobCompletionEvent.failed("job-1", "Resolve test failures", "   ", null));
+        List<String> statuses = writesTo("statuses/" + HEAD);
+        Assert.assertEquals(1, statuses.size());
+        Assert.assertTrue(statuses.get(0), statuses.get(0).contains("\"description\":\"FAILED: no reason was given\""));
+    }
+
+    /**
+     * A pass is about the head it was sent for, compared without regard to case;
+     * a pass that named no commit is about any head; a different head is not.
+     */
+    @Test(timeout = 30000)
+    public void aPassIsAboutOnlyItsTriggerCommit() {
+        Assert.assertTrue(new RemediationPass("j", "w", "ABC123").isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", "w", "abc124").isAbout(HEAD));
+        Assert.assertFalse(new RemediationPass("j", "w", HEAD).isAbout(null));
+        Assert.assertTrue(new RemediationPass("j", "w", null).isAbout(HEAD));
+        Assert.assertTrue(new RemediationPass("j", "w", "").isAbout(HEAD));
+    }
+
+    /**
+     * A description longer than GitHub accepts is cut to the limit with an
+     * ellipsis; one at the limit is sent whole; a missing one is sent empty.
+     */
+    @Test(timeout = 30000)
+    public void aLongStatusDescriptionIsShortened() {
+        String atLimit = "x".repeat(CommitStatus.MAX_DESCRIPTION);
+        Assert.assertTrue(new CommitStatus("c", CommitStatus.FAILURE, atLimit).toJson()
+                .contains("\"description\":\"" + atLimit + "\""));
+
+        String json = new CommitStatus("c", CommitStatus.FAILURE, atLimit + "y").toJson();
+        Assert.assertTrue(json, json.contains("\"description\":\""
+                + "x".repeat(CommitStatus.MAX_DESCRIPTION - 1) + "…\""));
+
+        Assert.assertEquals("{\"state\":\"failure\",\"context\":\"c\",\"description\":\"\"}",
+                new CommitStatus("c", CommitStatus.FAILURE, null).toJson());
+    }
+
+    /**
+     * Through the lifecycle recorder: a registered remediation pass that ends
+     * blocked is reported; an unregistered job (a person's work) is not.
+     */
+    @Test(timeout = 30000)
+    public void theRecorderReportsOnlyRegisteredPasses() throws Exception {
+        File dir = Files.createTempDirectory("rem-outcome").toFile();
+        dir.deleteOnExit();
+        RemediationStateStore store = new RemediationStateStore(
+                new File(dir, "remediation").getAbsolutePath());
+        store.initialize();
+        try {
+            JobLifecycleRecorder recorder = new JobLifecycleRecorder(null, store, reporter);
+            store.registerJob(new RemediationPass("job-1", "ws-1", HEAD));
+            Assert.assertEquals(HEAD, store.registeredPass("job-1").triggerCommit());
+
+            recorder.recordTerminal("ws-1", CodingAgentJobEvent.blocked("job-2", "person",
+                    new BlockReport(BlockReport.OUT_OF_SCOPE, "not mine", false)));
+            Assert.assertTrue("an unregistered job is not reported", writesTo("").isEmpty());
+
+            recorder.recordTerminal("ws-1", blocked("nothing left to do"));
+            Assert.assertEquals(1, writesTo("statuses/" + HEAD).size());
+            Assert.assertNull("the registration is finished with", store.registeredPass("job-1"));
+        } finally {
+            store.close();
+        }
+    }
+}

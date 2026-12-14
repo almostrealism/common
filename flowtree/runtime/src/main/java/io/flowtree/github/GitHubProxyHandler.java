@@ -867,6 +867,26 @@ public class GitHubProxyHandler implements ConsoleFeatures {
     }
 
     /**
+     * Sets a commit status on {@code sha}, the record a GitHub Actions reader
+     * holding no controller credentials (the pull request labeller) can see.
+     *
+     * @param ownerRepo   the {@code owner/repo} path component
+     * @param sha         the commit to mark
+     * @param status      the status context, state and description to set
+     * @param token       the GitHub API bearer token
+     * @return {@code true} when GitHub accepted the status
+     */
+    public boolean setCommitStatus(String ownerRepo, String sha, CommitStatus status, String token) {
+        ApiResponse response = apiPost(apiRoot + "/repos/" + ownerRepo + "/statuses/" + sha,
+                status.toJson(), token);
+        if (response == null) return false;
+        if (response.status() == 201) return true;
+        log("GitHub status " + status.context() + " on " + sha + " returned HTTP "
+                + response.status() + ": " + response.excerpt());
+        return false;
+    }
+
+    /**
      * Returns the commit SHA at the head of {@code branch}.
      *
      * @param ownerRepo the {@code owner/repo} path component

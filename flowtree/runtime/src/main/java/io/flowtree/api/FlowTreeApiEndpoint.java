@@ -55,6 +55,7 @@ import io.flowtree.tracker.TrackerService;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.RemediationBudgetGuard;
 import io.flowtree.controller.RemediationEscalation;
+import io.flowtree.controller.RemediationOutcomeReporter;
 import io.flowtree.controller.RemediationStateStore;
 import io.flowtree.controller.PendingJob;
 import io.flowtree.submission.ResourceLimitOverrides;
@@ -600,7 +601,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         RemediationEscalation escalation =
                 new RemediationEscalation(githubProxyHandler::escalationFor);
         this.remediationGuard = RemediationBudgetGuard.forChannel(store, notifiers, escalation);
-        this.jobLifecycleRecorder = new JobLifecycleRecorder(statsQueryHandler.store(), store);
+        this.jobLifecycleRecorder = new JobLifecycleRecorder(statsQueryHandler.store(), store,
+                new RemediationOutcomeReporter(githubProxyHandler, notifiers::workstreamFor));
     }
 
     /**
@@ -1046,8 +1048,8 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
         // rejections above: the gate counts the pass and records it as dispatched,
         // so a pass recorded but never queued would make a retry look like a repeat.
         boolean remediationPass = JsonFieldExtractor.getBoolean(body, "remediationPass", false);
-        String remediationSkip = remediationGuard.skipReason(workstreamId, remediationPass,
-                JsonFieldExtractor.extractString(body, "triggerCommit"),
+        String triggerCommit = JsonFieldExtractor.extractString(body, "triggerCommit");
+        String remediationSkip = remediationGuard.skipReason(workstreamId, remediationPass, triggerCommit,
                 JsonFieldExtractor.extractString(body, "description"));
         if (remediationSkip != null) {
             return newFixedLengthResponse(Response.Status.OK, "application/json", "{\"ok\":true,"
@@ -1245,7 +1247,7 @@ public class FlowTreeApiEndpoint extends NanoHTTPD implements ConsoleFeatures {
                 factory.getDisplaySummary(),
                 JsonFieldExtractor.extractString(body, "submittedBy"),
                 requiredLabels, Instant.now());
-        remediationGuard.dispatched(factory.getTaskId(), workstreamId, remediationPass);
+        remediationGuard.dispatched(factory.getTaskId(), workstreamId, remediationPass, triggerCommit);
         // Persist for restart recovery; cleared at the terminal choke point.
         if (pendingJobRecovery != null) {
             pendingJobRecovery.persist(factory.getTaskId(), factory.toWire());
