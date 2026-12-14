@@ -190,7 +190,7 @@ public class MelFilterBankTest extends TestSuiteBase implements TemporalFeatures
 		cos(integers(0, numMelBands).multiply(2.0 * Math.PI / numMelBands)).multiply(0.5).add(1.0)
 				.into(melEnergies.traverseEach()).evaluate();
 
-		PackedCollection mfccs = mfcc(numMfccCoeffs, melEnergies);
+		PackedCollection mfccs = mfcc(numMfccCoeffs, cp(melEnergies)).evaluate();
 
 		// Verify output size
 		assertEquals("Should have numMfccCoeffs coefficients", numMfccCoeffs, mfccs.getShape().getTotalSize());
@@ -227,7 +227,7 @@ public class MelFilterBankTest extends TestSuiteBase implements TemporalFeatures
 		PackedCollection melEnergies = new PackedCollection(shape(numMelBands));
 		melEnergies.fill(energy);
 
-		PackedCollection mfccs = mfcc(numMfccCoeffs, melEnergies);
+		PackedCollection mfccs = mfcc(numMfccCoeffs, cp(melEnergies)).evaluate();
 
 		// c0 recovers the average log energy, while the higher coefficients
 		// are zero because there is no spectral variation for them to describe
@@ -252,7 +252,43 @@ public class MelFilterBankTest extends TestSuiteBase implements TemporalFeatures
 		PackedCollection melEnergies = new PackedCollection(shape(numMelBands));
 		melEnergies.fill(1.0);
 
-		mfcc(numMfccCoeffs, melEnergies);  // Should throw
+		mfcc(numMfccCoeffs, cp(melEnergies));  // Should throw
+	}
+
+	/**
+	 * MFCCs compose directly onto an unevaluated mel filterbank producer: the whole
+	 * power-spectrum to MFCC chain is one graph evaluated once at the top, and its
+	 * result matches MFCCs computed from separately evaluated mel energies.
+	 */
+	@Test(timeout = 60000)
+	public void testMFCCComposesWithMelFilterBank() {
+		int fftSize = 512;
+		int sampleRate = 16000;
+		int numMelBands = 26;
+		int numMfccCoeffs = 13;
+		int numFreqBins = fftSize / 2 + 1;
+
+		PackedCollection powerSpectrum = new PackedCollection(shape(numFreqBins));
+		cos(integers(0, numFreqBins).multiply(6.0 * Math.PI / numFreqBins)).multiply(0.5).add(1.0)
+				.into(powerSpectrum.traverseEach()).evaluate();
+
+		CollectionProducer melBank = melFilterBank(fftSize, sampleRate, numMelBands, cp(powerSpectrum));
+		CollectionProducer composed = mfcc(numMfccCoeffs, melBank);
+		assertEquals("MFCC producer should declare numMfccCoeffs outputs",
+				numMfccCoeffs, shape(composed).getTotalSize());
+
+		PackedCollection fromGraph = composed.evaluate();
+		PackedCollection melEnergies = melBank.evaluate();
+		PackedCollection fromEnergies = mfcc(numMfccCoeffs, cp(melEnergies)).evaluate();
+
+		boolean hasNonZeroHigherCoeffs = false;
+		for (int i = 0; i < numMfccCoeffs; i++) {
+			assertEquals("Coefficient " + i + " should not depend on where evaluation happens",
+					fromEnergies.toDouble(i), fromGraph.toDouble(i), 1e-5);
+			if (i > 0 && Math.abs(fromGraph.toDouble(i)) > 1e-4) hasNonZeroHigherCoeffs = true;
+		}
+
+		assertTrue("A varying spectrum should give non-zero higher MFCCs", hasNonZeroHigherCoeffs);
 	}
 
 	/**

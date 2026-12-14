@@ -1056,11 +1056,10 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	 * CollectionProducer power = powerSpectrum(complex);
 	 *
 	 * // Apply mel filterbank
-	 * MelFilterBank melBank = melFilterBank(512, 16000, 26, power);
-	 * PackedCollection melEnergies = melBank.get().evaluate();
+	 * CollectionProducer melEnergies = melFilterBank(512, 16000, 26, power);
 	 *
-	 * // Compute 13 MFCCs
-	 * PackedCollection mfccs = mfcc(13, melEnergies);
+	 * // The MFCCs extend the same computation graph; evaluate only at the top level
+	 * PackedCollection mfccs = mfcc(13, melEnergies).evaluate();
 	 * }</pre>
 	 *
 	 * <h3>Typical MFCC Settings</h3>
@@ -1073,11 +1072,12 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 	 * </table>
 	 *
 	 * @param numCoeffs   The number of MFCC coefficients to return (typically 13)
-	 * @param melEnergies The mel filterbank energies from MelFilterBank
-	 * @return A PackedCollection containing the MFCC coefficients
+	 * @param melEnergies The mel filterbank energies, for example from {@link #melFilterBank}
+	 * @return A producer of the {@code numCoeffs} MFCC coefficients
+	 * @throws IllegalArgumentException if {@code numCoeffs} exceeds the number of mel bands
 	 */
-	default PackedCollection mfcc(int numCoeffs, PackedCollection melEnergies) {
-		int numMelBands = melEnergies.getShape().getTotalSize();
+	default CollectionProducer mfcc(int numCoeffs, Producer<PackedCollection> melEnergies) {
+		int numMelBands = shape(melEnergies).getTotalSize();
 
 		if (numCoeffs > numMelBands) {
 			throw new IllegalArgumentException(
@@ -1099,7 +1099,7 @@ public interface SpectrogramFeatures extends SpectralFeatures {
 
 		// Log of mel energies (with epsilon to avoid log(0)) and the DCT are one computation graph
 		return MatrixFeatures.getInstance()
-				.matmul(dctBasis, log(cp(melEnergies).add(c(1e-10))))
-				.reshape(shape(numCoeffs)).evaluate();
+				.matmul(dctBasis, log(c(melEnergies).add(c(1e-10))))
+				.reshape(shape(numCoeffs));
 	}
 }
