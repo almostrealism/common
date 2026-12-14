@@ -706,19 +706,21 @@ public class StateDictionary extends AssetGroup implements WeightGroup, Destroya
 	 * Destroy all loaded weight data this dictionary owns. A {@link #group} is a non-owning view,
 	 * so destroying one clears its own view of the shared tensors without releasing them — the
 	 * root dictionary and any sibling group keep working — while destroying an owning dictionary
-	 * releases the tensors every group drew from.
+	 * releases the tensors every group drew from. The collections {@link #stackMembers(String)}
+	 * laid members out in are released before the weights, which are rows of them, so no row is
+	 * destroyed while the memory it views is still held.
 	 *
 	 * @see PackedCollection#destroy()
 	 */
 	@Override
 	public void destroy() {
+		stacks.forEach(PackedCollection::destroy);
+		stacks.clear();
+
 		if (weights != null) {
 			if (owning) weights.values().forEach(PackedCollection::destroy);
 			weights.clear();
 			weights = null;
 		}
-
-		stacks.forEach(PackedCollection::destroy);
-		stacks.clear();
 	}
 }

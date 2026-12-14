@@ -189,6 +189,8 @@ public class SampleCaptions implements ConsoleFeatures {
 
 	/**
 	 * Captions a library from the command line; see the class description for the arguments.
+	 * The hardware's worker pools keep threads that do not end with this method, so once the
+	 * captioner is released and the captions are saved it ends the process itself.
 	 *
 	 * @param args the checkpoint, the library's root, the captions file and options
 	 * @throws IOException if the checkpoint or the library cannot be read, or the captions
@@ -219,5 +221,7 @@ public class SampleCaptions implements ConsoleFeatures {
 			captions.log("Captioned " + captioned + " samples; " + captions.getCaptions().size()
 					+ " captions in " + args[2]);
 		}
+
+		System.exit(0);
 	}
 }
