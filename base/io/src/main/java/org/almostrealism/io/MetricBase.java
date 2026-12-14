@@ -450,7 +450,7 @@ public abstract class MetricBase implements Named, ConsoleFeatures {
 	 * neither guarantee, and iterating them can throw
 	 * {@link java.util.ConcurrentModificationException}. Every change to the maps is made under
 	 * the lock the copy is taken under, and callers only ever receive read-only views of them, so
-	 * no other lock is needed and none a caller holds can block the copy.
+	 * no other lock is needed and none a caller holds can block the copy.</p>
 	 *
 	 * @return an immutable snapshot of this metric
 	 */
