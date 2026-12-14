@@ -1,0 +1,475 @@
+---
+status: proposed
+created: 2026-12-14
+closed:
+tracker: [b73ce415-f330-4d9a-94be-a0d7df742cc0, d843800e-a708-45de-a67d-5cd94fe60cf4, 341792b9-088d-41c1-897c-94b0cac94c44, ebd6abf9-83c5-4201-8df2-36fde453a79f, 0bf9dc23-377b-4c24-b4d7-1a6b02549a61, 29ff0e92-b829-42b7-aea1-47c00c8ae715, 81a70f1b-bc22-4670-b2d1-56de78108208, 27b10238-1dc4-4a45-a6c9-164d8e66fd1e, 4c16df7b-f9aa-4534-a6bb-6c773963262d, 90d9b25e-b68a-4f6a-b683-3f56faba8808, a0fb9785-2e15-4b09-9951-bfde64b78544, 4d006648-437c-41cc-a9d9-a4d15f84678b, 1c8cf378-09bc-46fd-89df-8573814ecb1a, 91f7092d-c775-47ea-9b7c-2b1cbfaa85eb]
+---
+
+# The Next Phase of the Connectome Model-Organism Programme
+
+**Tracker task:** `b73ce415`, "Plan the next phase of the connectome model-organism programme
+(options up to an attached transformer)". **Programme plan:** `CONNECTOME_MODEL_ORGANISM.md`.
+**Release for the proposed steps:** the release after the one named by the root `pom.xml`
+version.
+
+This is a planning document. It changes no code. It records where the programme stands after
+Phase 1, assesses each later direction against today's codebase, recommends an ordered next phase
+with steps sized for one agent job each, and lists the questions the owner needs to answer before
+the steps are marked ready. Each step is filed as a backlog task (see "Filed tasks").
+
+---
+
+## 1. Where Phase 1 left things
+
+### Delivered
+
+All twelve Phase 1 tasks of the programme plan are closed, along with the follow-ups that the gate
+needed.
+
+| Capability | Where | Notes |
+|---|---|---|
+| Sparse `TraversalOrdering` as kernel input; integer-exact indices on FP32 backends; integer safetensors/protobuf payloads | `base/collect`, `base/code`, `engine/ml` | General platform work. It is what makes 25M-edge CSR arrays exact on Metal. |
+| CSR sparse matrix and product (`CompressedRowTraversalOrdering`, `SegmentedWeightedSumComputation`, reached through `matmul`) | `compute/algebra` | Data-dependent row loop. No ELL fallback was needed. |
+| CSR transpose over the same memory (`CollectionProducer.transpose()` → `TraversalOrdering.transpose`) and **reduced deltas of the sparse product** for both the input and the stored values (`SegmentedOuterProductComputation`) | `compute/algebra` | The structural vector–Jacobian products that the programme plan listed as "later phase" **already exist** (`CompressedRowDeltaTests`). |
+| Event-driven propagation primitive: `MatrixFeatures.scatterProduct` / `scatterAdd` (`SegmentedScatterAddComputation`) with an `AtomicAccumulation` rendered per backend | `compute/algebra`, `base/code` | About 5× faster than the forward product at 0.1–1% activity on Metal (50k × 400 synthetic). **Not wired into `ConnectomeNetwork`.** |
+| Counter-based in-kernel random numbers (`CounterRandom`) | `compute/algebra` | Reproducible Poisson drive on every backend. |
+| Simulation loop owner `SimulationRunner` | `compute/time` | `record(...)`, boundary inputs, step counter. |
+| Spiking population models: `LeakyIntegrateAndFirePopulation` (aggregate), `ExponentialSynapseNeurons` + `PoissonInput` (neuron level, `Block`s) | `domain/graph`, `domain/biology` | Forward only. |
+| `RatePopulation` (dense, exponential-Euler, bounded) | `domain/graph` | Every operation in its step has a delta. Nothing trains it yet. |
+| Loaders and network: `NeuronConnectome`, `CellTypeConnectome`, `ConnectomeNetwork` (PDSL `connectome_step`, replicas, `meanRates`) | `studio/bioscience` | Shiu et al. constants by default. |
+| Ingest and oracle scripts: `connectome_csr.py` (MaleCNS, FlyWire 630/783, synthetic), `male_cns_cell_types.py`, `brian2_reference.py` (`synthetic`, `circuit`, `sugar`, `experiment`) | `studio/bioscience/scripts` | Python tests run in CI. |
+| Durable docs | `docs/internals/neuron-level-connectome-simulation.md`, `neural-population-simulation.md`, `simulation-loop-examples.md` | Examples are guarded by `NeuronLevelConnectomeSimulationExamplesTest`. |
+
+### Measured
+
+- **Correctness.** The synthetic connectome matches Brian2 exactly, spike for spike (486
+  spikes). The FlyWire 630 sugar circuit matches Brian2's 7,917 spikes to within one FP32 one-step
+  shift. Whole-brain rate parity against the authors' `model.run_exp` holds on FlyWire 630 and on
+  MaleCNS at 100, 150 and 200 Hz: MN9 within 5%, median relative difference ≤ 1.3%, 90th
+  percentile ≤ 4.3% over neurons above 10 Hz (Metal).
+- **Negative control.** On FlyWire 630, MN9 stays silent (0.0 Hz). On MaleCNS the control is held
+  to selectivity, MN9 at no more than 5% of its sugar rate: measured 2.4% left and 2.2% right. The
+  published model ignites about 13k neurons on MaleCNS under any input the size of the sugar set,
+  and does so in Brian2 as well. This is a property of the model on that connectome, not a
+  platform defect.
+- **Throughput** (Mac Studio, M1 Ultra, 128 GB; MaleCNS: 164,506 neurons, 25.1M edges; one
+  replica):
+
+  | Backend | Step | Simulated s per wall s | Sparse product |
+  |---|---|---|---|
+  | Metal FP32 | 8.24 ms | 0.0121 | 7.81 ms (95%), about 39 GB/s |
+  | native FP64 | 20.4 ms | 0.0049 | 11.4–11.7 ms; ring write 4.0 ms |
+
+  On Metal, the dense cell-type `RatePopulation` (11,751²) takes 11.4 ms per step. A 30-trial
+  MaleCNS experiment with all trials as replicas takes about 9 minutes on Metal; the FlyWire 630
+  sugar experiment takes about 8. One simulated second of one MaleCNS brain takes about 82 s of
+  wall time. The network's tensors hold about 321 MB in FP32, 94% of it the connectome.
+- **Training stack** (for comparison): `CausalLanguageModel`, with 115k parameters, trains from
+  scratch on Metal at batch 1 in about 20 minutes for 6,000 steps, and beats its unigram baseline
+  by 1.48 bits per byte. Dense layers use reduced vector–Jacobian products. Normalization,
+  attention and gated products still contract full Jacobians, which costs gigabytes of temporary
+  memory, so the runs need `AR_HARDWARE_MEMORY_SCALE=6`. The fine-tuning feasibility plan
+  (`PLAN-20261210-fine-tuning-feasibility.md`) withdrew the earlier "infeasible" verdict for small
+  `DiffusionTransformer`s: after three compile defects were fixed, a cold training step takes
+  14–21 s and does not grow with embedding width from 8 to 256, and an embed-64 run finishes in
+  about 35 s. Production sizes (embed 1024, depth 16) remain unmeasured. A **small** transformer is
+  therefore trainable on this platform today, within minutes to tens of minutes per run. A large
+  one is unproven.
+
+### Open (already on the tracker)
+
+| Task | State on 2026-12-14 | What it gates |
+|---|---|---|
+| `064d0c80` MaleCNS calibration (min-count, `w_syn`), criteria registered before any run | **In progress** (`project/malecns-calibration`). Early points: published parameters (point A) fail the activity-count and onset-stability criteria; density-scaled `w_syn` 0.153 (point E) silences the right MN9. | Whether a MaleCNS parameterisation exists that is as sparse as FlyWire. This decides which connectome the learned-component experiments run on (Q1). |
+| `8d193a19` segmented weighted-sum kernel bandwidth | Job submitted (`project/connectome-sparse-kernel`) | The cost of every dense-over-CSR product, including the rate model's dense matmul shape. |
+| `eccd1bc2` event-driven propagation in the connectome step | Backlog, current release | About 95% of the Metal step. Projected (not measured) at about 0.2 simulated s per wall s on Metal. |
+| `b419fa7a` benchmark on CUDA (DGX Spark), OpenCL (AMD Halo), M4 Max, Mac minis | Backlog, no release | Whether the other machines can share the simulation load at all. |
+| `9f205a80` `cacheWrite` sweeps the whole ring | Backlog | 21% of the native step. |
+| `47023630` stream compaction for the scatter-add | Backlog | Only matters once event-driven is wired in. |
+| `ee955a45` `NeuronConnectome.mask(...)` long overflow | Backlog, current release | Any experiment that builds a large input mask through `evaluate()`. |
+| `90ee1ce4` profile records issue time, not device time, on Metal/OpenCL | Backlog | Per-kernel breakdowns on GPUs. |
+| `5d7712a2` wire `studio/bioscience` into the CI matrix | Ready, current release | CI coverage for everything below. |
+| `bcd9f74e` align the connectome types onto the `Graph` hierarchy | Backlog | Design hygiene. Not a blocker. |
+
+### Missing (found in this survey, not yet tracked)
+
+- **No backpropagation through time** for any `Temporal` system. `ModelOptimizer` trains
+  feed-forward `Model`s. Nothing runs a recurrent system backward over a stored trajectory.
+  `per-pixel-rendering.md` records that unrolling dependent steps into one graph does not compile
+  in reasonable time (8 steps did not finish in 10 minutes), so building the full unrolled graph
+  is not a fallback either.
+- **No surrogate gradient.** The spike and the Poisson draw are comparisons, with zero derivative
+  almost everywhere.
+- **No silencing, lesion or inhibition-by-stimulation** in `ConnectomeNetwork`. Its `silence`
+  field is only a zero drive. Shiu et al.'s silencing experiments, and the programme's "lesion the
+  implant's region" control, cannot be expressed.
+- **No shuffled-connectome control.** Shiu et al.'s own control, and Phase 3's "degree-preserving
+  shuffle", have no tooling.
+- **No PDSL `record(...)` / intervention vocabulary.** The programme plan's mapping of PDSL
+  interpretability constructs to an implant depends on Phase 3 of
+  `PDSL_FOR_RESEARCH_AND_EDUCATION.md`. That plan is in progress and has not reached it.
+- **No body bridge.** No NeuroMechFly, MuJoCo or Python-simulator code exists anywhere in the
+  repository.
+
+---
+
+## 2. Assessment of each later direction
+
+The machines are the Mac Studio (M1 Ultra, 128 GB; the only one with measurements), the DGX Spark
+(CUDA, 128 GB unified memory), the AMD Halo (OpenCL/ROCm; the CI `ar-ci-cl` host) and the Mac
+minis. **None of the non-Mac-Studio machines has run the connectome step** (`b419fa7a`). CUDA
+breadth for this graph (CSR product, `CounterRandom`, cache ring, atomics) is unverified. The
+Mac minis' memory is not recorded anywhere in the repository (Q6). All estimates below are
+therefore anchored on the Mac Studio. Anything labelled a projection is not a measurement.
+
+### 2.1 An attached transformer trained on simulated activity
+
+"Attached transformer" covers three distinct things. Their costs differ by orders of magnitude.
+
+**(a) A read-only decoder.** A small causal transformer that sees `C` recorded channels at a
+fixed site and predicts a downstream quantity, for example MN9 or descending-neuron rates, a few
+bins ahead. This is the "read" half of an interface.
+
+- *Feasibility: high, today.* It is a continuous-input sequence model: a dense input projection
+  in place of a token embedding, `MeanSquaredError` (which exists in `engine/optimize`) as the
+  loss, and `ModelOptimizer` as the loop. All of its operators are ones the language model
+  already trains. It needs no gradient through the brain.
+- *Data.* Recorded, binned activity under varied stimuli. `SimulationRunner.record` already writes
+  device-side recordings. Example: 2,000 one-second trials of FlyWire 630 or MaleCNS, with 10 ms
+  bins and up to 256 recorded neurons, is about 51M values (about 200 MB). Projected time to
+  simulate it: about 9–10 hours on the Mac Studio at today's replica throughput (30 trials per
+  9 minutes). That falls to roughly 1–2 hours if `eccd1bc2` lands as projected. The rate model
+  gives the same kind of data far faster.
+- *Compute to train.* Each configuration is comparable to the documentation language model: tens
+  of minutes on one Mac. A sweep of channel count × site × 3 seeds, about 36 runs, is
+  embarrassingly parallel, so it is the natural work for the Mac minis and the DGX Spark once
+  `b419fa7a` shows they run the stack.
+- *Scientific value: moderate on its own, high as the first curve the programme produces.*
+  "Decodable information against channel count and site" is one axis of the deliverable curves.
+  With the shuffled-connectome control (2.4) it measures how much of the decodability is due to
+  the wiring. It also exercises the training stack on non-text sequences.
+- *Risks.* The decoder can learn the stimulus rather than the brain, because the stimulus is
+  visible upstream. Mitigation: the recorded site excludes the stimulated neurons, and a
+  ridge-regression baseline is reported beside it. On MaleCNS under the published parameters, the
+  widespread activity regime may make every site trivially informative (Q1).
+- *Dependencies.* None hard. `eccd1bc2` and `8d193a19` decide how much data is affordable, and
+  `064d0c80` decides which connectome is the substrate.
+
+**(b) A write-only stimulator.** It chooses stimulation on `C` fixed input channels to drive a
+target readout.
+
+- *Feasibility: high.* `PopulationOptimizer` (`engine/optimize`), evolutionary over `Temporal`
+  systems with a `HealthScore`, is the black-box regime the programme plan wants as its
+  comparison arm, and it needs no gradients. On the rate model each evaluation takes milliseconds
+  per step. On the spiking model each evaluation is a short simulation, and replicas evaluate a
+  generation's members in parallel.
+- *Value.* It provides the black-box baseline that every gradient result is compared against.
+- *Dependencies.* `eccd1bc2` for the spiking version, and the silencing step (2.4) for lesion
+  controls.
+
+**(c) A closed-loop implant trained through the brain.** The transformer reads `C` channels and
+writes `C'` channels, with bounded output, and is trained with gradients that pass through the
+simulated brain. This is the programme's Phase 3 core.
+
+- *Spiking brain: not feasible in the next phase.* It needs surrogate gradients and
+  backpropagation through time. At 0.0121 simulated s per wall s, even one gradient step through a
+  second of spiking activity costs minutes of forward time alone. The throughput plan reached the
+  same conclusion: "the coarser rate model remains the realistic Phase 3 path".
+- *Rate brain: feasible after one missing capability.* `RatePopulation` is differentiable
+  everywhere it matters: `matmul` and its dense reduced delta, `tanh`, `rectify` and element-wise
+  operations. What is missing is **backpropagation through time for a `Temporal`**. It has to
+  record the forward trajectory through `SimulationRunner`, then run an adjoint step backward:
+  `λ_{t-1} = (∂r_t/∂r_{t-1})ᵀ λ_t + ∂L/∂r_{t-1}`. Each adjoint step is a reduced delta
+  (`ReduceAxis.OUT`) of one compiled forward step, accumulated into parameter gradients. Rough
+  cost (a projection): a forward step is 11.4 ms on the 11,751-type matrix, and the adjoint step
+  is about 2–3× that, so a 200-step horizon takes about 7–10 s per gradient. A few thousand
+  iterations take hours on one Mac Studio. Memory is trivial: 200 × 11,751 states.
+- *Architecture risk.* The project rule is that `ModelOptimizer` owns training loops and
+  `SimulationRunner` owns simulation loops. A BPTT trainer touches both. The design has to be
+  settled before code is written, so it is its own planning step (S6) and needs owner approval
+  (Q3).
+- *Dependencies.* S6/S7 (BPTT), S8 (a rate model fitted to the spiking model, so that results on
+  the rate brain mean something about the spiking one), and S1/S2 for the controls.
+
+### 2.2 Other learned components
+
+| Component | Feasibility | Value | Dependencies |
+|---|---|---|---|
+| **Trainable cell-type rate model** (Lappalainen-style). Fit per-type gain and bias, and optionally time constants, so that the rate model's responses match the spiking network's per-type mean rates across many stimulus conditions. Hold some conditions out. | High once BPTT exists. A steady-state variant needs only a short unroll. | High. It turns the rate model from an untuned proxy into a calibrated surrogate of the spiking model, and it is the brain that the implant (2.1c) trains through. | S6/S7, and the activity data of S4 as targets. |
+| **Learned per-type synaptic scale** in place of the single `w_syn` | Same machinery as above. | Directly relevant to `064d0c80`: if no hand-chosen `w_syn` makes MaleCNS sparse, a fitted per-type scale is the principled alternative. The risk is overfitting a model with no recorded-activity ground truth. | `064d0c80` outcome; S8. |
+| **Surrogate gradients for the spiking model** | Medium: a custom delta for the comparison in `ExponentialSynapseNeurons`. | Low in the next phase. Throughput makes spiking BPTT unaffordable, and the rate path answers the same questions first. | `eccd1bc2`, and much more throughput. **Defer.** |
+| **Learned emulator of the brain** (a transformer that predicts the next activity of a large population) | Same stack as 2.1a, but with high-dimensional outputs. | Enables a third training regime: implant gradients through an emulator instead of through the brain. It is interesting, but it is a research project in itself. | S4, S5. **Defer** until the decoder curves exist. |
+| **Plasticity at mushroom-body synapses** (programme Phase 4) | Low. It needs an ethics decision (the programme's own Ethics section) and a task. | Phase 4. | Owner. **Out of scope** for the next phase. |
+
+### 2.3 Scale and performance
+
+- *State.* Correct everywhere it was run, but slow: 95% of the Metal step is a bandwidth-bound
+  product that reads every edge while about 91 of 164,506 neurons spike.
+- *Already tracked.* `8d193a19` (kernel) and `eccd1bc2` (event-driven) are the two big levers.
+  `9f205a80`, `47023630` and `ee955a45` are the smaller ones. `b419fa7a` adds the other machines.
+  One unknown remains for `eccd1bc2`: `scatterProduct` was benchmarked for one activity vector,
+  and `ConnectomeNetwork` steps replicas as one batch. The event-driven step must preserve that
+  batching. Otherwise replicas, which are the main source of trial throughput today, would be
+  lost.
+- *Not yet tracked, but recommended:* a **replica-scaling measurement**. Throughput in trial
+  seconds per wall second at 1, 8 and 30 replicas, before and after `eccd1bc2`, on every machine
+  that runs the step. Everything in 2.1 and 2.2 is priced in trial seconds, not in single-brain
+  speed. This belongs inside `b419fa7a`'s scope rather than in a new task (Q5).
+- *Value.* It is an enabler only. Its acceptance is measured, not scientific.
+- *Compute.* The CSR connectome is 321 MB, so any of the machines can hold many replicas. The
+  CUDA path on the DGX Spark is the main unknown.
+
+### 2.4 New behaviours and experiments (without a body)
+
+| Experiment | Feasibility | Value | Needs |
+|---|---|---|---|
+| **Shuffled-connectome control.** Shiu et al.'s weight shuffle that preserves the weight distribution (MN9 activated in 100% of real runs and in 1 of 100 shuffled ones), plus a degree-preserving variant. | High. A `connectome_csr.py` option plus a dataset test. | **High.** It is the control every later claim needs, and it is the authors' own control, which the platform has not yet reproduced. | Nothing. |
+| **Silencing and inhibitory stimulation.** Shiu et al.'s silencing experiments (silencing a candidate neuron removes MN9 activation), and stimulating one set against another (e.g. bitter against sugar input). | High. A per-neuron mask that zeroes a neuron's output, in the `connectome_step` path, plus a `brian2_reference.py experiment` option. | High. It is the paper's main prediction mechanism, and it provides the "lesion" control of Phase 3. | Nothing. Parity with Brian2 on the fixtures. |
+| **Descending → motor neuron readout on MaleCNS (VNC).** Stimulate a descending type and record leg or neck motor-neuron pools. | Medium. It needs only the identities (from annotations) and an experiment. | Medium-high. It is the first use of what MaleCNS adds over FlyWire (motor neurons), and it is the output side of any later body coupling. | Q1 (MaleCNS parameterisation). |
+| **Central-complex heading representation, open loop.** Drive the ring-attractor inputs and test whether the EPG population holds a localised bump after input offset. | Medium. Identities are in the annotations. The criterion must be fixed before the run. | **High as a gate test for Phase 2.** The programme's Phase 2 gate is "a stable heading representation". Whether the Shiu-parameter model can hold one at all, before any body exists, decides whether Phase 2 needs a different neuron model. A null result here is cheap and very informative. | Q1, S1 for the control. |
+| **Closed loop with NeuroMechFly (programme Phase 2)** | Low in the next phase. There is no bridge. A Python bridge's placement may need a new module, which agents may not create. At 0.012 simulated s per wall s, one second of closed loop takes 82 s. The programme's ethics decisions (nociception, plasticity, duration cap) are required "before Phase 2". | High eventually. | Owner decisions (Q4), `eccd1bc2`, and the CX bump result. **Defer.** |
+
+### 2.5 Other datasets
+
+| Dataset | Feasibility | Value | Notes |
+|---|---|---|---|
+| FlyWire 783 | Already converted (`connectome_csr.py --dataset flywire-783`). | It is the better-reconstructed FlyWire version and includes the optic lobes. Running the sugar experiment on it is cheap. | No new ingest. Recommend it as a secondary substrate. |
+| **Larval *Drosophila* whole-brain connectome** (Winding et al., Science 2023; about 3,000 neurons) | High for ingest: a small adjacency table, and it fits a **dense** matrix (about 9M entries). | **High for iteration speed.** A whole, small brain on which every learned-component experiment runs in seconds rather than hours. It is ideal for developing BPTT, the decoder and the implant before moving them to an adult connectome. | The owner must download it, because agents cannot reach external sites. There is no Brian2 reference for the Shiu model on it, so it is a development substrate, not a validation one. Optional step S12. |
+| *C. elegans* (302 neurons) | Medium. It needs gap junctions, which the model lacks. | Low for this programme. | Not recommended. |
+| MaleCNS per-synapse tables | Feasible (about 22 GB). | Only for spatial detail, which no next-phase step needs. | Not recommended. |
+| Recorded fly neural activity (whole-brain imaging) | Low. It needs a large new validation pipeline. | Very high in principle: the only ground truth for the learned components. | Later phase. Flagged in Q7. |
+
+---
+
+## 3. Recommendation
+
+**The next phase is "learn from the simulated brain, read-only first".** Its gate:
+
+> A decoding curve — held-out prediction quality of a downstream readout against recorded
+> channel count and site — produced by a small transformer trained on simulated activity, with the
+> real connectome compared against its shuffled control and against a linear baseline; and a
+> trained rate model of the same brain on which a gradient-trained closed-loop implant is compared
+> with a black-box-trained one, under the network-alone and lesion controls (or a
+> well-characterised null).
+
+The phase deliberately stays on two substrates that are affordable today: the spiking network for
+data, and the cell-type rate model for anything trained through the brain. It defers the body,
+surrogate gradients and spiking BPTT until throughput and the CX bump result justify them.
+
+### Order
+
+```
+Stage A (parallel; no dependencies on each other)
+  [064d0c80 calibration — in flight]   [8d193a19 sparse kernel — in flight]   [eccd1bc2 event-driven]
+  S1 shuffled-connectome control        S2 silencing / inhibitory stimulation
+  S6 BPTT design (plan only)
+Stage B
+  S3 replica-batched event-driven check folded into b419fa7a (Q5; no new task)
+  S4 simulated-activity dataset generator           (after S2; scale after eccd1bc2)
+  S7 BPTT for RatePopulation                        (after S6 approved)
+  S10 CX heading-bump test                          (after S1; substrate per Q1)
+  S11 descending → motor neuron readout on MaleCNS  (substrate per Q1)
+Stage C
+  S5a continuous-input decoder transformer          (after S4)
+  S5b decoder sweep: channels × site × real/shuffled (after S5a, S1)
+  S8 trainable cell-type rate model                 (after S7, S4)
+  S9 black-box stimulation with PopulationOptimizer (after S2; spiking part after eccd1bc2)
+Stage D — the phase gate
+  S13 closed-loop implant prototype on the trained rate model (after S5a, S8, S9, S1, S2)
+Optional
+  S12 larval connectome ingest as a fast development substrate (owner download)
+```
+
+### Steps
+
+Each step is one agent job. Its acceptance criteria are the "done when" of its tracker task. Where
+a step runs on a full dataset, its test is long-running and excluded from the pipeline profile, as
+the existing dataset tests are. A missing dataset fails the test; it never skips.
+
+**S1 — Shuffled-connectome controls.** Add `--shuffle {weights,degree} --seed s` to
+`connectome_csr.py`. The `weights` mode reproduces Shiu et al.: it permutes the stored weights
+across edges, which preserves the global weight distribution. The `degree` mode is a
+degree-preserving edge swap. Both write new directories with provenance and checksums. Add a
+dataset test that runs the FlyWire 630 sugar experiment on N shuffles.
+*Acceptance:* Python tests prove that the shuffle preserves the stated invariants (weight multiset;
+per-neuron in/out degree) and is deterministic per seed. On FlyWire 630 at the paper's protocol,
+MN9 is activated in every real-connectome run, and in a small fraction of weight-shuffled runs,
+compared with the paper's 1 of 100. The fraction is reported, with N fixed before the run. Results
+are written into the internals page, section 6.
+
+**S2 — Silencing and opposing stimulation in `ConnectomeNetwork`.** Add a per-neuron silencing
+mask, which zeroes the neuron's outgoing contribution (equivalently, holds it below threshold;
+the choice must match Brian2's), and support for two stimulated sets at different rates. Add the
+matching options to `brian2_reference.py experiment`. Place general pieces by the generality
+ladder: a mask on a population belongs with the neuron model, not with the connectome loader.
+*Acceptance:* the synthetic fixture with a silenced set matches Brian2 spike for spike, as a
+committed fixture run in CI. On FlyWire 630, one silencing experiment and one sugar-plus-second-set
+experiment from the authors' own model match `model.run_exp` within the existing rate tolerances.
+
+**S4 — Simulated-activity dataset generator.** A `studio/bioscience` type that runs a
+`ConnectomeNetwork` (or a `RatePopulation`) under a seeded, randomised stimulus protocol:
+randomly chosen sensory types, rates and onsets drawn from a declared distribution. It records a
+declared neuron set and the stimulus as binned rates through `SimulationRunner.record`, and writes
+safetensors plus a manifest (connectome checksum, seed, protocol, bins, recorded identities).
+Replicas carry trials. No `.evaluate()` runs inside the loop; the recording is read once per pass.
+*Acceptance:* a CI test on the sugar-circuit fixture shows the output is deterministic per seed
+and that its per-neuron mean rates agree with `meanRates` under the same protocol. A long-running
+test generates at least 2,000 trial-seconds on the chosen substrate and records the throughput.
+
+**S5a — Continuous-input decoder transformer.** A `Model` (a `...Model` extending the model type)
+with a configuration extending the existing transformer configuration. It has a dense input
+projection over `C` channels, causal attention blocks, and a regression head predicting a target
+set `k` bins ahead. It is trained by `ModelOptimizer` with `MeanSquaredError`. Any missing piece
+of the continuous-input path goes into `engine/ml` (general), not `studio/bioscience`. A ridge
+regression on the same windows is the baseline.
+*Acceptance:* a CI test on a small committed slice of S4 data, where loss falls and gradients
+match finite differences on a miniature configuration. A long-running run on the full S4 data
+reports held-out R² against the baseline.
+
+**S5b — Decoder sweep: the first programme curve.** Sweep channel count over {4, 16, 64, 256},
+three sites (sensory-adjacent, premotor, random, always excluding stimulated neurons), real
+against weight-shuffled connectome (S1), with 3 seeds each.
+*Acceptance:* a table and plot of held-out R² against channels per site and connectome, with
+seed spread, written to an internals page. The step is done whether the result is positive or
+null, as long as the null is characterised.
+
+**S6 — BPTT for `Temporal` systems: design plan.** A plan document, with no code, that settles:
+where the trajectory is stored (a `SimulationRunner` recording); how the adjoint step is formed
+(the reduced delta of one compiled step, `ReduceAxis.OUT`); how parameter gradients accumulate;
+checkpointing for long horizons; how the work sits under `ModelOptimizer`'s ownership of training
+loops and `SimulationRunner`'s ownership of simulation loops without breaking either rule; which
+module it belongs in; and the validation method (finite differences on a small population).
+*Acceptance:* the plan is approved by the owner (Q3).
+
+**S7 — BPTT for `RatePopulation`.** Implement S6's design.
+*Acceptance:* gradients with respect to the weights, row scale, gain and input agree with central
+finite differences on a small population over horizons of 1, 10 and 100 steps, on native and
+Metal. A 200-step gradient on the 250-type sugar-circuit fixture is timed and recorded.
+
+**S8 — Trainable cell-type rate model.** Fit per-type gain and bias, and optionally per-type time
+constants and a per-type synaptic scale, so that the rate model's per-type rates match the spiking
+network's per-type mean rates (from S4) over a training set of stimulus conditions. Report on
+held-out conditions.
+*Acceptance:* held-out per-type rate error against the untuned rate model and against a
+shuffled-connectome rate model fitted the same way. The criteria are fixed before the run.
+
+**S9 — Black-box stimulation (write-only).** Use `PopulationOptimizer` to choose stimulation
+patterns on `C` fixed input channels that drive a target readout (a descending neuron, or MN9
+without sugar input). Run it first on the rate model and then on the spiking network.
+*Acceptance:* the optimised stimulation beats random stimulation of the same channel budget on
+held-out seeds, on both substrates. Report the curve of readout against channel budget.
+
+**S10 — Central-complex heading-bump test (open loop).** Identify EPG, PEN and Δ7 populations from
+the annotations. Fix the criteria before any run: bump width, persistence after input offset, and
+whether the bump shifts under PEN asymmetry. Run on the chosen substrate and on its shuffled
+control.
+*Acceptance:* a pass or fail against the registered criteria, written up. A fail is a valid
+result, and it is the input to the Phase 2 decision (Q4).
+
+**S11 — Descending → motor-neuron readout on MaleCNS.** Stimulate a small set of descending types
+and record the leg or neck motor-neuron pools. Report which motor pools each descending type
+recruits, against the shuffled control.
+*Acceptance:* a recruitment table with real-against-shuffled significance, with criteria fixed in
+advance. It must state which MaleCNS parameterisation was used (Q1).
+
+**S12 (optional) — Larval *Drosophila* connectome ingest.** A `connectome_csr.py` dataset for the
+Winding et al. whole-brain connectome, with spot checks and a `NeuronConnectomeTest`-style loader
+test, and a dense `RatePopulation` built on it.
+*Acceptance:* the converted directory validates against its spot checks. One spiking and one rate
+run finish, with throughput recorded. *Blocked on the owner downloading the data.*
+
+**S13 — Closed-loop implant prototype on the trained rate model (the phase gate).** A small
+transformer reads `C` rate-model types and writes bounded input to `C'` types, at fixed sites. The
+task is to hold a target readout at a commanded level. It is trained (i) by gradients through the
+trained rate model of S8, using S7, and (ii) by `PopulationOptimizer`, as in S9. The controls
+are: the network alone with identical inputs and outputs; the shuffled connectome (S1); and the
+connected region lesioned (S2's mask on the rate model).
+*Acceptance:* task error for each regime and control, over at least 3 seeds, with the gradient
+against black-box gap reported. A characterised null is a valid outcome.
+
+S3 is not a separate task. It is the replica-scaling measurement and the check that the
+event-driven step keeps replicas batched, which this plan proposes adding to `eccd1bc2` and
+`b419fa7a` (Q5).
+
+### What this phase does not do
+
+- No body or NeuroMechFly bridge (programme Phase 2).
+- No surrogate gradients and no spiking BPTT.
+- No plasticity.
+- No new Maven module. If a body bridge or a dedicated connectome module becomes necessary, the
+  owner creates it (Q4).
+- No change to the Phase 1 gate tests or their tolerances.
+
+---
+
+## 4. Risks
+
+1. **Substrate choice.** If `064d0c80` finds no parameterisation that makes MaleCNS sparse, every
+   MaleCNS experiment runs in a regime where much of the brain is active, and decoding results on
+   it may be trivially positive. Mitigation: run the learned-component steps on FlyWire 630/783
+   first, and use MaleCNS where its VNC is the point (S11).
+2. **Stimulus leakage.** Decoders that see stimulated neurons, or their immediate partners, learn
+   the stimulus. Mitigation: exclusion rules on sites, and the linear baseline.
+3. **The rate model is not the spiking model.** Implant results on the rate brain transfer only if
+   S8 makes the rate model a faithful surrogate. S8's held-out error is the guard. If it is poor,
+   S13's result is about the rate model, and must be stated as such.
+4. **BPTT design against the loop-ownership rules.** Mitigation: S6 is a separate planning step
+   with owner approval before S7.
+5. **Throughput on the other machines is unknown.** If CUDA or OpenCL cannot run the connectome
+   step, all simulation load lands on the Mac Studio. Mitigation: `b419fa7a` runs early, and the
+   rate model and the larval substrate (S12) are cheap enough to run anywhere.
+6. **Training-stack memory.** Attention and normalization gradients still contract full
+   Jacobians. A decoder with long windows or wide embeddings can exhaust device memory.
+   Mitigation: start S5a at the documentation language model's scale (embed 64, depth 2, context
+   64), which is known to train.
+
+---
+
+## 5. Open questions for the owner
+
+1. **Substrate.** Which connectome is primary for the learned-component steps: FlyWire 630/783
+   (sparse regime, validated), or MaleCNS under whatever `064d0c80` concludes? The recommendation
+   is FlyWire first, MaleCNS for the VNC.
+2. **Decoder target.** Is MN9 (the validated readout) the right first target, or should the first
+   curve target descending neurons, as the output side of a future body?
+3. **BPTT placement.** Is a BPTT trainer for `Temporal` systems acceptable under the
+   loop-ownership rules if `ModelOptimizer` owns the outer loop and `SimulationRunner` owns the
+   forward and adjoint stepping? S6 proposes the details. The owner decides.
+4. **Phase 2 timing.** Should the body (NeuroMechFly) wait for the CX bump result (S10) and for
+   `eccd1bc2`, as recommended? The programme's ethics decisions (nociception, plasticity, a cap on
+   duration) are required before Phase 2 in any case. Where would a Python bridge live, given
+   that agents cannot create modules?
+5. **Replica scaling.** Should the replica-scaling measurement and the "event-driven keeps replicas
+   batched" requirement be added to `eccd1bc2` and `b419fa7a`, rather than filed as a new task?
+   And should `b419fa7a`, which has no release, move into the release with this phase?
+6. **Machines.** What memory do the Mac minis have, and are the DGX Spark and the AMD Halo
+   available to agents for long simulation runs, or only as CI runners?
+7. **Ground truth.** Is validating any learned component against recorded fly activity in scope
+   for a later phase? If so, which dataset? It is the only check that is not a model checking a
+   model.
+8. **Larval connectome.** Should S12 be pursued? It needs the data downloaded to the shared model
+   directory.
+
+---
+
+## 6. Filed tasks
+
+Every step above except S3 is filed as a backlog task in the release after the current one. None
+is marked ready. Blockers are stated in each task's description rather than set as tracker
+blockers, which only a planner may set, so the owner can adjust the order on approval.
+
+| Step | Task | Depends on |
+|---|---|---|
+| S1 shuffled-connectome controls | `d843800e` | — |
+| S2 silencing and opposing stimulation | `341792b9` | — |
+| S4 simulated-activity dataset generator | `ebd6abf9` | S2 for silencing protocols; scale from `eccd1bc2`, `8d193a19` |
+| S5a continuous-input decoder transformer | `0bf9dc23` | S4 |
+| S5b decoder sweep | `29ff0e92` | S5a, S1 |
+| S6 BPTT design plan | `81a70f1b` | — |
+| S7 BPTT for `RatePopulation` | `27b10238` | S6 approved |
+| S8 trainable cell-type rate model | `4c16df7b` | S7, S4 |
+| S9 black-box stimulation | `90d9b25e` | S2; spiking part after `eccd1bc2` |
+| S10 CX heading-bump test | `a0fb9785` | S1; Q1 / `064d0c80` |
+| S11 descending → motor-neuron readout | `4d006648` | S1; Q1 / `064d0c80`; `ee955a45` if large masks |
+| S12 larval connectome ingest (optional) | `1c8cf378` | owner download |
+| S13 closed-loop implant prototype (gate) | `91f7092d` | S5a, S8, S9, S1, S2 |
