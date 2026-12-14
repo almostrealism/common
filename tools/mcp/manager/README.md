@@ -187,9 +187,13 @@ branch's open PR is looked up. Passing `org`/`repo` reads that one repository
 only. For a workspace-scoped token, a dependent repository whose GitHub org a
 different workspace names (as a workstream's `repoUrl` or among its
 `dependentRepos`) is left out, because reading it would use that workspace's
-token. So is every dependent repository while the controller's workstream list
-has never been readable, since no org can then be shown to be unclaimed. A
-dependent repository that is not hosted on GitHub is skipped.
+token. The check fails closed: a dependent repository is read only when the
+workspace map shows its org named by the workstream's own workspace alone, so
+it is also left out when the workstream's workspace does not resolve, when the
+workstream list has never been readable, or when a stale map shows no
+workspace naming the org. A dependent repository listed twice in different
+letter case is read once. A dependent repository that is not hosted on GitHub
+is skipped.
 
 The write tools that carry prose — `github_create_pr`, `github_update_pr` and
 `github_pr_reply` — refuse a title, body or comment that carries a private link

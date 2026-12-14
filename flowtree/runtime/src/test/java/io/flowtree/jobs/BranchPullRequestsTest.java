@@ -421,6 +421,50 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 		}
 	}
 
+	/**
+	 * A thread node missing the fields the gate reads cannot be told apart
+	 * from an answered thread, so the pull request is unchecked rather than
+	 * reported clean with that thread silently dropped.
+	 */
+	@Test(timeout = 30000)
+	public void malformedThreadNodeMakesPullRequestUnchecked() {
+		String good = thread(false, 1, "reviewer", COMPANION_THREAD);
+		String[] malformed = {
+				"{\"isResolved\":false,\"comments\":{\"totalCount\":1}}",
+				"{\"isResolved\":false,\"comments\":{\"totalCount\":1,\"nodes\":[]}}",
+				"{\"isResolved\":false,\"comments\":{\"totalCount\":1,\"nodes\":\"x\"}}",
+				"{\"isResolved\":false,\"comments\":{\"nodes\":[{\"url\":\"u\"}]}}",
+				"{\"comments\":{\"totalCount\":1,\"nodes\":[{\"url\":\"u\"}]}}",
+				"{\"isResolved\":false}",
+				"null"
+		};
+		for (String node : malformed) {
+			FakeGitHubProxy proxy = bothOpen()
+					.withThreads("example-org/app-primary", "[]")
+					.withThreadConnection("example-lib/framework-dep",
+							"{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":[" + good + "," + node + "]}");
+			BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+			assertTrue(node, prs.unansweredThreads().isEmpty());
+			assertEquals(node, 1, prs.unchecked().size());
+			assertEquals(DEPENDENT_PATH, prs.unchecked().get(0).repoPath());
+		}
+	}
+
+	/** A thread with no comments at all is complete without a first comment node. */
+	@Test(timeout = 30000)
+	public void threadWithNoCommentsIsReadable() {
+		FakeGitHubProxy proxy = bothOpen()
+				.withThreads("example-org/app-primary", "[]")
+				.withThreadConnection("example-lib/framework-dep",
+						"{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":["
+								+ "{\"isResolved\":false,\"comments\":{\"totalCount\":0,\"nodes\":[]}},"
+								+ thread(false, 1, "reviewer", COMPANION_THREAD) + "]}");
+		BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+		assertEquals(1, prs.unansweredThreads().size());
+		assertEquals(COMPANION_THREAD, prs.unansweredThreads().get(0).url());
+		assertTrue(prs.unchecked().isEmpty());
+	}
+
 	/** A page that explicitly reports no next page is the complete listing. */
 	@Test(timeout = 30000)
 	public void pageWithFalseHasNextPageIsComplete() {

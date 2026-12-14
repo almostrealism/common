@@ -43,7 +43,9 @@ def companion_repos(workstream_id: str, org: str, repo: str) -> list:
         repository is left out (and logged) when its org is named by a
         workspace other than the workstream's own, or when that cannot be
         determined (see
-        :func:`_dependent_org_in_scope`).
+        :func:`_dependent_org_in_scope`). A repository listed twice, in any
+        letter case, is covered once, under its first spelling, since GitHub
+        matches owner and repository names without regard to case.
     """
     if org or repo:
         return []
@@ -54,14 +56,19 @@ def companion_repos(workstream_id: str, org: str, repo: str) -> list:
     if not isinstance(ws, dict):
         return []
     repos = []
+    seen = set()
     for url in ws.get("dependentRepos") or []:
         parsed = github_api._extract_owner_repo(url) if isinstance(url, str) else None
-        if not parsed or parsed in repos:
+        if not parsed:
             continue
+        key = (parsed[0].lower(), parsed[1].lower())
+        if key in seen:
+            continue
+        seen.add(key)
         if not _dependent_org_in_scope(effective, parsed[0]):
             _log.warning("Skipping dependent repository %s/%s of workstream %s: its org "
-                         "is named by another workspace, or the workspace map is "
-                         "unavailable", parsed[0], parsed[1], effective)
+                         "is not confirmed as named by the workstream's own "
+                         "workspace alone", parsed[0], parsed[1], effective)
             continue
         repos.append(parsed)
     return repos
@@ -73,11 +80,16 @@ def _dependent_org_in_scope(workstream_id: str, owner: str) -> bool:
     The proxy routes each request through the PAT configured for the org it
     is addressed to, so reading a dependent repository in an org another
     workspace names would use that workspace's token. Unscoped callers may
-    read any org. A scoped caller may read an org that no workspace names, or
-    one named only by the workspace that owns the workstream. An org counts
-    as named whether a workstream lists it as its ``repoUrl`` or among its
-    ``dependentRepos``. When the workstream list has never been read, who
-    names the org is unknown and the dependent repository is not read.
+    read any org. A scoped caller may read the org only when the workspace map
+    shows it named by exactly one workspace, the one that owns the
+    workstream. An org counts as named whether a workstream lists it as its
+    ``repoUrl`` or among its ``dependentRepos``, so a current map always
+    shows the workstream's own workspace naming the dependent's org.
+
+    Every other reading fails closed: the workstream's workspace does not
+    resolve, the workstream list has never been read, or the map shows no
+    workspace naming the org, which happens only when the map is stale
+    because a refresh failed after the dependency was added.
 
     Args:
         workstream_id: The workstream whose dependent repository this is.
@@ -88,10 +100,11 @@ def _dependent_org_in_scope(workstream_id: str, owner: str) -> bool:
     """
     if not server._get_workspace_scopes():
         return True
-    owners = workspace_map._workspaces_naming_org(owner)
-    if owners is None:
+    own = server._workspace_for_workstream(workstream_id)
+    if not own:
         return False
-    return owners <= {server._workspace_for_workstream(workstream_id)}
+    owners = workspace_map._workspaces_naming_org(owner)
+    return owners == {own}
 
 
 def find_prs(repos: list, branch: str, state: str = "open") -> list:

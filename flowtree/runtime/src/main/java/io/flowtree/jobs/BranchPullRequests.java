@@ -410,7 +410,8 @@ public class BranchPullRequests implements ConsoleFeatures {
      * Reads every review thread of one pull request, following the
      * connection's cursor across pages. The listing is all or nothing: when
      * any page cannot be read, any page lacks a boolean
-     * {@code pageInfo.hasNextPage}, or the pull request has more than
+     * {@code pageInfo.hasNextPage}, any thread node is not
+     * {@link #isReadableThread(JsonNode) readable}, or the pull request has more than
      * {@link #MAX_THREAD_PAGES} pages, the threads count as unreadable.
      *
      * @param pr the pull request
@@ -435,6 +436,9 @@ public class BranchPullRequests implements ConsoleFeatures {
                     .path("reviewThreads");
             JsonNode nodes = threads.path("nodes");
             if (!nodes.isArray()) return null;
+            for (JsonNode thread : nodes) {
+                if (!isReadableThread(thread)) return null;
+            }
             all.addAll((ArrayNode) nodes);
             JsonNode pageInfo = threads.path("pageInfo");
             JsonNode hasNextPage = pageInfo.path("hasNextPage");
@@ -444,6 +448,26 @@ public class BranchPullRequests implements ConsoleFeatures {
             if (cursor == null || cursor.isEmpty()) return null;
         }
         return null;
+    }
+
+    /**
+     * Returns whether a review-thread node carries everything
+     * {@link #unansweredThreads()} reads from it: a boolean
+     * {@code isResolved}, a numeric {@code comments.totalCount}, and a
+     * {@code comments.nodes} array whose first entry is an object whenever the
+     * thread has a comment. A node missing any of them cannot be told apart
+     * from an answered or resolved thread, so it must not be skipped as one.
+     *
+     * @param thread one node of the {@code reviewThreads} connection
+     * @return {@code true} when the node is complete
+     */
+    private static boolean isReadableThread(JsonNode thread) {
+        if (thread == null || !thread.path("isResolved").isBoolean()) return false;
+        JsonNode comments = thread.path("comments");
+        JsonNode total = comments.path("totalCount");
+        JsonNode nodes = comments.path("nodes");
+        if (!total.isIntegralNumber() || total.asInt() < 0 || !nodes.isArray()) return false;
+        return total.asInt() == 0 || nodes.path(0).isObject();
     }
 
     /**

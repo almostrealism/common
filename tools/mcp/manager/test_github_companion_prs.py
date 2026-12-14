@@ -309,16 +309,41 @@ class TestCompanionPrCoverage(unittest.TestCase):
         self.assertNotIn("prs", result)
         self.assertNotIn(("graphql", "example-lib"), fake.routed_orgs)
 
-    def test_scoped_caller_reads_dependent_org_of_its_own_or_no_workspace(self):
-        for claimed in ({"T-OWN"}, set()):
-            fake = FakeGithub([], [_thread(10, "companion")])
-            with patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
+    def test_scoped_caller_reads_dependent_org_of_its_own_workspace(self):
+        fake = FakeGithub([], [_thread(10, "companion")])
+        with patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
+             patch.object(workspace_map, "_workspaces_naming_org", return_value={"T-OWN"}), \
+             patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
+            result = self._run(fake, lambda: server.github_pr_review_comments(
+                workstream_id="ws-companion"))
+        self.assertEqual(1, result["count"])
+        self.assertEqual("example-lib/framework-dep", result["comments"][0]["repo"])
+
+    def test_scoped_caller_skips_dependent_org_when_ownership_is_unconfirmed(self):
+        """A stale map naming no workspace for the org, or a workstream whose
+        own workspace does not resolve, is not read as an unclaimed org."""
+        import companion_prs
+        cases = [(set(), "T-OWN"), ({"T-OWN"}, None), (set(), None), (None, "T-OWN")]
+        for claimed, own in cases:
+            with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+                 patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
                  patch.object(workspace_map, "_workspaces_naming_org", return_value=claimed), \
-                 patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
-                result = self._run(fake, lambda: server.github_pr_review_comments(
-                    workstream_id="ws-companion"))
-            self.assertEqual(1, result["count"], claimed)
-            self.assertEqual("example-lib/framework-dep", result["comments"][0]["repo"])
+                 patch.object(server, "_workspace_for_workstream", return_value=own):
+                self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""),
+                                 (claimed, own))
+
+    def test_dependent_listed_twice_in_different_case_is_covered_once(self):
+        """GitHub matches owner and repository without regard to case, so a
+        repository listed twice is read once, under its first spelling."""
+        import companion_prs
+        doubled = dict(WORKSTREAM, dependentRepos=[
+            "https://github.com/Example-Lib/Framework-Dep.git",
+            "git@github.com:example-lib/framework-dep.git",
+            "https://github.com/example-lib/other-dep.git"])
+        with patch.object(server, "_find_workstream", return_value=doubled), \
+             patch.object(server, "_get_workspace_scopes", return_value=[]):
+            self.assertEqual([("Example-Lib", "Framework-Dep"), ("example-lib", "other-dep")],
+                             companion_prs.companion_repos("ws-companion", "", ""))
 
     def test_scoped_caller_skips_dependent_org_claimed_by_several_workspaces(self):
         with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
