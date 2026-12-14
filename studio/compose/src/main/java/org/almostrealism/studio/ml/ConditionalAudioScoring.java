@@ -20,6 +20,7 @@ import org.almostrealism.ml.audio.AutoEncoder;
 
 import io.almostrealism.collect.TraversalPolicy;
 import org.almostrealism.audio.data.WaveData;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.ml.StateDictionary;
 import org.almostrealism.ml.Tokenizer;
@@ -110,7 +111,7 @@ public class ConditionalAudioScoring extends ConditionalAudioSystem {
 			);
 
 			// Compute MSE between predicted and actual noise
-			double mse = cp(predictedNoise).subtract(cp(noise)).sq().mean().evaluateOptimized().toDouble();
+			double mse = cp(predictedNoise).subtract(cp(noise)).sq().mean().evaluate().toDouble();
 
 			// Lower MSE = better denoising = better alignment
 			totalScore += Math.exp(-mse);
@@ -147,22 +148,25 @@ public class ConditionalAudioScoring extends ConditionalAudioSystem {
 		}
 
 		// Compare with original latent
-		double similarity = computeCosineSimilarity(current, audioLatent);
+		double similarity = cosineSimilarity(current, audioLatent).evaluate().toDouble();
 		return similarity;
 	}
 
 	/**
-	 * Computes the cosine similarity between two packed collections.
+	 * Builds the cosine similarity between two packed collections as a single
+	 * computation graph; the caller evaluates it at its scoring boundary, where
+	 * element 0 of the result is the similarity in [-1, 1].
 	 *
 	 * @param a the first vector
 	 * @param b the second vector
-	 * @return the cosine similarity in [-1, 1]
+	 * @return a producer of the cosine similarity
 	 */
-	private double computeCosineSimilarity(PackedCollection a, PackedCollection b) {
-		double dotProduct = cp(a).multiply(cp(b)).sum(0).evaluateOptimized().valueAt(0);
-		double normA = cp(a).each().sq().sum(0).sqrt().evaluateOptimized().toDouble();
-		double normB = cp(b).each().sq().sum(0).sqrt().evaluateOptimized().toDouble();
-		return dotProduct / (normA * normB + 1e-6);
+	private CollectionProducer cosineSimilarity(PackedCollection a, PackedCollection b) {
+		// TODO(review): no test covers this graph; confirm dot/norm shapes broadcast for multi-dim latents
+		CollectionProducer dotProduct = cp(a).multiply(cp(b)).sum(0);
+		CollectionProducer normA = cp(a).each().sq().sum(0).sqrt();
+		CollectionProducer normB = cp(b).each().sq().sum(0).sqrt();
+		return dotProduct.divide(normA.multiply(normB).add(1e-6));
 	}
 
 	/**

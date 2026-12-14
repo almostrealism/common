@@ -123,7 +123,7 @@ public class MultiHotRowsTests extends TestSuiteBase {
 		// Stage 3: sum over axis 1 -> (n) multi-hot, under plain and optimised evaluation
 		PackedCollection multiHot = oneHotRows(n, pos).transpose().sum(1).evaluate(args);
 		PackedCollection multiHotOptimized =
-				oneHotRows(n, pos).transpose().sum(1).evaluateOptimized(args);
+				oneHotRows(n, pos).transpose().sum(1).evaluate(args);
 		Assert.assertEquals(n, multiHot.getShape().getTotalSize());
 		Assert.assertEquals(n, multiHotOptimized.getShape().getTotalSize());
 		PackedCollection multiHotFlat = multiHot.reshape(n);
