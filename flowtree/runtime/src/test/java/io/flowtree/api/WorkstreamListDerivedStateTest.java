@@ -19,6 +19,7 @@ package io.flowtree.api;
 import fi.iki.elonen.NanoHTTPD;
 import io.flowtree.controller.JobStatsStore;
 import io.flowtree.controller.PendingJob;
+import io.flowtree.jobs.JobCompletionEvent;
 import io.flowtree.slack.SlackNotifier;
 import io.flowtree.workstream.Workstream;
 import org.almostrealism.util.TestSuiteBase;
@@ -58,7 +59,7 @@ public class WorkstreamListDerivedStateTest extends TestSuiteBase {
 	@Before
 	public void setUp() throws Exception {
 		SlackNotifier notifier = new SlackNotifier(null);
-		for (String id : new String[] {"ws-lost", "ws-queued", "ws-silent", "ws-running"}) {
+		for (String id : new String[] {"ws-lost", "ws-queued", "ws-silent", "ws-running", "ws-done"}) {
 			Workstream ws = new Workstream(id, "C-" + id, "#" + id);
 			ws.setRepoUrl("git@github.com:org/alpha.git");
 			notifier.registerWorkstream(ws);
@@ -78,6 +79,11 @@ public class WorkstreamListDerivedStateTest extends TestSuiteBase {
 				now.minus(StatsQueryHandler.DEFAULT_SILENT_THRESHOLD).minus(Duration.ofMinutes(5)));
 		store.recordJobStarted("job-running", "ws-running", "job",
 				now.minus(Duration.ofMinutes(1)));
+		Instant longAgo = now.minus(PendingJob.DEFAULT_LOST_THRESHOLD)
+				.minus(StatsQueryHandler.DEFAULT_SILENT_THRESHOLD).minus(Duration.ofHours(1));
+		store.recordJobSubmitted("job-done", "ws-done", "job", "submitter", null, longAgo);
+		store.recordJobStarted("job-done", "ws-done", "job", longAgo.plusSeconds(10));
+		store.recordJobCompleted("ws-done", JobCompletionEvent.success("job-done", "job"));
 
 		endpoint = new FlowTreeApiEndpoint(0, notifier);
 		endpoint.setStatsStore(store);
@@ -121,6 +127,23 @@ public class WorkstreamListDerivedStateTest extends TestSuiteBase {
 				entry(body, "ws-queued").contains("\"lastJobStatus\":\"SUBMITTED\""));
 		assertTrue("a recently started job still reads STARTED",
 				entry(body, "ws-running").contains("\"lastJobStatus\":\"STARTED\""));
+	}
+
+	/**
+	 * A finished job keeps its recorded terminal status even though it was
+	 * submitted and started long before both thresholds: only in-flight jobs
+	 * are relabelled.
+	 */
+	@Test(timeout = 30000)
+	public void finishedJobKeepsTerminalStatus() throws Exception {
+		String entry = entry(get("?includeStatus=true"), "ws-done");
+		assertTrue("the listing names the finished job", entry.contains("\"lastJobId\":\"job-done\""));
+		assertTrue("a finished job reads its terminal status",
+				entry.contains("\"lastJobStatus\":\"SUCCESS\""));
+		assertFalse("a finished job is never relabelled LOST",
+				entry.contains("\"lastJobStatus\":\"LOST\""));
+		assertFalse("a finished job is never relabelled UNRESPONSIVE",
+				entry.contains("\"lastJobStatus\":\"UNRESPONSIVE\""));
 	}
 
 	/**

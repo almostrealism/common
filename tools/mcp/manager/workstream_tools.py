@@ -226,6 +226,7 @@ def workstream_list(
     ])
     return result
 
+
 def _stalled_job_counts(entries: list) -> dict:
     """Count listed workstreams whose last job carries a derived stall label.
 
