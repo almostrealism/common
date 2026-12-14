@@ -683,6 +683,55 @@ class TestSubmitCollisionBranchOwner(unittest.TestCase):
         self.assertEqual(2, mock_get.call_count)
         mock_post.assert_called_once()
 
+    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_default_branch_name_in_other_repo_reads_its_owner(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr):
+        """The workstream's default branch name in a different ``repo_url``
+        is another repository's branch, so its owner's jobs block."""
+        mock_find.return_value = dict(_WS)
+        mock_by_branch.return_value = {
+            "workstreamId": "ws-other-repo",
+            "repoUrl": "git@github.com:org/other.git",
+            "defaultBranch": "feature/x",
+        }
+        mock_get.side_effect = _per_workstream_jobs({"ws-other-repo": [
+            {"jobId": "job-other-repo", "state": "RUNNING",
+             "description": "other repo work", "ageSeconds": 30}]})
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            repo_url="git@github.com:org/other.git",
+            target_branch="feature/x")
+        self.assertFalse(result["ok"])
+        self.assertIn("job-other-repo", result["error"])
+        mock_by_branch.assert_called_once_with(
+            "git@github.com:org/other.git", "feature/x")
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch", return_value=_NO_PR)
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream_by_branch")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_own_default_branch_other_spelling_skips_owner_lookup(
+            self, mock_post, mock_find, mock_by_branch, mock_get, mock_pr):
+        """The HTTPS spelling of the workstream's own repository is the same
+        repository: its default branch needs no owner lookup."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _per_workstream_jobs({})
+        mock_post.return_value = {"ok": True, "jobId": "job-new"}
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x",
+            repo_url="https://github.com/Org/Repo",
+            target_branch="feature/x")
+        self.assertTrue(result["ok"])
+        mock_by_branch.assert_not_called()
+        self.assertEqual(2, mock_get.call_count)
+        mock_post.assert_called_once()
+
 
 class TestSubmitCollisionRepoUrl(unittest.TestCase):
     """The PR-label read follows the repository the job will check out.

@@ -1303,8 +1303,10 @@ def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
 
     The controller selects the workstream by a resolved body ``workstreamId``
     but still checks the job out on ``targetBranch``
-    (``Workstream.newJobFactory``). When a submission names a live workstream
-    and a ``target_branch`` other than that workstream's ``defaultBranch``,
+    (``Workstream.newJobFactory``), and applies a request ``repoUrl`` to the
+    job factory. When a submission names a live workstream and a
+    ``target_branch`` other than that workstream's ``defaultBranch`` — or its
+    ``defaultBranch`` name in a ``repo_url`` naming a different repository —
     the job lands on a branch that may belong to a different workstream, whose
     in-flight jobs it would collide with. This resolves that owner the way the
     controller resolves a branch (``_find_workstream_by_branch``, preferring
@@ -1324,15 +1326,20 @@ def _target_branch_owner_id(resolved_ws_id: str, resolved_ws, repo_url: str,
 
     Returns:
         The owning workstream's id, or ``""`` when the target branch is the
-        resolved workstream's own branch, has no other owner, or its owner is
-        out of scope.
+        resolved workstream's own branch in its own repository, has no other
+        owner, or its owner is out of scope.
     """
     if not resolved_ws_id or not resolved_ws or not branch:
         return ""
-    if branch == resolved_ws.get("defaultBranch"):
+    ws_repo_url = resolved_ws.get("repoUrl", "") or ""
+    effective_repo_url = repo_url or ws_repo_url
+    submitted_owner_repo = server._extract_owner_repo(repo_url)
+    same_repo = (not repo_url or repo_url == ws_repo_url
+                 or (submitted_owner_repo is not None
+                     and _is_workstream_repo(submitted_owner_repo, ws_repo_url)))
+    if branch == resolved_ws.get("defaultBranch") and same_repo:
         return ""
-    owner = server._find_workstream_by_branch(
-        repo_url or resolved_ws.get("repoUrl", "") or "", branch)
+    owner = server._find_workstream_by_branch(effective_repo_url, branch)
     owner_id = (owner.get("workstreamId", "") if owner else "") or ""
     if not owner_id or owner_id == resolved_ws_id:
         return ""
