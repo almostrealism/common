@@ -28,3 +28,13 @@ layer positioned(length: int, channels: int) {
 layer shifted(table: weight) {
     add(table)
 }
+
+/** A sinusoids() call missing its width, which the built-in rejects. */
+layer incomplete_sinusoids(length: int) {
+    add(sinusoids(length))
+}
+
+/** An add() call with two tensors, which the built-in rejects. */
+layer double_add(table: weight) {
+    add(table, table)
+}

@@ -29,6 +29,8 @@ import org.junit.Assert;
 import org.junit.Assume;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -102,11 +104,47 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 		}
 	}
 
+	/** Sizes that cannot describe an encoder are rejected when the configuration is created. */
+	@Test(timeout = 60000)
+	public void invalidSizesAreRejected() {
+		assertRejected("a zero band count", () -> new Qwen3OmniAudioConfig(0, 100, 480, 1280, 20, 8, 2048));
+		assertRejected("a negative output width", () -> new Qwen3OmniAudioConfig(128, 100, 480, 1280, 20, 8, -1));
+		assertRejected("heads not dividing the width", () -> new Qwen3OmniAudioConfig(128, 100, 480, 1280, 3, 8, 2048));
+	}
+
+	/**
+	 * The channel counts are read from the shapes of the convolution, the projection into the
+	 * encoder's width and the output projection; the chunk and window lengths from the frames.
+	 */
+	@Test(timeout = 60000)
+	public void checkpointSizesAreReadFromWeights() {
+		Map<String, PackedCollection> weights = new HashMap<>();
+		weights.put("conv2d1.weight", new PackedCollection(shape(8, 1, 3, 3)));
+		weights.put("conv_out.weight", new PackedCollection(shape(12, 8 * 16)));
+		weights.put("proj2.weight", new PackedCollection(shape(24, 12)));
+
+		try (StateDictionary tower = new StateDictionary(weights)) {
+			Qwen3OmniAudioConfig config = Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 50, 800);
+			Assert.assertEquals(128, config.bands);
+			Assert.assertEquals(100, config.chunkFrames);
+			Assert.assertEquals(13, config.chunkRows);
+			Assert.assertEquals(8, config.channels);
+			Assert.assertEquals(12, config.width);
+			Assert.assertEquals(4, config.heads);
+			Assert.assertEquals(8, config.windowChunks);
+			Assert.assertEquals(24, config.output);
+
+			assertRejected("a window that is not a whole number of chunks",
+					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 50, 750));
+		}
+	}
+
 	/** The encoder's output rows agree with the reference encoder. */
 	@Test(timeout = 2400000)
 	@TestDepth(3)
 	public void outputMatchesReference() throws Exception {
 		Assume.assumeTrue("Skipping comparison test in pipeline profile", TestUtils.isComparisonTestEnabled());
+		Assume.assumeTrue("Checkpoint not available at " + CHECKPOINT, Files.exists(Paths.get(CHECKPOINT)));
 
 		try (StateDictionary checkpoint = new StateDictionary(CHECKPOINT)) {
 			StateDictionary tower = checkpoint.group("thinker.audio_tower");
@@ -144,6 +182,21 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 					Assert.assertEquals("row " + ROWS[r] + " norm", NORMS[r], norm, TOLERANCE * NORMS[r]);
 				}
 			}
+		}
+	}
+
+	/**
+	 * Asserts that creating a configuration throws {@link IllegalArgumentException}.
+	 *
+	 * @param description what makes the configuration invalid, for the failure message
+	 * @param creation    the creation expected to fail
+	 */
+	private static void assertRejected(String description, Runnable creation) {
+		try {
+			creation.run();
+			Assert.fail(description + " was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertNotNull(expected.getMessage());
 		}
 	}
 

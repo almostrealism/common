@@ -175,6 +175,87 @@ public class AudioEncoderPrimitivesTest extends TestSuiteBase {
 		}
 	}
 
+	/** A table only two channels wide is even but too narrow for a frequency ladder, and is rejected. */
+	@Test(timeout = 60000)
+	public void narrowWidthIsRejected() {
+		Map<String, Object> args = new HashMap<>();
+		args.put("length", 4);
+		args.put("channels", 2);
+		try {
+			build("positioned", shape(4, 2), args);
+			Assert.fail("a table 2 channels wide was accepted");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("at least four"));
+		}
+	}
+
+	/** A tensor with more axes than the input cannot be a trailing block of it, and is rejected. */
+	@Test(timeout = 60000)
+	public void largerTensorIsRejected() {
+		Map<String, Object> args = new HashMap<>();
+		args.put("table", new PackedCollection(shape(2, 4, 5)));
+		try {
+			build("shifted", shape(4, 5), args);
+			Assert.fail("a [2, 4, 5] tensor was accepted for a [4, 5] input");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("trailing"));
+		}
+	}
+
+	/** sinusoids() and add() reject calls with the wrong number of arguments. */
+	@Test(timeout = 60000)
+	public void wrongArgumentCountsAreRejected() {
+		Map<String, Object> sinusoidArgs = new HashMap<>();
+		sinusoidArgs.put("length", 4);
+		try {
+			build("incomplete_sinusoids", shape(4, 8), sinusoidArgs);
+			Assert.fail("sinusoids() with one argument was accepted");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("(length, channels)"));
+		}
+
+		Map<String, Object> addArgs = new HashMap<>();
+		addArgs.put("table", new PackedCollection(shape(4, 5)));
+		try {
+			build("double_add", shape(2, 4, 5), addArgs);
+			Assert.fail("add() with two tensors was accepted");
+		} catch (PdslParseException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("one tensor"));
+		}
+	}
+
+	/** A convolution whose filters would not move is rejected when its operator is built. */
+	@Test(timeout = 60000)
+	public void nonPositiveStrideIsRejected() {
+		PackedCollection filters = new PackedCollection(shape(FILTERS, INPUT.length(1), KERNEL, KERNEL));
+		try {
+			convolution2dOperator(INPUT, filters, null, 0);
+			Assert.fail("a stride of zero was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("positive stride"));
+		}
+	}
+
+	/**
+	 * The error function is odd, zero at zero, saturates at one, and agrees with its power series
+	 * across [-3, 3] to within the approximation's stated error.
+	 */
+	@Test(timeout = 120000)
+	public void errorFunctionMatchesHost() {
+		int count = 61;
+		double step = 6.0 / (count - 1);
+		double[] actual = erf(integers(0, count).multiply(c(step)).add(c(-3.0))).evaluate().toArray();
+		for (int i = 0; i < count; i++) {
+			double x = -3.0 + step * i;
+			Assert.assertEquals("erf(" + x + ")", erf(x), actual[i], 1e-6);
+			Assert.assertEquals("erf(-x) = -erf(x) at " + x, -actual[count - 1 - i], actual[i], 1e-6);
+		}
+		Assert.assertEquals("erf(0)", 0.0, actual[count / 2], 1e-6);
+
+		double[] tails = erf(c(-8.0, -6.0, 6.0, 8.0)).evaluate().toArray();
+		Assert.assertArrayEquals(new double[] { -1.0, -1.0, 1.0, 1.0 }, tails, 1e-6);
+	}
+
 	/**
 	 * Runs a convolution with random filters, biases and input, and compares every output with
 	 * the host convolution.
