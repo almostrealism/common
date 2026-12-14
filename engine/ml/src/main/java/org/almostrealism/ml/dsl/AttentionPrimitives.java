@@ -228,8 +228,11 @@ public class AttentionPrimitives implements PdslExtension, AttentionFeatures {
 					ctx.toProducer(args.get(3), null, "rope_rotation() position"));
 		}
 
-		// TODO(review): this error names only the three-argument shape form; mention the per-head form too.
-		requireArguments("rope_rotation", args, 3, "shape, freq_cis, position");
+		if (args.size() != 3) {
+			throw new PdslParseException("rope_rotation() expects 3 arguments (shape, freq_cis, position)"
+					+ " or 4 arguments (heads, head_size, freq_cis, position), got " + args.size());
+		}
+
 		TraversalPolicy shape = (TraversalPolicy) args.get(0);
 		CollectionProducer freqCis = ctx.toProducer(args.get(1), null, "rope_rotation() freq_cis");
 		CollectionProducer position = ctx.toProducer(args.get(2), null, "rope_rotation() position");

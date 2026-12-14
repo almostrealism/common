@@ -358,6 +358,48 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		}
 	}
 
+	/**
+	 * {@code rope_rotation} with neither three nor four arguments is rejected with a message that
+	 * names both accepted forms, so a per-head call missing an argument is not told only about the
+	 * shape form.
+	 */
+	@Test(timeout = 60000)
+	public void ropeRotationRejectsWrongArgumentCount() {
+		PackedCollection freqCis = RotationFeatures.computeRopeFreqs(10000.0, 4, 4).evaluate();
+		PackedCollection positionData = new PackedCollection(shape(1));
+		Producer<PackedCollection> position = p(positionData);
+
+		try {
+			assertRopeRotationArgumentCountRejected(2, "rope_rotation(heads, freq_cis)", freqCis, position);
+			assertRopeRotationArgumentCountRejected(5,
+					"rope_rotation(heads, head_size, freq_cis, position, position)", freqCis, position);
+		} finally {
+			freqCis.destroy();
+			positionData.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that a layer whose body is the given {@code rope_rotation} call fails to build with a
+	 * message naming both the three- and four-argument forms and the count actually given.
+	 */
+	private void assertRopeRotationArgumentCountRejected(int count, String call, PackedCollection freqCis,
+														 Producer<PackedCollection> position) {
+		String program = "layer bad(heads: int, head_size: int, freq_cis: weight, position: scalar)"
+				+ " -> [1, heads * head_size] {\n    " + call + "\n}\n";
+		PdslLoader loader = new PdslLoader();
+		try {
+			loader.buildLayer(loader.parse(program), "bad", shape(1, 8),
+					args("heads", 2, "head_size", 4, "freq_cis", freqCis, "position", position));
+			Assert.fail("rope_rotation should reject " + count + " arguments");
+		} catch (PdslParseException expected) {
+			String message = expected.getMessage();
+			Assert.assertTrue(message, message.contains("3 arguments (shape, freq_cis, position)"));
+			Assert.assertTrue(message, message.contains("4 arguments (heads, head_size, freq_cis, position)"));
+			Assert.assertTrue(message, message.contains("got " + count));
+		}
+	}
+
 	/** Asserts the two rejections {@link #fusedRotationRejectsInvalidInput} describes. */
 	private void assertFusedRotationRejects(PdslLoader loader, PackedCollection freqCis,
 											Producer<PackedCollection> position) {
