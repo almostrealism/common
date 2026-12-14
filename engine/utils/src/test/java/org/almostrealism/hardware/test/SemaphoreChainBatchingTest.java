@@ -32,6 +32,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.ctx.SubmissionStream;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MTLCommandQueue;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
@@ -85,6 +86,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		int quiet = pinQuietCommit();
 
 		try {
 			int n = 16;
@@ -117,6 +119,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			assertEquals((double) (baseline + 1), (double) runner.getCommitCount());
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			SubmissionStream.quietCommitMicros = quiet;
 		}
 	}
 
@@ -136,22 +139,27 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		}
 
 		MetalCommandRunner runner = metal.getCommandRunner();
+		int quiet = pinQuietCommit();
 
-		// Start from a drained runner, so both dispatches below share one command buffer
-		runner.submit(null, buffer -> { }, null, null).waitFor();
-		long baseline = runner.getCommitCount();
+		try {
+			// Start from a drained runner, so both dispatches below share one command buffer
+			runner.submit(null, buffer -> { }, null, null).waitFor();
+			long baseline = runner.getCommitCount();
 
-		AtomicBoolean firstRan = new AtomicBoolean();
-		Semaphore first = runner.submit(null, buffer -> { }, null, () -> firstRan.set(true));
-		Semaphore second = runner.submit(null, buffer -> { }, null, null);
+			AtomicBoolean firstRan = new AtomicBoolean();
+			Semaphore first = runner.submit(null, buffer -> { }, null, () -> firstRan.set(true));
+			Semaphore second = runner.submit(null, buffer -> { }, null, null);
 
-		Semaphore merged = Semaphore.all(List.of(first, second));
-		assertTrue("Completions of one runner must merge into the later one", merged == second);
-		assertEquals("Merging must not force a commit",
-				(double) baseline, (double) runner.getCommitCount());
+			Semaphore merged = Semaphore.all(List.of(first, second));
+			assertTrue("Completions of one runner must merge into the later one", merged == second);
+			assertEquals("Merging must not force a commit",
+					(double) baseline, (double) runner.getCommitCount());
 
-		merged.waitFor();
-		assertTrue("Waiting on the merged completion must cover the earlier dispatch", firstRan.get());
+			merged.waitFor();
+			assertTrue("Waiting on the merged completion must cover the earlier dispatch", firstRan.get());
+		} finally {
+			SubmissionStream.quietCommitMicros = quiet;
+		}
 	}
 
 	/**
@@ -937,6 +945,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		int quiet = pinQuietCommit();
 
 		try {
 			int n = 16;
@@ -965,6 +974,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			assertEquals((double) (baseAttributed + 1), (double) attributedWaits());
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			SubmissionStream.quietCommitMicros = quiet;
 		}
 	}
 
@@ -1009,15 +1019,21 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		});
 
 		MetalCommandRunner runner = metal.getCommandRunner();
-		long baseline = runner.getCommitCount();
+		int quiet = pinQuietCommit();
 
-		streaming.request(new Object[0]);
+		try {
+			long baseline = runner.getCommitCount();
 
-		assertEquals((double) baseline, (double) runner.getCommitCount());
-		assertTrue(delivered[0] instanceof PackedCollection);
-		assertTrue(completion[0] != null);
+			streaming.request(new Object[0]);
 
-		completion[0].waitFor();
+			assertEquals((double) baseline, (double) runner.getCommitCount());
+			assertTrue(delivered[0] instanceof PackedCollection);
+			assertTrue(completion[0] != null);
+
+			completion[0].waitFor();
+		} finally {
+			SubmissionStream.quietCommitMicros = quiet;
+		}
 
 		PackedCollection result = (PackedCollection) delivered[0];
 
@@ -1065,18 +1081,24 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		Semaphore[] completion = new Semaphore[1];
 
 		MetalCommandRunner runner = metal.getCommandRunner();
-		long baseline = runner.getCommitCount();
+		int quiet = pinQuietCommit();
 
-		wrapper.request(new Object[0], null, (CompletionConsumer<PackedCollection>) (value, c) -> {
-			delivered[0] = value;
-			completion[0] = c;
-		});
+		try {
+			long baseline = runner.getCommitCount();
 
-		assertEquals((double) baseline, (double) runner.getCommitCount());
-		assertTrue(delivered[0] instanceof PackedCollection);
-		assertTrue(completion[0] != null);
+			wrapper.request(new Object[0], null, (CompletionConsumer<PackedCollection>) (value, c) -> {
+				delivered[0] = value;
+				completion[0] = c;
+			});
 
-		completion[0].waitFor();
+			assertEquals((double) baseline, (double) runner.getCommitCount());
+			assertTrue(delivered[0] instanceof PackedCollection);
+			assertTrue(completion[0] != null);
+
+			completion[0].waitFor();
+		} finally {
+			SubmissionStream.quietCommitMicros = quiet;
+		}
 
 		PackedCollection direct = ev.evaluate(new Object[0]);
 		PackedCollection expected = direct.repeat(2);
@@ -1511,6 +1533,21 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		} catch (RuntimeException e) {
 			return null;
 		}
+	}
+
+	/**
+	 * Sets {@link SubmissionStream#quietCommitMicros} far longer than any pause between two
+	 * statements of a test, so a scheduler stall cannot quiet-commit an open command buffer inside
+	 * a window whose commit count a test asserts. The caller restores the returned value in a
+	 * {@code finally} block.
+	 *
+	 * @return the quiet delay in effect before this call
+	 */
+	// TODO(review): shared quiet-commit pin lives on one test class; move to a common hardware test helper and reuse it in the other Metal runner tests
+	public static int pinQuietCommit() {
+		int quiet = SubmissionStream.quietCommitMicros;
+		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(60);
+		return quiet;
 	}
 
 	/**

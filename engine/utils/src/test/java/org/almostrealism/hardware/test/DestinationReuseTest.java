@@ -30,6 +30,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.ProcessDetailsFactory;
 import org.almostrealism.hardware.computations.Assignment;
+import org.almostrealism.hardware.ctx.SubmissionStream;
 import org.almostrealism.hardware.mem.HardwareMemoryProvider;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
@@ -337,6 +338,7 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		int quiet = SemaphoreChainBatchingTest.pinQuietCommit();
 
 		try {
 			Hardware.getLocalHardware().getComputer()
@@ -371,6 +373,7 @@ public class DestinationReuseTest extends TestSuiteBase implements TestFeatures 
 					ran.await(10, TimeUnit.SECONDS));
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			SubmissionStream.quietCommitMicros = quiet;
 		}
 	}
 
