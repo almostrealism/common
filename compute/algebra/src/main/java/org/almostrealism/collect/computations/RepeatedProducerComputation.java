@@ -204,13 +204,24 @@ public abstract class RepeatedProducerComputation extends CollectionProducerComp
 	 * 
 	 * <p>The generated scope will be compiled into kernel code for execution
 	 * on the target hardware platform.
-	 * 
+	 *
+	 * <p>A computation whose loop is a sum that {@link #getSummedTermCount declares its terms},
+	 * compiled into a kernel that can {@link #isLaneKernel(KernelStructureContext) sum across the
+	 * lanes of each work item}, instead distributes the terms of each output element across the
+	 * lanes (see {@link #getLaneAccumulation}), so that a long sum is read by a whole SIMD group
+	 * rather than by one thread.</p>
+	 *
 	 * @param context The {@link KernelStructureContext} providing information about
 	 *                the kernel structure and execution environment
 	 * @return A {@link Scope} containing the complete repeated computation logic
 	 */
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
+		// TODO(review): unlike the adapter's isLaneAccumulated, no check that a constant term count is at least the lane count
+		if (isLaneKernel(context) && getSummedTermCount(new KernelIndex(context)) != null) {
+			return getLaneAccumulation(createScope(Scope::new), context);
+		}
+
 		Repeated<PackedCollection> scope = createScope(Repeated::new);
 		scope.setInterval(e(getMemLength()));
 
@@ -256,6 +267,27 @@ public abstract class RepeatedProducerComputation extends CollectionProducerComp
 	 *         output before the loop
 	 */
 	protected abstract Expression<?> getInitialValue(TraversableExpression[] args, Expression index);
+
+	/**
+	 * Returns the output element the work item writes when the terms of a loop that
+	 * {@link #getSummedTermCount(Expression) declares itself a sum} are distributed across its
+	 * lanes: the same element the loop accumulates into (see
+	 * {@link #getCurrentOutputValue(ArrayVariable, Expression)}).
+	 *
+	 * <p>A subclass declares such a sum only when its loop is one: its
+	 * {@link #getInitialValue initial value} is zero, it continues while its index is below the
+	 * {@link #getSummedTermCount(Expression) term count}, and each iteration adds
+	 * {@link #getSummedTerm(Expression, Expression)} for its index; the loop of
+	 * {@link #getCondition} and {@link #getExpression} must compute the same sum. A loop that
+	 * declares no sum is always compiled as a loop of one thread per output element.</p>
+	 *
+	 * @param index the kernel index of the work item
+	 * @return the output element the work item writes
+	 */
+	@Override
+	protected Expression<Double> getLaneOutput(Expression<?> index) {
+		return (Expression<Double>) getCurrentOutputValue(getOutputVariable(), index);
+	}
 
 	/**
 	 * Returns the boolean expression that keeps the loop running.

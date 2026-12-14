@@ -74,7 +74,25 @@ import java.util.Set;
  *     k = k + 1;
  * }
  * </pre>
- * <p>where {@code i = g / width} and {@code w = g % width}. The ordering is
+ * <p>where {@code i = g / width} and {@code w = g % width}.</p>
+ *
+ * <p>On a backend that assigns several lanes to each work item (see
+ * {@link io.almostrealism.kernel.KernelStructureContext#getLaneCount()}), such as the SIMD group of
+ * a Metal kernel, the members of each row are instead distributed across the {@code L} lanes of its
+ * work item, so that a long row is read by the whole group, each step reading adjacent entries:</p>
+ * <pre>
+ * int n = length(i);
+ * double acc = 0.0;
+ * for (int s = 0; s * L + lane &lt; n;) {
+ *     acc = acc + matrix[position(start(i) + s * L + lane)] * input[offset(start(i) + s * L + lane) * width + w];
+ *     s = s + 1;
+ * }
+ * double sum = simd_sum(acc);
+ * if (lane == 0) out[g] = sum;
+ * </pre>
+ * <p>See {@link #getSummedTermCount(Expression)} and
+ * {@link org.almostrealism.collect.computations.CollectionProducerComputationBase#getLaneAccumulation}.
+ * The ordering is
  * {@link TraversalOrdering#bind(ArgumentProvider) bound} to the arguments of the kernel when its
  * scope is prepared, so any collection it reads (for a compressed-sparse-row ordering, the row
  * offsets and columns) is delivered to the kernel.</p>
@@ -282,14 +300,54 @@ public class SegmentedWeightedSumComputation extends RepeatedProducerComputation
 	@Override
 	protected Expression<?> getExpression(TraversableExpression[] args, Expression globalIndex, Expression localIndex) {
 		Expression<?> currentValue = getCurrentOutputValue(getOutputVariable(), globalIndex);
+		return currentValue.add(getTerm(args, globalIndex, localIndex));
+	}
 
+	/**
+	 * Returns the number of stored entries in the row of the given output element, read from
+	 * device memory, so that a kernel that {@link RepeatedProducerComputation#getSummedTermCount
+	 * distributes the terms of a sum} across the lanes of a work item can bound each lane's loop.
+	 *
+	 * @param index the index of the output element
+	 * @return {@code length(i)}, for {@code i = index / width}
+	 */
+	@Override
+	protected Expression<?> getSummedTermCount(Expression<?> index) {
+		return segments.length(rowOf(index));
+	}
+
+	/**
+	 * Returns the term the member at the given position of the row contributes to the output
+	 * element, the same term each iteration of the loop adds.
+	 *
+	 * @param index  the index of the output element
+	 * @param member the position of the member within its row
+	 * @return {@code matrix[position(q)] * input[offset(q), w]}
+	 */
+	@Override
+	protected Expression<?> getSummedTerm(Expression<?> index, Expression<?> member) {
+		return getTerm(getTraversableArguments(index), index, member);
+	}
+
+	/**
+	 * Returns the term one member of the row handled by the current kernel thread contributes to
+	 * the output element: the entry, read at the physical position of the member, times the input
+	 * element its column selects. See {@link #getExpression(TraversableExpression[], Expression, Expression)}
+	 * for how each operand is read.
+	 *
+	 * @param args        the traversable arguments, where {@code args[0]} is the output
+	 * @param globalIndex the index of the output element
+	 * @param localIndex  the position of the member within its row
+	 * @return {@code matrix[position(q)] * input[offset(q), w]}
+	 */
+	private Expression<?> getTerm(TraversableExpression[] args, Expression<?> globalIndex, Expression<?> localIndex) {
 		Expression<?> member = segments.start(rowOf(globalIndex)).add(localIndex);
 		Expression<?> column = segments.offset(member);
 		Expression<?> gathered = args[INPUT].getValueAt(column.multiply(width).add(globalIndex.imod(width)));
 		Expression<?> position = segments.position(member);
 		Expression<?> entry = shape(getInputs().get(MATRIX)).getOrder() == null ? args[MATRIX].getValueAt(position)
 				: getArgumentForInput(getInputs().get(MATRIX)).reference(position);
-		return currentValue.add(entry.multiply(gathered));
+		return entry.multiply(gathered);
 	}
 
 	/**
