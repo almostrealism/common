@@ -283,16 +283,13 @@ public class CausalLanguageModelDecodeThroughputTest extends TestSuiteBase {
 
 	/**
 	 * Returns a snapshot of the host-complete waits {@link MetalCommandRunner} has attributed to each
-	 * requester. The counts are a synchronized map that Metal completion threads may update, so the
-	 * copy is taken while holding its lock.
+	 * requester. Metal completion threads may update the counts, so they are read from a consistent
+	 * {@link org.almostrealism.io.MetricBase#snapshot() snapshot}.
 	 *
 	 * @return a copy of the per-requester wait counts
 	 */
 	private static Map<String, Integer> hostCompleteWaits() {
-		Map<String, Integer> counts = MetalCommandRunner.hostCompleteRequesters.getCounts();
-		synchronized (counts) {
-			return new HashMap<>(counts);
-		}
+		return new HashMap<>(MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts());
 	}
 
 	/**

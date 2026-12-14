@@ -186,6 +186,58 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When dependent repos are present, the prompt tells the agent that nothing it
+	 * writes in a dependent repository may reference the primary repository or any
+	 * other private one, and that only the primary pull request may name the
+	 * dependent pull requests. Without dependents the rule is absent.
+	 */
+	@Test(timeout = 30000)
+	public void dependentReposSectionForbidsReferencesToThePrimary() {
+		String withDependents = new InstructionPromptBuilder()
+			.setPrompt("Fix the defect")
+			.setTargetBranch("feature/x")
+			.setWorkingDirectory("/work/app")
+			.setDependentRepoPaths(Arrays.asList("/work/common"))
+			.build();
+		assertTrue("Expected the dependent-repository reference rule",
+			withDependents.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+		assertTrue("Expected the rule to forbid naming the primary repository's pull requests",
+			withDependents.contains("must never link to or name the primary repository's pull "
+				+ "requests, branches or issues, nor any other private repository"));
+		assertTrue("Expected the rule to allow only the primary pull request to mention dependents",
+			withDependents.contains("the primary repository's pull request may mention the dependent "
+				+ "repositories' pull requests"));
+
+		String withoutDependents = new InstructionPromptBuilder()
+			.setPrompt("Fix the defect")
+			.setTargetBranch("feature/x")
+			.setWorkingDirectory("/work/app")
+			.build();
+		assertFalse("Did not expect the rule without dependent repositories",
+			withoutDependents.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+	}
+
+	/**
+	 * The dependent-repository rule claims enforcement only where it exists: the
+	 * controller refuses pull request, comment and review writes by real
+	 * visibility, while a commit message is checked against the configured list
+	 * alone, so the rule must not promise the harness refuses every private
+	 * reference in a {@code commit.txt}.
+	 */
+	@Test(timeout = 30000)
+	public void dependentRuleStatesWhereReferencesAreEnforced() {
+		String rule = InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE;
+		assertTrue("Expected the rule to name the writes the controller refuses",
+			rule.contains("The controller refuses a pull request, comment or review reply to a public "
+				+ "repository that references a private one through a GitHub URL or an `owner/repo#N` reference"));
+		assertTrue("Expected the rule to say bare slugs and commit.txt are checked only against the configured list",
+			rule.contains("A bare `owner/repo`, and everything in a `commit.txt`, is checked only against"
+				+ " the configured private repositories"));
+		assertFalse("Did not expect the rule to promise every write is refused",
+			rule.contains("The harness refuses a write to a public repository"));
+	}
+
+	/**
 	 * When dependent repos are present, the commit-message instructions tell the
 	 * agent to write a separate commit.txt at each changed repository's root.
 	 */

@@ -73,6 +73,52 @@ public class CommitMessageRuleTest extends TestSuiteBase {
                 rule.buildCorrectionPrompt(job).contains(depDir.toString()));
     }
 
+    /**
+     * A correction that asks for a dependent repository's message carries the
+     * shared rule against referencing the primary repository; one that asks only
+     * for the primary repository's message does not need it.
+     */
+    @Test(timeout = 30000)
+    public void dependentCorrectionForbidsReferencesToThePrimary() {
+        String dependentPrompt = new CommitMessageRule()
+                .buildCorrectionPrompt(job(Set.of(depDir.toString())));
+        assertTrue("a dependent correction must carry the reference rule",
+                dependentPrompt.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+
+        String primaryPrompt = new CommitMessageRule()
+                .buildCorrectionPrompt(job(Set.of(primaryDir.toString())));
+        assertFalse("a primary-only correction does not carry the dependent rule",
+                primaryPrompt.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+    }
+
+    /**
+     * The attribution-rewrite correction is held to the same reference rule: a
+     * dependent checkout whose {@code commit.txt} carries inline attribution gets
+     * a prompt that names that file and forbids references to the primary
+     * repository, while the same defect in the primary's message does not.
+     */
+    @Test(timeout = 30000)
+    public void attributionCorrectionForbidsPrimaryReferencesOnlyForDependents() throws IOException {
+        byte[] inlineAttribution = "Fix the sampler, generated with Claude Code\n\nBody text."
+                .getBytes(StandardCharsets.UTF_8);
+
+        Files.write(depDir.resolve("commit.txt"), inlineAttribution);
+        String dependentPrompt = new CommitMessageRule()
+                .buildCorrectionPrompt(job(Set.of(depDir.toString())));
+        assertTrue("the dependent attribution prompt must name the offending file",
+                dependentPrompt.contains("The `commit.txt` at `" + depDir + "` attributes authorship"));
+        assertTrue("a dependent attribution correction must carry the reference rule",
+                dependentPrompt.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+
+        Files.write(primaryDir.resolve("commit.txt"), inlineAttribution);
+        String primaryPrompt = new CommitMessageRule()
+                .buildCorrectionPrompt(job(Set.of(primaryDir.toString())));
+        assertTrue("the primary attribution prompt must name the offending file",
+                primaryPrompt.contains("The `commit.txt` at `" + primaryDir + "` attributes authorship"));
+        assertFalse("a primary attribution correction does not carry the dependent rule",
+                primaryPrompt.contains(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE));
+    }
+
     /** A dependent repo that changed and has its own commit.txt is not a violation. */
     @Test(timeout = 30000)
     public void dependentChangedWithMessageIsNotViolated() throws IOException {
