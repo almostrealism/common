@@ -112,6 +112,18 @@ class TestReportContext(_IncidentToolTestBase):
         self.assertFalse(result["ok"])
         mock_post.assert_not_called()
 
+    @patch.object(server, "_find_workstream", return_value={"repoUrl": "git@example:o/r.git"})
+    @patch.object(server, "_workspace_for_workstream", return_value="W1")
+    @patch.object(server, "_tracker_post")
+    def test_agent_may_not_attribute_another_repository(self, mock_post, _ws, _find):
+        self._as_agent()
+        result = server.incident_report(**dict(_VALID, repo_url="git@example:x/y.git"))
+        self.assertFalse(result["ok"])
+        mock_post.assert_not_called()
+        mock_post.return_value = {"ok": True}
+        server.incident_report(**dict(_VALID, repo_url="git@example:o/r.git"))
+        self.assertEqual(mock_post.call_args.args[1]["repo_url"], "git@example:o/r.git")
+
     @patch.object(server, "_tracker_post")
     def test_person_limited_to_one_workspace_files_there(self, mock_post):
         _set_workspaces("W1")
@@ -162,6 +174,8 @@ class TestReads(_IncidentToolTestBase):
     def test_bad_filters_are_refused(self, mock_get):
         self.assertFalse(server.incident_list(category="spam")["ok"])
         self.assertFalse(server.incident_list(since="last week")["ok"])
+        self.assertFalse(server.incident_list(since="2026-02-31")["ok"])
+        self.assertFalse(server.incident_summary(until="2026-99-99T99:99:99Z")["ok"])
         self.assertFalse(server.incident_list(limit=0)["ok"])
         self.assertFalse(server.incident_summary(source_kind="email")["ok"])
         self.assertFalse(server.incident_summary(days=-1)["ok"])

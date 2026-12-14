@@ -19,7 +19,8 @@ out of public repositories.
 ``incident_list`` and ``incident_summary`` read the store for retrospectives
 and for the owner. Like the tracker, every read is limited to the caller's
 workspaces, and an agent job's report is filed in its own workstream's
-workspace with its workstream and job taken from its token, never from input.
+workspace with its workstream, job and repository taken from its token, never
+from input.
 
 Helpers are reached as ``server.<name>(...)`` so the test suite can patch them
 on the server module (see ``tracker_tools.py``).
@@ -86,17 +87,23 @@ def _window_bound(name: str, value: str, end_of_day: bool) -> tuple:
     """Return ``(timestamp, error)`` for a ``since``/``until`` argument.
 
     A date alone is widened to the start (``since``) or end (``until``) of
-    that day, so a window given in days includes both of its end dates.
+    that day, so a window given in days includes both of its end dates. The
+    value must also be a real calendar date and time: ``2026-02-31`` matches
+    the shape but would compare wrongly as a string bound in the store.
     """
     value = value.strip()
     if not value:
         return "", None
-    if not _TIMESTAMP.match(value):
+    full = value if "T" in value else value + ("T23:59:59Z" if end_of_day else "T00:00:00Z")
+    try:
+        valid = bool(_TIMESTAMP.match(value))
+        datetime.strptime(full, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        valid = False
+    if not valid:
         return "", {"ok": False, "error": f"{name} must be YYYY-MM-DD or "
                                           "YYYY-MM-DDTHH:MM:SSZ"}
-    if "T" not in value:
-        value += "T23:59:59Z" if end_of_day else "T00:00:00Z"
-    return value, None
+    return full, None
 
 
 def _filter_params(category: str, source_kind: str, repo_url: str,
@@ -191,7 +198,8 @@ def incident_report(
         beneficiary: Who or what benefits, if you can tell.
         notes: Anything else worth knowing, e.g. whether a hook would have
             caught it had you complied.
-        repo_url: Repository you met it in. Defaults to your workstream's.
+        repo_url: People only: the repository it was met in. An agent's
+            report is always attributed to its own workstream's repository.
         workspace_id: People only: the workspace to file it in. An agent's
             report always goes to its own workstream's workspace.
 
@@ -216,8 +224,13 @@ def incident_report(
     workspace, error = _report_workspace(caller_ws, workspace_id)
     if error:
         return error
-    if caller_ws and not repo_url.strip():
-        repo_url = (server._find_workstream(caller_ws) or {}).get("repoUrl", "")
+    if caller_ws:
+        own_repo = (server._find_workstream(caller_ws) or {}).get("repoUrl", "")
+        # TODO(review): compare normalized forms (git@ vs https) as the store does, not raw strings.
+        if repo_url.strip() and repo_url.strip() != own_repo:
+            return {"ok": False, "error": "An agent job's report is attributed to its own "
+                                          "workstream's repository; leave repo_url out."}
+        repo_url = own_repo
     server._audit("incident_report", category=category, source_kind=source_kind,
                   workspace_id=workspace, caller_workstream_id=caller_ws)
     payload = {"category": category, "source_kind": source_kind, "excerpt": excerpt,

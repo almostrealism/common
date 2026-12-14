@@ -93,6 +93,27 @@ def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def normalize_timestamp(value: str, end_of_day: bool = False) -> Optional[str]:
+    """Return *value* as a full ``YYYY-MM-DDTHH:MM:SSZ`` timestamp, or None.
+
+    Accepts that form or a bare ``YYYY-MM-DD`` date, which is widened to the
+    start of the day, or to its last second when *end_of_day* is set, so a
+    window given in days includes both of its end dates. Calendar-invalid
+    values such as ``2026-02-31`` are rejected: timestamps are compared as
+    strings in the store, so a malformed one would sort and filter wrongly.
+    """
+    value = (value or "").strip()
+    for fmt, suffix in (("%Y-%m-%dT%H:%M:%SZ", ""),
+                        ("%Y-%m-%d", "T23:59:59Z" if end_of_day else "T00:00:00Z")):
+        try:
+            parsed = datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+        if parsed.strftime(fmt) == value:
+            return value + suffix
+    return None
+
+
 def _clip(value: Optional[str], limit: int) -> str:
     """Return *value* stripped and cut to *limit* characters ('' for None)."""
     return (value or "").strip()[:limit]

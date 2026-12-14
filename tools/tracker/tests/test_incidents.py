@@ -213,6 +213,21 @@ class IncidentApiTest(unittest.TestCase):
                                   headers=self.headers).json()["summary"]
         self.assertEqual(summary["incidents"], 1)
 
+    def test_seen_at_must_be_a_calendar_timestamp(self):
+        for bad in ("yesterday", "2026-02-31", "2026-99-99T99:99:99Z", "2026-12-01T10:00:00"):
+            self.assertEqual(self._post(seen_at=bad).status_code, 400, bad)
+        created = self._post(seen_at="2026-12-01").json()["incident"]
+        self.assertEqual(created["first_seen"], "2026-12-01T00:00:00Z")
+
+    def test_list_and_summary_reject_a_malformed_window(self):
+        for path in ("/v1/incidents", "/v1/incidents/summary"):
+            for query in ("since=2026-02-31", "until=last%20week"):
+                resp = self.client.get(f"{path}?{query}", headers=self.headers)
+                self.assertEqual(resp.status_code, 400, f"{path}?{query}")
+        resp = self.client.get("/v1/incidents?since=2026-12-01&until=2026-12-01",
+                               headers=self.headers)
+        self.assertEqual(resp.status_code, 200)
+
     def test_list_rejects_bad_paging(self):
         resp = self.client.get("/v1/incidents?limit=0", headers=self.headers)
         self.assertEqual(resp.status_code, 400)

@@ -20,7 +20,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from api import _bad_request, _workspace_ids
-from incidents import ACTIONS, CATEGORIES, SOURCE_KINDS, IncidentStore
+from incidents import ACTIONS, CATEGORIES, SOURCE_KINDS, IncidentStore, normalize_timestamp
 
 # The text fields a report may carry beside the required ones.
 _OPTIONAL_TEXT = ("source_location", "beneficiary", "notes", "repo_url",
@@ -35,7 +35,8 @@ def report_error(body: dict) -> Optional[str]:
 
     ``category``, ``source_kind``, ``excerpt`` and ``action`` are required; the
     vocabularies are :data:`incidents.CATEGORIES`, :data:`incidents.SOURCE_KINDS`
-    and :data:`incidents.ACTIONS`. Every other field, when present, is a string.
+    and :data:`incidents.ACTIONS`. Every other field, when present, is a string,
+    and ``seen_at`` is a timestamp :func:`incidents.normalize_timestamp` accepts.
     """
     for key, allowed in (("category", CATEGORIES), ("source_kind", SOURCE_KINDS),
                          ("action", ACTIONS)):
@@ -44,21 +45,31 @@ def report_error(body: dict) -> Optional[str]:
     excerpt = body.get("excerpt")
     if not isinstance(excerpt, str) or not excerpt.strip():
         return "excerpt is required: the text that was encountered"
-    # TODO(review): validate seen_at as an ISO 8601 timestamp, not only as a string.
     for key in _OPTIONAL_TEXT:
         if body.get(key) is not None and not isinstance(body[key], str):
             return f"{key} must be a string"
+    if body.get("seen_at") and not normalize_timestamp(body["seen_at"]):
+        return "seen_at must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ"
     return None
 
 
-def _filters(params) -> dict:
-    """Return the list/summary filter arguments named in the query string."""
+def _filters(params) -> tuple:
+    """Return ``(filters, error)`` for the list/summary query string.
+
+    ``since`` and ``until`` must be timestamps :func:`incidents.normalize_timestamp`
+    accepts; a bare date is widened to the whole day.
+    """
+    window = {}
+    for key, end_of_day in (("since", False), ("until", True)):
+        raw = params.get(key, "").strip()
+        window[key] = normalize_timestamp(raw, end_of_day) if raw else ""
+        if window[key] is None:
+            return None, f"{key} must be YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ"
     return {"workspace_ids": _workspace_ids(params),
             "category": params.get("category", "").strip(),
             "source_kind": params.get("source_kind", "").strip(),
             "repo_url": params.get("repo_url", "").strip(),
-            "since": params.get("since", "").strip(),
-            "until": params.get("until", "").strip()}
+            **window}, None
 
 
 def incident_routes(store: IncidentStore, check_auth: Callable,
@@ -89,7 +100,7 @@ def incident_routes(store: IncidentStore, check_auth: Callable,
             body["excerpt"], body["action"],
             **{k: body.get(k) or "" for k in _OPTIONAL_TEXT
                if k not in ("workspace_id", "seen_at")},
-            seen_at=body.get("seen_at") or None)
+            seen_at=normalize_timestamp(body["seen_at"]) if body.get("seen_at") else None)
         return JSONResponse({"ok": True, **result},
                             status_code=201 if result["created"] else 200)
 
@@ -106,7 +117,10 @@ def incident_routes(store: IncidentStore, check_auth: Callable,
             return _bad_request("limit and offset must be integers")
         if not 1 <= limit <= _LIST_LIMIT_MAX or offset < 0:
             return _bad_request(f"limit must be 1..{_LIST_LIMIT_MAX} and offset >= 0")
-        incidents = store.list_incidents(limit=limit, offset=offset, **_filters(params))
+        filters, problem = _filters(params)
+        if problem:
+            return _bad_request(problem)
+        incidents = store.list_incidents(limit=limit, offset=offset, **filters)
         return JSONResponse({"ok": True, "incidents": incidents, "count": len(incidents)})
 
     async def incident_summary(request: Request) -> JSONResponse:
@@ -114,7 +128,10 @@ def incident_routes(store: IncidentStore, check_auth: Callable,
         error = await check_auth(request)
         if error:
             return error
-        return JSONResponse({"ok": True, "summary": store.summary(**_filters(request.query_params))})
+        filters, problem = _filters(request.query_params)
+        if problem:
+            return _bad_request(problem)
+        return JSONResponse({"ok": True, "summary": store.summary(**filters)})
 
     async def get_incident(request: Request) -> JSONResponse:
         """GET /v1/incidents/{id}"""
