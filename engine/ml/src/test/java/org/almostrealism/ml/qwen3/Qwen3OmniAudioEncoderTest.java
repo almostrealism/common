@@ -136,6 +136,14 @@ public class Qwen3OmniAudioEncoderTest extends TestSuiteBase {
 
 			assertRejected("a window that is not a whole number of chunks",
 					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 50, 750));
+			assertRejected("a zero half-chunk length",
+					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 0, 800));
+			assertRejected("a negative half-chunk length",
+					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, -50, 800));
+			assertRejected("a zero window length",
+					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 50, 0));
+			assertRejected("a negative window length",
+					() -> Qwen3OmniAudioConfig.fromCheckpoint(tower, 128, 4, 50, -800));
 		}
 	}
 

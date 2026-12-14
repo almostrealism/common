@@ -107,11 +107,17 @@ public class Qwen3OmniAudioConfig implements CollectionFeatures {
 	 * @param nWindow      half the number of frames in a chunk
 	 * @param nWindowInfer number of frames in an attention window
 	 * @return the configuration
-	 * @throws IllegalArgumentException if a weight the sizes are read from is missing, or a window
-	 *                                  is not a whole number of chunks
+	 * @throws IllegalArgumentException if a weight the sizes are read from is missing, a window
+	 *                                  length is not positive, or a window is not a whole number
+	 *                                  of chunks
 	 */
 	public static Qwen3OmniAudioConfig fromCheckpoint(WeightGroup weights, int bands, int heads,
 													  int nWindow, int nWindowInfer) {
+		if (nWindow <= 0) {
+			throw new IllegalArgumentException("A chunk must be at least one frame, not " + nWindow
+					+ " half-chunk frames");
+		}
+
 		int chunkFrames = 2 * nWindow;
 		if (nWindowInfer % chunkFrames != 0) {
 			throw new IllegalArgumentException("A window of " + nWindowInfer
