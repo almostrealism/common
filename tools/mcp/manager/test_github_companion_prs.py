@@ -54,10 +54,13 @@ class FakeGithub:
         self.prs = {"example-org/app-primary": primary_pr,
                     "example-lib/framework-dep": COMPANION_PR}
         self.routed_orgs = []
+        self.failing_listings = set()
 
     def request(self, method, path, payload=None, timeout=15):
         self.routed_orgs.append((path, github_api._current_github_org.get()))
         for repo, pr in self.prs.items():
+            if path.startswith(f"/repos/{repo}/pulls?") and repo in self.failing_listings:
+                return {"ok": False, "error": f"listing {repo} failed"}
             if path.startswith(f"/repos/{repo}/pulls?"):
                 return [pr] if pr else []
             if pr and path == f"/repos/{repo}/issues/{pr['number']}/comments":
@@ -137,6 +140,55 @@ class TestCompanionPrCoverage(unittest.TestCase):
         self.assertEqual(
             [("example-org/app-primary", 11), ("example-lib/framework-dep", 42)],
             [(p["repo"], p["number"]) for p in result["prs"]])
+
+    def test_pr_find_still_lists_companions_when_primary_lookup_fails(self):
+        fake = FakeGithub([], [])
+        fake.failing_listings.add("example-org/app-primary")
+        result = self._run(fake, lambda: server.github_pr_find(
+            workstream_id="ws-companion"))
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["found"])
+        self.assertIn("error", result)
+        primary, companion = result["prs"]
+        self.assertEqual("example-org/app-primary", primary["repo"])
+        self.assertFalse(primary["found"])
+        self.assertEqual(result["error"], primary["error"])
+        self.assertEqual(("example-lib/framework-dep", 42),
+                         (companion["repo"], companion["number"]))
+
+    def test_pr_find_without_companions_returns_primary_lookup_error(self):
+        fake = FakeGithub([], [])
+        fake.failing_listings.add("example-org/app-primary")
+        single = dict(WORKSTREAM, dependentRepos=[])
+        with patch.object(server, "_find_workstream", return_value=single):
+            result = self._run_without_workstream(fake, lambda: server.github_pr_find(
+                workstream_id="ws-companion"))
+        self.assertFalse(result["ok"])
+        self.assertNotIn("prs", result)
+
+    def test_non_github_dependent_repositories_are_skipped(self):
+        import companion_prs
+        hosted = dict(WORKSTREAM, dependentRepos=[
+            "git@gitlab.com:example-lib/framework-dep.git",
+            "https://bitbucket.org/example-lib/other.git",
+            "git@github.com:example-lib/framework-dep.git",
+        ])
+        with patch.object(server, "_find_workstream", return_value=hosted):
+            self.assertEqual([("example-lib", "framework-dep")],
+                             companion_prs.companion_repos("ws-companion", "", ""))
+        gitlab_only = dict(WORKSTREAM, dependentRepos=[
+            "git@gitlab.com:example-lib/framework-dep.git"])
+        with patch.object(server, "_find_workstream", return_value=gitlab_only):
+            self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
+
+    def _run_without_workstream(self, fake, call):
+        """Like ``_run`` but leaves ``_find_workstream`` to the caller's patch."""
+        with patch.object(server, "_resolve_github_repo",
+                          return_value=("example-org", "app-primary", BRANCH, None)), \
+             patch.object(server, "_github_request", side_effect=fake.request), \
+             patch.object(server, "_github_graphql_request", side_effect=fake.graphql), \
+             patch.object(server, "_list_pr_reviews", side_effect=fake.reviews):
+            return call()
 
     def test_reviews_and_conversation_are_labelled_by_repo(self):
         fake = FakeGithub([], [])

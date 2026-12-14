@@ -143,7 +143,10 @@ def github_pr_find(
     Returns:
         PR details if found, or error. The returned ``state`` is GitHub's own
         value, so a merged pull request reports ``closed``; ``merged`` and
-        ``merged_at`` distinguish it.
+        ``merged_at`` distinguish it. When the primary lookup fails on a
+        workstream with dependent repositories, the companions are still
+        searched: the answer is ``found=False`` with the failure in ``error``
+        and on the primary entry of ``prs``.
     """
     server._require_scope("github")
     if org and repo:
@@ -158,9 +161,14 @@ def github_pr_find(
            branch=effective_branch, state=state)
 
     lookup = server._find_pr_by_branch(owner, repo, effective_branch, state=state)
+    companions = companion_prs.companion_repos(workstream_id, org, repo_arg)
     if not lookup.get("ok"):
-        return lookup
-    if not lookup.get("found"):
+        if not companions:
+            return lookup
+        result = {"ok": True, "found": False, "branch": effective_branch,
+                  "searched_state": state,
+                  "error": lookup.get("error", "PR lookup failed")}
+    elif not lookup.get("found"):
         result = {"ok": True, "found": False, "branch": effective_branch,
                   "searched_state": state}
     else:
@@ -180,11 +188,12 @@ def github_pr_find(
             "searched_state": state,
         }
 
-    companions = companion_prs.companion_repos(workstream_id, org, repo_arg)
     if companions:
         primary = {"repo": f"{owner}/{repo}", "found": result["found"]}
         if result["found"]:
             primary.update({k: result[k] for k in ("number", "url", "title", "state")})
+        if "error" in result:
+            primary["error"] = result["error"]
         result["repo"] = f"{owner}/{repo}"
         result["prs"] = [primary] + companion_prs.find_prs(
             companions, effective_branch, state)

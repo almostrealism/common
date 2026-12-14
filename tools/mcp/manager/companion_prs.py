@@ -53,7 +53,7 @@ def companion_repos(workstream_id: str, org: str, repo: str) -> list:
         return []
     repos = []
     for url in ws.get("dependentRepos") or []:
-        parsed = github_api._parse_github_remote(url) if isinstance(url, str) else None
+        parsed = github_api._extract_owner_repo(url) if isinstance(url, str) else None
         if not parsed or parsed in repos:
             continue
         if not _dependent_org_in_scope(effective, parsed[0]):

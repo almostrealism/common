@@ -177,7 +177,8 @@ in every repository: the primary one and a companion PR in each dependent
 repository. Called without `org`/`repo`, `github_pr_find`,
 `github_pr_review_comments`, `github_pr_reviews` and `github_pr_conversation`
 cover all of them (`companion_prs.py`). `github_pr_find` adds a `prs` list with
-the PR in every repository. The three listing tools label each item with its
+the PR in every repository; when the primary lookup fails it still searches
+the companions and reports the failure as `error`. The three listing tools label each item with its
 `repo` and `pr_number`, report the total in `count` and give each repository's
 own count in `prs` (`0` for a repository without an open PR). A repository
 whose listing fails gets an `error` in `prs` instead of a count, and the others
@@ -185,7 +186,8 @@ are still read. Their `pr_number` is optional; when it is left out, the
 branch's open PR is looked up. Passing `org`/`repo` reads that one repository
 only. For a workspace-scoped token, a dependent repository whose GitHub org is
 linked to a different workspace is left out, because reading it would use that
-workspace's token.
+workspace's token. A dependent repository that is not hosted on GitHub is
+skipped.
 
 The write tools that carry prose — `github_create_pr`, `github_update_pr` and
 `github_pr_reply` — refuse a title, body or comment that carries a private link
