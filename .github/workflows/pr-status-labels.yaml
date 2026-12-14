@@ -78,7 +78,8 @@ jobs:
       checks: read
       contents: read
       issues: write
-      # The remediation-cap commit status (ci: review limit).
+      # The remediation-cap (ci: review limit) and remediation-submitted,
+      # -outcome and -rejected commit statuses.
       statuses: read
       pull-requests: write
     with:

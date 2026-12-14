@@ -98,7 +98,7 @@ performs no filtering.
 | Commit + push | `flowtree/runtime/.../jobs/RepositoryCommitter.java` (`commit`) and `GitCommitHandler.java` (`push`) → `GitPushReconciler` | `origin` (GitHub) | SSH key via `GIT_SSH_COMMAND` | none |
 | File staging (diff, new files, `.flowtree/*.md`) | `RepositoryCommitter.stageFiles` → `FileStager`, `FlowtreeArtifacts.isExcludedFromCommit` | git history | — | `.flowtree/` artifacts excluded by path; file *contents* not scanned for links |
 | Auto-PR title/body | `flowtree/runtime/.../api/AutoPullRequestPublisher.java` (`openPrimaryPullRequest`) | GitHub PR | `resolveGithubToken(org)` | none — `prCtx.description` from job submission |
-| Companion PR + cross-link comment | `AutoPullRequestPublisher.publishCompanion` → `GitHubProxyHandler.commentOnPullRequest` | GitHub PR + comment | per-org PAT | the companion never links or names the primary repository (`CompanionDescription.withoutReferencesTo`); every write passes `GitHubWriteGuard` (session links, private repositories and products) |
+| Companion PR + cross-link comment | `AutoPullRequestPublisher.publishCompanion` → `GitHubProxyHandler.commentOnPullRequest` | GitHub PR + comment | per-org PAT | the companion never links or names the primary repository (`CompanionDescription.withoutReferencesTo`); every write passes `GitHubWriteGuard` (session links, private repositories and products; a repository is private when configured or when GitHub reports it, via `RepositoryVisibility`) |
 | Branch name | job target branch, pushed as the PR head ref | GitHub refs + PR head | SSH key | **none — see gap below** |
 
 `AuthorAttribution` is the only existing content filter on this path and it

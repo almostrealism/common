@@ -59,6 +59,14 @@ public interface DiffusionTransformerFeatures extends TransformerBlockFeatures, 
 	String TIMESTEP_EMBEDDING_ASSET = "/pdsl/timestep_embedding.pdsl";
 
 	/**
+	 * Classpath location of the diffusion transformer stage asset: the input stage that turns a
+	 * channels-first latent into the token sequence the transformer blocks attend over (with any
+	 * memory or conditioning tokens in front of it), and the output stage that turns the blocks'
+	 * result back into a latent. {@link DiffusionTransformer} builds one of each around its blocks.
+	 */
+	String DIFFUSION_TRANSFORMER_ASSET = "/pdsl/audio/diffusion_transformer.pdsl";
+
+	/**
 	 * Builds a Fourier feature projection layer from the {@link #FOURIER_FEATURES_ASSET} asset, bound
 	 * to a learned frequency matrix.
 	 * <p>

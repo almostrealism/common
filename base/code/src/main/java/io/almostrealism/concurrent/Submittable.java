@@ -194,4 +194,42 @@ public interface Submittable {
 
 		return Semaphore.all(completions);
 	}
+
+	/**
+	 * Submits a sequence of operations, each ordered after the one before it, the first ordered
+	 * after {@code dependsOn}, and returns the completion of the last.
+	 *
+	 * <p>Unlike {@link #submit(List, Semaphore)}, whose members share one dependency, every member
+	 * here is chained on its predecessor's completion, so a later member may read what an earlier
+	 * one writes. Because each completion is ordered after the previous one, the completion of the
+	 * last member covers the whole sequence.</p>
+	 *
+	 * <p>When a submission throws, the members already submitted are left with no completion that
+	 * reaches the caller, yet they may still be running against resources the caller releases once
+	 * it sees the failure. Before the failure propagates, the completion of the last member
+	 * submitted (which covers every earlier one) is therefore waited for until it has settled, a
+	 * failure of its own being attached to the propagating one as suppressed. When the first
+	 * submission throws nothing has been started, and nothing is waited for.</p>
+	 *
+	 * @param operations the operations to submit, in order
+	 * @param dependsOn  the completion the first operation must be ordered after, or {@code null}
+	 * @return the completion of the last operation, {@code dependsOn} when {@code operations} is
+	 *         empty, or {@code null} if the last submission published no completion handle
+	 */
+	static Semaphore chain(List<Submittable> operations, Semaphore dependsOn) {
+		Semaphore pending = dependsOn;
+		boolean started = false;
+
+		try {
+			for (Submittable operation : operations) {
+				pending = operation.submit(pending);
+				started = true;
+			}
+		} catch (RuntimeException | Error e) {
+			if (started && pending != null) pending.waitForSettled(e);
+			throw e;
+		}
+
+		return pending;
+	}
 }

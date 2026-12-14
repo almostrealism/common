@@ -71,7 +71,8 @@ public class RemediationStateStore extends ControllerDatabase {
     /** Columns added after the table was first deployed, for databases created without them. */
     private static final String[] ADDED_COLUMNS = {
         "ALTER TABLE pr_remediation ADD COLUMN last_dispatched_commit VARCHAR(64)",
-        "ALTER TABLE pr_remediation ADD COLUMN last_review_state VARCHAR(16000)"
+        "ALTER TABLE pr_remediation ADD COLUMN last_review_state VARCHAR(16000)",
+        "ALTER TABLE pr_remediation_job ADD COLUMN trigger_commit VARCHAR(64)"
     };
 
     /**
@@ -82,7 +83,8 @@ public class RemediationStateStore extends ControllerDatabase {
     private static final String CREATE_JOBS_TABLE =
         "CREATE TABLE IF NOT EXISTS pr_remediation_job ("
         + "job_id VARCHAR(255) PRIMARY KEY, "
-        + "workstream_id VARCHAR(255) NOT NULL)";
+        + "workstream_id VARCHAR(255) NOT NULL, "
+        + "trigger_commit VARCHAR(64))";
 
     /**
      * Creates a remediation store backed by an HSQLDB file database.
@@ -113,18 +115,36 @@ public class RemediationStateStore extends ControllerDatabase {
      * @param workstreamId the workstream (branch / PR) the job remediates
      */
     public synchronized void registerJob(String jobId, String workstreamId) {
+        registerJob(new RemediationPass(jobId, workstreamId, null));
+    }
+
+    /**
+     * Registers a dispatched automated remediation pass together with the commit
+     * that triggered it (the pull request head the pass was sent for), so the
+     * job's terminal outcome can be reported on that commit. The same pass is
+     * returned by {@link #registeredPass} until {@link #completeJob} forgets it.
+     *
+     * @param pass the dispatched pass; its trigger commit may be {@code null}
+     *             when the submitter named none
+     */
+    public synchronized void registerJob(RemediationPass pass) {
         // TODO(review): a registered job that never emits a terminal event leaves its row here forever; consider pruning by age.
+        String jobId = pass.jobId();
+        String workstreamId = pass.workstreamId();
+        String triggerCommit = pass.triggerCommit();
         if (!isOpen() || jobId == null || jobId.isEmpty()
                 || workstreamId == null || workstreamId.isEmpty()) {
             return;
         }
-        String sql = "MERGE INTO pr_remediation_job USING (VALUES(?, ?)) AS vals(jid, wid) "
+        String sql = "MERGE INTO pr_remediation_job USING (VALUES(?, ?, ?)) AS vals(jid, wid, tc) "
             + "ON pr_remediation_job.job_id = vals.jid "
-            + "WHEN MATCHED THEN UPDATE SET workstream_id = vals.wid "
-            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id) VALUES (vals.jid, vals.wid)";
+            + "WHEN MATCHED THEN UPDATE SET workstream_id = vals.wid, trigger_commit = vals.tc "
+            + "WHEN NOT MATCHED THEN INSERT (job_id, workstream_id, trigger_commit) "
+            + "VALUES (vals.jid, vals.wid, vals.tc)";
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
             ps.setString(2, workstreamId);
+            ps.setString(3, triggerCommit == null || triggerCommit.isEmpty() ? null : triggerCommit);
             ps.executeUpdate();
         } catch (SQLException e) {
             warn("Failed to register remediation job " + jobId + ": " + e.getMessage());
@@ -203,6 +223,29 @@ public class RemediationStateStore extends ControllerDatabase {
             ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
                 if (rs.next()) return rs.getString(1);
+            }
+        } catch (SQLException e) {
+            warn("Failed to read remediation job " + jobId + ": " + e.getMessage());
+        }
+        return null;
+    }
+
+    /**
+     * Returns the registered remediation pass a job was dispatched as, without
+     * removing its registration, or {@code null} when the job was never
+     * registered (a person's work, a shell job) or the store cannot be read.
+     * Read before {@link #completeJob}, which forgets the registration.
+     *
+     * @param jobId the job's id
+     * @return the registered pass, or {@code null}
+     */
+    public synchronized RemediationPass registeredPass(String jobId) {
+        if (!isOpen() || jobId == null || jobId.isEmpty()) return null;
+        try (PreparedStatement ps = connection().prepareStatement(
+                "SELECT workstream_id, trigger_commit FROM pr_remediation_job WHERE job_id = ?")) {
+            ps.setString(1, jobId);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) return new RemediationPass(jobId, rs.getString(1), rs.getString(2));
             }
         } catch (SQLException e) {
             warn("Failed to read remediation job " + jobId + ": " + e.getMessage());
