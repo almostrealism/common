@@ -236,7 +236,7 @@ simulated brain. This is the programme's Phase 3 core.
 | Experiment | Feasibility | Value | Needs |
 |---|---|---|---|
 | **Shuffled-connectome control.** Shiu et al.'s weight shuffle that preserves the weight distribution (MN9 activated in 100% of real runs and in 1 of 100 shuffled ones), plus a degree-preserving variant. | High. A `connectome_csr.py` option plus a dataset test. | **High.** It is the control every later claim needs, and it is the authors' own control, which the platform has not yet reproduced. | Nothing. |
-| **Silencing and inhibitory stimulation.** Shiu et al.'s silencing experiments (silencing a candidate neuron removes MN9 activation), and stimulating one set against another (e.g. bitter against sugar input). | High. A per-neuron mask that zeroes a neuron's output, in the `connectome_step` path, plus a `brian2_reference.py experiment` option. | High. It is the paper's main prediction mechanism, and it provides the "lesion" control of Phase 3. | Nothing. Parity with Brian2 on the fixtures. |
+| **Silencing and inhibitory stimulation.** Shiu et al.'s silencing experiments (silencing a candidate neuron removes MN9 activation), and stimulating one set against another (e.g. bitter against sugar input). | High. A per-neuron mask that zeroes a neuron's outgoing contribution, matching the authors' `model.run_exp` (S2 defines the semantics), in the `connectome_step` path, plus a `brian2_reference.py experiment` option. | High. It is the paper's main prediction mechanism, and it provides the "lesion" control of Phase 3. | Nothing. Parity with Brian2 on the fixtures. |
 | **Descending → motor neuron readout on MaleCNS (VNC).** Stimulate a descending type and record leg or neck motor-neuron pools. | Medium. It needs only the identities (from annotations) and an experiment. | Medium-high. It is the first use of what MaleCNS adds over FlyWire (motor neurons), and it is the output side of any later body coupling. | Q1 (MaleCNS parameterisation). |
 | **Central-complex heading representation, open loop.** Drive the ring-attractor inputs and test whether the EPG population holds a localised bump after input offset. | Medium. Identities are in the MaleCNS annotations; the converted FlyWire datasets carry none (Q10). The criterion must be fixed before the run. | **High as a gate test for Phase 2.** The programme's Phase 2 gate is "a stable heading representation". Whether the Shiu-parameter model can hold one at all, before any body exists, decides whether Phase 2 needs a different neuron model. A null result here is cheap and very informative. | Q1, S1 for the control. |
 | **Closed loop with NeuroMechFly (programme Phase 2)** | Low in the next phase. There is no bridge. A Python bridge's placement may need a new module, which agents may not create. At 0.012 simulated s per wall s, one second of closed loop takes 82 s. The programme's ethics decisions (nociception, plasticity, duration cap) are required "before Phase 2". | High eventually. | Owner decisions (Q4), `eccd1bc2`, and the CX bump result. **Defer.** |
@@ -321,13 +321,30 @@ compared with the paper's 1 of 100. The fraction is reported, with N fixed befor
 are written into the internals page, section 6.
 
 **S2 — Silencing and opposing stimulation in `ConnectomeNetwork`.** Add a per-neuron silencing
-mask, which zeroes the neuron's outgoing contribution (equivalently, holds it below threshold;
-the choice must match Brian2's), and support for two stimulated sets at different rates. Add the
-matching options to `brian2_reference.py experiment`. Place general pieces by the generality
-ladder: a mask on a population belongs with the neuron model, not with the connectome loader.
+mask and support for two stimulated sets at different rates. Add the matching options to
+`brian2_reference.py experiment`, which today passes only `neu_exc` to the authors'
+`model.run_exp`. Place general pieces by the generality ladder: a mask on a population belongs
+with the neuron model, not with the connectome loader.
+*Semantics.* There are two ways to silence a neuron, and they are not equivalent. (i) *Output
+silencing* zeroes the neuron's outgoing synaptic contribution: the neuron still integrates its
+input and may still spike, and those spikes are counted by `getSpikeCounts()` and `meanRates`,
+but none of them reaches a postsynaptic neuron. (ii) *Clamping* holds the membrane below
+threshold, so the neuron never spikes and its own count is zero. Downstream activity is the same
+under both; the silenced neurons' own spike counts differ. S2 implements the authors' semantics.
+As recalled from the published `model.py`, that is (i): silencing sets the weights of the
+silenced neurons' outgoing synapses to zero. The checkout is not in this repository, so S2 first
+confirms this in the `model.py` whose checksum `brian2_reference.py` records, and states the
+result in its javadoc. If the authors clamp instead, S2 implements (ii), and S13 is revised to
+match (see below). Under (i), every comparison against Brian2, including the spike-for-spike
+fixture, includes the silenced neurons and their spikes, exactly as Brian2's spike table does.
+Any readout that should show a silenced neuron as inactive excludes it explicitly; it does not
+read its rate as zero. In S2 the mask is shared by every replica. Per-replica masks are part of
+S4's per-replica protocol question, not S2.
 *Acceptance:* the synthetic fixture with a silenced set matches Brian2 spike for spike, as a
-committed fixture run in CI. On FlyWire 630, one silencing experiment and one sugar-plus-second-set
-experiment from the authors' own model match `model.run_exp` within the existing rate tolerances.
+committed fixture run in CI. The silenced set includes at least one neuron that spikes while
+silenced, so that the test tells (i) from (ii). On FlyWire 630, one silencing experiment and one
+sugar-plus-second-set experiment from the authors' own model match `model.run_exp` within the
+existing rate tolerances.
 
 **S4 — Simulated-activity dataset generator.** A `studio/bioscience` type that runs a
 `ConnectomeNetwork` (or a `RatePopulation`) under a seeded, randomised stimulus protocol:
@@ -454,7 +471,11 @@ surviving fraction) is not used for any result; it is Q9. `CellTypeConnectome`'s
 the synapse counts of a type's members, so that scaling is right only if the silenced neurons
 carry an average share of their type's synapses, which the type matrix cannot check. The spiking
 side of the comparison silences the same whole types through S2's mask, so the two substrates
-lesion the same neurons.
+lesion the same neurons. Both lesions remove output, which is S2's output silencing (i). Under
+(i), a silenced spiking neuron can still fire, while a lesioned rate-model type has rate zero.
+The lesion control therefore compares only the readout and the unlesioned types, never the
+lesioned types' own activity. If S2 finds that the authors clamp instead (ii), the rate-model
+lesion still holds the type's output at zero, and that rule is unchanged.
 *Acceptance:* task error for each regime and control, over at least 3 seeds, with the gradient
 against black-box gap reported. A characterised null is a valid outcome.
 
@@ -554,13 +575,14 @@ is marked ready. Blockers are stated in each task's description rather than set 
 blockers, which only a planner may set, so the owner can adjust the order on approval.
 
 The task descriptions were written with the first draft of this plan, and review has since
-changed S1 (the shared shuffle helper and the `male_cns_cell_types.py --shuffle` options), S4
+changed S1 (the shared shuffle helper and the `male_cns_cell_types.py --shuffle` options), S2
+(output silencing as the authors define it, and a fixture that tells it apart from clamping), S4
 (the per-replica protocol gap and the binning by differenced spike counts), S7 (trainable gain,
 bias and optional decay, and the scalar-constructor regression check), S8 (its dependency on S1
 and Q10) and S13 (the whole-type lesion on the rate model). Their tracker descriptions do not yet
 carry those changes; S7's, for example, still asks for a gain gradient that today's
 `RatePopulation` cannot produce. Only a planner may edit them. **Where a description and this
-plan differ, the plan is authoritative**, and each of those five descriptions is to be brought in
+plan differ, the plan is authoritative**, and each of those six descriptions is to be brought in
 line with it before the task is marked ready.
 
 | Step | Task | Depends on |
