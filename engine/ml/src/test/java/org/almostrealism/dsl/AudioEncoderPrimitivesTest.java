@@ -33,7 +33,9 @@ import java.util.Random;
  * Tests the built-ins a Whisper-style audio encoder's front end is made of against host
  * computations: {@code conv2d} against a direct loop over every output position,
  * {@code gelu_erf} against a power series of the error function, and {@code sinusoids} and
- * {@code add} against the position table and a broadcast addition computed directly.
+ * {@code add} against the position table and a broadcast addition computed directly. The
+ * features beneath them are tested directly too: {@code erf} against its power series, and the
+ * rejection of a non-positive stride by the convolution operator and block.
  */
 public class AudioEncoderPrimitivesTest extends TestSuiteBase {
 
@@ -231,6 +233,21 @@ public class AudioEncoderPrimitivesTest extends TestSuiteBase {
 		try {
 			convolution2dOperator(INPUT, filters, null, 0);
 			Assert.fail("a stride of zero was accepted");
+		} catch (IllegalArgumentException expected) {
+			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("positive stride"));
+		}
+	}
+
+	/**
+	 * A padded convolution block with a zero stride is rejected with the operator's message,
+	 * before its output shape is computed by dividing by the stride.
+	 */
+	@Test(timeout = 60000)
+	public void zeroStrideBlockIsRejected() {
+		PackedCollection filters = new PackedCollection(shape(FILTERS, INPUT.length(1), KERNEL, KERNEL));
+		try {
+			convolution2d(INPUT, filters, null, 0, 1);
+			Assert.fail("a convolution block with a stride of zero was accepted");
 		} catch (IllegalArgumentException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("positive stride"));
 		}

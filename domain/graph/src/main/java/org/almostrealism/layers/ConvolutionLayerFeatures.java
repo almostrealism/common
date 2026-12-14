@@ -526,7 +526,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param padding      the number of zeros added to both sides of each spatial axis
 	 * @param requirements optional compute requirements
 	 * @return the convolution block
-	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution
+	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, or the
+	 *                                  stride is not positive
 	 */
 	default Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
 								PackedCollection biases, int stride, int padding,
@@ -547,7 +548,8 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 	 * @param setup        the operations that initialize the filters and biases, if any
 	 * @param requirements optional compute requirements
 	 * @return the convolution block
-	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution
+	 * @throws IllegalArgumentException if the shapes do not describe a 2-D convolution, or the
+	 *                                  stride is not positive
 	 */
 	private Block convolution2d(TraversalPolicy inputShape, PackedCollection filters,
 								PackedCollection biases, int stride, int padding,
@@ -565,11 +567,12 @@ public interface ConvolutionLayerFeatures extends MatrixFeatures, ActivationFeat
 		int size = filters.getShape().length(2);
 
 		TraversalPolicy convInputShape = shape(batch, channels, height, width);
+		Factor<PackedCollection> operator = convolution2dOperator(convInputShape, filters, biases, stride);
 		TraversalPolicy outputShape = shape(batch, filterCount,
 				(height - size) / stride + 1, (width - size) / stride + 1);
 		CellularLayer layer = layer("convolution2d",
 								convInputShape.traverse(1), outputShape.traverse(1),
-								convolution2dOperator(convInputShape, filters, biases, stride),
+								operator,
 								biases == null ? List.of(filters) : List.of(filters, biases),
 								setup, requirements);
 
