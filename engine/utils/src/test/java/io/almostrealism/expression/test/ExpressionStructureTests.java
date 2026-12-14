@@ -858,6 +858,42 @@ public class ExpressionStructureTests extends TestSuiteBase implements Expressio
 	}
 
 	/**
+	 * Multiplying an arithmetic generator by a non-constant operand falls back to the
+	 * {@link Product#of(Expression...) product factory}, so the result keeps the generator
+	 * and the operand as factors while picking up the factory's simplifications: a masked
+	 * operand promotes the mask over the product, and a nested product is merged into a
+	 * single product rather than nested inside one. The generator itself is not merged away,
+	 * and the call terminates rather than re-entering {@code multiply}.
+	 */
+	@Test(timeout = 30000)
+	public void generatorMultipliedByNonConstantUsesProductFactory() {
+		Expression<? extends Number> created = ArithmeticGenerator.create(kernel(), 2, 3, 12);
+		Assert.assertTrue(created instanceof ArithmeticGenerator);
+		ArithmeticGenerator<?> generator = (ArithmeticGenerator<?>) created;
+
+		Expression<?> plain = generator.multiply(ref("x"));
+		Assert.assertEquals(Product.class, plain.getClass());
+		Assert.assertEquals(2, plain.getChildren().size());
+		Assert.assertTrue(plain.getChildren().contains(generator));
+		Assert.assertTrue(plain.getChildren().contains(ref("x")));
+		Assert.assertEquals(Product.of(generator, ref("x")), plain);
+
+		Expression<Boolean> guard = kernel().lessThan(e(3));
+		Expression<?> masked = generator.multiply(Mask.of(guard, ref("x")));
+		Assert.assertTrue(masked instanceof Mask);
+		Assert.assertEquals(guard, ((Mask<?>) masked).getMask());
+		Assert.assertEquals(Product.of(generator, ref("x")), ((Mask<?>) masked).getMaskedValue());
+
+		Expression<?> nested = generator.multiply(Product.of(ref("x"), ref("y")));
+		Assert.assertEquals(Product.class, nested.getClass());
+		Assert.assertEquals(3, nested.getChildren().size());
+		Assert.assertTrue(nested.getChildren().contains(generator));
+		Assert.assertTrue(nested.getChildren().contains(ref("x")));
+		Assert.assertTrue(nested.getChildren().contains(ref("y")));
+		Assert.assertFalse(nested.getChildren().stream().anyMatch(c -> c.getClass() == Product.class));
+	}
+
+	/**
 	 * Assigning to a mask assigns to its masked value, whatever kind of assignment target
 	 * that value is, and a mask over a value that cannot be assigned to refuses the
 	 * assignment rather than producing one.

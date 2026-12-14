@@ -164,21 +164,6 @@ public interface Producer<T> extends Supplier<Evaluable<? extends T>>, Computabl
 	}
 
 	/**
-	 * Optimizes this {@link Producer} and evaluates the result in a single step.
-	 *
-	 * @param args arguments to pass to the evaluation
-	 * @return the computed result
-	 *
-	 * @deprecated optimization is now the default behavior of
-	 *             {@link #evaluate(Object...)}; call that instead. Retained as an
-	 *             alias while remaining call sites migrate.
-	 */
-	@Deprecated
-	default T evaluateOptimized(Object... args) {
-		return evaluate(args);
-	}
-
-	/**
 	 * Returns the {@link Producer} whose value this one presents without transforming it,
 	 * which is the producer to compare when deciding whether two producers refer to the
 	 * same value. A producer that only reinterprets or redirects another producer's value

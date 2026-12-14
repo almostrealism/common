@@ -160,15 +160,17 @@ public final class PrivateLinkDetector {
             Pattern.compile("&(#x?[0-9A-Fa-f]+|[a-zA-Z]+);");
 
     /**
-     * A JSON string escape for a solidus ({@code \/}) or a {@code \\uXXXX}
-     * code-point escape. GitHub decodes both when it stores a PR/issue body, so
-     * a proxy caller can hide a link in the serialised JSON it forwards by
-     * escaping the slashes of its path or a letter of its host; decoding them
-     * during normalisation means the scan sees what GitHub will. (No intact
-     * example appears here: this file is itself scanned when it is staged.)
+     * A JSON string escape for a solidus ({@code \/}), a reverse solidus
+     * ({@code \\}) or a {@code \\uXXXX} code-point escape. GitHub decodes
+     * each when it stores a PR/issue body, so a proxy caller can hide a link in
+     * the serialised JSON it forwards by escaping the slashes of its path, by
+     * separating its segments with escaped backslashes, or by escaping a letter
+     * of its host; decoding them during normalisation means the scan sees what
+     * GitHub will. (No intact example appears here: this file is itself scanned
+     * when it is staged.)
      */
     private static final Pattern JSON_ESCAPE =
-            Pattern.compile("\\\\u([0-9A-Fa-f]{4})|\\\\(/)");
+            Pattern.compile("\\\\u([0-9A-Fa-f]{4})|\\\\(/)|\\\\(\\\\)");
 
     /** The named HTML entities relevant to URLs, mapped to their characters. */
     private static final Map<String, String> NAMED_ENTITIES = new LinkedHashMap<>();
@@ -445,7 +447,7 @@ public final class PrivateLinkDetector {
     }
 
     /**
-     * Decodes the {@code \\uXXXX} and {@code \/} JSON string escapes the way
+     * Decodes the {@code \\uXXXX}, {@code \/} and {@code \\} JSON string escapes the way
      * GitHub does when it stores a body, so a link escaped in the serialised
      * JSON a proxy caller forwards is scanned as the text GitHub will render.
      * Other backslash escapes are left untouched.
@@ -460,8 +462,12 @@ public final class PrivateLinkDetector {
         Matcher m = JSON_ESCAPE.matcher(text);
         StringBuilder sb = new StringBuilder();
         while (m.find()) {
-            String replacement = m.group(1) != null
-                    ? codePoint(Integer.parseInt(m.group(1), 16)) : "/";
+            String replacement;
+            if (m.group(1) != null) {
+                replacement = codePoint(Integer.parseInt(m.group(1), 16));
+            } else {
+                replacement = m.group(2) != null ? "/" : "\\";
+            }
             m.appendReplacement(sb, Matcher.quoteReplacement(
                     replacement != null ? replacement : m.group()));
         }

@@ -967,18 +967,40 @@ public class JobStatsStore extends ControllerDatabase {
      * @return list of events, or empty list if none found or store unavailable
      */
     public synchronized List<JobCompletionEvent> getRecentJobs(String workstreamId, int limit) {
+        List<JobCompletionEvent> result = new ArrayList<>();
+        for (JobRecord record : getRecentJobRecords(workstreamId, limit)) {
+            result.add(record.event());
+        }
+        return result;
+    }
+
+    /**
+     * Returns the most recent job records for a workstream, newest first, from
+     * a single query: each record carries the job's event together with its
+     * pending or active record, as {@link #getJobRecord} builds them.
+     *
+     * <p>A caller that needs both a workstream's recent events and the derived
+     * state of the newest one (the workstream listing, for one) reads them here
+     * once instead of following {@link #getRecentJobs} with a
+     * {@link #getJobRecord} lookup per workstream.</p>
+     *
+     * @param workstreamId the workstream identifier
+     * @param limit        maximum number of records to return
+     * @return list of records, or empty list if none found or store unavailable
+     */
+    public synchronized List<JobRecord> getRecentJobRecords(String workstreamId, int limit) {
         if (!isOpen()) return Collections.emptyList();
 
         String sql = "SELECT * FROM job_timing WHERE workstream_id = ? "
             + "ORDER BY COALESCE(completed_at, started_at) DESC LIMIT ?";
 
-        List<JobCompletionEvent> result = new ArrayList<>();
+        List<JobRecord> result = new ArrayList<>();
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, workstreamId);
             ps.setInt(2, limit);
             try (ResultSet rs = ps.executeQuery()) {
                 while (rs.next()) {
-                    result.add(rowToEvent(rs));
+                    result.add(rowToJobRecord(rs));
                 }
             }
         } catch (SQLException e) {
@@ -1034,21 +1056,29 @@ public class JobStatsStore extends ControllerDatabase {
         try (PreparedStatement ps = connection().prepareStatement(sql)) {
             ps.setString(1, jobId);
             try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) return null;
-                JobCompletionEvent.Status status = parseStatus(rs.getString("status"));
-                PendingJob pending = status == JobCompletionEvent.Status.SUBMITTED
-                        ? rowToPendingJob(rs) : null;
-                ActiveJob active = status == JobCompletionEvent.Status.STARTED
-                        ? rowToActiveJob(rs) : null;
-                Timestamp submitted = rs.getTimestamp("submitted_at");
-                Instant submittedAt = submitted == null ? null : submitted.toInstant();
-                String phase = rs.getString("phase");
-                return new JobRecord(rowToEvent(rs), pending, active, submittedAt, phase);
+                return rs.next() ? rowToJobRecord(rs) : null;
             }
         } catch (SQLException e) {
             warn("Failed to query job record: " + e.getMessage());
             return null;
         }
+    }
+
+    /**
+     * Constructs a {@link JobRecord} from the current row of a result set: the
+     * event, the pending record for a {@code SUBMITTED} row, the active record
+     * for a {@code STARTED} one, the submission time and the phase.
+     */
+    private JobRecord rowToJobRecord(ResultSet rs) throws SQLException {
+        JobCompletionEvent.Status status = parseStatus(rs.getString("status"));
+        PendingJob pending = status == JobCompletionEvent.Status.SUBMITTED
+                ? rowToPendingJob(rs) : null;
+        ActiveJob active = status == JobCompletionEvent.Status.STARTED
+                ? rowToActiveJob(rs) : null;
+        Timestamp submitted = rs.getTimestamp("submitted_at");
+        Instant submittedAt = submitted == null ? null : submitted.toInstant();
+        String phase = rs.getString("phase");
+        return new JobRecord(rowToEvent(rs), pending, active, submittedAt, phase);
     }
 
     /**
