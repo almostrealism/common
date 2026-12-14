@@ -23,7 +23,8 @@ agent is already working it (`ci: auto-review`, `ci: auto-fix`, `ci: implementin
 submission is **refused by default** with a message that names the in-flight job (id,
 description, age) and the label, and explains the collision. A new
 `queue_behind_inflight=true` argument submits anyway, for a caller who has decided the new
-work must follow the in-flight job. A `LOST` pending job never blocks. The same CI labels
+work must follow the in-flight job. A `LOST` pending job blocks too, because the controller
+can still dispatch it. The same CI labels
 (and the PR's draft status) are surfaced in the responses of `workstream_get_status`,
 `workstream_context` and `workstream_list`, so the signal a human reads off the PR is in
 front of the agent at the moment it decides. CI's own automated dispatch is untouched,
@@ -178,8 +179,10 @@ It performs:
 - `server._controller_get(f"/api/workstreams/{id}/jobs/active")` — block every entry
   (states `RUNNING` and `UNRESPONSIVE`; an active job by definition holds the branch).
 - `server._controller_get(f"/api/workstreams/{id}/jobs/pending")` — block entries whose
-  `state == "SUBMITTED"`; **never** block `state == "LOST"` (accepted but never started on
-  any worker — it is not occupying the branch).
+  `state == "SUBMITTED"` and entries whose `state == "LOST"`. `LOST` is a derived label,
+  not a terminal status: a lost job may still be queued for a matching worker, may already
+  be running on a peer that accepted it, and is re-dispatched on controller restart
+  (`StatsQueryHandler`, `LostJobRecovery`), so it can still take the branch.
 - Resolve the branch's open PR via `server._find_open_pr_by_branch(owner, repo, branch)`
   (the branch is `target_branch` or the resolved workstream's `defaultBranch`; owner/repo
   via `server._extract_owner_repo` / `server._resolve_github_repo` as the existing tools
@@ -230,7 +233,8 @@ Pull request #1215 (https://github.com/.../pull/1215) carries agent-dispatched
 label(s): ci: auto-review. This means CI already sent an agent to work this branch.
 
 If the new work must run after the in-flight work, resubmit with
-queue_behind_inflight=true. A LOST pending job does not block and is not listed here.
+queue_behind_inflight=true. A LOST job blocks too: the controller can still dispatch it to a
+worker or re-dispatch it on restart.
 ```
 
 `next_steps`:
@@ -381,9 +385,9 @@ legacy parameters) never reach the guard and need nothing.
 3. **Refuses on label only.** No active/pending jobs, but the open-PR lookup returns a PR
    carrying `ci: auto-review`; assert the error names the label and PR number.
 4. **`ci: implementing` and `ci: auto-fix` also block** (parameterised over the label set).
-5. **A `LOST` pending job does not block.** Pending returns one `LOST` entry, no active
-   jobs, no blocking label → submission proceeds (controller `_controller_post` is reached
-   and returns ok).
+5. **A `LOST` pending job blocks.** Pending returns one `LOST` entry, no active jobs, no
+   blocking label → submission is refused and names the lost job; with
+   `queue_behind_inflight=true` it proceeds.
 6. **A non-blocking label does not block.** PR carries only `ci: validating` /
    `ci: ready for review` → proceeds.
 7. **Override submits anyway.** With a blocking job present and

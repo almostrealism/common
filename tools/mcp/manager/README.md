@@ -459,8 +459,9 @@ human reads off the pull request and the workstream in front of the caller at th
 moment of submitting. It blocks when either is true:
 
 - the workstream has an **active** job (`RUNNING` or `UNRESPONSIVE` — a worker holds
-  the branch) or a **pending** `SUBMITTED` job (a `LOST` pending job, accepted but
-  never started on any worker, does not block);
+  the branch) or a **pending** job, `SUBMITTED` or `LOST` (`LOST` is a label, not a
+  terminal status: the controller can still dispatch a lost job to a matching worker
+  or re-dispatch it on restart, so it can still take the branch);
 - the branch's open pull request carries an **agent-dispatched** CI label —
   `ci: auto-review`, `ci: auto-fix` or `ci: implementing`, each meaning CI already sent
   a coding agent to edit the branch. The other in-progress labels (`ci: validating`,

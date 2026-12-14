@@ -166,19 +166,42 @@ class TestSubmitCollisionGuard(unittest.TestCase):
     @patch.object(server, "_controller_get")
     @patch.object(server, "_find_workstream")
     @patch.object(server, "_controller_post")
-    def test_lost_pending_job_does_not_block(
+    def test_lost_pending_job_blocks(
             self, mock_post, mock_find, mock_get, mock_pr):
+        """``LOST`` is a derived label, not a terminal status: the controller
+        can still dispatch the job to a matching worker or re-dispatch it on
+        restart, so it can still take the branch and must block."""
         mock_find.return_value = dict(_WS)
         mock_get.side_effect = _jobs_getter(
             pending=[{"jobId": "job-lost", "state": "LOST",
                       "description": "never started", "ageSeconds": 99999}])
         mock_pr.return_value = _NO_PR
+        result = server.workstream_submit_task(
+            prompt="Fix the bug", workstream_id="ws-x")
+        self.assertFalse(result["ok"])
+        self.assertIn("job-lost (LOST, 27h ago): never started",
+                      result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_find_open_pr_by_branch")
+    @patch.object(server, "_controller_get")
+    @patch.object(server, "_find_workstream")
+    @patch.object(server, "_controller_post")
+    def test_lost_pending_job_override_submits(
+            self, mock_post, mock_find, mock_get, mock_pr):
+        """A caller who decides to queue behind a lost job can still submit."""
+        mock_find.return_value = dict(_WS)
+        mock_get.side_effect = _jobs_getter(
+            pending=[{"jobId": "job-lost", "state": "LOST",
+                      "description": "never started", "ageSeconds": 99999}])
         mock_post.return_value = {"ok": True, "jobId": "job-new",
                                   "workstreamId": "ws-x"}
         result = server.workstream_submit_task(
-            prompt="Fix the bug", workstream_id="ws-x")
+            prompt="Fix the bug", workstream_id="ws-x",
+            queue_behind_inflight=True)
         self.assertTrue(result["ok"])
         mock_post.assert_called_once()
+        mock_get.assert_not_called()
 
     @patch.object(server, "_find_open_pr_by_branch")
     @patch.object(server, "_controller_get")

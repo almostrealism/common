@@ -528,7 +528,8 @@ def workstream_submit_task(
             phrase is harmless then and the check is skipped.
         queue_behind_inflight: Submit even when the workstream already has an
             in-flight or just-dispatched job — an active job
-            (``RUNNING``/``UNRESPONSIVE``), a pending ``SUBMITTED`` job, or a
+            (``RUNNING``/``UNRESPONSIVE``), a pending job (``SUBMITTED`` or
+            ``LOST`` — a lost job can still be dispatched later), or a
             branch whose open pull request carries an agent-dispatched CI
             label (``ci: auto-review`` / ``ci: auto-fix`` / ``ci: implementing``,
             which each mean CI already sent an agent to edit the branch). By
@@ -537,8 +538,7 @@ def workstream_submit_task(
             wasted runs. Set this to ``True`` only when you have decided the
             new work must follow the in-flight job: it does not reorder or
             wait, it simply submits now, so the two will contend for the branch
-            unless the earlier one finishes first. A ``LOST`` pending job
-            (accepted but never started on any worker) never blocks. Leave it
+            unless the earlier one finishes first. Leave it
             ``False`` (the default) to be protected from accidental collisions.
             This is a normal caller decision, not a capability escalation, so
             an in-flight agent may set it.
@@ -1158,8 +1158,12 @@ def _collision_jobs(workstream_id: str) -> list:
 
     Blocks every active job (its derived ``state`` is ``RUNNING`` or
     ``UNRESPONSIVE`` — either way a worker holds the branch) and every pending
-    job whose ``state`` is ``SUBMITTED``. A ``LOST`` pending job (accepted but
-    never started on any worker) is deliberately not blocking. Both reads
+    job, whether its ``state`` is ``SUBMITTED`` or ``LOST``. ``LOST`` is a
+    label the controller derives, not a terminal status: a lost job may still
+    be queued for a worker whose labels match, may already be running on a
+    peer that accepted it, and is re-dispatched when the controller restarts
+    (see ``StatsQueryHandler`` and ``LostJobRecovery``), so it can still take
+    the branch and collide with a new job. Both reads
     degrade the way ``workstream_get_status`` does: a non-list response (a
     transient controller error) contributes nothing rather than raising.
 
@@ -1180,7 +1184,7 @@ def _collision_jobs(workstream_id: str) -> list:
         f"/api/workstreams/{workstream_id}/jobs/pending")
     if isinstance(pending, list):
         for job in pending:
-            if isinstance(job, dict) and job.get("state") == "SUBMITTED":
+            if isinstance(job, dict):
                 jobs.append(_collision_job_entry(job))
     return jobs
 
@@ -1343,8 +1347,8 @@ def _collision_rejection(descriptor: dict) -> dict:
     lines.append("")
     lines.append(
         "If the new work must run after the in-flight work, resubmit with "
-        "queue_behind_inflight=true. A LOST pending job does not block and is "
-        "not listed here.")
+        "queue_behind_inflight=true. A LOST job blocks too: the controller "
+        "can still dispatch it to a worker or re-dispatch it on restart.")
     return {
         "ok": False,
         "error": "\n".join(lines),
