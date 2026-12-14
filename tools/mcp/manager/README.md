@@ -184,10 +184,12 @@ own count in `prs` (`0` for a repository without an open PR). A repository
 whose listing fails gets an `error` in `prs` instead of a count, and the others
 are still read. Their `pr_number` is optional; when it is left out, the
 branch's open PR is looked up. Passing `org`/`repo` reads that one repository
-only. For a workspace-scoped token, a dependent repository whose GitHub org is
-linked to a different workspace is left out, because reading it would use that
-workspace's token. A dependent repository that is not hosted on GitHub is
-skipped.
+only. For a workspace-scoped token, a dependent repository whose GitHub org a
+different workspace names (as a workstream's `repoUrl` or among its
+`dependentRepos`) is left out, because reading it would use that workspace's
+token. So is every dependent repository while the controller's workstream list
+has never been readable, since no org can then be shown to be unclaimed. A
+dependent repository that is not hosted on GitHub is skipped.
 
 The write tools that carry prose — `github_create_pr`, `github_update_pr` and
 `github_pr_reply` — refuse a title, body or comment that carries a private link

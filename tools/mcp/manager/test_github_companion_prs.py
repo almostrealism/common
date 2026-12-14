@@ -17,6 +17,7 @@ if _MANAGER_DIR not in sys.path:
 
 from manager_test_support import server, _grant_all_scopes, _reset_workspace_cache  # noqa: E402
 import github_api  # noqa: E402
+import workspace_map  # noqa: E402
 
 BRANCH = "feature/shared-work"
 WORKSTREAM = {
@@ -270,7 +271,8 @@ class TestCompanionPrCoverage(unittest.TestCase):
         fake = FakeGithub([_thread(8, "primary")], [_thread(9, "foreign")])
         orgs = {"example-org": {"T-OWN"}, "example-lib": {"T-OTHER"}}
         with patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
-             patch.object(server, "_workspaces_for_org", side_effect=lambda o: orgs.get(o, set())), \
+             patch.object(workspace_map, "_workspaces_naming_org",
+                          side_effect=lambda o: orgs.get(o, set())), \
              patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
             result = self._run(fake, lambda: server.github_pr_review_comments(
                 workstream_id="ws-companion"))
@@ -282,7 +284,7 @@ class TestCompanionPrCoverage(unittest.TestCase):
         for claimed in ({"T-OWN"}, set()):
             fake = FakeGithub([], [_thread(10, "companion")])
             with patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
-                 patch.object(server, "_workspaces_for_org", return_value=claimed), \
+                 patch.object(workspace_map, "_workspaces_naming_org", return_value=claimed), \
                  patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
                 result = self._run(fake, lambda: server.github_pr_review_comments(
                     workstream_id="ws-companion"))
@@ -292,7 +294,8 @@ class TestCompanionPrCoverage(unittest.TestCase):
     def test_scoped_caller_skips_dependent_org_claimed_by_several_workspaces(self):
         with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
              patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
-             patch.object(server, "_workspaces_for_org", return_value={"T-OWN", "T-OTHER"}), \
+             patch.object(workspace_map, "_workspaces_naming_org",
+                          return_value={"T-OWN", "T-OTHER"}), \
              patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
             import companion_prs
             self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
@@ -319,6 +322,59 @@ class TestCompanionPrCoverage(unittest.TestCase):
                 self.assertEqual([("Example-Org", "app-tools")],
                                  companion_prs.companion_repos("ws-companion", "", ""))
         finally:
+            _reset_workspace_cache()
+
+    def test_scoped_caller_skips_dependent_org_another_workspace_names_as_a_dependency(self):
+        """An org another workspace names only in its dependentRepos is still
+        claimed by that workspace, so it is not read through its token."""
+        import companion_prs
+        registered = [
+            {"workstreamId": "ws-companion", "workspaceId": "T-OWN",
+             "repoUrl": WORKSTREAM["repoUrl"],
+             "dependentRepos": ["https://github.com/example-lib/framework-dep.git",
+                                "https://github.com/shared-lib/tools.git"]},
+            {"workstreamId": "ws-foreign", "workspaceId": "T-OTHER",
+             "repoUrl": "git@github.com:other-org/app.git",
+             "dependentRepos": ["git@github.com:Example-Lib/framework-dep.git"]},
+        ]
+        own = dict(WORKSTREAM, dependentRepos=registered[0]["dependentRepos"])
+        _reset_workspace_cache()
+        try:
+            with patch.object(server, "_controller_get", return_value=registered), \
+                 patch.object(server, "_find_workstream", return_value=own), \
+                 patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]):
+                self.assertEqual(set(), server._workspaces_for_org("example-lib"))
+                self.assertEqual({"T-OWN", "T-OTHER"},
+                                 workspace_map._workspaces_naming_org("example-lib"))
+                self.assertEqual({"T-OWN"}, workspace_map._workspaces_naming_org("shared-lib"))
+                self.assertEqual([("shared-lib", "tools")],
+                                 companion_prs.companion_repos("ws-companion", "", ""))
+        finally:
+            _reset_workspace_cache()
+
+    def test_scoped_caller_skips_dependents_when_the_workspace_map_is_unavailable(self):
+        """With the controller unreachable since startup no org is known to be
+        unclaimed, so a scoped caller reads no dependent repository."""
+        import companion_prs
+        _reset_workspace_cache()
+        ever_fetched = server._workspace_map_cache["fetch_ok_ever"]
+        server._workspace_map_cache["fetch_ok_ever"] = False
+        try:
+            with patch.object(server, "_controller_get",
+                              return_value={"ok": False, "error": "unreachable"}), \
+                 patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+                 patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]):
+                self.assertEqual(set(), server._workspaces_for_org("example-lib"))
+                self.assertIsNone(workspace_map._workspaces_naming_org("example-lib"))
+                self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
+            with patch.object(server, "_controller_get",
+                              return_value={"ok": False, "error": "unreachable"}), \
+                 patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+                 patch.object(server, "_get_workspace_scopes", return_value=[]):
+                self.assertEqual([("example-lib", "framework-dep")],
+                                 companion_prs.companion_repos("ws-companion", "", ""))
+        finally:
+            server._workspace_map_cache["fetch_ok_ever"] = ever_fetched
             _reset_workspace_cache()
 
     def _run_without_graphql(self, fake, call):

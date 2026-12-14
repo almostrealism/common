@@ -52,26 +52,33 @@ from github_api import _extract_owner_repo
 # avoidable latency to short read tools.
 
 _workspace_map_cache: dict = {
-    "map": None, "org_map": None, "fetched": 0.0, "fetch_ok_ever": False,
+    "map": None, "org_map": None, "dependent_org_map": None,
+    "fetched": 0.0, "fetch_ok_ever": False,
 }
 _workspace_map_lock = threading.Lock()
 
 
 def _build_maps_from_workstreams(entries: list) -> tuple:
-    """Build ``(workstream_id → workspace_id, org_name → set(workspace_ids))``
-    from a workstream list.
+    """Build ``(workstream_id → workspace_id, org_name → set(workspace_ids),
+    dependent_org_name → set(workspace_ids))`` from a workstream list.
 
     Workstreams whose ``repoUrl`` cannot be parsed as a GitHub URL contribute
     nothing to the org map.  An org may appear in multiple workspaces; the org
     map tracks the full set so ambiguity can be detected by
     :func:`_require_org_in_scope` rather than silently resolved. GitHub org
-    names are case-insensitive, so the org map is keyed by the lower-cased
+    names are case-insensitive, so both org maps are keyed by the lower-cased
     name; :func:`_workspaces_for_org` looks it up the same way.
+
+    The dependent org map records the orgs a workstream names only in its
+    ``dependentRepos``. It is kept apart from the org map so that naming a
+    dependency neither grants nor disturbs direct-org addressing; it is read
+    only by :func:`_workspaces_naming_org`.
     """
     ws_map: dict = {}
     org_map: dict = {}
+    dependent_org_map: dict = {}
     if not isinstance(entries, list):
-        return ws_map, org_map
+        return ws_map, org_map, dependent_org_map
     for ws in entries:
         if not isinstance(ws, dict):
             continue
@@ -85,12 +92,19 @@ def _build_maps_from_workstreams(entries: list) -> tuple:
         org = _extract_owner_repo(ws.get("repoUrl") or "")
         if org and workspace_id:
             org_map.setdefault(org[0].lower(), set()).add(workspace_id)
-    return ws_map, org_map
+        dependents = ws.get("dependentRepos")
+        if not workspace_id or not isinstance(dependents, list):
+            continue
+        for url in dependents:
+            dependent = _extract_owner_repo(url) if isinstance(url, str) else None
+            if dependent:
+                dependent_org_map.setdefault(dependent[0].lower(), set()).add(workspace_id)
+    return ws_map, org_map, dependent_org_map
 
 
 def _refresh_workspace_map() -> Optional[tuple]:
-    """Fetch the workstream list from the controller and return fresh
-    ``(workstream_id → workspace_id, org_name → set(workspace_ids))`` maps.
+    """Fetch the workstream list from the controller and return the fresh
+    maps of :func:`_build_maps_from_workstreams`.
 
     Returns ``None`` when the controller could not be queried successfully —
     an unreachable controller or an HTTP/parse error surfaces from
@@ -126,7 +140,8 @@ def _refresh_workspace_map() -> Optional[tuple]:
 
 
 def _get_cached_maps(workstream_id: str = "", org: str = "") -> tuple:
-    """Return ``(workstream_map, org_map)`` from the cache, refreshing if
+    """Return ``(workstream_map, org_map, dependent_org_map)`` from the
+    cache, refreshing if
     the cache is older than :data:`~config.WORKSPACE_CACHE_TTL` or if an
     expected key is missing.
 
@@ -148,29 +163,33 @@ def _get_cached_maps(workstream_id: str = "", org: str = "") -> tuple:
     with _workspace_map_lock:
         ws_map = _workspace_map_cache.get("map")
         org_map = _workspace_map_cache.get("org_map")
+        dependent_org_map = _workspace_map_cache.get("dependent_org_map")
         fetched = _workspace_map_cache.get("fetched", 0.0)
         fresh = (ws_map is not None and org_map is not None
+                 and dependent_org_map is not None
                  and (now - fetched) <= WORKSPACE_CACHE_TTL)
     needs_refresh = not fresh
     if fresh:
         if workstream_id and workstream_id not in ws_map:
             needs_refresh = True
-        elif org and org not in org_map:
+        elif org and org not in org_map and org not in dependent_org_map:
             needs_refresh = True
     if not needs_refresh:
-        return ws_map, org_map
+        return ws_map, org_map, dependent_org_map
     refreshed = _refresh_workspace_map()
     if refreshed is None:
         return (ws_map if ws_map is not None else {},
-                org_map if org_map is not None else {})
-    new_ws_map, new_org_map = refreshed
+                org_map if org_map is not None else {},
+                dependent_org_map if dependent_org_map is not None else {})
+    new_ws_map, new_org_map, new_dependent_org_map = refreshed
     new_fetched = time.monotonic()
     with _workspace_map_lock:
         _workspace_map_cache["map"] = new_ws_map
         _workspace_map_cache["org_map"] = new_org_map
+        _workspace_map_cache["dependent_org_map"] = new_dependent_org_map
         _workspace_map_cache["fetched"] = new_fetched
         _workspace_map_cache["fetch_ok_ever"] = True
-    return new_ws_map, new_org_map
+    return new_ws_map, new_org_map, new_dependent_org_map
 
 
 def _has_ever_fetched_workspace_map() -> bool:
@@ -193,7 +212,7 @@ def _workspace_for_workstream(workstream_id: str) -> Optional[str]:
     """
     if not workstream_id:
         return None
-    ws_map, _ = _get_cached_maps(workstream_id=workstream_id)
+    ws_map, _, _ = _get_cached_maps(workstream_id=workstream_id)
     return ws_map.get(workstream_id)
 
 
@@ -214,7 +233,7 @@ def _is_multi_workspace_mode() -> bool:
     accurate empty-map reading (``False``, legacy single-workspace mode)
     takes over.
     """
-    ws_map, _ = _get_cached_maps()
+    ws_map, _, _ = _get_cached_maps()
     if not _has_ever_fetched_workspace_map():
         return True
     return any(v for v in ws_map.values())
@@ -229,8 +248,27 @@ def _workspaces_for_org(org: str) -> set:
     if not org:
         return set()
     key = org.lower()
-    _, org_map = _get_cached_maps(org=key)
+    _, org_map, _ = _get_cached_maps(org=key)
     return set(org_map.get(key, set()))
+
+
+def _workspaces_naming_org(org: str) -> Optional[set]:
+    """Return the set of workspace IDs that name the given GitHub org in any
+    workstream, as its ``repoUrl`` or in its ``dependentRepos``, or ``None``
+    when the workstream list has never been read.
+
+    ``None`` is distinct from an empty set: an empty set means the controller
+    confirmed that no workspace names the org, while ``None`` means the
+    controller has been unreachable since startup and nothing is known, so a
+    scope check built on this must fail closed. The match ignores case.
+    """
+    if not org:
+        return set()
+    key = org.lower()
+    _, org_map, dependent_org_map = _get_cached_maps(org=key)
+    if not _has_ever_fetched_workspace_map():
+        return None
+    return set(org_map.get(key, set())) | set(dependent_org_map.get(key, set()))
 
 
 def _require_org_in_scope(org: str) -> None:
