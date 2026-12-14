@@ -21,6 +21,7 @@ import io.almostrealism.relation.Producer;
 import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -164,5 +165,35 @@ public interface PdslPrimitiveContext {
 	static double toDouble(Object value) {
 		if (value instanceof Number) return ((Number) value).doubleValue();
 		throw new PdslParseException("Expected number but got " + value);
+	}
+
+	/**
+	 * Reads the trailing weight arguments of a primitive whose operand is computed from learnable
+	 * collections, such as {@code scale(factors, axis, w1..wN)} or {@code prepend(other, axis, w1..wN)}:
+	 * the non-null values, which the primitive registers as its layer's weights so that a backward pass
+	 * delivers their gradient. A {@code null} is a weight the caller left out and is skipped. Shared
+	 * between the PDSL built-ins and registered primitives so that what counts as a learnable weight
+	 * argument has a single definition.
+	 *
+	 * @param contextName human-readable identifier for error messages, such as {@code "scale()"}
+	 * @param values      the weight arguments, in order
+	 * @param <T>         the type of the weight arguments as the caller holds them
+	 * @return the bound weights, in argument order
+	 * @throws PdslParseException if a value is neither {@code null} nor a bound tensor
+	 */
+	static <T> List<PackedCollection> toWeights(String contextName, List<T> values) {
+		List<PackedCollection> weights = new ArrayList<>();
+		for (int i = 0; i < values.size(); i++) {
+			T weight = values.get(i);
+			if (weight == null) {
+				continue;
+			}
+			if (!(weight instanceof PackedCollection)) {
+				throw new PdslParseException(contextName + " weight " + (i + 1)
+						+ " must be a bound tensor, got " + weight.getClass().getSimpleName());
+			}
+			weights.add((PackedCollection) weight);
+		}
+		return weights;
 	}
 }

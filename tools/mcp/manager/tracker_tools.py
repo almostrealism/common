@@ -32,6 +32,11 @@ is calling:
   of a new task, edit any task in its workspace, and create releases.
 * Any other agent job may edit only the tasks linked to its own workstream —
   the task its branch was given — and may not move them out of its hands.
+* Whoever calls, a workstream holds at most one open, ready linked task: the
+  tracker refuses a second, and its refusal is returned as the tool's error.
+  Placing a task in the ready slot of a workstream whose branch already has a
+  merged pull request is refused here, unless ``allow_merged_branch`` is set
+  (see tools/tracker/README.md, "One ready task per workstream").
 * A caller with no job binding (a person) is limited only by its workspaces.
   Deleting, and changing projects and releases, are left to people: those
   tools are not granted to agents (``McpConfigBuilder``), and refuse an
@@ -205,6 +210,51 @@ def _id_list(value: str) -> list:
 def _planner_only_fields(fields: dict) -> list:
     """Return the names of the fields in *fields* that were given a value."""
     return [name for name, given in fields.items() if given]
+
+
+def _fills_ready_slot(status: object, stage: object, workstream_id: object) -> bool:
+    """Return True when a task with these fields is open, ready and linked to
+    a workstream: the one task close-out closes when that workstream's pull
+    request merges (its "ready slot"). Mirrors ``_AWAITING_CLOSE_OUT`` in the
+    tracker store (tools/tracker/store.py) across the service boundary."""
+    return status == "open" and stage == "ready" and bool(workstream_id)
+
+
+def _merged_branch_refusal(workstream_id: str) -> Optional[dict]:
+    """Return an error response when *workstream_id*'s branch already has a
+    merged pull request, or None.
+
+    A task newly placed in that workstream's ready slot would be closed as done
+    by the next close-out pass (``TaskCloseOutReconciler``) without being
+    built. The checks mirror what that reconciler acts on: a workstream the
+    controller does not know, one that is not a ``feature`` workstream, one
+    whose branch is its base branch, and one not hosted on GitHub are never
+    closed out, so linking to them is not refused. A pull-request lookup that
+    fails is refused, since the merge cannot be ruled out.
+    """
+    ws = server._find_workstream(workstream_id)
+    if not ws or (ws.get("kind") or "feature") != "feature":
+        return None
+    branch = ws.get("defaultBranch") or ""
+    if not branch or branch == (ws.get("baseBranch") or "master"):
+        return None
+    owner, repo, branch, err = server._resolve_github_repo(workstream_id=workstream_id)
+    if err or not owner:
+        return None
+    override = " Pass allow_merged_branch=True only if closing the task with that merge is intended."
+    lookup = server._find_pr_by_branch(owner, repo, branch, state="merged")
+    if not lookup.get("ok"):
+        return {"ok": False, "error": (
+            f"Could not check whether branch '{branch}' of workstream '{workstream_id}' "
+            f"already has a merged pull request ({lookup.get('error')}). Retry later." + override)}
+    if not lookup.get("found"):
+        return None
+    number = (lookup.get("pr") or {}).get("number")
+    return {"ok": False, "merged_pr": number, "error": (
+        f"Branch '{branch}' of workstream '{workstream_id}' already has a merged pull "
+        f"request (#{number}), so the next close-out pass would close this task as done "
+        "without it being built. Link the task to a new workstream instead, or leave it "
+        "unlinked in stage 'ready' for a planning round to claim." + override)}
 
 
 def _text_error(title: str, description: str) -> Optional[dict]:
@@ -516,6 +566,7 @@ def tracker_create_task(
     stage: str = "",
     source: str = "",
     blocked_by: str = "",
+    allow_merged_branch: bool = False,
 ) -> dict:
     """Create a new tracker task.
 
@@ -534,6 +585,18 @@ def tracker_create_task(
 
     A ``planner`` may also set the stage, priority, provenance, workstream
     link and blockers.
+
+    A workstream may have at most one open task in stage ``ready`` linked to
+    it, because merging its pull request closes every such task. Creating a
+    second one is refused with an error naming the task that already holds the
+    workstream's ready slot. Instead, link later phases of a multi-step project
+    in stage ``backlog`` (close-out ignores backlog), or leave them unlinked in
+    ``ready`` with ``blocked_by`` naming the earlier phase. When one pull
+    request delivers several tasks, one of them is the ready, linked task; merge
+    the others into it, or keep them in backlog with a note that they close
+    with it. Linking a ready task to a workstream whose branch already has a
+    merged pull request is refused too: the next close-out would close it at
+    once.
 
     Args:
         title: Short, descriptive task title.
@@ -556,9 +619,14 @@ def tracker_create_task(
             for a task derived from goal documents. Defaults to your job.
         blocked_by: Planner only. Comma-separated ids of tasks that must close
             before this one can be claimed.
+        allow_merged_branch: Planner only. Link an open, ready task to a
+            workstream even though its branch already has a merged pull
+            request, accepting that the next close-out closes the task.
+            Defaults to False, which refuses that link.
 
     Returns:
-        dict with ok=True and the created ``task`` (its id is ``task.id``).
+        dict with ok=True and the created ``task`` (its id is ``task.id``),
+        or ok=False with an ``error`` saying what to do instead.
     """
     server._require_scope("write")
     caller_ws, caller_job = _caller_job()
@@ -584,7 +652,7 @@ def tracker_create_task(
             "workstream_id": workstream_id, "status": status != "open",
             "priority": priority != 0, "stage": stage.strip() not in ("", _BACKLOG_STAGE),
             "source": source,
-            "blocked_by": blocked_by})
+            "blocked_by": blocked_by, "allow_merged_branch": allow_merged_branch})
         if refused:
             return {"ok": False, "error": (
                 f"Only a workstream with the 'planner' tracker role may set {refused}. "
@@ -602,6 +670,10 @@ def tracker_create_task(
 
     if caller_ws and source.strip() == _PERSON_SOURCE:
         return {"ok": False, "error": "An agent cannot record a task as written by a person."}
+    if _fills_ready_slot(status, stage.strip(), workstream_id) and not allow_merged_branch:
+        error = _merged_branch_refusal(workstream_id)
+        if error:
+            return error
     payload: dict = {"title": title, "status": status, "priority": priority}
     for field, value in (("description", description), ("project_id", project_id),
                          ("release_id", release_id), ("workstream_id", workstream_id),
@@ -709,6 +781,7 @@ def tracker_update_task(
     stage: str = "",
     source: str = "",
     blocked_by: str = "",
+    allow_merged_branch: bool = False,
 ) -> dict:
     """Update an existing tracker task.
 
@@ -720,6 +793,17 @@ def tracker_update_task(
     its workspace. Any other agent may edit only the tasks linked to its own
     workstream — the task its branch was given — and may not change their
     project, workstream link or provenance.
+
+    A workstream may have at most one open task in stage ``ready`` linked to
+    it, because merging its pull request closes every such task. Linking a
+    ready task to a workstream, moving a linked task to ``ready``, or reopening
+    a linked ready task is refused when another task already holds that
+    workstream's ready slot; the error names it. To move the slot, first move
+    the old task out of ``ready`` (or close it). Later phases stay linked in
+    ``backlog``, or unlinked in ``ready`` with ``blocked_by`` naming the
+    earlier phase. Placing a task in the ready slot of a workstream whose branch
+    already has a merged pull request is refused too, unless
+    ``allow_merged_branch`` is set.
 
     Args:
         task_id: UUID of the task to update.
@@ -744,9 +828,14 @@ def tracker_update_task(
         blocked_by: Comma-separated ids of the tasks that must close before
             this one can be claimed, replacing the current set. Pass "null"
             to clear.
+        allow_merged_branch: Place the task in a workstream's ready slot even
+            though that workstream's branch already has a merged pull request,
+            accepting that the next close-out closes the task. Defaults to
+            False, which refuses it.
 
     Returns:
-        dict with ok=True and the updated task record.
+        dict with ok=True and the updated task record, or ok=False with an
+        ``error`` saying what to do instead.
     """
     server._require_scope("write")
     task, error = _fetch(f"/v1/tasks/{task_id}", "task", "task")
@@ -778,6 +867,14 @@ def tracker_update_task(
             return error
     if workstream_id and workstream_id != "null":
         server._require_workstream_in_scope(workstream_id)
+    before = (task.get("status"), task.get("stage"), task.get("workstream_id"))
+    after = (status or before[0], stage or before[1],
+             None if workstream_id == "null" else (workstream_id or before[2]))
+    if (_fills_ready_slot(*after) and not allow_merged_branch
+            and not (_fills_ready_slot(*before) and before[2] == after[2])):
+        error = _merged_branch_refusal(after[2])
+        if error:
+            return error
     server._audit("tracker_update_task", task_id=task_id, caller_workstream_id=caller_ws)
     payload: dict = {}
     for field, value in (("title", title), ("description", description),

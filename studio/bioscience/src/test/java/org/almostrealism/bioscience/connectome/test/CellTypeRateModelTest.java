@@ -200,8 +200,9 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 	 * <p>The reference is not trusted to describe this experiment. Before any run, its driven
 	 * sets must be the ones this class defines: no type for the baseline, {@link #SUGAR_GRNS}
 	 * for the GRN run, and for the control exactly the types {@link #matchedControl} draws. They
-	 * must also be the driven sets the committed circuit records, whose matrix checksum and
-	 * full-matrix MN9 rates must be this reference's, the latter reached by the platform too.</p>
+	 * must also be the driven sets the committed circuit records, whose matrix checksum, digests
+	 * of every matrix input file (weights, type order and annotations) and full-matrix MN9 rates
+	 * must be this reference's, the latter reached by the platform too.</p>
 	 *
 	 * <p>The reference lives outside the repository, in the directory named by
 	 * {@value #RATES_PROPERTY} (by default {@value #DEFAULT_RATES_DIRECTORY}); a missing reference
@@ -233,6 +234,10 @@ public class CellTypeRateModelTest extends CellTypeRateChecks {
 					names(driven.getAsJsonArray("control")));
 			assertEquals(driven, circuit.getAsJsonObject("driven"));
 			assertEquals(manifest.get("matrix_sha256").getAsString(), circuitFull.get("matrix_sha256").getAsString());
+			assertTrue("The reference manifest records no matrix_inputs", manifest.has("matrix_inputs"));
+			assertTrue("The committed circuit records no full_matrix.matrix_inputs; regenerate it with "
+					+ "male_cns_cell_types.py circuit", circuitFull.has("matrix_inputs"));
+			assertEquals(manifest.getAsJsonObject("matrix_inputs"), circuitFull.getAsJsonObject("matrix_inputs"));
 
 			SimulationRunner runner = new SimulationRunner(population, DT);
 			for (String run : List.of("baseline", "grn", "control")) {
