@@ -182,7 +182,8 @@ simulated brain. This is the programme's Phase 3 core.
 - *Spiking brain: not feasible in the next phase.* It needs surrogate gradients and
   backpropagation through time. At 0.0121 simulated s per wall s, even one gradient step through a
   second of spiking activity costs minutes of forward time alone. The throughput plan reached the
-  same conclusion: "the coarser rate model remains the realistic Phase 3 path".
+  same conclusion: "the coarser rate model remains the realistic Phase 3 path unless the
+  remainder also shrinks" (the remainder being the 0.43 ms of the step outside the product).
 - *Rate brain: feasible after two missing capabilities.* `RatePopulation`'s step is
   differentiable with respect to what it reads from device memory: `matmul` and its dense reduced
   delta, `tanh`, `rectify` and element-wise operations over the weights, the row scale, the rates
@@ -610,8 +611,10 @@ against black-box gap reported. A characterised null is a valid outcome.
     threshold of 5% of MN9's real-connectome rate, and a pass bound of at most 5 activated
     shuffles. Are those the right numbers? The full run takes about 13 hours per shuffle mode on
     the Mac Studio, which no agent test run may take. Who runs it, and on which machine? Or
-    should S1 accept fewer shuffles (for example, 30, with a pass bound scaled the same way)
-    until `eccd1bc2` makes the step cheaper?
+    should S1 accept fewer shuffles until `eccd1bc2` makes the step cheaper? A smaller sample
+    cannot simply scale the bound: at 30 shuffles, 5 × 30/100 = 1.5 gives a bound of 1 or 2,
+    which a true 1% shuffled rate exceeds about 4% or 0.3% of the time. The bound that keeps the same guarantee
+    as S1 (a true 1% rate fails with probability below 0.1%) is at most 3 of 30 (about 0.02%).
 13. **Leakage controls for the decoder.** S5b excludes the stimulated neurons from every site,
     but not their direct postsynaptic partners, and its only baseline (ridge regression on the
     same channels) cannot separate decoding of the brain from decoding of the stimulus (Risk 2).
