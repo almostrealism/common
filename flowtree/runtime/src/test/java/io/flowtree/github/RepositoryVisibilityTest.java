@@ -1,0 +1,92 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.github;
+
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Tests that {@link RepositoryVisibility} caches what GitHub reports, for a
+ * limited time, and never caches an unknown answer.
+ */
+public class RepositoryVisibilityTest extends TestSuiteBase {
+
+    /** A known status is asked once and then served from the cache, in any case. */
+    @Test(timeout = 10000)
+    public void knownStatusIsCached() {
+        List<String> lookups = new ArrayList<>();
+        RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
+            lookups.add(repository);
+            return Optional.of(true);
+        });
+        assertTrue(visibility.isPrivate("example-org/closed-app"));
+        assertTrue(visibility.isPrivate("Example-Org/Closed-App.git"));
+        Assert.assertEquals(List.of("example-org/closed-app"), lookups);
+    }
+
+    /** A known status is asked again once its lifetime has passed. */
+    @Test(timeout = 10000)
+    public void knownStatusExpires() {
+        AtomicLong now = new AtomicLong();
+        List<Boolean> answers = new ArrayList<>(List.of(true, false));
+        RepositoryVisibility visibility = new RepositoryVisibility(
+                repository -> Optional.of(answers.remove(0)), Duration.ofMinutes(5), now::get);
+        assertTrue(visibility.isPrivate("example-org/flipped"));
+        now.addAndGet(Duration.ofMinutes(4).toNanos());
+        assertTrue("still within its lifetime", visibility.isPrivate("example-org/flipped"));
+        now.addAndGet(Duration.ofMinutes(2).toNanos());
+        assertFalse("asked again after its lifetime", visibility.isPrivate("example-org/flipped"));
+    }
+
+    /** An unknown status is not private and is asked again next time. */
+    @Test(timeout = 10000)
+    public void unknownStatusIsNotCached() {
+        List<String> lookups = new ArrayList<>();
+        RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
+            lookups.add(repository);
+            return Optional.empty();
+        });
+        assertFalse(visibility.isPrivate("example-org/vanished"));
+        assertFalse(visibility.isPrivate("example-org/vanished"));
+        Assert.assertEquals(2, lookups.size());
+    }
+
+    /** Something that is not an {@code owner/repo} slug is never looked up. */
+    @Test(timeout = 10000)
+    public void nonSlugsAreNotLookedUp() {
+        List<String> lookups = new ArrayList<>();
+        RepositoryVisibility visibility = new RepositoryVisibility(repository -> {
+            lookups.add(repository);
+            return Optional.of(true);
+        });
+        assertFalse(visibility.isPrivate(null));
+        assertFalse(visibility.isPrivate("../.."));
+        assertFalse(visibility.isPrivate("example-org"));
+        assertFalse(visibility.isPrivate("a/b/c"));
+        assertTrue(lookups.isEmpty());
+    }
+}

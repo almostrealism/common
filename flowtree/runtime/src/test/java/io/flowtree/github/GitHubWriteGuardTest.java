@@ -1,0 +1,124 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.github;
+
+import io.flowtree.PrivateReferenceDetector;
+import org.almostrealism.util.TestSuiteBase;
+import org.junit.Assert;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Tests that {@link GitHubWriteGuard} applies the one-way rule for dependent
+ * repositories from the repositories' real visibility, with no private
+ * repository configured: a public dependent repository's pull request, comment
+ * or reply may not reference the private primary repository, while the primary
+ * repository's pull request may name the dependent one. Every repository name
+ * here is an invented placeholder.
+ */
+public class GitHubWriteGuardTest extends TestSuiteBase {
+
+    /** The private primary repository. */
+    private static final String PRIMARY = "example-org/closed-app";
+
+    /** The public dependent repository. */
+    private static final String DEPENDENT = "example-org/open-lib";
+
+    /** The visibility GitHub would report for each placeholder repository. */
+    private static final Map<String, Boolean> VISIBILITY = Map.of(PRIMARY, true, DEPENDENT, false);
+
+    /** The repositories the guard asked GitHub about, in order. */
+    private final List<String> lookups = new ArrayList<>();
+
+    /**
+     * Returns a guard with no configured private repository, whose visibility
+     * is read from {@link #VISIBILITY} and recorded in {@link #lookups}.
+     *
+     * @return the guard
+     */
+    private GitHubWriteGuard guard() {
+        return new GitHubWriteGuard(new PrivateReferenceDetector(List.of(), List.of()),
+                new RepositoryVisibility(repository -> {
+                    lookups.add(repository);
+                    return Optional.ofNullable(VISIBILITY.get(repository));
+                }));
+    }
+
+    /** A dependent pull request body linking the private primary pull request is refused. */
+    @Test(timeout = 10000)
+    public void dependentBodyLinkingPrivatePrimaryIsRefused() {
+        List<String> matched = guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "{\"body\":\"Needed by https://github.com/" + PRIMARY + "/pull/7\"}");
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
+    /** A dependent comment carrying an {@code owner/repo#N} reference to the private primary is refused. */
+    @Test(timeout = 10000)
+    public void dependentCommentWithIssueReferenceToPrivatePrimaryIsRefused() {
+        List<String> matched = guard().refusal("test", "POST",
+                "https://api.github.com/repos/" + DEPENDENT + "/issues/3/comments",
+                "{\"body\":\"Lands with " + PRIMARY + "#7\"}");
+        Assert.assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), matched);
+    }
+
+    /** The private primary pull request may name the dependent pull request. */
+    @Test(timeout = 10000)
+    public void primaryNamingDependentIsAllowed() {
+        List<String> matched = guard().refusal("test", "POST",
+                "/repos/" + PRIMARY + "/issues/7/comments",
+                "{\"body\":\"Companion: https://github.com/" + DEPENDENT + "/pull/3\"}");
+        assertTrue(matched.isEmpty());
+        Assert.assertEquals("a write to a private repository needs no reference lookups",
+                List.of(PRIMARY), lookups);
+    }
+
+    /** A public repository naming a public repository, or itself, is allowed. */
+    @Test(timeout = 10000)
+    public void publicReferencesAreAllowed() {
+        GitHubWriteGuard guard = guard();
+        assertTrue(guard.refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "See https://github.com/" + DEPENDENT + "/pull/2 and " + DEPENDENT + "#1").isEmpty());
+        assertFalse("a write never looks up the repository it is written to twice",
+                lookups.stream().filter(DEPENDENT::equals).count() > 1);
+    }
+
+    /** A repository whose visibility GitHub does not report is not treated as private. */
+    @Test(timeout = 10000)
+    public void unknownVisibilityIsNotPrivate() {
+        assertTrue(guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls",
+                "Ported from https://github.com/example-org/vanished/pull/1").isEmpty());
+    }
+
+    /** A write naming many repositories looks up no more than the cap. */
+    @Test(timeout = 10000)
+    public void lookupsPerWriteAreCapped() {
+        StringBuilder body = new StringBuilder();
+        for (int i = 0; i < GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 10; i++) {
+            body.append("https://github.com/example-org/repo").append(i).append("/pull/1\n");
+        }
+        guard().refusal("test", "POST", "/repos/" + DEPENDENT + "/pulls", body.toString());
+        Assert.assertEquals("the target plus at most the cap of referenced repositories",
+                GitHubWriteGuard.MAX_VISIBILITY_LOOKUPS + 1, lookups.size());
+    }
+}

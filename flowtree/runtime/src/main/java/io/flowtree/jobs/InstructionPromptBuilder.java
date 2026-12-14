@@ -39,6 +39,27 @@ import java.util.List;
  */
 public class InstructionPromptBuilder {
 
+    /**
+     * The rule every prompt that lets an agent write in a dependent repository
+     * carries: nothing written there may point back at the primary repository
+     * or at any other private repository. References run one way only — the
+     * primary repository's pull request may name the dependent pull requests.
+     * Shared by the primary instructions and the commit-message correction
+     * ({@link CommitMessageRule}) so both say exactly the same thing.
+     */
+    public static final String DEPENDENT_REPOSITORY_REFERENCE_RULE =
+            "**Never point a dependent repository back at the primary one.** Everything "
+            + "you write in a dependent repository — its `commit.txt`, code comments, "
+            + "documentation, and any pull request comment or review reply you post "
+            + "there — must never link to or name the primary repository's pull "
+            + "requests, branches or issues, nor any other private repository: no URL "
+            + "to it and no `owner/repo` or `owner/repo#N` reference. Describe the "
+            + "change in the dependent repository's own terms. References run one way "
+            + "only: the primary repository's pull request may mention the dependent "
+            + "repositories' pull requests, and a dependent repository's pull request "
+            + "never mentions the primary one. The harness refuses a write to a public "
+            + "repository that references a private one.\n\n";
+
     /** The user's request text, wrapped between BEGIN/END markers in the output. */
     private String prompt;
 
@@ -1018,6 +1039,7 @@ public class InstructionPromptBuilder {
             sb.append("root describing that repository's change — each repository is committed ");
             sb.append("with the `commit.txt` found at its own root, never the primary ");
             sb.append("repository's message.\n\n");
+            sb.append(DEPENDENT_REPOSITORY_REFERENCE_RULE);
             sb.append("Maven artifacts installed during this job are private to it ");
             sb.append("(see MAVEN_ARGS). If this repository builds against a dependent one, ");
             sb.append("run `mvn install -DskipTests` in the dependent checkout first, so your ");

@@ -713,6 +713,26 @@ and products. These are configured on each machine, never in this repository:
 | `AR_PRIVATE_PRODUCT_NAMES` | Comma-separated private product names. A name in lower case matches in any case; a name with capitals matches only as written. A repository with such a name is private. Its `owner/name` slug is found in any case when it carries an issue reference (`owner/name#4`) or its owner is the owner of a listed private repository; otherwise only where the name itself matches, so a relative path such as `assets/name` is not taken for a slug. |
 | `AR_PRIVATE_REPOSITORIES` | Comma-separated private repositories, as `owner/repo`. |
 
+`GitHubWriteGuard` also learns which repositories are private from GitHub
+itself (`RepositoryVisibility`), so the configured list is a backstop rather
+than the only source. When a write references a repository other than its
+target (a GitHub URL, or an `owner/repo#N` reference), the guard reads that
+repository's `private` flag from `GET /repos/{owner}/{repo}` with the token
+configured for its owner. It reads the target's flag the same way. The answer
+is cached for an hour. A repository no configured token can see is treated as
+not private. At most 20 repositories are looked up for one write. The
+ar-manager `github_create_pr`, `github_update_pr` and `github_pr_reply` tools
+write through the controller's proxy, so they pass this check. No CI workflow
+posts pull request or issue comments.
+
+Every agent whose job has dependent repositories is told the one-way rule in
+its prompt (`InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE`,
+which the commit-message correction for a dependent repository repeats).
+Nothing it writes in a dependent repository may link or name the primary
+repository's pull requests, branches or issues, or any other private
+repository. Only the primary repository's pull request may mention the
+dependent pull requests.
+
 A write to a public repository that names a private product or links a private
 repository is refused, and so is an agent's `commit.txt` that does. A write to,
 or commit in, the private repository itself is not checked. The harness's own

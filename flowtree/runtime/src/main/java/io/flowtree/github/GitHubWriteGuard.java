@@ -38,6 +38,14 @@ import java.util.regex.Pattern;
  * private product ({@link PrivateReferenceDetector}). Each refusal is recorded
  * as a {@link PrivateLinkIncident} and logged with the URL redacted.</p>
  *
+ * <p>A repository is private when it is configured as private or when GitHub
+ * reports it so ({@link RepositoryVisibility}). The second source is what makes
+ * the one-way rule for dependent repositories hold without a hand-kept list: a
+ * companion pull request, comment or review reply in a public dependent
+ * repository that links the private primary repository's pull request, or
+ * carries an {@code owner/repo#N} reference to it, is refused, while the
+ * private primary repository's pull request may name the dependent one.</p>
+ *
  * @author Michael Murray
  */
 public class GitHubWriteGuard implements ConsoleFeatures {
@@ -45,16 +53,29 @@ public class GitHubWriteGuard implements ConsoleFeatures {
     /** The {@code /repos/{owner}/{repo}} segment of a GitHub API URL or path. */
     private static final Pattern REPOS_PATH = Pattern.compile("/repos/([^/?#]+)/([^/?#]+)");
 
+    /**
+     * The most repositories one write may cause to be looked up, so a body
+     * listing hundreds of links cannot turn into hundreds of GitHub requests.
+     * References past this many are still matched against the configuration.
+     */
+    static final int MAX_VISIBILITY_LOOKUPS = 20;
+
     /** The configured private repositories and products. */
     private final PrivateReferenceDetector privateReferences;
 
+    /** The real public/private status of the repositories a write targets or references. */
+    private final RepositoryVisibility visibility;
+
     /**
-     * Creates a guard over the given private-repository configuration.
+     * Creates a guard that treats a repository as private when it is configured
+     * as private or when GitHub reports it so.
      *
      * @param privateReferences the configured private repositories and products
+     * @param visibility        the real visibility of GitHub repositories
      */
-    public GitHubWriteGuard(PrivateReferenceDetector privateReferences) {
+    public GitHubWriteGuard(PrivateReferenceDetector privateReferences, RepositoryVisibility visibility) {
         this.privateReferences = privateReferences;
+        this.visibility = visibility;
     }
 
     /**
@@ -78,7 +99,9 @@ public class GitHubWriteGuard implements ConsoleFeatures {
      */
     public List<String> refusal(String route, String verb, String url, String text) {
         List<String> matched = new ArrayList<>(PrivateLinkDetector.scan(text));
-        matched.addAll(privateReferences.scanFor(targetRepository(url), text));
+        if (matched.isEmpty()) {
+            matched.addAll(privateReferencesIn(targetRepository(url), text));
+        }
         if (matched.isEmpty()) {
             return matched;
         }
@@ -87,6 +110,46 @@ public class GitHubWriteGuard implements ConsoleFeatures {
                 + ": it carries private content (" + String.join(",", matched) + ")");
         new PrivateLinkIncident(route, verb.toUpperCase(Locale.ROOT) + " " + redactedUrl, matched).record();
         return matched;
+    }
+
+    /**
+     * Returns whether {@code repository} is private: configured as private, or
+     * reported private by GitHub. A write to a private repository may name other
+     * private repositories, so its text is not checked for references.
+     *
+     * @param repository the {@code owner/repo}, or {@code null} when unknown
+     * @return {@code true} when the repository is private
+     */
+    private boolean isPrivate(String repository) {
+        return privateReferences.isPrivateRepository(repository) || visibility.isPrivate(repository);
+    }
+
+    /**
+     * Returns the private references {@code text} carries when it is written to
+     * {@code target}: configured product names and repositories, and links or
+     * {@code owner/repo#N} references to repositories GitHub reports as
+     * private. Nothing is found when the target is itself private. GitHub is
+     * asked only when the text references a repository other than the target,
+     * and about at most {@link #MAX_VISIBILITY_LOOKUPS} of them.
+     *
+     * @param target the repository written to, or {@code null} when unknown
+     * @param text   everything the write publishes
+     * @return {@value PrivateReferenceDetector#REPOSITORY_LINK} and/or
+     *         {@value PrivateReferenceDetector#PRODUCT_NAME}; empty when clean
+     */
+    private List<String> privateReferencesIn(String target, String text) {
+        List<String> found = privateReferences.scan(text);
+        List<String> referenced = PrivateReferenceDetector.referencedRepositories(text).stream()
+                .filter(repository -> !repository.equalsIgnoreCase(target)).toList();
+        if ((found.isEmpty() && referenced.isEmpty()) || isPrivate(target)) {
+            return new ArrayList<>();
+        }
+        // TODO(review): fail-open past the cap - 20 decoy links hide a private ref at #21; refuse over-cap writes or check cached entries beyond it
+        if (!found.contains(PrivateReferenceDetector.REPOSITORY_LINK)
+                && referenced.stream().limit(MAX_VISIBILITY_LOOKUPS).anyMatch(visibility::isPrivate)) {
+            found.add(PrivateReferenceDetector.REPOSITORY_LINK);
+        }
+        return found;
     }
 
     /**

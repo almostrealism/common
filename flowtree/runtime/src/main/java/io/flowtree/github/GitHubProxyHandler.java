@@ -43,6 +43,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -123,7 +124,24 @@ public class GitHubProxyHandler implements ConsoleFeatures {
                               PrivateReferenceDetector privateReferences) {
         this.githubOrgTokens = githubOrgTokens;
         this.apiRoot = apiRoot != null && !apiRoot.isEmpty() ? apiRoot : DEFAULT_API_ROOT;
-        this.writeGuard = new GitHubWriteGuard(privateReferences);
+        this.writeGuard = new GitHubWriteGuard(privateReferences,
+                new RepositoryVisibility(this::fetchVisibility));
+    }
+
+    /**
+     * Asks GitHub whether a repository is private, with the token configured
+     * for its owner.
+     *
+     * @param ownerRepo the lower-case {@code owner/repo}
+     * @return {@code true} for private, {@code false} for public, empty when no
+     *         token is configured or GitHub does not answer with the repository
+     */
+    private Optional<Boolean> fetchVisibility(String ownerRepo) {
+        String token = resolveGithubToken(ownerRepo.substring(0, ownerRepo.indexOf('/')));
+        JsonNode repository = token == null || token.isBlank() ? null
+                : apiGet(apiRoot + "/repos/" + ownerRepo, token);
+        JsonNode flag = repository == null ? null : repository.get("private");
+        return flag != null && flag.isBoolean() ? Optional.of(flag.asBoolean()) : Optional.empty();
     }
 
     /**
@@ -1299,30 +1317,20 @@ public class GitHubProxyHandler implements ConsoleFeatures {
      * @return the parsed response body, or {@code null}
      */
     private JsonNode apiGet(String url, String token) {
+        ApiResponse response = apiGetResponse(url, token);
+        if (response == null) {
+            return null;
+        }
+        if (response.status() != 200) {
+            log("GitHub GET " + url + " returned HTTP " + response.status() + ": " + response.excerpt());
+            return null;
+        }
         try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(url).toURL().openConnection();
-            conn.setRequestMethod("GET");
-            conn.setRequestProperty("Authorization", "Bearer " + token.trim());
-            conn.setRequestProperty("Accept", "application/vnd.github+json");
-            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(15000);
-
-            int status = conn.getResponseCode();
-            InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            String responseBody = is != null
-                    ? new String(is.readAllBytes(), StandardCharsets.UTF_8) : "";
-            if (is != null) is.close();
-
-            if (status == 200) {
-                return GITHUB_MAPPER.readTree(responseBody);
-            }
-            log("GitHub GET " + url + " returned HTTP " + status + ": "
-                + responseBody.substring(0, Math.min(200, responseBody.length())));
+            return GITHUB_MAPPER.readTree(response.body());
         } catch (IOException e) {
             log("GitHub GET " + url + " failed: " + e.getMessage());
+            return null;
         }
-        return null;
     }
 
     /**

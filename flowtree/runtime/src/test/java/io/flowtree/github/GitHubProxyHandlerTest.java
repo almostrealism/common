@@ -25,6 +25,7 @@ import fi.iki.elonen.NanoHTTPD.CookieHandler;
 import fi.iki.elonen.NanoHTTPD.IHTTPSession;
 import fi.iki.elonen.NanoHTTPD.Method;
 import fi.iki.elonen.NanoHTTPD.Response;
+import io.flowtree.PrivateReferenceDetector;
 import io.flowtree.api.RequestBodyReader;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
@@ -366,6 +367,71 @@ public class GitHubProxyHandlerTest extends TestSuiteBase {
         } finally {
             server.stop(0);
         }
+    }
+
+    /**
+     * The ar-manager {@code github_create_pr}, {@code github_update_pr} and
+     * {@code github_pr_reply} tools write through this proxy, so it decides by
+     * the repositories' real visibility, read from GitHub with no private
+     * repository configured. A pull request body or comment in the public
+     * dependent repository that links, or carries an {@code owner/repo#N}
+     * reference to, the private primary repository is refused and never
+     * forwarded; the private primary pull request naming the dependent pull
+     * request is forwarded. PATCH exercises the body-reading path the fake
+     * session delivers; POST passes the same check.
+     */
+    @Test(timeout = 30000)
+    public void proxiedWritesFollowRealRepositoryVisibility() throws IOException {
+        AtomicInteger writes = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if ("GET".equals(exchange.getRequestMethod())) {
+                respond(exchange, "{\"private\":" + path.endsWith("/closed-app") + "}");
+            } else {
+                writes.incrementAndGet();
+                respond(exchange, "{\"number\":9}");
+            }
+        });
+        server.start();
+        try {
+            GitHubProxyHandler handler = new GitHubProxyHandler(Map.of("example-org", "tok"),
+                    "http://127.0.0.1:" + server.getAddress().getPort(),
+                    new PrivateReferenceDetector(List.of(), List.of()));
+
+            String refused = bodyOf(proxyPatch(handler, "/repos/example-org/open-lib/pulls/3",
+                    "{\"title\":\"Add codec\",\"body\":\"Needed by "
+                            + "https://github.com/example-org/closed-app/pull/7\"}"));
+            assertTrue(refused, refused.contains("private repository"));
+            assertEquals("the dependent write must not reach GitHub", 0, writes.get());
+
+            String slug = bodyOf(proxyPatch(handler, "/repos/example-org/open-lib/issues/comments/11",
+                    "{\"body\":\"Fixed together with example-org/closed-app#7\"}"));
+            assertTrue(slug, slug.contains("private repository"));
+            assertEquals("a comment naming the primary must not reach GitHub", 0, writes.get());
+
+            proxyPatch(handler, "/repos/example-org/closed-app/pulls/7",
+                    "{\"body\":\"Requires: https://github.com/example-org/open-lib/pull/3\"}");
+            assertEquals("the primary may name the dependent pull request", 1, writes.get());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
+     * Sends one proxied {@code PATCH} through {@code handler}.
+     *
+     * @param handler the proxy handler
+     * @param path    the GitHub API path
+     * @param payload the JSON body
+     * @return the proxy's response
+     */
+    private static Response proxyPatch(GitHubProxyHandler handler, String path, String payload) {
+        byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+        IHTTPSession session = new FakeSession(Method.PATCH, Map.of("url", path),
+                Map.of("content-length", String.valueOf(bytes.length)), new ByteArrayInputStream(bytes));
+        return handler.handle(session, Method.PATCH, new RequestBodyReader(),
+                GitHubProxyHandlerTest::errorResponse);
     }
 
     /**

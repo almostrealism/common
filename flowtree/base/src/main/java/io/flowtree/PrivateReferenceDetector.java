@@ -18,8 +18,10 @@ package io.flowtree;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -102,6 +104,10 @@ public final class PrivateReferenceDetector {
      * no GitHub repository and so is never private.
      */
     private static final Pattern SLUG = Pattern.compile("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+");
+
+    /** An {@code owner/repo#N} issue or pull request reference, capturing the owner and repository. */
+    private static final Pattern ISSUE_REFERENCE = Pattern.compile(
+            "(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#\\d+(?![A-Za-z0-9_])");
 
     /** The message a refused write is answered with. */
     private static final String BLOCK_MESSAGE = "BLOCKED: this write names a private repository or"
@@ -373,6 +379,34 @@ public final class PrivateReferenceDetector {
             return text == null ? "" : text;
         }
         return redact(text);
+    }
+
+    /**
+     * Returns every GitHub repository {@code text} points at, whatever its
+     * visibility: each GitHub URL's {@code owner/repo}, and each
+     * {@code owner/repo#N} issue or pull request reference. A bare
+     * {@code owner/repo} without an issue number is not one, since a relative
+     * path has the same shape. The text is
+     * {@linkplain PrivateLinkDetector#normalise normalised} first.
+     *
+     * @param text the text to read, possibly {@code null}
+     * @return the referenced repositories as lower-case {@code owner/repo}, in
+     *         order of first appearance, without duplicates
+     */
+    public static Set<String> referencedRepositories(String text) {
+        Set<String> repositories = new LinkedHashSet<>();
+        if (text == null || text.isEmpty()) {
+            return repositories;
+        }
+        String normalised = PrivateLinkDetector.normalise(text);
+        for (Pattern pattern : List.of(GITHUB_URL, ISSUE_REFERENCE)) {
+            Matcher m = pattern.matcher(normalised);
+            while (m.find()) {
+                repositories.add((m.group(1) + "/" + m.group(2))
+                        .replaceAll("(?i)\\.git$", "").toLowerCase(Locale.ROOT));
+            }
+        }
+        return repositories;
     }
 
     /**

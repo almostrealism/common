@@ -1,0 +1,124 @@
+/*
+ * Copyright 2026 Michael Murray
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package io.flowtree.github;
+
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
+
+/**
+ * The real public/private status of GitHub repositories, as GitHub reports it,
+ * cached so a write that names the same repository again costs no request.
+ *
+ * <p>The status comes from a lookup of {@code GET /repos/{owner}/{repo}} (see
+ * {@link GitHubProxyHandler}), which answers {@code private: true} or
+ * {@code false}. A repository the lookup cannot see — one that does not exist,
+ * one no configured token can read, or one asked about while GitHub is
+ * unreachable — has an unknown status, which {@link #isPrivate} reports as not
+ * private; the configured lists of {@link io.flowtree.PrivateReferenceDetector}
+ * still apply to it. A known status is remembered for {@link #DEFAULT_TTL}; an
+ * unknown one is asked again next time.</p>
+ *
+ * @author Michael Murray
+ * @see GitHubWriteGuard
+ */
+public class RepositoryVisibility {
+
+    /** How long a known status is trusted before it is asked again. */
+    public static final Duration DEFAULT_TTL = Duration.ofHours(1);
+
+    /** One {@code owner/repo} segment pair; a segment of only dots names no repository. */
+    private static final Pattern SLUG = Pattern.compile("(?!\\.+/)[a-z0-9_.-]+/(?!\\.+$)[a-z0-9_.-]+");
+
+    /** Asks GitHub for a repository's status: private, public, or empty when unknown. */
+    private final Function<String, Optional<Boolean>> lookup;
+
+    /** How long a known status is trusted, in nanoseconds. */
+    private final long ttlNanos;
+
+    /** The monotonic clock the cache ages entries by. */
+    private final LongSupplier clock;
+
+    /** Known statuses by lower-case {@code owner/repo}. */
+    private final Map<String, Entry> cache = new ConcurrentHashMap<>();
+
+    /**
+     * Creates a cache over {@code lookup} with the default lifetime.
+     *
+     * @param lookup answers a lower-case {@code owner/repo}'s status: {@code true}
+     *               for private, {@code false} for public, empty when unknown
+     */
+    public RepositoryVisibility(Function<String, Optional<Boolean>> lookup) {
+        this(lookup, DEFAULT_TTL, System::nanoTime);
+    }
+
+    /**
+     * Creates a cache over {@code lookup} with an explicit lifetime and clock.
+     *
+     * @param lookup answers a lower-case {@code owner/repo}'s status
+     * @param ttl    how long a known status is trusted
+     * @param clock  a monotonic nanosecond clock
+     */
+    RepositoryVisibility(Function<String, Optional<Boolean>> lookup, Duration ttl, LongSupplier clock) {
+        this.lookup = lookup;
+        this.ttlNanos = ttl.toNanos();
+        this.clock = clock;
+    }
+
+    /**
+     * Returns whether GitHub reports {@code repository} as private.
+     *
+     * @param repository an {@code owner/repo} slug, in any case, possibly ending
+     *                   in {@code .git}; may be {@code null}
+     * @return {@code true} only when the repository is known to be private
+     */
+    public boolean isPrivate(String repository) {
+        if (repository == null) {
+            return false;
+        }
+        String slug = repository.strip().toLowerCase(Locale.ROOT).replaceAll("\\.git$", "");
+        if (!SLUG.matcher(slug).matches()) {
+            return false;
+        }
+        long now = clock.getAsLong();
+        Entry entry = cache.get(slug);
+        if (entry != null && now - entry.checkedAt() < ttlNanos) {
+            return entry.isPrivate();
+        }
+        Optional<Boolean> status = lookup.apply(slug);
+        if (status.isEmpty()) {
+            cache.remove(slug);
+            return false;
+        }
+        cache.put(slug, new Entry(status.get(), now));
+        return status.get();
+    }
+
+    /**
+     * A known status and when it was learned.
+     *
+     * @param isPrivate whether the repository is private
+     * @param checkedAt the clock reading when GitHub answered
+     */
+    private record Entry(boolean isPrivate, long checkedAt) {
+    }
+}

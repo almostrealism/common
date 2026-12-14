@@ -213,6 +213,9 @@ class CommitMessageRule implements EnforcementRule {
         sb.append("by the configured git identity; you are not a co-author of it.\n");
         sb.append("- The message must describe the actual work you did — the code or ");
         sb.append("configuration that changed, not the steps you took to do it.\n\n");
+        if (missing.stream().anyMatch(repoRoot -> !repoRoot.equals(primary))) {
+            sb.append(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE);
+        }
         sb.append("Write ONLY the `commit.txt` files named above. Do not make any other file changes.");
         String prompt = sb.toString();
         lastCorrectionPrompt = prompt;
