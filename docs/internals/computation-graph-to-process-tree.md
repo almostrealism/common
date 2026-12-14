@@ -325,7 +325,6 @@ points (`get()`, `evaluateExplicit(args)`, `into(...)`) do **not**:
 | `producer.evaluate(args)` | **Yes** — `Process.optimized(this).get().evaluate(args)` |
 | `producer.evaluateExplicit(args)` | No — `get().evaluate(args)` |
 | `producer.into(destination)` | No — `get().into(destination)` |
-| `producer.evaluateOptimized(args)` | **Yes** — deprecated alias of `evaluate(args)` |
 | `Process.optimized(producer).get()` | **Yes** |
 | `operationList.optimize().get()` | **Yes** |
 

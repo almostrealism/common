@@ -1815,7 +1815,14 @@ judgment — whether a candidate is a basic building block that Java should keep
 defining or a composition that belongs in the asset — is exactly the one a
 model under-thinks, and the under-thought answer (register a primitive that
 wraps the Java class, write a one-line asset that calls it) passes every
-mechanical check while migrating nothing. It carries no `REQUIRED_LABELS`:
+mechanical check while migrating nothing. Removing a thin PDSL-loading wrapper
+— a class that only names `.pdsl` files, creates weights and maps parameters onto
+the asset's string keys — is a valid migration for the round too; its prompt says
+how to recognise one and which are worth keeping, and strongly encourages adding
+the general PDSL-layer helper (load and build in one call, bind a weights source
+to declared parameters by name, take config and shapes from the declarations)
+whose absence is likely why earlier rounds left the wrappers in place. It carries
+no `REQUIRED_LABELS`:
 parity between the Java assembly and the asset is a correctness property, not a
 measurement, and the merged tests run on every backend the pipeline covers.
 
@@ -1976,7 +1983,22 @@ closing), lists candidate already-fixed tasks against `origin/master` with the
 fixing commit for a person to close, raises the priority of master-blocking and
 recurring tasks — giving a master blocker the active release and the `ready`
 stage through the shared `raise-master-blocking.txt` fragment the master-fix
-round also uses — and posts a ranked shortlist with `send_message`. Closing a
+round also uses — turns review comments left unresolved on recently merged pull
+requests into backlog tasks, and posts a ranked shortlist with `send_message`.
+That review-comment step covers every pull request merged into the base branch in
+a look-back window derived from the round's interval rather than hard-coded:
+`qa-round.yaml` passes `min-interval-days` to `build-qa-round-prompt.sh` as
+`MIN_INTERVAL_DAYS`, and the builder, when the round runs, substitutes
+`${LOOKBACK_DAYS}` (1.5× the interval rounded up, always at least a day longer
+than it — two days for this daily round, so a late run still overlaps the last
+one) and `${LOOKBACK_SINCE}` (the window's UTC start). Neither can be set through
+`template-vars`, and a template naming them without an interval fails the build.
+The round lists the merged pull requests from the base branch's first-parent
+history, reads every review thread (resolved ones included), review body and
+conversation comment, files a task for each concern that no reply and no merged
+code addressed — after checking for an existing open task on the same concern, so
+overlapping windows do not file duplicates — and reports the pull requests it
+looked at, the tasks it filed and the comments it dismissed, with the reason. Closing a
 task and promoting a non-blocking one to `ready` stay with a person; the prompt
 says so. Its workstream holds the `planner` role (it edits tasks it does not
 own), scoped to this repository's own tracker project. It changes no files, so a
@@ -2190,7 +2212,10 @@ controller secret** — no `framework-ref` input and no `secrets:` block.
   `Master Agent Dispatch` above): intake, the shared cadence gate, archive,
   branch, register, build prompt, submit, summary — all parameterised by the
   caller's inputs. The branch prefix, interval and submission settings are
-  inputs; the `prompt` input is a built-in template selector (`defect-hunt`,
+  inputs (the interval also reaches the prompt build as `MIN_INTERVAL_DAYS`,
+  from which `build-qa-round-prompt.sh` derives `${LOOKBACK_DAYS}` and
+  `${LOOKBACK_SINCE}` for a template that reviews recent activity); the
+  `prompt` input is a built-in template selector (`defect-hunt`,
   `doc-qa`, `consolidation`, `flaky-hunt`, `retrospective`) or a path to the
   caller's own template, read as data by `build-qa-round-prompt.sh` and rendered
   but never executed. Its job's `concurrency` group keys on the calling repository and the
@@ -2514,9 +2539,10 @@ gives every open pull request from this repository one label for its stage:
 | `ci: auto-fix` | The test run failed and an agent was sent: `auto-resolve` staged a request in the latest attempt, or `auto-resolve-python-submit` succeeded. Also shown for a dirty pull request while a conflict-resolution job is in flight for its head commit (the `conflict-resolution` commit status) |
 | `ci: ready for review` | The head commit's newest test run succeeded, the newest `Test Checks` and `All Checks` check runs (by id, so a queued one counts) both passed, and the pull request has no merge conflict |
 | `ci: ready to launch` | A settled draft plan pull request an approver could launch now by marking it ready for review. Replaces `ci: ready for review` on that one settled stage (both would otherwise read "green and done"); sits beside `ci: needs attention` or `ci: review limit` instead. Never both `ci: ready to launch` and an in-progress stage (`ci: validating`/`ci: auto-review`/`ci: full tests`/`ci: auto-fix`) |
-| `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, a test run passed while `All Checks` did not, or a merge conflict with no conflict-resolution job in flight |
+| `ci: needs attention` | CI stopped with no agent working on it: a run failed or was cancelled without a submission, the submission was refused or never made, the dispatched agent ended BLOCKED or FAILED without a commit (see below), a test run passed while `All Checks` did not, or a merge conflict with no conflict-resolution job in flight |
 | `ci: review limit` | Shown in place of `ci: auto-review` or `ci: auto-fix` when the controller refused the pass because the pull request reached the per-PR remediation cap (`RemediationBudgetGuard`, 10 passes by default). Auto-dispatch is paused until a commit no pass produced lands; a person needs to look. Never stalls |
-| `ci: stalled` | Added beside the stage label when the stage has lasted longer than `LABELS` in the script allows (1 h validating, 4 h auto-review or auto-fix, 10 h full tests) |
+| `ci: companion` | Shown in place of `ci: auto-review` on a **companion** pull request: its branch belongs to a workstream another repository owns, so the controller skipped its review (`matchedAsDependentRepo`) and `submit-agent-job.sh` marked the head commit with the `dependent-repo` status. The owning repository's pull request runs the review loop for both and, when it settles, starts this pull request's test run, which is read as usual. Stalls only after 24 h, longer than the owner's stages take together, so `ci: stalled` beside it means the pair is stuck. See "Pull request pairs" in `tools/ci/README.md` |
+| `ci: stalled` | Added beside the stage label when the stage has lasted longer than `LABELS` in the script allows (1 h validating, 4 h auto-review or auto-fix, 10 h full tests, 24 h companion) |
 
 `tools/ci/pr-status-labels.py` derives the stage from the API on every run:
 the head commit's newest `pull_request` and `deployment` runs of
@@ -2540,6 +2566,36 @@ belong to the default branch, not the pull request, so nothing else on the
 pull request records that the loop stopped. A new commit has no such status,
 and a commit no pass produced also resets the controller's count, so the label
 clears by itself.
+
+**`ci: auto-review` and `ci: auto-fix` mean a job was submitted and is still
+working.** A submit step that succeeded is not proof: `submit-agent-job.sh`
+exits 0 when automated jobs are off, and a staged `auto-resolve-request` only
+says a request was prepared. Three more commit statuses on the head commit
+close that gap, and a failing one reads `ci: needs attention` with its
+description (the reason) shown as the stage's reason:
+
+| Status | Written by | Means |
+|--------|------------|-------|
+| `remediation-submitted` | `submit-agent-job.sh` (with `CAP_STATUS_SHA`) | `success`: the controller created a job. `failure`: it refused the submission because automated jobs are off, or created no job |
+| `remediation-outcome` | the controller (`RemediationOutcomeReporter`, at the terminal choke point) | `failure`: the dispatched remediation pass (auto-review, auto-resolve, conflict resolution) ended BLOCKED or FAILED with no commit; the agent's reason is also posted as a pull request comment, with private repository names and links, session links and bare ids removed |
+| `remediation-rejected` | `submit-staged-request.sh`, Auto-Resolve Submit | `failure`: a staged request was not submitted |
+
+Only a status created after the run in question started counts, and the newest
+of them decides, so a re-run that sends a new agent supersedes an earlier
+outcome. A staged fix request with none of them is given 30 minutes for
+Auto-Resolve Submit to run, then reads `ci: needs attention`. A companion pull
+request reads `ci: companion` on its test run too. The controller marks a head
+only while it is still the commit the pass was sent for (the submission's
+`triggerCommit`, kept with the registered pass). The readings ride on
+`cap-status`: a caller of the reusable workflow that sets it — any repository
+using the FlowTree remediation submitters — gets them with no further input.
+
+**Unknown mergeability is never `ci: ready for review`.** GitHub computes
+mergeability lazily and answers `mergeable_state: "unknown"` for a while after
+a push, which used to flip a conflicted pull request to ready and back. The
+labeller re-reads the pull request a few times, and if it is still unknown it
+keeps an existing `ci: needs attention` or shows `ci: validating` until it
+settles.
 
 It runs from the default branch with `issues: write` and `pull-requests: write`
 and executes no pull request code: it checks out the default branch's

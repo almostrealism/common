@@ -377,8 +377,9 @@ When preparing kernel arguments that need sized destination buffers, `ProcessDet
 gives each freshly allocated buffer an owner:
 
 - A destination for an argument other than the output is read by that one invocation alone, so it is
-  part of the invocation's `AcceleratedProcessDetails` (`addOwnedMemory`), which owns it and destroys it
-  in its own `destroy()`. The details are destroyed once the invocation's completion chain has settled,
+  created by the invocation's `AcceleratedProcessDetails` (`createTemporaryDestination`, or
+  `createTemporaryDestinationFor` for an argument evaluated ahead of dispatch), which owns it and
+  destroys it in its own `destroy()`. The details are destroyed once the invocation's completion chain has settled,
   whether or not a heap is active.
 - An output destination allocated while the caller supplied its own output bank is internal staging,
   copied out to that bank, and is owned by the `AcceleratedProcessDetails` the same way.

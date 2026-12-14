@@ -692,6 +692,44 @@ public class JobCompletionEvent {
     }
 
     /**
+     * Returns whether the job stopped short — it ended {@link Status#BLOCKED}
+     * or {@link Status#FAILED} — leaving its branch as it was: no commit and
+     * nothing pushed to any repository. Such a job starts no new CI run, so
+     * nothing on its pull request reflects that it is over.
+     *
+     * @return {@code true} for a blocked or failed job that changed nothing
+     */
+    public boolean isStoppedWithoutChange() {
+        return (status == Status.BLOCKED || status == Status.FAILED)
+                && (commitHash == null || commitHash.isEmpty()) && !hasPushedWork();
+    }
+
+    /**
+     * Returns how the job ended, as a short phrase: {@code BLOCKED (category)}
+     * for a blocked job that named its category, otherwise the status name.
+     *
+     * @return the outcome phrase
+     */
+    public String outcomeLabel() {
+        String category = getBlockedCategory();
+        if (status == Status.BLOCKED && category != null && !category.isEmpty()) {
+            return "BLOCKED (" + category + ")";
+        }
+        return status.name();
+    }
+
+    /**
+     * Returns the job's own account of why it stopped: the agent's block detail
+     * for a {@link Status#BLOCKED} job, the error message otherwise.
+     *
+     * @return the reason, or {@code "no reason was given"} when there is none
+     */
+    public String stopReason() {
+        String text = status == Status.BLOCKED ? getBlockedDetail() : errorMessage;
+        return text == null || text.isBlank() ? "no reason was given" : text.strip();
+    }
+
+    /**
      * Returns the URL of the GitHub pull request opened by this job.
      *
      * @return the PR URL, or {@code null} if no PR was created

@@ -25,7 +25,7 @@ This module provides:
 | `io.almostrealism.profile` | Performance profiling and operation metadata tracking |
 | `io.almostrealism.sequence` | Integer sequence algebra (12 types) |
 | `io.almostrealism.util` | Utility classes (caching, formatting); Sequence and ArrayItem moved to io.almostrealism.sequence |
-| `io.almostrealism.concurrent` | Concurrency primitives (semaphores) |
+| `io.almostrealism.concurrent` | Concurrency primitives (semaphores, `Submittable`, `CompletionConsumer`, `Delivery` for requesting an evaluation without waiting; see [Asynchronous Submission](../../docs/internals/asynchronous-submission.md)) |
 
 ## Key Concepts
 
@@ -79,6 +79,7 @@ scope.write(writer);
 - `Argument<T>` - Scope argument with usage expectations
 - `Cases` - Conditional branching (if-else chains)
 - `Statement<T>` - Executable code statement
+- `AtomicAccumulation` (`io.almostrealism.code`) - Statement adding a value into an array element as one indivisible update (`destination += value` under concurrent writers), rendered by `LanguageOperations.atomicAccumulation`; backends that cannot express it refuse to render it
 
 ### TraversalPolicy
 

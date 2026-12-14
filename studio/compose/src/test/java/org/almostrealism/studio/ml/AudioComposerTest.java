@@ -556,7 +556,7 @@ public class AudioComposerTest extends TestSuiteBase {
 
 	/** Evaluates the interpolated latent of the composer at the given position. */
 	private double[] latent(AudioComposer composer, Producer<PackedCollection> position) {
-		return composer.getInterpolatedLatent(position).evaluateOptimized().toArray();
+		return composer.getInterpolatedLatent(position).evaluate().toArray();
 	}
 
 	/**
