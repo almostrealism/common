@@ -20,6 +20,7 @@ import io.almostrealism.code.ArgumentProvider;
 import io.almostrealism.code.AtomicAccumulation;
 import io.almostrealism.code.ScopeLifecycle;
 import io.almostrealism.collect.OrderingSegments;
+import io.almostrealism.collect.Shape;
 import io.almostrealism.collect.TraversableExpression;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.collect.TraversalPolicy;
@@ -269,25 +270,41 @@ public class SegmentedScatterAddComputation extends OperationComputationAdapter<
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>Also binds the ordering of the matrix to the arguments of the kernel, and obtains the
-	 * enumeration of its rows from the bound ordering.</p>
+	 * <p>Also binds the {@link #getMatrixOrdering() ordering of the matrix} to the arguments of
+	 * the kernel, and obtains the enumeration of its rows from the bound ordering.</p>
 	 */
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);
-		segments = matrixShape.getOrder().bind(manager).segments(targets).orElseThrow();
+		segments = getMatrixOrdering().bind(manager).segments(targets).orElseThrow();
+	}
+
+	/**
+	 * Returns the ordering whose segments enumerate the rows of the matrix, with each member's
+	 * position addressing where the matrix operand stores that member. The matrix's own ordering
+	 * enumerates its entries, but those entries may themselves be stored through an ordering (a
+	 * view of a collection whose entries are kept in another order inherits that ordering), so
+	 * the matrix's ordering is read {@link Shape#getOrdering(TraversalOrdering) as the operand
+	 * reads it}, as the host does and as {@link SegmentedWeightedSumComputation} reads it.
+	 *
+	 * @return the ordering of the matrix, which both binding and argument counting use
+	 */
+	protected TraversalOrdering getMatrixOrdering() {
+		Producer<?> matrix = getInputs().get(MATRIX);
+		TraversalOrdering order = matrixShape.getOrder();
+		return matrix instanceof Shape ? ((Shape<?>) matrix).getOrdering(order) : order;
 	}
 
 	/**
 	 * {@inheritDoc}
 	 *
 	 * <p>Also counts the {@link TraversalOrdering#getArgumentCount() arguments} binding the
-	 * ordering of the matrix obtains.</p>
+	 * {@link #getMatrixOrdering() ordering of the matrix} obtains.</p>
 	 */
 	@Override
 	public int getScopeArgumentCount(int cap) {
 		return (int) Math.min(Integer.MAX_VALUE, (long) super.getScopeArgumentCount(cap)
-				+ matrixShape.getOrder().getArgumentCount());
+				+ getMatrixOrdering().getArgumentCount());
 	}
 
 	/**

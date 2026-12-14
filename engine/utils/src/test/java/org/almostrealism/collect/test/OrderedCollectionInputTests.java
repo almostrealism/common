@@ -858,4 +858,40 @@ public class OrderedCollectionInputTests extends TestSuiteBase {
 		assertTrue(unbounded.containsIndex(0).orElseThrow());
 		assertTrue(unbounded.containsIndex(Integer.MAX_VALUE).orElseThrow());
 	}
+
+	/**
+	 * A provider reads an order of its own through the provided value's
+	 * {@link Shape#getOrdering(TraversalOrdering)} contract whatever the value is: a shape that is
+	 * not memory, but stores its elements through a mapping of its own, has that mapping composed
+	 * after the order rather than dropped. A collection still composes the ordering of its memory.
+	 */
+	@Test(timeout = 10000)
+	public void providerReadsOrderAsTheValueReadsIt() {
+		TraversalOrdering storage = new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0));
+		Shape<Shape<?>> value = new Shape<>() {
+			@Override
+			public TraversalPolicy getShape() { return shape(4); }
+
+			@Override
+			public Shape<?> reshape(TraversalPolicy shape) { throw new UnsupportedOperationException(); }
+
+			@Override
+			public Shape<?> traverse(int axis) { throw new UnsupportedOperationException(); }
+
+			@Override
+			public TraversalOrdering getOrdering(TraversalOrdering order) { return order.compose(storage); }
+		};
+
+		TraversalOrdering swap = new ExplicitIndexTraversalOrdering(pack(1, 0, 3, 2));
+		TraversalOrdering read = new CollectionProviderProducer<>(value).getOrdering(swap);
+		int[] expected = { 2, 3, 0, 1 };
+		for (int i = 0; i < expected.length; i++) {
+			assertEquals("member " + i, expected[i], read.indexOf(i));
+		}
+
+		PackedCollection permuted = permutation();
+		PackedCollection view = new PackedCollection(shape(4), 0, permuted, 0);
+		TraversalOrdering viewRead = new CollectionProviderProducer<>(view).getOrdering(swap);
+		Assert.assertEquals(view.getMemOrdering(swap), viewRead);
+	}
 }

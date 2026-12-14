@@ -269,13 +269,14 @@ public class CollectionProviderProducer<T extends Shape>
 	/**
 	 * {@inheritDoc}
 	 *
-	 * <p>A provided {@link MemoryData} stores its elements in its memory, which may itself be read
-	 * through an ordering, so the order is read through the value's
-	 * {@link MemoryData#getMemOrdering(TraversalOrdering) memory}.</p>
+	 * <p>The provided value decides where it stores its elements, so the order is read
+	 * {@link Shape#getOrdering(TraversalOrdering) as the value reads it}: a collection composes
+	 * the ordering of its memory after the order, and any other shape does what its own contract
+	 * says.</p>
 	 */
 	@Override
 	public TraversalOrdering getOrdering(TraversalOrdering order) {
-		return value instanceof MemoryData ? ((MemoryData) value).getMemOrdering(order) : order;
+		return value.getOrdering(order);
 	}
 
 	/**

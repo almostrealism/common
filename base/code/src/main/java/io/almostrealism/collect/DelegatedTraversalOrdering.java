@@ -132,12 +132,12 @@ public class DelegatedTraversalOrdering implements TraversalOrdering, Delegated<
 
 			@Override
 			public Expression<Integer> position(Expression<?> member) {
-				return getDelegate().indexOf(first.position(member));
+				return getDelegate().indexOf(first.storedPosition(member));
 			}
 
 			@Override
 			public Expression<Boolean> contains(Expression<?> member) {
-				return first.contains(member).and(getDelegate().containsIndex(first.position(member)));
+				return first.contains(member).and(getDelegate().containsIndex(first.storedPosition(member)));
 			}
 		});
 	}

@@ -17,7 +17,9 @@
 package io.almostrealism.collect;
 
 import io.almostrealism.expression.BooleanConstant;
+import io.almostrealism.expression.Conditional;
 import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
 
 /**
  * The members of a {@link TraversalOrdering}, enumerated segment by segment: the logical
@@ -91,5 +93,24 @@ public interface OrderingSegments {
 	 */
 	default Expression<Boolean> contains(Expression<?> member) {
 		return new BooleanConstant(true);
+	}
+
+	/**
+	 * Returns the {@link #position(Expression) position} of the given member when it is
+	 * {@link #contains(Expression) stored}, and zero when it is not. A position that is used
+	 * to look up another index (a further ordering composed after this enumeration) must exist
+	 * even for an absent member: generated code evaluates both operands of a conjunction, and
+	 * may compute a position before testing whether the member is stored, so an absent position
+	 * passed to the lookup would read its index table out of bounds. The member's own
+	 * containment still decides whether the value read there is used.
+	 *
+	 * @param member a member, an index into the enumeration
+	 * @return the member's position, or zero for a member that is not stored
+	 */
+	default Expression<Integer> storedPosition(Expression<?> member) {
+		Expression<Integer> position = position(member);
+		Expression<Boolean> stored = contains(member);
+		if (stored.booleanValue().orElse(false)) return position;
+		return Conditional.of(stored, position, new IntegerConstant(0));
 	}
 }

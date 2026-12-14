@@ -16,11 +16,14 @@
 
 package org.almostrealism.collect.computations.test;
 
+import io.almostrealism.collect.OrderingSegments;
 import io.almostrealism.collect.TraversalOrdering;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.compute.ParallelProcess;
 import io.almostrealism.compute.Process;
 import io.almostrealism.compute.ProcessContext;
+import io.almostrealism.expression.Expression;
+import io.almostrealism.expression.IntegerConstant;
 import io.almostrealism.relation.Evaluable;
 import io.almostrealism.relation.Producer;
 import io.almostrealism.scope.ScopeSettings;
@@ -41,6 +44,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.Function;
@@ -786,6 +790,85 @@ public class SegmentedScatterAddComputationTests extends TestSuiteBase implement
 				}
 			}
 		}
+	}
+
+	/**
+	 * A compressed-sparse-row matrix with a regular entry ordering of its own, viewing entries that
+	 * are themselves read back through a reversal: the scatter reads every entry through the
+	 * reversal, as the host does, rather than at the entry's index in the stored memory.
+	 */
+	@Test(timeout = 60000)
+	public void scatterReadsInheritedEntryOrdering() {
+		CompressedRowTraversalOrdering rows = CompressedRowTraversalOrdering.of(4,
+				new int[] { 0, 2, 3, 5 }, new int[] { 0, 2, 1, 0, 3 });
+
+		for (ComputeRequirement backend : backends()) {
+			try (PackedCollection stored = pack(2.0, 3.0, 5.0, 7.0, 11.0);
+				 PackedCollection destination = new PackedCollection(4)) {
+				PackedCollection entries = new PackedCollection(shape(5), 0, stored, 0,
+						new ExplicitIndexTraversalOrdering(pack(4, 3, 2, 1, 0)));
+				PackedCollection matrix = new PackedCollection(shape(3, 4), 0, entries, 0, rows);
+				assertEquals(11.0, matrix.toDouble(0));
+				run(scatterProduct(p(destination), cp(matrix), cp(pack(1.0, 1.0, 1.0))), backend);
+
+				double[] expected = { 14.0, 5.0, 7.0, 2.0 };
+				double[] actual = destination.toArray(0, 4);
+				for (int i = 0; i < expected.length; i++) {
+					assertEquals("target " + i + " on " + backend, expected[i], actual[i]);
+				}
+			}
+		}
+	}
+
+	/**
+	 * A matrix whose own ordering marks one entry absent, viewing entries that are read back
+	 * through a permutation: the absent entry contributes zero, every stored entry is read through
+	 * both orderings, and the result matches what the host reads.
+	 */
+	@Test(timeout = 60000)
+	public void scatterSkipsAbsentEntriesOfPermutedEntries() {
+		CompressedRowTraversalOrdering rows = CompressedRowTraversalOrdering.of(4,
+				new int[] { 0, 2, 3, 5 }, new int[] { 0, 2, 1, 0, 3 });
+		TraversalOrdering order = rows.compose(new ExplicitIndexTraversalOrdering(pack(0, 1, -1, 2, 3)));
+
+		for (ComputeRequirement backend : backends()) {
+			try (PackedCollection stored = pack(2.0, 3.0, 5.0, 7.0);
+				 PackedCollection destination = new PackedCollection(4)) {
+				PackedCollection entries = new PackedCollection(shape(4), 0, stored, 0,
+						new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0)));
+				PackedCollection matrix = new PackedCollection(shape(3, 4), 0, entries, 0, order);
+				run(scatterProduct(p(destination), cp(matrix), cp(pack(1.0, 1.0, 1.0))), backend);
+
+				double[] expected = { 10.0, 0.0, 5.0, 2.0 };
+				double[] actual = destination.toArray(0, 4);
+				for (int i = 0; i < expected.length; i++) {
+					assertEquals("target " + i + " on " + backend, expected[i], actual[i]);
+				}
+			}
+		}
+	}
+
+	/**
+	 * The enumeration of a composition whose first ordering marks a member absent never asks the
+	 * second ordering about the absent (negative) position, which would read its index table out of
+	 * bounds: the member is reported as not contained, and its position is where the second
+	 * ordering maps position zero. A stored member is mapped through both orderings.
+	 */
+	@Test(timeout = 60000)
+	public void composedSegmentsNeverMapAbsentPositions() {
+		CompressedRowTraversalOrdering rows = CompressedRowTraversalOrdering.of(4,
+				new int[] { 0, 2, 3, 5 }, new int[] { 0, 2, 1, 0, 3 });
+		TraversalOrdering order = rows.compose(new ExplicitIndexTraversalOrdering(pack(0, 1, -1, 2, 3)))
+				.compose(new ExplicitIndexTraversalOrdering(pack(3, 2, 1, 0)));
+		OrderingSegments segments = order.segments(4).orElseThrow();
+
+		Expression<Integer> absent = new IntegerConstant(2);
+		Assert.assertEquals(Optional.of(false), segments.contains(absent).booleanValue());
+		assertEquals(3, segments.position(absent).intValue().orElseThrow());
+
+		Expression<Integer> member = new IntegerConstant(3);
+		Assert.assertEquals(Optional.of(true), segments.contains(member).booleanValue());
+		assertEquals(1, segments.position(member).intValue().orElseThrow());
 	}
 
 	/** A matrix whose ordering does not enumerate its rows cannot be scattered. */
