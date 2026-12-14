@@ -387,10 +387,13 @@ jobs:
       # framework template, a caller path names one in that checkout, read as
       # data. Variables reach the builder only through the environment. A leads
       # section the step above computed reaches it as LEADS_FILE, substituted for
-      # ${LEADS}; absent, that placeholder renders empty.
+      # ${LEADS}; absent, that placeholder renders empty. The interval reaches it
+      # as MIN_INTERVAL_DAYS, from which it derives ${LOOKBACK_DAYS} and
+      # ${LOOKBACK_SINCE}, the window a round reviewing recent activity covers.
       - name: Build the round's prompt
         if: steps.decide.outputs.run == 'true'
         env:
+          MIN_INTERVAL_DAYS: ${{ inputs.min-interval-days }}
           BRANCH: ${{ steps.qa_branch.outputs.branch }}
           BASE_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
           REPO_URL: git@github.com:${{ github.repository }}.git
