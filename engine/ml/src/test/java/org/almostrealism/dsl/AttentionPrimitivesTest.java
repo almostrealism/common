@@ -58,6 +58,9 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 	/** Classpath location of the fixture program. */
 	private static final String FIXTURE = "/pdsl/test_attention_primitives.pdsl";
 
+	/** Classpath location of the fixture program for the per-head form of {@code rope_rotation}. */
+	private static final String PER_HEAD_ROTATION_FIXTURE = "/pdsl/test_rope_rotation_per_head.pdsl";
+
 	/**
 	 * {@code split_half_rope} pairs element {@code f} of a head with element
 	 * {@code f + head_size / 2}: output {@code [h, f, 0]} is the first half, {@code [h, f, 1]}
@@ -252,8 +255,9 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 	}
 
 	/**
-	 * {@code split_half_rope_rotation} applies, as one layer, the rotation that
-	 * {@code split_half_rope}, {@code rope_rotation} and {@code merge_half_rope} apply in turn:
+	 * The per-head form {@code rope_rotation(heads, head_size, freq_cis, position)} applies, as one
+	 * layer, the rotation that {@code split_half_rope}, the shape form of {@code rope_rotation} and
+	 * {@code merge_half_rope} apply in turn:
 	 * from a frequency table it matches the table row of the position, and from inverse
 	 * frequencies it rotates by {@code position * inv_freq}, including at positions past the end
 	 * of any table. The output is {@code [heads, head_size]}.
@@ -292,10 +296,10 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		List<CompiledModel> models = new ArrayList<>();
 
 		try {
-			CompiledModel fromTable = compile("rotate_fused", inputShape,
+			CompiledModel fromTable = compile(PER_HEAD_ROTATION_FIXTURE, "rotate_per_head", inputShape,
 					args("heads", heads, "head_size", headSize, "freq_cis", freqCis, "position", p(position)));
 			models.add(fromTable);
-			CompiledModel fromInverse = compile("rotate_fused", inputShape,
+			CompiledModel fromInverse = compile(PER_HEAD_ROTATION_FIXTURE, "rotate_per_head", inputShape,
 					args("heads", heads, "head_size", headSize, "freq_cis", invFreq, "position", p(position)));
 			models.add(fromInverse);
 			CompiledModel threeStage = compile("rotate", inputShape,
@@ -336,7 +340,7 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 	}
 
 	/**
-	 * {@code split_half_rope_rotation} rejects an input that does not hold {@code heads} heads of
+	 * The per-head form of {@code rope_rotation} rejects an input that does not hold {@code heads} heads of
 	 * {@code head_size}, and the rotation it builds rejects an odd head size.
 	 */
 	@Test(timeout = 60000)
@@ -358,9 +362,9 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 	private void assertFusedRotationRejects(PdslLoader loader, PackedCollection freqCis,
 											Producer<PackedCollection> position) {
 		try {
-			loader.buildLayer(loader.parse(fixture()), "rotate_fused", shape(1, 10),
+			loader.buildLayer(loader.parse(fixture(PER_HEAD_ROTATION_FIXTURE)), "rotate_per_head", shape(1, 10),
 					args("heads", 2, "head_size", 4, "freq_cis", freqCis, "position", position));
-			Assert.fail("split_half_rope_rotation should reject an input that is not heads * head_size");
+			Assert.fail("rope_rotation should reject an input that is not heads * head_size");
 		} catch (PdslParseException expected) {
 			Assert.assertTrue(expected.getMessage(), expected.getMessage().contains("2 heads of 4"));
 		}
@@ -754,10 +758,16 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		return table;
 	}
 
-	/** Compiles one fixture layer on its own inside a {@link Model}. */
+	/** Compiles one layer of the attention primitives fixture on its own inside a {@link Model}. */
 	private CompiledModel compile(String layer, TraversalPolicy inputShape, Map<String, Object> args) {
+		return compile(FIXTURE, layer, inputShape, args);
+	}
+
+	/** Compiles one layer of the fixture program at {@code resource} on its own inside a {@link Model}. */
+	private CompiledModel compile(String resource, String layer, TraversalPolicy inputShape,
+								  Map<String, Object> args) {
 		PdslLoader loader = new PdslLoader();
-		Block block = loader.buildLayer(loader.parse(fixture()), layer, inputShape, args);
+		Block block = loader.buildLayer(loader.parse(fixture(resource)), layer, inputShape, args);
 		Model model = new Model(inputShape);
 		model.add(block);
 		return model.compile();
@@ -769,13 +779,18 @@ public class AttentionPrimitivesTest extends TestSuiteBase implements AttentionF
 		return compile(layer, inputShape, args).forward(input).toArray();
 	}
 
-	/** Reads the fixture program source from the test classpath. */
+	/** Reads the attention primitives fixture program source from the test classpath. */
 	private String fixture() {
-		try (InputStream in = getClass().getResourceAsStream(FIXTURE)) {
-			Assert.assertNotNull("Fixture " + FIXTURE + " missing from the test classpath", in);
+		return fixture(FIXTURE);
+	}
+
+	/** Reads the fixture program source at {@code resource} from the test classpath. */
+	private String fixture(String resource) {
+		try (InputStream in = getClass().getResourceAsStream(resource)) {
+			Assert.assertNotNull("Fixture " + resource + " missing from the test classpath", in);
 			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
 		} catch (IOException e) {
-			throw new IllegalStateException("Failed to read " + FIXTURE, e);
+			throw new IllegalStateException("Failed to read " + resource, e);
 		}
 	}
 

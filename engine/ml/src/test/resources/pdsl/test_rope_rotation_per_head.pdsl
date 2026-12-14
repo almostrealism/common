@@ -1,0 +1,11 @@
+/**
+ * Fixture for the per-head form of the rope_rotation primitive.
+ *
+ * The three-stage rotation it is compared against is the `rotate` layer of
+ * test_attention_primitives.pdsl.
+ */
+
+/** The rotation of `rotate` as the single per-head rope_rotation layer: [heads, head_size] out. */
+layer rotate_per_head(heads: int, head_size: int, freq_cis: weight, position: scalar) -> [1, heads * head_size] {
+    rope_rotation(heads, head_size, freq_cis, position)
+}

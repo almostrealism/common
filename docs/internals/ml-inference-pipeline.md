@@ -714,19 +714,19 @@ matching PyTorch's Qwen/Llama RoPE:
 ```
 layer rotate_heads(heads: int, head_size: int, freq_cis: weight, position: scalar)
         -> [1, heads * head_size] {
-    split_half_rope_rotation(heads, head_size, freq_cis, position)
+    rope_rotation(heads, head_size, freq_cis, position)
 }
 ```
 
-`split_half_rope_rotation` (backed by `splitHalfRopeRotation`) reads the flat
+The per-head form of `rope_rotation` (backed by `splitHalfRopeRotation`) reads the flat
 `(kvDim)` input and writes `(kvHeads, headSize)`, pairing element `i` of each head
 with element `i + headSize/2`. For each pair `(x1, x2)` and frequency `(cos, sin)` at
 the current position:
 - `out1 = x1 * cos - x2 * sin`
 - `out2 = x2 * cos + x1 * sin`
 
-This is the rotation the three primitives `split_half_rope` (`reshapeToSplitHalfRope`),
-`rope_rotation` (`ropeRotation`) and `merge_half_rope` (`reshapeFromSplitHalfRope`)
+This is the rotation the three calls `split_half_rope` (`reshapeToSplitHalfRope`),
+the shape form of `rope_rotation` (`ropeRotation`) and `merge_half_rope` (`reshapeFromSplitHalfRope`)
 apply in turn, expressed as one layer so that each rotation of a query or key
 compiles to a single kernel rather than three.
 
