@@ -186,7 +186,8 @@ class CommitMessageRule implements EnforcementRule {
             String content = readCommitTxt(repoRoot);
             String trimmed = content == null ? "" : content.trim();
             if (!trimmed.isEmpty() && AuthorAttribution.sanitize(trimmed) == null) {
-                return buildAttributionCorrectionPrompt(repoRoot, trimmed);
+                return buildAttributionCorrectionPrompt(repoRoot, trimmed,
+                        !repoRoot.equals(primary));
             }
         }
 
@@ -228,11 +229,19 @@ class CommitMessageRule implements EnforcementRule {
      * delete on its own. Names the offending lines so the agent rewrites the
      * message rather than guessing at what was rejected.
      *
-     * @param repoRoot the repository root whose {@code commit.txt} is offending
-     * @param message the current (trimmed) {@code commit.txt} content
+     * <p>When the offending file belongs to a dependent checkout, the prompt also
+     * carries {@link InstructionPromptBuilder#DEPENDENT_REPOSITORY_REFERENCE_RULE},
+     * so a rewritten dependent message is held to the same reference rule as
+     * every other dependent correction.</p>
+     *
+     * @param repoRoot  the repository root whose {@code commit.txt} is offending
+     * @param message   the current (trimmed) {@code commit.txt} content
+     * @param dependent whether {@code repoRoot} is a dependent checkout rather
+     *                  than the primary working directory
      * @return the correction prompt
      */
-    private String buildAttributionCorrectionPrompt(String repoRoot, String message) {
+    private String buildAttributionCorrectionPrompt(String repoRoot, String message,
+            boolean dependent) {
         StringBuilder sb = new StringBuilder();
         sb.append("The `commit.txt` at `").append(repoRoot);
         sb.append("` attributes authorship of the commit. ");
@@ -248,6 +257,9 @@ class CommitMessageRule implements EnforcementRule {
         sb.append("product URL — anywhere in the message, including inside a sentence. ");
         sb.append("The commit is authored by the configured git identity; you are not a ");
         sb.append("co-author of it.\n\n");
+        if (dependent) {
+            sb.append(InstructionPromptBuilder.DEPENDENT_REPOSITORY_REFERENCE_RULE);
+        }
         sb.append("Write ONLY `commit.txt`. Do not make any other file changes.");
         String prompt = sb.toString();
         lastCorrectionPrompt = prompt;
