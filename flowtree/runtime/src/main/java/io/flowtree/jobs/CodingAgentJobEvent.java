@@ -799,7 +799,10 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
      * answered in a repository the job committed nothing to; see
      * {@link JobWorkOutcome#unaddressedReviewFeedback}. A companion pull
      * request's threads are otherwise easy to leave untouched while the
-     * primary pull request reads clean. The event stays auto-publishable when
+     * primary pull request reads clean. The same holds while such a pull
+     * request, or its threads, could not be read at all
+     * ({@link JobWorkOutcome#uncheckedReviewFeedback}): a failed GitHub
+     * request is not evidence that nothing was left to answer. The event stays auto-publishable when
      * the job did commit elsewhere, so that work still gets its pull request.</p>
      *
      * <p>A job whose agent reported a {@link BlockReport} is {@link Status#BLOCKED},
@@ -874,11 +877,14 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
                     + job.getTargetBranch() + " after " + job.getEnforcementAttempt() + " of "
                     + job.getMaxEnforceChangesRetries() + " permitted re-run(s) of the agent.");
         }
+        BranchPullRequests pullRequests = job.workOutcome().branchPullRequests();
         List<BranchPullRequests.UnansweredThread> unaddressed = job.workOutcome()
-                .unaddressedReviewFeedback(job.getPrompt(), job.workOutcome().branchPullRequests());
-        if (!unaddressed.isEmpty()) {
+                .unaddressedReviewFeedback(job.getPrompt(), pullRequests);
+        List<BranchPullRequests.UncheckedRepository> unchecked = job.workOutcome()
+                .uncheckedReviewFeedback(job.getPrompt(), pullRequests);
+        if (!unaddressed.isEmpty() || !unchecked.isEmpty()) {
             CodingAgentJobEvent event = degraded(job.getTaskId(), job.getTaskString(),
-                    BranchPullRequests.describe(unaddressed));
+                    BranchPullRequests.describe(unaddressed, unchecked));
             event.withAutoPublishWhenDegraded(job.hasPublishedCommit());
             return event;
         }

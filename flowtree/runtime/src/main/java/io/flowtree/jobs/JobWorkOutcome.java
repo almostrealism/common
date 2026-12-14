@@ -158,6 +158,26 @@ class JobWorkOutcome {
     }
 
     /**
+     * Returns the repositories whose review feedback a job asked to act on it
+     * could not have checked: the open pull request, or its review threads,
+     * could not be read (see {@link BranchPullRequests#unchecked}). As with
+     * {@link #unaddressedReviewFeedback}, a repository the job committed to
+     * is left out, and a job whose prompt does not ask for review feedback is
+     * not held to any and looks nothing up.
+     *
+     * @param prompt       the job's task prompt
+     * @param pullRequests the branch's pull requests in every repository
+     * @return the repositories left unchecked, empty when there are none
+     */
+    List<BranchPullRequests.UncheckedRepository> uncheckedReviewFeedback(
+            String prompt, BranchPullRequests pullRequests) {
+        if (!BranchPullRequests.asksForReviewFeedback(prompt)) return Collections.emptyList();
+        return pullRequests.unchecked().stream()
+                .filter(repository -> !committedIn(repository.repoPath()))
+                .toList();
+    }
+
+    /**
      * Returns whether a job that publishes its work (it has a target branch,
      * performs git operations, and is not a dry run) ended with nothing
      * committed in any repository.

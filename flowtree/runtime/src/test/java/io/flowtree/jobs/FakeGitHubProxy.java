@@ -23,15 +23,19 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A {@link ControllerGitHubProxy} that answers from canned responses instead
  * of a controller, standing in for a primary repository and a dependent
  * repository that each have a pull request open on the same branch. Every
  * request is recorded so a test can assert what was asked and through which
- * org's token.
+ * org's token. A pull-request lookup answers an empty list (no pull request
+ * open) unless the repository was given one or made to fail; a review-thread
+ * query answers {@code null} (a failed request) unless threads were given.
  */
 class FakeGitHubProxy extends ControllerGitHubProxy {
 
@@ -57,6 +61,9 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	/** Canned GET responses, by {@code owner/repo}. */
 	private final Map<String, String> pulls = new HashMap<>();
 
+	/** Repositories, as {@code owner/repo}, whose pull-request lookup fails. */
+	private final Set<String> failing = new HashSet<>();
+
 	/** Canned GraphQL review-thread pages, by {@code owner/repo}, first page first. */
 	private final Map<String, List<String>> threads = new HashMap<>();
 
@@ -78,6 +85,18 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	FakeGitHubProxy withOpenPullRequest(String ownerRepo, int number) {
 		pulls.put(ownerRepo, "[{\"number\":" + number + ",\"state\":\"open\",\"html_url\":"
 				+ "\"https://github.com/" + ownerRepo + "/pull/" + number + "\"}]");
+		return this;
+	}
+
+	/**
+	 * Makes the pull-request lookup of {@code ownerRepo} fail, as a controller
+	 * or GitHub outage would.
+	 *
+	 * @param ownerRepo the repository
+	 * @return this proxy
+	 */
+	FakeGitHubProxy withFailingLookup(String ownerRepo) {
+		failing.add(ownerRepo);
 		return this;
 	}
 
@@ -136,9 +155,8 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 		String canned = null;
 		try {
 			if ("GET".equals(method)) {
-				for (Map.Entry<String, String> entry : pulls.entrySet()) {
-					if (apiPath.startsWith("/repos/" + entry.getKey() + "/pulls?")) canned = entry.getValue();
-				}
+				String ownerRepo = apiPath.substring("/repos/".length(), apiPath.indexOf("/pulls?"));
+				canned = failing.contains(ownerRepo) ? null : pulls.getOrDefault(ownerRepo, "[]");
 			} else {
 				JsonNode variables = MAPPER.readTree(body).path("variables");
 				String cursor = variables.path("cursor").asText(null);

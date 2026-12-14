@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The open pull requests of a job's branch in every repository the job works
@@ -54,8 +55,11 @@ import java.util.regex.Pattern;
  *
  * <p>Every GitHub read goes through the controller's proxy
  * ({@link ControllerGitHubProxy}). A repository whose pull request cannot be
- * looked up contributes nothing: neither consumer can act on a pull request it
- * cannot see, and a transient GitHub failure must not fail the job.</p>
+ * looked up, or a pull request whose review threads cannot be read, is not
+ * mistaken for one with nothing to answer: it is recorded as
+ * {@link #unchecked() unchecked}, which the completion gate reports as
+ * degraded rather than clean. A transient GitHub failure therefore never
+ * fails the job, and never lets it pass as if its feedback had been checked.</p>
  *
  * @author Michael Murray
  */
@@ -136,6 +140,17 @@ public class BranchPullRequests implements ConsoleFeatures {
     }
 
     /**
+     * A repository whose review feedback could not be checked: its open pull
+     * request could not be looked up, or that pull request's review threads
+     * could not all be read.
+     *
+     * @param repoPath    the repository's working directory
+     * @param description what could not be read
+     */
+    public record UncheckedRepository(String repoPath, String description) {
+    }
+
+    /**
      * An unresolved review thread that has no reply.
      *
      * @param pullRequest the pull request the thread is on
@@ -156,6 +171,12 @@ public class BranchPullRequests implements ConsoleFeatures {
 
     /** The open pull requests, looked up on first use. */
     private List<OpenPullRequest> open;
+
+    /** The unanswered threads of {@link #open}, read on first use. */
+    private List<UnansweredThread> unanswered;
+
+    /** The repositories whose feedback could not be checked, appended to as lookups fail. */
+    private final List<UncheckedRepository> unchecked = new ArrayList<>();
 
     /**
      * Creates the pull-request view of {@code branch} across {@code repositories}.
@@ -180,11 +201,10 @@ public class BranchPullRequests implements ConsoleFeatures {
      * primary repository is identified by the job's
      * {@link GitManagedJob#getRepoUrl() repository URL}, or by its
      * {@code origin} remote only when the job names it by working directory
-     * alone. A dependent checkout's {@code origin} is used only to tell which
-     * of the job's {@link GitManagedJob#getDependentRepos() configured
-     * dependent repositories} it is, and the configured URL is recorded; a
-     * checkout whose remote matches none of them is left out with a warning.
-     * A job without a workstream URL or a target branch has no GitHub access
+     * alone. A dependent checkout is identified by the
+     * {@link GitManagedJob#getDependentRepoUrl(String) clone URL} the harness
+     * prepared it from; a checkout with none recorded is left out with a
+     * warning. A job without a workstream URL or a target branch has no GitHub access
      * or no branch to look up, and gets an empty view without running any git
      * command.
      *
@@ -207,13 +227,12 @@ public class BranchPullRequests implements ConsoleFeatures {
                 if (remote != null) repositories.add(new Repository(primary, remote, false));
             }
             for (String depPath : job.getDependentRepoPaths()) {
-                // TODO(review): read the URL from GitRepositorySetup.getDependentRepoUrl, not origin.
-                String configured = configuredMatch(job.getDependentRepos(), originOf(job, depPath));
+                String configured = job.getDependentRepoUrl(depPath);
                 if (configured != null) {
                     repositories.add(new Repository(depPath, configured, true));
                 } else {
-                    job.warn("Leaving " + depPath + " out of the pull-request view: its origin"
-                            + " remote is none of the job's dependent repositories");
+                    job.warn("Leaving " + depPath + " out of the pull-request view: no clone URL"
+                            + " was recorded for it");
                 }
             }
         }
@@ -236,25 +255,6 @@ public class BranchPullRequests implements ConsoleFeatures {
             job.warn("Could not read the origin remote of " + path + ": " + e.getMessage());
             return null;
         }
-    }
-
-    /**
-     * Returns the configured repository URL that names the same repository as
-     * {@code remote}, so a checkout is identified by what the job was told to
-     * work on rather than by whatever its remote now says.
-     *
-     * @param configured the job's configured repository URLs, or {@code null}
-     * @param remote     a checkout's remote URL, or {@code null}
-     * @return the first configured URL naming the same repository as
-     *         {@code remote}, or {@code null} when none does
-     */
-    static String configuredMatch(List<String> configured, String remote) {
-        if (configured == null || remote == null) return null;
-        RepositoryUrl actual = new RepositoryUrl(remote);
-        for (String url : configured) {
-            if (url != null && new RepositoryUrl(url).isSameRepository(actual)) return url;
-        }
-        return null;
     }
 
     /**
@@ -325,6 +325,10 @@ public class BranchPullRequests implements ConsoleFeatures {
 
     /**
      * Looks up the open pull request of the branch in one repository.
+     * A repository that is not on GitHub has none to look up. One whose
+     * lookup fails, or answers with something other than a list of pull
+     * requests, is recorded as {@link #unchecked() unchecked}, so a failed
+     * request is never read as "no pull request open".
      *
      * @param repository the repository
      * @return the open pull request, or {@code null} when there is none or it
@@ -336,9 +340,13 @@ public class BranchPullRequests implements ConsoleFeatures {
         String owner = ownerRepo.substring(0, ownerRepo.indexOf('/'));
         JsonNode prs = proxy.get(owner,
                 PullRequestDetector.pullsHeadQueryPath(ownerRepo, owner, branch, "open", 1));
-        if (prs == null || !prs.isArray() || prs.isEmpty()) return null;
-        PullRequest pr = new PullRequest(prs.get(0));
-        if (pr.number() <= 0) return null;
+        if (prs != null && prs.isArray() && prs.isEmpty()) return null;
+        PullRequest pr = prs != null && prs.isArray() ? new PullRequest(prs.get(0)) : null;
+        if (pr == null || pr.number() <= 0) {
+            unchecked.add(new UncheckedRepository(repository.path(),
+                    "the open pull request of " + ownerRepo + " on " + branch + " could not be looked up"));
+            return null;
+        }
         return new OpenPullRequest(repository.path(), ownerRepo, pr.number(),
                 pr.htmlUrl(), repository.dependent());
     }
@@ -350,17 +358,21 @@ public class BranchPullRequests implements ConsoleFeatures {
      * Which of them a job is held to depends on where the job committed, which
      * {@link JobWorkOutcome#unaddressedReviewFeedback} decides.
      *
-     * <p>A pull request whose threads cannot be read contributes nothing and
-     * is logged: the gate cannot hold a job to threads it cannot see.</p>
+     * <p>A pull request whose threads cannot be read contributes no thread,
+     * since the gate cannot name threads it cannot see; it is recorded as
+     * {@link #unchecked() unchecked} instead. Read once and remembered.</p>
      *
      * @return the unanswered threads, primary repository first
      */
     public List<UnansweredThread> unansweredThreads() {
-        List<UnansweredThread> unanswered = new ArrayList<>();
+        if (unanswered != null) return unanswered;
+        List<UnansweredThread> found = new ArrayList<>();
         for (OpenPullRequest pr : open()) {
             JsonNode threads = reviewThreads(pr);
             if (threads == null) {
                 warn("Could not read the review threads of " + pr.url());
+                unchecked.add(new UncheckedRepository(pr.repoPath(),
+                        "the review threads of " + pr.url() + " could not be read"));
                 continue;
             }
             for (JsonNode thread : threads) {
@@ -372,11 +384,26 @@ public class BranchPullRequests implements ConsoleFeatures {
                 if (first.isMissingNode() || author.toLowerCase(Locale.ROOT).contains("coderabbit")) {
                     continue;
                 }
-                unanswered.add(new UnansweredThread(pr, first.path("path").asText(""),
+                found.add(new UnansweredThread(pr, first.path("path").asText(""),
                         first.path("url").asText(pr.url())));
             }
         }
+        unanswered = Collections.unmodifiableList(found);
         return unanswered;
+    }
+
+    /**
+     * Returns the repositories whose review feedback could not be checked:
+     * those whose open pull request could not be looked up, and those whose
+     * pull request's review threads could not all be read. Performs both
+     * lookups first, so the answer is complete.
+     *
+     * @return the unchecked repositories, in lookup order; empty when every
+     *         repository's feedback was read
+     */
+    public List<UncheckedRepository> unchecked() {
+        unansweredThreads();
+        return Collections.unmodifiableList(unchecked);
     }
 
     /**
@@ -417,19 +444,29 @@ public class BranchPullRequests implements ConsoleFeatures {
     }
 
     /**
-     * Describes unanswered threads for a job's completion record: how many
-     * there are and the link of each.
+     * Describes, for a job's completion record, the review feedback the job
+     * is held to: how many unanswered threads there are with the link of
+     * each, and what could not be checked at all.
      *
-     * @param threads the unanswered threads
+     * @param threads   the unanswered threads
+     * @param unchecked the repositories whose feedback could not be checked
      * @return the description
      */
-    public static String describe(List<UnansweredThread> threads) {
+    public static String describe(List<UnansweredThread> threads, List<UncheckedRepository> unchecked) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Review feedback left unaddressed: ").append(threads.size())
-          .append(" unresolved review thread(s) with no reply, on pull requests in ")
-          .append("repositories this job committed nothing to:");
-        for (UnansweredThread thread : threads) {
-            sb.append(' ').append(thread.url());
+        if (!threads.isEmpty()) {
+            sb.append("Review feedback left unaddressed: ").append(threads.size())
+              .append(" unresolved review thread(s) with no reply, on pull requests in ")
+              .append("repositories this job committed nothing to:");
+            for (UnansweredThread thread : threads) {
+                sb.append(' ').append(thread.url());
+            }
+        }
+        if (!unchecked.isEmpty()) {
+            if (sb.length() > 0) sb.append(". ");
+            sb.append("Review feedback could not be checked, in repositories this job committed nothing to: ");
+            sb.append(unchecked.stream().map(UncheckedRepository::description)
+                    .collect(Collectors.joining("; ")));
         }
         return sb.toString();
     }

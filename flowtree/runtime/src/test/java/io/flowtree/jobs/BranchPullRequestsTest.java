@@ -16,6 +16,8 @@
 
 package io.flowtree.jobs;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
@@ -33,7 +35,6 @@ import static io.flowtree.jobs.FakeGitHubProxy.thread;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -91,15 +92,54 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 		assertTrue(open.get(1).describe().contains("dependent repository at `" + DEPENDENT_PATH + "`"));
 	}
 
-	/** A repository without an open pull request, or whose lookup fails, contributes nothing. */
+	/** A repository without an open pull request contributes nothing, and is not unchecked. */
 	@Test(timeout = 30000)
 	public void repositoryWithoutOpenPullRequestIsSkipped() {
 		FakeGitHubProxy proxy = new FakeGitHubProxy()
-				.withOpenPullRequest("example-lib/framework-dep", 42);
-		List<BranchPullRequests.OpenPullRequest> open =
-				new BranchPullRequests(proxy, BRANCH, REPOSITORIES).open();
+				.withOpenPullRequest("example-lib/framework-dep", 42)
+				.withThreads("example-lib/framework-dep", "[]");
+		BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+		List<BranchPullRequests.OpenPullRequest> open = prs.open();
 		assertEquals(1, open.size());
 		assertEquals(42, open.get(0).number());
+		assertTrue(prs.unchecked().isEmpty());
+	}
+
+	/**
+	 * A repository whose pull-request lookup fails is not mistaken for one
+	 * with no pull request: it is recorded as unchecked, while the other
+	 * repository's pull request is still listed.
+	 */
+	@Test(timeout = 30000)
+	public void failedLookupIsUncheckedRatherThanClean() {
+		FakeGitHubProxy proxy = new FakeGitHubProxy()
+				.withFailingLookup("example-org/app-primary")
+				.withOpenPullRequest("example-lib/framework-dep", 42)
+				.withThreads("example-lib/framework-dep", "[]");
+		BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+		assertEquals(1, prs.open().size());
+		assertEquals(42, prs.open().get(0).number());
+		assertTrue(prs.unansweredThreads().isEmpty());
+		List<BranchPullRequests.UncheckedRepository> unchecked = prs.unchecked();
+		assertEquals(1, unchecked.size());
+		assertEquals(PRIMARY_PATH, unchecked.get(0).repoPath());
+		assertTrue(unchecked.get(0).description().contains("example-org/app-primary"));
+		assertTrue(unchecked.get(0).description().contains("could not be looked up"));
+	}
+
+	/** A lookup answering something other than a list of pull requests is unchecked too. */
+	@Test(timeout = 30000)
+	public void malformedLookupAnswerIsUnchecked() {
+		FakeGitHubProxy proxy = new FakeGitHubProxy() {
+			@Override
+			protected JsonNode request(String method, String org, String apiPath, String body) {
+				return new ObjectMapper().createObjectNode().put("message", "Bad credentials");
+			}
+		};
+		BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+		assertTrue(prs.open().isEmpty());
+		assertEquals(2, prs.unchecked().size());
+		assertEquals(DEPENDENT_PATH, prs.unchecked().get(1).repoPath());
 	}
 
 	/** The lookup is made once and remembered. */
@@ -151,12 +191,24 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 		assertEquals("primary-thread", unanswered.get(0).url());
 	}
 
-	/** Threads that cannot be read contribute nothing rather than failing. */
+	/**
+	 * Threads that cannot be read contribute no thread rather than failing,
+	 * and each such pull request is recorded as unchecked, once, however
+	 * often the view is asked.
+	 */
 	@Test(timeout = 30000)
 	public void unreadableThreadsContributeNothing() {
-		List<BranchPullRequests.UnansweredThread> unanswered =
-				new BranchPullRequests(bothOpen(), BRANCH, REPOSITORIES).unansweredThreads();
-		assertTrue(unanswered.isEmpty());
+		FakeGitHubProxy proxy = bothOpen();
+		BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+		assertTrue(prs.unansweredThreads().isEmpty());
+		assertTrue(prs.unansweredThreads().isEmpty());
+		List<BranchPullRequests.UncheckedRepository> unchecked = prs.unchecked();
+		assertEquals(2, unchecked.size());
+		assertEquals(PRIMARY_PATH, unchecked.get(0).repoPath());
+		assertEquals(DEPENDENT_PATH, unchecked.get(1).repoPath());
+		assertTrue(unchecked.get(1).description().contains("example-lib/framework-dep/pull/42"));
+		assertEquals(2, prs.unchecked().size());
+		assertEquals(2, proxy.requests.stream().filter(r -> r.startsWith("POST ")).count());
 	}
 
 	/** Prompts asking for review feedback are recognised; other prompts are not. */
@@ -183,9 +235,53 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 				.withThreads("example-lib/framework-dep",
 						"[" + thread(false, 1, "reviewer", COMPANION_THREAD) + "]");
 		String description = BranchPullRequests.describe(
-				new BranchPullRequests(proxy, BRANCH, REPOSITORIES).unansweredThreads());
+				new BranchPullRequests(proxy, BRANCH, REPOSITORIES).unansweredThreads(), List.of());
 		assertTrue(description.startsWith("Review feedback left unaddressed: 1 "));
 		assertTrue(description.contains(COMPANION_THREAD));
+		assertFalse(description.contains("could not be checked"));
+	}
+
+	/** The description names what could not be checked, alone or after the threads. */
+	@Test(timeout = 30000)
+	public void describeNamesUncheckedRepositories() {
+		List<BranchPullRequests.UncheckedRepository> unchecked = List.of(
+				new BranchPullRequests.UncheckedRepository(PRIMARY_PATH, "first could not be read"),
+				new BranchPullRequests.UncheckedRepository(DEPENDENT_PATH, "second could not be read"));
+		assertEquals("Review feedback could not be checked, in repositories this job committed nothing to: "
+						+ "first could not be read; second could not be read",
+				BranchPullRequests.describe(List.of(), unchecked));
+
+		BranchPullRequests.UnansweredThread thread = new BranchPullRequests.UnansweredThread(
+				new BranchPullRequests.OpenPullRequest(DEPENDENT_PATH, "example-lib/framework-dep", 42,
+						"https://github.com/example-lib/framework-dep/pull/42", true),
+				"src/Thing.java", COMPANION_THREAD);
+		String both = BranchPullRequests.describe(List.of(thread), unchecked.subList(0, 1));
+		assertTrue(both.startsWith("Review feedback left unaddressed: 1 "));
+		assertTrue(both.endsWith(COMPANION_THREAD + ". Review feedback could not be checked, in repositories"
+				+ " this job committed nothing to: first could not be read"));
+	}
+
+	/**
+	 * The completion gate holds a review-feedback job to a repository whose
+	 * feedback could not be checked, unless the job committed there, and does
+	 * not hold a job that was not asked for review feedback at all.
+	 */
+	@Test(timeout = 30000)
+	public void gateHoldsReviewFeedbackJobToUncheckedRepositories() {
+		CodingAgentJob job = reviewJobCommittedIn(DEPENDENT_PATH);
+		FakeGitHubProxy proxy = new FakeGitHubProxy()
+				.withFailingLookup("example-org/app-primary")
+				.withFailingLookup("example-lib/framework-dep");
+		List<BranchPullRequests.UncheckedRepository> unchecked = new JobWorkOutcome(job)
+				.uncheckedReviewFeedback(job.getPrompt(), new BranchPullRequests(proxy, BRANCH, REPOSITORIES));
+		assertEquals(1, unchecked.size());
+		assertEquals(PRIMARY_PATH, unchecked.get(0).repoPath());
+
+		CodingAgentJob other = new CodingAgentJob("gate", "Fix the failing build");
+		FakeGitHubProxy untouched = new FakeGitHubProxy().withFailingLookup("example-org/app-primary");
+		assertTrue(new JobWorkOutcome(other).uncheckedReviewFeedback(other.getPrompt(),
+				new BranchPullRequests(untouched, BRANCH, REPOSITORIES)).isEmpty());
+		assertTrue(untouched.requests.isEmpty());
 	}
 
 	/**
@@ -284,6 +380,22 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 		assertEquals("primary-thread", unanswered.get(0).url());
 	}
 
+	/**
+	 * A pull request with a readable first page but an unreadable later one
+	 * is recorded as unchecked, so the partial listing does not pass as clean.
+	 */
+	@Test(timeout = 30000)
+	public void unreadableLaterPageIsUnchecked() {
+		FakeGitHubProxy proxy = bothOpen()
+				.withThreads("example-org/app-primary", "[]")
+				.withThreadPages("example-lib/framework-dep",
+						"[" + thread(false, 2, "reviewer", "answered") + "]", null);
+		BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+		assertTrue(prs.unansweredThreads().isEmpty());
+		assertEquals(1, prs.unchecked().size());
+		assertEquals(DEPENDENT_PATH, prs.unchecked().get(0).repoPath());
+	}
+
 	/** Returns a job with GitHub access on {@link FakeGitHubProxy#BRANCH} working in {@code dir}. */
 	private static CodingAgentJob jobIn(Path dir) {
 		CodingAgentJob job = new CodingAgentJob("view", "please resolve issues found in PR comments");
@@ -345,22 +457,48 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 	}
 
 	/**
-	 * A dependent checkout is recorded under the configured URL its remote
-	 * names, compared by repository regardless of URL form or case; a remote
-	 * naming any other repository, or none, matches nothing.
+	 * A dependent checkout is identified by the clone URL the harness prepared
+	 * it from, whatever its {@code origin} remote says (here it is not a git
+	 * repository at all); a checkout with no recorded URL is left out.
 	 */
 	@Test(timeout = 30000)
-	public void configuredMatchIdentifiesDependentsOnlyByTheirConfiguredUrl() {
-		List<String> configured = Arrays.asList(
-				"https://github.com/example-lib/framework-dep.git",
-				"git@github.com:example-lib/other-dep.git");
-		assertEquals("https://github.com/example-lib/framework-dep.git",
-				BranchPullRequests.configuredMatch(configured, "git@github.com:Example-Lib/Framework-Dep.git"));
-		assertEquals("git@github.com:example-lib/other-dep.git",
-				BranchPullRequests.configuredMatch(configured, "https://github.com/example-lib/other-dep"));
-		assertNull(BranchPullRequests.configuredMatch(configured, "https://github.com/attacker-org/framework-dep.git"));
-		assertNull(BranchPullRequests.configuredMatch(configured, null));
-		assertNull(BranchPullRequests.configuredMatch(null, "https://github.com/example-lib/framework-dep.git"));
-		assertNull(BranchPullRequests.configuredMatch(List.of(), "https://github.com/example-lib/framework-dep.git"));
+	public void forJobIdentifiesDependentsByTheirRecordedCloneUrl() throws Exception {
+		Path dir = Files.createTempDirectory("branch-prs-dependents");
+		Path recorded = Files.createTempDirectory("branch-prs-dep-recorded");
+		Path unrecorded = Files.createTempDirectory("branch-prs-dep-unrecorded");
+		CodingAgentJob job = new CodingAgentJob("view", "please resolve issues found in PR comments") {
+			@Override
+			public List<String> getDependentRepoPaths() {
+				return List.of(recorded.toString(), unrecorded.toString());
+			}
+
+			@Override
+			String getDependentRepoUrl(String path) {
+				return recorded.toString().equals(path) ? "https://github.com/example-lib/framework-dep.git" : null;
+			}
+		};
+		job.setWorkstreamUrl("http://controller.invalid/api/workstreams/ws");
+		job.setTargetBranch(BRANCH);
+		job.setWorkingDirectory(dir.toString());
+		job.setRepoUrl("https://github.com/example-org/app-primary.git");
+		BranchPullRequests view = BranchPullRequests.forJob(job);
+		List<BranchPullRequests.Repository> repositories = view.repositories();
+		assertEquals(2, repositories.size());
+		assertFalse(repositories.get(0).dependent());
+		assertEquals(recorded.toString(), repositories.get(1).path());
+		assertEquals("https://github.com/example-lib/framework-dep.git", repositories.get(1).remoteUrl());
+		assertTrue(repositories.get(1).dependent());
+		assertTrue(view.spansDependentRepositories());
+	}
+
+	/** A job without a workstream URL gets an empty view and looks nothing up. */
+	@Test(timeout = 30000)
+	public void forJobWithoutWorkstreamUrlCoversNothing() {
+		CodingAgentJob job = new CodingAgentJob("view", "please resolve issues found in PR comments");
+		job.setTargetBranch(BRANCH);
+		job.setRepoUrl("https://github.com/example-org/app-primary.git");
+		BranchPullRequests view = BranchPullRequests.forJob(job);
+		assertTrue(view.repositories().isEmpty());
+		assertTrue(view.unchecked().isEmpty());
 	}
 }
