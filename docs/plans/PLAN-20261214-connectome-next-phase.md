@@ -181,9 +181,15 @@ simulated brain. This is the programme's Phase 3 core.
   backpropagation through time. At 0.0121 simulated s per wall s, even one gradient step through a
   second of spiking activity costs minutes of forward time alone. The throughput plan reached the
   same conclusion: "the coarser rate model remains the realistic Phase 3 path".
-- *Rate brain: feasible after one missing capability.* `RatePopulation` is differentiable
-  everywhere it matters: `matmul` and its dense reduced delta, `tanh`, `rectify` and element-wise
-  operations. What is missing is **backpropagation through time for a `Temporal`**. It has to
+- *Rate brain: feasible after two missing capabilities.* `RatePopulation`'s step is
+  differentiable with respect to what it reads from device memory: `matmul` and its dense reduced
+  delta, `tanh`, `rectify` and element-wise operations over the weights, the row scale, the rates
+  and the input. Its gain and its decay (`exp(-dt / tau)`), however, are `final double` fields
+  multiplied into the step as constants, so no delta with respect to them exists; neither does a
+  bias term, and the row scale is already taken by the type-size normalisation
+  (`CellTypeConnectome.inverseTypeSizes()`). Training gain, bias or time constants therefore first
+  needs **trainable parameters on `RatePopulation`** (S7). The larger gap is
+  **backpropagation through time for a `Temporal`**. It has to
   record the forward trajectory through `SimulationRunner`, then run an adjoint step backward:
   `λ_{t-1} = (∂r_t/∂r_{t-1})ᵀ λ_t + ∂L/∂r_{t-1}`. Each adjoint step is a reduced delta
   (`ReduceAxis.OUT`) of one compiled forward step, accumulated into parameter gradients. Rough
@@ -201,7 +207,7 @@ simulated brain. This is the programme's Phase 3 core.
 
 | Component | Feasibility | Value | Dependencies |
 |---|---|---|---|
-| **Trainable cell-type rate model** (Lappalainen-style). Fit per-type gain and bias, and optionally time constants, so that the rate model's responses match the spiking network's per-type mean rates across many stimulus conditions. Hold some conditions out. | High once BPTT exists. A steady-state variant needs only a short unroll. | High. It turns the rate model from an untuned proxy into a calibrated surrogate of the spiking model, and it is the brain that the implant (2.1c) trains through. | S6/S7, and the activity data of S4 as targets. |
+| **Trainable cell-type rate model** (Lappalainen-style). Fit per-type gain and bias, and optionally time constants, so that the rate model's responses match the spiking network's per-type mean rates across many stimulus conditions. Hold some conditions out. | High once BPTT exists. A steady-state variant needs only a short unroll. | High. It turns the rate model from an untuned proxy into a calibrated surrogate of the spiking model, and it is the brain that the implant (2.1c) trains through. | S6/S7 (BPTT, and the per-type gain, bias and decay parameters S7 adds, since today's gain and decay are compiled-in constants), and the activity data of S4 as targets. |
 | **Learned per-type synaptic scale** in place of the single `w_syn` | Same machinery as above. | Directly relevant to `064d0c80`: if no hand-chosen `w_syn` makes MaleCNS sparse, a fitted per-type scale is the principled alternative. The risk is overfitting a model with no recorded-activity ground truth. | `064d0c80` outcome; S8. |
 | **Surrogate gradients for the spiking model** | Medium: a custom delta for the comparison in `ExponentialSynapseNeurons`. | Low in the next phase. Throughput makes spiking BPTT unaffordable, and the rate path answers the same questions first. | `eccd1bc2`, and much more throughput. **Defer.** |
 | **Learned emulator of the brain** (a transformer that predicts the next activity of a large population) | Same stack as 2.1a, but with high-dimensional outputs. | Enables a third training regime: implant gradients through an emulator instead of through the brain. It is interesting, but it is a research project in itself. | S4, S5. **Defer** until the decoder curves exist. |
@@ -380,13 +386,25 @@ where the trajectory is stored (a `SimulationRunner` recording); how the adjoint
 (the reduced delta of one compiled step, `ReduceAxis.OUT`); how parameter gradients accumulate;
 checkpointing for long horizons; how the work sits under `ModelOptimizer`'s ownership of training
 loops and `SimulationRunner`'s ownership of simulation loops without breaking either rule; which
-module it belongs in; and the validation method (finite differences on a small population).
+module it belongs in; which `RatePopulation` quantities become trainable parameters and how
+(below); and the validation method (finite differences on a small population).
 *Acceptance:* the plan is approved by the owner (Q3).
 
-**S7 — BPTT for `RatePopulation`.** Implement S6's design.
-*Acceptance:* gradients with respect to the weights, row scale, gain and input agree with central
-finite differences on a small population over horizons of 1, 10 and 100 steps, on native and
-Metal. A 200-step gradient on the 250-type sugar-circuit fixture is timed and recorded.
+**S7 — BPTT for `RatePopulation`.** Implement S6's design. Today only the weights, the row scale,
+the rates and the input are read from device memory by the step; the gain and the decay are
+`final double` constants compiled into the kernel, and there is no bias. S8 fits per-type gain and
+bias and optionally per-type time constants, so S7 also makes these parameters of the step: a gain
+of `n` values (or one value) and a bias of `n` values, read as collections, and optionally a
+decay of `n` values. The existing scalar constructor keeps its behaviour (a uniform gain, zero
+bias), so the committed `CellTypeRateChecks` fixtures are unaffected. The row scale is not reused
+as the per-type gain: `CellTypeRateChecks` builds the model with
+`CellTypeConnectome.inverseTypeSizes()` as the row scale, and that normalisation stays separate
+from the fitted gain.
+*Acceptance:* gradients with respect to the weights, row scale, per-type gain, bias and input
+(and decay, if S7 adds it) agree with central finite differences on a small population over
+horizons of 1, 10 and 100 steps, on native and Metal. A model built through the scalar constructor
+gives the same rates as before on the 250-type sugar-circuit fixture
+(`CellTypeSugarCircuitTest`). A 200-step gradient on that fixture is timed and recorded.
 
 **S8 — Trainable cell-type rate model.** Fit per-type gain and bias, and optionally per-type time
 constants and a per-type synaptic scale, so that the rate model's per-type rates match the spiking
@@ -519,6 +537,13 @@ event-driven step keeps replicas batched, which this plan proposes adding to `ec
     aggregates FlyWire to a type matrix (a FlyWire mode of `male_cns_cell_types.py`, or a type
     column in `connectome_csr.py`'s FlyWire output)? Otherwise S8 fits a MaleCNS rate model to
     MaleCNS spiking data, which puts the phase gate on the substrate Risk 1 warns about.
+11. **Trainable rate-model parameters.** S7 makes `RatePopulation`'s gain, a new bias and
+    optionally its decay into parameters read from device memory, because today they are
+    compile-time constants with no gradient. `RatePopulation` lives in `domain/graph` and is
+    general, so the change is proposed on that class rather than on a subclass in
+    `studio/bioscience`. Is changing that class acceptable? And is per-type gain plus bias the
+    parameterisation S8 should fit, or does the owner want per-type time constants from the
+    start, which makes the decay a parameter too?
 
 ---
 
@@ -536,7 +561,7 @@ blockers, which only a planner may set, so the owner can adjust the order on app
 | S5a continuous-input decoder transformer | `0bf9dc23` | S4 |
 | S5b decoder sweep | `29ff0e92` | S5a, S1 |
 | S6 BPTT design plan | `81a70f1b` | — |
-| S7 BPTT for `RatePopulation` | `27b10238` | S6 approved |
+| S7 BPTT for `RatePopulation` | `27b10238` | S6 approved; Q11 |
 | S8 trainable cell-type rate model | `4c16df7b` | S7, S4; S1 for its shuffled-control type matrix; Q10 |
 | S9 black-box stimulation | `90d9b25e` | S2; spiking part after `eccd1bc2` |
 | S10 CX heading-bump test | `a0fb9785` | S1; Q1 / `064d0c80` |
