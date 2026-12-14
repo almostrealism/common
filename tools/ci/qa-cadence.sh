@@ -56,7 +56,10 @@
 #   BRANCH_PREFIX       - e.g. "qa/docs-" or "qa/defect-"
 #
 # Optional environment variables:
-#   MIN_INTERVAL_DAYS   - minimum days between runs (default: 7)
+#   MIN_INTERVAL_DAYS   - minimum days between runs (default: 7); a
+#                         non-negative number, possibly fractional (1.1).
+#                         Ages are whole days, so 1.1 holds a run off until
+#                         the second day. Anything else exits 1.
 #   PR_GRACE_HOURS      - hours a branch without any PR still counts as
 #                         an open round (default: 0, condition 2 off)
 #   MAX_ROUNDS          - rounds of this job that may be in progress at
@@ -96,6 +99,13 @@ MAX_ROUNDS="${MAX_ROUNDS:-1}"
 GITHUB_API_URL="${GITHUB_API_URL:-https://api.github.com}"
 REMOTE="${REMOTE:-origin}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# A value `[ -lt ]` cannot read would make condition 3's test error out, and
+# the `if` would take its else branch: the round would always be due.
+if ! [[ "$MIN_INTERVAL_DAYS" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    echo "ERROR: MIN_INTERVAL_DAYS must be a non-negative number of days: '${MIN_INTERVAL_DAYS}'" >&2
+    exit 1
+fi
 
 # The rounds found in progress so far, and their branches.
 ROUNDS=0
@@ -316,7 +326,8 @@ AGE_DAYS=$(( (NOW_EPOCH - LAST_EPOCH) / 86400 ))
 
 echo "::notice::Most recent run: ${LATEST_BRANCH} (${AGE_DAYS} days ago); minimum interval ${MIN_INTERVAL_DAYS} days"
 
-if [ "$AGE_DAYS" -lt "$MIN_INTERVAL_DAYS" ]; then
+# Compared by awk, since the interval may be fractional and `[ -lt ]` is integer-only.
+if awk -v age="$AGE_DAYS" -v min="$MIN_INTERVAL_DAYS" 'BEGIN { exit !(age < min) }'; then
     emit false too-recent
 else
     allow due

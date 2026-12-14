@@ -59,7 +59,7 @@ class QaRoundPromptBuildStepTests(unittest.TestCase):
     def _render(self, prompt, template_vars=None, fragment="test-runner-maven.txt",
                 caller_files=None, leads=None,
                 repo_url="git@github.com:example/consumer.git",
-                branch="qa/defect-20261030-000000"):
+                branch="qa/defect-20261030-000000", interval=None):
         """Runs the build step's own shell with a concrete environment, the way
         a GitHub runner would, and returns (result, prompt-or-None). When
         ``leads`` is given it is written to a LEADS_FILE the builder substitutes
@@ -83,6 +83,9 @@ class QaRoundPromptBuildStepTests(unittest.TestCase):
             "TEMPLATE_VARS": json.dumps(template_vars or {}),
             "TEST_RUNNER_FRAGMENT": fragment,
         })
+        env.pop("MIN_INTERVAL_DAYS", None)
+        if interval is not None:
+            env["MIN_INTERVAL_DAYS"] = interval
         if leads is not None:
             leads_file = os.path.join(self.caller, "leads.txt")
             with open(leads_file, "w") as f:
@@ -204,6 +207,52 @@ class QaRoundPromptBuildStepTests(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
                 self.assertIsNone(prompt)
 
+    def test_the_look_back_window_is_derived_from_the_interval(self):
+        """A round given its interval as MIN_INTERVAL_DAYS gets a look-back
+        window of about one and a half intervals, always at least a day longer
+        than the interval, as ${LOOKBACK_DAYS} and its UTC start as
+        ${LOOKBACK_SINCE}. A zero interval (a round that runs whenever it is
+        due) still looks back one day."""
+        template = {"qa/window.txt": "Window ${LOOKBACK_DAYS} since ${LOOKBACK_SINCE}.\n"}
+        for interval, days in (("0", 1), ("1", 2), ("2", 3), ("5", 8), ("7", 11)):
+            with self.subTest(interval=interval):
+                result, prompt = self._render("qa/window.txt", caller_files=template,
+                                              interval=interval)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertNotIn("${", prompt)
+                self.assertRegex(prompt, r"^Window %d since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.$"
+                                 % days)
+
+    def test_a_template_naming_the_window_without_an_interval_fails(self):
+        """Without MIN_INTERVAL_DAYS there is no window to substitute, so a
+        template that names it fails the step instead of receiving one made up."""
+        result, prompt = self._render(
+            "qa/window.txt", caller_files={"qa/window.txt": "Since ${LOOKBACK_SINCE}.\n"})
+        self.assertNotEqual(0, result.returncode)
+        self.assertIsNone(prompt)
+
+    def test_an_invalid_interval_fails_the_step(self):
+        """An interval that is not a non-negative number fails the step, even
+        for a template that never names the window."""
+        for interval in ("abc", "-1", "nan"):
+            with self.subTest(interval=interval):
+                result, prompt = self._render(
+                    "qa/custom-round.txt", interval=interval,
+                    caller_files={"qa/custom-round.txt": "Round on ${BRANCH}.\n"})
+                self.assertNotEqual(0, result.returncode)
+                self.assertIsNone(prompt)
+
+    def test_the_window_cannot_be_overridden_through_template_vars(self):
+        """The window follows the interval, so neither it nor the interval may
+        be supplied as a template variable."""
+        for key in ("MIN_INTERVAL_DAYS", "LOOKBACK_DAYS", "LOOKBACK_SINCE"):
+            with self.subTest(key=key):
+                result, prompt = self._render(
+                    "qa/custom-round.txt", template_vars={key: "3"}, interval="1",
+                    caller_files={"qa/custom-round.txt": "Round on ${BRANCH}.\n"})
+                self.assertNotEqual(0, result.returncode)
+                self.assertIsNone(prompt)
+
     def test_a_self_referential_include_fragment_does_not_hang(self):
         """A fragment whose resolved value still contains its own ${NAME} must
         not spin the include-variable resolver forever; it is resolved in a
@@ -314,6 +363,12 @@ class QaRoundWorkflowShapeTests(unittest.TestCase):
         self.assertIn("build-qa-round-prompt.sh", step["run"])
         self.assertIn("$GITHUB_WORKSPACE", step["run"])
         self.assertIn("$FRAMEWORK/tools/ci/prompts/build-qa-round-prompt.sh", step["run"])
+
+    def test_the_build_step_passes_the_rounds_interval(self):
+        """The builder derives the look-back window from the round's configured
+        interval, so the build step must hand it the min-interval-days input."""
+        self.assertEqual("${{ inputs.min-interval-days }}",
+                         _build_step()["env"]["MIN_INTERVAL_DAYS"])
 
     def test_the_round_never_opens_a_draft_pr(self):
         """A QA round's PR is real work meant to be merged as it stands, so the

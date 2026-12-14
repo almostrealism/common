@@ -161,7 +161,14 @@ the prompt. The `prompt` input is either a built-in template selector
 rendered from the framework checkout) or a path to a template the caller
 supplies in its own checkout, read as *data* by
 `tools/ci/prompts/build-qa-round-prompt.sh` and rendered but never executed.
-`template-vars` is a JSON map of extra `${NAME}` substitutions, and
+`template-vars` is a JSON map of extra `${NAME}` substitutions. The
+interval also reaches the prompt build (as `MIN_INTERVAL_DAYS`), which derives
+a look-back window from it when the round runs — `${LOOKBACK_DAYS}`, 1.5× the
+interval rounded up and always at least one day longer than the interval (so a
+fractional interval such as 1.1 days gives 3 days), and `${LOOKBACK_SINCE}`,
+its UTC start —
+for a template that reviews recent activity (the backlog-triage round's
+merged-PR review-comment step). And
 `test-runner-fragment` chooses the language-specific tooling
 guidance a built-in template includes (default `test-runner-maven.txt`; a
 non-Maven consumer passes `test-runner-generic.txt`).

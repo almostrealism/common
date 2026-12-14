@@ -93,14 +93,137 @@ note it in your shortlist for a person.
 
 @include raise-master-blocking.txt
 
-4. **Post a ranked shortlist for a person.** With the above done, post one short,
+4. **Turn unresolved review comments on recently merged pull requests into
+   tasks.** Review comments left on a pull request that was merged anyway —
+   GitHub Copilot findings, owner notes, a reviewer's question nobody answered —
+   are otherwise lost. Each one should end this step either filed as tracked work
+   or explicitly dismissed with a reason. See "Unresolved review comments on
+   merged pull requests" below for how.
+
+5. **Post a ranked shortlist for a person.** With the above done, post one short,
    ranked shortlist of the tasks a person should look at next — the already-fixed
    candidates to close, the duplicates you folded, and the recurring tasks you
    raised but did not promote — most important first, each with its id, title and
-   the one fact that justifies its rank. Post it with `send_message`. This round
+   the one fact that justifies its rank. Follow it with the review-comment report
+   from step 4. Post it with `send_message`. This round
    usually opens no pull request (it commits nothing), so `send_message` is how
    its result reaches a person; if you did open one for some reason, put the
    shortlist in its description as well.
+
+## Unresolved review comments on merged pull requests
+
+**The window.** This round runs on a fixed interval, but not always on time, so it
+looks back further than its own interval: review every pull request merged into
+`${BASE_BRANCH}` in the last ${LOOKBACK_DAYS} days, that is since
+${LOOKBACK_SINCE}. The window is derived from the round's configured interval when
+the round starts, so consecutive rounds overlap and a pull request is usually seen
+twice. That overlap is deliberate, and it is why the duplicate check below is not
+optional.
+
+**Find the merged pull requests.** Every pull request merged into
+`${BASE_BRANCH}` leaves a commit on its first-parent history, so list them from
+git rather than guessing:
+
+    git fetch origin ${BASE_BRANCH}
+    git log --first-parent --since="${LOOKBACK_SINCE}" --format='%H %cI %s' origin/${BASE_BRANCH}
+
+A merge commit reads `Merge pull request #<number> from <owner>/<branch>`; a
+squash merge ends its subject with `(#<number>)`. Every such number is a merged
+pull request in the window.
+
+A first-parent commit whose subject names no number is either a direct push or
+part of a rebase merge, which replays a pull request's commits under their own
+subjects. Do not skip those: map each to its pull request through the pull
+request refs and patch ids, since a rebased commit keeps its patch but not its
+hash:
+
+    git fetch origin '+refs/pull/*/head:refs/remotes/origin/pull/*'
+    git show <commit> | git patch-id --stable
+    git log -p origin/pull/<number> --not origin/${BASE_BRANCH} | git patch-id --stable
+
+The first command fetches every pull request's head as `origin/pull/<number>`;
+the second gives the commit's patch id; the third gives the patch ids of a pull
+request's commits that are not on the base branch. Compare against every fetched
+head whose number is not already in your list, and do not filter the heads by
+date: a head's commit date is its last push, not its merge, so a pull request last
+pushed before ${LOOKBACK_SINCE} can still have been rebase-merged inside the
+window. A head whose commits are all on the base branch prints no patch ids and
+drops out at once.
+
+A patch-id match is only a candidate. The fetched heads include open pull
+requests, pull requests closed without merging, and ones merged outside the
+window, and any of them can carry the same patch as a commit pushed directly.
+Before you accept a match, confirm the pull request was merged in the window
+by looking it up by number: `github_pr_labels` with its `pr_number` must report
+`merged` true, a `base_branch` of `${BASE_BRANCH}` and a `merged_at` no earlier
+than ${LOOKBACK_SINCE}. Look it up by number, not by branch: a lookup by head
+branch misses a pull request opened from a fork and returns only one of the
+pull requests that reused a branch name.
+A candidate that fails this check is not the commit's pull request; try the
+next match. A confirmed match names the pull request; a commit with no confirmed
+match was pushed directly and has no review to read. Count the pull requests,
+and review all of them, not a sample.
+
+**Read every review surface of each one.** A pull request has three, and each
+tool reads exactly one:
+
+- `github_pr_review_comments` with `pr_number` and `include_resolved=true` — the
+  comments attached to review threads, each with the file, line and the thread's
+  `is_resolved` state;
+- `github_pr_reviews` — the body of each review, which is where a reviewer's
+  overview and GitHub Copilot's per-round summary are written;
+- `github_pr_conversation` — the conversation comments on the pull request
+  itself.
+
+**Decide what is unresolved.** A review thread marked resolved is settled. An
+unresolved thread, a review body or a conversation comment still needs a task only
+when **all** of these hold:
+
+- it raises a concern that asks for a change — a defect, a missing test, a design
+  objection, an edge case, a requested follow-up — rather than praise, a status
+  report, a question that was answered, or output CI posted;
+- no reply in the thread or conversation addressed it — a fix pushed with a note,
+  an explanation the commenter accepted, a follow-up task already named;
+- the merged code does not address it: read the named file at
+  `origin/${BASE_BRANCH}` (and `git log` on it since the merge) to see whether the
+  concern still applies. A concern the code has since fixed is dismissed, with the
+  commit that fixed it.
+
+A concern raised on several pull requests, or in several comments on one, is one
+task, not several.
+
+**Check for an existing task first.** Before filing, search this repository's
+project for one that already covers the concern: `tracker_search_tasks` with the
+`project_id`, by the pull request number, the comment's URL, the file and the
+concern's key terms, and `tracker_list_tasks` with `status` `open` where a search
+is not decisive. Do not file when an open task already covers the same concern —
+note it in the report with that task's id instead, and add the comment's URL to it
+with `tracker_add_artifact` only when its artifacts (`tracker_list_artifacts`) do
+not already record it. Do not refile a concern whose task a person has already
+closed or declined: that is their decision, not a gap.
+
+**File one task per real concern.** Call `tracker_create_task` with this
+repository's `project_id` and leave `release_id` and the stage at their defaults,
+so the task lands in the backlog for a person to triage. The title states the
+concern itself, not the pull request. The description states:
+
+- the concern, in a sentence or two of your own, and why it still applies to the
+  merged code;
+- the pull request, as `#<number>` and its URL, and the comment's own URL — a
+  thread comment is `<pull request URL>#discussion_r<comment id>`, a review
+  `#pullrequestreview-<review id>`, a conversation comment
+  `#issuecomment-<comment id>`;
+- the file and line the comment names, as they are on `origin/${BASE_BRANCH}` now;
+- who raised it (a reviewer's login, or GitHub Copilot).
+
+**Report what you did.** The summary you post in step 5 carries this step's
+report: the window (${LOOKBACK_DAYS} days, since ${LOOKBACK_SINCE}); every pull
+request you looked at, with the number of unresolved threads and other comments
+each had; every task you filed, with its id, title and the comment it came from;
+every comment you matched to an existing task, with that task's id; and every
+comment you judged not to need a task, with the reason — resolved, answered,
+fixed in the merged code (with the commit), not a request for change, or a
+duplicate of another comment.
 
 ## What stays with a person
 
@@ -122,5 +245,6 @@ non-master-blocking task to `ready`, whatever your confidence.
 Store one memory with `memory_store` (namespace `progress`, tag
 `backlog-triage`) recording which project you triaged, the duplicates you
 folded, the already-fixed candidates and their fixing commits, the tasks you
-raised and the release you assigned to any master blocker, and anything the next
-triage round should know.
+raised and the release you assigned to any master blocker, the review-comment
+window and the pull requests it covered, the tasks you filed from review comments,
+and anything the next triage round should know.
