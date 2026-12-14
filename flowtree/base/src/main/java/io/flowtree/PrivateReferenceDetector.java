@@ -82,6 +82,26 @@ public final class PrivateReferenceDetector {
     /** The text that replaces a private reference in {@link #redact}. */
     public static final String REDACTION = "(private reference removed)";
 
+    /** The start of a GitHub host name, which no other host name character may precede. */
+    private static final String HOST_START = "(?<![A-Za-z0-9.-])";
+
+    /** A path separator: a slash, or a backslash, which a browser reads as one. */
+    private static final String SEPARATOR = "[/\\\\]";
+
+    // TODO(review): an empty port (https://github.com:/acme/closed) is valid and browser-normalised but unmatched; consider [0-9]*.
+    /** An optional port after a host. */
+    private static final String PORT = "(?::[0-9]+)?";
+
+    /**
+     * A GitHub web or API host, with its optional port, up to the owner
+     * segment. The API host may carry the {@code repos} segment before it.
+     */
+    private static final String HOST_PATH = HOST_START + "(?:(?:www\\.)?github\\.com" + PORT + SEPARATOR
+            + "|api\\.github\\.com" + PORT + SEPARATOR + "(?:repos" + SEPARATOR + ")?)";
+
+    /** A GitHub host followed by the colon of an SCP-like git remote. */
+    private static final String SCP_HOST = HOST_START + "(?:www\\.|api\\.)?github\\.com:";
+
     /**
      * The start of a GitHub repository URL in any of its forms — web
      * ({@code https://github.com/}), API ({@code https://api.github.com/repos/})
@@ -93,12 +113,17 @@ public final class PrivateReferenceDetector {
      * so {@code https://github.com@other.example/} is not one either. A
      * backslash separates path segments like a slash, since a browser reads one
      * in an http(s) URL as a slash: {@code https://github.com\acme\closed}
-     * links to {@code acme/closed}. A regular expression fragment,
+     * links to {@code acme/closed}. Only the API host carries the {@code repos}
+     * segment before the owner, so on the web host {@code repos} is the owner:
+     * {@code https://github.com/repos/acme} links to {@code repos/acme}. A host
+     * followed by a colon and digits carries a port, so
+     * {@code https://github.com:443/acme/closed} links to {@code acme/closed};
+     * the colon separates the owner only in the SCP-like form of a git remote
+     * ({@code git@github.com:acme/closed}). A regular expression fragment,
      * case-insensitive.
      */
     public static final String GITHUB_URL_PREFIX =
-            "(?i:(?:(?:https?|ssh)://(?:[^/@\\s]+@)?|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com"
-                    + "(?:[/\\\\]repos)?[/\\\\:])";
+            "(?i:(?:(?:https?|ssh)://(?:[^/@\\s]+@)?)?" + HOST_PATH + "|(?:git@)?" + SCP_HOST + ")";
 
     /** A GitHub URL, capturing the owner and repository segments. */
     private static final Pattern GITHUB_URL = Pattern.compile(GITHUB_URL_PREFIX

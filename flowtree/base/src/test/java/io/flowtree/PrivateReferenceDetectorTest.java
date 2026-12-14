@@ -446,4 +446,45 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
         assertTrue(detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
         assertFalse(detector.redact(text).contains("internal-tools"));
     }
+
+    /**
+     * Only the API host carries a {@code repos} segment before the owner. On
+     * the web host {@code repos} is the owner, so a private repository it owns
+     * is found, judged private and redacted rather than being read as the
+     * next two segments.
+     */
+    @Test(timeout = 10000)
+    public void reposSegmentPrecedesTheOwnerOnlyOnTheApiHost() {
+        assertEquals(List.of("repos/hidden", "widgets/lib", "repos/other"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/repos/hidden/pull/1 https://api.github.com/repos/widgets/lib/pulls/3"
+                                + " https://www.github.com/repos/other")));
+        PrivateReferenceDetector reposOwner = new PrivateReferenceDetector(List.of(), List.of("repos/hidden"));
+        String text = "see https://github.com/repos/hidden/pull/1";
+        assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), reposOwner.scan(text));
+        assertTrue(reposOwner.isPrivateRepository("https://github.com/repos/hidden"));
+        assertFalse(reposOwner.isPrivateRepository("https://github.com/repos/public-lib"));
+        assertEquals("see " + PrivateReferenceDetector.REDACTION, reposOwner.redact(text));
+    }
+
+    /**
+     * A port after the host is not taken for the owner: a web, API or
+     * {@code ssh://} URL with a port names the repository after it, while the
+     * colon of an SCP-like remote still separates a numeric owner.
+     */
+    @Test(timeout = 10000)
+    public void portAfterTheHostIsNotTheOwner() {
+        assertEquals(List.of("acme/closed-app", "acme/remote", "acme/api", "acme/bare", "1234/numeric"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com:443/acme/closed-app/pull/7 ssh://git@github.com:22/acme/remote.git"
+                                + " https://api.github.com:443/repos/acme/api github.com:443/acme/bare"
+                                + " git@github.com:1234/numeric")));
+        String text = "see https://github.com:443/acme/internal-tools/pull/4 now";
+        assertEquals(List.of(PrivateReferenceDetector.REPOSITORY_LINK), detector.scan(text));
+        assertTrue(detector.isPrivateRepository("https://github.com:443/acme/internal-tools"));
+        assertTrue(detector.isPrivateRepository("ssh://git@github.com:22/acme/internal-tools.git"));
+        assertEquals("see " + PrivateReferenceDetector.REDACTION + " now", detector.redact(text));
+        assertEquals("see https://github.com:443/" + PrivateReferenceDetector.REDACTION + "/pull/4 now",
+                PrivateReferenceDetector.redactRepositoriesExcept(null, text));
+    }
 }
