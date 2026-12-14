@@ -396,6 +396,45 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 		assertEquals(DEPENDENT_PATH, prs.unchecked().get(0).repoPath());
 	}
 
+	/**
+	 * A page whose {@code pageInfo} is missing, or whose {@code hasNextPage}
+	 * is not a boolean, cannot say whether the listing is complete, so the
+	 * pull request is unchecked rather than reported clean from that page.
+	 */
+	@Test(timeout = 30000)
+	public void pageWithoutBooleanHasNextPageIsUnchecked() {
+		String node = "[" + thread(false, 1, "reviewer", COMPANION_THREAD) + "]";
+		String[] connections = {
+				"{\"nodes\":" + node + "}",
+				"{\"pageInfo\":{},\"nodes\":" + node + "}",
+				"{\"pageInfo\":{\"hasNextPage\":\"false\"},\"nodes\":" + node + "}",
+				"{\"pageInfo\":{\"hasNextPage\":null},\"nodes\":" + node + "}"
+		};
+		for (String connection : connections) {
+			FakeGitHubProxy proxy = bothOpen()
+					.withThreads("example-org/app-primary", "[]")
+					.withThreadConnection("example-lib/framework-dep", connection);
+			BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+			assertTrue(connection, prs.unansweredThreads().isEmpty());
+			assertEquals(connection, 1, prs.unchecked().size());
+			assertEquals(DEPENDENT_PATH, prs.unchecked().get(0).repoPath());
+		}
+	}
+
+	/** A page that explicitly reports no next page is the complete listing. */
+	@Test(timeout = 30000)
+	public void pageWithFalseHasNextPageIsComplete() {
+		FakeGitHubProxy proxy = bothOpen()
+				.withThreads("example-org/app-primary", "[]")
+				.withThreadConnection("example-lib/framework-dep",
+						"{\"pageInfo\":{\"hasNextPage\":false},\"nodes\":["
+								+ thread(false, 1, "reviewer", COMPANION_THREAD) + "]}");
+		BranchPullRequests prs = new BranchPullRequests(proxy, BRANCH, REPOSITORIES);
+		assertEquals(1, prs.unansweredThreads().size());
+		assertEquals(COMPANION_THREAD, prs.unansweredThreads().get(0).url());
+		assertTrue(prs.unchecked().isEmpty());
+	}
+
 	/** Returns a job with GitHub access on {@link FakeGitHubProxy#BRANCH} working in {@code dir}. */
 	private static CodingAgentJob jobIn(Path dir) {
 		CodingAgentJob job = new CodingAgentJob("view", "please resolve issues found in PR comments");

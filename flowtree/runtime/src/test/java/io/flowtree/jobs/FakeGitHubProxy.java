@@ -135,6 +135,23 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	}
 
 	/**
+	 * Answers the review-thread query of {@code ownerRepo} with a single page
+	 * whose {@code reviewThreads} connection is exactly {@code connection},
+	 * so a test can supply a malformed or partial response.
+	 *
+	 * @param ownerRepo  the repository
+	 * @param connection the {@code reviewThreads} object, as JSON
+	 * @return this proxy
+	 */
+	FakeGitHubProxy withThreadConnection(String ownerRepo, String connection) {
+		List<String> responses = new ArrayList<>();
+		responses.add("{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":"
+				+ connection + "}}}}");
+		threads.put(ownerRepo, responses);
+		return this;
+	}
+
+	/**
 	 * Builds one review-thread node.
 	 *
 	 * @param resolved whether the thread is resolved

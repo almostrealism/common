@@ -167,6 +167,35 @@ class TestCompanionPrCoverage(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertNotIn("prs", result)
 
+    def test_listings_still_read_companions_when_primary_lookup_fails(self):
+        fake = FakeGithub([_thread(1, "primary")], [_thread(5, "companion survives")])
+        fake.failing_listings.add("example-org/app-primary")
+        for tool, key in ((server.github_pr_review_comments, "comments"),
+                          (server.github_pr_reviews, "reviews"),
+                          (server.github_pr_conversation, "comments")):
+            result = self._run(fake, lambda t=tool: t(workstream_id="ws-companion"))
+            self.assertTrue(result["ok"], tool.__name__)
+            self.assertEqual(1, result["count"], tool.__name__)
+            self.assertEqual({"example-lib/framework-dep"},
+                             {item["repo"] for item in result[key]}, tool.__name__)
+            primary, companion = result["prs"]
+            self.assertEqual("example-org/app-primary", primary["repo"])
+            self.assertFalse(primary["found"])
+            self.assertEqual("listing example-org/app-primary failed", primary["error"])
+            self.assertNotIn("count", primary)
+            self.assertEqual((42, 1), (companion["number"], companion["count"]))
+
+    def test_listing_without_companions_returns_primary_lookup_error(self):
+        fake = FakeGithub([], [])
+        fake.failing_listings.add("example-org/app-primary")
+        single = dict(WORKSTREAM, dependentRepos=[])
+        with patch.object(server, "_find_workstream", return_value=single):
+            result = self._run_without_workstream(fake, lambda: server.github_pr_review_comments(
+                workstream_id="ws-companion"))
+        self.assertFalse(result["ok"])
+        self.assertEqual("listing example-org/app-primary failed", result["error"])
+        self.assertNotIn("prs", result)
+
     def test_non_github_dependent_repositories_are_skipped(self):
         import companion_prs
         hosted = dict(WORKSTREAM, dependentRepos=[

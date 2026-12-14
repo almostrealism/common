@@ -17,7 +17,7 @@ is not a ``*_tools`` module: it registers no tools of its own.
 """
 
 import logging
-from typing import Callable
+from typing import Callable, Optional
 
 import github_api
 import workspace_map
@@ -166,7 +166,8 @@ def resolve_primary_pr(owner: str, repo: str, branch: str,
 
 
 def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
-            companions: list, fetch: Callable[[str, str, int], dict]) -> dict:
+            companions: list, fetch: Callable[[str, str, int], dict],
+            primary_error: Optional[dict] = None) -> dict:
     """Fetch one PR listing (``comments`` or ``reviews``) for the primary PR
     and every companion PR and merge them into one labelled answer.
 
@@ -186,6 +187,9 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
         companions: ``(owner, repo)`` tuples from :func:`companion_repos`.
         fetch: Reads one PR's listing: ``fetch(owner, repo, number)``
             returning ``{"ok": True, key: [...]}`` or an error dict.
+        primary_error: The error dict of a failed primary PR lookup, or
+            ``None``. When set, the primary PR is not fetched; the error is
+            reported on the primary entry and the companions are still read.
 
     Returns:
         The merged result. Without companions, a failed primary listing is
@@ -193,8 +197,13 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
         primary entry's ``error`` in ``prs`` and the companions are still
         read, so one failed request cannot hide the others' items.
     """
-    primary: dict = fetch(owner, repo, pr_number) if pr_number else {"ok": True, key: []}
+    if primary_error:
+        primary: dict = primary_error
+    else:
+        primary = fetch(owner, repo, pr_number) if pr_number else {"ok": True, key: []}
     if not companions:
+        if primary_error:
+            return primary_error
         if not pr_number:
             return {"ok": True, key: [], "count": 0, "found": False,
                     "note": f"No open PR found for branch '{branch}'"}

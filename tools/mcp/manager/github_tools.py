@@ -86,8 +86,13 @@ def _resolve_pr_listing(tool: str, pr_number: int, workstream_id: str,
         repo: Explicit repository name, paired with ``org``.
 
     Returns:
-        ``(owner, repo, pr_number, branch, companions, None)`` on success or
-        ``(None, None, 0, None, None, error_dict)``.
+        ``(owner, repo, pr_number, branch, companions, primary_error, None)``
+        on success or ``(None, None, 0, None, None, None, error_dict)``. When
+        the primary PR lookup fails on a workstream with companions, that is
+        not an overall failure: ``pr_number`` is ``0`` and ``primary_error``
+        carries the lookup's error dict so the companions are still read, as
+        :func:`github_pr_find` does. Without companions the lookup failure is
+        the overall error.
     """
     server._require_scope("github")
     if org and repo:
@@ -95,14 +100,14 @@ def _resolve_pr_listing(tool: str, pr_number: int, workstream_id: str,
     owner, repo_name, effective_branch, err = server._resolve_github_repo(
         workstream_id=workstream_id, branch=branch, owner=org, repo=repo)
     if err:
-        return None, None, 0, None, None, err
-    number, err = companion_prs.resolve_primary_pr(
-        owner, repo_name, effective_branch, pr_number)
-    if err:
-        return None, None, 0, None, None, err
-    server._audit(tool, pr_number=number)
+        return None, None, 0, None, None, None, err
     companions = companion_prs.companion_repos(workstream_id, org, repo)
-    return owner, repo_name, number, effective_branch, companions, None
+    number, primary_error = companion_prs.resolve_primary_pr(
+        owner, repo_name, effective_branch, pr_number)
+    if primary_error and not companions:
+        return None, None, 0, None, None, None, primary_error
+    server._audit(tool, pr_number=number)
+    return owner, repo_name, number, effective_branch, companions, primary_error, None
 
 
 @mcp.tool()
@@ -247,13 +252,15 @@ def github_pr_review_comments(
     Returns:
         List of review comments.
     """
-    owner, repo_name, pr_number, effective_branch, companions, err = _resolve_pr_listing(
-        "github_pr_review_comments", pr_number, workstream_id, branch, org, repo)
+    owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
+        _resolve_pr_listing(
+            "github_pr_review_comments", pr_number, workstream_id, branch, org, repo))
     if err:
         return err
     return companion_prs.combine(
         "comments", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: _fetch_review_comments(o, r, n, include_resolved))
+        lambda o, r, n: _fetch_review_comments(o, r, n, include_resolved),
+        primary_error=primary_error)
 
 
 def _fetch_review_comments(owner: str, repo: str, pr_number: int,
@@ -395,13 +402,15 @@ def github_pr_reviews(
         except for stripped ``<picture>`` badge markup), and count; or
         ok=False with error details.
     """
-    owner, repo_name, pr_number, effective_branch, companions, err = _resolve_pr_listing(
-        "github_pr_reviews", pr_number, workstream_id, branch, org, repo)
+    owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
+        _resolve_pr_listing(
+            "github_pr_reviews", pr_number, workstream_id, branch, org, repo))
     if err:
         return err
     return companion_prs.combine(
         "reviews", owner, repo_name, pr_number, effective_branch, companions,
-        lambda o, r, n: _fetch_reviews(o, r, n, head_only))
+        lambda o, r, n: _fetch_reviews(o, r, n, head_only),
+        primary_error=primary_error)
 
 
 def _fetch_reviews(owner: str, repo: str, pr_number: int, head_only: bool) -> dict:
@@ -482,13 +491,14 @@ def github_pr_conversation(
     Returns:
         List of conversation comments.
     """
-    owner, repo_name, pr_number, effective_branch, companions, err = _resolve_pr_listing(
-        "github_pr_conversation", pr_number, workstream_id, branch, org, repo)
+    owner, repo_name, pr_number, effective_branch, companions, primary_error, err = (
+        _resolve_pr_listing(
+            "github_pr_conversation", pr_number, workstream_id, branch, org, repo))
     if err:
         return err
     return companion_prs.combine(
         "comments", owner, repo_name, pr_number, effective_branch, companions,
-        _fetch_conversation)
+        _fetch_conversation, primary_error=primary_error)
 
 
 def _fetch_conversation(owner: str, repo: str, pr_number: int) -> dict:

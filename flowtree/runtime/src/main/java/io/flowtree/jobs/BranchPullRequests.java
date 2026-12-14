@@ -409,7 +409,8 @@ public class BranchPullRequests implements ConsoleFeatures {
     /**
      * Reads every review thread of one pull request, following the
      * connection's cursor across pages. The listing is all or nothing: when
-     * any page cannot be read, or the pull request has more than
+     * any page cannot be read, any page lacks a boolean
+     * {@code pageInfo.hasNextPage}, or the pull request has more than
      * {@link #MAX_THREAD_PAGES} pages, the threads count as unreadable.
      *
      * @param pr the pull request
@@ -436,7 +437,9 @@ public class BranchPullRequests implements ConsoleFeatures {
             if (!nodes.isArray()) return null;
             all.addAll((ArrayNode) nodes);
             JsonNode pageInfo = threads.path("pageInfo");
-            if (!pageInfo.path("hasNextPage").asBoolean(false)) return all;
+            JsonNode hasNextPage = pageInfo.path("hasNextPage");
+            if (!hasNextPage.isBoolean()) return null;
+            if (!hasNextPage.booleanValue()) return all;
             cursor = pageInfo.path("endCursor").asText(null);
             if (cursor == null || cursor.isEmpty()) return null;
         }
