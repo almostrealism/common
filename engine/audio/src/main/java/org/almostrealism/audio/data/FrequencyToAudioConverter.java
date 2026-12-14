@@ -163,8 +163,10 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 *
 	 * <p>The transient buffers used for synthesis are released in a {@code finally} block,
 	 * so a failure part-way through (allocation, kernel compilation, or evaluation) does not
-	 * strand their native allocations. The returned audio buffer stored in {@code details}
-	 * is not among them and survives a successful conversion.</p>
+	 * strand their native allocations. The audio buffer is released there too unless it has
+	 * already been handed to {@code details}: a failure while it is being filled or
+	 * normalized releases it, while a successful conversion leaves it owned by
+	 * {@code details}.</p>
 	 *
 	 * @param details the WaveDetails to convert
 	 * @throws IllegalArgumentException if required frequency data is missing, the declared
@@ -235,6 +237,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		PackedCollection frameSamples = null;
 		PackedCollection segment = null;
 		PackedCollection windowSegment = null;
+		PackedCollection output = null;
 
 		try {
 			accumulated = new PackedCollection(accumulatedLength);
@@ -271,7 +274,7 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 				overlapAdd(windowSum, windowSegment, windowAdd, startSample, fftSize);
 			}
 
-			PackedCollection output = new PackedCollection(outputLength);
+			output = new PackedCollection(outputLength);
 			PackedCollection numerator = accumulated.range(shape(outputLength));
 			PackedCollection denominator = windowSum.range(shape(outputLength));
 			cp(numerator).divide(max(cp(denominator), c(COLA_EPSILON)))
@@ -280,12 +283,15 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			normalizeAudio(output);
 
 			details.setData(output);
+
+			// Ownership has passed to details, so the cleanup below must not release it
+			output = null;
 			details.setChannelCount(1);
 
 			log("Converted " + freqFrames + " frames to " + outputLength + " samples");
 		} finally {
 			release(accumulated, windowSum, window, spectra, frameSpectrum, transformed,
-					frameSamples, segment, windowSegment);
+					frameSamples, segment, windowSegment, output);
 		}
 	}
 
@@ -329,9 +335,12 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * intermediate reaches {@code N * ceil(sqrt(N))}. That stays within the exact-integer
 	 * range of single-precision kernels for every supported size ({@link #MAX_FFT_SIZE}),
 	 * where the plain product {@code t*k*hop}, or even {@code (t mod N) * (k*hop mod N)},
-	 * would be rounded before the modulo. The frame and bin numbers come from two separate
-	 * index sequences broadcast across the table, never decoded from one flattened index,
-	 * so they stay exact however long the input is.</p>
+	 * would be rounded before the modulo. The bin number and the frame number mod
+	 * {@code N} come from two separate index sequences broadcast across the table, never
+	 * decoded from one flattened index, and the frame sequence is built by
+	 * {@link #frameResidues(int, int)} so that the absolute frame number is never held as a
+	 * value. Every value therefore stays below {@code N}, and exact, however long the input
+	 * is.</p>
 	 *
 	 * <p>Every frame is built by the same computation rather than one at a time: the
 	 * phase table (the base phase repeated across frames, plus the advance), the polar to
@@ -378,15 +387,16 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 			CollectionProducer basePhase = repeat(frames, traverse(0, cp(binPhase)))
 					.reshape(shape(frames, bins));
 
-			// Frame and bin numbers, each from its own bounded sequence broadcast over the table.
-			CollectionProducer frameIndex = repeat(bins, traverse(1, integers(0, frames)))
+			// Frame number mod N and bin number, each from its own bounded sequence broadcast
+			// over the table. The absolute frame number is never formed as a value.
+			CollectionProducer frameIndex = repeat(bins, traverse(1, frameResidues(frames, fftSize)))
 					.reshape(shape(frames, bins));
 			CollectionProducer binIndex = repeat(frames, traverse(0, integers(0, bins)))
 					.reshape(shape(frames, bins));
 
 			// Per (frame, bin) advance 2*pi*m/N, m = (t mod N) * (k * (hop mod N) mod N) mod N.
 			CollectionProducer binStep = multiplyMod(binIndex, c((double) (hopSize % fftSize)), fftSize);
-			CollectionProducer advance = multiplyMod(frameIndex.mod((double) fftSize), binStep, fftSize)
+			CollectionProducer advance = multiplyMod(frameIndex, binStep, fftSize)
 					.multiply(2 * Math.PI / fftSize);
 
 			// Realize the full phase table once: the per-bin base phase plus the advance.
@@ -405,6 +415,34 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 		} finally {
 			release(binPhase, angle);
 		}
+	}
+
+	/**
+	 * Describes the sequence {@code t mod n} for {@code t = 0 .. frames - 1} without ever
+	 * holding the absolute frame number {@code t} as a value.
+	 *
+	 * <p>A sequence such as {@code integers(0, frames).mod(n)} forms {@code t} first, and a
+	 * single-precision kernel cannot represent adjacent integers beyond {@code 2^24}, so a
+	 * long input would skip or repeat frame numbers before the modulo is applied. Instead,
+	 * the residues {@code 0 .. n - 1} are produced once and repeated for as many cycles as
+	 * cover {@code frames}, and the excess of the last cycle is cut off. The only values
+	 * produced are residues below {@code n}; selecting which residue belongs to which frame
+	 * is left to the kernel's integer index arithmetic.</p>
+	 *
+	 * @param frames the number of frames, at least one
+	 * @param n      the modulus, at least one
+	 * @return the producer of the residues, shaped {@code (frames)}
+	 */
+	public CollectionProducer frameResidues(int frames, int n) {
+		int cycles = (int) ((frames + (long) n - 1) / n);
+		long length = (long) cycles * n;
+		if (length > Integer.MAX_VALUE) {
+			throw new IllegalArgumentException(frames + " frames cannot be indexed modulo " + n);
+		}
+
+		CollectionProducer residues = repeat(cycles, traverse(0, integers(0, n)))
+				.reshape(shape((int) length));
+		return length == frames ? residues : subset(shape(frames), residues, 0);
 	}
 
 	/**
@@ -482,8 +520,14 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * expression depth grows with the length of the buffer, exceeding
 	 * {@code ScopeSettings.maxDepth} once the audio is long enough. Deciding where
 	 * to split belongs to the process tree, not to this method.</p>
+	 *
+	 * <p>This is the last step that runs before the audio buffer is handed to the
+	 * {@link WaveDetails}, so a subclass may override it to post-process the audio in
+	 * place. If it throws, {@link #convert(WaveDetails)} releases the buffer.</p>
+	 *
+	 * @param audio the audio to normalize in place
 	 */
-	private void normalizeAudio(PackedCollection audio) {
+	protected void normalizeAudio(PackedCollection audio) {
 		Evaluable scale = Process.optimized(scaleToPeak(cp(audio), 1e-6, 0.9)).get();
 		scale.into(audio.traverseEach()).evaluate();
 	}

@@ -567,6 +567,75 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * If a step fails after the audio buffer has been allocated but before it is handed
+	 * to the {@link WaveDetails}, the conversion must release that buffer rather than
+	 * strand its native allocation. The failure is forced in the normalization step,
+	 * after the overlap-added output has already been written into the buffer.
+	 */
+	@Test(timeout = 120000)
+	public void failureAfterOutputAllocationReleasesIt() {
+		PackedCollection[] allocated = new PackedCollection[1];
+		FrequencyToAudioConverter failing = new FrequencyToAudioConverter(new Random(1234)) {
+			@Override
+			protected void normalizeAudio(PackedCollection audio) {
+				allocated[0] = audio;
+				throw new IllegalStateException("Forced failure after output allocation");
+			}
+		};
+
+		WaveDetails details = tonalDetails();
+		try {
+			failing.convert(details);
+			Assert.fail("The forced failure was not propagated");
+		} catch (IllegalStateException expected) {
+			// expected
+		}
+
+		Assert.assertNotNull("The failure was not reached after the output was allocated", allocated[0]);
+		Assert.assertTrue("The output buffer was stranded by the failure", allocated[0].isDestroyed());
+		Assert.assertNull("No audio should be stored after a failure", details.getData());
+	}
+
+	/**
+	 * The per-frame phase advance needs {@code t mod N} for every frame {@code t}. On a
+	 * single-precision kernel, a frame number beyond {@code 2^24} cannot be held exactly,
+	 * so the residues must be produced without ever forming it. Past that limit, and
+	 * across a final partial cycle (the frame count is not a multiple of {@code N}), each
+	 * residue must still be exactly {@code t mod N}.
+	 */
+	@Test(timeout = 240000)
+	public void frameResiduesStayExactPastSinglePrecisionLimit() {
+		int n = STEADY_FFT;
+		int frames = (1 << 24) + 7;
+		Assert.assertNotEquals("The fixture must end in a partial cycle", 0, frames % n);
+
+		PackedCollection residues = new FrequencyToAudioConverter().frameResidues(frames, n).evaluate();
+		try {
+			Assert.assertEquals(frames, residues.getMemLength());
+			assertResidues(residues, 0, 2 * n, n);
+			assertResidues(residues, (1 << 24) - 2 * n, frames - ((1 << 24) - 2 * n), n);
+		} finally {
+			residues.destroy();
+		}
+	}
+
+	/**
+	 * Asserts that {@code residues[t] == t mod n} for {@code t} in {@code [start, start + count)}.
+	 *
+	 * @param residues the evaluated residues
+	 * @param start    the first frame to check
+	 * @param count    the number of frames to check
+	 * @param n        the modulus
+	 */
+	private static void assertResidues(PackedCollection residues, int start, int count, int n) {
+		double[] values = residues.toArray(start, count);
+		for (int i = 0; i < count; i++) {
+			int t = start + i;
+			Assert.assertEquals("Residue of frame " + t, t % n, values[i], 0.0);
+		}
+	}
+
+	/**
 	 * A high bin held over a long input must stay coherent: the per-frame phase advance
 	 * {@code t*k*hop mod N} is factored so that no intermediate leaves the exact-integer
 	 * range of a single-precision kernel. Here {@code t*k*hop} reaches about
