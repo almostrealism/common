@@ -33,12 +33,12 @@ import java.util.Collections;
  * Verifies the evaluation entry-point contract on {@link Producer}:
  * {@link Producer#evaluate(Object...)} optimizes by default,
  * {@link Producer#evaluateExplicit(Object...)} is the deliberate unoptimized path,
- * and the deprecated {@link Producer#evaluateOptimized(Object...)} is an alias of
- * {@code evaluate(Object...)}.
+ * and {@link Producer#evaluate(Object...)} is equivalent to evaluating the
+ * {@link Process#optimized(java.util.function.Supplier)} form of the producer.
  *
  * <p>This guards the rewiring that made optimization the default for
- * {@code evaluate(...)}: a future accidental swap of the three entry points, or a
- * {@code evaluateOptimized(...)} alias that no longer delegates to {@code evaluate(...)},
+ * {@code evaluate(...)}: a future accidental swap of the entry points, or an
+ * {@code evaluate(...)} that no longer agrees with {@code Process.optimized(p).get().evaluate()},
  * would be caught here. {@link #evaluateRoutesThroughOptimizationWhileExplicitDoesNot()}
  * proves the routing directly rather than through numerical results (optimization is
  * semantics-preserving, so a value comparison alone cannot distinguish the paths);
@@ -60,17 +60,17 @@ public class ProducerEvaluationContractTest extends TestSuiteBase {
 
 		CollectionProducer optimizedProduct = cp(a).multiply(cp(b));
 		CollectionProducer explicitProduct = cp(a).multiply(cp(b));
-		CollectionProducer deprecatedProduct = cp(a).multiply(cp(b));
+		CollectionProducer processProduct = cp(a).multiply(cp(b));
 
 		PackedCollection optimized = optimizedProduct.evaluate();
 		PackedCollection explicit = explicitProduct.evaluateExplicit();
-		PackedCollection deprecated = deprecatedProduct.evaluateOptimized();
+		PackedCollection processOptimized = Process.optimized(processProduct).get().evaluate();
 
 		for (int i = 0; i < 4; i++) {
 			double expected = (i + 1) * (i + 5);
 			assertEquals(expected, optimized.toDouble(i));
 			assertEquals(expected, explicit.toDouble(i));
-			assertEquals(expected, deprecated.toDouble(i));
+			assertEquals(expected, processOptimized.toDouble(i));
 		}
 	}
 
@@ -91,10 +91,10 @@ public class ProducerEvaluationContractTest extends TestSuiteBase {
 	 * computed value. {@link RoutingProducer#get()} yields {@code "unoptimized"} and
 	 * {@link RoutingProducer#optimize(ProcessContext)} yields a producer whose
 	 * {@code get()} yields {@code "optimized"}, so the entry points are distinguishable:
-	 * {@link Producer#evaluate(Object...)} and {@link Producer#evaluateOptimized(Object...)}
+	 * {@link Producer#evaluate(Object...)} and {@code Process.optimized(p).get().evaluate()}
 	 * must route through optimization, while {@link Producer#evaluateExplicit(Object...)}
 	 * must not. A regression that made {@code evaluate()} call {@code get().evaluate()}
-	 * again, or made {@code evaluateExplicit()} optimize, or broke the deprecated alias,
+	 * again, or made {@code evaluateExplicit()} optimize, or broke {@code Process.optimized},
 	 * fails here where the value tests above could not detect it.
 	 */
 	@Test(timeout = 60000)
@@ -103,7 +103,7 @@ public class ProducerEvaluationContractTest extends TestSuiteBase {
 
 		Assert.assertEquals("optimized", producer.evaluate());
 		Assert.assertEquals("unoptimized", producer.evaluateExplicit());
-		Assert.assertEquals("optimized", producer.evaluateOptimized());
+		Assert.assertEquals("optimized", Process.optimized(producer).get().evaluate());
 	}
 
 	/**

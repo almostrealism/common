@@ -109,12 +109,21 @@ def workstream_list(
             given; that parameter is the older, coarser form.
         include_status: When ``True``, each entry also carries ``lastJobId``,
             ``lastJobStatus`` (``SUCCESS`` / ``FAILED`` / ``CANCELLED`` /
-            ``DEGRADED`` / ``STARTED``), ``lastJobAt`` (ISO-8601) plus the
+            ``DEGRADED`` / ``SUBMITTED`` / ``STARTED`` / ``LOST`` /
+            ``UNRESPONSIVE``), ``lastJobAt`` (ISO-8601) plus the
             additional ``lastJobStartedAt`` and ``lastJobFinishedAt``
             fields. ``lastJobAt`` and the two new fields all come from
             the persisted ``job_timing`` row rather than the
             controller's read-time instant, so two listings issued
-            seconds apart return byte-identical values. Off by default
+            seconds apart return byte-identical values. ``LOST`` and
+            ``UNRESPONSIVE`` are derived by the controller at read time
+            (the same labels ``workstream_get_status`` gives pending and
+            active jobs): an in-flight job waiting past the lost threshold,
+            or silent past the silence threshold, reports that label
+            instead of its stale persisted ``SUBMITTED`` / ``STARTED``. The
+            response then also carries ``stalled_job_counts``, the number
+            of listed workstreams whose last job is ``LOST`` and
+            ``UNRESPONSIVE``. Off by default
             because it costs one job-history read per workstream returned;
             narrow with the filters above before turning it on.
         include_pull_request: When ``True``, each entry also carries
@@ -197,22 +206,48 @@ def workstream_list(
 
     if isinstance(result, list):
         entries = server._filter_workstreams_by_scope(result)
-        return {
+        response = {
             "ok": True,
             "workstreams": entries,
             "count": len(entries),
-            "next_steps": [
-                "Use workstream_get_status with a workstreamId to see job statistics",
-                "Use workstream_submit_task to submit a coding task to an agent",
-                "Workstreams with pipelineCapable=true support project_* tools",
-            ],
         }
+        if include_status:
+            response["stalled_job_counts"] = _stalled_job_counts(entries)
+        response["next_steps"] = [
+            "Use workstream_get_status with a workstreamId to see job statistics",
+            "Use workstream_submit_task to submit a coding task to an agent",
+            "Workstreams with pipelineCapable=true support project_* tools",
+        ]
+        return response
 
     # Error from controller
     result.setdefault("next_steps", [
         "Check controller_health to verify the controller is running",
     ])
     return result
+
+
+def _stalled_job_counts(entries: list) -> dict:
+    """Count listed workstreams whose last job carries a derived stall label.
+
+    The controller derives ``LOST`` and ``UNRESPONSIVE`` from its own
+    thresholds and stamps them on ``lastJobStatus``; this only folds those
+    labels into a summary so a caller can see at a glance whether any
+    listed workstream has a stalled job.
+
+    Args:
+        entries: The workstream entries returned by the controller.
+
+    Returns:
+        dict mapping ``LOST`` and ``UNRESPONSIVE`` to their counts.
+    """
+    counts = {"LOST": 0, "UNRESPONSIVE": 0}
+    for entry in entries:
+        status = entry.get("lastJobStatus") if isinstance(entry, dict) else None
+        if status in counts:
+            counts[status] += 1
+    return counts
+
 
 @mcp.tool()
 def workstream_get_status(workstream_id: str, period: str = "weekly",
