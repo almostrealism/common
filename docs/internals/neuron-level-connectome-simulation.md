@@ -426,8 +426,8 @@ input. The three MaleCNS comparisons, not the control, are what catch a platform
   control is held to selectivity (section 6), and the model is run unchanged rather than adapted
   with a synapse-count threshold or a MaleCNS-specific weight, neither of which the authors set or
   the data determines. The calibration sweep below tried both and found neither gives a sparse
-  MaleCNS model that still drives both MN9s. The platform's MaleCNS results are therefore "the published model on
-  MaleCNS", not a biologically calibrated MaleCNS model. The dataset tests
+  MaleCNS model that still drives both MN9s. The platform's MaleCNS results are therefore "the
+  published model on MaleCNS", not a biologically calibrated MaleCNS model. The dataset tests
   (`NeuronConnectomeDatasetTest`, `ConnectomeNetworkDatasetTest`) require their curated datasets on
   every host — a missing dataset fails the test, it is never gated into a skip — and are excluded
   from the pipeline profile as long-running.
@@ -451,13 +451,14 @@ comparable to the one it has on FlyWire 630. The criteria and sweep points below
 **before** any MaleCNS run of the sweep; the only data read before fixing them were the FlyWire 630
 Brian2 sugar references, which supply the comparison values.
 
-**Method.** Every run is the authors' `model.run_exp`, unchanged, through
-`brian2_reference.py experiment`, with Poisson input to the 77 MaleCNS sugar GRNs (cell types
-`LB3a`–`LB3d`, both sides), **30 trials** of 1 s each, at **100 Hz and 200 Hz** (the input rates
-at the ends of the FlyWire reference sweep, which has 233–295 neurons above 10 Hz). `brian2_reference.py summarize` computes every quantity below from the run's
-spike table. A connectome with a threshold `k` is a new `connectome_csr.py --min-count k` conversion
-under `models-derived/male-cns/`; the shared `male-cns/csr` is never reconverted. MN9 is the two
-MaleCNS MN9s (body ids 10331 and 16949); a criterion on MN9 must hold for **each** of them.
+**Method.** Every run is the authors' `model.run_exp`, unchanged, through `brian2_reference.py
+experiment`, with Poisson input to the 77 MaleCNS sugar GRNs (cell types `LB3a`–`LB3d`, both sides),
+**30 trials** of 1 s each, at **100 Hz and 200 Hz** (the input rates at the ends of the FlyWire
+reference sweep, which has 233–295 neurons above 10 Hz). `brian2_reference.py summarize` computes
+every quantity below from the run's spike table. A connectome with a threshold `k` is a new
+`connectome_csr.py --min-count k` conversion under `models-derived/male-cns/`; the shared
+`male-cns/csr` is never reconverted. MN9 is the two MaleCNS MN9s (body ids 10331 and 16949); a
+criterion on MN9 must hold for **each** of them.
 
 **FlyWire 630 comparison values** (the existing 30-trial Brian2 references, `w_syn` 0.275 mV):
 
@@ -495,12 +496,12 @@ roughly 80% of maximal MN9 firing. Here "maximal" is the MN9 rate under 200 Hz i
 `w_syn`, the highest rate of the published sweep, and the MaleCNS MN9 rate is the mean of the two
 MN9s. Under this definition the published 0.275 mV gives 66.5 / 92.7 = 0.72 on FlyWire 630. The
 target ratio is 0.80, accepted within 0.72–0.88. The search uses 10-trial runs: starting from the
-ratios of points A and E (if either is already within the band, it is point F), it halves `w_syn` until the ratio falls below 0.88, then bisects the
-bracketing interval geometrically for at most three steps, and takes the first `w_syn` whose ratio
-is within the band (or, failing that, the one closest to 0.80). That `w_syn` is then run at 30
-trials and judged by the three criteria. Because `--synapse-weight` also sets the authors' Poisson
-kick (`w_syn * f_poi`), a lower `w_syn` keeps the kick above the 7 mV from rest to threshold for any
-`w_syn` above 0.028 mV.
+ratios of points A and E (if either is already within the band, it is point F), it halves `w_syn`
+until the ratio falls below 0.88, then bisects the bracketing interval geometrically for at most
+three steps, and takes the first `w_syn` whose ratio is within the band (or, failing that, the one
+closest to 0.80). That `w_syn` is then run at 30 trials and judged by the three criteria. Because
+`--synapse-weight` also sets the authors' Poisson kick (`w_syn * f_poi`), a lower `w_syn` keeps the
+kick above the 7 mV from rest to threshold for any `w_syn` above 0.028 mV.
 
 **Results.** All runs are Brian2 `model.run_exp`, 30 trials, under
 `models-derived/male-cns/calibration/` on the node that holds the dataset; `brian2_reference.py
@@ -574,26 +575,25 @@ active at 10,317 / 10,346 neurons, MN9 L 114.1 / 134.4 Hz (IQR 1.5 / 1.4 ms), MN
 (30/30 trials, IQR 20.8 / 21.4 ms): it fails criterion 1 at 100 Hz, and criteria 2 and 3. Point B
 also happens to sit at 0.796.
 
-**Conclusion.** No sweep point passes; the published model has no point in this sweep at which it
-is sparse on MaleCNS. Criterion 2 fails everywhere by a factor of at least 11 over its upper bound: the lowest count,
-6,391 at 0.153 mV, is still about 27 times FlyWire's 233. Neither knob reaches the FlyWire regime
-before it breaks the sugar response. Raising the synapse threshold to 5 removes 76% of the edges
-but only 28% of the synapses (538.6 per neuron, still above FlyWire's 414.4), and lowers the active
-count by a quarter (13.8k to 10.3k). Lowering the weight to the density-scaled 0.153 mV halves the
-active count but silences MN9 R entirely. The left MN9 is strongly and reliably driven at every
-point, with an onset IQR of at most 5.3 ms. The right MN9 is the weakly driven one, and its onset
-jitter is what fails criterion 3 at 200 Hz. The dense regime itself is not intermittent: within each
-run the per-trial active count stays within about 6% of its median at 0.275 mV, and within
-about 15% at 0.153 mV. The paper's calibration rule does not
-determine a MaleCNS weight under this definition: the ratio approaches 1 as MN9 L saturates, it is
-not monotone in the threshold (0.873, 0.796, 0.878, 0.929 for k = 1, 2, 3, 5), and the published
-weight gives 0.72 on FlyWire, so the paper's "roughly 80%" probably uses a different maximal rate
-than the 200 Hz one used here. These results support the existing decision in this section and in
-section 6: run the published model unchanged and hold the MaleCNS control to selectivity, since
-neither a synapse-count threshold nor a scaled weight yields a calibrated sparse MaleCNS model.
-Only Brian2 was run for the sweep, because it is the model's own simulator and the
-`ConnectomeNetworkDatasetTest` comparisons already establish that the platform reproduces it on
-MaleCNS.
+**Conclusion.** No sweep point passes; the published model has no point in this sweep at which it is
+sparse on MaleCNS. Criterion 2 fails everywhere by a factor of at least 11 over its upper bound: the
+lowest count, 6,391 at 0.153 mV, is still about 27 times FlyWire's 233. Neither knob reaches the
+FlyWire regime before it breaks the sugar response. Raising the synapse threshold to 5 removes 76%
+of the edges but only 28% of the synapses (538.6 per neuron, still above FlyWire's 414.4), and
+lowers the active count by a quarter (13.8k to 10.3k). Lowering the weight to the density-scaled
+0.153 mV halves the active count but silences MN9 R entirely. The left MN9 is strongly and reliably
+driven at every point, with an onset IQR of at most 5.3 ms. The right MN9 is the weakly driven one,
+and its onset jitter is what fails criterion 3 at 200 Hz. The dense regime itself is not
+intermittent: within each run the per-trial active count stays within about 6% of its median at
+0.275 mV, and within about 15% at 0.153 mV. The paper's calibration rule does not determine a
+MaleCNS weight under this definition: the ratio approaches 1 as MN9 L saturates, it is not monotone
+in the threshold (0.873, 0.796, 0.878, 0.929 for k = 1, 2, 3, 5), and the published weight gives
+0.72 on FlyWire, so the paper's "roughly 80%" probably uses a different maximal rate than the 200 Hz
+one used here. These results support the existing decision in this section and in section 6: run the
+published model unchanged and hold the MaleCNS control to selectivity, since neither a synapse-count
+threshold nor a scaled weight yields a calibrated sparse MaleCNS model. Only Brian2 was run for the
+sweep, because it is the model's own simulator and the `ConnectomeNetworkDatasetTest` comparisons
+already establish that the platform reproduces it on MaleCNS.
 
 ---
 
