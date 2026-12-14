@@ -50,6 +50,7 @@ import org.almostrealism.hardware.Hardware;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationList;
+import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MetalOperator;
 import org.almostrealism.util.TestSuiteBase;
@@ -862,6 +863,34 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	}
 
 	/**
+	 * A computation reusing a kernel that folds nothing is bound through its substitutions alone
+	 * and is never prepared: its argument map folds nothing, so replaying the fold could only
+	 * confirm the empty layout the compiled kernel was verified to have. A computation reusing a
+	 * kernel that folds is prepared, because replaying the fold is what lays out its own aggregate.
+	 * Either way the kernel is reused rather than compiled again, and it reads the reusing
+	 * computation's own inputs.
+	 */
+	@Test(timeout = 60000)
+	public void reuseReplaysTheFoldOnlyWhenTheKernelFolds() {
+		int bound = run(new LimitedComputeContext(OptionalInt.empty())).getBound(Integer.MAX_VALUE - 1);
+
+		for (int limit : new int[] { bound, bound - 1 }) {
+			LimitedComputeContext context = new LimitedComputeContext(OptionalInt.of(limit));
+			FoldProbe compiled = run(context);
+
+			PackedCollection out = new PackedCollection(SIZE).fill(-1.0);
+			Assignment<PackedCollection> assignment = a(cp(out).each(), sumOfInputs(inputs(INPUTS)).each());
+			FoldProbe reused = run(context, out, assignment);
+
+			boolean folds = limit < bound;
+			Assert.assertFalse("limit=" + limit, reused.getCompiler().isCompiled());
+			Assert.assertEquals("limit=" + limit, compiled.getFolded(), reused.getFolded());
+			Assert.assertEquals("limit=" + limit, folds, reused.getFolded() > 0);
+			Assert.assertEquals("limit=" + limit, folds, assignment.getArguments() != null);
+		}
+	}
+
+	/**
 	 * Builds the probe assignment over fresh inputs, runs it under the given context, and checks
 	 * that every output element is the sum of the inputs.
 	 *
@@ -869,10 +898,22 @@ public class ArgumentLimitFoldTest extends TestSuiteBase implements ExpressionFe
 	 * @return the operation that ran
 	 */
 	private FoldProbe run(LimitedComputeContext context) {
-		PackedCollection[] inputs = inputs(INPUTS);
 		PackedCollection out = new PackedCollection(SIZE).fill(-1.0);
+		return run(context, out, a(cp(out).each(), sumOfInputs(inputs(INPUTS)).each()));
+	}
 
-		FoldProbe op = new FoldProbe(context, a(cp(out).each(), sumOfInputs(inputs).each()));
+	/**
+	 * Runs the given probe assignment, which assigns the sum of fresh {@link #inputs(int) inputs}
+	 * to {@code out}, under the given context, and checks that every output element is the sum of
+	 * the inputs.
+	 *
+	 * @param context    the context to compile and run under
+	 * @param out        the output the assignment writes
+	 * @param assignment the probe assignment
+	 * @return the operation that ran
+	 */
+	private FoldProbe run(LimitedComputeContext context, PackedCollection out, Computation<Void> assignment) {
+		FoldProbe op = new FoldProbe(context, assignment);
 		op.run();
 
 		double expected = INPUTS * (INPUTS + 1) / 2.0;

@@ -429,7 +429,13 @@ destroyed when that instruction set is destroyed. `setAggregateLayout` and
 baked into generated code, and which aggregated slices the kernel may write and read. A reuse
 whose argument map does not reproduce those positions fails as an instruction-cache collision
 instead of silently recompiling or binding the wrong buffer; a reuse that does reproduce them
-limits its copy-back and copy-in to the recorded slices. Both collision checks (this one, and
+limits its copy-back and copy-in to the recorded slices. The reusing operation obtains its
+positions by replaying scope preparation against its own argument map only when that map
+folds (`MemoryDataArgumentMap.isFoldingEnabled()`). A map that does not fold, which is the
+map of every kernel within its compute context's argument limit, lays out no aggregate
+whatever is prepared against it, so the check is then that the compiled kernel reads no
+aggregate either, and the reuse never walks the computation's scope preparation a second
+time. Both collision checks (this one, and
 `ProcessArgumentMap.verifySubstitutions` for a process tree that does not supply every argument
 position) throw `InstructionCacheCollisionException`, a `HardwareException` whose `getKind()`
 says which check failed.
@@ -540,7 +546,8 @@ At execution time, when the kernel needs argument N at tree position P:
 When a cached manager compiles a scope, the operation first establishes the manager's
 `CompiledKernelStructureContext`. Scope preparation materializes the series and traversal
 resources through that context. Replaying scope preparation during aggregate-rebinding
-verification reuses the same context and cannot create a second set of kernel-owned resources.
+verification, which a reusing operation does only when its argument map folds, reuses the same
+context and cannot create a second set of kernel-owned resources.
 
 ```
 [First operation with signature "abc123"]
@@ -580,6 +587,9 @@ verification reuses the same context and cannot create a second set of kernel-ow
     |       |       +-- operators != null: Return cached operator (NO recompilation)
     |       +-- Arguments are null (reusing shared kernel)
     |       +-- Setup argument substitutions via ProcessArgumentMap
+    |       +-- Verify the aggregate layout against the compiled one
+    |               (scope preparation is replayed only if this operation's
+    |                argument map folds; one that does not fold has no layout)
     |
     +-- evaluate() -> Runs SAME kernel with DIFFERENT arguments
 ```
