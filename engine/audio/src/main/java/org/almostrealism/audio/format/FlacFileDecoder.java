@@ -46,7 +46,8 @@ import java.util.Arrays;
  * declare its length must hold exactly that much audio: fewer frames is a
  * truncated stream and more (a frame running past the total, or another frame
  * after it) is rejected, never silently dropped. Non-frame data after the last
- * frame, such as a trailing tag, is ignored.</p>
+ * frame, such as a trailing tag, is ignored, whether or not the total is
+ * declared.</p>
  */
 final class FlacFileDecoder implements AudioFileDecoder {
 	/** Sample rates selected by the 4-bit frame-header code, indexed by code. */
@@ -84,6 +85,21 @@ final class FlacFileDecoder implements AudioFileDecoder {
 			FlacBitReader reader = new FlacBitReader(in);
 			StreamInfo info = readMetadata(reader, file);
 			return PcmStaging.stage(decodeSamples(reader, info, file), info.sampleRate);
+		}
+	}
+
+	/**
+	 * Decodes every audio frame on the host, discarding the samples, because a
+	 * FLAC header (STREAMINFO, at the start of the file) reads cleanly even when
+	 * the audio frames after it are truncated or damaged.
+	 */
+	@Override
+	public AudioFileHeader validate(File file) throws IOException {
+		try (InputStream in = open(file)) {
+			FlacBitReader reader = new FlacBitReader(in);
+			StreamInfo info = readMetadata(reader, file);
+			long frames = decodeSamples(reader, info, file)[0].length;
+			return new AudioFileHeader(info.sampleRate, info.channels, frames);
 		}
 	}
 
@@ -199,8 +215,12 @@ final class FlacFileDecoder implements AudioFileDecoder {
 		while (!reader.atEnd()) {
 			// Once the declared total is reached, data that is not another audio
 			// frame (such as a trailing tag) ends the stream; another frame is
-			// audio beyond the declared length and is rejected below
-			if (expected > 0 && written == expected && !reader.atFrameSync()) break;
+			// audio beyond the declared length and is rejected below. A stream of
+			// unknown length ends the same way after its first decoded block, so a
+			// trailing tag is ignored there too, while an empty or malformed stream
+			// still fails on its first frame
+			boolean complete = expected > 0 ? written == expected : written > 0;
+			if (complete && !reader.atFrameSync()) break;
 
 			long[][] block = decodeFrame(reader, info, file);
 			int size = block[0].length;
@@ -223,6 +243,10 @@ final class FlacFileDecoder implements AudioFileDecoder {
 			}
 
 			written += size;
+		}
+
+		if (written == 0) {
+			throw new IOException("No FLAC audio frames in " + file.getName());
 		}
 
 		if (expected > 0 && written < expected) {

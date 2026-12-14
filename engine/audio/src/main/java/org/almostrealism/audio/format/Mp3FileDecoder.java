@@ -21,7 +21,7 @@ import org.almostrealism.audio.data.WaveData;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.io.InputStream;
 
 /**
  * Reads MP3 files (MPEG-1 audio, layers I to III).
@@ -61,7 +61,7 @@ final class Mp3FileDecoder implements AudioFileDecoder {
 		int frameBytes = 2 * channels;
 		float[][] samples = new float[channels][frames];
 
-		try (Sound sound = new Sound(scan.openFrames())) {
+		try (InputStream stream = scan.openFrames(); Sound sound = new Sound(stream)) {
 			if (sound.getSamplingFrequency() != scan.getSampleRate()
 					|| (sound.isStereo() ? 2 : 1) != channels) {
 				throw new IOException("MPEG stream properties changed while decoding " + file.getName());
@@ -86,13 +86,14 @@ final class Mp3FileDecoder implements AudioFileDecoder {
 	}
 
 	/**
-	 * Reads a file and scans its frames.
+	 * Scans the frames of a file, reading it through a bounded window rather than
+	 * loading it whole.
 	 *
 	 * @param file the file
 	 * @return the scan
 	 * @throws IOException if the file cannot be read or holds no MPEG-1 audio
 	 */
 	private static MpegFrameScanner.Scan scan(File file) throws IOException {
-		return MpegFrameScanner.scan(Files.readAllBytes(file.toPath()), file.getName());
+		return MpegFrameScanner.scan(file.toPath(), file.getName());
 	}
 }

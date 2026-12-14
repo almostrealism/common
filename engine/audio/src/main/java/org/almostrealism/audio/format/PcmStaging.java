@@ -76,23 +76,77 @@ public final class PcmStaging {
 	 * @throws IOException if {@code fill} fails
 	 */
 	public static WaveData stage(int channels, int frames, int sampleRate, Fill fill) throws IOException {
+		return stage(Hardware.getLocalHardware().getNativeBufferMemoryProvider(),
+				channels, frames, sampleRate, fill);
+	}
+
+	/**
+	 * Allocates a staging buffer from {@code provider}, lets {@code fill} write the
+	 * samples into it and wraps it as a {@link WaveData}.
+	 *
+	 * <p>Only single- and double-precision providers can be staged into, because
+	 * the samples are written through a {@link FloatBuffer} or {@link DoubleBuffer}
+	 * view of the allocation; any other element width (for example a half-precision
+	 * provider) is reported as an {@link IOException} before anything is allocated.
+	 * If {@code fill} fails, the allocation is returned to {@code provider} before
+	 * the failure is rethrown, so a damaged file never leaks staging memory.</p>
+	 *
+	 * @param provider   the native-buffer memory provider to allocate from
+	 * @param channels   number of channels
+	 * @param frames     number of frames per channel
+	 * @param sampleRate sample rate in Hz
+	 * @param fill       writes the samples
+	 * @param <T>        the provider's memory type
+	 * @return the staged audio
+	 * @throws IOException if the provider's precision is unsupported or {@code fill} fails
+	 */
+	public static <T extends RAM> WaveData stage(MemoryProvider<T> provider, int channels, int frames,
+												 int sampleRate, Fill fill) throws IOException {
+		int numberSize = provider.getNumberSize();
+		if (numberSize != Float.BYTES && numberSize != Double.BYTES) {
+			throw new IOException("Cannot stage audio into " + provider.getName()
+					+ ": unsupported element width of " + numberSize + " bytes");
+		}
+
 		int total = Math.multiplyExact(channels, frames);
+		T mem = provider.allocate(total);
 
-		MemoryProvider<? extends RAM> provider =
-				Hardware.getLocalHardware().getNativeBufferMemoryProvider();
-		RAM mem = provider.allocate(total);
-		ByteBuffer staging = ((DirectMemory) mem).asByteBuffer();
+		try {
+			ByteBuffer staging = ((DirectMemory) mem).asByteBuffer();
 
-		if (provider.getNumberSize() == 4) {
-			fill.floats(staging.asFloatBuffer());
-		} else {
-			fill.doubles(staging.asDoubleBuffer());
+			if (numberSize == Float.BYTES) {
+				fill.floats(staging.asFloatBuffer());
+			} else {
+				fill.doubles(staging.asDoubleBuffer());
+			}
+		} catch (IOException | RuntimeException | Error e) {
+			release(provider, total, mem, e);
+			throw e;
 		}
 
 		TraversalPolicy shape = new TraversalPolicy(channels, frames);
 		PackedCollection in = new PackedCollection(shape, shape.getTraversalAxis(),
 				Bytes.of(mem, total), 0);
 		return new WaveData(in, sampleRate);
+	}
+
+	/**
+	 * Returns a staging allocation to its provider after a failed fill. A failure
+	 * to release is attached to the fill failure rather than replacing it.
+	 *
+	 * @param provider the provider that allocated {@code mem}
+	 * @param total    the number of elements allocated
+	 * @param mem      the allocation
+	 * @param failure  the fill failure being reported
+	 * @param <T>      the provider's memory type
+	 */
+	private static <T extends RAM> void release(MemoryProvider<T> provider, int total,
+												T mem, Throwable failure) {
+		try {
+			provider.deallocate(total, mem);
+		} catch (RuntimeException e) {
+			failure.addSuppressed(e);
+		}
 	}
 
 	/**

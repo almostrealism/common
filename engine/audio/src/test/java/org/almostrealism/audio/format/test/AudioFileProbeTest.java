@@ -43,7 +43,9 @@ import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_MP3
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_WAV;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.assertFails;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.channel;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.join;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.file;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.id3v1;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.write;
 
 /**
@@ -197,11 +199,7 @@ public class AudioFileProbeTest extends TestSuiteBase {
 		tagged.write(new byte[] { 'I', 'D', '3', 3, 0, 0, 0, 0, 0, (byte) payload.length });
 		tagged.write(payload);
 		tagged.write(mp3);
-		byte[] id3v1 = new byte[128];
-		id3v1[0] = 'T';
-		id3v1[1] = 'A';
-		id3v1[2] = 'G';
-		tagged.write(id3v1);
+		tagged.write(id3v1());
 		File taggedFile = write(dir, "tagged.mp3", tagged.toByteArray());
 
 		AudioFileHeader plain = AudioFileType.readHeader(file(STEREO_MP3));
@@ -218,6 +216,102 @@ public class AudioFileProbeTest extends TestSuiteBase {
 		AudioFileHeader cut = AudioFileType.readHeader(truncated);
 		Assert.assertEquals(plain.getFrameCount() - 1152, cut.getFrameCount());
 		Assert.assertEquals(cut.getFrameCount(), WaveData.load(truncated).getFrameCount());
+	}
+
+	/**
+	 * A file holding a single MPEG frame followed by a recognised trailing tag
+	 * (an ID3v1 tag ending the file, or an APE tag) is read as that one frame,
+	 * while the same frame followed by unrecognised bytes is still rejected, so a
+	 * stray sync in leftover data is not taken as audio.
+	 *
+	 * @throws IOException if a fixture cannot be written or decoded
+	 */
+	@Test(timeout = 60000)
+	public void singleMp3FrameWithTrailingTagIsRead() throws IOException {
+		Path dir = Files.createTempDirectory("single-frame-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+
+		// The fixture starts with a 128 kbit/s, 44.1 kHz layer III frame without
+		// padding: 144 * 128000 / 44100 = 417 bytes, and the next frame follows it
+		int frameLength = 417;
+		Assert.assertEquals((byte) 0xFF, mp3[frameLength]);
+		byte[] frame = Arrays.copyOf(mp3, frameLength);
+
+		byte[] ape = new byte[64];
+		System.arraycopy("APETAGEX".getBytes(StandardCharsets.US_ASCII), 0, ape, 0, 8);
+
+		for (byte[] tail : List.of(id3v1(), ape)) {
+			File f = write(dir, "single-" + tail.length + ".mp3", join(frame, tail));
+			Assert.assertEquals(f.getName(), 1152, AudioFileType.readHeader(f).getFrameCount());
+			Assert.assertEquals(f.getName(), 1152, WaveData.load(f).getFrameCount());
+		}
+
+		byte[] junk = new byte[200];
+		Arrays.fill(junk, (byte) 'J');
+		File unrecognised = write(dir, "single-junk.mp3", join(frame, junk));
+		assertFails("frame followed by junk", IOException.class, () -> AudioFileType.readHeader(unrecognised));
+	}
+
+	/**
+	 * An MP3 is read from the file in a bounded window rather than loaded whole:
+	 * a leading ID3v2 tag much larger than that window (filled with false frame
+	 * syncs) before the frames, and a trailing ID3v1 tag after them, still give
+	 * the same header and the same samples as the untagged file.
+	 *
+	 * @throws IOException if a fixture cannot be written or decoded
+	 */
+	@Test(timeout = 60000)
+	public void mp3BehindLargeTagDecodesIdentically() throws IOException {
+		Path dir = Files.createTempDirectory("large-tag-mp3");
+		byte[] mp3 = Files.readAllBytes(file(STEREO_MP3).toPath());
+
+		int size = 300_000;
+		byte[] payload = new byte[size];
+		for (int i = 0; i < size; i += 97) payload[i] = (byte) 0xFF;
+		byte[] header = { 'I', 'D', '3', 3, 0, 0,
+				(byte) ((size >>> 21) & 0x7F), (byte) ((size >>> 14) & 0x7F),
+				(byte) ((size >>> 7) & 0x7F), (byte) (size & 0x7F) };
+
+		File tagged = write(dir, "large-tag.mp3", join(join(header, payload), join(mp3, id3v1())));
+
+		Assert.assertEquals(AudioFileType.readHeader(file(STEREO_MP3)).getFrameCount(),
+				AudioFileType.readHeader(tagged).getFrameCount());
+
+		WaveData expected = WaveData.load(file(STEREO_MP3));
+		WaveData actual = WaveData.load(tagged);
+		for (int c = 0; c < 2; c++) {
+			Assert.assertArrayEquals(channel(expected, c), channel(actual, c), 0.0);
+		}
+	}
+
+	/**
+	 * Validation reads the whole payload, not only the header: a FLAC cut short
+	 * keeps a header that reads, but fails {@link AudioFileType#validateAs(File)},
+	 * while the intact file validates with the same header a probe reports. The
+	 * check uses the format it is asked for, not the file's name, so a staged
+	 * file with a temporary name can be validated.
+	 *
+	 * @throws IOException if a fixture cannot be written
+	 */
+	@Test(timeout = 60000)
+	public void validationReadsTheWholePayload() throws IOException {
+		Path dir = Files.createTempDirectory("validate-flac");
+		byte[] flac = Files.readAllBytes(file(STEREO_FLAC).toPath());
+		File truncated = write(dir, "truncated.tmp", Arrays.copyOf(flac, flac.length * 2 / 3));
+		File intact = write(dir, "intact.tmp", flac);
+
+		Assert.assertEquals(4410, AudioFileType.FLAC.getDecoder().readHeader(truncated).getFrameCount());
+		assertFails("truncated validation", IOException.class, () -> AudioFileType.FLAC.validateAs(truncated));
+
+		AudioFileHeader header = AudioFileType.FLAC.validateAs(intact);
+		Assert.assertEquals(4410, header.getFrameCount());
+		Assert.assertEquals(AudioFileType.readHeader(file(STEREO_FLAC)).getSampleRate(), header.getSampleRate());
+
+		for (String name : List.of(STEREO_AIFF, STEREO_MP3, STEREO_WAV)) {
+			AudioFileType type = AudioFileType.forFileName(name);
+			Assert.assertEquals(name, AudioFileType.readHeader(file(name)).getFrameCount(),
+					type.validateAs(file(name)).getFrameCount());
+		}
 	}
 
 	/**

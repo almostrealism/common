@@ -25,6 +25,7 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 
 /**
  * Access to the committed decode fixtures in {@code src/test/resources/audio-formats}
@@ -106,6 +107,32 @@ public final class AudioFormatFixtures {
 	 */
 	public static File write(Path dir, String target, byte[] bytes) throws IOException {
 		return Files.write(dir.resolve(target), bytes).toFile();
+	}
+
+	/**
+	 * Returns an empty ID3v1 tag.
+	 *
+	 * @return the tag's 128 bytes
+	 */
+	public static byte[] id3v1() {
+		byte[] tag = new byte[128];
+		tag[0] = 'T';
+		tag[1] = 'A';
+		tag[2] = 'G';
+		return tag;
+	}
+
+	/**
+	 * Concatenates two byte arrays.
+	 *
+	 * @param first  the leading bytes
+	 * @param second the trailing bytes
+	 * @return the concatenation
+	 */
+	public static byte[] join(byte[] first, byte[] second) {
+		byte[] out = Arrays.copyOf(first, first.length + second.length);
+		System.arraycopy(second, 0, out, first.length, second.length);
+		return out;
 	}
 
 	/**

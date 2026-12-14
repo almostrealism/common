@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -121,6 +122,39 @@ public class SamplePackFormatsTest extends TestSuiteBase {
 			Assert.assertEquals(3, report.rejected().stream()
 					.filter(e -> e.reason() == Reason.INVALID_CONTENT).count());
 			Assert.assertFalse(hasReason(report.skipped(), Reason.UNSUPPORTED_FORMAT));
+		} finally {
+			library.stop(5);
+		}
+	}
+
+	/**
+	 * A member whose header reads but whose payload is truncated is rejected as
+	 * invalid content at import, because validation decodes the whole payload,
+	 * rather than being imported and failing later during analysis.
+	 *
+	 * @throws Exception if the fixture or import fails
+	 */
+	@Test(timeout = 180000)
+	public void truncatedPayloadRejectedAtImport() throws Exception {
+		File root = newRoot();
+		AudioLibrary library = new AudioLibrary(root, 44100);
+		try {
+			byte[] flac = fixture(AudioFormatFixtures.STEREO_FLAC);
+			Map<String, byte[]> entries = new LinkedHashMap<>();
+			entries.put("Pack/truncated.flac", Arrays.copyOf(flac, flac.length * 2 / 3));
+			entries.put("Pack/real.flac", flac);
+
+			Path archive = newArchive("truncated", entries, StandardCharsets.UTF_8);
+			Path dest = root.toPath().resolve("incoming");
+
+			PackImportReport report = new SamplePackArchive(archive).importInto(library, dest);
+
+			Assert.assertEquals(Outcome.COMPLETED, report.outcome());
+			Assert.assertEquals(1, report.imported().size());
+			Assert.assertTrue(report.imported().get(0).name().endsWith("real.flac"));
+			Assert.assertEquals(1, report.rejected().size());
+			Assert.assertEquals(Reason.INVALID_CONTENT, report.rejected().get(0).reason());
+			Assert.assertTrue(report.rejected().get(0).name().endsWith("truncated.flac"));
 		} finally {
 			library.stop(5);
 		}

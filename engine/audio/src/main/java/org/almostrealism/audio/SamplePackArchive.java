@@ -206,12 +206,15 @@ public class SamplePackArchive extends Archive {
 		}
 
 		/**
-		 * Probes the staged bytes with the decoder the entry's extension selects
-		 * (the staged file itself has a staging name), reading only the header.
-		 * The content is valid when the header reads and reports a positive sample
-		 * rate — the {@link FileWaveDataProvider#isReadable()} rule — so a member
-		 * named with a supported extension but holding other bytes is rejected.
-		 * The probe goes to the decoder directly, so nothing is cached against the
+		 * Validates the staged bytes with the decoder the entry's extension selects
+		 * (the staged file itself has a staging name), reading the whole payload
+		 * through {@link AudioFileType#validateAs(File)} rather than only the
+		 * header. The content is valid when the file would decode and its header
+		 * reports a positive sample rate — the {@link FileWaveDataProvider#isReadable()}
+		 * rule — so a member named with a supported extension but holding other
+		 * bytes, or holding a valid header over a truncated or damaged payload, is
+		 * rejected here instead of failing later during analysis. The check goes to
+		 * the decoder directly and stages nothing, so nothing is cached against the
 		 * temporary path.
 		 */
 		@Override
@@ -220,8 +223,8 @@ public class SamplePackArchive extends Archive {
 			if (type == null) return false;
 
 			try {
-				return type.getDecoder().readHeader(staged.toFile()).getSampleRate() > 0;
-			} catch (IOException | RuntimeException e) {
+				return type.validateAs(staged.toFile()).getSampleRate() > 0;
+			} catch (IOException e) {
 				return false;
 			}
 		}

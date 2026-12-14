@@ -45,8 +45,10 @@ import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_MP3
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.STEREO_WAV;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.assertFails;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.channel;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.join;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.energyAt;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.file;
+import static org.almostrealism.audio.format.test.AudioFormatFixtures.id3v1;
 import static org.almostrealism.audio.format.test.AudioFormatFixtures.peak;
 
 /**
@@ -279,14 +281,81 @@ public class AudioFileDecodeTest extends TestSuiteBase {
 	@Test(timeout = 60000)
 	public void flacTrailingTagIsIgnored() throws IOException {
 		Path dir = Files.createTempDirectory("flac-trailing-tag");
-		byte[] bytes = Files.readAllBytes(file(STEREO_FLAC).toPath());
-		byte[] tagged = Arrays.copyOf(bytes, bytes.length + 128);
-		tagged[bytes.length] = 'T';
-		tagged[bytes.length + 1] = 'A';
-		tagged[bytes.length + 2] = 'G';
+		byte[] tagged = join(Files.readAllBytes(file(STEREO_FLAC).toPath()), id3v1());
 
 		File file = AudioFormatFixtures.write(dir, "tagged.flac", tagged);
 		Assert.assertEquals(STEREO_FRAMES, WaveData.load(file).getFrameCount());
+	}
+
+	/**
+	 * A FLAC whose {@code STREAMINFO} leaves the total unknown (a streamed encode)
+	 * still ignores a trailing ID3v1 tag: the header counts the frames by
+	 * decoding and the load decodes them, both without reading the tag as a frame.
+	 * Without any decodable frame the same stream is unreadable, whether the
+	 * metadata is followed by the tag alone or by nothing.
+	 *
+	 * @throws IOException if a fixture cannot be written or decoded
+	 */
+	@Test(timeout = 60000)
+	public void streamedFlacTrailingTagIsIgnored() throws IOException {
+		Path dir = Files.createTempDirectory("flac-streamed-tag");
+		byte[] streamed = Files.readAllBytes(declareFlacFrames(dir, 0).toPath());
+
+		File tagged = AudioFormatFixtures.write(dir, "streamed-tagged.flac", join(streamed, id3v1()));
+		Assert.assertEquals(STEREO_FRAMES, AudioFileType.readHeader(tagged).getFrameCount());
+		Assert.assertEquals(STEREO_FRAMES, WaveData.load(tagged).getFrameCount());
+
+		byte[] metadataOnly = Arrays.copyOf(streamed, flacAudioOffset(streamed));
+		File empty = AudioFormatFixtures.write(dir, "streamed-empty.flac", metadataOnly);
+		File tagOnly = AudioFormatFixtures.write(dir, "streamed-tag-only.flac", join(metadataOnly, id3v1()));
+		for (File f : List.of(empty, tagOnly)) {
+			assertFails(f.getName(), IOException.class, () -> AudioFileType.readHeader(f));
+			assertFails(f.getName(), IOException.class, () -> WaveData.load(f));
+		}
+	}
+
+	/**
+	 * An AIFF declaring a very wide frame (tens of thousands of 64-bit channels)
+	 * decodes with a read buffer bounded independently of that width, instead of
+	 * sizing the buffer as a fixed number of frames and requesting gigabytes.
+	 *
+	 * @throws IOException if the fixture cannot be written or decoded
+	 */
+	@Test(timeout = 60000)
+	public void wideAiffFrameUsesBoundedBuffer() throws IOException {
+		Path dir = Files.createTempDirectory("aiff-wide-frame");
+		int channels = Short.MAX_VALUE;
+		byte[] samples = new byte[channels * 8];
+		// First channel at half scale, as a big-endian 64-bit integer
+		samples[0] = 0x40;
+
+		File wide = AudioFormatFixtures.write(dir, "wide.aifc", aifc("NONE", channels, 1, 64, samples));
+		WaveData data = WaveData.load(wide);
+		Assert.assertEquals(channels, data.getChannelCount());
+		Assert.assertEquals(1, data.getFrameCount());
+		Assert.assertEquals(0.5, channel(data, 0)[0], 1e-9);
+		Assert.assertEquals(0.0, channel(data, channels - 1)[0], 0.0);
+	}
+
+	/**
+	 * Returns the offset of the first audio frame of a FLAC stream, just past its
+	 * last metadata block.
+	 *
+	 * @param bytes the stream, starting with the {@code fLaC} marker
+	 * @return the offset of the first audio frame
+	 */
+	private static int flacAudioOffset(byte[] bytes) {
+		int position = 4;
+		boolean last = false;
+
+		while (!last) {
+			last = (bytes[position] & 0x80) != 0;
+			int length = ((bytes[position + 1] & 0xFF) << 16)
+					| ((bytes[position + 2] & 0xFF) << 8) | (bytes[position + 3] & 0xFF);
+			position += 4 + length;
+		}
+
+		return position;
 	}
 
 	/**

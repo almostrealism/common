@@ -25,8 +25,8 @@ import java.io.IOException;
  * Reads one audio container/codec format into the PCM representation every
  * downstream consumer of {@link WaveData} expects.
  *
- * <p>A decoder has two operations, and both are pure host-side reads with no
- * device allocation:</p>
+ * <p>A decoder has three operations. Reading a header and validating are pure
+ * host-side reads with no device allocation:</p>
  * <ul>
  *   <li>{@link #readHeader(File)} answers the stream properties (rate, channels,
  *       frame count) without decoding samples. It is cheap enough to run for
@@ -63,4 +63,23 @@ public interface AudioFileDecoder {
 	 * @throws IOException if the file cannot be read or is not valid for this format
 	 */
 	WaveData decode(File file) throws IOException;
+
+	/**
+	 * Checks that a whole file, payload included, can be decoded, without
+	 * staging its samples. A file that validates decodes with {@link #decode(File)}
+	 * unless it changes in between.
+	 *
+	 * <p>The default reads the header only, which is sufficient for a format whose
+	 * header read already establishes that the payload is complete and readable
+	 * (for example, because it checks the declared sample data against the file
+	 * length, or walks every frame). A format whose payload can be damaged in ways
+	 * the header read does not notice overrides this to read the payload.</p>
+	 *
+	 * @param file the file to check
+	 * @return the header of the file
+	 * @throws IOException if the file cannot be read or would not decode
+	 */
+	default AudioFileHeader validate(File file) throws IOException {
+		return readHeader(file);
+	}
 }

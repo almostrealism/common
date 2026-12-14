@@ -16,21 +16,37 @@
 
 package org.almostrealism.audio.format;
 
-import java.io.ByteArrayInputStream;
+import java.io.BufferedInputStream;
+import java.io.Closeable;
+import java.io.EOFException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 
 /**
- * Finds the MPEG-1 audio frames in the bytes of an MP3 file by walking frame
- * headers, without decoding any audio.
+ * Finds the MPEG-1 audio frames in an MP3 file by walking frame headers,
+ * without decoding any audio.
  *
  * <p>A leading ID3v2 tag is skipped. The first frame is the first position
- * whose header is valid and is followed either by another valid, consistent
- * header or by the end of the data, which keeps a stray sync pattern inside
- * leftover tag data from being taken as audio. From there frames are followed
- * header to header; the walk stops at the first position that is not a
- * consistent frame header (a trailing ID3v1/APE tag, padding or junk) and a
- * final frame cut short by truncation is dropped.</p>
+ * whose header is valid and is followed by another valid, consistent header,
+ * by the end of the file, or by a recognised trailing tag (an ID3v1 tag that
+ * ends the file, or an APE tag), which keeps a stray sync pattern inside
+ * leftover tag data from being taken as audio while still accepting a file of
+ * one frame. From there frames are followed header to header; the walk stops at
+ * the first position that is not a consistent frame header (a trailing
+ * ID3v1/APE tag, padding or junk) and a final frame cut short by truncation is
+ * dropped.</p>
+ *
+ * <p>The file is read through a small sliding window, never held in memory as a
+ * whole, and {@link Scan#openFrames()} reopens the file over just the run of
+ * frames, so decoding an MP3 never retains its compressed bytes beside the
+ * decoded samples.</p>
  *
  * <p>The scan is exact: the frame count it reports, times the samples per frame
  * of the layer, is the number of frames the decoder produces for the frames it
@@ -56,85 +72,117 @@ final class MpegFrameScanner {
 	/** Bits of a header that must match between frames of one stream: sync, version, layer and rate. */
 	private static final int CONSISTENT_BITS = 0xFFFE0C00;
 
+	/** Length in bytes of an ID3v1 tag, which always ends the file. */
+	private static final int ID3V1_LENGTH = 128;
+
+	/** Length in bytes of an APE tag header or footer. */
+	private static final int APE_HEADER_LENGTH = 32;
+
 	/** Not instantiable. */
 	private MpegFrameScanner() { }
 
 	/**
-	 * Scans the bytes of an MP3 file.
+	 * Scans an MP3 file.
 	 *
-	 * @param data the file's bytes
+	 * @param file the file
 	 * @param name the file name, for messages
 	 * @return the frames found
-	 * @throws IOException if no MPEG-1 audio frame is found
+	 * @throws IOException if the file cannot be read or no MPEG-1 audio frame is found
 	 */
-	static Scan scan(byte[] data, String name) throws IOException {
-		int start = skipId3v2(data);
-		int first = findFirstFrame(data, start);
-		if (first < 0) throw new IOException("No MPEG-1 audio frames found in " + name);
+	static Scan scan(Path file, String name) throws IOException {
+		try (Window data = new Window(file)) {
+			long length = data.length();
+			long start = skipId3v2(data);
+			long first = findFirstFrame(data, start);
+			if (first < 0) throw new IOException("No MPEG-1 audio frames found in " + name);
 
-		int firstHeader = header(data, first);
-		boolean mono = ((firstHeader >>> 6) & 3) == 3;
-		int count = 0;
-		int position = first;
+			int firstHeader = data.header(first);
+			boolean mono = ((firstHeader >>> 6) & 3) == 3;
+			long count = 0;
+			long position = first;
 
-		while (position + 4 <= data.length) {
-			int h = header(data, position);
-			if (!consistent(firstHeader, h)) break;
+			while (position + 4 <= length) {
+				int h = data.header(position);
+				if (!consistent(firstHeader, h)) break;
 
-			int length = frameLength(h);
-			if (position + length > data.length) break;
+				int frame = frameLength(h);
+				if (position + frame > length) break;
 
-			count++;
-			position += length;
+				count++;
+				position += frame;
+			}
+
+			int layer = layerIndex(firstHeader);
+			int sampleRate = SAMPLE_RATES[(firstHeader >>> 10) & 3];
+			int samplesPerFrame = layer == 0 ? 384 : 1152;
+
+			if (count == 0) throw new IOException("No complete MPEG-1 audio frame in " + name);
+			return new Scan(sampleRate, mono ? 1 : 2, count * samplesPerFrame,
+					file, first, position - first);
 		}
-
-		int layer = layerIndex(firstHeader);
-		int sampleRate = SAMPLE_RATES[(firstHeader >>> 10) & 3];
-		int samplesPerFrame = layer == 0 ? 384 : 1152;
-
-		if (count == 0) throw new IOException("No complete MPEG-1 audio frame in " + name);
-		return new Scan(sampleRate, mono ? 1 : 2, (long) count * samplesPerFrame,
-				data, first, position - first);
 	}
 
 	/**
 	 * Returns the offset just past a leading ID3v2 tag, or 0 if there is none.
 	 *
-	 * @param data the file's bytes
+	 * @param data the file
 	 * @return the offset of the first byte after the tag
+	 * @throws IOException if the file cannot be read
 	 */
-	private static int skipId3v2(byte[] data) {
-		if (data.length < 10 || data[0] != 'I' || data[1] != 'D' || data[2] != '3') return 0;
+	private static long skipId3v2(Window data) throws IOException {
+		if (data.length() < 10 || !data.matches(0, "ID3")) return 0;
 
-		int size = 0;
-		for (int i = 6; i < 10; i++) size = (size << 7) | (data[i] & 0x7F);
+		long size = 0;
+		for (int i = 6; i < 10; i++) size = (size << 7) | (data.byteAt(i) & 0x7F);
 		size += 10;
-		if ((data[5] & 0x10) != 0) size += 10;
+		if ((data.byteAt(5) & 0x10) != 0) size += 10;
 
-		return Math.min(size, data.length);
+		return Math.min(size, data.length());
 	}
 
 	/**
-	 * Finds the first frame: a valid header followed by a consistent header or
-	 * by the end of the data.
+	 * Finds the first frame: a valid header followed by a consistent header, by
+	 * the end of the data or by a recognised trailing tag.
 	 *
-	 * @param data  the file's bytes
+	 * @param data  the file
 	 * @param start the offset to search from
 	 * @return the offset of the first frame, or -1 if there is none
+	 * @throws IOException if the file cannot be read
 	 */
-	private static int findFirstFrame(byte[] data, int start) {
-		for (int i = start; i + 4 <= data.length; i++) {
-			if ((data[i] & 0xFF) != 0xFF) continue;
+	private static long findFirstFrame(Window data, long start) throws IOException {
+		long length = data.length();
 
-			int h = header(data, i);
+		for (long i = start; i + 4 <= length; i++) {
+			if (data.byteAt(i) != 0xFF) continue;
+
+			int h = data.header(i);
 			if (!valid(h)) continue;
 
-			int next = i + frameLength(h);
-			if (next == data.length) return i;
-			if (next + 4 <= data.length && consistent(h, header(data, next))) return i;
+			long next = i + frameLength(h);
+			if (next == length) return i;
+			if (next + 4 <= length && consistent(h, data.header(next))) return i;
+			if (isTrailingTag(data, next)) return i;
 		}
 
 		return -1;
+	}
+
+	/**
+	 * Returns whether a tag that can only follow the audio starts at a position:
+	 * an ID3v1 tag ({@code TAG}) occupying exactly the last 128 bytes of the
+	 * file, or an APE tag ({@code APETAGEX}) with room for its 32-byte header or
+	 * footer. Both are fixed, recognisable layouts, so a stray sync whose computed
+	 * frame length happens to land on one is very unlikely.
+	 *
+	 * @param data     the file
+	 * @param position the offset just past a candidate frame
+	 * @return true if a recognised trailing tag starts there
+	 * @throws IOException if the file cannot be read
+	 */
+	private static boolean isTrailingTag(Window data, long position) throws IOException {
+		long remaining = data.length() - position;
+		if (remaining == ID3V1_LENGTH && data.matches(position, "TAG")) return true;
+		return remaining >= APE_HEADER_LENGTH && data.matches(position, "APETAGEX");
 	}
 
 	/**
@@ -195,15 +243,120 @@ final class MpegFrameScanner {
 	}
 
 	/**
-	 * Reads four bytes as a big-endian header.
-	 *
-	 * @param data     the bytes
-	 * @param position the offset of the first byte
-	 * @return the header
+	 * Random access to the bytes of a file through a fixed-size buffer. Reads
+	 * move forward through the file; the buffer is refilled starting a little
+	 * before the requested position, so looking back by up to one frame (as the
+	 * first-frame search does after checking the following header) stays inside
+	 * the buffer.
 	 */
-	private static int header(byte[] data, int position) {
-		return ((data[position] & 0xFF) << 24) | ((data[position + 1] & 0xFF) << 16)
-				| ((data[position + 2] & 0xFF) << 8) | (data[position + 3] & 0xFF);
+	private static final class Window implements Closeable {
+		/** Size of the buffer in bytes. */
+		private static final int SIZE = 1 << 16;
+
+		/**
+		 * Bytes kept before a requested position when refilling; larger than the
+		 * longest MPEG-1 frame.
+		 */
+		private static final int LOOK_BACK = 1 << 12;
+
+		/** The open file. */
+		private final FileChannel channel;
+
+		/** The file's length in bytes. */
+		private final long length;
+
+		/** The buffered bytes. */
+		private final ByteBuffer buffer = ByteBuffer.allocate(SIZE);
+
+		/** File offset of the first buffered byte. */
+		private long start;
+
+		/** Number of valid bytes in the buffer. */
+		private int limit;
+
+		/**
+		 * Opens a file.
+		 *
+		 * @param file the file
+		 * @throws IOException if it cannot be opened
+		 */
+		private Window(Path file) throws IOException {
+			this.channel = FileChannel.open(file, StandardOpenOption.READ);
+			this.length = channel.size();
+		}
+
+		/**
+		 * Returns the file's length.
+		 *
+		 * @return the length in bytes
+		 */
+		long length() { return length; }
+
+		/**
+		 * Returns one byte of the file.
+		 *
+		 * @param position the offset, less than {@link #length()}
+		 * @return the byte as an unsigned value
+		 * @throws IOException if it cannot be read
+		 */
+		int byteAt(long position) throws IOException {
+			if (position < start || position >= start + limit) fill(position);
+			return buffer.get((int) (position - start)) & 0xFF;
+		}
+
+		/**
+		 * Reads four bytes as a big-endian header.
+		 *
+		 * @param position the offset of the first byte
+		 * @return the header
+		 * @throws IOException if they cannot be read
+		 */
+		int header(long position) throws IOException {
+			return (byteAt(position) << 24) | (byteAt(position + 1) << 16)
+					| (byteAt(position + 2) << 8) | byteAt(position + 3);
+		}
+
+		/**
+		 * Returns whether ASCII text appears at a position.
+		 *
+		 * @param position the offset
+		 * @param text     the expected text
+		 * @return true if the bytes there spell {@code text}
+		 * @throws IOException if they cannot be read
+		 */
+		boolean matches(long position, String text) throws IOException {
+			byte[] expected = text.getBytes(StandardCharsets.US_ASCII);
+			if (position + expected.length > length) return false;
+
+			for (int i = 0; i < expected.length; i++) {
+				if (byteAt(position + i) != (expected[i] & 0xFF)) return false;
+			}
+
+			return true;
+		}
+
+		/**
+		 * Refills the buffer around a position.
+		 *
+		 * @param position the offset that must be buffered
+		 * @throws IOException if it cannot be read
+		 */
+		private void fill(long position) throws IOException {
+			start = Math.max(0, position - LOOK_BACK);
+			buffer.clear();
+
+			while (buffer.hasRemaining()) {
+				if (channel.read(buffer, start + buffer.position()) < 0) break;
+			}
+
+			limit = buffer.position();
+			if (position >= start + limit) throw new EOFException("Read past the end of the file");
+		}
+
+		@Override
+		public void close() throws IOException {
+			channel.close();
+		}
 	}
 
 	/** The result of a scan. */
@@ -217,14 +370,14 @@ final class MpegFrameScanner {
 		/** The number of frames (samples per channel) the frames decode to. */
 		private final long sampleFrames;
 
-		/** The file's bytes. */
-		private final byte[] data;
+		/** The scanned file. */
+		private final Path file;
 
-		/** Offset of the first audio frame in {@link #data}. */
-		private final int offset;
+		/** Offset of the first audio frame in {@link #file}. */
+		private final long offset;
 
-		/** Length of the contiguous run of audio frames in {@link #data}. */
-		private final int length;
+		/** Length of the contiguous run of audio frames in {@link #file}. */
+		private final long length;
 
 		/**
 		 * Creates a scan result.
@@ -232,15 +385,15 @@ final class MpegFrameScanner {
 		 * @param sampleRate   sample rate in Hz
 		 * @param channels     channel count
 		 * @param sampleFrames number of frames the audio frames decode to
-		 * @param data         the file's bytes
+		 * @param file         the scanned file
 		 * @param offset       offset of the first audio frame
 		 * @param length       length of the run of audio frames
 		 */
-		private Scan(int sampleRate, int channels, long sampleFrames, byte[] data, int offset, int length) {
+		private Scan(int sampleRate, int channels, long sampleFrames, Path file, long offset, long length) {
 			this.sampleRate = sampleRate;
 			this.channels = channels;
 			this.sampleFrames = sampleFrames;
-			this.data = data;
+			this.file = file;
 			this.offset = offset;
 			this.length = length;
 		}
@@ -267,11 +420,74 @@ final class MpegFrameScanner {
 		long getSampleFrames() { return sampleFrames; }
 
 		/**
-		 * Opens a stream over the audio frames only, without any tags or junk
-		 * around them.
+		 * Opens a buffered stream over the audio frames only, without any tags or
+		 * junk around them. The stream reads the file as it is consumed and must
+		 * be closed by the caller.
 		 *
 		 * @return a stream of the frame bytes
+		 * @throws IOException if the file cannot be reopened
 		 */
-		InputStream openFrames() { return new ByteArrayInputStream(data, offset, length); }
+		InputStream openFrames() throws IOException {
+			FileChannel channel = FileChannel.open(file, StandardOpenOption.READ);
+			try {
+				channel.position(offset);
+			} catch (IOException e) {
+				channel.close();
+				throw e;
+			}
+
+			return new BufferedInputStream(new Bounded(Channels.newInputStream(channel), length), 1 << 16);
+		}
+	}
+
+	/** A stream that ends after a fixed number of bytes of another stream. */
+	private static final class Bounded extends FilterInputStream {
+		/** Bytes still allowed to be read. */
+		private long remaining;
+
+		/**
+		 * Wraps a stream.
+		 *
+		 * @param in     the stream
+		 * @param length the number of bytes to expose
+		 */
+		private Bounded(InputStream in, long length) {
+			super(in);
+			this.remaining = length;
+		}
+
+		@Override
+		public int read() throws IOException {
+			if (remaining <= 0) return -1;
+			int b = super.read();
+			if (b >= 0) remaining--;
+			return b;
+		}
+
+		@Override
+		public int read(byte[] b, int off, int len) throws IOException {
+			if (len == 0) return 0;
+			if (remaining <= 0) return -1;
+			int read = super.read(b, off, (int) Math.min(len, remaining));
+			if (read > 0) remaining -= read;
+			return read;
+		}
+
+		@Override
+		public long skip(long n) throws IOException {
+			long skipped = super.skip(Math.min(n, remaining));
+			remaining -= skipped;
+			return skipped;
+		}
+
+		@Override
+		public int available() throws IOException {
+			return (int) Math.min(super.available(), remaining);
+		}
+
+		@Override
+		public boolean markSupported() {
+			return false;
+		}
 	}
 }

@@ -169,6 +169,24 @@ public enum AudioFileType {
 	}
 
 	/**
+	 * Checks with this format's decoder that a whole file would decode, without
+	 * staging its samples. The file's own name is not consulted, so a file staged
+	 * under a temporary name can be checked as this format.
+	 *
+	 * @param file the file to check
+	 * @return the header
+	 * @throws IOException if the file would not decode as this format
+	 * @see AudioFileDecoder#validate(File)
+	 */
+	public AudioFileHeader validateAs(File file) throws IOException {
+		try {
+			return decoder.validate(file);
+		} catch (RuntimeException e) {
+			throw malformed(file, e);
+		}
+	}
+
+	/**
 	 * Reports an unchecked failure inside a decoder (for example an
 	 * out-of-range value in a damaged file) as the {@link IOException} the
 	 * {@link AudioFileDecoder} contract promises, so callers that treat

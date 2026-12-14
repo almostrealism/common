@@ -39,8 +39,12 @@ import java.nio.charset.StandardCharsets;
  * uncompressed variants.</p>
  */
 final class AiffFileDecoder implements AudioFileDecoder {
-	/** Number of frames converted per read while decoding. */
-	private static final int FRAMES_PER_READ = 8192;
+	/**
+	 * Target size in bytes of the read buffer used while decoding. The buffer holds
+	 * as many whole frames as fit (at least one), so its size does not scale with
+	 * the channel count and sample width a header declares.
+	 */
+	private static final int READ_BUFFER_BYTES = 1 << 16;
 
 	@Override
 	public AudioFileHeader readHeader(File file) throws IOException {
@@ -58,11 +62,12 @@ final class AiffFileDecoder implements AudioFileDecoder {
 			int frameBytes = channels * layout.bytesPerSample;
 
 			float[][] samples = new float[channels][frames];
-			byte[] buffer = new byte[FRAMES_PER_READ * frameBytes];
+			int framesPerRead = Math.max(1, READ_BUFFER_BYTES / frameBytes);
+			byte[] buffer = new byte[Math.multiplyExact(framesPerRead, frameBytes)];
 			in.seek(layout.dataStart);
 
-			for (int done = 0; done < frames; done += FRAMES_PER_READ) {
-				int count = Math.min(FRAMES_PER_READ, frames - done);
+			for (int done = 0; done < frames; done += framesPerRead) {
+				int count = Math.min(framesPerRead, frames - done);
 				in.readFully(buffer, 0, count * frameBytes);
 				layout.encoding.deinterleave(buffer, count, layout.bytesPerSample, samples, done);
 			}
