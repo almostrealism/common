@@ -470,7 +470,11 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 	 * position {@code i} of the destination. A destination that is not
 	 * {@link MemoryData#isRegularLayout() laid out regularly} reads its logical elements from other
 	 * backing positions, so it is always compiled with the assignment, which writes each element
-	 * through the destination's mapping.</p>
+	 * through the destination's mapping. Likewise a value whose shape is not
+	 * {@link TraversalPolicy#isRegular() regular}, such as a reshape carrying an ordering of its
+	 * own, presents its logical elements in an order other than the one its kernel or provider
+	 * writes them in, so it is compiled with the assignment, which reads it through that
+	 * ordering. A traversal is regular: it changes only the axis, never the layout.</p>
 	 *
 	 * @return a runnable that executes the assignment
 	 */
@@ -490,6 +494,10 @@ public class Assignment<T extends MemoryData> extends OperationComputationAdapte
 				// Evaluable that repeats the same value many times over
 				return super.get();
 			}
+		}
+
+		if (in instanceof Shape && !((Shape<?>) in).getShape().isRegular()) {
+			return super.get();
 		}
 
 		Evaluable<?> ev = in.get();

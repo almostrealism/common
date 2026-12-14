@@ -116,6 +116,59 @@ public class AssignmentDestinationRoutingTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Assigns a same-size traversal of a kernel result into a regular destination and verifies
+	 * that every element is written in order. A traversal changes only the axis along which the
+	 * result is traversed, never which backing element holds which logical element, so the
+	 * kernel still evaluates straight into the destination.
+	 */
+	@Test(timeout = 60000)
+	public void traversedKernelFillsDestination() {
+		int rows = 2;
+		int cols = 3;
+
+		try (PackedCollection src = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+			 PackedCollection dst = new PackedCollection(shape(rows, cols))) {
+			dst.fill(-1.0);
+
+			CollectionProducer value = cp(src.reshape(shape(rows, cols))).multiply(2.0).traverse(1);
+			Runnable op = a(p(dst.traverse(1)), value).get();
+			Assert.assertTrue("expected the traversal to evaluate into the destination, got " +
+					op.getClass().getName(), op instanceof HardwareEvaluable);
+			op.run();
+
+			for (int i = 0; i < rows * cols; i++) {
+				assertEquals(2.0 * src.toDouble(i), dst.toDouble(i));
+			}
+		}
+	}
+
+	/**
+	 * Assigns a reshape whose shape carries an {@link ExplicitIndexTraversalOrdering} reversing
+	 * the kernel's result into a regular destination, and verifies that logical element
+	 * {@code i} of the destination holds logical element {@code i} of the reshape. The reshape's
+	 * result processor re-views the kernel's result through that ordering, so evaluating the
+	 * kernel straight into the destination would store the values unreversed.
+	 */
+	@Test(timeout = 60000)
+	public void orderedReshapeFillsDestination() {
+		int n = 6;
+
+		try (PackedCollection src = pack(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);
+			 PackedCollection dst = new PackedCollection(n);
+			 PackedCollection reversed = pack(5.0, 4.0, 3.0, 2.0, 1.0, 0.0)) {
+			dst.fill(-1.0);
+
+			CollectionProducer value = cp(src).multiply(2.0)
+					.reshape(shape(n).withOrder(new ExplicitIndexTraversalOrdering(reversed)));
+			a(p(dst), value).get().run();
+
+			for (int i = 0; i < n; i++) {
+				assertEquals(2.0 * src.toDouble(n - 1 - i), dst.toDouble(i));
+			}
+		}
+	}
+
+	/**
 	 * Assigns a reshape of a kernel result into a destination whose shape carries a
 	 * {@link ExplicitIndexTraversalOrdering} that reverses its backing memory, and verifies that
 	 * every logical element of the destination holds the corresponding element of the value. The
