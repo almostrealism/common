@@ -149,6 +149,78 @@ class TestCompanionPrCoverage(unittest.TestCase):
         self.assertEqual(2, conversation["count"])
         self.assertEqual({11, 42}, {c["pr_number"] for c in conversation["comments"]})
 
+    def test_failed_primary_listing_still_reports_companions(self):
+        fake = FakeGithub([], [_thread(6, "companion survives")])
+        primary_failure = {"ok": False, "error": "primary listing failed"}
+
+        def graphql(query, variables):
+            if variables["owner"] == "example-org":
+                return primary_failure
+            return fake.graphql(query, variables)
+
+        with patch.object(server, "_github_graphql_request", side_effect=graphql):
+            result = self._run_without_graphql(fake, lambda: server.github_pr_review_comments(
+                workstream_id="ws-companion"))
+        self.assertTrue(result["ok"])
+        self.assertEqual(1, result["count"])
+        self.assertEqual(6, result["comments"][0]["id"])
+        by_repo = {p["repo"]: p for p in result["prs"]}
+        self.assertIn("error", by_repo["example-org/app-primary"])
+        self.assertNotIn("count", by_repo["example-org/app-primary"])
+        self.assertEqual(1, by_repo["example-lib/framework-dep"]["count"])
+
+    def test_companion_without_open_pr_reports_zero_count(self):
+        fake = FakeGithub([_thread(7, "primary")], [])
+        fake.prs["example-lib/framework-dep"] = None
+        result = self._run(fake, lambda: server.github_pr_review_comments(
+            workstream_id="ws-companion"))
+        by_repo = {p["repo"]: p for p in result["prs"]}
+        companion = by_repo["example-lib/framework-dep"]
+        self.assertFalse(companion["found"])
+        self.assertEqual(0, companion["count"])
+        self.assertNotIn("error", companion)
+        self.assertEqual(1, by_repo["example-org/app-primary"]["count"])
+
+    def test_scoped_caller_skips_dependent_org_of_another_workspace(self):
+        fake = FakeGithub([_thread(8, "primary")], [_thread(9, "foreign")])
+        orgs = {"example-org": {"T-OWN"}, "example-lib": {"T-OTHER"}}
+        with patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
+             patch.object(server, "_workspaces_for_org", side_effect=lambda o: orgs.get(o, set())), \
+             patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
+            result = self._run(fake, lambda: server.github_pr_review_comments(
+                workstream_id="ws-companion"))
+        self.assertEqual(1, result["count"])
+        self.assertNotIn("prs", result)
+        self.assertNotIn(("graphql", "example-lib"), fake.routed_orgs)
+
+    def test_scoped_caller_reads_dependent_org_of_its_own_or_no_workspace(self):
+        for claimed in ({"T-OWN"}, set()):
+            fake = FakeGithub([], [_thread(10, "companion")])
+            with patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
+                 patch.object(server, "_workspaces_for_org", return_value=claimed), \
+                 patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
+                result = self._run(fake, lambda: server.github_pr_review_comments(
+                    workstream_id="ws-companion"))
+            self.assertEqual(1, result["count"], claimed)
+            self.assertEqual("example-lib/framework-dep", result["comments"][0]["repo"])
+
+    def test_scoped_caller_skips_dependent_org_claimed_by_several_workspaces(self):
+        with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+             patch.object(server, "_get_workspace_scopes", return_value=["T-OWN"]), \
+             patch.object(server, "_workspaces_for_org", return_value={"T-OWN", "T-OTHER"}), \
+             patch.object(server, "_workspace_for_workstream", return_value="T-OWN"):
+            import companion_prs
+            self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
+
+    def _run_without_graphql(self, fake, call):
+        """Like ``_run`` but leaves ``_github_graphql_request`` to the caller's patch."""
+        with patch.object(server, "_find_workstream", return_value=WORKSTREAM), \
+             patch.object(server, "_resolve_github_repo",
+                          return_value=("example-org", "app-primary", BRANCH, None)), \
+             patch.object(server, "_github_request", side_effect=fake.request), \
+             patch.object(server, "_list_pr_reviews", side_effect=fake.reviews):
+            return call()
+
     def test_workstream_without_dependents_keeps_the_single_repo_shape(self):
         fake = FakeGithub([_thread(5, "primary")], [])
         single = dict(WORKSTREAM, dependentRepos=[])

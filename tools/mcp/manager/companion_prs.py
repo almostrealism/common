@@ -16,9 +16,12 @@ suite's patches on ``server._github_request`` and friends apply unchanged. It
 is not a ``*_tools`` module: it registers no tools of its own.
 """
 
+import logging
 from typing import Callable
 
 import github_api
+
+_log = logging.getLogger(__name__)
 
 
 def companion_repos(workstream_id: str, org: str, repo: str) -> list:
@@ -35,7 +38,10 @@ def companion_repos(workstream_id: str, org: str, repo: str) -> list:
         ``(owner, repo)`` tuples for each dependent repository of the
         workstream that is on GitHub, in configuration order; empty when the
         call is explicitly addressed, no workstream resolves, or it has no
-        dependent repositories.
+        dependent repositories. For a workspace-scoped caller, a dependent
+        repository is left out (and logged) when its org is linked to a
+        workspace other than the workstream's own (see
+        :func:`_dependent_org_in_scope`).
     """
     if org or repo:
         return []
@@ -48,9 +54,36 @@ def companion_repos(workstream_id: str, org: str, repo: str) -> list:
     repos = []
     for url in ws.get("dependentRepos") or []:
         parsed = github_api._parse_github_remote(url) if isinstance(url, str) else None
-        if parsed and parsed not in repos:
-            repos.append(parsed)
+        if not parsed or parsed in repos:
+            continue
+        if not _dependent_org_in_scope(effective, parsed[0]):
+            _log.warning("Skipping dependent repository %s/%s of workstream %s: its org "
+                         "belongs to another workspace", parsed[0], parsed[1], effective)
+            continue
+        repos.append(parsed)
     return repos
+
+
+def _dependent_org_in_scope(workstream_id: str, owner: str) -> bool:
+    """Return whether a scoped caller may read a dependent repository's org.
+
+    The proxy routes each request through the PAT configured for the org it
+    is addressed to, so reading a dependent repository in an org another
+    workspace owns would use that workspace's token. Unscoped callers may
+    read any org. A scoped caller may read an org that no workspace claims,
+    or one claimed only by the workspace that owns the workstream.
+
+    Args:
+        workstream_id: The workstream whose dependent repository this is.
+        owner: The dependent repository's org.
+
+    Returns:
+        ``True`` when the dependent repository may be read.
+    """
+    if not server._get_workspace_scopes():
+        return True
+    owners = server._workspaces_for_org(owner)
+    return not owners or owners == {server._workspace_for_workstream(workstream_id)}
 
 
 def find_prs(repos: list, branch: str, state: str = "open") -> list:
@@ -147,12 +180,14 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
             returning ``{"ok": True, key: [...]}`` or an error dict.
 
     Returns:
-        The merged result, or the primary error dict when the primary
-        listing itself failed.
+        The merged result. Without companions, a failed primary listing is
+        returned as its error dict; with companions it is reported as the
+        primary entry's ``error`` in ``prs`` and the companions are still
+        read, so one failed request cannot hide the others' items.
     """
     primary: dict = fetch(owner, repo, pr_number) if pr_number else {"ok": True, key: []}
-    if not companions or not primary.get("ok", True):
-        if not pr_number and not companions:
+    if not companions:
+        if not pr_number:
             return {"ok": True, key: [], "count": 0, "found": False,
                     "note": f"No open PR found for branch '{branch}'"}
         return primary
@@ -174,9 +209,12 @@ def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
     prs = []
     for entry, result in entries:
         summary = dict(entry)
-        if result is not None and not result.get("ok", True):
+        if result is None:
+            if "error" not in summary:
+                summary["count"] = 0
+        elif not result.get("ok", True):
             summary["error"] = result.get("error", "request failed")
-        elif result is not None:
+        else:
             listed = result.get(key) or []
             summary["count"] = len(listed)
             for item in listed:

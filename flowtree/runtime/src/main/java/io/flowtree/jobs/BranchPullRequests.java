@@ -18,6 +18,7 @@ package io.flowtree.jobs;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.flowtree.git.GitOperations;
 import io.flowtree.git.RepositoryUrl;
@@ -62,28 +63,41 @@ public class BranchPullRequests implements ConsoleFeatures {
 
     /**
      * Matches a request to act on pull-request review feedback: PR or review
-     * comments, review feedback or threads, or a named reviewer. Jobs whose
-     * prompt matches are held to the completion gate.
+     * comments, review feedback or threads, or a named reviewer's review,
+     * comments or findings. A prompt that only names a reviewer (for example
+     * one about Copilot configuration) does not match. Jobs whose prompt
+     * matches are held to the completion gate.
      */
-    // TODO(review): a bare "copilot" or "review threads" also matches deferring reviewer prompts; gate may DEGRADE them
+    // Also matches reviewer prompts that defer findings; a CodingAgentJob property should replace this regex.
     private static final Pattern REVIEW_FEEDBACK = Pattern.compile(
             "\\b(?:pr|pull[- ]request)\\s+(?:review\\s+)?comments?\\b"
                     + "|\\breview\\s+(?:comments?|feedback|threads?)\\b"
-                    + "|\\bcopilot\\b",
+                    + "|\\bcopilot(?:'s)?\\s+(?:reviews?|comments?|findings?|feedback|suggestions?)\\b",
             Pattern.CASE_INSENSITIVE);
 
     /** Review-thread page size; GitHub's maximum for a GraphQL connection. */
     private static final int THREAD_PAGE_SIZE = 100;
 
+    /**
+     * The most review-thread pages read for one pull request. A pull request
+     * with more threads than this is treated as unreadable rather than read
+     * partially, since a partial listing could hide unanswered threads.
+     */
+    private static final int MAX_THREAD_PAGES = 50;
+
     /** Jackson mapper used to build GraphQL request bodies. */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
-    /** GraphQL query listing a pull request's review threads with their first comment. */
-    // TODO(review): no pageInfo, so threads past the first 100 are silently skipped; see GitHubProxyHandler.ReviewThreadListing
+    /**
+     * GraphQL query listing one page of a pull request's review threads with
+     * their first comment, starting after {@code $cursor} ({@code null} for
+     * the first page).
+     */
     private static final String THREADS_QUERY =
-            "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-            + "{pullRequest(number:$number){reviewThreads(first:" + THREAD_PAGE_SIZE + ")"
-            + "{nodes{isResolved comments(first:1){totalCount nodes{url path author{login}}}}}}}}";
+            "query($owner:String!,$name:String!,$number:Int!,$cursor:String)"
+            + "{repository(owner:$owner,name:$name){pullRequest(number:$number)"
+            + "{reviewThreads(first:" + THREAD_PAGE_SIZE + ",after:$cursor){pageInfo{hasNextPage endCursor}"
+            + " nodes{isResolved comments(first:1){totalCount nodes{url path author{login}}}}}}}}";
 
     /**
      * One repository the branch lives in.
@@ -317,24 +331,40 @@ public class BranchPullRequests implements ConsoleFeatures {
     }
 
     /**
-     * Reads the review threads of one pull request.
+     * Reads every review thread of one pull request, following the
+     * connection's cursor across pages. The listing is all or nothing: when
+     * any page cannot be read, or the pull request has more than
+     * {@link #MAX_THREAD_PAGES} pages, the threads count as unreadable.
      *
      * @param pr the pull request
-     * @return the thread nodes, or {@code null} when they cannot be read
+     * @return the thread nodes, or {@code null} when they cannot all be read
      */
     private JsonNode reviewThreads(OpenPullRequest pr) {
         int slash = pr.ownerRepo().indexOf('/');
-        ObjectNode body = MAPPER.createObjectNode();
-        body.put("query", THREADS_QUERY);
-        ObjectNode variables = body.putObject("variables");
-        variables.put("owner", pr.ownerRepo().substring(0, slash));
-        variables.put("name", pr.ownerRepo().substring(slash + 1));
-        variables.put("number", pr.number());
-        JsonNode root = proxy.graphQl(pr.ownerRepo().substring(0, slash), body.toString());
-        if (root == null || root.path("errors").size() > 0) return null;
-        JsonNode nodes = root.path("data").path("repository").path("pullRequest")
-                .path("reviewThreads").path("nodes");
-        return nodes.isArray() ? nodes : null;
+        String owner = pr.ownerRepo().substring(0, slash);
+        ArrayNode all = MAPPER.createArrayNode();
+        String cursor = null;
+        for (int page = 0; page < MAX_THREAD_PAGES; page++) {
+            ObjectNode body = MAPPER.createObjectNode();
+            body.put("query", THREADS_QUERY);
+            ObjectNode variables = body.putObject("variables");
+            variables.put("owner", owner);
+            variables.put("name", pr.ownerRepo().substring(slash + 1));
+            variables.put("number", pr.number());
+            variables.put("cursor", cursor);
+            JsonNode root = proxy.graphQl(owner, body.toString());
+            if (root == null || root.path("errors").size() > 0) return null;
+            JsonNode threads = root.path("data").path("repository").path("pullRequest")
+                    .path("reviewThreads");
+            JsonNode nodes = threads.path("nodes");
+            if (!nodes.isArray()) return null;
+            all.addAll((ArrayNode) nodes);
+            JsonNode pageInfo = threads.path("pageInfo");
+            if (!pageInfo.path("hasNextPage").asBoolean(false)) return all;
+            cursor = pageInfo.path("endCursor").asText(null);
+            if (cursor == null || cursor.isEmpty()) return null;
+        }
+        return null;
     }
 
     /**

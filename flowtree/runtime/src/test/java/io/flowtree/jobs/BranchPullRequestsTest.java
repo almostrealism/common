@@ -28,6 +28,8 @@ import static io.flowtree.jobs.FakeGitHubProxy.REPOSITORIES;
 import static io.flowtree.jobs.FakeGitHubProxy.thread;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -160,8 +162,12 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 		assertTrue(BranchPullRequests.asksForReviewFeedback("## Outstanding review feedback (read this first)"));
 		assertTrue(BranchPullRequests.asksForReviewFeedback("Address the Copilot findings"));
 		assertTrue(BranchPullRequests.asksForReviewFeedback("Fix the open review threads"));
+		assertTrue(BranchPullRequests.asksForReviewFeedback("Reply to Copilot's review comments"));
+		assertTrue(BranchPullRequests.asksForReviewFeedback("Act on the copilot suggestions"));
 		assertFalse(BranchPullRequests.asksForReviewFeedback("Fix the failing build"));
 		assertFalse(BranchPullRequests.asksForReviewFeedback("Review the design document"));
+		assertFalse(BranchPullRequests.asksForReviewFeedback("Update the Copilot configuration"));
+		assertFalse(BranchPullRequests.asksForReviewFeedback("Request a review from copilot"));
 		assertFalse(BranchPullRequests.asksForReviewFeedback(null));
 	}
 
@@ -216,5 +222,60 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 		assertTrue(new JobWorkOutcome(job).unaddressedReviewFeedback(job.getPrompt(),
 				new BranchPullRequests(proxy, BRANCH, REPOSITORIES)).isEmpty());
 		assertTrue(proxy.requests.isEmpty());
+	}
+
+	/**
+	 * The completion gate reads the repositories recorded while the workspace
+	 * lock was held: before the capture each request reads them afresh, after
+	 * it every request returns that one recorded view.
+	 */
+	@Test(timeout = 30000)
+	public void captureRecordsThePullRequestViewForTheCompletionEvent() {
+		CodingAgentJob job = new CodingAgentJob("gate", "please resolve issues found in PR comments");
+		JobWorkOutcome outcome = new JobWorkOutcome(job);
+		assertNotSame(outcome.branchPullRequests(), outcome.branchPullRequests());
+		outcome.capture(false, null);
+		BranchPullRequests captured = outcome.branchPullRequests();
+		assertSame(captured, outcome.branchPullRequests());
+		assertFalse(captured.spansDependentRepositories());
+		assertTrue(captured.open().isEmpty());
+	}
+
+	/**
+	 * Threads past the first page are read by following the cursor, so an
+	 * unanswered thread on a later page is still found.
+	 */
+	@Test(timeout = 30000)
+	public void threadsOnLaterPagesAreFound() {
+		FakeGitHubProxy proxy = bothOpen()
+				.withThreads("example-org/app-primary", "[]")
+				.withThreadPages("example-lib/framework-dep",
+						"[" + thread(false, 2, "reviewer", "answered") + "]",
+						"[" + thread(true, 1, "reviewer", "resolved") + "]",
+						"[" + thread(false, 1, "reviewer", COMPANION_THREAD) + "]");
+		List<BranchPullRequests.UnansweredThread> unanswered =
+				new BranchPullRequests(proxy, BRANCH, REPOSITORIES).unansweredThreads();
+		assertEquals(1, unanswered.size());
+		assertEquals(COMPANION_THREAD, unanswered.get(0).url());
+		assertEquals(42, unanswered.get(0).pullRequest().number());
+		assertEquals(3, proxy.requests.stream().filter("POST example-lib /graphql"::equals).count());
+	}
+
+	/**
+	 * A pull request whose later page cannot be read is unreadable as a whole:
+	 * the threads on the pages that were read are not reported as if they were
+	 * the complete listing.
+	 */
+	@Test(timeout = 30000)
+	public void unreadableLaterPageMakesThePullRequestUnreadable() {
+		FakeGitHubProxy proxy = bothOpen()
+				.withThreads("example-org/app-primary",
+						"[" + thread(false, 1, "reviewer", "primary-thread") + "]")
+				.withThreadPages("example-lib/framework-dep",
+						"[" + thread(false, 1, "reviewer", COMPANION_THREAD) + "]", null);
+		List<BranchPullRequests.UnansweredThread> unanswered =
+				new BranchPullRequests(proxy, BRANCH, REPOSITORIES).unansweredThreads();
+		assertEquals(1, unanswered.size());
+		assertEquals("primary-thread", unanswered.get(0).url());
 	}
 }

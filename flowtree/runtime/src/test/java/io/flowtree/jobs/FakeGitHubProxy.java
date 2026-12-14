@@ -57,8 +57,8 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	/** Canned GET responses, by {@code owner/repo}. */
 	private final Map<String, String> pulls = new HashMap<>();
 
-	/** Canned GraphQL responses, by {@code owner/repo}. */
-	private final Map<String, String> threads = new HashMap<>();
+	/** Canned GraphQL review-thread pages, by {@code owner/repo}, first page first. */
+	private final Map<String, List<String>> threads = new HashMap<>();
 
 	/** Every request made, as {@code METHOD org path}. */
 	final List<String> requests = new ArrayList<>();
@@ -89,8 +89,29 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	 * @return this proxy
 	 */
 	FakeGitHubProxy withThreads(String ownerRepo, String nodes) {
-		threads.put(ownerRepo, "{\"data\":{\"repository\":{\"pullRequest\":"
-				+ "{\"reviewThreads\":{\"nodes\":" + nodes + "}}}}}");
+		return withThreadPages(ownerRepo, nodes);
+	}
+
+	/**
+	 * Gives the pull request of {@code ownerRepo} review threads split across
+	 * pages. Page {@code i} carries the cursor {@code "p<i+1>"} and reports a
+	 * next page for every page but the last; a request selects its page by the
+	 * {@code cursor} variable ({@code null} for the first page). A {@code null}
+	 * page stands for one that cannot be read, and is answered {@code null}.
+	 *
+	 * @param ownerRepo the repository
+	 * @param pages     the thread nodes of each page, as JSON arrays
+	 * @return this proxy
+	 */
+	FakeGitHubProxy withThreadPages(String ownerRepo, String... pages) {
+		List<String> responses = new ArrayList<>();
+		for (int i = 0; i < pages.length; i++) {
+			boolean more = i < pages.length - 1;
+			responses.add(pages[i] == null ? null : "{\"data\":{\"repository\":{\"pullRequest\":{\"reviewThreads\":"
+					+ "{\"pageInfo\":{\"hasNextPage\":" + more + ",\"endCursor\":\"p" + (i + 1) + "\"},"
+					+ "\"nodes\":" + pages[i] + "}}}}}");
+		}
+		threads.put(ownerRepo, responses);
 		return this;
 	}
 
@@ -113,17 +134,22 @@ class FakeGitHubProxy extends ControllerGitHubProxy {
 	protected JsonNode request(String method, String org, String apiPath, String body) {
 		requests.add(method + " " + org + " " + apiPath);
 		String canned = null;
-		if ("GET".equals(method)) {
-			for (Map.Entry<String, String> entry : pulls.entrySet()) {
-				if (apiPath.startsWith("/repos/" + entry.getKey() + "/pulls?")) canned = entry.getValue();
-			}
-		} else {
-			for (Map.Entry<String, String> entry : threads.entrySet()) {
-				String name = entry.getKey().substring(entry.getKey().indexOf('/') + 1);
-				if (body.contains("\"name\":\"" + name + "\"")) canned = entry.getValue();
-			}
-		}
 		try {
+			if ("GET".equals(method)) {
+				for (Map.Entry<String, String> entry : pulls.entrySet()) {
+					if (apiPath.startsWith("/repos/" + entry.getKey() + "/pulls?")) canned = entry.getValue();
+				}
+			} else {
+				JsonNode variables = MAPPER.readTree(body).path("variables");
+				String cursor = variables.path("cursor").asText(null);
+				int page = cursor == null ? 0 : Integer.parseInt(cursor.substring(1));
+				for (Map.Entry<String, List<String>> entry : threads.entrySet()) {
+					String name = entry.getKey().substring(entry.getKey().indexOf('/') + 1);
+					if (name.equals(variables.path("name").asText()) && page < entry.getValue().size()) {
+						canned = entry.getValue().get(page);
+					}
+				}
+			}
 			return canned == null ? null : MAPPER.readTree(canned);
 		} catch (IOException e) {
 			throw new UncheckedIOException(e);

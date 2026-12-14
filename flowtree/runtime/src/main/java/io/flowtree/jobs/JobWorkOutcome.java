@@ -51,6 +51,9 @@ class JobWorkOutcome {
     /** The outcome recorded by {@link #capture(boolean, Exception)}; {@code null} means nothing was orphaned. */
     private String capturedDescription;
 
+    /** The branch's repositories as recorded by {@link #capture(boolean, Exception)}, or {@code null} before it runs. */
+    private BranchPullRequests capturedPullRequests;
+
     /** Preserves the work of a job that fails after producing it. */
     private final WorkingTreeRescue rescue;
 
@@ -117,6 +120,20 @@ class JobWorkOutcome {
     boolean committedIn(String repoPath) {
         GitCommitHandler handler = job.commitHandler();
         return handler != null && handler.hasCommittedIn(repoPath);
+    }
+
+    /**
+     * Returns the pull-request view of the job's branch across its primary and
+     * dependent repositories. Once {@link #capture(boolean, Exception)} has
+     * run this is the view it recorded while the workspace lock was held,
+     * because the repositories' {@code origin} remotes are read from working
+     * directories that may belong to another job by the time the completion
+     * event is built. Before that it is read from the job's directories now.
+     *
+     * @return the branch's pull requests; never {@code null}
+     */
+    BranchPullRequests branchPullRequests() {
+        return capturedPullRequests != null ? capturedPullRequests : BranchPullRequests.forJob(job);
     }
 
     /**
@@ -238,6 +255,7 @@ class JobWorkOutcome {
     void capture(boolean locked, Exception error) {
         capturedDescription = computeUnpublishedWork();
         captured = true;
+        capturedPullRequests = BranchPullRequests.forJob(job);
         if (!locked) {
             job.warn("Workspace lock was not held; the completion snapshot of "
                     + job.getWorkingDirectory() + " may not reflect this job alone, so its work"

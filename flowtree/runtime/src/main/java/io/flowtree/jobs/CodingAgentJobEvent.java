@@ -875,7 +875,7 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
                     + job.getMaxEnforceChangesRetries() + " permitted re-run(s) of the agent.");
         }
         List<BranchPullRequests.UnansweredThread> unaddressed = job.workOutcome()
-                .unaddressedReviewFeedback(job.getPrompt(), BranchPullRequests.forJob(job));
+                .unaddressedReviewFeedback(job.getPrompt(), job.workOutcome().branchPullRequests());
         if (!unaddressed.isEmpty()) {
             CodingAgentJobEvent event = degraded(job.getTaskId(), job.getTaskString(),
                     BranchPullRequests.describe(unaddressed));
