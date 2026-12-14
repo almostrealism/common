@@ -17,10 +17,12 @@
 package org.almostrealism.hardware.ctx;
 
 import io.almostrealism.concurrent.HandOffWindow;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.io.SystemUtils;
 
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
@@ -111,6 +113,40 @@ public abstract class SubmissionStream<C extends StreamCompletion> {
 	 * {@link #closeWhenQuiet()}, so this has no effect on it.</p>
 	 */
 	public static int quietCommitMicros = SystemUtils.getInt("AR_HARDWARE_QUIET_COMMIT").orElse(10000);
+
+	/**
+	 * Sets {@link #quietCommitMicros} to the given delay until the returned handle is destroyed,
+	 * which restores the delay that was in effect when this was called. Use it with
+	 * try-with-resources, or destroy the handle in a {@code finally} block, so the previous delay
+	 * is restored however the scope ends:
+	 * <pre>{@code
+	 * try (Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60))) {
+	 *     // no open batch is quiet-committed in this scope unless it stays quiet for a minute
+	 * }
+	 * }</pre>
+	 *
+	 * <p>Because every deadline re-reads the delay when it expires (see {@link QuietCommitDeadline}),
+	 * the override also governs deadlines that were scheduled before it. The setting is global, so
+	 * overlapping overrides must be destroyed in the reverse order of their creation. Destroying
+	 * the handle more than once restores the previous delay only the first time.</p>
+	 *
+	 * @param micros the quiet delay, in microseconds, to apply while the handle is live
+	 * @return a handle whose {@link Destroyable#destroy()} restores the previous delay
+	 */
+	public static Destroyable overrideQuietCommit(int micros) {
+		int previous = quietCommitMicros;
+		AtomicBoolean restored = new AtomicBoolean();
+		quietCommitMicros = micros;
+
+		return new Destroyable() {
+			@Override
+			public void destroy() {
+				if (restored.compareAndSet(false, true)) {
+					quietCommitMicros = previous;
+				}
+			}
+		};
+	}
 
 	/**
 	 * How long, in microseconds, a host wait for a submission polls the device's own record of its
