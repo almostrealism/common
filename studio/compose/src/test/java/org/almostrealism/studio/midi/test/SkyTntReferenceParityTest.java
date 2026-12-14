@@ -75,16 +75,20 @@ public class SkyTntReferenceParityTest extends TestSuiteBase {
 	/** Property or environment variable naming the reference fixture file. */
 	private static final String REFERENCE_PROPERTY = "AR_SKYTNT_REFERENCE";
 
-	/** Candidate weight directories; the first that exists is used. */
+	/**
+	 * Default weight directories, the first that exists being used; consulted only when
+	 * {@link #WEIGHTS_PROPERTY} is not set.
+	 */
 	private static final String[] WEIGHT_DIRS = {
-			SystemUtils.getProperty(WEIGHTS_PROPERTY),
 			"/models/skytnt-weights-protobuf",
 			"/Users/Shared/models/skytnt-weights-protobuf"
 	};
 
-	/** Candidate fixture files; the first that exists is used. */
+	/**
+	 * Default fixture files, the first that exists being used; consulted only when
+	 * {@link #REFERENCE_PROPERTY} is not set.
+	 */
 	private static final String[] REFERENCE_FILES = {
-			SystemUtils.getProperty(REFERENCE_PROPERTY),
 			"src/test/resources/midi/skytnt-reference.json",
 			"studio/compose/src/test/resources/midi/skytnt-reference.json"
 	};
@@ -103,11 +107,13 @@ public class SkyTntReferenceParityTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 1800000)
 	public void parityWithPythonReference() throws IOException {
-		File weights = firstExisting(WEIGHT_DIRS, true);
-		File reference = firstExisting(REFERENCE_FILES, false);
-		requireLocalResource("SkyTNT protobuf weights (tried " + Arrays.toString(WEIGHT_DIRS) + ")",
+		String[] weightCandidates = candidates(WEIGHTS_PROPERTY, WEIGHT_DIRS);
+		String[] referenceCandidates = candidates(REFERENCE_PROPERTY, REFERENCE_FILES);
+		File weights = firstExisting(weightCandidates, true);
+		File reference = firstExisting(referenceCandidates, false);
+		requireLocalResource("SkyTNT protobuf weights (tried " + Arrays.toString(weightCandidates) + ")",
 				WEIGHTS_PROPERTY, weights != null);
-		requireLocalResource("SkyTNT reference fixture (tried " + Arrays.toString(REFERENCE_FILES) + ")",
+		requireLocalResource("SkyTNT reference fixture (tried " + Arrays.toString(referenceCandidates) + ")",
 				REFERENCE_PROPERTY, reference != null);
 
 		JsonNode fixture = new ObjectMapper().readTree(reference);
@@ -160,6 +166,31 @@ public class SkyTntReferenceParityTest extends TestSuiteBase {
 				Assert.assertEquals("Event " + event + " step " + step
 						+ " is not the argmax of the observed logits", (int) expected, row[step]);
 			}
+		}
+	}
+
+	/**
+	 * A declared location is the only one looked at: when it does not exist, no default is
+	 * substituted for it, even one that does exist; without a declaration the defaults are tried
+	 * in order.
+	 */
+	@Test(timeout = 10000)
+	public void declaredLocationIsAuthoritative() {
+		String property = "AR_SKYTNT_PARITY_TEST_LOCATION";
+		File existing = new File(System.getProperty("java.io.tmpdir"));
+		String[] defaults = { "/nonexistent/skytnt-default", existing.getPath() };
+
+		Assert.assertArrayEquals(defaults, candidates(property, defaults));
+		Assert.assertEquals(existing, firstExisting(candidates(property, defaults), true));
+
+		String missing = "/nonexistent/skytnt-declared";
+		System.setProperty(property, missing);
+		try {
+			Assert.assertArrayEquals(new String[] { missing }, candidates(property, defaults));
+			Assert.assertNull(firstExisting(candidates(property, defaults), true));
+			Assert.assertNull(firstExisting(candidates(property, defaults), false));
+		} finally {
+			System.clearProperty(property);
 		}
 	}
 
@@ -235,15 +266,28 @@ public class SkyTntReferenceParityTest extends TestSuiteBase {
 	}
 
 	/**
+	 * Returns the paths at which a resource is looked for: only the path named by
+	 * {@code property} when a host declares it, so that a declared location that is missing
+	 * fails rather than being replaced by a default, and otherwise the defaults.
+	 *
+	 * @param property the property or environment variable that declares the location
+	 * @param defaults the paths tried when {@code property} is not set
+	 * @return the candidate paths, in the order they are tried
+	 */
+	private static String[] candidates(String property, String[] defaults) {
+		String declared = SystemUtils.getProperty(property);
+		return declared == null ? defaults : new String[] { declared };
+	}
+
+	/**
 	 * Returns the first candidate path that exists as a directory or as a file.
 	 *
-	 * @param candidates candidate paths, any of which may be null
+	 * @param candidates candidate paths
 	 * @param directory  whether the path must be a directory rather than a file
 	 * @return the first existing candidate, or null if none exists
 	 */
 	private static File firstExisting(String[] candidates, boolean directory) {
 		for (String candidate : candidates) {
-			if (candidate == null) continue;
 			File f = new File(candidate);
 			if (directory ? f.isDirectory() : f.isFile()) return f;
 		}
