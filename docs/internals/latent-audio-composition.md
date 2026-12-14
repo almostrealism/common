@@ -131,7 +131,7 @@ uses today — no production code calls `setNormalizedBlend`.
 AudioComposer composer = twoSourceComposer(new GainDecoder());
 
 PackedCollection latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25)))
-        .evaluateOptimized();
+        .evaluate();
 
 // 0.5 * (1, 2, 3, 4) + 0.25 * (8, 4, 0, -4)
 Assert.assertFalse(composer.isNormalizedBlend());
@@ -170,8 +170,8 @@ than selecting the sources whose score happens to be positive.
 AudioComposer composer = twoSourceComposer(new GainDecoder());
 composer.setNormalizedBlend(true);
 
-double[] near = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluateOptimized().toArray();
-double[] far = composer.getInterpolatedLatent(cp(pack(2.0, 1.0))).evaluateOptimized().toArray();
+double[] near = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluate().toArray();
+double[] far = composer.getInterpolatedLatent(cp(pack(2.0, 1.0))).evaluate().toArray();
 ```
 
 At `(0.5, 0.25)` source A's share is `1 / (1 + e^-0.25) ≈ 0.5622`, composing
@@ -191,7 +191,7 @@ contributions give the plain mean:
 
 ```java
 // LatentAudioCompositionExamplesTest.equalScoresGivePlainMean
-double[] latent = composer.getInterpolatedLatent(cp(pack(-1.0, -1.0))).evaluateOptimized().toArray();
+double[] latent = composer.getInterpolatedLatent(cp(pack(-1.0, -1.0))).evaluate().toArray();
 
 // ((1, 2, 3, 4) + (8, 4, 0, -4)) / 2
 Assert.assertArrayEquals(new double[] { 4.5, 3.0, 1.5, 0.0 }, latent, TOLERANCE);
@@ -205,7 +205,7 @@ blend entirely:
 // LatentAudioCompositionExamplesTest.negativeContributionIsExcluded
 composer.getSource(1).setContribution(-1.0);
 
-double[] latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluateOptimized().toArray();
+double[] latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25))).evaluate().toArray();
 
 Assert.assertArrayEquals(new double[] { 1.0, 2.0, 3.0, 4.0 }, latent, TOLERANCE);
 ```
@@ -224,22 +224,22 @@ exponentials, the total and the division are all `CollectionProducer` compositio
 and the native compiler turns it into a kernel. The only `evaluate` calls are at the top of the
 call stack — the production callers and the tests.
 
-Those boundaries evaluate the latent through `evaluateOptimized()`, not plain `.evaluate()`:
+Those boundaries evaluate the latent through `evaluate()`, which optimizes, not through the unoptimized `evaluateExplicit()`:
 
 ```java
 // Fragment: WRONG for a normalized blend — every reader embeds the shared reductions
-PackedCollection latent = composer.getInterpolatedLatent(cp(position)).evaluate();
+PackedCollection latent = composer.getInterpolatedLatent(cp(position)).evaluateExplicit();
 
 // Fragment: RIGHT — Process.optimize isolates the shared reductions first
-PackedCollection latent = composer.getInterpolatedLatent(cp(position)).evaluateOptimized();
+PackedCollection latent = composer.getInterpolatedLatent(cp(position)).evaluate();
 ```
 
 The reason is the shape of the normalized blend's graph. Each score reduction is read by the
 reference maximum and by its own weight, the reference is read by every weight, and each weight
-is read by its term and by the total. `Producer.evaluate()` does not optimize, so it would inline each reduction into
+is read by its term and by the total. `Producer.evaluateExplicit()` does not optimize, so it would inline each reduction into
 every one of its readers, and the expression grows with the number of sources. In the default
-weighted sum each reduction has a single reader, so plain evaluation would compile the same
-kernel — but the production callers use `evaluateOptimized()` regardless, so switching the blend
+weighted sum each reduction has a single reader, so unoptimized evaluation would compile the same
+kernel — but the production callers use the optimizing `evaluate()` regardless, so switching the blend
 mode never changes which evaluation path is correct.
 
 For the two-source example the two paths still agree numerically; that is what
@@ -247,7 +247,7 @@ For the two-source example the two paths still agree numerically; that is what
 the compiled expression, not the value, that the optimizer protects.
 
 The production boundaries are `AudioGenerator` and `LegacyAudioGenerator`, which call
-`getInterpolatedLatent(cp(position)).evaluateOptimized()` and hand the evaluated latent to the
+`getInterpolatedLatent(cp(position)).evaluate()` and hand the evaluated latent to the
 diffusion generator, and `AudioModulator.project`, which evaluates `getResultant` — see the
 limitation in the next section.
 
@@ -276,7 +276,7 @@ GainDecoder autoencoder = new GainDecoder();
 AudioComposer composer = twoSourceComposer(autoencoder);
 
 PackedCollection latent = composer.getInterpolatedLatent(cp(pack(0.5, 0.25)))
-        .evaluateOptimized();
+        .evaluate();
 PackedCollection audio = autoencoder.decode(cp(latent)).evaluate();
 
 // GainDecoder halves the latent (2.5, 2, 1.5, 1)
@@ -289,12 +289,12 @@ chosen so the example runs on any backend. Because it is a graph transform,
 property of the stub, not of real decoders.
 
 **Current limitation: `AudioModulator.project`.** `AudioModulator.project` calls
-`composer.getResultant(cp(position)).evaluateOptimized()`. With `CompiledModelAutoEncoder`, the
+`composer.getResultant(cp(position)).evaluate()`. With `CompiledModelAutoEncoder`, the
 producer it optimizes is the decoder's lambda, which is not a `Process`; `Process.optimized`
-returns a non-`Process` unchanged, and the lambda then evaluates the latent graph with a plain
-`evaluate`. The latent is therefore **not** optimized on that path. This is harmless in the
+returns a non-`Process` unchanged, and the lambda then evaluates the latent graph with an
+unoptimized `get().evaluate(args)`. The latent is therefore **not** optimized on that path. This is harmless in the
 default weighted sum (single-reader reductions) but would bite a normalized blend. Do not copy
-`getResultant(...).evaluateOptimized()` as the way to decode a composition; use the two-step
+`getResultant(...).evaluate()` as the way to decode a composition; use the two-step
 pattern above.
 
 ---

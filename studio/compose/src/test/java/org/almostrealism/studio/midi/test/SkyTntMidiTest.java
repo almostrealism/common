@@ -693,14 +693,44 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 	//  Helpers
 	// -----------------------------------------------------------------------
 
-	/** Build a synthetic SkyTntMidi instance suitable for fast filter tests. */
+	/**
+	 * Build a synthetic SkyTntMidi instance suitable for fast filter tests. Its embedding
+	 * tables are zero, so every prompt row embeds to the same input.
+	 */
 	static SkyTntMidi buildSyntheticModel(Random weightRng, Random samplerRng) {
-		SkyTntConfig config = new SkyTntConfig(VOCAB, DIM, EPSILON, 10000.0,
+		SkyTntConfig config = syntheticConfig();
+		return buildSyntheticModel(config, createSyntheticWeights(config, weightRng),
+				new PackedCollection(new TraversalPolicy(VOCAB, DIM)),
+				new PackedCollection(new TraversalPolicy(VOCAB, DIM)),
+				samplerRng);
+	}
+
+	/**
+	 * Build a synthetic SkyTntMidi instance at {@link #createRealisticWeights realistic}
+	 * weight scales whose embedding tables are the random ones in its weights, so that
+	 * the logits depend on the tokens of the prompt and of the event being generated.
+	 */
+	static SkyTntMidi buildEmbeddedSyntheticModel(Random weightRng, Random samplerRng) {
+		SkyTntConfig config = syntheticConfig();
+		StateDictionary stateDict = createRealisticWeights(config, weightRng);
+		return buildSyntheticModel(config, stateDict,
+				stateDict.get("net.embed_tokens.weight"),
+				stateDict.get("net_token.embed_tokens.weight"),
+				samplerRng);
+	}
+
+	/** The reduced configuration shared by the synthetic models. */
+	static SkyTntConfig syntheticConfig() {
+		return new SkyTntConfig(VOCAB, DIM, EPSILON, 10000.0,
 				NET_LAYERS, HEADS, FFN, SEQ_LEN,
 				NET_TOKEN_LAYERS, HEADS_TOKEN, FFN_TOKEN);
+	}
 
-		StateDictionary stateDict = createSyntheticWeights(config, weightRng);
-
+	/** Build a synthetic SkyTntMidi instance from the given weights and embedding tables. */
+	private static SkyTntMidi buildSyntheticModel(SkyTntConfig config, StateDictionary stateDict,
+												  PackedCollection netEmbed,
+												  PackedCollection tokenEmbed,
+												  Random samplerRng) {
 		PdslLoader loader = new PdslLoader();
 		PdslNode.Program program = loader.parseResource("/pdsl/midi/skytnt_lm_head.pdsl");
 
@@ -713,8 +743,6 @@ public class SkyTntMidiTest extends TestSuiteBase implements AttentionFeatures {
 		CollectionProducer tokenFreqCis = RotationFeatures.computeRopeFreqs(
 				config.ropeTheta, tokenHeadSize, SEQ_LEN);
 
-		PackedCollection netEmbed = new PackedCollection(new TraversalPolicy(VOCAB, DIM));
-		PackedCollection tokenEmbed = new PackedCollection(new TraversalPolicy(VOCAB, DIM));
 		PackedCollection lmHeadWeight = stateDict.get("lm_head.weight");
 
 		CompiledModel netModel = SkyTntMidi.buildTransformerModel(

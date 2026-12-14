@@ -311,6 +311,23 @@ public abstract class AggregatedProducerComputation extends TraversableRepeatedP
 		return true;
 	}
 
+	/**
+	 * {@inheritDoc}
+	 *
+	 * <p>When inlined, an aggregation emits one combined term for each of the {@link #count}
+	 * elements of the group it reduces (see {@link #computeValueAt(Expression)}), so each output
+	 * element's expression combines {@code count} member emissions. The width is therefore the
+	 * iteration count. The loop-replacement optimization that collapses this to a single read is
+	 * only applied once {@link #prepareScope(ArgumentProvider, KernelStructureContext) a scope is
+	 * prepared} for an isolated computation, so the faithful inlined width is the full count. The
+	 * extremum reductions (maximum and minimum) inherit this: each combines the same
+	 * {@code count} members.</p>
+	 */
+	@Override
+	public long getExpansionWidth() {
+		return Math.max(1L, count);
+	}
+
 	@Override
 	public void prepareScope(ArgumentProvider manager, KernelStructureContext context) {
 		super.prepareScope(manager, context);

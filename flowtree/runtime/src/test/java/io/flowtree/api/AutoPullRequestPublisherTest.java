@@ -480,8 +480,9 @@ public class AutoPullRequestPublisherTest extends TestSuiteBase {
                 "Needed by example-private-app", "tok"));
         assertFalse(guarded.updatePullRequest("widgets/lib", 1, "Title",
                 "See https://github.com/acme/internal-tools/pull/4", "tok"));
-        assertTrue("a refused write never reaches GitHub",
-                github.requests.stream().noneMatch(r -> r.contains("widgets/lib")));
+        assertTrue("a refused write never reaches GitHub; only the target's visibility is read",
+                github.requests.stream().filter(r -> r.contains("widgets/lib"))
+                        .allMatch("GET /repos/widgets/lib"::equals));
         assertTrue(guarded.commentOnPullRequest("acme/example-private-app", 1,
                 "Needed by example-private-app", "tok"));
     }

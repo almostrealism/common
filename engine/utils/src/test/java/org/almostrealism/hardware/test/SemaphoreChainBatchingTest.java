@@ -19,6 +19,7 @@ package org.almostrealism.hardware.test;
 import io.almostrealism.compute.ComputeRequirement;
 import io.almostrealism.concurrent.CompletionConsumer;
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.streams.EvaluableStreamingAdapter;
 import io.almostrealism.streams.Semaphore;
 import io.almostrealism.concurrent.Submittable;
@@ -32,6 +33,7 @@ import org.almostrealism.hardware.MemoryData;
 import org.almostrealism.hardware.OperationListRunner;
 import org.almostrealism.hardware.computations.Assignment;
 import org.almostrealism.hardware.computations.HardwareEvaluable;
+import org.almostrealism.hardware.ctx.SubmissionStream;
 import org.almostrealism.hardware.mem.MemoryDataArgumentMap;
 import org.almostrealism.hardware.metal.MTLCommandQueue;
 import org.almostrealism.hardware.metal.MetalCommandRunner;
@@ -66,6 +68,10 @@ import static org.junit.Assert.assertNull;
  *   regression case where a Metal producer's uncommitted work was read by a synchronous
  *   native consumer.</li>
  * </ul>
+ *
+ * <p>Every test that asserts a commit count lengthens the quiet delay with
+ * {@link SubmissionStream#overrideQuietCommit(int)} for the duration of the test, so a scheduler
+ * stall between two statements cannot quiet-commit the open command buffer and add a commit.</p>
  */
 public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
@@ -85,6 +91,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			int n = 16;
@@ -117,6 +124,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			assertEquals((double) (baseline + 1), (double) runner.getCommitCount());
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 
@@ -136,22 +144,27 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		}
 
 		MetalCommandRunner runner = metal.getCommandRunner();
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
-		// Start from a drained runner, so both dispatches below share one command buffer
-		runner.submit(null, buffer -> { }, null, null).waitFor();
-		long baseline = runner.getCommitCount();
+		try {
+			// Start from a drained runner, so both dispatches below share one command buffer
+			runner.submit(null, buffer -> { }, null, null).waitFor();
+			long baseline = runner.getCommitCount();
 
-		AtomicBoolean firstRan = new AtomicBoolean();
-		Semaphore first = runner.submit(null, buffer -> { }, null, () -> firstRan.set(true));
-		Semaphore second = runner.submit(null, buffer -> { }, null, null);
+			AtomicBoolean firstRan = new AtomicBoolean();
+			Semaphore first = runner.submit(null, buffer -> { }, null, () -> firstRan.set(true));
+			Semaphore second = runner.submit(null, buffer -> { }, null, null);
 
-		Semaphore merged = Semaphore.all(List.of(first, second));
-		assertTrue("Completions of one runner must merge into the later one", merged == second);
-		assertEquals("Merging must not force a commit",
-				(double) baseline, (double) runner.getCommitCount());
+			Semaphore merged = Semaphore.all(List.of(first, second));
+			assertTrue("Completions of one runner must merge into the later one", merged == second);
+			assertEquals("Merging must not force a commit",
+					(double) baseline, (double) runner.getCommitCount());
 
-		merged.waitFor();
-		assertTrue("Waiting on the merged completion must cover the earlier dispatch", firstRan.get());
+			merged.waitFor();
+			assertTrue("Waiting on the merged completion must cover the earlier dispatch", firstRan.get());
+		} finally {
+			quiet.destroy();
+		}
 	}
 
 	/**
@@ -307,6 +320,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			int n = 16;
@@ -337,6 +351,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			}
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 
@@ -937,6 +952,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 
 		boolean aggregation = MemoryDataArgumentMap.enableArgumentAggregation;
 		MemoryDataArgumentMap.enableArgumentAggregation = false;
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
 		try {
 			int n = 16;
@@ -965,6 +981,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 			assertEquals((double) (baseAttributed + 1), (double) attributedWaits());
 		} finally {
 			MemoryDataArgumentMap.enableArgumentAggregation = aggregation;
+			quiet.destroy();
 		}
 	}
 
@@ -1009,15 +1026,21 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		});
 
 		MetalCommandRunner runner = metal.getCommandRunner();
-		long baseline = runner.getCommitCount();
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
-		streaming.request(new Object[0]);
+		try {
+			long baseline = runner.getCommitCount();
 
-		assertEquals((double) baseline, (double) runner.getCommitCount());
-		assertTrue(delivered[0] instanceof PackedCollection);
-		assertTrue(completion[0] != null);
+			streaming.request(new Object[0]);
 
-		completion[0].waitFor();
+			assertEquals((double) baseline, (double) runner.getCommitCount());
+			assertTrue(delivered[0] instanceof PackedCollection);
+			assertTrue(completion[0] != null);
+
+			completion[0].waitFor();
+		} finally {
+			quiet.destroy();
+		}
 
 		PackedCollection result = (PackedCollection) delivered[0];
 
@@ -1065,18 +1088,24 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 		Semaphore[] completion = new Semaphore[1];
 
 		MetalCommandRunner runner = metal.getCommandRunner();
-		long baseline = runner.getCommitCount();
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 
-		wrapper.request(new Object[0], null, (CompletionConsumer<PackedCollection>) (value, c) -> {
-			delivered[0] = value;
-			completion[0] = c;
-		});
+		try {
+			long baseline = runner.getCommitCount();
 
-		assertEquals((double) baseline, (double) runner.getCommitCount());
-		assertTrue(delivered[0] instanceof PackedCollection);
-		assertTrue(completion[0] != null);
+			wrapper.request(new Object[0], null, (CompletionConsumer<PackedCollection>) (value, c) -> {
+				delivered[0] = value;
+				completion[0] = c;
+			});
 
-		completion[0].waitFor();
+			assertEquals((double) baseline, (double) runner.getCommitCount());
+			assertTrue(delivered[0] instanceof PackedCollection);
+			assertTrue(completion[0] != null);
+
+			completion[0].waitFor();
+		} finally {
+			quiet.destroy();
+		}
 
 		PackedCollection direct = ev.evaluate(new Object[0]);
 		PackedCollection expected = direct.repeat(2);
@@ -1267,7 +1296,7 @@ public class SemaphoreChainBatchingTest extends TestSuiteBase {
 	 * {@link MetalCommandRunner#hostCompleteRequesters} across all requesters.
 	 */
 	private static int attributedWaits() {
-		return MetalCommandRunner.hostCompleteRequesters.getCounts()
+		return MetalCommandRunner.hostCompleteRequesters.snapshot().getCounts()
 				.values().stream().mapToInt(Integer::intValue).sum();
 	}
 

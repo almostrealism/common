@@ -19,6 +19,7 @@ from store import (
     FOLLOW_UP_SOURCE_PREFIX,
     GOAL_SOURCE_PREFIX,
     UNSET,
+    ReadySlotTaken,
 )
 
 log = logging.getLogger(__name__)
@@ -184,6 +185,13 @@ def _task_field_error(store, body: dict, task_id: Optional[str] = None,
             if blocker not in pending_ids and not store.get_task(blocker):
                 return f"blocked_by names an unknown task: {blocker}"
     return None
+
+
+def _ready_slot_conflict(refusal: ReadySlotTaken) -> JSONResponse:
+    """Return the 409 response refusing a write that would give a workstream
+    a second open, ready linked task. The body names the workstream and the
+    task holding its ready slot, and says what to do instead."""
+    return JSONResponse(refusal.to_response(), status_code=409)
 
 
 def create_http_app(store, auth_token: Optional[str] = None,
@@ -504,18 +512,21 @@ def create_http_app(store, auth_token: Optional[str] = None,
         field_error = _task_field_error(store, body)
         if field_error:
             return _bad_request(field_error)
-        task = store.create_task(
-            title=title,
-            description=body.get("description") or None,
-            status=status,
-            priority=priority,
-            project_id=body.get("project_id") or None,
-            release_id=body.get("release_id") or None,
-            workstream_id=body.get("workstream_id") or None,
-            stage=body.get("stage") or "backlog",
-            source=(body.get("source") or "person").strip(),
-            blocked_by=body.get("blocked_by") or None,
-        )
+        try:
+            task = store.create_task(
+                title=title,
+                description=body.get("description") or None,
+                status=status,
+                priority=priority,
+                project_id=body.get("project_id") or None,
+                release_id=body.get("release_id") or None,
+                workstream_id=body.get("workstream_id") or None,
+                stage=body.get("stage") or "backlog",
+                source=(body.get("source") or "person").strip(),
+                blocked_by=body.get("blocked_by") or None,
+            )
+        except ReadySlotTaken as refusal:
+            return _ready_slot_conflict(refusal)
         return JSONResponse({"ok": True, "task": task}, status_code=201)
 
     async def get_task(request: Request) -> JSONResponse:
@@ -578,19 +589,22 @@ def create_http_app(store, auth_token: Optional[str] = None,
                 return None
             return coerce(val) if coerce else val
 
-        task = store.update_task(
-            task_id=task_id,
-            title=_field("title", coerce=lambda v: v.strip()),
-            description=_field("description"),
-            status=status if status is not None else UNSET,
-            priority=priority_field,
-            project_id=_field("project_id"),
-            release_id=_field("release_id"),
-            workstream_id=_field("workstream_id"),
-            stage=_field("stage"),
-            source=_field("source", coerce=lambda v: v.strip()),
-            blocked_by=_field("blocked_by"),
-        )
+        try:
+            task = store.update_task(
+                task_id=task_id,
+                title=_field("title", coerce=lambda v: v.strip()),
+                description=_field("description"),
+                status=status if status is not None else UNSET,
+                priority=priority_field,
+                project_id=_field("project_id"),
+                release_id=_field("release_id"),
+                workstream_id=_field("workstream_id"),
+                stage=_field("stage"),
+                source=_field("source", coerce=lambda v: v.strip()),
+                blocked_by=_field("blocked_by"),
+            )
+        except ReadySlotTaken as refusal:
+            return _ready_slot_conflict(refusal)
         if task is None:
             return JSONResponse(
                 {"ok": False, "error": "Task not found"}, status_code=404
@@ -977,7 +991,10 @@ def create_http_app(store, auth_token: Optional[str] = None,
         release, err = _named_release(body)
         if err:
             return err
-        task = store.claim_next(release["id"], workstream_id) if release else None
+        try:
+            task = store.claim_next(release["id"], workstream_id) if release else None
+        except ReadySlotTaken as refusal:
+            return _ready_slot_conflict(refusal)
         return JSONResponse({"ok": True, "task": task})
 
     async def close_out_pending(request: Request) -> JSONResponse:

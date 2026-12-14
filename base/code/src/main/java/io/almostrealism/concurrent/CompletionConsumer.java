@@ -72,4 +72,24 @@ public interface CompletionConsumer<T> extends Consumer<T> {
 	default <S> CompletionConsumer<S> compose(Function<? super S, ? extends T> before) {
 		return (value, completion) -> accept(before.apply(value), completion);
 	}
+
+	/**
+	 * Adapts {@code consumer} to a {@link CompletionConsumer}, the analog of
+	 * {@link Submittable#of(Runnable)} for the receiving side of a delivery. A consumer that
+	 * already accepts completions is returned as it is, and so receives each completion to chain
+	 * on; any other consumer reads what it accepts, so the adapter waits for the completion
+	 * before handing the value over.
+	 *
+	 * @param consumer the consumer to deliver values to
+	 * @param <T>      the type of value consumed
+	 * @return a consumer that accepts a value together with the completion of its contents
+	 */
+	static <T> CompletionConsumer<T> of(Consumer<T> consumer) {
+		if (consumer instanceof CompletionConsumer) return (CompletionConsumer<T>) consumer;
+
+		return (value, completion) -> {
+			if (completion != null) completion.waitFor();
+			consumer.accept(value);
+		};
+	}
 }

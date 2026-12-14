@@ -23,7 +23,7 @@ done) and increments the incident's ``count``. Time-window and repository
 filters, and every count in :meth:`IncidentStore.summary`, are taken over the
 sightings, so a window counts the reports made in it.
 
-The tables are created by schema version 7 (``migrate._SCHEMA_V7``).
+The tables are created by schema version 8 (``migrate._SCHEMA_V8``).
 """
 
 import hashlib

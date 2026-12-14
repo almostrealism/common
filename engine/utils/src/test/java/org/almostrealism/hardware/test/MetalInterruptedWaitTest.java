@@ -17,6 +17,7 @@
 package org.almostrealism.hardware.test;
 
 import io.almostrealism.concurrent.DefaultLatchSemaphore;
+import io.almostrealism.lifecycle.Destroyable;
 import io.almostrealism.streams.Semaphore;
 import org.almostrealism.hardware.HardwareException;
 import org.almostrealism.hardware.ctx.SubmissionStream;
@@ -138,10 +139,9 @@ public class MetalInterruptedWaitTest extends TestSuiteBase {
 			return;
 		}
 
-		int quiet = SubmissionStream.quietCommitMicros;
 		boolean bridges = MetalCommandRunner.enableHostSignaledBridges;
 		MetalCommandRunner.enableHostSignaledBridges = true;
-		SubmissionStream.quietCommitMicros = (int) TimeUnit.SECONDS.toMicros(60);
+		Destroyable quiet = SubmissionStream.overrideQuietCommit((int) TimeUnit.SECONDS.toMicros(60));
 		MetalCommandRunner runner = new MetalCommandRunner(metal.getMtlQueue());
 
 		CountDownLatch blocking = new CountDownLatch(1);
@@ -189,7 +189,7 @@ public class MetalInterruptedWaitTest extends TestSuiteBase {
 			Console.root().removeListener(listener);
 			gate.countDown();
 			runner.destroy();
-			SubmissionStream.quietCommitMicros = quiet;
+			quiet.destroy();
 			MetalCommandRunner.enableHostSignaledBridges = bridges;
 		}
 	}

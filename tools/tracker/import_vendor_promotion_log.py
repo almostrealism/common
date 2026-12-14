@@ -41,6 +41,7 @@ from typing import Iterable, Optional
 IMPORT_NAME = "vendor-promotion-log"
 
 # The seed shipped with the tracker.
+# TODO(review): the master merge re-added 76 log entries absent from this seed; fold them in and delete the dir.
 SEED_PATH = Path(__file__).resolve().parent / "vendor_promotion_log_seed.jsonl"
 
 # The fields of a legacy entry, and the seed key each is stored under.
