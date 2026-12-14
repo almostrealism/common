@@ -620,6 +620,42 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	}
 
 	/**
+	 * A frame count below one would describe an empty or negative shape, so it is
+	 * rejected before any producer is built.
+	 */
+	@Test(timeout = 10000)
+	public void frameResiduesRejectsNonPositiveFrames() {
+		assertResiduesRejected(0, STEADY_FFT);
+		assertResiduesRejected(-1, STEADY_FFT);
+	}
+
+	/**
+	 * A modulus below one has no residues (and zero would divide by zero), so it is
+	 * rejected before any producer is built.
+	 */
+	@Test(timeout = 10000)
+	public void frameResiduesRejectsNonPositiveModulus() {
+		assertResiduesRejected(16, 0);
+		assertResiduesRejected(16, -4);
+	}
+
+	/**
+	 * Asserts that {@link FrequencyToAudioConverter#frameResidues(int, int)} rejects the
+	 * given arguments with an {@link IllegalArgumentException}.
+	 *
+	 * @param frames the number of frames
+	 * @param n      the modulus
+	 */
+	private static void assertResiduesRejected(int frames, int n) {
+		try {
+			new FrequencyToAudioConverter().frameResidues(frames, n);
+			Assert.fail("frameResidues(" + frames + ", " + n + ") should have been rejected");
+		} catch (IllegalArgumentException expected) {
+			// expected
+		}
+	}
+
+	/**
 	 * Asserts that {@code residues[t] == t mod n} for {@code t} in {@code [start, start + count)}.
 	 *
 	 * @param residues the evaluated residues

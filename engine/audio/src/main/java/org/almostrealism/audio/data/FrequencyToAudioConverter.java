@@ -432,8 +432,17 @@ public class FrequencyToAudioConverter implements TemporalFeatures, ConsoleFeatu
 	 * @param frames the number of frames, at least one
 	 * @param n      the modulus, at least one
 	 * @return the producer of the residues, shaped {@code (frames)}
+	 * @throws IllegalArgumentException if {@code frames} or {@code n} is below one, or if
+	 *                                  the covering cycles exceed the largest indexable length
 	 */
 	public CollectionProducer frameResidues(int frames, int n) {
+		if (frames < 1) {
+			throw new IllegalArgumentException("frames must be at least 1, but was " + frames);
+		}
+		if (n < 1) {
+			throw new IllegalArgumentException("n must be at least 1, but was " + n);
+		}
+
 		int cycles = (int) ((frames + (long) n - 1) / n);
 		long length = (long) cycles * n;
 		if (length > Integer.MAX_VALUE) {
