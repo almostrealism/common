@@ -792,6 +792,16 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
      * possibly 0) without getting one. It delivered nothing a person can review,
      * and that is made visible rather than reported as success.</p>
      *
+     * <p>A job whose prompt asks it to act on pull-request review feedback is
+     * reported {@link Status#DEGRADED} — needing attention, with the link of each
+     * thread — while any open pull request of its branch, in the primary or a
+     * dependent repository, still has an unresolved review thread nobody
+     * answered in a repository the job committed nothing to; see
+     * {@link JobWorkOutcome#unaddressedReviewFeedback}. A companion pull
+     * request's threads are otherwise easy to leave untouched while the
+     * primary pull request reads clean. The event stays auto-publishable when
+     * the job did commit elsewhere, so that work still gets its pull request.</p>
+     *
      * <p>A job whose agent reported a {@link BlockReport} is {@link Status#BLOCKED},
      * and that outcome is authoritative over the process exit code: the block is
      * a deliberate, controller-recorded declaration that the agent could not
@@ -863,6 +873,14 @@ public class CodingAgentJobEvent extends JobCompletionEvent {
                     "enforceChanges required a change, but the result was empty: nothing was committed on "
                     + job.getTargetBranch() + " after " + job.getEnforcementAttempt() + " of "
                     + job.getMaxEnforceChangesRetries() + " permitted re-run(s) of the agent.");
+        }
+        List<BranchPullRequests.UnansweredThread> unaddressed = job.workOutcome()
+                .unaddressedReviewFeedback(job.getPrompt(), BranchPullRequests.forJob(job));
+        if (!unaddressed.isEmpty()) {
+            CodingAgentJobEvent event = degraded(job.getTaskId(), job.getTaskString(),
+                    BranchPullRequests.describe(unaddressed));
+            event.withAutoPublishWhenDegraded(job.hasPublishedCommit());
+            return event;
         }
         List<String> abandoned = AbandonedTestRunDetector.findAbandonedRunsForJob(
                 job.getWorkingDirectory(), job.getSessionStartedAt());

@@ -134,6 +134,58 @@ public class InstructionPromptBuilderTest extends TestSuiteBase {
 	}
 
 	/**
+	 * When the branch spans dependent repositories, the prompt lists its open
+	 * pull request in every repository and states that review feedback on any
+	 * of them is in scope, exempting it from the "do not go hunting in
+	 * dependent repositories" warning.
+	 */
+	@Test(timeout = 30000)
+	public void branchPullRequestsAreListedInEveryRepository() {
+		FakeGitHubProxy proxy = new FakeGitHubProxy()
+			.withOpenPullRequest("example-org/app-primary", 11)
+			.withOpenPullRequest("example-lib/framework-dep", 42);
+		String result = new InstructionPromptBuilder()
+			.setPrompt("please resolve issues found in PR comments")
+			.setWorkstreamUrl("http://controller.invalid/api/workstreams/ws-1/jobs/job-1")
+			.setTargetBranch(FakeGitHubProxy.BRANCH)
+			.setWorkingDirectory(FakeGitHubProxy.PRIMARY_PATH)
+			.setDependentRepoPaths(Arrays.asList(FakeGitHubProxy.DEPENDENT_PATH))
+			.setBranchPullRequests(new BranchPullRequests(proxy, FakeGitHubProxy.BRANCH,
+				FakeGitHubProxy.REPOSITORIES))
+			.build();
+		assertTrue("Expected the Pull Requests on This Branch section",
+			result.contains("## Pull Requests on This Branch"));
+		assertTrue("Expected the primary PR with its number and URL",
+			result.contains("`example-org/app-primary` #11 -- https://github.com/example-org/app-primary/pull/11"));
+		assertTrue("Expected the companion PR with its number and URL",
+			result.contains("`example-lib/framework-dep` #42 -- https://github.com/example-lib/framework-dep/pull/42"));
+		assertTrue("Expected review feedback on every PR to be declared in scope",
+			result.contains("Review feedback on ANY of these pull requests is part of this branch's work"));
+		assertTrue("Expected the dependent-repository warning to exempt review feedback",
+			result.contains("resolving it there is in scope"));
+	}
+
+	/**
+	 * A single-repository branch gets no pull-request listing and causes no
+	 * GitHub lookup.
+	 */
+	@Test(timeout = 30000)
+	public void singleRepositoryBranchListsNoPullRequests() {
+		FakeGitHubProxy proxy = new FakeGitHubProxy()
+			.withOpenPullRequest("example-org/app-primary", 11);
+		String result = new InstructionPromptBuilder()
+			.setPrompt("please resolve issues found in PR comments")
+			.setWorkstreamUrl("http://controller.invalid/api/workstreams/ws-1/jobs/job-1")
+			.setTargetBranch(FakeGitHubProxy.BRANCH)
+			.setWorkingDirectory(FakeGitHubProxy.PRIMARY_PATH)
+			.setBranchPullRequests(new BranchPullRequests(proxy, FakeGitHubProxy.BRANCH,
+				FakeGitHubProxy.REPOSITORIES.subList(0, 1)))
+			.build();
+		assertFalse(result.contains("## Pull Requests on This Branch"));
+		assertTrue(proxy.requests.isEmpty());
+	}
+
+	/**
 	 * When dependent repos are present, the commit-message instructions tell the
 	 * agent to write a separate commit.txt at each changed repository's root.
 	 */

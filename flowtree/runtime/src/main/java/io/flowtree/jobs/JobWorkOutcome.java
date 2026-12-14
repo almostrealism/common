@@ -107,6 +107,40 @@ class JobWorkOutcome {
     }
 
     /**
+     * Returns whether the job committed in the repository at {@code repoPath},
+     * the primary repository or a dependent one. A job whose git operations
+     * never ran committed nowhere.
+     *
+     * @param repoPath a repository working directory
+     * @return {@code true} when a commit was made in that repository
+     */
+    boolean committedIn(String repoPath) {
+        GitCommitHandler handler = job.commitHandler();
+        return handler != null && handler.hasCommittedIn(repoPath);
+    }
+
+    /**
+     * Returns the review threads that hold back a job asked to act on review
+     * feedback: unresolved, unanswered threads on the branch's open pull
+     * requests (see {@link BranchPullRequests#unansweredThreads}), except those
+     * in a repository the job committed to, since that commit may be the fix
+     * the thread asked for. A job whose prompt does not
+     * ask for review feedback is not held to them, and its pull requests are
+     * not looked up.
+     *
+     * @param prompt       the job's task prompt
+     * @param pullRequests the branch's pull requests in every repository
+     * @return the threads left unaddressed, empty when there are none
+     */
+    List<BranchPullRequests.UnansweredThread> unaddressedReviewFeedback(
+            String prompt, BranchPullRequests pullRequests) {
+        if (!BranchPullRequests.asksForReviewFeedback(prompt)) return Collections.emptyList();
+        return pullRequests.unansweredThreads().stream()
+                .filter(thread -> !committedIn(thread.pullRequest().repoPath()))
+                .toList();
+    }
+
+    /**
      * Returns whether a job that publishes its work (it has a target branch,
      * performs git operations, and is not a dry run) ended with nothing
      * committed in any repository.

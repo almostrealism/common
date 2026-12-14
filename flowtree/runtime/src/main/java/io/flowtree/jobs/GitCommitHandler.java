@@ -372,6 +372,22 @@ class GitCommitHandler implements ConsoleFeatures {
     }
 
     /**
+     * Returns whether this handler committed in the repository at
+     * {@code repoPath}: the job's working directory (the primary repository,
+     * the JVM's working directory when the job names none) or one of its
+     * dependent repositories.
+     *
+     * @param repoPath a repository working directory
+     * @return {@code true} when a commit was made in that repository
+     */
+    boolean hasCommittedIn(String repoPath) {
+        if (dependentRepoCommits.contains(repoPath)) return true;
+        String primary = job.getWorkingDirectory() != null
+                ? job.getWorkingDirectory() : System.getProperty("user.dir");
+        return primary.equals(repoPath) && commitHash != null && !commitHash.isEmpty();
+    }
+
+    /**
      * Returns the dependent repositories that had changes but did not publish
      * them, each with the reason.
      *

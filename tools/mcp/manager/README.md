@@ -172,6 +172,17 @@ once a review thread is marked resolved its comment vanishes from the
 back) — but a review body has no resolved state, so `github_pr_reviews`
 always has the full history.
 
+On a workstream with dependent repositories, one branch can have a pull request
+in every repository: the primary one and a companion PR in each dependent
+repository. Called without `org`/`repo`, `github_pr_find`,
+`github_pr_review_comments`, `github_pr_reviews` and `github_pr_conversation`
+cover all of them (`companion_prs.py`). `github_pr_find` adds a `prs` list with
+the PR in every repository. The three listing tools label each item with its
+`repo` and `pr_number`, report the total in `count` and give each repository's
+own count in `prs`. Their `pr_number` is optional; when it is left out, the
+branch's open PR is looked up. Passing `org`/`repo` reads that one repository
+only.
+
 The write tools that carry prose — `github_create_pr`, `github_update_pr` and
 `github_pr_reply` — refuse a title, body or comment that carries a private link
 (a claude.ai page link, a bare session id, or an attribution trailer) before the

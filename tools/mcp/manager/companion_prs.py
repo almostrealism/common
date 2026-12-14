@@ -1,0 +1,209 @@
+"""Companion pull requests in a workstream's dependent repositories.
+
+A workstream with dependent repositories works one branch name in several
+repositories at once, so the branch may have an open pull request in each of
+them: the primary repository's and a companion in every dependent one. The PR
+tools (``github_pr_find``, ``github_pr_review_comments``, ``github_pr_reviews``,
+``github_pr_conversation``) resolve the primary repository by default. Left at
+that, an agent asked to resolve review feedback sees the primary PR alone and
+reports "nothing to do" while a companion PR has open threads. The helpers here
+extend a tool's answer to every repository's open PR for the branch, each
+labelled by repository, whenever the caller did not address one repository
+explicitly with ``org``/``repo``.
+
+The module is reached through ``server`` for every GitHub call, so the test
+suite's patches on ``server._github_request`` and friends apply unchanged. It
+is not a ``*_tools`` module: it registers no tools of its own.
+"""
+
+from typing import Callable
+
+import github_api
+
+
+def companion_repos(workstream_id: str, org: str, repo: str) -> list:
+    """List the dependent repositories whose PRs a tool call should cover.
+
+    Args:
+        workstream_id: The workstream named by the caller, or empty to use the
+            one bound to the request's token.
+        org: The caller's explicit org. Any explicit address means the caller
+            asked about one repository, so no companions are added.
+        repo: The caller's explicit repository name.
+
+    Returns:
+        ``(owner, repo)`` tuples for each dependent repository of the
+        workstream that is on GitHub, in configuration order; empty when the
+        call is explicitly addressed, no workstream resolves, or it has no
+        dependent repositories.
+    """
+    if org or repo:
+        return []
+    effective = workstream_id or server._get_token_workstream_id() or ""
+    if not effective:
+        return []
+    ws = server._find_workstream(effective)
+    if not isinstance(ws, dict):
+        return []
+    repos = []
+    for url in ws.get("dependentRepos") or []:
+        parsed = github_api._parse_github_remote(url) if isinstance(url, str) else None
+        if parsed and parsed not in repos:
+            repos.append(parsed)
+    return repos
+
+
+def find_prs(repos: list, branch: str, state: str = "open") -> list:
+    """Look up the pull request for ``branch`` in each of ``repos``.
+
+    The GitHub org used to route the proxy's token is switched to each
+    repository's owner for its lookup and restored afterwards, so the
+    caller's own subsequent requests still go to the primary repository's
+    org.
+
+    Args:
+        repos: ``(owner, repo)`` tuples to search.
+        branch: The branch name shared by every repository.
+        state: The PR state to search for, as in ``_find_pr_by_branch``.
+
+    Returns:
+        One entry per repository: ``repo`` (``owner/name``), ``found``, and
+        for a found PR its ``number``, ``url``, ``title`` and ``state``; an
+        ``error`` instead when the lookup failed.
+    """
+    entries = []
+    for owner, name in repos:
+        entry = {"repo": f"{owner}/{name}", "found": False}
+        if not branch:
+            entry["error"] = "no branch available to locate the companion PR"
+            entries.append(entry)
+            continue
+        lookup = _in_org(owner, lambda o=owner, n=name: server._find_pr_by_branch(
+            o, n, branch, state=state))
+        if not lookup.get("ok"):
+            entry["error"] = lookup.get("error", "PR lookup failed")
+        elif lookup.get("found"):
+            pr = lookup["pr"]
+            entry.update({
+                "found": True,
+                "number": pr.get("number"),
+                "url": pr.get("html_url"),
+                "title": pr.get("title"),
+                "state": pr.get("state"),
+            })
+        entries.append(entry)
+    return entries
+
+
+def resolve_primary_pr(owner: str, repo: str, branch: str,
+                       pr_number: int) -> tuple:
+    """Return the primary repository's PR number, looking it up by branch
+    when the caller passed none.
+
+    Args:
+        owner: The primary repository's owner.
+        repo: The primary repository's name.
+        branch: The branch to look the open PR up by.
+        pr_number: The caller's PR number, or ``0`` to look one up.
+
+    Returns:
+        ``(number, None)`` — ``number`` is ``0`` when the branch has no open
+        PR in the primary repository — or ``(0, error_dict)`` when the
+        lookup could not be made.
+    """
+    if pr_number:
+        return pr_number, None
+    if not branch:
+        return 0, {"ok": False,
+                   "error": "pr_number is required when no branch resolves"}
+    lookup = server._find_open_pr_by_branch(owner, repo, branch)
+    if not lookup.get("ok"):
+        return 0, lookup
+    if not lookup.get("found"):
+        return 0, None
+    return lookup["pr"].get("number") or 0, None
+
+
+def combine(key: str, owner: str, repo: str, pr_number: int, branch: str,
+            companions: list, fetch: Callable[[str, str, int], dict]) -> dict:
+    """Fetch one PR listing (``comments`` or ``reviews``) for the primary PR
+    and every companion PR and merge them into one labelled answer.
+
+    Without companions the primary listing is returned exactly as ``fetch``
+    produced it, so single-repository workstreams see no change. With
+    companions every item carries ``repo`` and ``pr_number``, ``count`` is the
+    total across repositories, and ``prs`` summarizes each repository's PR and
+    its own count — a "0" for the primary PR can never hide a companion's
+    open items.
+
+    Args:
+        key: The list field of ``fetch``'s result to merge.
+        owner: The primary repository's owner.
+        repo: The primary repository's name.
+        pr_number: The primary PR's number, or ``0`` when it has none.
+        branch: The branch shared by every repository.
+        companions: ``(owner, repo)`` tuples from :func:`companion_repos`.
+        fetch: Reads one PR's listing: ``fetch(owner, repo, number)``
+            returning ``{"ok": True, key: [...]}`` or an error dict.
+
+    Returns:
+        The merged result, or the primary error dict when the primary
+        listing itself failed.
+    """
+    primary: dict = fetch(owner, repo, pr_number) if pr_number else {"ok": True, key: []}
+    if not companions or not primary.get("ok", True):
+        if not pr_number and not companions:
+            return {"ok": True, key: [], "count": 0, "found": False,
+                    "note": f"No open PR found for branch '{branch}'"}
+        return primary
+
+    primary_entry = {"repo": f"{owner}/{repo}", "found": bool(pr_number)}
+    if pr_number:
+        primary_entry["number"] = pr_number
+    entries = [(primary_entry, primary)]
+    for entry in find_prs(companions, branch):
+        if not entry.get("found"):
+            entries.append((entry, None))
+            continue
+        c_owner, c_name = entry["repo"].split("/", 1)
+        result = _in_org(c_owner, lambda o=c_owner, n=c_name, num=entry["number"]:
+                         fetch(o, n, num))
+        entries.append((entry, result))
+
+    items = []
+    prs = []
+    for entry, result in entries:
+        summary = dict(entry)
+        if result is not None and not result.get("ok", True):
+            summary["error"] = result.get("error", "request failed")
+        elif result is not None:
+            listed = result.get(key) or []
+            summary["count"] = len(listed)
+            for item in listed:
+                items.append(dict(item, repo=entry["repo"], pr_number=entry.get("number")))
+        prs.append(summary)
+    return {
+        "ok": True,
+        key: items,
+        "count": len(items),
+        "prs": prs,
+        "note": ("This branch has a pull request in more than one repository; "
+                 "every item is labelled with its repo and pr_number. Review "
+                 "feedback on any of these PRs is in scope. Reply with "
+                 "github_pr_reply using that item's org/repo and pr_number."),
+    }
+
+
+def _in_org(owner: str, call: Callable[[], dict]) -> dict:
+    """Run ``call`` with the proxy's GitHub org set to ``owner``, restoring
+    the previous org afterwards."""
+    token = github_api._current_github_org.set(owner)
+    try:
+        return call()
+    finally:
+        github_api._current_github_org.reset(token)
+
+
+# Bound last: the helpers above need ``server`` only when called, and
+# ``server`` may import this module while it loads (see ``pr_lookup``).
+import server  # noqa: E402
