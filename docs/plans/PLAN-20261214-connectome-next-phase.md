@@ -278,13 +278,13 @@ Stage A (parallel; no dependencies on each other)
 Stage B
   S3 replica-batched event-driven check folded into b419fa7a (Q5; no new task)
   S4 simulated-activity dataset generator           (after S2; scale after eccd1bc2)
-  S7 BPTT for RatePopulation                        (after S6 approved)
+  S7 BPTT for RatePopulation                        (after S6 approved; Q11)
   S10 CX heading-bump test                          (after S1; substrate per Q1)
   S11 descending → motor neuron readout on MaleCNS  (after S1; substrate per Q1)
 Stage C
   S5a continuous-input decoder transformer          (after S4)
   S5b decoder sweep: channels × site × real/shuffled (after S5a, S1)
-  S8 trainable cell-type rate model                 (after S7, S4, S1)
+  S8 trainable cell-type rate model                 (after S7, S4, S1; Q10)
   S9 black-box stimulation with PopulationOptimizer (after S2; spiking part after eccd1bc2)
 Stage D — the phase gate
   S13 closed-loop implant prototype on the trained rate model (after S5a, S8, S9, S1, S2)
@@ -552,6 +552,16 @@ event-driven step keeps replicas batched, which this plan proposes adding to `ec
 Every step above except S3 is filed as a backlog task in the release after the current one. None
 is marked ready. Blockers are stated in each task's description rather than set as tracker
 blockers, which only a planner may set, so the owner can adjust the order on approval.
+
+The task descriptions were written with the first draft of this plan, and review has since
+changed S1 (the shared shuffle helper and the `male_cns_cell_types.py --shuffle` options), S4
+(the per-replica protocol gap and the binning by differenced spike counts), S7 (trainable gain,
+bias and optional decay, and the scalar-constructor regression check), S8 (its dependency on S1
+and Q10) and S13 (the whole-type lesion on the rate model). Their tracker descriptions do not yet
+carry those changes; S7's, for example, still asks for a gain gradient that today's
+`RatePopulation` cannot produce. Only a planner may edit them. **Where a description and this
+plan differ, the plan is authoritative**, and each of those five descriptions is to be brought in
+line with it before the task is marked ready.
 
 | Step | Task | Depends on |
 |---|---|---|
