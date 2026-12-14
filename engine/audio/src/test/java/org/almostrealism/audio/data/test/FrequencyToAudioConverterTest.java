@@ -18,6 +18,7 @@ package org.almostrealism.audio.data.test;
 
 import org.almostrealism.audio.data.FrequencyToAudioConverter;
 import org.almostrealism.audio.data.WaveDetails;
+import org.almostrealism.collect.CollectionProducer;
 import org.almostrealism.collect.PackedCollection;
 import org.almostrealism.time.computations.WindowComputation;
 import org.almostrealism.util.TestDepth;
@@ -325,13 +326,19 @@ public class FrequencyToAudioConverterTest extends TestSuiteBase {
 	 * @return the details to convert
 	 */
 	private WaveDetails bandDetails(int frames, int firstFrame, int lastFrame, int... bins) {
-		PackedCollection freqData = new PackedCollection(shape(frames, STEADY_BINS));
+		CollectionProducer index = integers(0, frames * STEADY_BINS);
+		CollectionProducer bin = index.mod(STEADY_BINS);
+		CollectionProducer frame = index.subtract(bin).divide(STEADY_BINS);
 
-		for (int f = firstFrame; f <= lastFrame; f++) {
-			for (int b : bins) {
-				freqData.setMem(f * STEADY_BINS + b, 1.0);
-			}
+		CollectionProducer inSpan = greaterThanOrEqual(frame, c(firstFrame))
+				.multiply(lessThanOrEqual(frame, c(lastFrame)));
+		CollectionProducer inBins = equals(bin, c(bins[0]));
+		for (int i = 1; i < bins.length; i++) {
+			inBins = inBins.add(equals(bin, c(bins[i])));
 		}
+
+		PackedCollection freqData = inSpan.multiply(inBins).evaluate()
+				.reshape(shape(frames, STEADY_BINS));
 
 		WaveDetails details = new WaveDetails("steady", STEADY_SAMPLE_RATE);
 		details.setFreqData(freqData);
