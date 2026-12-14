@@ -274,14 +274,7 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 			 PackedCollection drive = new PackedCollection(shape(2, connectome.getNeuronCount() + 1))) {
 			List<PackedCollection> allocated = new ArrayList<>();
 			try {
-				new ConnectomeNetwork(connectome, drive, ConnectomeNetwork.SYNAPSE_WEIGHT, 2, 150.0, 0, 0) {
-					@Override
-					protected CollectionProducer scheduled(PackedCollection schedule) {
-						allocated.add(getStep());
-						allocated.add(getRing());
-						return super.scheduled(schedule);
-					}
-				}.destroy();
+				stateRecordingNetwork(connectome, drive, allocated).destroy();
 				Assert.fail("Accepted a drive of " + drive.getShape());
 			} catch (IllegalArgumentException expected) {
 				log("rejected=" + expected.getMessage());
@@ -294,6 +287,30 @@ public class ConnectomeNetworkTest extends NeuronConnectomeChecks {
 
 			Assert.assertFalse("The caller's drive was released", drive.isDestroyed());
 		}
+	}
+
+	/**
+	 * Builds a two-replica {@link ConnectomeNetwork} that records the step counter and delay line
+	 * it has allocated at the moment it reads its drive, so a test can check that a constructor
+	 * which rejects the drive releases them. The subclass is anonymous because the constructor
+	 * reads the drive before a named subclass could assign a field of its own, while the list an
+	 * anonymous class captures is available from the start.
+	 *
+	 * @param connectome the connectome to simulate
+	 * @param drive      the caller's drive, one row per step and one column per neuron
+	 * @param allocated  the list that receives the allocated state
+	 * @return the network, if the constructor accepts the drive
+	 */
+	private static ConnectomeNetwork stateRecordingNetwork(NeuronConnectome connectome, PackedCollection drive,
+														   List<PackedCollection> allocated) {
+		return new ConnectomeNetwork(connectome, drive, ConnectomeNetwork.SYNAPSE_WEIGHT, 2, 150.0, 0, 0) {
+			@Override
+			protected CollectionProducer scheduled(PackedCollection schedule) {
+				allocated.add(getStep());
+				allocated.add(getRing());
+				return super.scheduled(schedule);
+			}
+		};
 	}
 
 	/**
