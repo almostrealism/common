@@ -374,6 +374,9 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			"tracker_add_artifact",
 			"tracker_list_artifacts",
 			"tracker_delete_artifact",
+			"incident_report",
+			"incident_list",
+			"incident_summary",
 			"workspace_secret_list_names",
 			"workspace_secret_render_file"
 		));
@@ -456,6 +459,21 @@ public class McpToolDiscoveryTest extends TestSuiteBase {
 			startTestRunParams.contains("branch"));
 		assertTrue("github_start_test_run must declare workstream_id in signature",
 			startTestRunParams.contains("workstream_id"));
+
+		List<String> incidentReportParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "incident_report");
+		for (String param : Arrays.asList("category", "source_kind", "excerpt", "action",
+				"source_location", "beneficiary", "notes", "repo_url")) {
+			assertTrue("incident_report must declare " + param + " in signature",
+				incidentReportParams.contains(param));
+		}
+
+		List<String> incidentSummaryParams =
+			McpToolDiscovery.discoverToolParameters(managerSources, "incident_summary");
+		for (String param : Arrays.asList("days", "category", "source_kind", "repo_url", "since", "until")) {
+			assertTrue("incident_summary must declare " + param + " in signature",
+				incidentSummaryParams.contains(param));
+		}
 
 		List<String> rerunFailedJobsParams =
 			McpToolDiscovery.discoverToolParameters(managerSources, "github_rerun_failed_jobs");

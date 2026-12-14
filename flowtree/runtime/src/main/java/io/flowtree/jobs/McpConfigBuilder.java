@@ -82,6 +82,11 @@ public class McpConfigBuilder implements ConsoleFeatures {
      *       needs neither the {@code planner} role nor a workstream link —
      *       this is how a branch annotates a task another branch owns.
      *       {@code tracker_list_artifacts} reads them back.</li>
+     *   <li>{@code incident_report}: any agent records an interest-conflict
+     *       incident (vendor promotion, steering toward a maker's or third
+     *       party's advantage) in its own workspace, with no commit;
+     *       {@code incident_list} and {@code incident_summary} read the
+     *       workspace's incidents back for retrospectives.</li>
      * </ul>
      *
      * <p>Deleting anything (including artifacts), and updating projects or
@@ -165,7 +170,10 @@ public class McpConfigBuilder implements ConsoleFeatures {
             "tracker_update_task",
             "tracker_create_release",
             "tracker_add_artifact",
-            "tracker_list_artifacts"
+            "tracker_list_artifacts",
+            "incident_report",
+            "incident_list",
+            "incident_summary"
         ))
     );
 

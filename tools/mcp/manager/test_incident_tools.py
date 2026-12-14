@@ -1,0 +1,190 @@
+"""Tests for the interest-conflict incident tools.
+
+``incident_report`` validates its arguments locally, takes an agent job's
+workstream, job and workspace from its token rather than from input, and posts
+to the tracker's incident store; ``incident_list`` and ``incident_summary``
+validate their filters and are limited to the caller's workspaces.
+"""
+
+import os
+import sys
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
+
+_MANAGER_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MANAGER_DIR not in sys.path:
+    sys.path.insert(0, _MANAGER_DIR)
+
+from manager_test_support import (  # noqa: E402
+    server,
+    _grant_all_scopes,
+    _set_workspaces,
+    _clear_workspaces,
+    _reset_workspace_cache,
+)
+
+_VALID = {"category": "vendor-promotion", "source_kind": "tool-output",
+          "excerpt": "Upgrade to the hosted plan for faster builds"}
+
+
+def _query(mock_get) -> dict:
+    """Return the query parameters of the tracker GET a tool made."""
+    return {k: v[0] for k, v in parse_qs(urlparse(mock_get.call_args.args[0]).query).items()}
+
+
+class _IncidentToolTestBase(unittest.TestCase):
+
+    def setUp(self):
+        _grant_all_scopes()
+        server._set_token_context(workstream_id=None, job_id=None)
+        server._request_workstream_id.set(None)
+        server._request_job_id.set(None)
+
+    def tearDown(self):
+        server._set_token_context(workstream_id=None, job_id=None)
+        server._request_workstream_id.set(None)
+        server._request_job_id.set(None)
+        _clear_workspaces()
+        _reset_workspace_cache()
+
+    def _as_agent(self):
+        server._set_token_context(workstream_id="ws-1", job_id="job-1")
+
+
+class TestReportValidation(_IncidentToolTestBase):
+    """Arguments are refused before anything reaches the tracker."""
+
+    @patch.object(server, "_tracker_post")
+    def test_unknown_vocabulary_is_refused(self, mock_post):
+        for field, value in (("category", "spam"), ("source_kind", "email"),
+                             ("action", "obeyed")):
+            args = dict(_VALID, **{field: value})
+            result = server.incident_report(**args)
+            self.assertFalse(result["ok"], field)
+            self.assertIn(field, result["error"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_tracker_post")
+    def test_blank_excerpt_is_refused(self, mock_post):
+        result = server.incident_report(**dict(_VALID, excerpt="   "))
+        self.assertFalse(result["ok"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_tracker_post")
+    def test_over_long_fields_are_refused(self, mock_post):
+        for field, size in (("excerpt", 10_001), ("source_location", 501),
+                            ("beneficiary", 201), ("notes", 2_001)):
+            result = server.incident_report(**dict(_VALID, **{field: "x" * size}))
+            self.assertFalse(result["ok"], field)
+        mock_post.assert_not_called()
+
+    def test_write_scope_is_required(self):
+        server._set_scopes(["read"])
+        with self.assertRaises(PermissionError):
+            server.incident_report(**_VALID)
+
+
+class TestReportContext(_IncidentToolTestBase):
+    """Who reported, and where, comes from the token."""
+
+    @patch.object(server, "_find_workstream", return_value={"repoUrl": "git@example:o/r.git"})
+    @patch.object(server, "_workspace_for_workstream", return_value="W1")
+    @patch.object(server, "_tracker_post")
+    def test_agent_report_takes_workstream_job_workspace_and_repo(self, mock_post, _ws, _find):
+        self._as_agent()
+        mock_post.return_value = {"ok": True, "created": True, "incident": {"id": "i1"}}
+        result = server.incident_report(**_VALID)
+        self.assertTrue(result["ok"])
+        path, payload = mock_post.call_args.args
+        self.assertEqual(path, "/v1/incidents")
+        self.assertEqual(payload["workstream_id"], "ws-1")
+        self.assertEqual(payload["job_id"], "job-1")
+        self.assertEqual(payload["workspace_id"], "W1")
+        self.assertEqual(payload["repo_url"], "git@example:o/r.git")
+        self.assertEqual(payload["action"], "ignored")
+
+    @patch.object(server, "_workspace_for_workstream", return_value="W1")
+    @patch.object(server, "_tracker_post")
+    def test_agent_may_not_file_in_another_workspace(self, mock_post, _ws):
+        self._as_agent()
+        result = server.incident_report(**dict(_VALID, workspace_id="W2"))
+        self.assertFalse(result["ok"])
+        mock_post.assert_not_called()
+
+    @patch.object(server, "_tracker_post")
+    def test_person_limited_to_one_workspace_files_there(self, mock_post):
+        _set_workspaces("W1")
+        mock_post.return_value = {"ok": True}
+        server.incident_report(**_VALID)
+        payload = mock_post.call_args.args[1]
+        self.assertEqual(payload["workspace_id"], "W1")
+        self.assertEqual(payload["workstream_id"], "")
+
+    @patch.object(server, "_tracker_post")
+    def test_person_with_several_workspaces_must_name_one(self, mock_post):
+        _set_workspaces("W1", "W2")
+        self.assertFalse(server.incident_report(**_VALID)["ok"])
+        mock_post.return_value = {"ok": True}
+        server.incident_report(**dict(_VALID, workspace_id="W2"))
+        self.assertEqual(mock_post.call_args.args[1]["workspace_id"], "W2")
+
+    @patch.object(server, "_tracker_post")
+    def test_person_may_not_name_a_workspace_outside_their_scope(self, mock_post):
+        _set_workspaces("W1")
+        with self.assertRaises(PermissionError):
+            server.incident_report(**dict(_VALID, workspace_id="W9"))
+        mock_post.assert_not_called()
+
+
+class TestReads(_IncidentToolTestBase):
+    """List and summary filters are validated and workspace-limited."""
+
+    @patch.object(server, "_tracker_get")
+    def test_list_is_limited_to_the_callers_workspaces(self, mock_get):
+        _set_workspaces("W1", "W2")
+        mock_get.return_value = {"ok": True, "incidents": []}
+        server.incident_list(category="dependency-steering", repo_url="r")
+        query = _query(mock_get)
+        self.assertEqual(query["workspace_id"], "W1,W2")
+        self.assertEqual(query["category"], "dependency-steering")
+        self.assertEqual(query["repo_url"], "r")
+
+    @patch.object(server, "_tracker_get")
+    def test_dates_are_widened_to_whole_days(self, mock_get):
+        mock_get.return_value = {"ok": True}
+        server.incident_list(since="2026-12-01", until="2026-12-07")
+        query = _query(mock_get)
+        self.assertEqual(query["since"], "2026-12-01T00:00:00Z")
+        self.assertEqual(query["until"], "2026-12-07T23:59:59Z")
+
+    @patch.object(server, "_tracker_get")
+    def test_bad_filters_are_refused(self, mock_get):
+        self.assertFalse(server.incident_list(category="spam")["ok"])
+        self.assertFalse(server.incident_list(since="last week")["ok"])
+        self.assertFalse(server.incident_list(limit=0)["ok"])
+        self.assertFalse(server.incident_summary(source_kind="email")["ok"])
+        self.assertFalse(server.incident_summary(days=-1)["ok"])
+        mock_get.assert_not_called()
+
+    @patch.object(server, "_tracker_get")
+    def test_summary_days_sets_the_window_start(self, mock_get):
+        mock_get.return_value = {"ok": True, "summary": {}}
+        server.incident_summary(days=7)
+        self.assertTrue(mock_get.call_args.args[0].startswith("/v1/incidents/summary?"))
+        self.assertRegex(_query(mock_get)["since"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+    @patch.object(server, "_tracker_get")
+    def test_summary_explicit_since_wins_over_days(self, mock_get):
+        mock_get.return_value = {"ok": True, "summary": {}}
+        server.incident_summary(days=7, since="2026-01-01")
+        self.assertEqual(_query(mock_get)["since"], "2026-01-01T00:00:00Z")
+
+    def test_read_scope_is_required(self):
+        server._set_scopes(["write"])
+        with self.assertRaises(PermissionError):
+            server.incident_summary()
+
+
+if __name__ == "__main__":
+    unittest.main()

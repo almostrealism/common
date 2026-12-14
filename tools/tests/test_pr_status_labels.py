@@ -128,8 +128,7 @@ class DeriveTest(unittest.TestCase):
         marker and no submitter is the loop settling — the controller starts the
         test run — not a run that finished without sending an agent, so it reads
         as ``ci: auto-review`` rather than ``ci: needs attention``. A settle on a
-        *failed* validate run is not hidden: a gate (the vendor-promotion-log
-        check among them) still failed and no agent will fix ignored content, so
+        *failed* validate run is not hidden: a gate still failed and no agent will fix ignored content, so
         a person must look."""
         settled = self.derive(
             validate_run=run("pull_request", conclusion="success"),

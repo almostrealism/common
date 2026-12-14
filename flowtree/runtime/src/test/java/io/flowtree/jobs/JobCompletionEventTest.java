@@ -194,7 +194,7 @@ public class JobCompletionEventTest extends TestSuiteBase {
 	@Test(timeout = 30000)
 	public void onlyIgnoredChangesSettlesTheLoopAndSurvivesSerialization() {
 		JobCompletionEvent ignored = JobCompletionEvent.success("j", "review")
-				.withGitInfo("feature/x", "abc", Arrays.asList("docs/internals/vendor-promotion-log/e.md"), null, true)
+				.withGitInfo("feature/x", "abc", Arrays.asList("docs/internals/generated-inventory/e.md"), null, true)
 				.withOnlyIgnoredChanges(true);
 		assertTrue("an ignored-only commit settles the loop", ignored.isSettledWithoutReview());
 		assertFalse("but it is not change-free", ignored.isSuccessWithoutChanges());

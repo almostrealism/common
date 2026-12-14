@@ -186,12 +186,15 @@ def _task_field_error(store, body: dict, task_id: Optional[str] = None,
     return None
 
 
-def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
+def create_http_app(store, auth_token: Optional[str] = None,
+                    incident_store=None) -> Starlette:
     """Create the Starlette application for ar-tracker.
 
     Args:
         store: A TrackerStore instance.
         auth_token: Optional bearer token. If None, the API is open.
+        incident_store: Optional IncidentStore; when given, the incident
+            routes of :mod:`incident_api` are served beside the tracker's.
 
     Returns:
         A Starlette application.
@@ -1105,5 +1108,9 @@ def create_http_app(store, auth_token: Optional[str] = None) -> Starlette:
         Route("/v1/follow-up-tasks", file_follow_up_task, methods=["POST"]),
         Route("/v1/import", bulk_import, methods=["POST"]),
     ]
+    if incident_store is not None:
+        # Imported here: incident_api imports this module's helpers.
+        from incident_api import incident_routes
+        routes += incident_routes(incident_store, _check_auth, _json_body)
 
     return Starlette(routes=routes)

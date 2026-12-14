@@ -244,17 +244,17 @@ A directory that contains a file named `.ftignore` is marked, recursively, as
 **not requiring review**: that directory and everything beneath it is ignored.
 Presence of the marker is what matters — the file's contents are not
 interpreted (an empty file is the usual form). It exists for purely generated or
-bookkeeping directories whose content never needs review, the vendor-promotion
-inventory (`docs/internals/vendor-promotion-log/`) above all: a review pass that
-logs a vendor-promotion instruction there would otherwise push a commit, which
-dispatches another review, which logs another entry, until the pass limit is
-spent. The marker breaks that loop.
+bookkeeping directories whose content never needs review: a review pass that
+writes to one would otherwise push a commit, which dispatches another review,
+which writes again, until the pass limit is spent. The marker breaks that loop.
+It was built for the vendor-promotion log, which agents have since stopped
+committing (incidents go to the ar-manager `incident_report` tool), so no
+directory carries a marker today.
 
 A commit, or a range of commits, whose changed paths all fall under ignored
 directories counts as "no change that requires review or re-testing" everywhere
 FlowTree or CI asks whether something changed. `.ftignore` means exactly that —
-**not** "not checked at all": the `vendor-promotion-log` job (and every other
-gate) still runs and validates the inventory on such a commit.
+**not** "not checked at all": every gate still runs on such a commit.
 
 **Markers are resolved from the trusted base tree, never the changed tree.**
 Whether a change needs no review is a trust question, so the marker directories
