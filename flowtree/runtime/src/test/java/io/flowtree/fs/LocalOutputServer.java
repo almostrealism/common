@@ -37,9 +37,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  *
  * <p>{@link OutputServer#init} registers the started server as the JVM-wide
  * current server; tests that use this fixture snapshot and restore that
- * singleton through {@link OutputServerState}. The server's accept thread blocks
- * on its socket for the rest of the JVM's life, because {@link OutputServer}
- * offers no way to stop it.
+ * singleton through {@link OutputServerState}. Every started server runs an
+ * accept thread on a listening socket; tests must {@link OutputServer#close()}
+ * each one when they finish so neither outlives the test.
  */
 final class LocalOutputServer {
 

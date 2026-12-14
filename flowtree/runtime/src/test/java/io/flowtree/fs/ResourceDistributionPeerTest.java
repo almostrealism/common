@@ -67,10 +67,19 @@ public class ResourceDistributionPeerTest extends ResourceDistributionStaticStat
 		task.setInvalidateListener(announcements::incrementAndGet);
 	}
 
-	/** Restores the current server captured before the test. */
+	/**
+	 * Closes the server started for the test, so its accept thread and socket do
+	 * not outlive it, and restores the current server captured before the test.
+	 *
+	 * @throws IOException if the server socket cannot be closed
+	 */
 	@After
-	public void restoreServer() {
-		OutputServerState.setCurrentServer(savedServer);
+	public void restoreServer() throws IOException {
+		try {
+			server.close();
+		} finally {
+			OutputServerState.setCurrentServer(savedServer);
+		}
 	}
 
 	/**

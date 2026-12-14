@@ -31,14 +31,18 @@ import java.io.Externalizable;
 import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
+import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Tests for an {@link OutputServer} that has been fully initialised against a
@@ -54,6 +58,9 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 
 	/** The current-server singleton captured before each test. */
 	private OutputServer savedCurrent;
+
+	/** The servers started by the running test, closed after it. */
+	private final List<OutputServer> servers = new ArrayList<>();
 
 	/**
 	 * An output and query handler that {@link OutputServer} instantiates by
@@ -92,10 +99,35 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 		savedCurrent = OutputServer.getCurrentServer();
 	}
 
-	/** Restores the current-server singleton captured before the test. */
+	/**
+	 * Closes every server the test started, so no accept thread or listening
+	 * socket outlives it, and restores the current-server singleton captured
+	 * before the test.
+	 *
+	 * @throws IOException if a server socket cannot be closed
+	 */
 	@After
-	public void restoreCurrentServer() {
-		OutputServerState.setCurrentServer(savedCurrent);
+	public void closeServersAndRestoreCurrent() throws IOException {
+		try {
+			for (OutputServer server : servers) {
+				server.close();
+				Assert.assertTrue(server.isClosed());
+			}
+		} finally {
+			servers.clear();
+			OutputServerState.setCurrentServer(savedCurrent);
+		}
+	}
+
+	/**
+	 * Records a server the test started so that it is closed after the test.
+	 *
+	 * @param server the started server
+	 * @return the same server
+	 */
+	private OutputServer started(OutputServer server) {
+		servers.add(server);
+		return server;
 	}
 
 	/**
@@ -108,7 +140,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void initRegistersServerAndCreatesOutputTable() throws IOException {
-		OutputServer server = LocalOutputServer.start();
+		OutputServer server = started(LocalOutputServer.start());
 
 		Assert.assertSame(server, OutputServer.getCurrentServer());
 		Assert.assertEquals("output", server.getTable());
@@ -129,7 +161,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 		Properties p = LocalOutputServer.properties(LocalOutputServer.databaseUri());
 		p.setProperty("db.tables.output", "chunks");
 
-		OutputServer server = LocalOutputServer.start(p);
+		OutputServer server = started(LocalOutputServer.start(p));
 		server.accept(new JobOutput("in-chunks", "u", "p", "x"));
 
 		Assert.assertEquals("chunks", server.getTable());
@@ -147,7 +179,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void acceptStoresOutputWithoutAuthentication() throws IOException {
-		OutputServer server = LocalOutputServer.start();
+		OutputServer server = started(LocalOutputServer.start());
 
 		JobOutput first = new JobOutput("task-1", "nobody", "wrong", "first result");
 		first.setTime(40);
@@ -177,7 +209,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void storeOutputMapUsesKeyAsTime() throws IOException {
-		OutputServer server = LocalOutputServer.start();
+		OutputServer server = started(LocalOutputServer.start());
 
 		Map<String, String> outputs = new HashMap<>();
 		outputs.put("1234", new JobOutput("from-map", "u", "p", "mapped").encode());
@@ -201,7 +233,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 		p.setProperty("db.handler", RecordingHandler.class.getName());
 		RecordingHandler.last = null;
 
-		OutputServer server = LocalOutputServer.start(p);
+		OutputServer server = started(LocalOutputServer.start(p));
 		RecordingHandler handler = RecordingHandler.last;
 		Assert.assertNotNull("the configured handler must be instantiated", handler);
 
@@ -232,7 +264,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void addedOutputHandlerIsNotified() throws IOException {
-		OutputServer server = LocalOutputServer.start();
+		OutputServer server = started(LocalOutputServer.start());
 		RecordingHandler handler = new RecordingHandler();
 
 		server.addOutputHandler(handler);
@@ -252,7 +284,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 		Properties p = LocalOutputServer.properties(LocalOutputServer.databaseUri());
 		p.setProperty("db.handler", "io.flowtree.fs.NoSuchHandler");
 
-		OutputServer server = LocalOutputServer.start(p);
+		OutputServer server = started(LocalOutputServer.start(p));
 		server.accept(new JobOutput("still-stored", "u", "p", "x"));
 
 		Assert.assertTrue(LocalOutputServer.select(server, DatabaseConnection.tidColumn,
@@ -272,7 +304,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 		Properties p = LocalOutputServer.properties(uri);
 		p.setProperty("db.test", "true");
 
-		OutputServer server = LocalOutputServer.start(p);
+		OutputServer server = started(LocalOutputServer.start(p));
 		server.accept(new JobOutput("dropped", "u", "p", "x"));
 		LocalOutputServer.execute(uri, "INSERT INTO output (tid) VALUES ('direct')");
 
@@ -288,7 +320,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void socketQueryReturnsMatchingRows() throws Exception {
-		OutputServer server = LocalOutputServer.start();
+		OutputServer server = started(LocalOutputServer.start());
 		server.accept(new JobOutput("wanted", "u", "p", "x"));
 		server.accept(new JobOutput("other", "u", "p", "x"));
 
@@ -312,7 +344,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 		LocalOutputServer.execute(uri,
 				"CREATE TABLE users (usr varchar(64), passwd varchar(64), uid numeric(8,0))",
 				"INSERT INTO users VALUES ('alice', 'secret', 7)");
-		OutputServer server = LocalOutputServer.start(LocalOutputServer.properties(uri));
+		OutputServer server = started(LocalOutputServer.start(LocalOutputServer.properties(uri)));
 
 		send(server, new JobOutput("accepted", "alice", "secret", "good"));
 		send(server, new JobOutput("wrong-password", "alice", "guess", "bad"));
@@ -333,7 +365,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void serverSurvivesEmptyConnection() throws Exception {
-		OutputServer server = LocalOutputServer.start();
+		OutputServer server = started(LocalOutputServer.start());
 		server.accept(new JobOutput("present", "u", "p", "x"));
 
 		try (Socket s = connect(server)) {
@@ -355,7 +387,7 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 	 */
 	@Test(timeout = 30000)
 	public void serverKeepsServingAfterRejectedRequests() throws Exception {
-		OutputServer server = LocalOutputServer.start();
+		OutputServer server = started(LocalOutputServer.start());
 		server.accept(new JobOutput("present", "u", "p", "x"));
 
 		sendClassName(server, "io.flowtree.fs.NoSuchRequest");
@@ -380,12 +412,70 @@ public class OutputServerDatabaseTest extends TestSuiteBase {
 			Properties p = LocalOutputServer.properties(LocalOutputServer.databaseUri());
 			p.setProperty("db.handler", handler);
 
-			OutputServer server = LocalOutputServer.start(p);
+			OutputServer server = started(LocalOutputServer.start(p));
 			server.accept(new JobOutput("with-" + handler, "u", "p", "x"));
 
 			Assert.assertEquals(handler, Collections.singleton("with-" + handler), LocalOutputServer.select(server,
 					DatabaseConnection.tidColumn, DatabaseConnection.uidColumn, null).keySet());
 		}
+	}
+
+	/**
+	 * Closing a server stops its accept thread and releases its port, so a client
+	 * can no longer connect, while in-process storage keeps working. A second
+	 * close has no effect, and a server that was never initialised reports itself
+	 * open and can be closed without error.
+	 *
+	 * @throws Exception if the server cannot be started or closed
+	 */
+	@Test(timeout = 30000)
+	public void closeStopsAcceptingConnections() throws Exception {
+		Set<Thread> before = acceptThreads();
+		OutputServer server = started(LocalOutputServer.start());
+		int port = OutputServerState.localPort(server);
+		Set<Thread> owned = acceptThreads();
+		owned.removeAll(before);
+		Assert.assertEquals(1, owned.size());
+		Assert.assertFalse(server.isClosed());
+
+		server.close();
+		Assert.assertTrue(server.isClosed());
+		server.close();
+		Assert.assertTrue(server.isClosed());
+
+		try (Socket s = new Socket(InetAddress.getLoopbackAddress(), port)) {
+			Assert.fail("a closed server must refuse connections, but accepted " + s);
+		} catch (ConnectException expected) {
+			Assert.assertNotNull(expected.getMessage());
+		}
+
+		long deadline = System.currentTimeMillis() + 10000;
+		Thread acceptThread = owned.iterator().next();
+		acceptThread.join(Math.max(1, deadline - System.currentTimeMillis()));
+		Assert.assertFalse("the accept thread must exit once the socket is closed", acceptThread.isAlive());
+
+		server.accept(new JobOutput("after-close", "u", "p", "x"));
+		Assert.assertTrue(LocalOutputServer.select(server, DatabaseConnection.tidColumn,
+				DatabaseConnection.uidColumn, null).containsKey("after-close"));
+
+		OutputServer uninitialised = new OutputServer();
+		Assert.assertFalse(uninitialised.isClosed());
+		uninitialised.close();
+		Assert.assertFalse(uninitialised.isClosed());
+	}
+
+	/**
+	 * Returns the live threads currently running an {@link OutputServer} accept
+	 * loop, identified by the name the server gives them. Comparing the set before
+	 * and after a server starts isolates that server's own thread from any started
+	 * elsewhere in the JVM.
+	 *
+	 * @return the live accept threads
+	 */
+	private static Set<Thread> acceptThreads() {
+		return Thread.getAllStackTraces().keySet().stream()
+				.filter(t -> t.isAlive() && "DB Server Thread".equals(t.getName()))
+				.collect(Collectors.toCollection(HashSet::new));
 	}
 
 	/**

@@ -72,10 +72,19 @@ public class DistributedResourceDatabaseTest extends ResourceDistributionStaticS
 		server = LocalOutputServer.startWithNodeServer();
 	}
 
-	/** Restores the current server captured before the test. */
+	/**
+	 * Closes the server started for the test, so its accept thread and socket do
+	 * not outlive it, and restores the current server captured before the test.
+	 *
+	 * @throws IOException if the server socket cannot be closed
+	 */
 	@After
-	public void restoreServer() {
-		OutputServerState.setCurrentServer(savedServer);
+	public void restoreServer() throws IOException {
+		try {
+			server.close();
+		} finally {
+			OutputServerState.setCurrentServer(savedServer);
+		}
 	}
 
 	/**
@@ -536,6 +545,13 @@ public class DistributedResourceDatabaseTest extends ResourceDistributionStaticS
 	/**
 	 * A distribution job encodes the least-replicated stored chunk, carrying its
 	 * URI, index and data. With nothing stored, there is nothing to encode.
+	 *
+	 * <p>This characterizes the current output, which is a known defect tracked
+	 * in the project's backlog: it separates entries with {@code :} and {@code =},
+	 * not the {@link io.flowtree.job.JobFactory#ENTRY_SEPARATOR} and
+	 * {@link io.flowtree.job.JobFactory#KEY_VALUE_SEPARATOR} the job decoder
+	 * splits on, so a receiving node cannot rebuild the job. When the encoder is
+	 * fixed, a round trip through the decoder should replace this assertion.
 	 */
 	@Test(timeout = 30000)
 	public void jobEncodesStoredChunk() {
@@ -547,7 +563,6 @@ public class DistributedResourceDatabaseTest extends ResourceDistributionStaticS
 
 		String encoded = new ResourceDistributionTask.ResourceDistributionJob(task).encode();
 
-		// TODO(review): this pins ':'/'=' separators, but job decoding splits on '::'/':=' so a receiver cannot decode it.
 		Assert.assertEquals(ResourceDistributionTask.ResourceDistributionJob.class.getName()
 				+ ":uri=resource:///chunk:i=0:RAW:hello", encoded);
 	}
