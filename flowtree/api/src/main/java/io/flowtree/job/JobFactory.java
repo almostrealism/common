@@ -216,6 +216,38 @@ public interface JobFactory {
     }
 
     /**
+     * Throws when {@code key} and {@code value} cannot be written as the unencoded
+     * entry {@code ::key:=value} and decoded back as exactly that entry.
+     *
+     * <p>Most values are Base64-encoded before they are written, so their text cannot
+     * meet the separators. A value written as it is, such as a required label, must
+     * leave the entry boundaries where {@link #encode()} put them, so that the
+     * receiving node decodes exactly the entries that were written. That rules out a
+     * key that is empty, contains {@link #ENTRY_SEPARATOR} or
+     * {@link #KEY_VALUE_SEPARATOR}, starts with {@code /} or ends with {@code :}, and
+     * a value that contains {@link #ENTRY_SEPARATOR} or ends with {@code :} or
+     * {@code \}. Each of these makes {@link #nextEntrySeparator(String, int)} or the
+     * key/value split find a boundary other than the one written.</p>
+     *
+     * @param key   the entry's key
+     * @param value the entry's value; {@code null} is never written and is accepted
+     * @throws IllegalArgumentException if the entry would not decode as written
+     */
+    static void requireUnencodedEntry(String key, String value) {
+        if (key == null || key.isEmpty() || key.contains(ENTRY_SEPARATOR)
+                || key.contains(KEY_VALUE_SEPARATOR) || key.startsWith("/") || key.endsWith(":")) {
+            throw new IllegalArgumentException("'" + key + "' cannot be written as an unencoded wire key: it must"
+                    + " be non-empty, contain neither " + ENTRY_SEPARATOR + " nor " + KEY_VALUE_SEPARATOR
+                    + ", and neither start with / nor end with :");
+        }
+
+        if (value != null && (value.contains(ENTRY_SEPARATOR) || value.endsWith(":") || value.endsWith("\\"))) {
+            throw new IllegalArgumentException("The value of '" + key + "' cannot be written unencoded:"
+                    + " it must not contain " + ENTRY_SEPARATOR + " or end with : or \\");
+        }
+    }
+
+    /**
      * Returns a human-readable name for the task represented by this factory.
      *
      * <p>The name is used for logging and monitoring purposes and does not need

@@ -1235,8 +1235,10 @@ jobs:
   # task with tracker_add_artifact (never closing), lists candidate already-fixed
   # tasks against origin/master with their fixing commit for a person to close,
   # raises master-blocking and recurring tasks (giving master blockers the active
-  # release and the `ready` stage, as master-fix does), and posts a ranked
-  # shortlist with send_message. Closing a task and promoting a non-blocking one
+  # release and the `ready` stage, as master-fix does), files backlog tasks for
+  # review comments left unresolved on PRs merged within a window derived from
+  # min-interval-days (the builder's LOOKBACK_DAYS/LOOKBACK_SINCE), and posts a
+  # ranked shortlist with send_message. Closing a task and promoting a non-blocking one
   # to `ready` stay with a person. It holds the `planner` role so it can edit
   # tasks it does not own (it owns none). Daily, because the backlog grows every
   # day; a pilot like flaky-qa/concept-qa/generalization-qa, gated by the shared

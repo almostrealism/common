@@ -28,7 +28,8 @@ package org.almostrealism.persist.assets;
  *   <li><strong>name:</strong> File name of the asset</li>
  *   <li><strong>url:</strong> Download URL (optional for local-only assets)</li>
  *   <li><strong>size:</strong> File size in bytes</li>
- *   <li><strong>md5:</strong> MD5 checksum for verification (optional)</li>
+ *   <li><strong>md5:</strong> MD5 checksum for verification (optional, legacy)</li>
+ *   <li><strong>sha256:</strong> SHA-256 checksum for verification (optional, preferred over md5)</li>
  * </ul>
  *
  * @see AssetGroupInfo
@@ -46,6 +47,9 @@ public class AssetInfo {
 
 	/** MD5 hex-digest for integrity verification, or {@code null} if not available. */
 	private String md5;
+
+	/** SHA-256 hex-digest for integrity verification, or {@code null} if not available. */
+	private String sha256;
 
 	/**
 	 * Creates an empty AssetInfo. Properties must be set via setters.
@@ -123,5 +127,22 @@ public class AssetInfo {
 	 */
 	public void setMd5(String md5) {
 		this.md5 = md5;
+	}
+
+	/**
+	 * Returns the SHA-256 checksum for verification, or null if not available.
+	 * When present it is preferred over {@link #getMd5()}.
+	 *
+	 * @return The SHA-256 hex digest, or null if not available
+	 */
+	public String getSha256() { return sha256; }
+
+	/**
+	 * Sets the SHA-256 checksum for file verification.
+	 *
+	 * @param sha256 The SHA-256 hex digest
+	 */
+	public void setSha256(String sha256) {
+		this.sha256 = sha256;
 	}
 }

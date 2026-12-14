@@ -113,6 +113,22 @@ class SubmitAgentJobOutcomeTest(unittest.TestCase):
         self.assertIn("state=failure", call)
         self.assertIn("context=remediation-cap", call)
 
+    def test_a_dependent_repo_skip_marks_the_head_commit_as_a_companion(self):
+        """The controller skips the review of a branch another repository's
+        workstream owns; the head is marked so the labeller shows ci: companion
+        rather than claiming a review agent was sent."""
+        result = self.submit_marking_the_cap(
+            '{"skipped":true,"matchedAsDependentRepo":true,"workstreamId":"ws-9"}')
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("submitted=false", self.outputs())
+        with open(self.gh_log) as f:
+            call = f.read()
+        self.assertIn("/repos/o/r/statuses/abc123", call)
+        self.assertIn("state=success", call)
+        self.assertIn("context=dependent-repo", call)
+        self.assertIn("ws-9", call)
+        self.assertNotIn("context=remediation-cap", call)
+
     def test_another_skip_does_not_mark_the_head_commit(self):
         result = self.submit_marking_the_cap('{"skipped":true,"reason":"a newer job exists"}')
         self.assertEqual(0, result.returncode, result.stderr)
