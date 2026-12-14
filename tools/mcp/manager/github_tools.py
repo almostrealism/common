@@ -146,7 +146,8 @@ def github_pr_find(
         ``merged_at`` distinguish it. When the primary lookup fails on a
         workstream with dependent repositories, the companions are still
         searched: the answer is ``found=False`` with the failure in ``error``
-        and on the primary entry of ``prs``.
+        and on the primary entry of ``prs``. An invalid ``state`` is always
+        returned as the lookup's own ``ok=False`` error.
     """
     server._require_scope("github")
     if org and repo:
@@ -163,7 +164,8 @@ def github_pr_find(
     lookup = server._find_pr_by_branch(owner, repo, effective_branch, state=state)
     companions = companion_prs.companion_repos(workstream_id, org, repo_arg)
     if not lookup.get("ok"):
-        if not companions:
+        # An invalid state is the caller's error, not a lookup failure; report it as such.
+        if not companions or state not in server.PR_STATES:
             return lookup
         result = {"ok": True, "found": False, "branch": effective_branch,
                   "searched_state": state,

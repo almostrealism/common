@@ -103,7 +103,8 @@ public class BranchPullRequests implements ConsoleFeatures {
      * One repository the branch lives in.
      *
      * @param path      the repository's working directory
-     * @param remoteUrl the repository's {@code origin} URL
+     * @param remoteUrl the repository's URL: the one the job was configured
+     *                  with, or the primary's {@code origin} remote when it had none
      * @param dependent whether it is a dependent repository rather than the primary one
      */
     public record Repository(String path, String remoteUrl, boolean dependent) {
@@ -172,10 +173,20 @@ public class BranchPullRequests implements ConsoleFeatures {
 
     /**
      * Builds the pull-request view of a job's branch: its working directory
-     * and every dependent repository checkout, each identified on GitHub by
-     * its {@code origin} remote. A job without a workstream URL or a target
-     * branch has no GitHub access or no branch to look up, and gets an empty
-     * view without running any git command.
+     * and every dependent repository checkout. Each repository is identified
+     * on GitHub by the URL the job was configured with, so an {@code origin}
+     * remote the agent changed during its session cannot redirect the lookups
+     * (and the org token they are routed through) to another repository. The
+     * primary repository is identified by the job's
+     * {@link GitManagedJob#getRepoUrl() repository URL}, or by its
+     * {@code origin} remote only when the job names it by working directory
+     * alone. A dependent checkout's {@code origin} is used only to tell which
+     * of the job's {@link GitManagedJob#getDependentRepos() configured
+     * dependent repositories} it is, and the configured URL is recorded; a
+     * checkout whose remote matches none of them is left out with a warning.
+     * A job without a workstream URL or a target branch has no GitHub access
+     * or no branch to look up, and gets an empty view without running any git
+     * command.
      *
      * @param job the job whose branch is wanted
      * @return the view, possibly over no repositories
@@ -188,33 +199,62 @@ public class BranchPullRequests implements ConsoleFeatures {
                 && branch != null && !branch.isEmpty()) {
             String primary = job.getWorkingDirectory() != null
                     ? job.getWorkingDirectory() : System.getProperty("user.dir");
-            addRepository(job, repositories, primary, false);
+            String repoUrl = job.getRepoUrl();
+            if (repoUrl != null && !repoUrl.isEmpty()) {
+                repositories.add(new Repository(primary, repoUrl, false));
+            } else {
+                String remote = originOf(job, primary);
+                if (remote != null) repositories.add(new Repository(primary, remote, false));
+            }
             for (String depPath : job.getDependentRepoPaths()) {
-                addRepository(job, repositories, depPath, true);
+                // TODO(review): read the URL from GitRepositorySetup.getDependentRepoUrl, not origin.
+                String configured = configuredMatch(job.getDependentRepos(), originOf(job, depPath));
+                if (configured != null) {
+                    repositories.add(new Repository(depPath, configured, true));
+                } else {
+                    job.warn("Leaving " + depPath + " out of the pull-request view: its origin"
+                            + " remote is none of the job's dependent repositories");
+                }
             }
         }
         return new BranchPullRequests(new ControllerGitHubProxy(workstreamUrl), branch, repositories);
     }
 
     /**
-     * Adds the repository at {@code path}, identified by its {@code origin}
-     * remote, or nothing (with a warning on the job's log) when the remote
-     * cannot be read.
+     * Reads the {@code origin} remote of the repository at {@code path}.
      *
-     * @param job          the job, whose log receives a failure
-     * @param repositories the list to add to
-     * @param path         the repository's working directory
-     * @param dependent    whether it is a dependent repository
+     * @param job  the job, whose log receives a failure
+     * @param path the repository's working directory
+     * @return the remote URL, or {@code null} (with a warning on the job's
+     *         log) when it cannot be read
      */
-    private static void addRepository(GitManagedJob job, List<Repository> repositories,
-                                      String path, boolean dependent) {
+    private static String originOf(GitManagedJob job, String path) {
         try {
-            String remote = new GitOperations(path, job.getTaskId())
-                    .executeWithOutput("remote", "get-url", "origin").trim();
-            repositories.add(new Repository(path, remote, dependent));
+            return new GitOperations(path, job.getTaskId())
+                    .executeForStdout("remote", "get-url", "origin").requireSuccess().output().trim();
         } catch (Exception e) {
             job.warn("Could not read the origin remote of " + path + ": " + e.getMessage());
+            return null;
         }
+    }
+
+    /**
+     * Returns the configured repository URL that names the same repository as
+     * {@code remote}, so a checkout is identified by what the job was told to
+     * work on rather than by whatever its remote now says.
+     *
+     * @param configured the job's configured repository URLs, or {@code null}
+     * @param remote     a checkout's remote URL, or {@code null}
+     * @return the first configured URL naming the same repository as
+     *         {@code remote}, or {@code null} when none does
+     */
+    static String configuredMatch(List<String> configured, String remote) {
+        if (configured == null || remote == null) return null;
+        RepositoryUrl actual = new RepositoryUrl(remote);
+        for (String url : configured) {
+            if (url != null && new RepositoryUrl(url).isSameRepository(actual)) return url;
+        }
+        return null;
     }
 
     /**
@@ -227,6 +267,15 @@ public class BranchPullRequests implements ConsoleFeatures {
      */
     public static boolean asksForReviewFeedback(String prompt) {
         return prompt != null && REVIEW_FEEDBACK.matcher(prompt).find();
+    }
+
+    /**
+     * Returns the repositories this view covers, primary first.
+     *
+     * @return the repositories
+     */
+    public List<Repository> repositories() {
+        return repositories;
     }
 
     /**

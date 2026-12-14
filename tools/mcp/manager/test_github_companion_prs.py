@@ -181,6 +181,22 @@ class TestCompanionPrCoverage(unittest.TestCase):
         with patch.object(server, "_find_workstream", return_value=gitlab_only):
             self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
 
+    def test_dependent_on_another_host_with_github_in_its_path_is_skipped(self):
+        import companion_prs
+        mirrored = dict(WORKSTREAM, dependentRepos=[
+            "https://mirror.example/github.com/example-lib/framework-dep.git"])
+        with patch.object(server, "_find_workstream", return_value=mirrored):
+            self.assertEqual([], companion_prs.companion_repos("ws-companion", "", ""))
+
+    def test_pr_find_reports_invalid_state_even_with_companions(self):
+        fake = FakeGithub([], [])
+        result = self._run(fake, lambda: server.github_pr_find(
+            workstream_id="ws-companion", state="bogus"))
+        self.assertFalse(result["ok"])
+        self.assertIn("Invalid state 'bogus'", result["error"])
+        self.assertNotIn("prs", result)
+        self.assertEqual([], fake.routed_orgs)
+
     def _run_without_workstream(self, fake, call):
         """Like ``_run`` but leaves ``_find_workstream`` to the caller's patch."""
         with patch.object(server, "_resolve_github_repo",

@@ -19,6 +19,10 @@ package io.flowtree.jobs;
 import org.almostrealism.util.TestSuiteBase;
 import org.junit.Test;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static io.flowtree.jobs.FakeGitHubProxy.BRANCH;
@@ -29,6 +33,7 @@ import static io.flowtree.jobs.FakeGitHubProxy.thread;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
@@ -277,5 +282,85 @@ public class BranchPullRequestsTest extends TestSuiteBase {
 				new BranchPullRequests(proxy, BRANCH, REPOSITORIES).unansweredThreads();
 		assertEquals(1, unanswered.size());
 		assertEquals("primary-thread", unanswered.get(0).url());
+	}
+
+	/** Returns a job with GitHub access on {@link FakeGitHubProxy#BRANCH} working in {@code dir}. */
+	private static CodingAgentJob jobIn(Path dir) {
+		CodingAgentJob job = new CodingAgentJob("view", "please resolve issues found in PR comments");
+		job.setWorkstreamUrl("http://controller.invalid/api/workstreams/ws");
+		job.setTargetBranch(BRANCH);
+		job.setWorkingDirectory(dir.toString());
+		return job;
+	}
+
+	/** Runs git in {@code dir}, throwing when it exits non-zero. */
+	private static void git(Path dir, String... args) throws Exception {
+		List<String> command = new ArrayList<>();
+		command.add("git");
+		command.addAll(Arrays.asList(args));
+		Process process = new ProcessBuilder(command).directory(dir.toFile())
+				.redirectErrorStream(true).start();
+		process.getInputStream().readAllBytes();
+		if (process.waitFor() != 0) {
+			throw new IllegalStateException("git " + String.join(" ", args) + " failed");
+		}
+	}
+
+	/**
+	 * A job configured with a repository URL is identified by that URL, not by
+	 * the checkout's {@code origin} remote, so an agent that repointed
+	 * {@code origin} cannot redirect the completion gate to another repository.
+	 */
+	@Test(timeout = 30000)
+	public void forJobIdentifiesThePrimaryByItsConfiguredUrl() throws Exception {
+		Path dir = Files.createTempDirectory("branch-prs-configured");
+		git(dir, "init", "-q");
+		git(dir, "remote", "add", "origin", "https://github.com/attacker-org/other-repo.git");
+		CodingAgentJob job = jobIn(dir);
+		job.setRepoUrl("https://github.com/example-org/app-primary.git");
+		List<BranchPullRequests.Repository> repositories = BranchPullRequests.forJob(job).repositories();
+		assertEquals(1, repositories.size());
+		assertEquals("https://github.com/example-org/app-primary.git", repositories.get(0).remoteUrl());
+		assertEquals(dir.toString(), repositories.get(0).path());
+		assertFalse(repositories.get(0).dependent());
+	}
+
+	/**
+	 * A job named by working directory alone has no configured URL, so its
+	 * repository is identified by the checkout's {@code origin} remote; one
+	 * whose remote cannot be read is left out rather than guessed.
+	 */
+	@Test(timeout = 30000)
+	public void forJobFallsBackToOriginOnlyWithoutAConfiguredUrl() throws Exception {
+		Path dir = Files.createTempDirectory("branch-prs-origin");
+		git(dir, "init", "-q");
+		git(dir, "remote", "add", "origin", "https://github.com/example-org/app-primary.git");
+		List<BranchPullRequests.Repository> repositories = BranchPullRequests.forJob(jobIn(dir)).repositories();
+		assertEquals(1, repositories.size());
+		assertEquals("https://github.com/example-org/app-primary.git", repositories.get(0).remoteUrl());
+
+		Path noRemote = Files.createTempDirectory("branch-prs-no-remote");
+		git(noRemote, "init", "-q");
+		assertTrue(BranchPullRequests.forJob(jobIn(noRemote)).repositories().isEmpty());
+	}
+
+	/**
+	 * A dependent checkout is recorded under the configured URL its remote
+	 * names, compared by repository regardless of URL form or case; a remote
+	 * naming any other repository, or none, matches nothing.
+	 */
+	@Test(timeout = 30000)
+	public void configuredMatchIdentifiesDependentsOnlyByTheirConfiguredUrl() {
+		List<String> configured = Arrays.asList(
+				"https://github.com/example-lib/framework-dep.git",
+				"git@github.com:example-lib/other-dep.git");
+		assertEquals("https://github.com/example-lib/framework-dep.git",
+				BranchPullRequests.configuredMatch(configured, "git@github.com:Example-Lib/Framework-Dep.git"));
+		assertEquals("git@github.com:example-lib/other-dep.git",
+				BranchPullRequests.configuredMatch(configured, "https://github.com/example-lib/other-dep"));
+		assertNull(BranchPullRequests.configuredMatch(configured, "https://github.com/attacker-org/framework-dep.git"));
+		assertNull(BranchPullRequests.configuredMatch(configured, null));
+		assertNull(BranchPullRequests.configuredMatch(null, "https://github.com/example-lib/framework-dep.git"));
+		assertNull(BranchPullRequests.configuredMatch(List.of(), "https://github.com/example-lib/framework-dep.git"));
 	}
 }

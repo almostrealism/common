@@ -1255,6 +1255,19 @@ class TestExtractOwnerRepo(unittest.TestCase):
         result = server._extract_owner_repo("not-a-url")
         self.assertIsNone(result)
 
+    def test_ssh_scheme_and_trailing_slash(self):
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("ssh://git@github.com/org/repo.git"))
+        self.assertEqual(("org", "repo"),
+                         server._extract_owner_repo("https://github.com/org/repo/"))
+
+    def test_other_host_with_github_in_path_is_rejected(self):
+        for url in ("https://mirror.example/github.com/org/repo.git",
+                    "git@mirror.example:github.com:org/repo.git",
+                    "https://notgithub.com/org/repo.git",
+                    "git@gitlab.com:org/repo.git"):
+            self.assertIsNone(server._extract_owner_repo(url), url)
+
 class TestToolRegistration(unittest.TestCase):
 
     def test_no_duplicate_tool_names(self):
