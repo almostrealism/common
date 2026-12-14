@@ -206,8 +206,8 @@ public abstract class RepeatedProducerComputation extends CollectionProducerComp
 	 * on the target hardware platform.
 	 *
 	 * <p>A computation whose loop is a sum that {@link #getSummedTermCount declares its terms},
-	 * compiled into a kernel that can {@link #isLaneKernel(KernelStructureContext) sum across the
-	 * lanes of each work item}, instead distributes the terms of each output element across the
+	 * compiled into a kernel that {@link #isLaneAccumulated(KernelStructureContext) sums across
+	 * the lanes of each work item}, instead distributes the terms of each output element across the
 	 * lanes (see {@link #getLaneAccumulation}), so that a long sum is read by a whole SIMD group
 	 * rather than by one thread.</p>
 	 *
@@ -217,8 +217,7 @@ public abstract class RepeatedProducerComputation extends CollectionProducerComp
 	 */
 	@Override
 	public Scope<PackedCollection> getScope(KernelStructureContext context) {
-		// TODO(review): unlike the adapter's isLaneAccumulated, no check that a constant term count is at least the lane count
-		if (isLaneKernel(context) && getSummedTermCount(new KernelIndex(context)) != null) {
+		if (isLaneAccumulated(context)) {
 			return getLaneAccumulation(createScope(Scope::new), context);
 		}
 

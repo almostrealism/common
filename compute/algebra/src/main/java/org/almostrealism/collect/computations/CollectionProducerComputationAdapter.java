@@ -452,19 +452,6 @@ public abstract class CollectionProducerComputationAdapter
 	}
 
 	/**
-	 * Indicates whether the kernel generated for this computation in the given context sums the
-	 * {@link #getAccumulationMemberCount() members} of each output element by the lanes of its
-	 * work item (see {@link #getLaneAccumulation}): the kernel {@link #isLaneKernel can sum across
-	 * lanes} and the computation has at least as many members as there are lanes.
-	 *
-	 * @param context the kernel structure context for scope generation
-	 * @return true if the lanes of each work item sum the members of its output element
-	 */
-	private boolean isLaneAccumulated(KernelStructureContext context) {
-		return isLaneKernel(context) && getAccumulationMemberCount() >= context.getLaneCount();
-	}
-
-	/**
 	 * Declares the {@link #getAccumulationMemberCount() members} of each output element as the
 	 * terms {@link #getLaneAccumulation} sums, when the computation has any.
 	 *

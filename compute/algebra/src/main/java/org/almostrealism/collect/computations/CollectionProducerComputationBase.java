@@ -829,22 +829,32 @@ public abstract class CollectionProducerComputationBase
 	}
 
 	/**
-	 * Indicates whether the kernel generated for this computation in the given context can have
-	 * the lanes of each work item sum the terms of its output element together (see
+	 * Indicates whether the kernel generated for this computation in the given context has the
+	 * lanes of each work item sum the terms of its output element together (see
 	 * {@link #getLaneAccumulation}): the context can assign several lanes to each work item (see
 	 * {@link KernelStructureContext#getLaneCount()}), the kernel is the computation's own, each of
-	 * its work items writes a single output element, and the threads of all the work items can be
-	 * counted by an {@code int}. Whether the computation has terms enough to distribute is for
-	 * the computation to decide.
+	 * its work items writes a single output element, the threads of all the work items can be
+	 * counted by an {@code int}, and the computation {@link #getSummedTermCount(Expression)
+	 * declares its value a sum of terms}. A constant term count must be at least the number of
+	 * lanes, so that every lane has a term to add; a count read from device memory is not known
+	 * until the kernel runs, and its lanes simply stop when they pass it.
 	 *
 	 * @param context the kernel structure context for scope generation
-	 * @return true if the kernel can sum each output element across the lanes of its work item
+	 * @return true if the lanes of each work item sum the terms of its output element
 	 */
-	protected boolean isLaneKernel(KernelStructureContext context) {
+	protected boolean isLaneAccumulated(KernelStructureContext context) {
 		int lanes = context.getLaneCount();
-		return lanes > 1 && getMemLength() == 1 &&
-				context.getKernelMaximum().orElse(0) == getCountLong() &&
-				getCountLong() <= Integer.MAX_VALUE / lanes;
+		if (lanes <= 1 || getMemLength() != 1 ||
+				context.getKernelMaximum().orElse(0) != getCountLong() ||
+				getCountLong() > Integer.MAX_VALUE / lanes) {
+			return false;
+		}
+
+		Expression<?> terms = getSummedTermCount(new KernelIndex(context));
+		if (terms == null) return false;
+
+		OptionalLong fixed = terms.longValue();
+		return fixed.isEmpty() || fixed.getAsLong() >= lanes;
 	}
 
 	/**
@@ -921,8 +931,7 @@ public abstract class CollectionProducerComputationBase
 	 *
 	 * @param scope   the scope the kernel would otherwise consist of
 	 * @param context the kernel structure context for scope generation, for which
-	 *                {@link #isLaneKernel(KernelStructureContext)} holds and for whose kernel
-	 *                index {@link #getSummedTermCount(Expression)} is not null
+	 *                {@link #isLaneAccumulated(KernelStructureContext)} holds
 	 * @return the kernel scope
 	 */
 	protected Scope<PackedCollection> getLaneAccumulation(Scope<PackedCollection> scope,
