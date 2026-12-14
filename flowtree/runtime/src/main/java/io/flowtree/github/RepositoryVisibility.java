@@ -87,6 +87,11 @@ public class RepositoryVisibility {
     /**
      * Returns whether GitHub reports {@code repository} as private.
      *
+     * <p>Lookups for the same repository may run concurrently. The answer kept,
+     * and returned, is the one from the lookup that started last, and an
+     * unknown answer removes only the expired entry its own lookup replaced,
+     * never a newer one another lookup stored meanwhile.</p>
+     *
      * @param repository an {@code owner/repo} slug, in any case, possibly ending
      *                   in {@code .git}; may be {@code null}
      * @return {@code true} only when the repository is known to be private
@@ -103,11 +108,12 @@ public class RepositoryVisibility {
         }
         Optional<Boolean> status = lookup.apply(slug);
         if (status.isEmpty()) {
-            cache.remove(slug);
+            if (entry != null) {
+                cache.remove(slug, entry);
+            }
             return false;
         }
-        cache.put(slug, new Entry(status.get(), now));
-        return status.get();
+        return cache.merge(slug, new Entry(status.get(), now), Entry::newer).isPrivate();
     }
 
     /**
@@ -157,5 +163,17 @@ public class RepositoryVisibility {
      * @param checkedAt the clock reading when GitHub answered
      */
     private record Entry(boolean isPrivate, long checkedAt) {
+
+        /**
+         * Returns whichever of this entry and {@code other} comes from the
+         * lookup that started later, so a slow lookup finishing after a newer
+         * one never replaces its answer; a tie keeps this entry.
+         *
+         * @param other the entry a lookup just produced
+         * @return the entry to keep
+         */
+        Entry newer(Entry other) {
+            return other.checkedAt() - checkedAt > 0 ? other : this;
+        }
     }
 }

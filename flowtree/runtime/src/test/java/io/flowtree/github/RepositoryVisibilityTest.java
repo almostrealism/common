@@ -111,4 +111,60 @@ public class RepositoryVisibilityTest extends TestSuiteBase {
         assertFalse(visibility.requiresLookup(null));
         assertFalse(visibility.requiresLookup("a/b/c"));
     }
+
+    /**
+     * A lookup that started earlier but finishes after a newer one does not
+     * replace the newer answer, and the slower caller is given the newer answer.
+     * The interleaving is made deterministic by asking again from inside the
+     * first lookup, with the clock moved on.
+     */
+    @Test(timeout = 10000)
+    public void slowerOlderLookupDoesNotReplaceANewerAnswer() {
+        AtomicLong now = new AtomicLong();
+        List<Boolean> answers = new ArrayList<>(List.of(true, false));
+        List<Boolean> nested = new ArrayList<>();
+        RepositoryVisibility[] visibility = new RepositoryVisibility[1];
+        visibility[0] = new RepositoryVisibility(repository -> {
+            Boolean answer = answers.remove(0);
+            if (answer) {
+                now.addAndGet(Duration.ofSeconds(1).toNanos());
+                nested.add(visibility[0].isPrivate(repository));
+            }
+            return Optional.of(answer);
+        }, Duration.ofMinutes(5), now::get);
+
+        assertFalse("the slower caller gets the newer answer", visibility[0].isPrivate("example-org/flipped"));
+        Assert.assertEquals(List.of(false), nested);
+        assertFalse(visibility[0].requiresLookup("example-org/flipped"));
+        assertFalse("the newer answer stays cached", visibility[0].isPrivate("example-org/flipped"));
+        assertTrue(answers.isEmpty());
+    }
+
+    /**
+     * An unknown answer from a lookup of an expired entry does not remove a
+     * fresh answer another lookup stored while it was running.
+     */
+    @Test(timeout = 10000)
+    public void unknownAnswerDoesNotRemoveANewerOne() {
+        AtomicLong now = new AtomicLong();
+        List<Optional<Boolean>> answers = new ArrayList<>(
+                List.of(Optional.of(true), Optional.empty(), Optional.of(false)));
+        RepositoryVisibility[] visibility = new RepositoryVisibility[1];
+        visibility[0] = new RepositoryVisibility(repository -> {
+            Optional<Boolean> answer = answers.remove(0);
+            if (answer.isEmpty()) {
+                now.addAndGet(Duration.ofSeconds(1).toNanos());
+                assertFalse(visibility[0].isPrivate(repository));
+            }
+            return answer;
+        }, Duration.ofMinutes(5), now::get);
+
+        assertTrue(visibility[0].isPrivate("example-org/flipped"));
+        now.addAndGet(Duration.ofMinutes(6).toNanos());
+        assertFalse("an unknown answer is not private", visibility[0].isPrivate("example-org/flipped"));
+        assertFalse("the newer answer survives the unknown one",
+                visibility[0].requiresLookup("example-org/flipped"));
+        assertFalse(visibility[0].isPrivate("example-org/flipped"));
+        assertTrue(answers.isEmpty());
+    }
 }

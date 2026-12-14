@@ -349,4 +349,29 @@ public class PrivateReferenceDetectorTest extends TestSuiteBase {
                         "https://github.com/acme/lib/../../acme/hidden/pull/1?x=1"
                                 + " and https://github.com/acme/lib/pull/../2"));
     }
+
+    /**
+     * A backslash separates path segments the way a browser reads it, so a
+     * path climbing through {@code ..\} segments, written plainly or
+     * percent-encoded, references, finds and redacts the repository it reaches.
+     */
+    @Test(timeout = 10000)
+    public void backslashSeparatedDotSegmentsResolveLikeSlashes() {
+        assertEquals(List.of("public/repo", "acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/public/repo/..\\..\\acme\\closed/pull/1")));
+        assertEquals(List.of("public/repo", "acme/closed"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/public/repo%5c..%5C..%5cacme%5cclosed")));
+        assertEquals(List.of("public/repo"),
+                List.copyOf(PrivateReferenceDetector.referencedRepositories(
+                        "https://github.com/public/repo\\pull\\1")));
+
+        String text = "see https://github.com/someone/open-repo/..\\..\\acme\\internal-tools today";
+        assertTrue(detector.scan(text).contains(PrivateReferenceDetector.REPOSITORY_LINK));
+        assertEquals("see " + PrivateReferenceDetector.REDACTION + " today", detector.redact(text));
+        assertEquals("https://github.com/" + PrivateReferenceDetector.REDACTION + " end",
+                PrivateReferenceDetector.redactRepositoriesExcept("acme/lib",
+                        "https://github.com/acme/lib\\..\\..\\acme\\hidden end"));
+    }
 }

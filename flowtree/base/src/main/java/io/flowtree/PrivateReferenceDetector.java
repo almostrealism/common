@@ -93,6 +93,7 @@ public final class PrivateReferenceDetector {
      * so {@code https://github.com@other.example/} is not one either. A regular
      * expression fragment, case-insensitive.
      */
+    // TODO(review): a backslash after the host or between owner and repo (github.com\acme\closed) is not matched at all.
     public static final String GITHUB_URL_PREFIX =
             "(?i:(?:(?:https?|ssh)://(?:[^/@\\s]+@)?|git@)?(?<![A-Za-z0-9.-])(?:www\\.|api\\.)?github\\.com(?:/repos)?[/:])";
 
@@ -448,6 +449,9 @@ public final class PrivateReferenceDetector {
      * path resolves to, since a client or server that resolves the dot segments
      * reaches the second: {@code public/repo/../../acme/closed} links to
      * {@code acme/closed}. A dot segment is never an owner or repository.
+     * Segments are separated by {@code /} or {@code \}, since a browser reads a
+     * backslash in an http(s) path as a slash: {@code public/repo/..\..\acme\closed}
+     * also links to {@code acme/closed}.
      *
      * @param start        the offset of the owner segment in the text
      * @param end          the offset just past the path
@@ -468,8 +472,7 @@ public final class PrivateReferenceDetector {
         static UrlPath at(String text, int start) {
             Matcher m = URL_PATH.matcher(text).region(start, text.length());
             int end = m.lookingAt() ? m.end() : start;
-            // TODO(review): browsers treat '\' as '/' in http(s) paths, so "repo/..\..\acme\closed" resolves elsewhere but is not split here.
-            String[] segments = text.substring(start, end).split("/");
+            String[] segments = text.substring(start, end).split("[/\\\\]");
             List<String> resolved = new ArrayList<>();
             boolean dotted = false;
             for (String segment : segments) {
